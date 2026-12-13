@@ -31,11 +31,10 @@ pub(super) const RIGHT_ACTIONS_W: f32 = 178.0;
 pub(super) const MCP_LOAD_MODE_COL_W: f32 = 96.0;
 pub(super) const MCP_SWITCH_COL_W: f32 = 96.0;
 pub(super) const MCP_TABLE_PX: f32 = 20.0;
-pub(super) const GRID_PAGE_PX: f32 = 24.0;
 pub(super) const GRID_ROW_CARD_PX: f32 = 14.0;
 pub(super) const GRID_ROW_CARD_BORDER_PX: f32 = 1.0;
-/// 2D 矩阵表头水平缩进必须严格等于 `外层边距 + 行卡片内边距 + 1px 边框`（`24 + 14 + 1 = 39px`）。
-pub(super) const GRID_HEADER_PX: f32 = GRID_PAGE_PX + GRID_ROW_CARD_PX + GRID_ROW_CARD_BORDER_PX;
+/// 技能库 2D 矩阵表头在 `padded_page` 内的水平缩进（`行卡片内边距 + 1px 边框 = 15px`）。
+pub(super) const GRID_HEADER_PX: f32 = GRID_ROW_CARD_PX + GRID_ROW_CARD_BORDER_PX;
 
 #[derive(Clone)]
 pub(super) struct DisplayGridRow {
@@ -389,9 +388,7 @@ impl MatrixWorkbenchState {
             // Toolbar: search box + status filter pills + paste-jump button + status hint / skills bulk load mode
             ui.row()
                 .w_fill()
-                .px(GRID_PAGE_PX)
-                .py(12.0)
-                .bg(c(p.surface_container_low))
+                .py(8.0)
                 .flex_wrap()
                 .items_center()
                 .justify_between()
@@ -540,8 +537,7 @@ impl MatrixWorkbenchState {
         if all_display_rows.is_empty() {
             if show_external_skills {
                 scroll_column(ui)
-                    .px(GRID_PAGE_PX)
-                    .py(16.0)
+                    .pt(4.0)
                     .gap(14.0)
                     .children(|ui| {
                         self.render_external_skills_section(ui, p, props);
@@ -582,7 +578,7 @@ impl MatrixWorkbenchState {
                             });
                     });
             } else {
-                ui.column().w_fill().p(GRID_PAGE_PX).children(|ui| {
+                ui.column().w_fill().pt(4.0).children(|ui| {
                     empty_state_card(
                         ui,
                         p,
@@ -651,6 +647,7 @@ impl MatrixWorkbenchState {
                 .w_fill()
                 .px(GRID_HEADER_PX)
                 .py(8.0)
+                .rounded(size::COMPACT_TRACK_RADIUS)
                 .bg(c(p.surface_container))
                 .items_center()
                 .gap(12.0)
@@ -693,46 +690,42 @@ impl MatrixWorkbenchState {
             );
 
             // Scrollable matrix rows
-            scroll_column(ui)
-                .px(GRID_PAGE_PX)
-                .pt(10.0)
-                .gap(6.0)
-                .children(|ui| {
-                    if show_external_skills {
-                        ui.column().w_fill().pb(6.0).children(|ui| {
-                            self.render_external_skills_section(ui, p, props);
-                        });
-                    }
+            scroll_column(ui).pt(8.0).gap(6.0).children(|ui| {
+                if show_external_skills {
+                    ui.column().w_fill().pb(6.0).children(|ui| {
+                        self.render_external_skills_section(ui, p, props);
+                    });
+                }
 
-                    if filtered_rows.is_empty() {
-                        tonal_section(ui, p).p(24.0).items_center().children(|ui| {
-                            label(
+                if filtered_rows.is_empty() {
+                    tonal_section(ui, p).p(24.0).items_center().children(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "当前筛选条件下没有匹配项，可切换上方筛选胶囊或清空搜索词。",
+                        );
+                    });
+                } else {
+                    for dr in &filtered_rows {
+                        #[cfg(test)]
+                        self.test_probes.row_ids_rendered.push(dr.row_id.clone());
+
+                        ui.key(("matrix-row", dr.row_id.as_str()), |ui| {
+                            if let Some(id) = self.render_single_grid_row(
                                 ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "当前筛选条件下没有匹配项，可切换上方筛选胶囊或清空搜索词。",
-                            );
+                                p,
+                                dr,
+                                &props.agent_columns,
+                                &all_col_ids,
+                                effects,
+                            ) {
+                                inspect_entry_id = Some(id);
+                            }
                         });
-                    } else {
-                        for dr in &filtered_rows {
-                            #[cfg(test)]
-                            self.test_probes.row_ids_rendered.push(dr.row_id.clone());
-
-                            ui.key(("matrix-row", dr.row_id.as_str()), |ui| {
-                                if let Some(id) = self.render_single_grid_row(
-                                    ui,
-                                    p,
-                                    dr,
-                                    &props.agent_columns,
-                                    &all_col_ids,
-                                    effects,
-                                ) {
-                                    inspect_entry_id = Some(id);
-                                }
-                            });
-                        }
                     }
-                });
+                }
+            });
         }
 
         if switch_to_directory {

@@ -180,42 +180,40 @@ impl ShellView {
                 self.matrix_search.workbench.close_mcp_sources_drawer();
                 self.models_ui.key_sheets.close_mcp_edit(ui);
             }
-            ui.column().fill().children(|ui| {
-                ui.row().w_fill().px(24.0).py(16.0).children(|ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
+                ui.row().w_fill().pb(6.0).children(|ui| {
                     label(ui, type_scale::H1, p.text_primary, cap.page_title());
                 });
                 hairline_h(ui, &p);
-                padded_page(ui).children(|ui| {
-                    empty_state_card(
-                        ui,
-                        &p,
-                        if is_skills {
-                            IconName::FileText
-                        } else {
-                            IconName::Server
-                        },
-                        if is_skills {
-                            "尚未启用技能库核心组件"
-                        } else {
-                            "尚未启用 MCPs 核心组件"
-                        },
-                        if is_skills {
-                            "在「插件管理 · 插件市场」一键安装官方「技能库」核心组件后，即可浏览精选技能市场并按需分配给各款 AI 工具。"
-                        } else {
-                            "在「插件管理 · 插件市场」一键安装官方「MCPs」核心组件后，即可浏览市场、接入远程或本机 MCPs，并按 AI 工具统一分配扩展工具。"
-                        },
-                        |ui| {
-                            if ui
-                                .button("前往插件管理安装")
-                                .icon(IconName::Plus)
-                                .primary()
-                                .clicked()
-                            {
-                                open_marketplace = true;
-                            }
-                        },
-                    );
-                });
+                empty_state_card(
+                    ui,
+                    &p,
+                    if is_skills {
+                        IconName::FileText
+                    } else {
+                        IconName::Server
+                    },
+                    if is_skills {
+                        "尚未启用技能库核心组件"
+                    } else {
+                        "尚未启用 MCPs 核心组件"
+                    },
+                    if is_skills {
+                        "在「插件管理 · 插件市场」一键安装官方「技能库」核心组件后，即可浏览精选技能市场并按需分配给各款 AI 工具。"
+                    } else {
+                        "在「插件管理 · 插件市场」一键安装官方「MCPs」核心组件后，即可浏览市场、接入远程或本机 MCPs，并按 AI 工具统一分配扩展工具。"
+                    },
+                    |ui| {
+                        if ui
+                            .button("前往插件管理安装")
+                            .icon(IconName::Plus)
+                            .primary()
+                            .clicked()
+                        {
+                            open_marketplace = true;
+                        }
+                    },
+                );
             });
             if open_marketplace {
                 if let Some(live) = &self.live {

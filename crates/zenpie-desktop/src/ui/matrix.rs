@@ -33,7 +33,7 @@ use zenpie_api::{
 };
 use zenpie_decl::PluginUiDescribe;
 
-use super::components::{c, hairline_h, label, segmented_control};
+use super::components::{c, hairline_h, label, padded_page, segmented_control};
 use crate::matrix::catalog::{McpCuratedCatalogMeta, SkillsCuratedCatalogMeta};
 use crate::matrix::{Capability, MatrixFilter, MatrixRow};
 use crate::pages::Status;
@@ -400,7 +400,7 @@ impl MatrixWorkbenchState {
         let mut trigger_mcp_refresh = false;
 
         ui.column().fill().overflow_hidden().children(|ui| {
-            ui.column().fill().children(|ui| {
+            padded_page(ui).gap(12.0).children(|ui| {
                 if cap == Capability::Mcp {
                     let failed_row_ids: Vec<String> = self
                         .failed_cells
@@ -445,8 +445,7 @@ impl MatrixWorkbenchState {
                     // Top bar for Skills: page title + segmented toggle (`已添加 (N)` | `技能市场`) + `+ 手动添加 / 粘贴导入`
                     ui.row()
                         .w_fill()
-                        .px(24.0)
-                        .py(14.0)
+                        .pb(6.0)
                         .items_center()
                         .justify_between()
                         .gap(16.0)
@@ -481,8 +480,6 @@ impl MatrixWorkbenchState {
                     if !props.workspace_is_local {
                         ui.row()
                             .w_fill()
-                            .mx(24.0)
-                            .mt(12.0)
                             .px(14.0)
                             .py(9.0)
                             .rounded(size::CARD_RADIUS)

@@ -5,8 +5,8 @@ use cpui_icons::IconName;
 use zenpie_decl::LoadMode;
 
 use super::app_grid::{
-    AGENT_COL_W, DisplayGridRow, GRID_PAGE_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX,
-    MCP_LOAD_MODE_COL_W, MCP_SWITCH_COL_W, MCP_TABLE_PX, RIGHT_ACTIONS_W,
+    AGENT_COL_W, DisplayGridRow, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX, MCP_LOAD_MODE_COL_W,
+    MCP_SWITCH_COL_W, MCP_TABLE_PX, RIGHT_ACTIONS_W,
 };
 use super::skill_meta::load_mode_short_label;
 use super::{AgentColumnSpec, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
@@ -43,7 +43,6 @@ impl MatrixWorkbenchState {
         let mut toggled_bulk_col: Option<String> = None;
 
         scroll_column(ui)
-            .px(GRID_PAGE_PX)
             .pt(4.0)
             .gap(12.0)
             .children(|ui| {
@@ -326,7 +325,7 @@ impl MatrixWorkbenchState {
             let (blur, oy, col) = overlay_shadow(p);
             ui.row()
                 .w_fill()
-                .when(with_outer_margin, |r| r.mx(GRID_PAGE_PX).mt(8.0))
+                .when(with_outer_margin, |r| r.mt(8.0))
                 .px(14.0)
                 .py(8.0)
                 .rounded(size::COMPACT_TRACK_RADIUS)

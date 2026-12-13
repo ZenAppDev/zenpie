@@ -9,7 +9,7 @@ use zenpie_api::{McpServerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
 use super::MatrixPageTab;
-use super::app_grid::{GRID_HEADER_PX, GRID_PAGE_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX};
+use super::app_grid::{GRID_HEADER_PX, GRID_ROW_CARD_BORDER_PX, GRID_ROW_CARD_PX};
 use super::paste_import::PasteImportState;
 use crate::hub::Request;
 use crate::matrix::{Capability, MatrixRow, apply_column_bulk_toggle, toggle_agent_on_assignment};
@@ -189,10 +189,9 @@ fn make_shell(page: PageId, live: LiveMatrix) -> ShellView {
 
 #[test]
 fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen() {
-    assert_eq!(GRID_PAGE_PX, 24.0);
     assert_eq!(GRID_ROW_CARD_PX, 14.0);
     assert_eq!(GRID_ROW_CARD_BORDER_PX, 1.0);
-    assert_eq!(GRID_HEADER_PX, 39.0);
+    assert_eq!(GRID_HEADER_PX, 15.0);
 
     let (live, _rx) = sample_live_matrix();
     let mut shell = make_shell(PageId::Mcp, live);

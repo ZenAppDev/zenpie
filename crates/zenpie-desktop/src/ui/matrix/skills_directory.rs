@@ -24,8 +24,8 @@ use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::components::{
-    c, empty_state_card, hairline_h, info_pill, label, pointer_on_hover, scroll_column,
-    status_pill, subtle_pill,
+    empty_state_card, hairline_h, info_pill, label, pointer_on_hover, scroll_column, status_pill,
+    subtle_pill,
 };
 use crate::ui::hub_drawer::{HubStream, format_synced_ago, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
@@ -376,9 +376,7 @@ impl MatrixWorkbenchState {
         // Single-row unified search / GitHub owner/repo input bar
         ui.row()
             .w_fill()
-            .px(24.0)
-            .py(14.0)
-            .bg(c(p.surface_container_low))
+            .py(8.0)
             .items_center()
             .gap(10.0)
             .children(|ui| {
@@ -458,8 +456,7 @@ impl MatrixWorkbenchState {
         }
 
         scroll_column(ui)
-            .px(24.0)
-            .pt(16.0)
+            .pt(12.0)
             .gap(14.0)
             .children(|ui| {
                 if let Some(msg) = &self.skills_directory.notice {
