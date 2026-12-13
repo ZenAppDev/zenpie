@@ -181,7 +181,7 @@ fn render_api_key_sheet(
     let mut close_now = false;
     let mut submit_req: Option<NewKeyRequest> = None;
 
-    let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, "创建 AI 调用密钥", None).clicked() {
             close_now = true;
         }
@@ -326,7 +326,7 @@ fn render_api_key_sheet(
             });
     });
 
-    if ctx.allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
         close_now = true;
     }
     if let Some(req) = submit_req
@@ -359,7 +359,7 @@ fn render_admin_key_sheet(
     let mut close_now = false;
     let mut submit_label: Option<String> = None;
 
-    let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, "创建管理密钥", None).clicked() {
             close_now = true;
         }
@@ -409,7 +409,7 @@ fn render_admin_key_sheet(
             });
     });
 
-    if ctx.allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
         close_now = true;
     }
     if let Some(label_val) = submit_label
@@ -448,7 +448,7 @@ fn render_zone_profile_sheet(
     let mut close_now = false;
     let mut submit_profile: Option<(bool, ZoneProfile)> = None;
 
-    let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, title, None).clicked() {
             close_now = true;
         }
@@ -561,7 +561,7 @@ fn render_zone_profile_sheet(
             });
     });
 
-    if ctx.allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
         close_now = true;
     }
     if let Some((editing, profile)) = submit_profile

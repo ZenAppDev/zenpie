@@ -355,18 +355,31 @@ pub fn page_header_bar_with_title_slot(
         });
 }
 
+/// Result returned by [`floating_page_drawer`] and [`floating_page_drawer_sized`].
+#[derive(Debug)]
+#[must_use = "handle `outside_clicked` so clicking outside dismisses the in-page drawer"]
+pub struct FloatingDrawerOutput<R> {
+    /// Value returned by the caller's drawer body closure.
+    pub inner: R,
+    /// Interaction response of the drawer panel itself (for geometry and debug bounds).
+    pub panel: Response,
+    /// `true` when the user clicked the in-page area outside the drawer panel.
+    pub outside_clicked: bool,
+}
+
 /// 520px in-page floating right drawer overlapping the current page without squeezing content.
 ///
 /// Must be rendered as a direct child of a `fill().overflow_hidden()` page container after the
 /// main page body so it floats cleanly above the right edge of the workspace sheet (leaving
-/// TopBar & Sidebar visible) while intercepting pointer & scroll events inside the drawer.
+/// TopBar & Sidebar visible) while intercepting pointer & scroll events inside the drawer and
+/// reporting clicks on the remaining in-page area via [`FloatingDrawerOutput::outside_clicked`].
 pub fn floating_page_drawer<R>(
     ui: &mut Ui<'_>,
     p: &Palette,
     slide_offset_x: f32,
     opacity: f32,
     body: impl FnOnce(&mut Ui<'_>) -> R,
-) -> (R, Response) {
+) -> FloatingDrawerOutput<R> {
     floating_page_drawer_sized(ui, p, size::DRAWER_W, slide_offset_x, opacity, body)
 }
 
@@ -374,7 +387,9 @@ pub fn floating_page_drawer<R>(
 /// content (leaving TopBar & Sidebar visible).
 ///
 /// Clamps wide drawers (`> DRAWER_W`) cleanly inside narrow viewports so the drawer never
-/// overflows the left edge of the workspace sheet.
+/// overflows the left edge of the workspace sheet. Renders a full-page transparent backdrop inside
+/// the workspace container so clicks outside the drawer panel are intercepted and reported via
+/// [`FloatingDrawerOutput::outside_clicked`].
 pub fn floating_page_drawer_sized<R>(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -382,7 +397,7 @@ pub fn floating_page_drawer_sized<R>(
     slide_offset_x: f32,
     opacity: f32,
     body: impl FnOnce(&mut Ui<'_>) -> R,
-) -> (R, Response) {
+) -> FloatingDrawerOutput<R> {
     let win_w = ui.window_size().0;
     let effective_w = if win_w > 0.0 {
         width
@@ -392,27 +407,39 @@ pub fn floating_page_drawer_sized<R>(
         width.max(size::DRAWER_W)
     };
     let (blur, oy, shadow_col) = super::motion::overlay_shadow(p);
-    ui.row()
+    let ((inner, panel), scrim_resp) = ui
+        .row()
         .absolute()
-        .top(0.0)
-        .right(0.0)
-        .bottom(0.0)
-        .w(effective_w)
-        .h_fill()
+        .inset(0.0)
+        .fill()
+        .justify_end()
         .overflow_hidden()
-        .when(slide_offset_x > 0.0, |r| r.offset(slide_offset_x, 0.0))
-        .when(opacity < 1.0, |r| r.opacity(opacity))
-        .bg(c_alpha(p.elevated, p.elevated_alpha))
-        .shadow(blur, oy, shadow_col)
         .children_with_response(|ui| {
-            hairline_v(ui, p);
-            ui.column()
-                .fill()
-                .min_w(0.0)
-                .max_w(effective_w - 1.0)
+            // `children_with_response` on the panel captures clicks on blank space inside the
+            // drawer so they never fall through to the outer in-page scrim.
+            ui.row()
+                .w(effective_w)
+                .h_fill()
                 .overflow_hidden()
-                .children(body)
-        })
+                .when(slide_offset_x > 0.0, |r| r.offset(slide_offset_x, 0.0))
+                .when(opacity < 1.0, |r| r.opacity(opacity))
+                .bg(c_alpha(p.elevated, p.elevated_alpha))
+                .shadow(blur, oy, shadow_col)
+                .children_with_response(|ui| {
+                    hairline_v(ui, p);
+                    ui.column()
+                        .fill()
+                        .min_w(0.0)
+                        .max_w(effective_w - 1.0)
+                        .overflow_hidden()
+                        .children(body)
+                })
+        });
+    FloatingDrawerOutput {
+        inner,
+        panel,
+        outside_clicked: scrim_resp.clicked(),
+    }
 }
 
 /// Standard top header bar + bottom hairline for an in-page floating drawer.
@@ -590,5 +617,209 @@ pub fn segmented_control<S: AsRef<str>>(
 pub fn pointer_on_hover(ui: &mut Ui<'_>, resp: &Response) {
     if resp.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cpui::{App, Context, Offscreen, Rect, Theme};
+
+    use super::*;
+    use crate::tokens::LIGHT;
+
+    struct DrawerHarnessApp {
+        palette: Palette,
+        open: bool,
+        nested_open: bool,
+        underlying_clicks: usize,
+        inner_clicks: usize,
+        open_btn_rect: Option<Rect>,
+        under_btn_rect: Option<Rect>,
+        panel_rect: Option<Rect>,
+        inner_btn_rect: Option<Rect>,
+    }
+
+    impl DrawerHarnessApp {
+        fn new() -> Self {
+            Self {
+                palette: LIGHT,
+                open: false,
+                nested_open: false,
+                underlying_clicks: 0,
+                inner_clicks: 0,
+                open_btn_rect: None,
+                under_btn_rect: None,
+                panel_rect: None,
+                inner_btn_rect: None,
+            }
+        }
+    }
+
+    impl App for DrawerHarnessApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let p = self.palette;
+            ui.column().fill().overflow_hidden().children(|ui| {
+                ui.column().fill().p(24.0).gap(12.0).children(|ui| {
+                    let open_resp = ui.button("Open Drawer").response();
+                    self.open_btn_rect = Some(open_resp.rect());
+                    if open_resp.clicked() {
+                        self.open = true;
+                    }
+                    let under_resp = ui.button("Underlying Action").response();
+                    self.under_btn_rect = Some(under_resp.rect());
+                    if under_resp.clicked() {
+                        self.underlying_clicks += 1;
+                    }
+                });
+
+                if self.open {
+                    let drawer = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
+                        ui.column().fill().p(20.0).gap(12.0).children(|ui| {
+                            let btn = ui.button("Inner Action").response();
+                            self.inner_btn_rect = Some(btn.rect());
+                            if btn.clicked() {
+                                self.inner_clicks += 1;
+                            }
+                        });
+                    });
+                    self.panel_rect = Some(drawer.panel.rect());
+                    if drawer.outside_clicked {
+                        self.open = false;
+                    }
+                }
+
+                if self.nested_open {
+                    let nested = floating_page_drawer_sized(ui, &p, 520.0, 0.0, 1.0, |ui| {
+                        ui.column().fill().p(20.0).children(|ui| {
+                            label(ui, type_scale::BODY, p.text_primary, "Nested Drawer");
+                        });
+                    });
+                    if nested.outside_clicked {
+                        self.nested_open = false;
+                    }
+                }
+            });
+        }
+    }
+
+    fn click_at(
+        ctx: &mut Context,
+        target: &mut Offscreen,
+        app: &mut DrawerHarnessApp,
+        x: f32,
+        y: f32,
+    ) {
+        ctx.input.pointer = Some((x, y));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(target, app);
+        ctx.input.pressed = false;
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(target, app);
+        ctx.input.released = false;
+        ctx.frame(target, app);
+    }
+
+    #[test]
+    fn floating_page_drawer_dismisses_on_outside_click_and_guards_edges() {
+        let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("offscreen target");
+        let mut ctx = Context::new(Theme::light());
+        let mut app = DrawerHarnessApp::new();
+
+        ctx.frame(&mut target, &mut app);
+        let open_rect = app.open_btn_rect.expect("open button rect");
+        let under_rect = app.under_btn_rect.expect("underlying button rect");
+
+        // 1. Clicking trigger button opens drawer without immediately dismissing on the same frame
+        click_at(
+            &mut ctx,
+            &mut target,
+            &mut app,
+            open_rect.x + open_rect.w * 0.5,
+            open_rect.y + open_rect.h * 0.5,
+        );
+        assert!(app.open, "drawer must stay open after trigger click");
+        let panel_rect = app.panel_rect.expect("panel rect");
+        assert!((panel_rect.w - size::DRAWER_W).abs() <= 1.0);
+        assert!(panel_rect.x > 400.0, "drawer must dock on the right edge");
+
+        // 2. Clicking blank space inside the drawer panel keeps it open
+        click_at(
+            &mut ctx,
+            &mut target,
+            &mut app,
+            panel_rect.x + panel_rect.w * 0.5,
+            panel_rect.y + panel_rect.h * 0.8,
+        );
+        assert!(
+            app.open,
+            "clicking blank space inside drawer must not dismiss it"
+        );
+
+        // 3. Clicking a control inside the drawer fires its action without dismissing
+        let inner_rect = app.inner_btn_rect.expect("inner button rect");
+        click_at(
+            &mut ctx,
+            &mut target,
+            &mut app,
+            inner_rect.x + inner_rect.w * 0.5,
+            inner_rect.y + inner_rect.h * 0.5,
+        );
+        assert!(app.open, "clicking inner button must keep drawer open");
+        assert_eq!(app.inner_clicks, 1);
+
+        // 4. Dragging from inside the drawer out to the left scrim must NOT dismiss on release
+        ctx.input.pointer = Some((panel_rect.x + 80.0, panel_rect.y + 200.0));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pressed = false;
+        ctx.input.pointer = Some((panel_rect.x - 100.0, panel_rect.y + 200.0));
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.released = false;
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            app.open,
+            "releasing outside after pressing inside must not dismiss drawer"
+        );
+
+        // 5. Clicking outside over an underlying page button closes the drawer WITHOUT firing it
+        click_at(
+            &mut ctx,
+            &mut target,
+            &mut app,
+            under_rect.x + under_rect.w * 0.5,
+            under_rect.y + under_rect.h * 0.5,
+        );
+        assert!(
+            !app.open,
+            "clicking outside the drawer panel must dismiss it"
+        );
+        assert_eq!(
+            app.underlying_clicks, 0,
+            "outside-click scrim must intercept click without triggering underlying buttons"
+        );
+
+        // 6. Stacked drawers: clicking outside closes only the topmost drawer first
+        app.open = true;
+        app.nested_open = true;
+        ctx.frame(&mut target, &mut app);
+        click_at(&mut ctx, &mut target, &mut app, 80.0, 300.0);
+        assert!(
+            !app.nested_open,
+            "topmost stacked drawer must close on outside click"
+        );
+        assert!(
+            app.open,
+            "lower drawer must stay open when topmost stacked drawer closes"
+        );
+        click_at(&mut ctx, &mut target, &mut app, 80.0, 300.0);
+        assert!(
+            !app.open,
+            "second outside click must close remaining drawer"
+        );
     }
 }

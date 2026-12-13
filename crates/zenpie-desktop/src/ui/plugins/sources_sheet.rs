@@ -186,7 +186,7 @@ impl ShellView {
         let mut pending_request: Option<(PluginDrawerRequest, Option<String>, bool)> = None;
         let mut validation_error: Option<String> = None;
 
-        let (_, panel_resp) = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
+        let drawer_out = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
             let close_resp = drawer_header_bar(
                 ui,
                 &p,
@@ -411,7 +411,10 @@ impl ShellView {
                                     });
                 });
         });
-        record_debug_bounds(self, "sources-drawer-panel", panel_resp.rect());
+        record_debug_bounds(self, "sources-drawer-panel", drawer_out.panel.rect());
+        if is_open && drawer_out.outside_clicked {
+            close_requested = true;
+        }
 
         if is_open
             && !self.palette_open

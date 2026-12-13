@@ -128,7 +128,7 @@ pub(super) fn render_agent_model_sheet(
         state.agent_name
     );
 
-    let _ = floating_page_drawer(ui, p, 0.0, 1.0, |ui| {
+    let drawer = floating_page_drawer(ui, p, 0.0, 1.0, |ui| {
         if render_drawer_header(ui, p, &title, &subtitle) {
             close_sheet = true;
         }
@@ -149,6 +149,9 @@ pub(super) fn render_agent_model_sheet(
                 }
             });
     });
+    if drawer.outside_clicked {
+        close_sheet = true;
+    }
 
     if let Some(choice) = picked_choice {
         let (next_policy, next_mp) = apply_agent_model_choice(

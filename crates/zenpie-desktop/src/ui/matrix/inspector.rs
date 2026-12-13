@@ -169,11 +169,11 @@ impl MatrixWorkbenchState {
         }
 
         let mut close_now = false;
-        floating_page_drawer(ui, &props.palette, 0.0, 1.0, |ui| {
+        let drawer = floating_page_drawer(ui, &props.palette, 0.0, 1.0, |ui| {
             close_now = self.render_inspector_contents(ui, props, effects);
         });
 
-        if close_now {
+        if close_now || drawer.outside_clicked {
             self.close_inspector();
         }
     }

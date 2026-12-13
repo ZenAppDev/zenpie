@@ -52,17 +52,7 @@ impl TestHarness {
         self.draw();
     }
 
-    fn click_bounds(&mut self, selector: &str) {
-        let rect = self
-            .shell
-            .plugin_debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing plugin_debug_bounds for `{selector}`"));
-        assert!(
-            rect.w > 0.0 && rect.h > 0.0,
-            "selector `{selector}` has zero size: {rect:?}"
-        );
-        let cx = rect.x + rect.w * 0.5;
-        let cy = rect.y + rect.h * 0.5;
+    fn click_at(&mut self, cx: f32, cy: f32) {
         self.ctx.input.pointer = Some((cx, cy));
         self.ctx.input.pressed = true;
         self.ctx.input.down = true;
@@ -72,6 +62,18 @@ impl TestHarness {
         self.ctx.input.released = true;
         self.ctx.frame(&mut self.target, &mut self.shell);
         self.draw();
+    }
+
+    fn click_bounds(&mut self, selector: &str) {
+        let rect = self
+            .shell
+            .plugin_debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing plugin_debug_bounds for `{selector}`"));
+        assert!(
+            rect.w > 0.0 && rect.h > 0.0,
+            "selector `{selector}` has zero size: {rect:?}"
+        );
+        self.click_at(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
     }
 }
 
@@ -504,6 +506,24 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
         h.shell.plugin_debug_bounds("inspector-panel").is_none(),
         "drawer must unmount completely when closed"
     );
+
+    // Clicking outside the drawer panel inside the workspace page also dismisses it
+    h.shell.open_plugin_inspector("router-core".into());
+    h.draw();
+    let reopened_panel = h
+        .shell
+        .plugin_debug_bounds("inspector-panel")
+        .expect("reopened inspector-panel");
+    h.click_at(
+        (reopened_panel.x - 40.0).max(list_after.x + 20.0),
+        reopened_panel.y + 80.0,
+    );
+    assert!(
+        h.shell.inspected_plugin_id().is_none(),
+        "clicking outside the inspector drawer must dismiss it"
+    );
+    assert!(h.shell.plugin_inspector_instance_id().is_none());
+    assert!(h.shell.plugin_debug_bounds("inspector-panel").is_none());
 
     // Navigating to another page also clears the retained inspector state
     h.shell.open_plugin_inspector("router-core".into());

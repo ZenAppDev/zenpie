@@ -201,7 +201,7 @@ fn render_sync_config_sheet(
     let mut test_clicked = false;
     let mut submit_cfg: Option<SyncConfigDto> = None;
 
-    let _ = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, "配置 GitHub 私有同步仓库", None).clicked() {
             close_now = true;
         }
@@ -437,7 +437,7 @@ fn render_sync_config_sheet(
             });
     });
 
-    if ctx.allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
         close_now = true;
     }
 
@@ -625,7 +625,7 @@ fn render_sync_snapshot_sheet(
     let mut import_clicked = false;
     let mut copy_clicked = false;
 
-    let _ = floating_page_drawer_sized(ui, p, 620.0, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer_sized(ui, p, 620.0, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, "离线配置导入 / 导出", None).clicked() {
             close_now = true;
         }
@@ -714,7 +714,7 @@ fn render_sync_snapshot_sheet(
             });
     });
 
-    if ctx.allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
         close_now = true;
     }
 
@@ -796,7 +796,7 @@ fn render_sync_conflict_sheet(
     let mut resolve_choice: Option<SyncResolutionChoice> = None;
     let mut close_now = false;
 
-    let _ = floating_page_drawer_sized(ui, p, 680.0, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer_sized(ui, p, 680.0, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, "配置冲突完整对比", None).clicked() {
             close_now = true;
         }
@@ -894,7 +894,7 @@ fn render_sync_conflict_sheet(
             });
     });
 
-    if ctx.allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
         close_now = true;
     }
     if let Some(choice) = resolve_choice

@@ -491,7 +491,7 @@ pub(super) fn render_peer_sheet(
     let mut close_now = false;
     let mut submit_cmd: Option<Command> = None;
 
-    let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, title, None).clicked() {
             close_now = true;
         }
@@ -639,7 +639,7 @@ pub(super) fn render_peer_sheet(
             });
     });
 
-    if allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
         close_now = true;
     }
     if let Some(cmd) = submit_cmd

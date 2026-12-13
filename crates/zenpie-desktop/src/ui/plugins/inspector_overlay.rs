@@ -130,7 +130,7 @@ impl ShellView {
         let mut close_requested = false;
         let mut host_action: Option<InspectorHostAction> = None;
 
-        let (_, panel_resp) = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
             if let Some(insp) = inspector_slot.as_mut() {
                 host_action = insp.render_panel(self, ui, clock_offset);
             } else if let Some(title) = &closing_title {
@@ -140,7 +140,10 @@ impl ShellView {
                 hairline_h(ui, &p);
             }
         });
-        record_debug_bounds(self, "inspector-panel", panel_resp.rect());
+        record_debug_bounds(self, "inspector-panel", drawer.panel.rect());
+        if is_open && drawer.outside_clicked {
+            close_requested = true;
+        }
 
         // Put inspector state back before handling close/navigation actions,
         // and surface any save/validation toast globally.
