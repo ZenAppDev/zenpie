@@ -269,8 +269,18 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string()),
             "sync.status" => super::sync::sync_status(&s)
+                .await
                 .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string()),
+            "sync.test" => {
+                let test_req: zenpie_api::SyncTestRequest =
+                    serde_json::from_value(req.get("request").cloned().unwrap_or(Value::Null))
+                        .unwrap_or_default();
+                super::sync::sync_test(&s, test_req)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
             "sync.config" => {
                 let cfg: zenpie_api::SyncConfigDto =
                     serde_json::from_value(req.get("config").cloned().unwrap_or(Value::Null))
@@ -280,6 +290,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     .map_err(|e| e.to_string())
             }
             "sync.fetch" => super::sync::sync_fetch(&s)
+                .await
                 .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string()),
             "sync.pull" => {

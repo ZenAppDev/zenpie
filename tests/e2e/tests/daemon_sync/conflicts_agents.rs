@@ -6,21 +6,25 @@ use serde_json::{Value, json};
 use zenpie_api::{SyncConfigDto, SyncConflictPolicy, SyncResolutionChoice};
 use zenpie_e2e::daemon::{Daemon, DaemonOptions};
 
-use crate::{init_bare_repo, read_bare_tree};
+use crate::{MockSyncRemote, activate_sync_plugin, install_sync_plugin};
 
 /// E2E-SYNC-004：三方哈希漂移并发冲突暂停、逐项裁决收敛，以及不同文件并发修改自动无冲突合并。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
+    install_sync_plugin(&home_a);
+    install_sync_plugin(&home_b);
     let daemon_a = Daemon::start(&home_a, &DaemonOptions::default());
     let daemon_b = Daemon::start(&home_b, &DaemonOptions::default());
     let admin_a = daemon_a.admin_client();
     let admin_b = daemon_b.admin_client();
+    activate_sync_plugin(&admin_a).await;
+    activate_sync_plugin(&admin_b).await;
 
     for (admin, name) in [(&admin_a, "dev-a"), (&admin_b, "dev-b")] {
         admin
@@ -176,11 +180,13 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_005_git_hook_hardening_and_agent_plan_only_boundary() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
+    install_sync_plugin(&home_a);
+    install_sync_plugin(&home_b);
     let hook_marker = tmp.path().join("hook-executed.txt");
 
     // 在设备 B 旁模拟原生 Agent 配置文件，验证同步拉取 Profile 绝不直接触碰
@@ -207,7 +213,10 @@ async fn e2e_sync_005_git_hook_hardening_and_agent_plan_only_boundary() {
 
     let daemon_a = Daemon::start(&home_a, &DaemonOptions::default());
     let daemon_b = Daemon::start(&home_b, &DaemonOptions::default());
+    let admin_a = daemon_a.admin_client();
     let admin_b = daemon_b.admin_client();
+    activate_sync_plugin(&admin_a).await;
+    activate_sync_plugin(&admin_b).await;
 
     // 通过 CLI `zenpie sync init` 初始化设备 A 并推送
     let (ok, out) = daemon_a.cli(&[
@@ -285,11 +294,13 @@ async fn e2e_sync_005_git_hook_hardening_and_agent_plan_only_boundary() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
+    install_sync_plugin(&home_a);
+    install_sync_plugin(&home_b);
 
     // 在设备 A 写入全局 config/AGENTS.md（带 Windows CRLF）与额外模板 config/agents-md/rust.md
     fs::create_dir_all(home_a.join("config/agents-md")).expect("mkdir agents-md");
@@ -314,6 +325,8 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     let daemon_b = Daemon::start(&home_b, &DaemonOptions::default());
     let admin_a = daemon_a.admin_client();
     let admin_b = daemon_b.admin_client();
+    activate_sync_plugin(&admin_a).await;
+    activate_sync_plugin(&admin_b).await;
 
     admin_a
         .put_sync_config(&SyncConfigDto {
@@ -334,7 +347,7 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     assert!(push_a.pushed);
     assert!(push_a.conflicts.is_empty());
 
-    let tree = read_bare_tree(&bare, "main");
+    let tree = remote.read_tree("main");
     let pushed_global = String::from_utf8(
         tree.get("local/agents-md/AGENTS.md")
             .expect("global AGENTS.md in bare repo")
@@ -519,15 +532,19 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
+    install_sync_plugin(&home_a);
+    install_sync_plugin(&home_b);
     let daemon_a = Daemon::start(&home_a, &DaemonOptions::default());
     let daemon_b = Daemon::start(&home_b, &DaemonOptions::default());
     let admin_a = daemon_a.admin_client();
     let admin_b = daemon_b.admin_client();
+    activate_sync_plugin(&admin_a).await;
+    activate_sync_plugin(&admin_b).await;
 
     for (admin, name) in [(&admin_a, "dev-a"), (&admin_b, "dev-b")] {
         admin
@@ -614,8 +631,8 @@ async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
         .expect("push a");
     assert!(push_a.pushed);
 
-    // 验证裸仓内已同步 skills-manifest.json 与技能文件，且排除了 .zenpie-managed.json 与无关插件
-    let tree = read_bare_tree(&bare, "main");
+    // 验证远端仓内已同步 skills-manifest.json 与技能文件，且排除了 .zenpie-managed.json 与无关插件
+    let tree = remote.read_tree("main");
     assert!(tree.contains_key("local/skills-manifest.json"));
     assert_eq!(
         tree.get("local/skills/my-workflow/SKILL.md")

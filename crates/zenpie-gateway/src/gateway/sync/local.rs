@@ -719,7 +719,11 @@ pub(super) fn remote_has_enabled_local_domain(
     })
 }
 
-pub(super) fn is_empty_default_local_file(rel: &str, bytes: &[u8]) -> bool {
+pub(super) fn is_empty_default_local_file(
+    rel: &str,
+    bytes: &[u8],
+    sync_plugin_id: Option<&str>,
+) -> bool {
     let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
         return false;
     };
@@ -781,8 +785,12 @@ pub(super) fn is_empty_default_local_file(rel: &str, bytes: &[u8]) -> bool {
             v.get("plugins")
                 .and_then(Value::as_array)
                 .is_none_or(|arr| {
-                    arr.iter()
-                        .all(|p| !p.get("active").and_then(Value::as_bool).unwrap_or(false))
+                    arr.iter().all(|p| {
+                        let active = p.get("active").and_then(Value::as_bool).unwrap_or(false);
+                        !active
+                            || sync_plugin_id
+                                .is_some_and(|sid| p.get("id").and_then(Value::as_str) == Some(sid))
+                    })
                 })
                 && empty_arr("agent_active")
         }
@@ -844,11 +852,12 @@ fn is_default_desktop_prefs(v: &Value) -> bool {
 pub(super) fn effective_base_hashes(
     state: &SyncState,
     local_files: &BTreeMap<String, Vec<u8>>,
+    sync_plugin_id: Option<&str>,
 ) -> BTreeMap<String, String> {
     let mut base = state.base_hashes.clone();
     if state.last_synced_commit.is_none() {
         for (rel, bytes) in local_files {
-            if !base.contains_key(rel) && is_empty_default_local_file(rel, bytes) {
+            if !base.contains_key(rel) && is_empty_default_local_file(rel, bytes, sync_plugin_id) {
                 base.insert(rel.clone(), sha256_hex(bytes));
             }
         }
@@ -922,6 +931,7 @@ pub(super) fn refresh_local_timestamps(
     state: &mut SyncState,
     local_files: &BTreeMap<String, Vec<u8>>,
     now: u64,
+    sync_plugin_id: Option<&str>,
 ) {
     let mut seen = BTreeSet::new();
     for (path, bytes) in local_files {
@@ -934,7 +944,7 @@ pub(super) fn refresh_local_timestamps(
         if prev != Some(&hash) {
             let is_initial_default = state.last_synced_commit.is_none()
                 && prev.is_none()
-                && is_empty_default_local_file(path, bytes);
+                && is_empty_default_local_file(path, bytes, sync_plugin_id);
             state.local_file_hashes.insert(path.clone(), hash);
             if is_initial_default {
                 state.local_file_updated_at.entry(path.clone()).or_insert(0);
@@ -1060,25 +1070,31 @@ mod tests {
 
     #[test]
     fn empty_default_local_files_cover_new_domains() {
-        assert!(is_empty_default_local_file(
+        let check = |p, b| is_empty_default_local_file(p, b, None);
+        assert!(check(
             "gateway/policy.json",
             br#"{"model_policy":{},"provider_web_search_modes":{},"schema_version":1,"web_search_mode":"auto"}"#
         ));
-        assert!(!is_empty_default_local_file(
+        assert!(!check(
             "gateway/policy.json",
             br#"{"model_policy":{"global_max_context_tokens":65536},"web_search_mode":"auto"}"#
         ));
-        assert!(is_empty_default_local_file(
+        assert!(check(
             "local/agent-sync-policies.json",
             br#"{"policies":{},"schema_version":1}"#
         ));
-        assert!(is_empty_default_local_file(
+        assert!(check(
             "local/skills-manifest.json",
             br#"{"schema_version":1,"skills_lock":{"schema_version":1,"skills":{}}}"#
         ));
-        assert!(is_empty_default_local_file(
+        assert!(check(
             "local/desktop-prefs.json",
             br#"{"theme_preset":"graphite_light","appearance_mode":"light","text_scale":1.0}"#
+        ));
+        assert!(is_empty_default_local_file(
+            "gateway/plugins-desired.json",
+            br#"{"plugins":[{"id":"tools-git-sync","active":true}],"agent_active":[]}"#,
+            Some("tools-git-sync")
         ));
     }
 }

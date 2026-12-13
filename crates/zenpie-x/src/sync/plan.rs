@@ -160,12 +160,81 @@ impl SyncConfig {
             let authority = after_scheme.split('/').next().unwrap_or_default();
             if authority.contains('@') {
                 return Err(SyncError::Invalid(
-                    "remote_url 严禁内联用户名或 PAT 令牌，请复用本机 Git 凭据、SSH 密钥或使用 ZENPIE_SYNC_GIT_TOKEN / .zenpie/data/sync-git.token".into(),
+                    "仓库地址严禁内联用户名或 PAT 令牌，请在同步设置中单独填写 GitHub 上传 Token（保存于 .zenpie/data/sync-git.token）".into(),
                 ));
             }
         }
         Ok(())
     }
+}
+
+/// 从 `owner/repo`、`https://github.com/owner/repo(.git)` 或 `git@github.com:owner/repo(.git)` 中解析 GitHub `(owner, repo)`。
+pub fn parse_github_owner_repo(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_part = if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("ssh://git@github.com/") {
+        rest
+    } else if let Some(rest) = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("https://www.github.com/"))
+        .or_else(|| trimmed.strip_prefix("github.com/"))
+    {
+        rest
+    } else if !trimmed.contains("://") && !trimmed.contains('@') {
+        trimmed
+    } else {
+        return None;
+    };
+
+    let clean = path_part.trim_matches('/');
+    let mut parts = clean.split('/');
+    let owner = parts.next()?.trim();
+    let repo_raw = parts.next()?.trim();
+    if parts.next().is_some() {
+        return None;
+    }
+    let repo = repo_raw.strip_suffix(".git").unwrap_or(repo_raw);
+    let owner_ok = !owner.is_empty()
+        && owner.len() <= 39
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let repo_ok = !repo.is_empty()
+        && repo.len() <= 100
+        && repo != "."
+        && repo != ".."
+        && !repo.contains("..")
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if owner_ok && repo_ok {
+        Some((owner.to_string(), repo.to_string()))
+    } else {
+        None
+    }
+}
+
+/// 将 GitHub 用户名与仓库名组合为规范短标识 `owner/repo`。
+pub fn format_github_owner_repo(owner: &str, repo: &str) -> Option<String> {
+    let o = owner.trim();
+    let r = repo.trim().strip_suffix(".git").unwrap_or(repo.trim());
+    if o.is_empty() && r.is_empty() {
+        return None;
+    }
+    if o.is_empty() {
+        return parse_github_owner_repo(r).map(|(po, pr)| format!("{po}/{pr}"));
+    }
+    if r.is_empty() {
+        return parse_github_owner_repo(o).map(|(po, pr)| format!("{po}/{pr}"));
+    }
+    parse_github_owner_repo(&format!("{o}/{r}")).map(|(po, pr)| format!("{po}/{pr}"))
 }
 
 /// 同步仓库根目录 `manifest.json`（13 规范 §3.1）。

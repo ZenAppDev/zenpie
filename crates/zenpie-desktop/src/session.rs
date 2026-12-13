@@ -26,8 +26,9 @@ use zenpie_api::{
     PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
     ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse,
     ReflectedToolInfo, RouterConfigDto, RouterStatus, Status as GatewayStatus, StatusView,
-    StorageStats, SyncConfigDto, SyncResolutionChoice, SyncStatus, UpdatePeerRequest,
-    UpdateProviderModelsSelectionRequest, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+    StorageStats, SyncConfigDto, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
+    UpdatePeerRequest, UpdateProviderModelsSelectionRequest, WebSearchMode, WebSearchPolicyDto,
+    ZoneProfile,
 };
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
@@ -385,6 +386,10 @@ pub(crate) enum Command {
         choice: SyncResolutionChoice,
     },
     SyncUpdateConfig(SyncConfigDto),
+    SyncTestConnection {
+        request: SyncTestRequest,
+        reply: tokio::sync::oneshot::Sender<Result<SyncTestResult, String>>,
+    },
     SyncExportSnapshot {
         include_secrets: bool,
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,

@@ -229,9 +229,15 @@ pub struct SyncConfigDto {
     /// 是否启用同步（默认 `false`）。
     #[serde(default)]
     pub enabled: bool,
-    /// 用户自有私有 Git 仓库 URL（SSH 或 HTTPS，严禁内联明文凭据）。
+    /// 用户自有私有仓库标识（推荐 `owner/repo`，兼容完整 GitHub URL，严禁内联明文凭据）。
     #[serde(default)]
     pub remote_url: String,
+    /// GitHub 用户名（写入时与 `github_repo` 优先组装为 `owner/repo`；读取时自动从 `remote_url` 拆出）。
+    #[serde(default)]
+    pub github_owner: String,
+    /// GitHub 私有仓库名（写入时与 `github_owner` 优先组装为 `owner/repo`；读取时自动从 `remote_url` 拆出）。
+    #[serde(default)]
+    pub github_repo: String,
     /// 同步分支（默认 `main`）。
     #[serde(default = "default_sync_branch")]
     pub branch: String,
@@ -274,6 +280,15 @@ pub struct SyncConfigDto {
     /// 只读展示：当前 `SyncKey` 的不可逆 16 位指纹。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_key_fingerprint: Option<String>,
+    /// 仅写入时可选传入：GitHub 上传 Token（PAT），保存于 `.zenpie/data/sync-git.token`（`0600`），服务端绝不回传。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_token: Option<String>,
+    /// 仅写入时可选传入：清除已保存的本机 GitHub 上传 Token。
+    #[serde(default)]
+    pub clear_git_token: bool,
+    /// 只读展示：本机是否已配置 GitHub 上传 Token。
+    #[serde(default)]
+    pub has_git_token: bool,
 }
 
 impl Default for SyncConfigDto {
@@ -281,6 +296,8 @@ impl Default for SyncConfigDto {
         Self {
             enabled: false,
             remote_url: String::new(),
+            github_owner: String::new(),
+            github_repo: String::new(),
             branch: default_sync_branch(),
             device_name: String::new(),
             sync_secrets: false,
@@ -295,6 +312,9 @@ impl Default for SyncConfigDto {
             generate_sync_key: false,
             has_sync_key: false,
             sync_key_fingerprint: None,
+            git_token: None,
+            clear_git_token: false,
+            has_git_token: false,
         }
     }
 }
@@ -349,12 +369,18 @@ pub struct SyncStatus {
     /// 是否已启用同步。
     #[serde(default)]
     pub enabled: bool,
-    /// 宿主机系统 `git` 是否可用。
+    /// 远程同步后端插件是否已启用（兼容旧字段名 `git_available`）。
     #[serde(default)]
     pub git_available: bool,
-    /// 系统 `git --version` 输出。
+    /// 远程同步后端展示名称或版本（兼容旧字段名 `git_version`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_version: Option<String>,
+    /// 当前生效的远程同步插件 ID（未安装/未启用时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_plugin_id: Option<String>,
+    /// 当前生效的远程同步插件展示名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_plugin_name: Option<String>,
     /// 当前生效配置快照。
     #[serde(default)]
     pub config: SyncConfigDto,
@@ -385,6 +411,52 @@ pub struct SyncStatus {
     /// 同步导入后待走 `SyncPlan` Diff 确认的本机 Agent id 列表。
     #[serde(default)]
     pub pending_sync_agents: Vec<String>,
+}
+
+/// `POST /api/v1/sync/test` 请求：测试远程同步仓库与 Token 连通性。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SyncTestRequest {
+    /// GitHub 用户名（可选，优先级高于 `remote_url`）。
+    #[serde(default)]
+    pub github_owner: String,
+    /// GitHub 私有仓库名（可选，优先级高于 `remote_url`）。
+    #[serde(default)]
+    pub github_repo: String,
+    /// 兼容完整 `owner/repo` 或 URL。
+    #[serde(default)]
+    pub remote_url: String,
+    /// 目标分支（默认 `main`）。
+    #[serde(default = "default_sync_branch")]
+    pub branch: String,
+    /// 可选临时覆盖的上传 Token（留空则使用本机已保存的 `.zenpie/data/sync-git.token`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_token: Option<String>,
+}
+
+/// `POST /api/v1/sync/test` 响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SyncTestResult {
+    /// 连通与私有仓库校验是否通过。
+    #[serde(default)]
+    pub ok: bool,
+    /// 执行本次检查的同步插件 ID。
+    #[serde(default)]
+    pub plugin_id: String,
+    /// 规范仓库标识（如 `owner/repo`）。
+    #[serde(default)]
+    pub slug: String,
+    /// 目标同步分支。
+    #[serde(default)]
+    pub branch: String,
+    /// 是否确认为私有仓库。
+    #[serde(default)]
+    pub private: bool,
+    /// 分支最新 commit SHA（空仓时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_commit: Option<String>,
+    /// 面向用户的中文结果说明。
+    #[serde(default)]
+    pub message: String,
 }
 
 /// 网关规范快照（`GET /api/v1/sync/export` 与 `POST /api/v1/sync/import`，严守单写者边界）。

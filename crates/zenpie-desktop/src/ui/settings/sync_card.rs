@@ -83,33 +83,36 @@ impl ShellView {
         let mut clear_generated_key = false;
         let mut goto_agents_md = false;
         let mut goto_plugins = false;
+        let mut goto_sync_plugin = false;
         let mut goto_agents = false;
         let mut sync_cmd: Option<Command> = None;
 
         tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
             // Card header
-            let git_desc = if sync.git_available {
-                sync.git_version
+            let plugin_ready = sync.git_available;
+            let plugin_desc = if plugin_ready {
+                sync.sync_plugin_name
                     .clone()
-                    .unwrap_or_else(|| "Git 已就绪".into())
+                    .or_else(|| sync.git_version.clone())
+                    .unwrap_or_else(|| "同步插件已就绪".into())
             } else {
-                "未安装 Git".into()
+                "未安装同步插件".into()
             };
             section_heading(
                 ui,
                 &p,
                 IconName::GitBranch,
-                "多设备配置同步（私有 Git 仓库）",
+                "多设备配置同步（私有仓库插件）",
                 |ui| {
                     status_pill(
                         ui,
                         &p,
-                        if sync.git_available {
+                        if plugin_ready {
                             Status::Ok
                         } else {
                             Status::Warn
                         },
-                        &git_desc,
+                        &plugin_desc,
                     );
                     if ui
                         .button(if sync.config.remote_url.is_empty() {
@@ -124,6 +127,29 @@ impl ShellView {
                     }
                 },
             );
+
+            if !plugin_ready {
+                ui.row()
+                    .w_fill()
+                    .p(12.0)
+                    .rounded(size::CARD_RADIUS)
+                    .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.warn,
+                            "远程备份与同步已迁移至插件，零系统 Git / Windows DLL 依赖。请前往「插件管理 → 实用工具」安装并启用同步插件（离线导入 / 导出不受影响）。",
+                        )
+                        .w_fill();
+                        if ui.button("前往安装插件").outline().clicked() {
+                            goto_sync_plugin = true;
+                        }
+                    });
+            }
 
             // Summary rows
             self.render_sync_summary_rows(ui, &sync, hide);
@@ -477,16 +503,36 @@ impl ShellView {
                 .items_center()
                 .gap(8.0)
                 .children(|ui| {
-                    if ui.button("检查仓库更新").outline().clicked() {
+                    if ui
+                        .button("检查仓库更新")
+                        .outline()
+                        .disabled(!plugin_ready)
+                        .clicked()
+                    {
                         sync_cmd = Some(Command::SyncFetch);
                     }
-                    if ui.button("预览拉取").outline().clicked() {
+                    if ui
+                        .button("预览拉取")
+                        .outline()
+                        .disabled(!plugin_ready)
+                        .clicked()
+                    {
                         sync_cmd = Some(Command::SyncPull { apply: false });
                     }
-                    if ui.button("拉取并应用").outline().clicked() {
+                    if ui
+                        .button("拉取并应用")
+                        .outline()
+                        .disabled(!plugin_ready)
+                        .clicked()
+                    {
                         sync_cmd = Some(Command::SyncPull { apply: true });
                     }
-                    if ui.button("推送本机变更").primary().clicked() {
+                    if ui
+                        .button("推送本机变更")
+                        .primary()
+                        .disabled(!plugin_ready)
+                        .clicked()
+                    {
                         sync_cmd = Some(Command::SyncPush { message: None });
                     }
                     if ui
@@ -526,6 +572,8 @@ impl ShellView {
         }
         if goto_agents_md {
             self.goto(PageId::GlobalRules);
+        } else if goto_sync_plugin {
+            self.open_plugins(PluginSection::Marketplace, PluginCategory::Tools);
         } else if goto_plugins {
             self.open_plugins(PluginSection::Marketplace, PluginCategory::All);
         } else if goto_agents {
@@ -543,21 +591,23 @@ impl ShellView {
         let remote_desc = if sync.config.remote_url.is_empty() {
             "尚未绑定私有仓库".into()
         } else {
-            format!(
-                "{} ({})",
-                mask_account(&sync.config.remote_url, hide),
-                sync.config.branch
-            )
+            let slug =
+                if !sync.config.github_owner.is_empty() && !sync.config.github_repo.is_empty() {
+                    format!("{}/{}", sync.config.github_owner, sync.config.github_repo)
+                } else {
+                    sync.config.remote_url.clone()
+                };
+            format!("{} ({})", mask_account(&slug, hide), sync.config.branch)
+        };
+        let token_desc = if sync.config.has_git_token {
+            "Token 已保存"
+        } else {
+            "未填写 Token"
         };
         let device_desc = if sync.config.device_name.trim().is_empty() {
             "自动使用本机名称".into()
         } else {
             mask_account(&sync.config.device_name, hide)
-        };
-        let proxy_desc = match sync.config.proxy.trim() {
-            "" | "inherit" => "跟随全局网络设置".to_string(),
-            "direct" => "直连网络".to_string(),
-            other => mask_account(other, hide),
         };
         let auto_fetch_desc = if sync.config.auto_fetch_interval_mins == 0 {
             "手动触发".to_string()
@@ -582,7 +632,12 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "私有仓库与分支");
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "GitHub 私有仓库与分支",
+                    );
                     truncating_mono_chip(ui, &p, &remote_desc);
                 });
             ui.row()
@@ -595,14 +650,14 @@ impl ShellView {
                         ui,
                         type_scale::SUB,
                         p.text_secondary,
-                        "电脑名称 · 网络 · 检查频率",
+                        "电脑名称 · 凭据 · 检查频率",
                     );
                     label(
                         ui,
                         type_scale::SUB,
                         p.text_secondary,
                         format!(
-                            "{device_desc} · {proxy_desc} · {auto_fetch_desc} · {conflict_desc}"
+                            "{device_desc} · {token_desc} · {auto_fetch_desc} · {conflict_desc}"
                         ),
                     );
                 });

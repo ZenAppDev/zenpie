@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -19,7 +18,7 @@ use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};
 use zenpie_host::{Candidate, Slot, TrustLedger, digest_dir, scan_root};
 use zenpie_x::sync::SyncManifest;
 
-use crate::{init_bare_repo, read_bare_tree};
+use crate::{MockSyncRemote, activate_sync_plugin, install_sync_plugin};
 
 fn install_local_agent(home: &Path, id: &str) {
     let plugins_dir = home.join("data/plugins");
@@ -51,33 +50,17 @@ fn trust_local_agent(home: &Path, id: &str) {
     fs::write(&ledger_path, ledger.to_toml().expect("ledger toml")).expect("write agent ledger");
 }
 
-fn git_rev_count(bare: &Path, branch: &str) -> u64 {
-    let out = Command::new("git")
-        .args([
-            "--git-dir",
-            bare.to_str().expect("bare"),
-            "rev-list",
-            "--count",
-            branch,
-        ])
-        .output()
-        .expect("git rev-list");
-    assert!(out.status.success());
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse::<u64>()
-        .expect("count")
-}
-
 /// E2E-SYNC-008：全量一键如初恢复、受管信任防绕过、`LatestWins` 自动收敛与零变更幂等不提交。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
+    install_sync_plugin(&home_a);
+    install_sync_plugin(&home_b);
 
     // 预置本机 Agent 插件：B 仅信任 agent-claude，未信任 agent-untrusted
     install_local_agent(&home_a, "agent-claude");
@@ -196,6 +179,8 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     );
     let admin_a = daemon_a.admin_client();
     let admin_b = daemon_b.admin_client();
+    activate_sync_plugin(&admin_a).await;
+    activate_sync_plugin(&admin_b).await;
 
     // 在 A 上配置一等 Router、ModelPolicy、WebSearchPolicy、ModelVisibility 与 KeyPool
     admin_a
@@ -285,7 +270,7 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     assert!(push_a.pushed);
 
     // 验证裸仓中包含所有新域文件且无窗口坐标
-    let tree = read_bare_tree(&bare, "main");
+    let tree = remote.read_tree("main");
     assert!(tree.contains_key("gateway/router.json"));
     assert!(tree.contains_key("gateway/policy.json"));
     assert!(tree.contains_key("gateway/providers.json"));
@@ -405,7 +390,7 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     assert_eq!(b_desktop["window"]["maximized"], false);
 
     // 3) 验证无变更时 pushed == false 且零新增 commit
-    let commits_before = git_rev_count(&bare, "main");
+    let commits_before = remote.commit_count("main");
     let noop_a = admin_a.sync_push(Some("noop a")).await.expect("noop a");
     let noop_b = admin_b.sync_push(Some("noop b")).await.expect("noop b");
     assert!(
@@ -418,7 +403,7 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
         "noop_b pushed_files: {:?}",
         noop_b.pushed_files
     );
-    assert_eq!(git_rev_count(&bare, "main"), commits_before);
+    assert_eq!(remote.commit_count("main"), commits_before);
 
     // 4) 验证 LatestWins 自动收敛（先 A 后 B -> B 胜出；先 B 后 A -> A 胜出）以及未变文件时间戳不刷新
     let manifest_before: SyncManifest =
@@ -443,7 +428,7 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
             .pushed
     );
 
-    let tree_after_a = read_bare_tree(&bare, "main");
+    let tree_after_a = remote.read_tree("main");
     let manifest_after_a: SyncManifest =
         serde_json::from_slice(&tree_after_a["manifest.json"]).expect("manifest after a");
     assert_eq!(
@@ -530,11 +515,13 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
+    install_sync_plugin(&home_a);
+    install_sync_plugin(&home_b);
     fs::create_dir_all(home_a.join("data")).expect("mkdir a data");
     fs::create_dir_all(home_b.join("data")).expect("mkdir b data");
 
@@ -572,6 +559,8 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
     );
     let admin_a = daemon_a.admin_client();
     let admin_b = daemon_b.admin_client();
+    activate_sync_plugin(&admin_a).await;
+    activate_sync_plugin(&admin_b).await;
 
     // 在 A 上注册联邦对等节点（含 api_key）
     admin_a
@@ -614,7 +603,7 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
     );
 
     // 审计裸仓：绝不泄露明文 admin_key / api_key
-    let tree = read_bare_tree(&bare, "main");
+    let tree = remote.read_tree("main");
     assert!(tree.contains_key("gateway/peers-template.json"));
     assert!(tree.contains_key("local/desktop-nodes.json"));
     assert!(tree.contains_key("secrets/secrets.enc.json"));

@@ -1,20 +1,19 @@
-//! Layer B/C（`daemon` + `sync`）：私有 Git 仓库跨设备配置与四维 Profile 安全同步端到端验收
-//! （`docs/architecture/13-cross-device-sync.md` §9、`docs/architecture/06-e2e-testing.md` `E2E-ECO-002`）。
+//! Layer B/C（`daemon` + `sync`）：插件化私有仓库跨设备配置与四维 Profile 安全同步端到端验收
+//! （`docs/architecture/13-cross-device-sync.md`、`docs/architecture/06-e2e-testing.md` `E2E-ECO-002`）。
 //!
-//! 全部使用 `TempDir` 内 `git init --bare` 本地裸仓模拟私有远端 + 独立多台真实 `zenpie serve` 进程：
-//! 100% 离线、零公网依赖、零共享状态。
+//! 全部使用本地内存 HTTP Mock 远端仓 + 真实 `Slot::Tools` Wasm 同步夹具插件 + 独立多台真实 `zenpie serve` 进程：
+//! 100% 离线、零外部 `git` CLI 依赖、零公网依赖、零共享状态。
 
 #![forbid(unsafe_code)]
 
 mod daemon_sync {
     mod conflicts_agents;
+    pub(crate) mod mock_remote;
     mod restore_latest_wins;
 }
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -27,58 +26,12 @@ use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_ADMIN_KEY};
 use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};
 use zenpie_host::{Activation, Slot};
 use zenpie_x::sync::{
-    GitRunner, PathContext, SecretsEnvelope, SyncKey, resolve_value_paths, sanitize_value_paths,
+    PathContext, SecretsEnvelope, SyncKey, resolve_value_paths, sanitize_value_paths,
 };
 
-pub(crate) fn init_bare_repo(path: &Path) -> String {
-    fs::create_dir_all(path).expect("mkdir bare");
-    let out = Command::new("git")
-        .args(["init", "--bare", path.to_str().expect("path")])
-        .output()
-        .expect("git init --bare");
-    assert!(
-        out.status.success(),
-        "git init --bare 失败：{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    path.to_str().expect("bare str").to_string()
-}
-
-pub(crate) fn read_bare_tree(bare: &Path, branch: &str) -> BTreeMap<String, Vec<u8>> {
-    let list_out = Command::new("git")
-        .args([
-            "--git-dir",
-            bare.to_str().expect("bare"),
-            "ls-tree",
-            "-r",
-            "-z",
-            "--name-only",
-            branch,
-        ])
-        .output()
-        .expect("ls-tree");
-    assert!(
-        list_out.status.success(),
-        "ls-tree 失败：{}",
-        String::from_utf8_lossy(&list_out.stderr)
-    );
-    let mut map = BTreeMap::new();
-    for raw in list_out.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-        let rel = String::from_utf8_lossy(raw).into_owned();
-        let show = Command::new("git")
-            .args([
-                "--git-dir",
-                bare.to_str().expect("bare"),
-                "show",
-                &format!("{branch}:{rel}"),
-            ])
-            .output()
-            .expect("git show");
-        assert!(show.status.success());
-        map.insert(rel, show.stdout);
-    }
-    map
-}
+pub(crate) use self::daemon_sync::mock_remote::{
+    MockSyncRemote, activate_sync_plugin, install_sync_plugin,
+};
 
 fn install_guest(home: &Path, id: &str, slot: Slot) {
     let plugins_dir = home.join("data/plugins");
@@ -106,11 +59,13 @@ async fn activate_plugin(admin: &AdminClient, id: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
+    install_sync_plugin(&home_a);
+    install_sync_plugin(&home_b);
     install_guest(&home_a, "sync-router", Slot::Router);
     install_guest(&home_a, "middleware-guard", Slot::Middleware);
     install_guest(&home_a, "observer-audit", Slot::Observer);
@@ -156,6 +111,8 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     );
     let admin_a = daemon_a.admin_client();
     let admin_b = daemon_b.admin_client();
+    activate_sync_plugin(&admin_a).await;
+    activate_sync_plugin(&admin_b).await;
 
     let status_a = admin_a.status().await.expect("status a");
     let status_b = admin_b.status().await.expect("status b");
@@ -232,8 +189,8 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     assert!(push_res.pushed);
     assert!(push_res.conflicts.is_empty());
 
-    // 审计裸仓内容：严禁包含硬排除敏感资产与窗口坐标
-    let tree = read_bare_tree(&bare, "main");
+    // 审计远端仓内容：严禁包含硬排除敏感资产与窗口坐标
+    let tree = remote.read_tree("main");
     assert!(tree.contains_key("manifest.json"));
     assert!(tree.contains_key("gateway/router.json"));
     assert!(tree.contains_key("gateway/mcp.json"));
@@ -342,11 +299,13 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
+    install_sync_plugin(&home_a);
+    install_sync_plugin(&home_b);
     let daemon_a = Daemon::start(
         &home_a,
         &DaemonOptions {
@@ -363,6 +322,8 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
     );
     let admin_a = daemon_a.admin_client();
     let admin_b = daemon_b.admin_client();
+    activate_sync_plugin(&admin_a).await;
+    activate_sync_plugin(&admin_b).await;
 
     admin_a
         .add_pool_key(
@@ -404,7 +365,7 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
         .await
         .expect("cfg a off");
     admin_a.sync_push(Some("no secrets")).await.expect("push 1");
-    let tree1 = read_bare_tree(&bare, "main");
+    let tree1 = remote.read_tree("main");
     assert!(!tree1.contains_key("secrets/secrets.enc.json"));
     for bytes in tree1.values() {
         let s = String::from_utf8_lossy(bytes);
@@ -433,7 +394,7 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
         .await
         .expect("push 2");
 
-    let tree2 = read_bare_tree(&bare, "main");
+    let tree2 = remote.read_tree("main");
     let sec_text =
         String::from_utf8(tree2["secrets/secrets.enc.json"].clone()).expect("utf8 secrets");
     assert!(sec_text.contains("enc:sync:v1:"));
@@ -453,24 +414,11 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
         .await
         .expect("push 3");
     assert!(push3.pushed);
-    let diff_out = Command::new("git")
-        .args([
-            "--git-dir",
-            bare.to_str().expect("bare"),
-            "diff",
-            "--unified=0",
-            "main~1",
-            "main",
-            "--",
-            "secrets/secrets.enc.json",
-        ])
-        .output()
-        .expect("git diff");
-    assert!(diff_out.status.success());
-    assert!(
-        diff_out.stdout.is_empty(),
-        "未变密钥连续两次推送必须对 secrets.enc.json 产生 0 行 Git Diff，实际：\n{}",
-        String::from_utf8_lossy(&diff_out.stdout)
+    let tree3 = remote.read_tree("main");
+    assert_eq!(
+        tree3.get("secrets/secrets.enc.json"),
+        tree2.get("secrets/secrets.enc.json"),
+        "未变密钥连续两次推送必须对 secrets.enc.json 产生 0 字节差异"
     );
 
     // 4) 设备 B 录入错误 SyncKey：严格 fail-closed 拒绝导入，保留本机既有凭据不被清空
@@ -558,17 +506,8 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
     assert!(!b_disk.contains("sk-e2ee-secret-0001"));
     assert!(!b_disk.contains("enc:sync:v1:"));
 
-    // 6) 攻击者篡改/置换裸仓中两条密文的条目路径（AAD 不匹配），设备 B 拉取必须 fail-closed 拒绝
-    let tamper_dir = tmp.path().join("tamper");
-    let runner = GitRunner::new(tmp.path().join("tamper-hooks"), "direct").expect("runner");
-    runner
-        .ensure_worktree(&tamper_dir, &remote_url, "main")
-        .expect("wt");
-    let head = runner
-        .fetch(&tamper_dir, "main")
-        .expect("fetch")
-        .expect("head");
-    let mut tampered_tree = runner.read_tree(&tamper_dir, &head).expect("read");
+    // 6) 攻击者篡改/置换远端仓中两条密文的条目路径（AAD 不匹配），设备 B 拉取必须 fail-closed 拒绝
+    let mut tampered_tree = remote.read_tree("main");
     let mut env: SecretsEnvelope =
         serde_json::from_slice(&tampered_tree["secrets/secrets.enc.json"]).expect("env");
     let v1 = env.entries["keypools/provider-std/openai/key-1"].clone();
@@ -581,16 +520,7 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
         "secrets/secrets.enc.json".into(),
         serde_json::to_vec_pretty(&env).expect("ser"),
     );
-    runner
-        .commit_and_push(
-            &tamper_dir,
-            "main",
-            Some(&head),
-            &tampered_tree,
-            &[],
-            "swap aad",
-        )
-        .expect("push tamper");
+    remote.push_direct("main", tampered_tree);
     assert!(
         admin_b.sync_pull(true).await.is_err(),
         "置换密文条目路径导致 AAD 不匹配必须 fail-closed 拦截"
@@ -640,9 +570,10 @@ async fn e2e_sync_003_cross_os_path_decoupling_and_unmapped_rejection() {
 
     // 2) 真实守护进程导出含未映射原始绝对路径的 Project Profile 时必须 fail-closed 拒绝
     let tmp = tempfile::tempdir().expect("tmp");
-    let bare = tmp.path().join("remote.git");
-    let remote_url = init_bare_repo(&bare);
+    let remote = MockSyncRemote::start().await;
+    let remote_url = remote.url();
     let home = tmp.path().join("dev-path");
+    install_sync_plugin(&home);
     fs::create_dir_all(home.join("config/profiles/projects")).expect("mkdir");
     fs::write(
         home.join("config/profiles/projects/bad.json"),
@@ -656,6 +587,7 @@ async fn e2e_sync_003_cross_os_path_decoupling_and_unmapped_rejection() {
 
     let daemon = Daemon::start(&home, &DaemonOptions::default());
     let admin = daemon.admin_client();
+    activate_sync_plugin(&admin).await;
     admin
         .put_sync_config(&SyncConfigDto {
             enabled: true,

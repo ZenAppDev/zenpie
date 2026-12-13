@@ -9,7 +9,8 @@ use zenpie_api::{
     RollbackResult, RouterStatus, SourceInfo, SourcesList, StorageStats, SyncConfigDto,
     SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
     SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
-    SyncStatus, UpdatePeerRequest, UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
+    SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest,
+    UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
 };
 
 use super::{AdminClient, ClientError, encode_query};
@@ -282,12 +283,17 @@ impl AdminClient {
         self.get(paths::SYNC_STATUS).await
     }
 
-    /// 更新跨设备同步配置（可同时录入或生成 `SyncKey`）。
+    /// 更新跨设备同步配置（可同时录入或生成 `SyncKey` 以及保存 GitHub 上传 Token）。
     pub async fn put_sync_config(
         &self,
         cfg: &SyncConfigDto,
     ) -> Result<SyncConfigUpdateResponse, ClientError> {
         self.put(paths::SYNC_CONFIG, cfg).await
+    }
+
+    /// 测试远程同步私有仓库与上传 Token 连通性。
+    pub async fn sync_test(&self, req: &SyncTestRequest) -> Result<SyncTestResult, ClientError> {
+        self.post(paths::SYNC_TEST, req).await
     }
 
     /// 从网关导出规范 `gateway/*` 快照（单写者边界）。

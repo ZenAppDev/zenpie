@@ -166,6 +166,8 @@ pub mod paths {
     pub const SYNC_STATUS: &str = "/api/v1/sync/status";
     /// 跨设备同步配置读写（13 规范 §8.2）。
     pub const SYNC_CONFIG: &str = "/api/v1/sync/config";
+    /// 测试远程同步仓库与上传 Token 连通性。
+    pub const SYNC_TEST: &str = "/api/v1/sync/test";
     /// 网关规范快照导出（单写者边界，13 规范 §2 / §8.2）。
     pub const SYNC_EXPORT: &str = "/api/v1/sync/export";
     /// 网关规范快照导入（单写者边界，13 规范 §2 / §8.2）。
