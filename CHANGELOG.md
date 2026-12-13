@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.6-rc.5] - 2026-12-13
+
 ### Added
 
 - **多设备远程备份同步插件化与极简 GitHub 配置**：将远程备份传输与三方合并规划从内核解耦至外部 `Slot::Tools` 插件（官方 `tools-git-sync` 通过纯 HTTPS GitHub REST API 读写个人私有仓库，并承接 `sync-normalize-target` 与 `sync-plan-merge` 哈希级合并规划），网关通过 `ui-decl#invoke-action` 动态发现活跃同步后端（零插件 ID 硬编码），同时严守 `SyncLock` / `SyncKey` / `SecretsEnvelope` 与硬排除规则留在内核；新增 `POST /api/v1/sync/test` 连通性与私有仓库校验接口，桌面端「设置 → 多设备同步」改用「GitHub 用户名 + 私有仓库名 + 上传 Token（PAT）」简洁表单并内置「测试连接」与一键安装插件引导，CLI `zenpie sync init` 支持 `--url` / `--owner` / `--repo` / `--token` 与 `zenpie sync test`。
@@ -112,7 +114,8 @@
 - **全栈密码学与日志依赖瘦身**：核心、宿主与网关全栈保持零 C 编译（ADR-0012）；密码学原语统一收敛至 `graviola`（`zenpie-x::crypto`），以纯 `std` 按日滚动后台写盘器与 `tracing_subscriber::filter::Targets` 替代 `tracing-appender` 与正则过滤，桥接运行时日志至桌面实时流，并移除 `serde-saphyr`、`anyhow` 等单点依赖。
 - **模块化拆分与永久质量门禁**：全仓代码按职责拆分为内聚子模块，并在 `[workspace.lints]` 与 `zenpie-deps-guard` 启用永久门禁：`dead_code = "deny"`、`mod_module_files = "deny"`、`unused_dependencies = "warn"`、零 `mod.rs`、零 `allow(...)` 属性以及单文本文件 `<= 1100` 行硬上限。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6-rc.5...HEAD
+[0.0.6-rc.5]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6-rc.4...v0.0.6-rc.5
 [0.0.5]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/ZenAppDev/zenpie/compare/v0.0.2...v0.0.3
