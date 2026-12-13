@@ -129,5 +129,3 @@
 - [architecture/12-protocol-translation.md](architecture/12-protocol-translation.md)
 
 <!-- docstrata:end -->
-
-

@@ -22,5 +22,3 @@
 - [ADR-0025](0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md) Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · 别名 ADR-0007 · `docs/architecture/11-cross-device-sync.md` +3 · 重查：GitHub Git Data API cannot carry the needed sync semantics, or the plugin sandbox gains unrestricted outbound network access
 
 <!-- docstrata:end -->
-
-

@@ -70,6 +70,3 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0025 Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · `docs/architecture/11-cross-device-sync.md` +3
 
 <!-- docstrata:end -->
-
-
-
