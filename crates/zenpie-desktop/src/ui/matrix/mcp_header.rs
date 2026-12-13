@@ -1,0 +1,384 @@
+//! MCPs 页顶部三段式头部布局（参照插件管理页 `ui/plugins.rs` 的头部层级与视觉规范）：
+//! - 标题行：`H1("MCPs")` + 刷新图标按钮 + 副标题；右侧同步状态与 `+ 手动添加 / 粘贴导入`
+//! - Row 1：主切换分段器（`已添加 (N)` | `MCP市场`）+「管理市场源」文字链；右侧固定宽度搜索框
+//! - Row 2：`rounded_full()` 筛选胶囊条（`已添加` 展示状态筛选，`MCP市场` 展示动态分类）
+
+use std::time::{Duration, Instant};
+
+use cpui::Ui;
+use cpui_icons::IconName;
+
+use super::app_grid::{DisplayGridRow, GRID_PAGE_PX};
+use super::{MatrixPageTab, MatrixWorkbenchState, WorkbenchProps};
+use crate::matrix::paste::looks_like_paste_shortcut;
+use crate::matrix::{Capability, MatrixFilter};
+use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::{
+    c, label, pointer_on_hover, segmented_control, state_layer_hover, weight,
+};
+use crate::ui::hub_drawer::format_synced_ago;
+
+pub(super) struct McpHeaderActions {
+    pub(super) open_paste: Option<Option<String>>,
+    pub(super) trigger_refresh: bool,
+}
+
+fn render_full_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) -> bool {
+    let hover_bg = state_layer_hover(p, false);
+    let (_, resp) = ui
+        .row()
+        .h(32.0)
+        .px(12.0)
+        .rounded_full()
+        .bg(c(if active {
+            p.primary_container
+        } else {
+            p.surface_container
+        }))
+        .border(
+            1.0,
+            c(if active {
+                p.primary_container
+            } else {
+                p.hairline
+            }),
+        )
+        .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+        .items_center()
+        .children_with_response(|ui| {
+            label(
+                ui,
+                type_scale::SUB,
+                if active {
+                    p.on_primary_container
+                } else {
+                    p.text_secondary
+                },
+                text,
+            )
+            .font_weight(weight(if active { 600 } else { 500 }))
+            .truncate();
+        });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
+
+impl MatrixWorkbenchState {
+    /// 渲染与插件管理页结构对齐的 MCPs 页三段式头部。
+    pub(super) fn render_mcp_page_header(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+        assigned_rows: &[DisplayGridRow],
+    ) -> McpHeaderActions {
+        let p = props.palette;
+        let active_tab = self.active_tab(Capability::Mcp);
+        let entry_count = props.rows.len();
+        let meta = &props.mcp_curated_meta;
+
+        if self.mcp_directory.source_id.is_empty() {
+            self.mcp_directory.source_id = "all".into();
+        }
+        if self.mcp_directory.category_code.is_empty()
+            || !meta.has_category(&self.mcp_directory.category_code)
+        {
+            self.mcp_directory.category_code = "all".into();
+        }
+        let active_source = meta.find_source(&self.mcp_directory.source_id);
+
+        let sync_status = if self.mcp_directory.loading {
+            Some("正在同步市场目录…".to_string())
+        } else {
+            self.mcp_directory.page.fetched_at.map(|_| {
+                let ago = format_synced_ago(self.mcp_directory.page.fetched_at);
+                if self.mcp_directory.page.offline {
+                    format!("离线缓存 · {ago}")
+                } else {
+                    ago
+                }
+            })
+        };
+
+        let mut actions = McpHeaderActions {
+            open_paste: None,
+            trigger_refresh: false,
+        };
+        let mut next_tab: Option<MatrixPageTab> = None;
+        let mut open_sources = false;
+
+        ui.column()
+            .w_fill()
+            .pt(size::CONTENT_PAD.0)
+            .px(GRID_PAGE_PX)
+            .pb(12.0)
+            .gap(12.0)
+            .children(|ui| {
+                // 主标题栏：标题旁提供刷新图标按钮，右侧展示同步状态与主添加入口
+                ui.row()
+                    .w_fill()
+                    .pb(6.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(16.0)
+                    .children(|ui| {
+                        ui.column().w_fill().gap(3.0).children(|ui| {
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::H1,
+                                    p.text_primary,
+                                    Capability::Mcp.page_title(),
+                                );
+                                let refresh_resp = ui
+                                    .button("刷新 MCP 目录")
+                                    .icon(IconName::Refresh)
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip("刷新 MCP 市场目录")
+                                    .disabled(self.mcp_directory.loading)
+                                    .response();
+                                if refresh_resp.clicked() {
+                                    actions.trigger_refresh = true;
+                                }
+                            });
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "管理已添加的 MCP 服务与 AI 工具分配，或从 MCP 市场发现并一键接入",
+                            );
+                        });
+                        ui.row().items_center().gap(10.0).children(|ui| {
+                            if let Some(note) = &sync_status {
+                                label(ui, type_scale::SUB, p.text_secondary, note);
+                            }
+                            if ui.button("+ 手动添加 / 粘贴导入").primary().clicked() {
+                                actions.open_paste = Some(None);
+                            }
+                        });
+                    });
+
+                // Row 1: 主分段切换 + 「管理市场源」文字链 + 右侧独立搜索框
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| {
+                        ui.row().items_center().gap(12.0).children(|ui| {
+                            let tab_opts =
+                                [format!("已添加 ({entry_count})"), "MCP市场".to_string()];
+                            if let Some(idx) = segmented_control(
+                                ui,
+                                &p,
+                                &tab_opts,
+                                usize::from(active_tab == MatrixPageTab::Directory),
+                            ) {
+                                next_tab = Some(if idx == 1 {
+                                    MatrixPageTab::Directory
+                                } else {
+                                    MatrixPageTab::Assigned
+                                });
+                            }
+
+                            let hover_bg = state_layer_hover(&p, false);
+                            let (_, manage_resp) = ui
+                                .row()
+                                .items_center()
+                                .px(8.0)
+                                .py(4.0)
+                                .rounded(size::COMPACT_CONTROL_RADIUS)
+                                .hover(|s| s.bg(hover_bg))
+                                .children_with_response(|ui| {
+                                    label(ui, type_scale::SUB, p.accent_text(), "管理市场源");
+                                });
+                            pointer_on_hover(ui, &manage_resp);
+                            if manage_resp.clicked() {
+                                open_sources = true;
+                            }
+                        });
+
+                        ui.row()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(10.0)
+                            .children(|ui| match active_tab {
+                                MatrixPageTab::Assigned => {
+                                    let paste_detected = props.plugin_ui.is_some()
+                                        && looks_like_paste_shortcut(
+                                            &self.mcp_query,
+                                            Capability::Mcp,
+                                        );
+                                    if paste_detected
+                                        && ui
+                                            .button("识别到可导入地址 · 立即导入")
+                                            .primary()
+                                            .clicked()
+                                    {
+                                        let prefill = self.mcp_query.clone();
+                                        self.mcp_query.clear();
+                                        actions.open_paste = Some(Some(prefill));
+                                    }
+                                    ui.key("mcp-search-bar-assigned", |ui| {
+                                        ui.row()
+                                            .w(296.0)
+                                            .min_w(180.0)
+                                            .items_center()
+                                            .gap(4.0)
+                                            .children(|ui| {
+                                                ui.text_input(&mut self.mcp_query)
+                                                    .placeholder("搜索已添加的 MCPs、名称或地址…")
+                                                    .icon(IconName::Search)
+                                                    .clearable()
+                                                    .w_fill();
+                                            });
+                                    });
+                                }
+                                MatrixPageTab::Directory => {
+                                    let paste_detected = props.plugin_ui.is_some()
+                                        && looks_like_paste_shortcut(
+                                            &self.mcp_directory.query,
+                                            Capability::Mcp,
+                                        );
+                                    if paste_detected
+                                        && ui
+                                            .button("识别到粘贴地址 · 一键导入")
+                                            .primary()
+                                            .clicked()
+                                    {
+                                        let prefill = self.mcp_directory.query.clone();
+                                        self.mcp_directory.query.clear();
+                                        actions.open_paste = Some(Some(prefill));
+                                    }
+                                    ui.key("mcp-search-bar-directory", |ui| {
+                                        ui.row()
+                                            .w(296.0)
+                                            .min_w(180.0)
+                                            .items_center()
+                                            .gap(4.0)
+                                            .children(|ui| {
+                                                let resp = ui
+                                                    .text_input(&mut self.mcp_directory.query)
+                                                    .placeholder(
+                                                        "搜索 MCPs（名称、简介）或直接粘贴地址…",
+                                                    )
+                                                    .icon(IconName::Search)
+                                                    .clearable()
+                                                    .w_fill()
+                                                    .response();
+                                                if resp.changed() {
+                                                    let raw = self.mcp_directory.query.trim();
+                                                    if !(raw.starts_with('{')
+                                                        || raw.contains("://"))
+                                                    {
+                                                        self.mcp_directory.debounce_deadline = Some(
+                                                            Instant::now()
+                                                                + Duration::from_millis(240),
+                                                        );
+                                                        ui.request_repaint_after(
+                                                            Duration::from_millis(240),
+                                                        );
+                                                    }
+                                                }
+                                                if resp.submitted() {
+                                                    let raw = self.mcp_directory.query.trim();
+                                                    if raw.starts_with('{') || raw.contains("://") {
+                                                        actions.open_paste = Some(Some(
+                                                            self.mcp_directory.query.clone(),
+                                                        ));
+                                                    } else {
+                                                        actions.trigger_refresh = true;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                }
+                            });
+                    });
+
+                // Row 2: 胶囊筛选栏（`已添加` 为状态筛选，`MCP市场` 为动态分类筛选）
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| match active_tab {
+                        MatrixPageTab::Assigned => {
+                            let filter = self.active_filter(Capability::Mcp);
+                            let unhealthy_total =
+                                assigned_rows.iter().filter(|r| r.is_unhealthy).count();
+                            let unassigned_total =
+                                assigned_rows.iter().filter(|r| r.is_unassigned).count();
+                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                                for f in MatrixFilter::ALL {
+                                    let count = match f {
+                                        MatrixFilter::All => assigned_rows.len(),
+                                        MatrixFilter::Unhealthy => unhealthy_total,
+                                        MatrixFilter::Unassigned => unassigned_total,
+                                    };
+                                    let text = format!("{} ({count})", f.label());
+                                    if render_full_pill(ui, &p, &text, filter == f) {
+                                        self.set_active_filter(Capability::Mcp, f);
+                                    }
+                                }
+                            });
+                            if let Some(hint) = &self.status_hint {
+                                label(ui, type_scale::SUB, p.warn, hint);
+                            }
+                        }
+                        MatrixPageTab::Directory => {
+                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                                for cat in meta.categories_or_default() {
+                                    #[cfg(test)]
+                                    self.test_probes
+                                        .mcp_dir_categories_rendered
+                                        .push(cat.code.clone());
+
+                                    let active = self
+                                        .mcp_directory
+                                        .category_code
+                                        .eq_ignore_ascii_case(&cat.code);
+                                    if render_full_pill(ui, &p, &cat.label, active) {
+                                        self.mcp_directory.category_code = cat.code.clone();
+                                    }
+                                }
+                            });
+                            if !active_source.id.eq_ignore_ascii_case("all") {
+                                let hover_bg = state_layer_hover(&p, false);
+                                let (_, src_resp) = ui
+                                    .row()
+                                    .items_center()
+                                    .px(8.0)
+                                    .py(4.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .hover(|s| s.bg(hover_bg))
+                                    .children_with_response(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            p.text_secondary,
+                                            format!("当前源：{}", active_source.label),
+                                        );
+                                    });
+                                pointer_on_hover(ui, &src_resp);
+                                if src_resp.clicked() {
+                                    open_sources = true;
+                                }
+                            }
+                        }
+                    });
+            });
+
+        if let Some(tab) = next_tab {
+            self.set_active_tab(Capability::Mcp, tab);
+        }
+        if open_sources {
+            self.open_mcp_sources_drawer();
+        }
+
+        actions
+    }
+}

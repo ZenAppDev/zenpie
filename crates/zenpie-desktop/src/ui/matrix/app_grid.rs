@@ -331,16 +331,29 @@ impl MatrixWorkbenchState {
         props: &WorkbenchProps,
         effects: &mut Vec<MatrixSideEffect>,
     ) {
+        self.render_app_grid_with_rows(ui, props, effects, None, true);
+    }
+
+    pub(super) fn render_app_grid_with_rows(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+        effects: &mut Vec<MatrixSideEffect>,
+        precomputed_rows: Option<Vec<DisplayGridRow>>,
+        render_toolbar: bool,
+    ) {
         let p = &props.palette;
         let cap = props.capability;
         let filter = self.active_filter(cap);
 
-        let failed_row_ids: Vec<String> = self
-            .failed_cells
-            .keys()
-            .map(|(rid, _)| rid.clone())
-            .collect();
-        let all_display_rows = compute_display_rows(props, &failed_row_ids);
+        let all_display_rows = precomputed_rows.unwrap_or_else(|| {
+            let failed_row_ids: Vec<String> = self
+                .failed_cells
+                .keys()
+                .map(|(rid, _)| rid.clone())
+                .collect();
+            compute_display_rows(props, &failed_row_ids)
+        });
         let unhealthy_total = all_display_rows.iter().filter(|r| r.is_unhealthy).count();
         let unassigned_total = all_display_rows.iter().filter(|r| r.is_unassigned).count();
 
@@ -371,147 +384,153 @@ impl MatrixWorkbenchState {
         let thumb_spec = p.shadow_thumb_spec()[0];
         let thumb_shadow = cpui::Color::hex(0x000000).alpha(thumb_spec.alpha);
 
-        // Toolbar: search box + status filter pills + paste-jump button + status hint / skills bulk load mode
-        ui.row()
-            .w_fill()
-            .px(GRID_PAGE_PX)
-            .py(12.0)
-            .bg(c(p.surface_container_low))
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .children(|ui| {
-                ui.row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(10.0)
-                    .children(|ui| {
-                        let placeholder = match cap {
-                            Capability::Mcp => "搜索已添加的 MCPs、名称或地址…",
-                            Capability::Skills => "搜索已添加的技能名称、路径或来源…",
-                        };
-                        ui.row().w(296.0).items_center().gap(4.0).children(|ui| {
-                            ui.text_input(self.active_query_mut(cap))
-                                .placeholder(placeholder)
-                                .icon(IconName::Search)
-                                .clearable()
-                                .w_fill();
-                        });
+        if render_toolbar {
+            // Toolbar: search box + status filter pills + paste-jump button + status hint / skills bulk load mode
+            ui.row()
+                .w_fill()
+                .px(GRID_PAGE_PX)
+                .py(12.0)
+                .bg(c(p.surface_container_low))
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .children(|ui| {
+                    ui.row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(10.0)
+                        .children(|ui| {
+                            let placeholder = match cap {
+                                Capability::Mcp => "搜索已添加的 MCPs、名称或地址…",
+                                Capability::Skills => "搜索已添加的技能名称、路径或来源…",
+                            };
+                            ui.row().w(296.0).items_center().gap(4.0).children(|ui| {
+                                ui.text_input(self.active_query_mut(cap))
+                                    .placeholder(placeholder)
+                                    .icon(IconName::Search)
+                                    .clearable()
+                                    .w_fill();
+                            });
 
-                        // Filter pills
-                        ui.row().items_center().gap(6.0).children(|ui| {
-                            for f in MatrixFilter::ALL {
-                                let active = filter == f;
-                                let count = match f {
-                                    MatrixFilter::All => all_display_rows.len(),
-                                    MatrixFilter::Unhealthy => unhealthy_total,
-                                    MatrixFilter::Unassigned => unassigned_total,
-                                };
-                                let hover_bg = state_layer_hover(p, false);
-                                let (_, resp) = ui
-                                    .row()
-                                    .h(32.0)
-                                    .px(12.0)
-                                    .rounded(size::COMPACT_TRACK_RADIUS)
-                                    .bg(c(if active {
-                                        p.segment_thumb
-                                    } else {
-                                        p.surface_container
-                                    }))
-                                    .border(
-                                        1.0,
-                                        c(if active { p.border_strong } else { p.hairline }),
-                                    )
-                                    .when(active, |r| {
-                                        r.shadow(thumb_spec.blur, thumb_spec.offset_y, thumb_shadow)
-                                    })
-                                    .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                                    .items_center()
-                                    .gap(5.0)
-                                    .children_with_response(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            if active {
-                                                p.text_primary
-                                            } else {
-                                                p.text_secondary
-                                            },
-                                            format!("{} ({count})", f.label()),
+                            // Filter pills
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                for f in MatrixFilter::ALL {
+                                    let active = filter == f;
+                                    let count = match f {
+                                        MatrixFilter::All => all_display_rows.len(),
+                                        MatrixFilter::Unhealthy => unhealthy_total,
+                                        MatrixFilter::Unassigned => unassigned_total,
+                                    };
+                                    let hover_bg = state_layer_hover(p, false);
+                                    let (_, resp) = ui
+                                        .row()
+                                        .h(32.0)
+                                        .px(12.0)
+                                        .rounded(size::COMPACT_TRACK_RADIUS)
+                                        .bg(c(if active {
+                                            p.segment_thumb
+                                        } else {
+                                            p.surface_container
+                                        }))
+                                        .border(
+                                            1.0,
+                                            c(if active { p.border_strong } else { p.hairline }),
                                         )
-                                        .font_weight(weight(if active { 600 } else { 500 }));
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    self.set_active_filter(cap, f);
+                                        .when(active, |r| {
+                                            r.shadow(
+                                                thumb_spec.blur,
+                                                thumb_spec.offset_y,
+                                                thumb_shadow,
+                                            )
+                                        })
+                                        .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+                                        .items_center()
+                                        .gap(5.0)
+                                        .children_with_response(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                if active {
+                                                    p.text_primary
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                format!("{} ({count})", f.label()),
+                                            )
+                                            .font_weight(weight(if active { 600 } else { 500 }));
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        self.set_active_filter(cap, f);
+                                    }
                                 }
+                            });
+
+                            if pasted_import_candidate
+                                && ui.button("识别到可导入地址 · 立即导入").primary().clicked()
+                            {
+                                let prefill = self.active_query_mut(cap).clone();
+                                self.active_query_mut(cap).clear();
+                                open_paste_prefill = Some(Some(prefill));
                             }
                         });
 
-                        if pasted_import_candidate
-                            && ui.button("识别到可导入地址 · 立即导入").primary().clicked()
-                        {
-                            let prefill = self.active_query_mut(cap).clone();
-                            self.active_query_mut(cap).clear();
-                            open_paste_prefill = Some(Some(prefill));
-                        }
-                    });
-
-                let show_skills_bulk = cap == Capability::Skills && !filtered_rows.is_empty();
-                if self.status_hint.is_some() || show_skills_bulk {
-                    ui.row().items_center().gap(10.0).children(|ui| {
-                        if let Some(hint) = &self.status_hint {
-                            label(ui, type_scale::SUB, p.warn, hint);
-                        }
-                        if show_skills_bulk {
-                            let use_checked = !props.skills_checked.is_empty();
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_tertiary, "批量加载：");
-                                if ui.button("全部常驻").outline().clicked() {
-                                    let batch: Vec<MatrixRow> = filtered_rows
-                                        .iter()
-                                        .filter(|dr| {
-                                            !use_checked
-                                                || props.skills_checked.contains(&dr.row_id)
-                                        })
-                                        .flat_map(|dr| dr.underlying_rows.iter().cloned())
-                                        .filter(|r| r.assignment.load_mode != LoadMode::Static)
-                                        .map(|mut r| {
-                                            r.assignment.load_mode = LoadMode::Static;
-                                            r
-                                        })
-                                        .collect();
-                                    effects.push(MatrixSideEffect::MutateRows {
-                                        cell_key: None,
-                                        batch,
-                                    });
-                                }
-                                if ui.button("全部按需").outline().clicked() {
-                                    let batch: Vec<MatrixRow> = filtered_rows
-                                        .iter()
-                                        .filter(|dr| {
-                                            !use_checked
-                                                || props.skills_checked.contains(&dr.row_id)
-                                        })
-                                        .flat_map(|dr| dr.underlying_rows.iter().cloned())
-                                        .filter(|r| r.assignment.load_mode != LoadMode::Dynamic)
-                                        .map(|mut r| {
-                                            r.assignment.load_mode = LoadMode::Dynamic;
-                                            r
-                                        })
-                                        .collect();
-                                    effects.push(MatrixSideEffect::MutateRows {
-                                        cell_key: None,
-                                        batch,
-                                    });
-                                }
-                            });
-                        }
-                    });
-                }
-            });
-        hairline_h(ui, p);
+                    let show_skills_bulk = cap == Capability::Skills && !filtered_rows.is_empty();
+                    if self.status_hint.is_some() || show_skills_bulk {
+                        ui.row().items_center().gap(10.0).children(|ui| {
+                            if let Some(hint) = &self.status_hint {
+                                label(ui, type_scale::SUB, p.warn, hint);
+                            }
+                            if show_skills_bulk {
+                                let use_checked = !props.skills_checked.is_empty();
+                                ui.row().items_center().gap(6.0).children(|ui| {
+                                    label(ui, type_scale::SUB, p.text_tertiary, "批量加载：");
+                                    if ui.button("全部常驻").outline().clicked() {
+                                        let batch: Vec<MatrixRow> = filtered_rows
+                                            .iter()
+                                            .filter(|dr| {
+                                                !use_checked
+                                                    || props.skills_checked.contains(&dr.row_id)
+                                            })
+                                            .flat_map(|dr| dr.underlying_rows.iter().cloned())
+                                            .filter(|r| r.assignment.load_mode != LoadMode::Static)
+                                            .map(|mut r| {
+                                                r.assignment.load_mode = LoadMode::Static;
+                                                r
+                                            })
+                                            .collect();
+                                        effects.push(MatrixSideEffect::MutateRows {
+                                            cell_key: None,
+                                            batch,
+                                        });
+                                    }
+                                    if ui.button("全部按需").outline().clicked() {
+                                        let batch: Vec<MatrixRow> = filtered_rows
+                                            .iter()
+                                            .filter(|dr| {
+                                                !use_checked
+                                                    || props.skills_checked.contains(&dr.row_id)
+                                            })
+                                            .flat_map(|dr| dr.underlying_rows.iter().cloned())
+                                            .filter(|r| r.assignment.load_mode != LoadMode::Dynamic)
+                                            .map(|mut r| {
+                                                r.assignment.load_mode = LoadMode::Dynamic;
+                                                r
+                                            })
+                                            .collect();
+                                        effects.push(MatrixSideEffect::MutateRows {
+                                            cell_key: None,
+                                            batch,
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            hairline_h(ui, p);
+        }
 
         let show_external_skills = cap == Capability::Skills
             && props.workspace_is_local
@@ -612,6 +631,10 @@ impl MatrixWorkbenchState {
         // Strictly aligned 2D grid header: horizontal indent = 24 + 14 + 1 = 39px (`GRID_HEADER_PX`)
         let mut next_hovered_col: Option<String> = None;
         let mut toggled_bulk_col: Option<String> = None;
+
+        if !render_toolbar {
+            hairline_h(ui, p);
+        }
 
         ui.row()
             .w_fill()
