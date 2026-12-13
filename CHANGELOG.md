@@ -4,6 +4,7 @@
 
 ### Added
 
+- **多设备远程备份同步插件化与极简 GitHub 配置**：将远程备份传输从内核解耦至外部 `Slot::Tools` 插件（官方 `tools-git-sync` 通过纯 HTTPS GitHub REST API 读写个人私有仓库），网关通过 `ui-decl#invoke-action` 动态发现活跃同步后端（零插件 ID 硬编码）；新增 `POST /api/v1/sync/test` 连通性与私有仓库校验接口，桌面端「设置 → 多设备同步」改用「GitHub 用户名 + 私有仓库名 + 上传 Token（PAT）」简洁表单并内置「测试连接」与一键安装插件引导，CLI `zenpie sync init` 支持 `--token` 与 `zenpie sync test`。
 - **总览实时请求拓扑流图恢复、重构与 10 秒完成后留驻**：将 `FlowCanvasView` 重新接入「总览」指标卡下方并与「请求记录」共享实时状态（点击流向条直接跳转至对应请求详情）；以三段式纯净石墨拓扑卡片（顶部实时指标与 `tok/s` 微型表、居中 `224px` 三列 `AI 工具 ↔ ZenPie ↔ 模型供应商 / 工具` 贝塞尔流向舞台、底部最近 3 条流转状态条）替代旧星盘视图，按请求完成时间锚定精确 10 秒留驻（7 秒稳态高亮 + 3 秒缓出退场、流式尾包刷新锚点、自适应帧率并在空闲时保持 `0%` CPU 占用），同时将 `tools-media-gen` 等模型类 MCP 调用直连渲染至真实上游供应商与模型节点。
 - **媒体生成调用链遥测与 MCP / Skills 渐进式披露**：网关 `/mcp` 解析并剥离工具返回的 `_meta["zenpie/telemetry"]`，记录 `tools` 插件到上游 `provider` 的 2 跳调用链与真实 `actual_model` / `served_model` / `protocol` / `stop_reason` / token 用量，桌面端「用量」「请求记录」与详情抽屉同步支持 `OpenAI Images` / `OpenAI Image Edit` / `OpenAI Videos` / `MCP` 协议展示与 token 汇总；网关 `/mcp` 新增动态 `initialize.instructions`、列出真实按需工具/服务的 `zenpie_find_tools` 描述、中英文词干排序搜索与零命中目录回退，以及宽容参数解析；桌面端 `agent_sync` 新增按工具过滤且截断至 `<= 250` 字符的 `gateway.mcp_description` 字段，以及面向按需技能的 `dynamic_skills` 载荷与 `zenpie-skills` 路由技能保护/自动回收机制。
 
@@ -15,6 +16,7 @@
 
 ### Fixed
 
+- **彻底消除 Windows 下多设备同步触发的系统 Git / MSYS2 缺失 DLL 报错**：移除 `zenpie-x` 与 `zenpie-gateway` 对系统 `git.exe` / `ssh.exe` / `GIT_ASKPASS` 子进程的依赖，改由纯 Rust Core Wasm 同步插件走宿主 `reqwest`（rustls + graviola）直连 GitHub REST API，Windows 零系统 Git 与 `msys-2.0.dll` 依赖。
 - **MCP 矩阵旧标题自愈、「插件未启用」竞态与残留条目清理**：修复 `Generation Result` / `Fetch Web Page` 等历史单工具标题覆盖插件名称的问题，通过 `Update::Snapshot` 原子下发能力与反射工具快照消除启动/刷新瞬间误显「插件未启用」的竞态，为已卸载/分离的旧条目展示告警胶囊并提供一键「移除旧条目」清理与跳转插件市场引导。
 - **未启用 `router-core` 时的裸路由泄漏与配置门禁加固**：网关与桌面端在未激活 `Slot::Router` 插件时阻止后台自动路由同步与向 AI 工具输出裸路由名（仅输出 `{provider}/{model}` 直连标识，避免触发 `503 router_plugin_required`），并同步对「路由与转发」「模型目录」「AI 工具默认模型」施加只读/禁用门禁与一键安装/启用 `router-core` 提示。
 - **本地 AI 工具密钥文件旧格式自愈**：为 `desktop-agent-keys.json` 的 `StoredAgentKey::{key_id, secret}` 补充 `#[serde(default)]` 并在保存时自动清理无密钥的历史残留条目，避免旧版本地文件触发反序列化失败。

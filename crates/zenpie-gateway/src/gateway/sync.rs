@@ -6,31 +6,29 @@
 //! - 冲突时严格暂停，绝不静默覆写；遇到远端修改不同文件导致 non-fast-forward 时自动无冲突合并；
 //! - 远端无头模式下自动原样保留仓库中已有的 `local/` 子树。
 
+mod http;
 mod local;
+mod plugin_transport;
 mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::routing::{get, post, put};
-use axum::{Json, Router};
-use serde::Deserialize;
 use serde_json::json;
 use zenpie_api::{
     SyncConfigDto, SyncConfigUpdateResponse, SyncConflictItem,
-    SyncConflictPolicy as ApiSyncConflictPolicy, SyncGatewaySnapshot, SyncImportResult,
-    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
-    SyncResolveRequest, SyncStatus, paths,
+    SyncConflictPolicy as ApiSyncConflictPolicy, SyncGatewaySnapshot, SyncPullResult,
+    SyncPushResult, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
 };
-use zenpie_x::now_unix_secs;
 use zenpie_x::sync::{
-    ConflictEntry, ConflictResolution, GitRunner, PathContext, SecretsEnvelope, SyncConfig,
+    ConflictEntry, ConflictResolution, PathContext, SecretsEnvelope, SyncConfig,
     SyncConflictPolicy as CoreSyncConflictPolicy, SyncError, SyncKey, SyncLock, SyncManifest,
-    SyncState, canonical_json_bytes, compute_three_way, is_hard_excluded, normalize_lf, sha256_hex,
+    SyncState, canonical_json_bytes, compute_three_way, format_github_owner_repo, is_hard_excluded,
+    normalize_lf, parse_github_owner_repo, sha256_hex,
 };
+use zenpie_x::{atomic_write_restricted, now_unix_secs, remove_if_exists};
 
+pub(crate) use self::http::admin_routes;
 use self::local::{
     effective_base_hashes, export_local_files, extract_pending_agent_active,
     filter_remote_for_scope, has_local_domain_data, import_local_files, parse_remote_manifest,
@@ -40,65 +38,6 @@ pub(crate) use self::snapshot::{
     export_gateway_snapshot, export_gateway_snapshot_with_pending, import_gateway_snapshot,
 };
 use super::Shared;
-use super::admin::AdminError;
-
-/// 管理面 `/api/v1/sync/*` 路由表（挂在 `require_admin` 鉴权层下）。
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::SYNC_STATUS, get(api_status))
-        .route(paths::SYNC_CONFIG, put(api_put_config))
-        .route(paths::SYNC_EXPORT, get(api_export))
-        .route(paths::SYNC_IMPORT, post(api_import))
-        .route(paths::SYNC_FETCH, post(api_fetch))
-        .route(paths::SYNC_PULL, post(api_pull))
-        .route(paths::SYNC_PUSH, post(api_push))
-        .route(paths::SYNC_RESOLVE, post(api_resolve))
-}
-
-fn sync_err_to_admin(err: SyncError) -> AdminError {
-    match err {
-        SyncError::GitNotFound => AdminError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "git_not_found",
-            err.to_string(),
-        ),
-        SyncError::Busy => AdminError::new(StatusCode::CONFLICT, "sync_busy", err.to_string()),
-        SyncError::NotConfigured => AdminError::new(
-            StatusCode::BAD_REQUEST,
-            "sync_not_configured",
-            err.to_string(),
-        ),
-        SyncError::HasConflicts(_) => {
-            AdminError::new(StatusCode::CONFLICT, "sync_conflicts", err.to_string())
-        }
-        SyncError::DecryptFailed(_) => AdminError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "sync_decrypt_failed",
-            err.to_string(),
-        ),
-        SyncError::UnmappedAbsolutePath(_) => AdminError::new(
-            StatusCode::BAD_REQUEST,
-            "unmapped_absolute_path",
-            err.to_string(),
-        ),
-        SyncError::ExcludedPath(_) | SyncError::Invalid(_) => {
-            AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", err.to_string())
-        }
-        SyncError::NonFastForward => {
-            AdminError::new(StatusCode::CONFLICT, "non_fast_forward", err.to_string())
-        }
-        SyncError::GitCommand { .. } | SyncError::Io(_) => AdminError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "sync_failed",
-            err.to_string(),
-        ),
-        _ => AdminError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "sync_failed",
-            err.to_string(),
-        ),
-    }
-}
 
 fn api_conflict_policy(p: CoreSyncConflictPolicy) -> ApiSyncConflictPolicy {
     match p {
@@ -114,10 +53,13 @@ fn core_conflict_policy(p: ApiSyncConflictPolicy) -> CoreSyncConflictPolicy {
     }
 }
 
-fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>) -> SyncConfigDto {
+fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>, has_git_token: bool) -> SyncConfigDto {
+    let (github_owner, github_repo) = parse_github_owner_repo(&cfg.remote_url).unwrap_or_default();
     SyncConfigDto {
         enabled: cfg.enabled,
         remote_url: cfg.remote_url.clone(),
+        github_owner,
+        github_repo,
         branch: cfg.branch.clone(),
         device_name: cfg.device_name.clone(),
         sync_secrets: cfg.sync_secrets,
@@ -132,6 +74,9 @@ fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>) -> SyncConfigDto {
         generate_sync_key: false,
         has_sync_key: key.is_some(),
         sync_key_fingerprint: key.map(SyncKey::fingerprint),
+        git_token: None,
+        clear_git_token: false,
+        has_git_token,
     }
 }
 
@@ -162,14 +107,21 @@ fn load_git_token(s: &Shared) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-fn build_git_runner(s: &Shared, cfg: &SyncConfig) -> Result<GitRunner, SyncError> {
-    let token = load_git_token(s);
-    let net_cfg = zenpie_x::proxy::load_network_config(&s.dirs).unwrap_or_default();
-    Ok(
-        GitRunner::new(s.dirs.sync_empty_hooks_dir(), cfg.proxy.clone())?
-            .with_network_config(net_cfg)
-            .with_askpass_token(token),
+fn save_git_token(s: &Shared, token: &str) -> Result<(), SyncError> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(SyncError::Invalid(
+            "GitHub 上传 Token 格式无效（不能包含空格或换行）".into(),
+        ));
+    }
+    atomic_write_restricted(
+        &s.dirs.sync_git_token_path(),
+        format!("{trimmed}\n").as_bytes(),
     )
+    .map_err(|e| SyncError::Io(e.to_string()))
 }
 
 // ------------------------------------------------------------------ 完整同步协调流程（Status / Fetch / Pull / Push / Resolve）
@@ -252,23 +204,25 @@ fn verify_and_open_remote_secrets(
     env.open_map(key).map_err(SyncError::from)
 }
 
-/// 读取当前同步状态（不发起网络请求，首帧零阻塞）。
-pub(crate) fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
+/// 读取当前同步状态（不发起网络请求、不派生外部子进程，首帧零阻塞）。
+pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
     let state = SyncState::load(&s.dirs.sync_state_path());
     let key = load_sync_key(s).ok().flatten();
-    let runner = build_git_runner(s, &cfg)?;
-    let (git_available, git_version) = match runner.check_available() {
-        Ok(v) => (true, Some(v)),
-        Err(_) => (false, None),
-    };
+    let has_token = load_git_token(s).is_some();
+    let backend = plugin_transport::discover_sync_backend(s).await;
+    let git_available = backend.is_some();
+    let git_version = backend.as_ref().map(|b| b.label.clone());
+    let sync_plugin_id = backend.as_ref().map(|b| b.plugin_id.clone());
+    let sync_plugin_name = backend.as_ref().map(|b| b.label.clone());
 
     let (local_ahead, remote_ahead, converged, conflicts) = if cfg.enabled {
-        let remote_full = state
-            .last_remote_commit
-            .as_deref()
-            .and_then(|c| runner.read_tree(&s.dirs.sync_repo_dir(), c).ok())
-            .unwrap_or_default();
+        let remote_full = match (backend.as_ref(), state.last_remote_commit.as_deref()) {
+            (Some(b), Some(c)) => plugin_transport::read_tree(s, b, &cfg, None, c, true)
+                .await
+                .unwrap_or_default(),
+            _ => BTreeMap::new(),
+        };
         let include_local =
             has_local_domain_data(s, &cfg) || remote_has_enabled_local_domain(&remote_full, &cfg);
         let existing_secrets = parse_remote_secrets(&remote_full).ok().flatten();
@@ -282,7 +236,7 @@ pub(crate) fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
         )
         .unwrap_or_default();
         let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
-        let eff_base = effective_base_hashes(&state, &local_files);
+        let eff_base = effective_base_hashes(&state, &local_files, sync_plugin_id.as_deref());
         let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
         let conflicts = plan.conflicts.iter().map(conflict_to_api).collect();
         (
@@ -308,7 +262,9 @@ pub(crate) fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
         enabled: cfg.enabled,
         git_available,
         git_version,
-        config: config_to_dto(&cfg, key.as_ref()),
+        sync_plugin_id,
+        sync_plugin_name,
+        config: config_to_dto(&cfg, key.as_ref(), has_token),
         last_synced_commit: state.last_synced_commit,
         last_synced_at: state.last_synced_at,
         last_remote_commit: state.last_remote_commit,
@@ -321,7 +277,7 @@ pub(crate) fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
     })
 }
 
-/// 更新 `config/sync.toml` 与可选 `SyncKey`。
+/// 更新 `config/sync.toml`、可选 `SyncKey` 与可选 GitHub 上传 Token。
 pub(crate) fn update_sync_config(
     s: &Shared,
     req: SyncConfigDto,
@@ -330,7 +286,19 @@ pub(crate) fn update_sync_config(
     let prev_remote = cfg.remote_url.clone();
     let prev_branch = cfg.branch.clone();
     cfg.enabled = req.enabled;
-    cfg.remote_url = req.remote_url.trim().to_string();
+    let owner_in = req.github_owner.trim();
+    let repo_in = req.github_repo.trim();
+    let raw_remote = req.remote_url.trim();
+    cfg.remote_url = if !owner_in.is_empty() || !repo_in.is_empty() {
+        format_github_owner_repo(owner_in, repo_in)
+            .ok_or_else(|| SyncError::Invalid("请填写合法的 GitHub 用户名与私有仓库名".into()))?
+    } else if raw_remote.is_empty() {
+        String::new()
+    } else if let Some((po, pr)) = parse_github_owner_repo(raw_remote) {
+        format!("{po}/{pr}")
+    } else {
+        raw_remote.to_string()
+    };
     if !req.branch.trim().is_empty() {
         cfg.branch = req.branch.trim().to_string();
     }
@@ -351,6 +319,13 @@ pub(crate) fn update_sync_config(
         proxy.to_string()
     };
     cfg.validate()?;
+
+    if req.clear_git_token {
+        let _ = remove_if_exists(&s.dirs.sync_git_token_path());
+    }
+    if let Some(tok) = req.git_token.as_deref().filter(|t| !t.trim().is_empty()) {
+        save_git_token(s, tok)?;
+    }
 
     let mut generated_sync_key = None;
     let mut active_key = load_sync_key(s)?;
@@ -384,32 +359,71 @@ pub(crate) fn update_sync_config(
         state.pending_agent_active.clear();
         let _ = state.save(&s.dirs.sync_state_path());
     }
+    let has_token = load_git_token(s).is_some();
     s.emit("sync.status_changed", json!({"what": "config.updated"}));
     Ok(SyncConfigUpdateResponse {
-        config: config_to_dto(&cfg, active_key.as_ref()),
+        config: config_to_dto(&cfg, active_key.as_ref(), has_token),
         generated_sync_key,
     })
 }
 
-/// 只读 `git fetch` 并刷新三方哈希差异，绝不改写任何本地配置文件。
-pub(crate) fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
+/// 测试目标私有仓库与上传 Token 连通性。
+pub(crate) async fn sync_test(
+    s: &Shared,
+    req: SyncTestRequest,
+) -> Result<SyncTestResult, SyncError> {
+    let backend = plugin_transport::require_sync_backend(s).await?;
+    let saved_cfg = SyncConfig::load(&s.dirs.sync_config_path()).unwrap_or_default();
+    let token_override = req
+        .git_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    let token = token_override.or_else(|| load_git_token(s));
+    let remote_url = if !req.remote_url.trim().is_empty() {
+        req.remote_url.trim().to_string()
+    } else if req.github_owner.trim().is_empty() && req.github_repo.trim().is_empty() {
+        saved_cfg.remote_url.clone()
+    } else {
+        String::new()
+    };
+    let branch = if req.branch.trim().is_empty() {
+        saved_cfg.branch
+    } else {
+        req.branch
+    };
+    plugin_transport::test_connection(
+        s,
+        &backend,
+        &req.github_owner,
+        &req.github_repo,
+        &remote_url,
+        &branch,
+        token.as_deref(),
+    )
+    .await
+}
+
+/// 只读拉取远端元数据并刷新三方哈希差异，绝不改写任何本地配置文件。
+pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
     if !cfg.enabled || cfg.remote_url.trim().is_empty() {
         return Err(SyncError::NotConfigured);
     }
-    let runner = build_git_runner(s, &cfg)?;
-    let _ = runner.check_available()?;
-    let repo_dir = s.dirs.sync_repo_dir();
-    runner.ensure_worktree(&repo_dir, &cfg.remote_url, &cfg.branch)?;
-    let remote_commit = runner.fetch(&repo_dir, &cfg.branch)?;
+    let backend = plugin_transport::require_sync_backend(s).await?;
+    let token = load_git_token(s);
+    let remote_commit = plugin_transport::fetch_head(s, &backend, &cfg, token.as_deref()).await?;
 
     let mut state = SyncState::load(&s.dirs.sync_state_path());
     state.last_remote_commit = remote_commit.clone();
 
     let key = load_sync_key(s)?;
     let remote_full = match &remote_commit {
-        Some(c) => runner.read_tree(&repo_dir, c)?,
+        Some(c) => {
+            plugin_transport::read_tree(s, &backend, &cfg, token.as_deref(), c, false).await?
+        }
         None => BTreeMap::new(),
     };
     let include_local =
@@ -424,14 +438,19 @@ pub(crate) fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
         &state.pending_agent_active,
     )?;
     let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
-    refresh_local_timestamps(&mut state, &local_files, now_unix_secs());
-    let eff_base = effective_base_hashes(&state, &local_files);
+    refresh_local_timestamps(
+        &mut state,
+        &local_files,
+        now_unix_secs(),
+        Some(&backend.plugin_id),
+    );
+    let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
     let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
     state.pending_conflicts = plan.conflicts;
     state.save(&s.dirs.sync_state_path())?;
 
     s.emit("sync.status_changed", json!({"what": "fetched"}));
-    sync_status(s)
+    sync_status(s).await
 }
 
 /// 预览或应用无冲突的远端变更（`apply = false` 仅预览，`apply = true` 导入并更新基线）。
@@ -441,13 +460,13 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     if !cfg.enabled || cfg.remote_url.trim().is_empty() {
         return Err(SyncError::NotConfigured);
     }
-    let runner = build_git_runner(s, &cfg)?;
-    let _ = runner.check_available()?;
-    let repo_dir = s.dirs.sync_repo_dir();
-    runner.ensure_worktree(&repo_dir, &cfg.remote_url, &cfg.branch)?;
-    let remote_commit = runner.fetch(&repo_dir, &cfg.branch)?;
+    let backend = plugin_transport::require_sync_backend(s).await?;
+    let token = load_git_token(s);
+    let remote_commit = plugin_transport::fetch_head(s, &backend, &cfg, token.as_deref()).await?;
     let remote_full = match &remote_commit {
-        Some(c) => runner.read_tree(&repo_dir, c)?,
+        Some(c) => {
+            plugin_transport::read_tree(s, &backend, &cfg, token.as_deref(), c, false).await?
+        }
         None => BTreeMap::new(),
     };
 
@@ -470,7 +489,7 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
 
     let now = now_unix_secs();
     let remote_manifest = parse_remote_manifest(&remote_full);
-    refresh_local_timestamps(&mut state, &local_files, now);
+    refresh_local_timestamps(&mut state, &local_files, now, Some(&backend.plugin_id));
 
     // 在应用任何变更前优先校验 SyncKey 指纹与密文完整性（严格 fail-closed，13 规范 §4.2）
     let decrypted_secrets = if apply {
@@ -479,7 +498,7 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         BTreeMap::new()
     };
 
-    let eff_base = effective_base_hashes(&state, &local_files);
+    let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
     let mut plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
     if cfg.conflict_policy == CoreSyncConflictPolicy::LatestWins {
         resolve_latest_wins(&mut plan, &mut state, remote_manifest.as_ref(), apply);
@@ -636,19 +655,20 @@ async fn sync_push_with_cfg(
     if !cfg.enabled || cfg.remote_url.trim().is_empty() {
         return Err(SyncError::NotConfigured);
     }
-    let runner = build_git_runner(s, cfg)?;
-    let _ = runner.check_available()?;
-    let repo_dir = s.dirs.sync_repo_dir();
-    runner.ensure_worktree(&repo_dir, &cfg.remote_url, &cfg.branch)?;
+    let backend = plugin_transport::require_sync_backend(s).await?;
+    let token = load_git_token(s);
 
     let mut state = SyncState::load(&s.dirs.sync_state_path());
 
     for _attempt in 0..3 {
         let now = now_unix_secs();
-        let remote_commit = runner.fetch(&repo_dir, &cfg.branch)?;
+        let remote_commit =
+            plugin_transport::fetch_head(s, &backend, cfg, token.as_deref()).await?;
         state.last_remote_commit = remote_commit.clone();
         let remote_full = match &remote_commit {
-            Some(c) => runner.read_tree(&repo_dir, c)?,
+            Some(c) => {
+                plugin_transport::read_tree(s, &backend, cfg, token.as_deref(), c, false).await?
+            }
             None => BTreeMap::new(),
         };
         let remote_manifest = parse_remote_manifest(&remote_full);
@@ -664,8 +684,8 @@ async fn sync_push_with_cfg(
             &state.pending_agent_active,
         )?;
         let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg);
-        refresh_local_timestamps(&mut state, &local_files, now);
-        let eff_base = effective_base_hashes(&state, &local_files);
+        refresh_local_timestamps(&mut state, &local_files, now, Some(&backend.plugin_id));
+        let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
         let mut plan =
             compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
         if cfg.conflict_policy == CoreSyncConflictPolicy::LatestWins {
@@ -730,13 +750,11 @@ async fn sync_push_with_cfg(
 
         // 构造待写入仓库的完整合并视图：保留远端非本机管辖子树（例如无头模式保留 local/）
         let mut merged_files = remote_full.clone();
-        let mut deleted_paths = Vec::new();
         for path in &plan.local_ahead {
             if let Some(bytes) = local_files.get(path) {
                 merged_files.insert(path.clone(), bytes.clone());
             } else {
                 merged_files.remove(path);
-                deleted_paths.push(path.clone());
             }
         }
         // 若远端为空仓或首次推送，确保所有当前 local_files 都包含在内
@@ -833,14 +851,17 @@ async fn sync_push_with_cfg(
             .map(str::to_string)
             .unwrap_or_else(|| format!("sync: update from {}", cfg.device_name));
 
-        match runner.commit_and_push(
-            &repo_dir,
-            &cfg.branch,
+        match plugin_transport::commit_and_push(
+            s,
+            &backend,
+            cfg,
+            token.as_deref(),
             remote_commit.as_deref(),
             &merged_files,
-            &deleted_paths,
             &commit_msg,
-        ) {
+        )
+        .await
+        {
             Ok(new_commit) => {
                 // 更新基线哈希与本地文件时间戳（只记录受管域）
                 let final_scoped = filter_remote_for_scope(&merged_files, include_local, cfg);
@@ -910,85 +931,10 @@ pub(crate) async fn sync_resolve(
         "sync.status_changed",
         json!({"what": "resolved", "path": trimmed}),
     );
-    sync_status(s)
+    sync_status(s).await
 }
 
-// ------------------------------------------------------------------ Axum HTTP 处理器
-
-async fn api_status(State(s): State<Arc<Shared>>) -> Result<Json<SyncStatus>, AdminError> {
-    sync_status(&s).map(Json).map_err(sync_err_to_admin)
-}
-
-async fn api_put_config(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncConfigDto>,
-) -> Result<Json<SyncConfigUpdateResponse>, AdminError> {
-    update_sync_config(&s, req)
-        .map(Json)
-        .map_err(sync_err_to_admin)
-}
-
-#[derive(Deserialize, Default)]
-struct ExportQuery {
-    #[serde(default)]
-    include_secrets: bool,
-}
-
-async fn api_export(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<ExportQuery>,
-) -> Result<Json<SyncGatewaySnapshot>, AdminError> {
-    let cfg = SyncConfig::load(&s.dirs.sync_config_path()).map_err(sync_err_to_admin)?;
-    export_gateway_snapshot(&s, &cfg, q.include_secrets)
-        .map(Json)
-        .map_err(sync_err_to_admin)
-}
-
-async fn api_import(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncGatewaySnapshot>,
-) -> Result<Json<SyncImportResult>, AdminError> {
-    import_gateway_snapshot(&s, &req)
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
-}
-
-async fn api_fetch(State(s): State<Arc<Shared>>) -> Result<Json<SyncStatus>, AdminError> {
-    sync_fetch(&s).map(Json).map_err(sync_err_to_admin)
-}
-
-async fn api_pull(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncPullRequest>,
-) -> Result<Json<SyncPullResult>, AdminError> {
-    sync_pull(&s, req.apply)
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
-}
-
-async fn api_push(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncPushRequest>,
-) -> Result<Json<SyncPushResult>, AdminError> {
-    sync_push(&s, req.message.as_deref())
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
-}
-
-async fn api_resolve(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncResolveRequest>,
-) -> Result<Json<SyncStatus>, AdminError> {
-    sync_resolve(&s, &req.path, req.choice)
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
-}
-
-/// 后台周期性检查与自动双向同步轮询（`auto_sync = true` 执行双向同步，否则只读 `git fetch`）。
+/// 后台周期性检查与自动双向同步轮询（`auto_sync = true` 执行双向同步，否则只读检查）。
 pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
     let stop = super::shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
@@ -1012,8 +958,7 @@ pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
                     if cfg.auto_sync {
                         let _ = sync_auto_cycle(&s).await;
                     } else {
-                        let shared = Arc::clone(&s);
-                        let _ = tokio::task::spawn_blocking(move || sync_fetch(&shared)).await;
+                        let _ = sync_fetch(&s).await;
                     }
                 }
             }

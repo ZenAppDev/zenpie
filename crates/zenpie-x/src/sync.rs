@@ -3,7 +3,7 @@
 //! 职责边界（位于 L0 `zenpie-x`，供 `zenpie-gateway` 与 `zenpie-desktop` / `zenpie-agent` 共享且严格零 C 编译）：
 //! - [`crypto`]：独立 `SyncKey`（`zp-sync-v1-<base32>`）与 `enc:sync:v1:` `AES-256-GCM` 逐条 AAD 加密 + 未变零 Diff；
 //! - [`paths`]：跨 OS 路径清洗/展开（`$HOME` / `$ZENPIE_HOME` / `$REPO_ROOT`）、规范 JSON/LF 序列化与硬排除守门；
-//! - [`git`]：防钩子 RCE 加固的系统 `git` CLI 受控子进程封装与进程独占锁；
+//! - [`git`]：跨进程同步独占锁（远端传输由外部同步插件承担，内核零外部 `git` 子进程）；
 //! - [`plan`]：`config/sync.toml`、`state/sync-state.json` 与三方哈希漂移状态机（`Clean`/`RemoteAhead`/`LocalAhead`/`Converged`/`Conflict`）。
 
 pub mod crypto;
@@ -16,31 +16,26 @@ use thiserror::Error;
 pub use crypto::{
     SYNC_ENVELOPE_PREFIX, SYNC_KEY_PREFIX, SecretsEnvelope, SyncCryptoError, SyncKey,
 };
-pub use git::{GitRunner, SyncLock};
+pub use git::SyncLock;
 pub use paths::{
     PathContext, canonical_json_bytes, is_hard_excluded, normalize_lf, resolve_path,
     resolve_value_paths, sanitize_path, sanitize_value_paths, sha256_hex,
 };
 pub use plan::{
     ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncConflictPolicy, SyncManifest,
-    SyncState, ThreeWayPlan, compute_three_way,
+    SyncState, ThreeWayPlan, compute_three_way, format_github_owner_repo, parse_github_owner_repo,
 };
 
 /// 跨设备同步统一错误。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SyncError {
-    /// 未检测到系统 `git` 可执行文件。
-    #[error("未检测到 `git` 命令，请安装后使用跨设备同步")]
-    GitNotFound,
-    /// `git` 子进程执行失败。
-    #[error("git 执行失败（{cmd}）：{stderr}")]
-    GitCommand {
-        /// 子命令摘要。
-        cmd: String,
-        /// 标准错误输出（已脱敏）。
-        stderr: String,
-    },
+    /// 尚未安装或启用远程同步插件。
+    #[error("尚未安装或启用远程同步插件，请前往「插件管理」安装并启用同步插件")]
+    PluginNotInstalled,
+    /// 远端同步插件传输失败。
+    #[error("远程同步失败：{0}")]
+    RemoteTransport(String),
     /// 远端有新提交导致非快进拒绝，需要拉取重算三方状态。
     #[error("远端分支已有新提交（non-fast-forward），需重新拉取合并")]
     NonFastForward,

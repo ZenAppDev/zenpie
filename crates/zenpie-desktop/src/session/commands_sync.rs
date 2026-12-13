@@ -125,6 +125,13 @@ pub(super) async fn dispatch_sync_and_io_command(
                 let _ = tx.send(Update::Error(e.to_string()));
             }
         },
+        Command::SyncTestConnection { request, reply } => {
+            let admin = rt.admin.clone();
+            tokio::spawn(async move {
+                let res = admin.sync_test(&request).await.map_err(|e| e.to_string());
+                let _ = reply.send(res);
+            });
+        }
         Command::SyncExportSnapshot {
             include_secrets,
             reply,

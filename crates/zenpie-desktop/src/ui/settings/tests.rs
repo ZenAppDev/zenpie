@@ -297,10 +297,14 @@ fn populated_live_matrix() -> LiveMatrix {
     live.sync = Some(SyncStatus {
         enabled: true,
         git_available: true,
-        git_version: Some("git 2.47".into()),
+        git_version: Some("GitHub 私有仓库同步".into()),
+        sync_plugin_id: Some("tools-git-sync".into()),
+        sync_plugin_name: Some("GitHub 私有仓库同步".into()),
         config: SyncConfigDto {
             enabled: true,
-            remote_url: "git@github.com:demo/zenpie-sync.git".into(),
+            remote_url: "demo/zenpie-sync".into(),
+            github_owner: "demo".into(),
+            github_repo: "zenpie-sync".into(),
             branch: "main".into(),
             device_name: "work-laptop".into(),
             sync_secrets: true,
@@ -311,6 +315,7 @@ fn populated_live_matrix() -> LiveMatrix {
             auto_sync: true,
             conflict_policy: SyncConflictPolicy::Manual,
             sync_key_fingerprint: Some("fp_9f8e7d6c".into()),
+            has_git_token: true,
             ..Default::default()
         },
         remote_ahead: vec!["config/router.toml".into()],

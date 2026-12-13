@@ -6,7 +6,11 @@ use cpui::{Scrollbar, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
-use zenpie_api::{SyncConfigDto, SyncConflictItem, SyncConflictPolicy, SyncResolutionChoice};
+use zenpie_api::{
+    SyncConfigDto, SyncConflictItem, SyncConflictPolicy, SyncResolutionChoice, SyncTestRequest,
+    SyncTestResult,
+};
+use zenpie_x::sync::{format_github_owner_repo, parse_github_owner_repo};
 
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
@@ -19,16 +23,20 @@ pub(super) const SYNC_CONFLICT_SHEET_KEY: &str = "settings-sync-conflict-sheet";
 #[derive(Debug, Default)]
 pub(super) struct SyncConfigFormState {
     pub(super) base: SyncConfigDto,
-    pub(super) remote_url: String,
+    pub(super) github_owner: String,
+    pub(super) github_repo: String,
+    pub(super) git_token: String,
+    pub(super) clear_git_token: bool,
     pub(super) branch: String,
     pub(super) device_name: String,
-    pub(super) proxy_mode: usize,
-    pub(super) proxy_custom: String,
     pub(super) auto_fetch: String,
     pub(super) auto_sync: bool,
     pub(super) conflict_policy: SyncConflictPolicy,
     pub(super) sync_key_phrase: String,
     pub(super) focus_key: bool,
+    pub(super) testing: bool,
+    pub(super) test_msg: Option<String>,
+    pub(super) pending_test: Option<oneshot::Receiver<Result<SyncTestResult, String>>>,
     pub(super) error: Option<String>,
 }
 
@@ -58,11 +66,12 @@ pub(super) struct SyncSheetsState {
 
 impl SyncSheetsState {
     pub(super) fn open_config(&mut self, ui: &mut Ui<'_>, base: SyncConfigDto, focus_key: bool) {
-        let (proxy_mode, proxy_custom) = match base.proxy.trim() {
-            "" | "inherit" => (0, String::new()),
-            "direct" => (1, String::new()),
-            other => (2, other.to_string()),
-        };
+        let (github_owner, github_repo) =
+            if !base.github_owner.trim().is_empty() || !base.github_repo.trim().is_empty() {
+                (base.github_owner.clone(), base.github_repo.clone())
+            } else {
+                parse_github_owner_repo(&base.remote_url).unwrap_or_default()
+            };
         let branch = if base.branch.trim().is_empty() {
             "main".to_string()
         } else {
@@ -71,20 +80,23 @@ impl SyncSheetsState {
         let auto_fetch = base.auto_fetch_interval_mins.to_string();
         let auto_sync = base.auto_sync;
         let conflict_policy = base.conflict_policy;
-        let remote_url = base.remote_url.clone();
         let device_name = base.device_name.clone();
         self.config = SyncConfigFormState {
             base,
-            remote_url,
+            github_owner,
+            github_repo,
+            git_token: String::new(),
+            clear_git_token: false,
             branch,
             device_name,
-            proxy_mode,
-            proxy_custom,
             auto_fetch,
             auto_sync,
             conflict_policy,
             sync_key_phrase: String::new(),
             focus_key,
+            testing: false,
+            test_msg: None,
+            pending_test: None,
             error: None,
         };
         ui.open_dialog(SYNC_CONFIG_SHEET_KEY);
@@ -118,160 +130,227 @@ fn render_sync_config_sheet(
     state: &mut SyncConfigFormState,
     tx: Option<&UnboundedSender<Command>>,
 ) {
+    // 非阻塞轮询连接测试结果
+    if let Some(rx) = &mut state.pending_test {
+        match rx.try_recv() {
+            Ok(Ok(res)) => {
+                state.pending_test = None;
+                state.testing = false;
+                state.error = None;
+                state.test_msg = Some(res.message);
+            }
+            Ok(Err(err)) => {
+                state.pending_test = None;
+                state.testing = false;
+                state.test_msg = None;
+                state.error = Some(err);
+            }
+            Err(oneshot::error::TryRecvError::Closed) => {
+                state.pending_test = None;
+                state.testing = false;
+                state.error = Some("本地服务连接已关闭".into());
+            }
+            Err(oneshot::error::TryRecvError::Empty) => {
+                ui.request_repaint_after(Duration::from_millis(30));
+            }
+        }
+    }
+
+    // 支持粘贴 `owner/repo` 或 GitHub URL 自动拆成用户名 + 仓库名
+    if let Some((po, pr)) = parse_github_owner_repo(&state.github_owner) {
+        state.github_owner = po;
+        state.github_repo = pr;
+    } else if let Some((po, pr)) = parse_github_owner_repo(&state.github_repo) {
+        state.github_owner = po;
+        state.github_repo = pr;
+    }
+
     let has_remote = !state.base.remote_url.trim().is_empty();
-    let proxy_labels = ["跟随全局", "直连网络", "自定义代理"];
 
     let mut close_now = false;
+    let mut test_clicked = false;
     let mut submit_cfg: Option<SyncConfigDto> = None;
 
     ui.sheet(SYNC_CONFIG_SHEET_KEY)
-        .title("配置多设备同步仓库")
-        .size(520.0)
+        .title("配置 GitHub 私有同步仓库")
+        .size(540.0)
         .children(|ui| {
             ui.scroll()
-                    .fill()
-                    .scrollbar(Scrollbar::Never)
-                    .children(|ui| {
-                ui.column().w_fill().gap(14.0).p(4.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "请务必使用你自己的私有 Git 仓库进行多设备同步；本机密钥均以普通 0600 文件存于 .zenpie/data/，不依赖系统钥匙串。",
-                    );
-
-                    if let Some(err) = &state.error {
-                        label(ui, type_scale::SUB, p.error, err);
-                    }
-
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "私有 Git 仓库地址");
-                        let mut input = ui
-                            .text_input(&mut state.remote_url)
-                            .placeholder("git@github.com:yourname/zenpie-sync.git 或 https://...")
-                            .mono()
-                            .w_fill();
-                        if !state.focus_key {
-                            input = input.autofocus();
-                        }
-                        drop(input);
-                    });
-
-                    ui.row().w_fill().gap(10.0).children(|ui| {
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "分支");
-                            ui.text_input(&mut state.branch)
-                                .placeholder("main")
-                                .mono()
-                                .w_fill();
-                        });
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "本机电脑名称");
-                            ui.text_input(&mut state.device_name)
-                                .placeholder("留空自动使用本机名称（如 macbook-pro）")
-                                .w_fill();
-                        });
-                    });
-
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "Git 网络代理");
-                        ui.row().gap(6.0).items_center().children(|ui| {
-                            for (idx, lbl) in proxy_labels.iter().enumerate() {
-                                let active = state.proxy_mode == idx;
-                                let btn = ui.button(*lbl);
-                                let clicked = if active {
-                                    btn.primary().clicked()
-                                } else {
-                                    btn.outline().clicked()
-                                };
-                                if clicked {
-                                    state.proxy_mode = idx;
-                                    state.error = None;
-                                }
-                            }
-                        });
-                        if state.proxy_mode == 2 {
-                            ui.text_input(&mut state.proxy_custom)
-                                .placeholder("http://127.0.0.1:7897 或 socks5://127.0.0.1:7890")
-                                .mono()
-                                .w_fill();
-                        }
-                    });
-
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                .fill()
+                .scrollbar(Scrollbar::Never)
+                .children(|ui| {
+                    ui.column().w_fill().gap(14.0).p(4.0).children(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
-                            p.text_primary,
-                            "自动检查仓库更新周期（分钟，0 为手动，推荐 15）",
-                        );
-                        ui.text_input(&mut state.auto_fetch)
-                            .placeholder("0 表示手动检查，如 15")
-                            .w_fill();
-                    });
-
-                    ui.checkbox(
-                        &mut state.auto_sync,
-                        "到达周期时自动执行双向同步（关闭时仅只读检查）",
-                    );
-
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "并发冲突处理策略");
-                        ui.row().gap(6.0).items_center().children(|ui| {
-                            let is_latest =
-                                !matches!(state.conflict_policy, SyncConflictPolicy::Manual);
-                            let latest_btn = ui.button("较新优先（自动）");
-                            let latest_clicked = if is_latest {
-                                latest_btn.primary().clicked()
-                            } else {
-                                latest_btn.outline().clicked()
-                            };
-                            if latest_clicked {
-                                state.conflict_policy = SyncConflictPolicy::LatestWins;
-                            }
-
-                            let manual_btn = ui.button("手动裁决（暂停提示）");
-                            let manual_clicked = if !is_latest {
-                                manual_btn.primary().clicked()
-                            } else {
-                                manual_btn.outline().clicked()
-                            };
-                            if manual_clicked {
-                                state.conflict_policy = SyncConflictPolicy::Manual;
-                            }
-                        });
-                    });
-
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            "填写同步恢复口令（选填，开启加密同步密钥时使用）",
-                        );
-                        let mut key_input = ui
-                            .text_input(&mut state.sync_key_phrase)
-                            .password()
-                            .revealable()
-                            .placeholder("选填：在新电脑上填写其他电脑生成的同步恢复口令")
-                            .w_fill();
-                        if state.focus_key {
-                            key_input = key_input.autofocus();
-                        }
-                        drop(key_input);
-                        label(
-                            ui,
-                            type_scale::CAPTION,
                             p.text_secondary,
-                            if let Some(fp) = &state.base.sync_key_fingerprint {
-                                format!("当前已绑定同步恢复口令（指纹 {fp} · 存于 .zenpie/data/sync.key），留空则保持不变。")
-                            } else {
-                                "口令保存在本机 .zenpie/data/sync.key（0600 文件）中，不会上传到 Git 仓库；同步仓库必须设为私有。".into()
-                            },
+                            "填写你自己的 GitHub 用户名、私有仓库名和上传 Token（PAT）即可直连同步，无需安装系统 Git，网络自动跟随全局代理设置。",
                         );
+
+                        if let Some(err) = &state.error {
+                            label(ui, type_scale::SUB, p.error, err);
+                        }
+                        if let Some(msg) = &state.test_msg {
+                            label(ui, type_scale::SUB, p.ok, msg);
+                        }
+
+                        ui.row().w_fill().gap(10.0).children(|ui| {
+                            ui.column().w_fill().gap(4.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, "GitHub 用户名");
+                                let mut input = ui
+                                    .text_input(&mut state.github_owner)
+                                    .placeholder("例如 MCapricorns")
+                                    .mono()
+                                    .w_fill();
+                                if !state.focus_key {
+                                    input = input.autofocus();
+                                }
+                                drop(input);
+                            });
+                            ui.column().w_fill().gap(4.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, "私有仓库名");
+                                ui.text_input(&mut state.github_repo)
+                                    .placeholder("例如 config-zenpie")
+                                    .mono()
+                                    .w_fill();
+                            });
+                        });
+
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .items_center()
+                                .justify_between()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_primary,
+                                        "GitHub 上传 Token（PAT）",
+                                    );
+                                    if state.base.has_git_token
+                                        && !state.clear_git_token
+                                        && ui.button("清除已存 Token").ghost().clicked()
+                                    {
+                                        state.clear_git_token = true;
+                                        state.git_token.clear();
+                                    }
+                                });
+                            ui.text_input(&mut state.git_token)
+                                .password()
+                                .revealable()
+                                .placeholder(if state.base.has_git_token && !state.clear_git_token {
+                                    "已保存 Token，留空保持不变；输入新 Token 将覆盖"
+                                } else {
+                                    "ghp_... 或 github_pat_...（需目标私有仓库 Contents 读写权限）"
+                                })
+                                .mono()
+                                .w_fill();
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                if state.clear_git_token {
+                                    "保存后将清除本机已保存的 GitHub Token。"
+                                } else if state.base.has_git_token {
+                                    "当前已保存 GitHub Token（存于 .zenpie/data/sync-git.token，0600 文件，绝不上传到仓库）。"
+                                } else {
+                                    "Token 仅以 0600 文件保存在本机 .zenpie/data/sync-git.token，绝不会上传到同步仓库。"
+                                },
+                            );
+                        });
+
+                        ui.row().w_fill().gap(10.0).children(|ui| {
+                            ui.column().w_fill().gap(4.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, "分支");
+                                ui.text_input(&mut state.branch)
+                                    .placeholder("main")
+                                    .mono()
+                                    .w_fill();
+                            });
+                            ui.column().w_fill().gap(4.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, "本机电脑名称");
+                                ui.text_input(&mut state.device_name)
+                                    .placeholder("留空自动使用本机名称（如 windows-pc）")
+                                    .w_fill();
+                            });
+                        });
+
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                "自动检查仓库更新周期（分钟，0 为手动，推荐 15）",
+                            );
+                            ui.text_input(&mut state.auto_fetch)
+                                .placeholder("0 表示手动检查，如 15")
+                                .w_fill();
+                        });
+
+                        ui.checkbox(
+                            &mut state.auto_sync,
+                            "到达周期时自动执行双向同步（关闭时仅只读检查）",
+                        );
+
+                        ui.column().w_fill().gap(6.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, "并发冲突处理策略");
+                            ui.row().gap(6.0).items_center().children(|ui| {
+                                let is_latest =
+                                    !matches!(state.conflict_policy, SyncConflictPolicy::Manual);
+                                let latest_btn = ui.button("较新优先（自动）");
+                                let latest_clicked = if is_latest {
+                                    latest_btn.primary().clicked()
+                                } else {
+                                    latest_btn.outline().clicked()
+                                };
+                                if latest_clicked {
+                                    state.conflict_policy = SyncConflictPolicy::LatestWins;
+                                }
+
+                                let manual_btn = ui.button("手动裁决（暂停提示）");
+                                let manual_clicked = if !is_latest {
+                                    manual_btn.primary().clicked()
+                                } else {
+                                    manual_btn.outline().clicked()
+                                };
+                                if manual_clicked {
+                                    state.conflict_policy = SyncConflictPolicy::Manual;
+                                }
+                            });
+                        });
+
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                "填写同步恢复口令（选填，开启加密同步密钥时使用）",
+                            );
+                            let mut key_input = ui
+                                .text_input(&mut state.sync_key_phrase)
+                                .password()
+                                .revealable()
+                                .placeholder("选填：在新电脑上填写其他电脑生成的同步恢复口令")
+                                .w_fill();
+                            if state.focus_key {
+                                key_input = key_input.autofocus();
+                            }
+                            drop(key_input);
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                if let Some(fp) = &state.base.sync_key_fingerprint {
+                                    format!("当前已绑定同步恢复口令（指纹 {fp} · 存于 .zenpie/data/sync.key），留空则保持不变。")
+                                } else {
+                                    "口令保存在本机 .zenpie/data/sync.key（0600 文件）中，不会上传到 Git 仓库；同步仓库必须设为私有。".into()
+                                },
+                            );
+                        });
                     });
                 });
-            });
 
             ui.row()
                 .w_fill()
@@ -280,13 +359,25 @@ fn render_sync_config_sheet(
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    ui.row().children(|ui| {
+                    ui.row().items_center().gap(6.0).children(|ui| {
+                        if ui
+                            .button(if state.testing { "测试中…" } else { "测试连接" })
+                            .outline()
+                            .disabled(state.testing)
+                            .clicked()
+                        {
+                            test_clicked = true;
+                        }
                         if has_remote && ui.button("断开同步仓库").danger().clicked() {
                             let mut next = state.base.clone();
                             next.enabled = false;
                             next.remote_url.clear();
+                            next.github_owner.clear();
+                            next.github_repo.clear();
                             next.sync_key_phrase = None;
                             next.generate_sync_key = false;
+                            next.git_token = None;
+                            next.clear_git_token = false;
                             submit_cfg = Some(next);
                             close_now = true;
                         }
@@ -311,6 +402,46 @@ fn render_sync_config_sheet(
                 });
         });
 
+    if test_clicked {
+        state.error = None;
+        state.test_msg = None;
+        let owner = state.github_owner.trim().to_string();
+        let repo = state.github_repo.trim().to_string();
+        let branch = if state.branch.trim().is_empty() {
+            "main".to_string()
+        } else {
+            state.branch.trim().to_string()
+        };
+        if owner.is_empty() || repo.is_empty() {
+            state.error = Some("请先填写 GitHub 用户名和私有仓库名".into());
+        } else if let Some(sender) = tx {
+            let token_in = state.git_token.trim().to_string();
+            let req = SyncTestRequest {
+                github_owner: owner,
+                github_repo: repo,
+                remote_url: String::new(),
+                branch,
+                git_token: (!token_in.is_empty()).then_some(token_in),
+            };
+            let (reply, rx) = oneshot::channel();
+            if sender
+                .send(Command::SyncTestConnection {
+                    request: req,
+                    reply,
+                })
+                .is_ok()
+            {
+                state.testing = true;
+                state.pending_test = Some(rx);
+                ui.request_repaint_after(Duration::from_millis(30));
+            } else {
+                state.error = Some("本地服务连接已关闭".into());
+            }
+        } else {
+            state.error = Some("本地服务连接已关闭".into());
+        }
+    }
+
     if let Some(cfg) = submit_cfg
         && let Some(sender) = tx
     {
@@ -321,11 +452,21 @@ fn render_sync_config_sheet(
     }
     if ui.dialog_dismissed(SYNC_CONFIG_SHEET_KEY) {
         state.error = None;
+        state.test_msg = None;
+        state.pending_test = None;
+        state.testing = false;
     }
 }
 
 fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, String> {
-    let remote_url = state.remote_url.trim().to_string();
+    let owner = state.github_owner.trim().to_string();
+    let repo = state.github_repo.trim().to_string();
+    let remote_url = if owner.is_empty() && repo.is_empty() {
+        String::new()
+    } else {
+        format_github_owner_repo(&owner, &repo)
+            .ok_or_else(|| "请填写有效的 GitHub 用户名和私有仓库名".to_string())?
+    };
     let branch_raw = state.branch.trim().to_string();
     let branch = if branch_raw.is_empty() {
         "main".to_string()
@@ -333,17 +474,6 @@ fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, Strin
         branch_raw
     };
     let device_name = state.device_name.trim().to_string();
-    let proxy = match state.proxy_mode {
-        0 => "inherit".to_string(),
-        1 => "direct".to_string(),
-        _ => {
-            let custom = state.proxy_custom.trim().to_string();
-            if custom.is_empty() {
-                return Err("选择自定义代理时请填写代理地址，或切回「跟随全局」".into());
-            }
-            custom
-        }
-    };
     let auto_fetch_raw = state.auto_fetch.trim();
     let auto_fetch_interval_mins = if auto_fetch_raw.is_empty() {
         0
@@ -354,13 +484,22 @@ fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, Strin
     };
     let phrase_raw = state.sync_key_phrase.trim().to_string();
     let sync_key_phrase = (!phrase_raw.is_empty()).then_some(phrase_raw);
+    let token_raw = state.git_token.trim().to_string();
+    let git_token = (!token_raw.is_empty()).then_some(token_raw);
 
     let mut next = state.base.clone();
     let was_empty = next.remote_url.trim().is_empty();
     next.remote_url = remote_url.clone();
+    if let Some((po, pr)) = parse_github_owner_repo(&remote_url) {
+        next.github_owner = po;
+        next.github_repo = pr;
+    } else {
+        next.github_owner.clear();
+        next.github_repo.clear();
+    }
     next.branch = branch;
     next.device_name = device_name;
-    next.proxy = proxy;
+    next.proxy = "inherit".into();
     next.auto_fetch_interval_mins = auto_fetch_interval_mins;
     next.auto_sync = state.auto_sync;
     next.conflict_policy = state.conflict_policy;
@@ -369,6 +508,8 @@ fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, Strin
         next.sync_secrets = true;
     }
     next.sync_key_phrase = sync_key_phrase;
+    next.clear_git_token = state.clear_git_token && git_token.is_none();
+    next.git_token = git_token;
     if remote_url.is_empty() {
         next.enabled = false;
     } else if was_empty {

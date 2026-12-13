@@ -20,7 +20,8 @@ zenpie_plugin::abi_section!(
     "router-plugin",
     "mcp-hub-plugin",
     "middleware-plugin",
-    "observer-plugin"
+    "observer-plugin",
+    "tools-plugin"
 );
 
 #[cfg(target_arch = "wasm32")]
@@ -507,4 +508,120 @@ fn mw_on_response(args: Value) -> Option<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 fn mw_on_response(_: Value) -> Option<Value> {
     None
+}
+
+// ------------------------------------------------------------ tools + sync-backend fixture
+
+zenpie_plugin::export!("tools", "discover-tools", tools_discover);
+zenpie_plugin::export!("tools", "load-tool-schema", tools_unsupported);
+zenpie_plugin::export!("tools", "call-tool", tools_unsupported);
+
+fn tools_discover(_: Value) -> Option<Value> {
+    result(Ok(serde_json::json!({"tools": []})))
+}
+
+fn tools_unsupported(_: Value) -> Option<Value> {
+    crate::unsupported(Value::Null)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn post_mock_sync(base: &str, path: &str, body: &Value) -> Result<Value, PluginError> {
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let raw = serde_json::to_vec(body).unwrap_or_default();
+    let handle = host::body_from_bytes(&raw);
+    let resp = host::http_send(&json!({
+        "method": "POST",
+        "url": url,
+        "headers": [{"name": "content-type", "value": b64("application/json")}],
+        "body": handle,
+        "timeout-ms": 15000,
+    }))?;
+    let status = resp["status"].as_u64().unwrap_or(500);
+    let body_handle = resp["body"].as_u64().unwrap_or(0) as u32;
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match host::body_read_chunk(body_handle, &mut chunk) {
+            Ok(Some(n)) => out.extend_from_slice(&chunk[..n]),
+            Ok(None) => break,
+            Err(e) => {
+                host::body_drop(body_handle);
+                return Err(e);
+            }
+        }
+    }
+    host::body_drop(body_handle);
+    let parsed: Value = serde_json::from_slice(&out).unwrap_or(Value::Null);
+    if status >= 400 {
+        let msg = parsed
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("mock sync error");
+        return Err(PluginError::internal(msg));
+    }
+    Ok(parsed)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn invoke_action(args: Value) -> Option<Value> {
+    let call = args.get("call").unwrap_or(&args);
+    let action = str_of(call, "action");
+    let base = str_of(call, "remote_url");
+    match action {
+        "sync-backend-info" => result(Ok(json!({
+            "capability": "remote-sync",
+            "backend": "mock-http",
+            "label": "E2E Mock Sync",
+        }))),
+        "sync-remote-check" => result(post_mock_sync(base, "/check", call)),
+        "sync-remote-fetch" => result(post_mock_sync(base, "/fetch", call)),
+        "sync-remote-read-tree" => {
+            let commit = str_of(call, "commit");
+            let cache_only = call
+                .get("cache_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cache_key = format!("e2e_tree_{commit}");
+            if cache_only {
+                let cached = host::storage_read(&cache_key)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                return match cached {
+                    Some(files) => result(Ok(json!({"cached": true, "files": files}))),
+                    None => result(Ok(json!({"cached": false, "files": {}}))),
+                };
+            }
+            let res = post_mock_sync(base, "/read-tree", call);
+            if let Ok(ref v) = res
+                && let Some(files) = v.get("files")
+            {
+                let _ = host::storage_write(
+                    &cache_key,
+                    &serde_json::to_vec(files).unwrap_or_default(),
+                );
+            }
+            result(res)
+        }
+        "sync-remote-commit-push" => {
+            let res = post_mock_sync(base, "/commit-push", call);
+            if let Ok(ref v) = res
+                && let Some(commit) = v.get("commit").and_then(Value::as_str)
+                && let Some(files) = call.get("files")
+            {
+                let cache_key = format!("e2e_tree_{commit}");
+                let _ = host::storage_write(
+                    &cache_key,
+                    &serde_json::to_vec(files).unwrap_or_default(),
+                );
+            }
+            result(res)
+        }
+        _ => crate::unsupported(args),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn invoke_action(args: Value) -> Option<Value> {
+    crate::unsupported(args)
 }

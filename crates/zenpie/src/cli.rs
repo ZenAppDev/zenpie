@@ -106,13 +106,16 @@ pub(crate) enum Command {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum SyncCommand {
-    /// 绑定私有 Git 仓库并初始化多设备同步。
+    /// 绑定私有 GitHub 仓库并初始化多设备同步。
     Init {
-        /// 私有 Git 仓库地址（SSH 或 HTTPS，请勿在地址中内联明文密码）。
+        /// 目标私有仓库（推荐 `用户名/仓库名`，也兼容完整 GitHub URL）。
         remote_url: String,
         /// 同步分支（默认 `main`）。
         #[arg(long, default_value = "main")]
         branch: String,
+        /// GitHub 上传 Token（PAT，保存于 `.zenpie/data/sync-git.token`，0600 文件）。
+        #[arg(long, env = "ZENPIE_SYNC_GIT_TOKEN")]
+        token: Option<String>,
         /// 端到端加密同步已保存的密钥。
         #[arg(long)]
         enable_secrets: bool,
@@ -123,6 +126,8 @@ pub(crate) enum SyncCommand {
         #[arg(long)]
         device_name: Option<String>,
     },
+    /// 测试当前配置的私有仓库与上传 Token 连通性。
+    Test,
     /// 查看同步状态、配置差异与配置冲突。
     Status {
         /// 以 JSON 输出（默认即 JSON，保留开关兼容脚本）。
@@ -801,6 +806,7 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
         SyncCommand::Init {
             remote_url,
             branch,
+            token,
             enable_secrets,
             sync_key,
             device_name,
@@ -814,6 +820,7 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
                 sync_secrets: enable_secrets,
                 sync_key_phrase: sync_key,
                 generate_sync_key: generate,
+                git_token: token,
                 ..zenpie_api::SyncConfigDto::default()
             };
             ipc_print(
@@ -821,6 +828,7 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
                 serde_json::json!({"cmd": "sync.config", "config": cfg}),
             )
         }
+        SyncCommand::Test => ipc_print(home, serde_json::json!({"cmd": "sync.test"})),
         SyncCommand::Status { .. } => ipc_print(home, serde_json::json!({"cmd": "sync.status"})),
         SyncCommand::Fetch => ipc_print(home, serde_json::json!({"cmd": "sync.fetch"})),
         SyncCommand::Pull { apply } => ipc_print(

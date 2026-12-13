@@ -422,10 +422,15 @@ impl ShellView {
             sync: Some(SyncStatus {
                 enabled: true,
                 git_available: true,
-                git_version: Some(s("git version 2.47.1")),
+                git_version: Some(s("GitHub 私有仓库同步")),
+                sync_plugin_id: Some(s("tools-git-sync")),
+                sync_plugin_name: Some(s("GitHub 私有仓库同步")),
                 config: SyncConfigDto {
-                    remote_url: s("git@github.com:example/zenpie-sync.git"),
+                    remote_url: s("example/zenpie-sync"),
+                    github_owner: s("example"),
+                    github_repo: s("zenpie-sync"),
                     branch: s("main"),
+                    has_git_token: true,
                     ..SyncConfigDto::default()
                 },
                 last_synced_commit: Some(s("a1b2c3d")),

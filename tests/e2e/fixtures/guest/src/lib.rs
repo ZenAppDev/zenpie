@@ -44,11 +44,18 @@ pub(crate) fn b64_encode(data: &[u8]) -> String {
 
 // ---------------------------------------------------------------- ui-decl（所有 world 共用）
 
-#[cfg(not(feature = "protocol"))]
+#[cfg(all(not(feature = "local"), not(feature = "protocol")))]
 zenpie_plugin::export!("ui-decl", "describe", describe);
-#[cfg(not(feature = "protocol"))]
+#[cfg(all(not(feature = "local"), not(feature = "protocol")))]
 zenpie_plugin::export!("ui-decl", "render-view", describe);
-#[cfg(not(feature = "protocol"))]
+#[cfg(all(not(feature = "local"), not(feature = "protocol")))]
+zenpie_plugin::export!("ui-decl", "invoke-action", gateway::invoke_action);
+
+#[cfg(feature = "local")]
+zenpie_plugin::export!("ui-decl", "describe", describe);
+#[cfg(feature = "local")]
+zenpie_plugin::export!("ui-decl", "render-view", describe);
+#[cfg(feature = "local")]
 zenpie_plugin::export!("ui-decl", "invoke-action", unsupported);
 
 #[cfg(feature = "protocol")]
