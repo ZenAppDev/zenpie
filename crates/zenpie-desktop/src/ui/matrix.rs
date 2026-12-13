@@ -525,8 +525,9 @@ impl MatrixWorkbenchState {
                 }
             });
 
-            // Unified 520px in-page floating detail inspector drawer (overlays page without squeezing)
+            // Unified 520px in-page floating drawers (overlay page without squeezing)
             self.render_inspector_sheet(ui, props, &mut effects);
+            self.render_mcp_sources_sheet(ui, props, &mut effects);
         });
 
         if trigger_mcp_refresh {
@@ -540,9 +541,6 @@ impl MatrixWorkbenchState {
 
         // 520px Paste-Import / Manual-Add sheet
         self.render_paste_import_sheet(ui, props, &mut effects);
-
-        // 520px MCP market sources slide-over drawer
-        self.render_mcp_sources_sheet(ui, props, &mut effects);
 
         effects
     }
