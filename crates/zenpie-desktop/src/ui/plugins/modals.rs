@@ -354,7 +354,7 @@ impl ShellView {
                             let remove_impact = if model.slots.iter().any(|s| s == "router") {
                                 "卸载后将停用并清理该路由插件的独立运行数据；你在「路由与转发」中配置的默认模型、备用路线与别名会安全保留，但多供应商自动故障转移与逻辑路线选路将暂停（直连 provider/model 仍可使用）。随时可在插件市场重新安装恢复。"
                             } else if model.slots.iter().any(|s| s == "protocol") {
-                                "卸载后将停用跨协议格式互转能力，同格式请求直连透传不受影响；已保存的格式兼容配置会安全保留，重新安装后即刻恢复。"
+                                "卸载后将停用跨协议互转能力，同协议请求直连透传不受影响；已保存的协议兼容配置会安全保留，重新安装后即刻恢复。"
                             } else if model.slots.iter().any(|s| s == "mcp") {
                                 "卸载后将暂停外部 MCP 服务与扩展工具的统一分发；已登记的远程 MCP 服务清单与加密密钥会安全保留，重新安装后可继续使用。"
                             } else if model.slots.iter().any(|s| s == "skills") {

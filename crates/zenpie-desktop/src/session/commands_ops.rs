@@ -1,7 +1,7 @@
 //! 会话命令分发器（下半部）：服务密钥、模型路线、本机 AI 工具同步、登录自启、OTA、多设备同步与诊断日志。
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::RefreshProviderModelsRequest;
+use zenpie_api::{ProviderModelFetchStatus, ProviderModelsResponse, RefreshProviderModelsRequest};
 use zenpie_x::ota::UpdateState;
 
 use super::agent_autosync::{
@@ -25,6 +25,77 @@ use crate::autostart::{self, EnableOutcome};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::matrix::Matrix;
 use crate::plugins::{PluginCenter, is_safe_batch_update_candidate};
+
+fn format_refresh_models_outcome(
+    req: &RefreshProviderModelsRequest,
+    resp: &ProviderModelsResponse,
+) -> Result<String, String> {
+    let added_routes = resp.routes_added.len();
+    let suffix = if added_routes > 0 {
+        format!("，已自动补充 {added_routes} 条模型路线")
+    } else {
+        String::new()
+    };
+
+    let want_plugin = req
+        .plugin_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_provider = req
+        .provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let scoped: Vec<_> = resp
+        .providers
+        .iter()
+        .filter(|p| {
+            want_plugin.is_none_or(|want| p.plugin_id == want)
+                && want_provider.is_none_or(|want| p.provider_id == want)
+        })
+        .collect();
+
+    if want_plugin.is_some()
+        && want_provider.is_some()
+        && let Some(entry) = scoped.first()
+    {
+        let label = if entry.label.trim().is_empty() {
+            entry.provider_id.as_str()
+        } else {
+            entry.label.as_str()
+        };
+        return match entry.status {
+            ProviderModelFetchStatus::Error => Err(format!(
+                "刷新 {label} 模型列表失败：{}",
+                entry.error.as_deref().unwrap_or("上游请求失败")
+            )),
+            ProviderModelFetchStatus::Unconfigured => {
+                Err(format!("{label} 尚未配置 API 密钥，无法刷新模型列表"))
+            }
+            _ => {
+                if entry.models.len() > 10
+                    && entry.enabled_count == 0
+                    && entry.selection_mode.eq_ignore_ascii_case("allowlist")
+                {
+                    Ok(format!(
+                        "已刷新 {label} 模型列表（共 {} 个模型，超过 10 个未自动启用，请在「可用模型」按需开启）",
+                        entry.models.len()
+                    ))
+                } else {
+                    Ok(format!(
+                        "已刷新 {label} 模型列表（共 {} 个模型{suffix}）",
+                        entry.models.len()
+                    ))
+                }
+            }
+        };
+    }
+
+    let total: usize = scoped.iter().map(|p| p.models.len()).sum();
+    Ok(format!("模型列表已刷新（共 {total} 个模型{suffix}）"))
+}
 
 fn reject_if_remote_for_local_files(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) -> bool {
     if !rt.active_workspace.is_local() {
@@ -326,15 +397,7 @@ pub(super) async fn dispatch_ops_command(
                 };
                 match m_admin.refresh_provider_models(&req).await {
                     Ok(resp) => {
-                        let total: usize = resp.providers.iter().map(|p| p.models.len()).sum();
-                        let added_routes = resp.routes_added.len();
-                        let msg = if added_routes > 0 {
-                            format!(
-                                "模型列表已刷新（共 {total} 个模型，已自动补充 {added_routes} 条模型路线）"
-                            )
-                        } else {
-                            format!("模型列表已刷新（共 {total} 个模型）")
-                        };
+                        let outcome = format_refresh_models_outcome(&req, &resp);
                         let _ = m_tx.send(Update::ProviderModels(resp));
                         push_runtime_views(&m_admin, m_host.as_deref(), &m_data, &m_tx).await;
                         if let Some(ctx) = m_autosync {
@@ -346,7 +409,14 @@ pub(super) async fn dispatch_ops_command(
                             )
                             .await;
                         }
-                        let _ = m_tx.send(Update::Notice(msg));
+                        match outcome {
+                            Ok(msg) => {
+                                let _ = m_tx.send(Update::Notice(msg));
+                            }
+                            Err(err) => {
+                                let _ = m_tx.send(Update::Error(err));
+                            }
+                        }
                     }
                     Err(e) => {
                         let _ = m_tx.send(Update::Error(format!("刷新模型供应商列表失败：{e}")));
@@ -443,7 +513,7 @@ pub(super) async fn dispatch_ops_command(
         Command::SaveProtocol(cfg) => match rt.admin.put_protocol(&cfg).await {
             Ok(status) => {
                 let _ = tx.send(Update::Protocol(status));
-                let _ = tx.send(Update::Notice("接口格式转换配置已更新".into()));
+                let _ = tx.send(Update::Notice("接口协议转换配置已更新".into()));
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));

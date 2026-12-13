@@ -356,7 +356,7 @@ mod tests {
             PluginUpdateDiagnostic {
                 switchable_source_id: None,
                 replacement_id: Some("protocol-bridge".into()),
-                replacement_name: Some("接口格式转换".into()),
+                replacement_name: Some("接口协议转换".into()),
                 replacement_source_id: Some("official".into()),
                 replacement_is_local: false,
             },

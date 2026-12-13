@@ -134,10 +134,10 @@ pub(super) fn format_protocol_name(raw: &str) -> String {
         _ => {}
     }
     match crate::agent_sync::normalize_protocol(trimmed).as_str() {
-        "openai_chat" => "OpenAI".into(),
+        "openai_chat" => "OpenAI Chat".into(),
         "openai_responses" => "OpenAI Responses".into(),
-        "anthropic" => "Anthropic".into(),
-        "gemini" => "Gemini".into(),
+        "anthropic" => "Anthropic Messages".into(),
+        "gemini" => "Google Gemini".into(),
         "embeddings" => "Embeddings".into(),
         "rerank" => "Rerank".into(),
         "systemone" => "SystemOne".into(),

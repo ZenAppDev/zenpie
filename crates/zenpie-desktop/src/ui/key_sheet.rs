@@ -571,37 +571,12 @@ pub(in crate::ui) fn format_context_tokens(tokens: u64) -> String {
     }
 }
 
-pub(in crate::ui) fn effort_label_zh(effort: &str) -> Option<&'static str> {
-    Some(match effort.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" => "off",
-        "minimal" => "minimal",
-        "low" => "low",
-        "medium" => "medium",
-        "high" => "high",
-        "xhigh" => "xhigh",
-        "max" => "max",
-        _ => return None,
-    })
-}
-
-pub(in crate::ui) fn format_reasoning_summary(efforts: &[String]) -> Option<String> {
-    let mut labels: Vec<&'static str> = Vec::new();
-    for raw in efforts {
-        if let Some(lbl) = effort_label_zh(raw)
-            && !labels.contains(&lbl)
-        {
-            labels.push(lbl);
-        }
-    }
-    (!labels.is_empty()).then(|| format!("思考强度: {}", labels.join("/")))
-}
-
 pub(in crate::ui) fn format_protocol_name(proto: &str) -> &'static str {
     match crate::agent_sync::normalize_protocol(proto).as_str() {
-        "openai_chat" => "OpenAI",
+        "openai_chat" => "OpenAI Chat",
         "openai_responses" => "OpenAI Responses",
-        "anthropic" => "Claude",
-        "gemini" => "Gemini",
+        "anthropic" => "Anthropic Messages",
+        "gemini" => "Google Gemini",
         "embeddings" => "Embeddings",
         "rerank" => "Rerank",
         "systemone" => "SystemOne",
@@ -618,7 +593,7 @@ pub(in crate::ui) fn format_protocols_line(protocols: &[String]) -> String {
         }
     }
     if names.is_empty() {
-        "OpenAI".to_string()
+        "OpenAI Chat".to_string()
     } else {
         names.join(" · ")
     }
@@ -721,7 +696,7 @@ mod tests {
         assert_eq!(extras[0].purpose.as_deref(), Some("quota"));
         assert_eq!(format_context_tokens(131_072), "128K");
         assert_eq!(format_context_tokens(1_048_576), "1M");
-        assert_eq!(format_protocol_name("anthropic"), "Claude");
+        assert_eq!(format_protocol_name("anthropic"), "Anthropic Messages");
         let all: Vec<String> = (1..=10).map(|i| format!("m-{i}")).collect();
         let set_few: BTreeSet<String> = ["m-1".into(), "m-3".into()].into();
         let req = compute_model_selection_request("p", "prov", false, &all, &set_few);

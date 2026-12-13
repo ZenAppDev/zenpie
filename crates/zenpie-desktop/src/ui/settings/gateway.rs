@@ -156,7 +156,7 @@ impl ShellView {
                     slide_offset,
                     protocol_progress,
                     |ui| {
-                        if drawer_header_bar(ui, &p, "接口格式兼容详情", None).clicked() {
+                        if drawer_header_bar(ui, &p, "接口协议兼容详情", None).clicked() {
                             close_protocol = true;
                         }
                         scroll_column(ui)
@@ -281,12 +281,12 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "同时支持 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 4 套格式，不同格式自动转换",
+                            "同时支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Google Gemini 4 套协议，不同协议自动转换",
                         );
                     });
                     ui.row().items_center().gap(8.0).children(|ui| {
                         mono_chip(ui, &p, &inf_addr);
-                        if ui.button("格式转换详情").ghost().clicked() {
+                        if ui.button("协议转换详情").ghost().clicked() {
                             open_protocol_details = true;
                         }
                         if ui

@@ -1,7 +1,5 @@
 //! Model capability & output-modality classification (`全部 | 已启用 | 深度思考 | 视觉理解 | 图像生成 | 视频生成 | 联网搜索`).
 
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 use zenpie_api::ProviderModelItem;
 
@@ -134,52 +132,6 @@ pub(super) fn model_has_web_search(m: &ProviderModelItem) -> bool {
         .is_some_and(|ws| !ws.protocols.is_empty())
 }
 
-/// Pick recommended flagship / non-snapshot models when user clicks `仅推荐`,
-/// preferring `capabilities.recommended` / `capabilities.dated_snapshot` populated by `model-catalog`.
-pub(super) fn recommended_model_ids(models: &[ProviderModelItem]) -> BTreeSet<String> {
-    let flagged: Vec<String> = models
-        .iter()
-        .filter(|m| cap_bool(m.capabilities.as_ref(), &["recommended"]) == Some(true))
-        .take(24)
-        .map(|m| m.id.clone())
-        .collect();
-    if !flagged.is_empty() {
-        return flagged.into_iter().collect();
-    }
-
-    let is_non_chat = |m: &ProviderModelItem| {
-        m.is_media_only_model()
-            || (!m.protocols.is_empty()
-                && m.protocols.iter().all(|p| {
-                    matches!(
-                        p.as_str(),
-                        "embeddings" | "rerank" | "systemone" | "openai_embeddings"
-                    )
-                }))
-    };
-    let is_dated_snapshot = |m: &ProviderModelItem| {
-        cap_bool(m.capabilities.as_ref(), &["dated_snapshot"]) == Some(true)
-    };
-
-    let chat_candidates: Vec<&ProviderModelItem> =
-        models.iter().filter(|m| !is_non_chat(m)).collect();
-    let clean: Vec<String> = chat_candidates
-        .iter()
-        .filter(|m| !is_dated_snapshot(m))
-        .take(24)
-        .map(|m| m.id.clone())
-        .collect();
-    if !clean.is_empty() {
-        clean.into_iter().collect()
-    } else {
-        chat_candidates
-            .into_iter()
-            .take(16)
-            .map(|m| m.id.clone())
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -251,7 +203,7 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn classifiers_rely_on_capabilities_not_hardcoded_vendor_id_regexes() {
-        use super::{model_has_reasoning, model_has_web_search, recommended_model_ids};
+        use super::{model_has_reasoning, model_has_web_search};
         use zenpie_api::ModelWebSearchCapability;
 
         let unenriched_vendor = ProviderModelItem {
@@ -266,8 +218,7 @@ mod tests {
             id: "custom-flagship".into(),
             capabilities: Some(json!({
                 "reasoning": true,
-                "vision": true,
-                "recommended": true
+                "vision": true
             })),
             web_search: Some(ModelWebSearchCapability {
                 protocols: vec!["openai_chat".into()],
@@ -278,14 +229,5 @@ mod tests {
         assert!(model_has_reasoning(&enriched));
         assert!(model_has_vision(&enriched));
         assert!(model_has_web_search(&enriched));
-
-        let snapshot = ProviderModelItem {
-            id: "custom-old".into(),
-            capabilities: Some(json!({ "dated_snapshot": true })),
-            ..ProviderModelItem::default()
-        };
-        let rec = recommended_model_ids(&[unenriched_vendor, enriched, snapshot]);
-        assert_eq!(rec.len(), 1);
-        assert!(rec.contains("custom-flagship"));
     }
 }

@@ -45,6 +45,12 @@ pub(crate) struct CustomProviderPresetsMeta {
     pub(crate) protocols: Vec<CustomProviderProtocolOption>,
 }
 
+/// Whether a plugin's `ui-decl#describe` payload advertises the custom-instance provider
+/// contract (`list_presets` action, ADR-0024).
+pub(crate) fn describe_supports_custom_instances(desc: &zenpie_api::PluginUiDescribe) -> bool {
+    desc.actions.iter().any(|a| a.id == "list_presets")
+}
+
 /// Parse the JSON reply of a custom-instance provider plugin's `list_presets` action.
 pub(crate) fn parse_custom_provider_presets(value: &Value) -> CustomProviderPresetsMeta {
     let root = value.get("data").unwrap_or(value);

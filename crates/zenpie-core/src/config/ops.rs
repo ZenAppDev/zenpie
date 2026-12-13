@@ -221,6 +221,12 @@ impl GatewayConfig {
             .unwrap_or_else(|| Value::Object(Default::default()))
     }
 
+    /// Whether an explicit model visibility rule has been persisted for `(plugin_id, provider_id)`.
+    pub fn has_model_selection(&self, plugin_id: &str, provider_id: &str) -> bool {
+        let key = model_visibility_key(plugin_id, provider_id);
+        self.model_visibility.contains_key(&key)
+    }
+
     /// Return the configured model selection for `(plugin_id, provider_id)` (defaults to `All`).
     pub fn model_selection(&self, plugin_id: &str, provider_id: &str) -> ProviderModelSelection {
         let key = model_visibility_key(plugin_id, provider_id);

@@ -215,6 +215,27 @@ impl LiveMatrix {
         }
     }
 
+    /// Trigger `Command::LoadPluginUi` at most once per workspace session to probe plugin UI
+    /// capabilities (e.g. an active provider plugin whose `list-providers` is currently empty).
+    pub(in crate::ui) fn ensure_plugin_ui_probe_once(&self, plugin_id: &str) {
+        let pid = plugin_id.trim();
+        if pid.is_empty()
+            || self.plugin_ui_cache.contains_key(pid)
+            || self.plugin_ui_loading.contains(pid)
+            || self.plugin_ui_errors.contains_key(pid)
+        {
+            return;
+        }
+        let key = format!("ui-probe:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self.tx.send(Command::LoadPluginUi(pid.to_string()));
+        }
+    }
+
     pub(in crate::ui) fn ensure_mcp_curated_meta_loaded(&self, plugin_id: &str) {
         let pid = plugin_id.trim();
         if pid.is_empty() || self.mcp_curated_meta_plugin.as_deref() == Some(pid) {

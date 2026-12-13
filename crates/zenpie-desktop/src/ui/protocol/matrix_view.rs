@@ -1,4 +1,4 @@
-//! Inline `4×4` interface format compatibility workspace (`接口格式兼容 (4×4)` tab on
+//! Inline `4×4` interface protocol compatibility workspace (`接口协议兼容 (4×4)` tab on
 //! `PageId::Routing`, plus compact matrix card reused by `ui/settings.rs`).
 
 use cpui::Ui;
@@ -129,7 +129,7 @@ enum ProtocolAction {
 }
 
 impl ShellView {
-    /// Jump directly to the inline `接口格式兼容 (4×4)` tab on `PageId::Routing`.
+    /// Jump directly to the inline `接口协议兼容 (4×4)` tab on `PageId::Routing`.
     pub fn open_protocol_details(&mut self) {
         self.models_ui.routing_section = RoutingSection::Protocol;
         self.goto(PageId::Routing);
@@ -177,7 +177,7 @@ impl ShellView {
         });
     }
 
-    /// Full inline `接口格式兼容` workspace rendered inside `PageId::Routing`.
+    /// Full inline `接口协议兼容` workspace rendered inside `PageId::Routing`.
     pub(in crate::ui) fn protocol_translation_section(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
@@ -264,7 +264,7 @@ impl ShellView {
                         &if translations_failed > 0 {
                             format!("失败 {translations_failed} 次")
                         } else {
-                            "不同格式自动互转次数".into()
+                            "不同协议自动互转次数".into()
                         },
                     );
                     render_stat_cell(
@@ -312,7 +312,7 @@ impl ShellView {
                                     type_scale::SUB,
                                     p.text_primary,
                                     format!(
-                                        "已安装外部格式转换组件（{}）但当前未启用；启用该组件后即可恢复跨格式自动互转。",
+                                        "已安装外部协议转换组件（{}）但当前未启用；启用该组件后即可恢复跨协议自动互转。",
                                         installed_ids.join("、")
                                     ),
                                 );
@@ -486,7 +486,7 @@ fn render_endpoints_block(
                         type_scale::SUB,
                         p.text_secondary,
                         format!(
-                            "当前未启用接口格式转换插件，可直接将同格式客户端接入 {base_url}；安装接口格式转换插件后即可显示全格式端点列表。"
+                            "当前未启用接口协议转换插件，可直接将同协议客户端接入 {base_url}；安装接口协议转换插件后即可显示全协议端点列表。"
                         ),
                     )
                     .w_fill();
@@ -562,7 +562,7 @@ fn render_compat_block(
                         ui,
                         type_scale::SUB,
                         p.text_secondary,
-                        "尽量兼容会自动忽略目标格式不支持的专属参数（如 cache_control、logprobs、seed）以保证正常回复；严格校验则直接返回 400 错误。",
+                        "尽量兼容会自动忽略目标协议不支持的专属参数（如 cache_control、logprobs、seed）以保证正常回复；严格校验则直接返回 400 错误。",
                     );
                 });
                 if strict_supported {
@@ -634,7 +634,7 @@ fn render_passthrough_block(
             ui,
             p,
             IconName::Share,
-            "向量、重排与媒体直转接口 · 按原格式直接转发（不参与对话格式互转）",
+            "向量、重排与媒体直转接口 · 按原协议直接转发（不参与对话协议互转）",
             |_| {},
         );
 
@@ -662,7 +662,7 @@ fn render_passthrough_block(
                                     label(ui, type_scale::BODY, p.text_primary, &spec.label)
                                         .font_weight(weight(600))
                                         .truncate();
-                                    subtle_pill(ui, p, "按原格式直转");
+                                    subtle_pill(ui, p, "按原协议直转");
                                 });
 
                             render_endpoint_detail_and_copy(
@@ -695,14 +695,14 @@ fn render_slot_block(
     actions: &mut Vec<ProtocolAction>,
 ) {
     ui.column().w_fill().gap(8.0).children(|ui| {
-        section_heading(ui, p, IconName::Cpu, "核心格式转换引擎", |_| {});
+        section_heading(ui, p, IconName::Cpu, "核心协议转换引擎", |_| {});
 
         tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
             label(
                 ui,
                 type_scale::SUB,
                 p.text_secondary,
-                "接口格式转换为核心组件（同时仅启用一个）：安装并启用格式转换插件后即可按不同客户端协议自动互转；未启用时仅支持同格式直接转发。",
+                "接口协议转换为核心组件（同时仅启用一个）：安装并启用协议转换插件后即可按不同客户端协议自动互转；未启用时仅支持同协议直接转发。",
             );
 
             if ext_plugins.is_empty() {
@@ -717,7 +717,7 @@ fn render_slot_block(
                             ui,
                             type_scale::BODY,
                             p.text_primary,
-                            "当前未安装接口格式转换插件（同格式直连转发）",
+                            "当前未安装接口协议转换插件（同协议直连转发）",
                         )
                         .font_weight(weight(500));
                         if ui

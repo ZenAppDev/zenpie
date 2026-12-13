@@ -7,7 +7,7 @@ use zenpie_api::ProtocolCapabilities;
 
 use super::{
     MatrixCell, ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel,
-    ProtocolSnippetsMeta, normalize_gateway_base_url, protocol_spec,
+    ProtocolSnippetsMeta, canonical_chat_protocol_label, normalize_gateway_base_url, protocol_spec,
 };
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -71,9 +71,9 @@ impl ProtocolSnippetsView {
 
         if items.is_empty() {
             let fallback_curl = format!(
-                "# 当前未启用跨格式转换组件（同格式直连转发模式）\n\
+                "# 当前未启用跨协议转换组件（同协议直连转发模式）\n\
                  # 本地网关根地址：{base}\n\
-                 # 在「插件管理 · 插件市场」安装并启用接口格式转换插件后，此处将自动展示各协议调用示例。"
+                 # 在「插件管理 · 插件市场」安装并启用接口协议转换插件后，此处将自动展示各协议调用示例。"
             );
             ui.column().w_fill().gap(10.0).children(|ui| {
                 section_heading(
@@ -98,7 +98,7 @@ impl ProtocolSnippetsView {
                                 ui,
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "当前以同格式直连转发模式运行；安装接口格式转换插件后即可查看多协议接入示例。",
+                                "当前以同协议直连转发模式运行；安装接口协议转换插件后即可查看多协议接入示例。",
                             )
                             .w_fill();
                             if ui
@@ -137,6 +137,9 @@ impl ProtocolSnippetsView {
         let tab_labels: Vec<&str> = items
             .iter()
             .map(|s| {
+                if let Some(canon) = canonical_chat_protocol_label(&s.protocol_id) {
+                    return canon;
+                }
                 let short = s.short_label.trim();
                 if !short.is_empty() {
                     short
@@ -260,15 +263,15 @@ pub(super) fn render_inline_4x4_matrix(
             ui,
             p,
             IconName::Replace,
-            "对话格式兼容矩阵（AI 工具请求格式 → 供应商接口格式）",
+            "对话协议兼容矩阵（AI 工具请求协议 → 供应商接口协议）",
             |_| {},
         );
 
         if matrix.protocols.is_empty() {
             let msg = if matches!(state, ProtocolEngineState::ExternalDisabled { .. }) {
-                "当前格式转换组件已停用，仅支持 AI 工具与供应商使用同一种格式直接转发。启用该组件后即可恢复跨格式自动互转。"
+                "当前协议转换组件已停用，仅支持 AI 工具与供应商使用同一种协议直接转发。启用该组件后即可恢复跨协议自动互转。"
             } else {
-                "当前未启用跨格式转换组件，仅支持相同格式直接转发；在插件市场安装接口格式转换插件后即可解锁全向格式互转。"
+                "当前未启用跨协议转换组件，仅支持相同协议直接转发；在插件市场安装接口协议转换插件后即可解锁全向协议互转。"
             };
             tonal_section(ui, p).p(14.0).children(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, msg);
@@ -337,7 +340,7 @@ pub(super) fn render_inline_4x4_matrix(
         let note = catalog
             .map(|c| c.matrix_note.trim())
             .filter(|s| !s.is_empty())
-            .unwrap_or("说明：格式相同的模型始终优先直接转发；仅当 AI 工具请求格式与供应商接口不一致时，才自动转换请求与流式响应。");
+            .unwrap_or("说明：协议相同的模型始终优先直接转发；仅当 AI 工具请求协议与供应商接口不一致时，才自动转换请求与流式响应。");
         label(ui, type_scale::SUB, p.text_secondary, note);
     });
 }

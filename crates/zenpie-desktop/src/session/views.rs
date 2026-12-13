@@ -757,7 +757,11 @@ pub(super) async fn push_runtime_views(
     }
     let _ = tx.send(Update::KeyPools(pools));
     let mut custom_instances_pid: Option<String> = None;
+    let mut listed_provider_plugins: BTreeSet<String> = BTreeSet::new();
     if let Ok(caps) = admin.provider_capabilities().await {
+        for cap in &caps {
+            listed_provider_plugins.insert(cap.plugin_id.clone());
+        }
         custom_instances_pid = caps
             .iter()
             .find(|c| c.supports_custom_instances)
@@ -846,7 +850,7 @@ pub(super) async fn push_runtime_views(
         serde_json::Value::Null
     };
     let _ = tx.send(Update::RouterSettings(router_settings.clone()));
-    let custom_pid = custom_instances_pid.or_else(|| {
+    let mut custom_pid = custom_instances_pid.or_else(|| {
         plugins
             .iter()
             .find(|p| {
@@ -858,6 +862,28 @@ pub(super) async fn push_runtime_views(
             })
             .map(|p| p.id.clone())
     });
+    if custom_pid.is_none() {
+        for p in plugins.iter().filter(|p| {
+            matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "provider")
+                && !listed_provider_plugins.contains(&p.id)
+        }) {
+            let (desc, status_view, _) = fetch_plugin_ui(admin, local_host, &p.id).await;
+            if let Some(desc) = desc {
+                let supports_custom = crate::hub::describe_supports_custom_instances(&desc);
+                let _ = tx.send(Update::PluginUiLoaded {
+                    plugin_id: p.id.clone(),
+                    describe: Some(desc),
+                    status_view,
+                    error: None,
+                });
+                if supports_custom {
+                    custom_pid = Some(p.id.clone());
+                    break;
+                }
+            }
+        }
+    }
     if let Some(std_plugin_id) = custom_pid.as_deref()
         && let Ok(std_settings) = admin.settings(std_plugin_id, "default").await
     {

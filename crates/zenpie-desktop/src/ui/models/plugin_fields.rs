@@ -9,12 +9,14 @@ use zenpie_decl::{FieldKind, FieldSpec};
 
 use super::plugin_tab::{PluginTabAction, PluginTabSnapshot, ProviderPluginTabState};
 use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
+use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    hairline_h, label, mono_text, section_heading, state_layer_hover, subtle_pill, tonal_section,
-    weight,
+    c, hairline_h, label, mono_text, pointer_on_hover, section_heading, state_layer_hover,
+    subtle_pill, tonal_section, weight,
 };
-use crate::ui::key_sheet::{field_label, format_protocols_line};
+use crate::ui::key_sheet::format_protocols_line;
+
+const FORM_LABEL_COL_W: f32 = 180.0;
 
 pub(super) fn format_field_draft_value(draft: &Value, field: &FieldSpec) -> String {
     let val = draft.get(&field.key).or(field.default.as_ref());
@@ -84,175 +86,174 @@ pub(super) fn field_is_visible(draft: &Value, field: &FieldSpec) -> bool {
 }
 
 impl ProviderPluginTabState {
-    pub(super) fn render_schema_form_card(
-        &mut self,
-        ui: &mut Ui<'_>,
-        p: &Palette,
-        tx: &UnboundedSender<Command>,
-        snap: &PluginTabSnapshot,
-    ) -> Option<PluginTabAction> {
-        let mut action: Option<PluginTabAction> = None;
-        let mut has_advanced_fields = false;
-        let mut save_clicked = false;
-        let saving = self.is_saving();
+    fn render_single_schema_field(&mut self, ui: &mut Ui<'_>, p: &Palette, field: &FieldSpec) {
+        let lbl = if field.label.trim().is_empty() {
+            field.key.as_str()
+        } else {
+            field.label.as_str()
+        };
 
-        tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
-            if let Some(schema) = snap
-                .describe
-                .as_ref()
-                .and_then(|d| d.config_schema.as_ref())
-            {
-                if let Some(desc) = &schema.description {
-                    label(ui, type_scale::SUB, p.text_secondary, desc);
-                }
-                for field in &schema.fields {
-                    if !field_is_visible(&self.settings_draft, field) {
-                        continue;
-                    }
-                    if field.advanced {
-                        has_advanced_fields = true;
-                        if !self.show_advanced {
-                            continue;
-                        }
-                    }
-                    let lbl = if field.label.trim().is_empty() {
-                        field.key.as_str()
-                    } else {
-                        field.label.as_str()
-                    };
-
-                    ui.key(&field.key, |ui| match &field.kind {
-                        FieldKind::Bool => {
-                            let mut checked = self
-                                .settings_draft
-                                .get(&field.key)
-                                .or(field.default.as_ref())
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(12.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().gap(2.0).children(|ui| {
-                                        label(ui, type_scale::BODY, p.text_primary, lbl)
-                                            .font_weight(weight(500));
-                                        if let Some(desc) = &field.description {
-                                            label(ui, type_scale::SUB, p.text_secondary, desc);
-                                        }
-                                    });
-                                    if ui.switch(&mut checked, "").changed() {
-                                        if !self.settings_draft.is_object() {
-                                            self.settings_draft = json!({});
-                                        }
-                                        if let Some(obj) = self.settings_draft.as_object_mut() {
-                                            obj.insert(field.key.clone(), json!(checked));
-                                        }
-                                    }
-                                });
-                        }
-                        FieldKind::Select { options } => {
-                            let current = self
-                                .settings_draft
-                                .get(&field.key)
-                                .or(field.default.as_ref())
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string();
-                            field_label(ui, p, lbl, field.description.as_deref());
-                            ui.flow().w_fill().gap(6.0).children(|ui| {
-                                for opt in options {
-                                    let active = opt.value == current;
-                                    let opt_lbl = if opt.label.trim().is_empty() {
-                                        opt.value.as_str()
-                                    } else {
-                                        opt.label.as_str()
-                                    };
-                                    let btn = ui.button(opt_lbl);
-                                    let resp = if active { btn.primary() } else { btn.outline() };
-                                    if resp.clicked() {
-                                        if !self.settings_draft.is_object() {
-                                            self.settings_draft = json!({});
-                                        }
-                                        if let Some(obj) = self.settings_draft.as_object_mut() {
-                                            obj.insert(field.key.clone(), json!(opt.value));
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                        FieldKind::MultiSelect { options } => {
-                            let mut cur_set: Vec<String> = self
-                                .settings_draft
-                                .get(&field.key)
-                                .and_then(Value::as_array)
-                                .map(|arr| {
-                                    arr.iter()
-                                        .filter_map(Value::as_str)
-                                        .map(str::to_string)
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            field_label(ui, p, lbl, field.description.as_deref());
-                            ui.flow().w_fill().gap(10.0).children(|ui| {
-                                for opt in options {
-                                    let mut is_on = cur_set.iter().any(|x| x == &opt.value);
-                                    let opt_lbl = if opt.label.trim().is_empty() {
-                                        opt.value.as_str()
-                                    } else {
-                                        opt.label.as_str()
-                                    };
-                                    if ui.checkbox(&mut is_on, opt_lbl).changed() {
-                                        if is_on && !cur_set.iter().any(|x| x == &opt.value) {
-                                            cur_set.push(opt.value.clone());
-                                        } else if !is_on {
-                                            cur_set.retain(|x| x != &opt.value);
-                                        }
-                                        if !self.settings_draft.is_object() {
-                                            self.settings_draft = json!({});
-                                        }
-                                        if let Some(obj) = self.settings_draft.as_object_mut() {
-                                            obj.insert(field.key.clone(), json!(cur_set));
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                        FieldKind::Secret { .. } => {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(10.0)
-                                .children(|ui| {
-                                    field_label(ui, p, lbl, Some("在「密钥与接入」中加密管理"));
-                                    if ui.button("管理密钥").outline().clicked() {
-                                        action = Some(PluginTabAction::GotoKeysTab);
-                                    }
-                                });
-                        }
-                        FieldKind::AllowHosts => {}
-                        FieldKind::MultilineText | FieldKind::JsonObject => {
-                            let buf = self.field_texts.entry(field.key.clone()).or_default();
-                            field_label(ui, p, lbl, field.description.as_deref());
-                            let resp = ui
-                                .textarea(buf)
-                                .multiline(3)
-                                .placeholder(field.placeholder.as_deref().unwrap_or_default())
-                                .w_fill();
-                            if resp.changed() {
-                                apply_text_to_draft(
-                                    &mut self.settings_draft,
-                                    &field.key,
-                                    &field.kind,
-                                    buf,
-                                );
+        ui.key(&field.key, |ui| match &field.kind {
+            FieldKind::Bool => {
+                let mut checked = self
+                    .settings_draft
+                    .get(&field.key)
+                    .or(field.default.as_ref())
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(16.0)
+                    .children(|ui| {
+                        ui.column().w_fill().gap(2.0).children(|ui| {
+                            label(ui, type_scale::BODY, p.text_primary, lbl)
+                                .font_weight(weight(500));
+                            if let Some(desc) = &field.description {
+                                label(ui, type_scale::CAPTION, p.text_secondary, desc);
+                            }
+                        });
+                        if ui.switch(&mut checked, "").changed() {
+                            if !self.settings_draft.is_object() {
+                                self.settings_draft = json!({});
+                            }
+                            if let Some(obj) = self.settings_draft.as_object_mut() {
+                                obj.insert(field.key.clone(), json!(checked));
                             }
                         }
-                        _ => {
-                            let buf = self.field_texts.entry(field.key.clone()).or_default();
-                            field_label(ui, p, lbl, field.description.as_deref());
+                    });
+            }
+            FieldKind::Select { options } => {
+                let current = self
+                    .settings_draft
+                    .get(&field.key)
+                    .or(field.default.as_ref())
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                ui.row().w_fill().items_start().gap(16.0).children(|ui| {
+                    ui.column()
+                        .w(FORM_LABEL_COL_W)
+                        .pt(6.0)
+                        .gap(2.0)
+                        .children(|ui| {
+                            label(ui, type_scale::BODY, p.text_primary, lbl)
+                                .font_weight(weight(500));
+                        });
+                    ui.column().w_fill().gap(6.0).children(|ui| {
+                        ui.flow().w_fill().gap(6.0).children(|ui| {
+                            for opt in options {
+                                let active = opt.value == current;
+                                let opt_lbl = if opt.label.trim().is_empty() {
+                                    opt.value.as_str()
+                                } else {
+                                    opt.label.as_str()
+                                };
+                                let btn = ui.button(opt_lbl);
+                                let resp = if active { btn.primary() } else { btn.outline() };
+                                if resp.clicked() {
+                                    if !self.settings_draft.is_object() {
+                                        self.settings_draft = json!({});
+                                    }
+                                    if let Some(obj) = self.settings_draft.as_object_mut() {
+                                        obj.insert(field.key.clone(), json!(opt.value));
+                                    }
+                                }
+                            }
+                        });
+                        if let Some(desc) = &field.description {
+                            label(ui, type_scale::CAPTION, p.text_secondary, desc);
+                        }
+                    });
+                });
+            }
+            FieldKind::MultiSelect { options } => {
+                let mut cur_set: Vec<String> = self
+                    .settings_draft
+                    .get(&field.key)
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ui.row().w_fill().items_start().gap(16.0).children(|ui| {
+                    ui.column()
+                        .w(FORM_LABEL_COL_W)
+                        .pt(4.0)
+                        .gap(2.0)
+                        .children(|ui| {
+                            label(ui, type_scale::BODY, p.text_primary, lbl)
+                                .font_weight(weight(500));
+                        });
+                    ui.column().w_fill().gap(6.0).children(|ui| {
+                        ui.flow().w_fill().gap(10.0).children(|ui| {
+                            for opt in options {
+                                let mut is_on = cur_set.iter().any(|x| x == &opt.value);
+                                let opt_lbl = if opt.label.trim().is_empty() {
+                                    opt.value.as_str()
+                                } else {
+                                    opt.label.as_str()
+                                };
+                                if ui.checkbox(&mut is_on, opt_lbl).changed() {
+                                    if is_on && !cur_set.iter().any(|x| x == &opt.value) {
+                                        cur_set.push(opt.value.clone());
+                                    } else if !is_on {
+                                        cur_set.retain(|x| x != &opt.value);
+                                    }
+                                    if !self.settings_draft.is_object() {
+                                        self.settings_draft = json!({});
+                                    }
+                                    if let Some(obj) = self.settings_draft.as_object_mut() {
+                                        obj.insert(field.key.clone(), json!(cur_set));
+                                    }
+                                }
+                            }
+                        });
+                        if let Some(desc) = &field.description {
+                            label(ui, type_scale::CAPTION, p.text_secondary, desc);
+                        }
+                    });
+                });
+            }
+            FieldKind::Secret { .. } | FieldKind::AllowHosts => {}
+            FieldKind::MultilineText | FieldKind::JsonObject => {
+                let buf = self.field_texts.entry(field.key.clone()).or_default();
+                ui.row().w_fill().items_start().gap(16.0).children(|ui| {
+                    ui.column().w(FORM_LABEL_COL_W).pt(6.0).children(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, lbl).font_weight(weight(500));
+                    });
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        let resp = ui
+                            .textarea(buf)
+                            .multiline(3)
+                            .placeholder(field.placeholder.as_deref().unwrap_or_default())
+                            .w_fill();
+                        if resp.changed() {
+                            apply_text_to_draft(
+                                &mut self.settings_draft,
+                                &field.key,
+                                &field.kind,
+                                buf,
+                            );
+                        }
+                        if let Some(desc) = &field.description {
+                            label(ui, type_scale::CAPTION, p.text_secondary, desc);
+                        }
+                    });
+                });
+            }
+            FieldKind::Integer { .. } | FieldKind::Number { .. } => {
+                let buf = self.field_texts.entry(field.key.clone()).or_default();
+                ui.row().w_fill().items_center().gap(16.0).children(|ui| {
+                    ui.column().w(FORM_LABEL_COL_W).children(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, lbl).font_weight(weight(500));
+                    });
+                    ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                        ui.row().w(160.0).children(|ui| {
                             let resp = ui
                                 .text_input(buf)
                                 .placeholder(field.placeholder.as_deref().unwrap_or_default())
@@ -265,61 +266,267 @@ impl ProviderPluginTabState {
                                     buf,
                                 );
                             }
+                        });
+                        if let Some(desc) = &field.description {
+                            label(ui, type_scale::CAPTION, p.text_secondary, desc);
                         }
                     });
-                }
+                });
             }
-
-            field_label(
-                ui,
-                p,
-                "允许访问的域名",
-                Some("多个域名或局域网 IP 用逗号分隔"),
-            );
-            ui.text_input(&mut self.granted_hosts_text)
-                .placeholder("允许访问的域名（逗号分隔，例如 api.openai.com, 192.168.1.50）")
-                .w_fill();
-
-            ui.row()
-                .w_fill()
-                .pt(4.0)
-                .items_center()
-                .justify_between()
-                .children(|ui| {
-                    if has_advanced_fields {
-                        if ui
-                            .button(if self.show_advanced {
-                                "收起高级参数"
-                            } else {
-                                "显示高级参数"
-                            })
-                            .ghost()
-                            .clicked()
-                        {
-                            self.show_advanced = !self.show_advanced;
+            _ => {
+                let buf = self.field_texts.entry(field.key.clone()).or_default();
+                ui.row().w_fill().items_start().gap(16.0).children(|ui| {
+                    ui.column().w(FORM_LABEL_COL_W).pt(7.0).children(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, lbl).font_weight(weight(500));
+                    });
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        let resp = ui
+                            .text_input(buf)
+                            .placeholder(field.placeholder.as_deref().unwrap_or_default())
+                            .w_fill();
+                        if resp.changed() {
+                            apply_text_to_draft(
+                                &mut self.settings_draft,
+                                &field.key,
+                                &field.kind,
+                                buf,
+                            );
                         }
-                    } else {
-                        ui.spacer();
-                    }
-                    if ui
-                        .button(if saving {
-                            "保存中…"
-                        } else {
-                            "保存连接设置"
-                        })
-                        .primary()
-                        .loading(saving)
-                        .clicked()
-                    {
-                        save_clicked = true;
+                        if let Some(desc) = &field.description {
+                            label(ui, type_scale::CAPTION, p.text_secondary, desc);
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    pub(super) fn render_schema_form_card(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        tx: &UnboundedSender<Command>,
+        snap: &PluginTabSnapshot,
+    ) {
+        let mut save_clicked = false;
+        let mut reset_clicked = false;
+        let mut remove_host: Option<String> = None;
+        let mut add_host_now = false;
+        let saving = self.is_saving();
+
+        let schema_fields: Vec<FieldSpec> = snap
+            .describe
+            .as_ref()
+            .and_then(|d| d.config_schema.as_ref())
+            .map(|s| s.fields.clone())
+            .unwrap_or_default();
+        let is_managed_elsewhere =
+            |kind: &FieldKind| matches!(kind, FieldKind::AllowHosts | FieldKind::Secret { .. });
+        let basic_fields: Vec<&FieldSpec> = schema_fields
+            .iter()
+            .filter(|f| {
+                !f.advanced
+                    && !is_managed_elsewhere(&f.kind)
+                    && field_is_visible(&self.settings_draft, f)
+            })
+            .collect();
+        let advanced_fields: Vec<&FieldSpec> = schema_fields
+            .iter()
+            .filter(|f| {
+                f.advanced
+                    && !is_managed_elsewhere(&f.kind)
+                    && field_is_visible(&self.settings_draft, f)
+            })
+            .collect();
+
+        let granted_hosts: Vec<String> = self
+            .granted_hosts_text
+            .split([',', '\n', ' '])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+
+        tonal_section(ui, p).p(20.0).gap(16.0).children(|ui| {
+            label(ui, type_scale::GROUP, p.text_primary, "连接与网络设置");
+
+            if !basic_fields.is_empty() {
+                ui.column().w_fill().gap(14.0).children(|ui| {
+                    for field in &basic_fields {
+                        self.render_single_schema_field(ui, p, field);
                     }
                 });
+                hairline_h(ui, p);
+            }
+
+            // Network domain allowlist: built-in manifest domains + removable user-granted chips + on-demand `+ 添加域名`
+            ui.column().w_fill().gap(10.0).children(|ui| {
+                ui.column().w_fill().gap(2.0).children(|ui| {
+                    label(
+                        ui,
+                        type_scale::BODY,
+                        p.text_primary,
+                        "允许访问的域名（网络白名单）",
+                    )
+                    .font_weight(weight(600));
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_secondary,
+                        "按最小权限原则，仅放行以下域名访问。",
+                    );
+                });
+
+                ui.flow().w_fill().gap(8.0).children(|ui| {
+                    for builtin_host in &snap.manifest_allow_hosts {
+                        ui.row()
+                            .h(32.0)
+                            .px(11.0)
+                            .gap(6.0)
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .bg(c(p.surface_container_high))
+                            .items_center()
+                            .children(|ui| {
+                                mono_text(ui, p.text_primary, builtin_host);
+                                label(ui, type_scale::CAPTION, p.text_tertiary, "内置");
+                            });
+                    }
+
+                    for host in &granted_hosts {
+                        if snap
+                            .manifest_allow_hosts
+                            .iter()
+                            .any(|b| b.eq_ignore_ascii_case(host))
+                        {
+                            continue;
+                        }
+                        let host_owned = host.clone();
+                        let (_, chip_resp) = ui
+                            .row()
+                            .h(32.0)
+                            .px(11.0)
+                            .gap(6.0)
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .bg(c(p.primary_container))
+                            .items_center()
+                            .children_with_response(|ui| {
+                                mono_text(ui, p.accent_text, host);
+                                label(ui, type_scale::CAPTION, p.accent_text, "×")
+                                    .font_weight(weight(600));
+                            });
+                        pointer_on_hover(ui, &chip_resp);
+                        if chip_resp.clicked() {
+                            remove_host = Some(host_owned);
+                        }
+                    }
+
+                    if self.adding_host {
+                        ui.row().items_center().gap(6.0).children(|ui| {
+                            ui.row().w(220.0).children(|ui| {
+                                let input = ui
+                                    .text_input(&mut self.new_host_input)
+                                    .placeholder("例如 api.example.com 或局域网 IP")
+                                    .autofocus()
+                                    .w_fill();
+                                if input.submitted() {
+                                    add_host_now = true;
+                                }
+                            });
+                            if ui.button("添加").primary().clicked() {
+                                add_host_now = true;
+                            }
+                            if ui.button("取消").ghost().clicked() {
+                                self.adding_host = false;
+                                self.new_host_input.clear();
+                            }
+                        });
+                    } else if ui.button("+ 添加域名").outline().clicked() {
+                        self.adding_host = true;
+                    }
+                });
+            });
+
+            // Collapsible advanced fields
+            if !advanced_fields.is_empty() {
+                hairline_h(ui, p);
+                ui.column().w_fill().gap(14.0).children(|ui| {
+                    let (_, adv_resp) =
+                        ui.row()
+                            .items_center()
+                            .gap(6.0)
+                            .children_with_response(|ui| {
+                                label(ui, type_scale::BODY, p.text_primary, "高级选项")
+                                    .font_weight(weight(600));
+                                ui.icon(if self.show_advanced {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(14.0)
+                                .text_color(c(p.text_secondary));
+                            });
+                    pointer_on_hover(ui, &adv_resp);
+                    if adv_resp.clicked() {
+                        self.show_advanced = !self.show_advanced;
+                    }
+
+                    if self.show_advanced {
+                        for field in &advanced_fields {
+                            self.render_single_schema_field(ui, p, field);
+                        }
+                    }
+                });
+            }
+
+            // Card footer: Reset + Save
+            hairline_h(ui, p);
+            ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                if ui.button("恢复默认").outline().disabled(saving).clicked() {
+                    reset_clicked = true;
+                }
+                if ui
+                    .button(if saving {
+                        "保存中…"
+                    } else {
+                        "保存设置"
+                    })
+                    .primary()
+                    .loading(saving)
+                    .clicked()
+                {
+                    save_clicked = true;
+                }
+            });
         });
 
-        if save_clicked {
+        if let Some(host_to_del) = remove_host {
+            let next: Vec<String> = granted_hosts
+                .into_iter()
+                .filter(|h| !h.eq_ignore_ascii_case(&host_to_del))
+                .collect();
+            self.granted_hosts_text = next.join(", ");
+        } else if add_host_now {
+            let candidate = self.new_host_input.trim().to_string();
+            if !candidate.is_empty() {
+                let mut next = granted_hosts;
+                for part in candidate.split([',', '\n', ' ']) {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() && !next.iter().any(|h| h.eq_ignore_ascii_case(trimmed))
+                    {
+                        next.push(trimmed.to_string());
+                    }
+                }
+                self.granted_hosts_text = next.join(", ");
+                self.new_host_input.clear();
+                self.adding_host = false;
+            }
+        }
+
+        if reset_clicked {
+            self.reset_draft_to_defaults(snap);
+        } else if save_clicked {
             self.save_detail(tx, snap);
         }
-        action
     }
 
     pub(super) fn render_custom_instances_section(
@@ -336,9 +543,9 @@ impl ProviderPluginTabState {
                 ui,
                 p,
                 IconName::Globe,
-                format!("自定义接口（{}）", snap.custom_instances.len()),
+                format!("自定义供应商（{}）", snap.custom_instances.len()),
                 |ui| {
-                    if ui.button("+ 添加自定义接口").outline().clicked() {
+                    if ui.button("+ 添加自定义供应商").outline().clicked() {
                         action = Some(PluginTabAction::OpenCustomStd {
                             plugin_id: snap.plugin_id.clone(),
                             existing: None,
@@ -353,7 +560,7 @@ impl ProviderPluginTabState {
                         ui,
                         type_scale::SUB,
                         p.text_secondary,
-                        "尚未添加自定义接口。可添加任意兼容 OpenAI、Claude 或 Gemini 格式的第三方或局域网模型服务。",
+                        "尚未添加自定义供应商。可添加任意兼容 OpenAI Chat、OpenAI Responses、Anthropic Messages 或 Google Gemini 协议的第三方或局域网模型服务。",
                     );
                 });
             } else {
