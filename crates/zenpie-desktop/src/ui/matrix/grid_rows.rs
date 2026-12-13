@@ -51,10 +51,6 @@ impl MatrixWorkbenchState {
             .pt(4.0)
             .gap(12.0)
             .children(|ui| {
-                if show_external_skills {
-                    self.render_external_skills_section(ui, p, props);
-                }
-
                 self.render_bulk_action_bar(
                     ui,
                     p,
@@ -203,6 +199,10 @@ impl MatrixWorkbenchState {
                                     }
                                 });
                         });
+                }
+
+                if show_external_skills {
+                    self.render_external_skills_section(ui, p, props);
                 }
             });
 

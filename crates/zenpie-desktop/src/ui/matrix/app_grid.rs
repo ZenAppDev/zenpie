@@ -363,7 +363,6 @@ impl MatrixWorkbenchState {
         if all_display_rows.is_empty() {
             if show_external_skills {
                 scroll_column(ui).pt(4.0).gap(14.0).children(|ui| {
-                    self.render_external_skills_section(ui, p, props);
                     tonal_section(ui, p)
                         .p(16.0)
                         .border(1.0, c(p.hairline))
@@ -386,7 +385,7 @@ impl MatrixWorkbenchState {
                                             ui,
                                             type_scale::SUB,
                                             p.text_secondary,
-                                            "可直接点击上方「挪入共管（推荐）」接管本机已有技能，或前往「技能市场」/ 点击「手动添加」导入 GitHub 仓库。",
+                                            "可直接点击下方「挪入共管（推荐）」接管本机已有技能，或前往「技能市场」/ 点击「手动添加」导入 GitHub 仓库。",
                                         );
                                     });
                                     ui.row().items_center().gap(8.0).children(|ui| {
@@ -399,6 +398,7 @@ impl MatrixWorkbenchState {
                                     });
                                 });
                         });
+                    self.render_external_skills_section(ui, p, props);
                 });
             } else {
                 ui.column().w_fill().pt(4.0).children(|ui| {
