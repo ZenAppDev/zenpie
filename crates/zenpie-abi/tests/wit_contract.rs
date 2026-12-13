@@ -33,7 +33,7 @@ fn all_nine_slots_have_a_world() {
         .map(|(_, world)| world.name.as_str())
         .collect();
 
-    // 9 类槽位（01-architecture.md §1.1 + 14-protocol-translation.md）必须各有对应的 world，供加载器按槽位挑选实例化入口。
+    // 9 类槽位（01-architecture.md §1.1 + 12-protocol-translation.md）必须各有对应的 world，供加载器按槽位挑选实例化入口。
     for expected in [
         "provider-plugin",
         "router-plugin",

@@ -1,7 +1,7 @@
 //! Layer A（`inproc`）：Stage 3–5 `wasmi` Core Wasm 运行时端到端场景。
 //!
 //! 被测插件是用 `zenpie-plugin` SDK 真实编译的 `tests/e2e/fixtures/guest`（不是手写字节码），
-//! 场景目录对照见 `docs/architecture/06-e2e-testing.md` §2.2（`E2E-LOADER-007`、`E2E-LOADER-009`）。
+//! 场景目录对照见 `docs/architecture/05-e2e-testing.md` §2.2（`E2E-LOADER-007`、`E2E-LOADER-009`）。
 
 #![forbid(unsafe_code)]
 

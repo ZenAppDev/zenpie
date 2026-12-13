@@ -1,4 +1,4 @@
-//! 全工作区单一真源（SSOT）的推理协议标识归一化与 `supported_apis` 映射（14-protocol-translation.md §2）。
+//! 全工作区单一真源（SSOT）的推理协议标识归一化与 `supported_apis` 映射（12-protocol-translation.md §2）。
 //!
 //! 供 `zenpie-core`、`zenpie-gateway` 与 `zenpie-desktop` 共用，避免多处手工维护别名表而产生漂移。
 

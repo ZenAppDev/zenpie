@@ -1,4 +1,4 @@
-//! 多实例对等联邦管理器（08-multi-instance-federation.md §2–§4、§7–§8）。
+//! 多实例对等联邦管理器（06-multi-instance-federation.md §2–§4、§7–§8）。
 //!
 //! 核心职责：
 //! - 不可变节点身份 `instance_id` 持久化（`<data-dir>/instance.json`）；

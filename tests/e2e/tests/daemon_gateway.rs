@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：真实 `zenpie serve` 进程的双平面鉴权、加密存储与 IPC（06-e2e-testing.md §2.3）。
+//! Layer B（`daemon`）：真实 `zenpie serve` 进程的双平面鉴权、加密存储与 IPC（05-e2e-testing.md §2.3）。
 
 #![forbid(unsafe_code)]
 

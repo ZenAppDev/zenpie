@@ -215,7 +215,7 @@ impl SlotBus {
         &self.entities
     }
 
-    /// 原子获取独占槽位当前生效代的数据面租约（14-protocol-translation.md §4.4）。
+    /// 原子获取独占槽位当前生效代的数据面租约（12-protocol-translation.md §4.4）。
     ///
     /// 与 [`SlotBus::invoke`] 共用 `ArcSwap` 原子读取、`OnceCell` single-flight 懒实例化与
     /// `InflightGuard` 在途计数；调用方持有返回的 [`ExclusiveLease`] 直到流式传输结束，

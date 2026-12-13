@@ -1,7 +1,7 @@
 # ZenPie MCP 服务中枢（`mcp-hub`）与 `Slot::Tools` 动态反射架构规范
 
 > 定位：记录核心组件 `mcp` 槽位（官方插件 `core/mcp-hub`）、通用工具槽位 `Slot::Tools` 动态反射、受控临时媒体缓存/零拷贝视频流代理，以及 `zenpie serve` 薄宿主安全原语的职责边界（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[10-skills-hub.md](10-skills-hub.md)。
+> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[06-multi-instance-federation.md](06-multi-instance-federation.md)、[08-skills-hub.md](08-skills-hub.md)。
 
 ---
 
@@ -30,4 +30,4 @@
 
 ### 2.2 统一 `zenpie` 单入口渐进披露（MCP + `Slot::Tools` + 技能库）
 
-当前 `/mcp` 已提供 `zenpie_find_tools` / `zenpie_call_tool` 单入口：按权限检索并按需展开 MCP 工具与 `Slot::Tools` 工具的 Schema 后再调用，实现见 [`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs) 与 [`crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs)。把本机 `zenpie-agent` 的只读技能摘要经本机受控 IPC 汇入同一入口仍在规划中（见 [10-skills-hub.md](10-skills-hub.md)）；远程服务器不触碰任何本机文件。
+当前 `/mcp` 已提供 `zenpie_find_tools` / `zenpie_call_tool` 单入口：按权限检索并按需展开 MCP 工具与 `Slot::Tools` 工具的 Schema 后再调用，实现见 [`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs) 与 [`crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs)。把本机 `zenpie-agent` 的只读技能摘要经本机受控 IPC 汇入同一入口仍在规划中（见 [08-skills-hub.md](08-skills-hub.md)）；远程服务器不触碰任何本机文件。

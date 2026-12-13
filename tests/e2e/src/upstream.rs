@@ -1,4 +1,4 @@
-//! 真实 HTTP 的 Fake 上游（06-e2e-testing.md §5.3）：`axum` 监听 `127.0.0.1:0`。
+//! 真实 HTTP 的 Fake 上游（05-e2e-testing.md §5.3）：`axum` 监听 `127.0.0.1:0`。
 //!
 //! - `base_url()` 注入被测配置；
 //! - `recorded()` 记录路径、请求头与请求体（核验鉴权、Key 轮换与脱敏）；

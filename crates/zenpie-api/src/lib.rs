@@ -50,10 +50,10 @@ pub(crate) fn one() -> u32 {
 /// 管理面鉴权头（§6）。
 pub const ADMIN_HEADER: &str = "x-zenpie-admin-key";
 
-/// 多实例对等联邦协议版本（08-multi-instance-federation.md §8.1）。
+/// 多实例对等联邦协议版本（06-multi-instance-federation.md §8.1）。
 pub const FEDERATION_PROTOCOL_VERSION: u32 = 1;
 
-/// 联邦标准 HTTP 头常量（08-multi-instance-federation.md §3.2）。
+/// 联邦标准 HTTP 头常量（06-multi-instance-federation.md §3.2）。
 pub mod federation_headers {
     /// 发起转发节点的不可变 `instance_id`（纵深防环）。
     pub const VIA: &str = "x-zenpie-via";
@@ -283,7 +283,7 @@ pub struct ApiError {
     pub message: String,
 }
 
-/// 节点所属安全域（08-multi-instance-federation.md §4.3）。
+/// 节点所属安全域（06-multi-instance-federation.md §4.3）。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
 )]

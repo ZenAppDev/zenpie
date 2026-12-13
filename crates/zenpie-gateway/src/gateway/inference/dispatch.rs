@@ -441,7 +441,7 @@ pub(super) fn resolve_peer_target_protocol(
 }
 
 /// 核对联邦 Peer 的 `FederationCatalog` 是否允许以非对话透传协议 `inbound` 单跳转发 `remote_model`
-/// （14-protocol-translation.md §2.2）：
+/// （12-protocol-translation.md §2.2）：
 /// - 对端尚未缓存目录、对端目录未列出该限定名，或对端该模型条目 `protocols` 为空（未限制协议）时放行单跳；
 /// - 对端目录明确声明了该模型的 `protocols` 列表时，必须包含相同入站协议 `inbound`。
 pub(super) fn peer_catalog_supports_passthrough(

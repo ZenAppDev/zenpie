@@ -40,7 +40,7 @@
 ### 2.1 运行模式与 CLI 子命令
 
 - **默认 CLI / 后台服务模式（`zenpie-gateway` 库）**：命令行默认执行无头服务与管理子命令，包括 `serve`、`stop`、`status`、`key`（`list` / `add --admin|--api` / `pair` / `remove` / `rotate`，随时签发管理密钥、AI 调用密钥与桌面端配对码）、`mcp [--profile <name>]`、`plugins`、`peers`、`sync`、`update`、`safe-mode`、`version`。`zenpie serve` 首次无头/Docker 启动时若未设置 `ZENPIE_MASTER_KEY` 且尚无密钥文件，会自动生成 `<data-dir>/master.key`（`0600`）并在尚无密钥时一次性打印包含 `zenpie://connect?...` 配对码的连接信息框。
-- **桌面工作台模式（`zenpie --gui` / `zenpie-desktop` 库）**：由 `--gui`、macOS `ZenPie.app`（`LSEnvironment.ZENPIE_GUI=1`）或 Windows 资源管理器无参双击触发，通过 `std::env::current_exe()` 自动拉起本地 `zenpie serve`，并支持在顶栏无缝切换到远程 Docker 服务器直接管理模型、密钥、路由、插件、MCP 与日志（[08-multi-instance-federation.md](08-multi-instance-federation.md)）。
+- **桌面工作台模式（`zenpie --gui` / `zenpie-desktop` 库）**：由 `--gui`、macOS `ZenPie.app`（`LSEnvironment.ZENPIE_GUI=1`）或 Windows 资源管理器无参双击触发，通过 `std::env::current_exe()` 自动拉起本地 `zenpie serve`，并支持在顶栏无缝切换到远程 Docker 服务器直接管理模型、密钥、路由、插件、MCP 与日志（[06-multi-instance-federation.md](06-multi-instance-federation.md)）。
 
 ### 2.2 平台集成对照
 

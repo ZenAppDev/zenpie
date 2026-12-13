@@ -1,4 +1,4 @@
-//! 失败诊断快照与临时工作区保留守卫（`06-e2e-testing.md` §3.5）。
+//! 失败诊断快照与临时工作区保留守卫（`05-e2e-testing.md` §3.5）。
 //!
 //! 默认成功即随 `TempDir` 自动清理；当测试发生 panic（且配置了 `ZENPIE_E2E_ARTIFACT_DIR`）
 //! 或显式开启 `ZENPIE_E2E_KEEP_ARTIFACTS=1` 时，自动将工作区目录树与结构化 `diagnosis.json`

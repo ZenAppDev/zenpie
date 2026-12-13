@@ -1,4 +1,4 @@
-//! 中间件洋葱拦截链与异步只读观察者执行管线（12-middleware-and-observer.md）。
+//! 中间件洋葱拦截链与异步只读观察者执行管线（10-middleware-and-observer.md）。
 //!
 //! - **中间件链（`middleware.*`）**：按 `gateway.json` 中 `pipeline.middlewares` 显式顺序，
 //!   请求阶段正序（`M1 → M2 → … → Mk`）、响应阶段逆序（`Mk → … → M2 → M1`）执行；

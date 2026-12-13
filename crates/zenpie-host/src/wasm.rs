@@ -51,7 +51,7 @@ use instance::Instance;
 /// Wasm 线性内存页大小。
 const WASM_PAGE: u64 = 64 * 1024;
 
-/// `protocol` 独占槽位并发实例池默认上限（14-protocol-translation.md §4.4 / D6）。
+/// `protocol` 独占槽位并发实例池默认上限（12-protocol-translation.md §4.4 / D6）。
 pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
 /// `protocol` 独占槽位并发实例池宿主硬上限。
 pub const MAX_PROTOCOL_INSTANCES: usize = 128;
@@ -179,7 +179,7 @@ impl WasmRuntime {
         &self.config
     }
 
-    /// 累计 `Module::new` 次数（性能不变量：同一插件只编译一次，06-e2e-testing.md §3.7）。
+    /// 累计 `Module::new` 次数（性能不变量：同一插件只编译一次，05-e2e-testing.md §3.7）。
     pub fn compiles(&self) -> u64 {
         self.compiles.load(Ordering::Relaxed)
     }

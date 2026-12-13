@@ -1,7 +1,7 @@
 # ZenPie 桌面端界面与布局规范
 
 > 定位：只记录代码与自动化检查表达不了的视觉层级、零黑话交互纪律、导航防膨胀约束与系统托盘行为；具体色板、字号、圆角和组件实现以代码为准。
-> 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[09-mcp-hub.md](09-mcp-hub.md)、[10-skills-hub.md](10-skills-hub.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[06-multi-instance-federation.md](06-multi-instance-federation.md)、[07-mcp-hub.md](07-mcp-hub.md)、[08-skills-hub.md](08-skills-hub.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)。
 
 ---
 

@@ -1,5 +1,5 @@
 //! Layer B/C（`daemon` + `desktop`）：非对话推理协议（`embeddings`、`rerank`、`systemone`）
-//! 同协议透传端到端验收（`docs/architecture/14-protocol-translation.md`，`E2E-PASS-001`..`005`）。
+//! 同协议透传端到端验收（`docs/architecture/12-protocol-translation.md`，`E2E-PASS-001`..`005`）。
 //!
 //! 全部基于真实 `zenpie serve` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游 +
 //! 仓内真实编译的 Core Wasm 夹具（`GuestVariant::Gateway` / `GuestVariant::Protocol` / `GuestVariant::Local`）：

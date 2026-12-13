@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：插件索引自发现、权限 Diff 更新与原子回滚（06-e2e-testing.md §2.3 `E2E-DISCOVERY-001`）。
+//! Layer B（`daemon`）：插件索引自发现、权限 Diff 更新与原子回滚（05-e2e-testing.md §2.3 `E2E-DISCOVERY-001`）。
 //!
 //! 全部对接本地 HTTPS Fake Registry（测试 CA 签发的 `localhost` 证书）：零真实网络、零真实 GitHub。
 

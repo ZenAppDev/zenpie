@@ -316,7 +316,7 @@ pub struct ScanIndexEntry {
     pub combined_sha256: String,
 }
 
-/// 本地已装插件扫描快检缓存（`cache/scan-index.json`，11-persistence-and-caching.md §4.2）。
+/// 本地已装插件扫描快检缓存（`cache/scan-index.json`，09-persistence-and-caching.md §4.2）。
 ///
 /// 仅用于加速常规扫描：任一文件增删或 `(size, mtime, ctime, ino)` 变化立即全量重算；
 /// Stage 2 首次确认、权限审批与激活校验时通过 `force_full_verify = true` 强制做真字节复核。

@@ -1,4 +1,4 @@
-//! 跨设备配置与四维 Profile 私有 Git 同步协调器及管理 API（13-cross-device-sync.md、ADR-0007）。
+//! 跨设备配置与四维 Profile 私有 Git 同步协调器及管理 API（11-cross-device-sync.md、ADR-0007）。
 //!
 //! - 严格遵守单写者边界（11 规范 §2.2）：通过 `export_gateway_snapshot` / `import_gateway_snapshot`
 //!   与 `Shared`（唯一 `gateway.json` 写者）交换规范 JSON；

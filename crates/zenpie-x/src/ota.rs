@@ -581,7 +581,7 @@ pub fn validate_download_url(
     Ok(())
 }
 
-/// OTA Release 检查默认 Fresh TTL：6 小时（11-persistence-and-caching.md §4.2）。
+/// OTA Release 检查默认 Fresh TTL：6 小时（09-persistence-and-caching.md §4.2）。
 pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 6 * 3600;
 /// OTA 缓存结构版本（`2`：按更新通道 `Stable` / `Prerelease` 隔离缓存）。
 const OTA_CACHE_SCHEMA_VERSION: u32 = 2;
@@ -769,7 +769,7 @@ pub async fn check_latest(
     }
 }
 
-/// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 按通道隔离 + 离线回落）的版本检查（11-persistence-and-caching.md §4.2）。
+/// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 按通道隔离 + 离线回落）的版本检查（09-persistence-and-caching.md §4.2）。
 pub async fn check_latest_cached(
     client: &reqwest::Client,
     cfg: &OtaConfig,

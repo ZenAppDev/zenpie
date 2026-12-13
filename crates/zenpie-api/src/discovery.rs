@@ -122,7 +122,7 @@ pub struct DiscoverResponse {
     pub sources: Vec<Value>,
 }
 
-/// 索引读取/刷新缓存模式（11-persistence-and-caching.md §4.3）。
+/// 索引读取/刷新缓存模式（09-persistence-and-caching.md §4.3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -161,7 +161,7 @@ pub struct SourceSyncInfo {
     pub error: Option<String>,
 }
 
-/// `GET /api/v1/plugins/catalog` 纯本地只读响应（11-persistence-and-caching.md §4.3）。
+/// `GET /api/v1/plugins/catalog` 纯本地只读响应（09-persistence-and-caching.md §4.3）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PluginCatalogResponse {
     /// 发现列表（来自本地共享索引缓存）。
@@ -181,7 +181,7 @@ pub struct PluginCatalogResponse {
     pub sources: Vec<SourceSyncInfo>,
 }
 
-/// `POST /api/v1/plugins/sync` 请求载荷（11-persistence-and-caching.md §4.3）。
+/// `POST /api/v1/plugins/sync` 请求载荷（09-persistence-and-caching.md §4.3）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PluginSyncRequest {
     /// 指定单个订阅源 id；为空时同步全部启用源。
@@ -215,7 +215,7 @@ pub struct PluginSyncResponse {
     pub sources: Vec<SourceSyncInfo>,
 }
 
-/// `GET /api/v1/storage` 存储占用统计（11-persistence-and-caching.md §5.3）。
+/// `GET /api/v1/storage` 存储占用统计（09-persistence-and-caching.md §5.3）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct StorageStats {
     /// 实例根目录路径（`~/.zenpie` 或 `ZENPIE_HOME`）。

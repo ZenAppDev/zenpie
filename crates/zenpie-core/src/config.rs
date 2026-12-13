@@ -111,7 +111,7 @@ pub struct ApiKeyRecord {
     pub created_at: u64,
 }
 
-/// 安全域 Profile（08-multi-instance-federation.md §4.4）：可被多把 API Key 复用的安全域收窄规则。
+/// 安全域 Profile（06-multi-instance-federation.md §4.4）：可被多把 API Key 复用的安全域收窄规则。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneProfileRecord {
     /// 稳定 id。
@@ -171,7 +171,7 @@ pub struct NetSettings {
     pub extra_roots: Vec<PathBuf>,
 }
 
-/// 对等联邦节点记录（08-multi-instance-federation.md §8.3）。
+/// 对等联邦节点记录（06-multi-instance-federation.md §8.3）。
 ///
 /// 仅存储加密后的**对端推理 API Key**（`enc:v1:`），绝不保存任何对端管理 Key。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

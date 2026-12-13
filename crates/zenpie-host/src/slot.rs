@@ -1,6 +1,6 @@
-//! 9 类槽位与基数约束（01-architecture.md §1.1、14-protocol-translation.md）。
+//! 9 类槽位与基数约束（01-architecture.md §1.1、12-protocol-translation.md）。
 //!
-//! 联网搜索、生图/生视频等工具以 `tools` 多例插件实现，经网关反射为标准 `/mcp` 工具（07-websearch.md、09-mcp-hub.md）。
+//! 联网搜索、生图/生视频等工具以 `tools` 多例插件实现，经网关反射为标准 `/mcp` 工具（07-websearch.md、07-mcp-hub.md）。
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ pub enum Slot {
     Mcp,
     /// 唯一 Skills 总控。
     Skills,
-    /// 唯一 M×N 协议转换总控（14-protocol-translation.md、ADR-0010）。
+    /// 唯一 M×N 协议转换总控（12-protocol-translation.md、ADR-0010）。
     Protocol,
     /// 模型供应商（可多例）。
     Provider,

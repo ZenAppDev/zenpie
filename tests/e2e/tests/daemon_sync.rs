@@ -1,5 +1,5 @@
 //! Layer B/C（`daemon` + `sync`）：插件化私有仓库跨设备配置与四维 Profile 安全同步端到端验收
-//! （`docs/architecture/13-cross-device-sync.md`、`docs/architecture/06-e2e-testing.md` `E2E-ECO-002`）。
+//! （`docs/architecture/11-cross-device-sync.md`、`docs/architecture/05-e2e-testing.md` `E2E-ECO-002`）。
 //!
 //! 全部使用本地内存 HTTP Mock 远端仓 + 真实 `Slot::Tools` Wasm 同步夹具插件 + 独立多台真实 `zenpie serve` 进程：
 //! 100% 离线、零外部 `git` CLI 依赖、零公网依赖、零共享状态。

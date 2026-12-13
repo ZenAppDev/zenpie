@@ -4,6 +4,6 @@
 [toolchain]
 channel = "nightly"
 components = ["rustfmt", "clippy"]
-# e2e 测试会把 tests/e2e/fixtures/guest 现场编译成 Core Wasm 插件（06-e2e-testing.md §5.2）
+# e2e 测试会把 tests/e2e/fixtures/guest 现场编译成 Core Wasm 插件（05-e2e-testing.md §5.2）
 targets = ["wasm32-unknown-unknown"]
 profile = "minimal"

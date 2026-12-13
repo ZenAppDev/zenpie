@@ -286,7 +286,7 @@ async fn fetch_index_inner(
 
 // ------------------------------------------------------------------ 已读基线（state/discovery-seen.json）
 
-/// 独立于 `cache/` 的订阅源已读基线（11-persistence-and-caching.md §3.2）。
+/// 独立于 `cache/` 的订阅源已读基线（09-persistence-and-caching.md §3.2）。
 ///
 /// 清空 `cache/` 时不会丢失已浏览记录，避免老插件重新弹「新上架」。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,7 +529,7 @@ fn package_lru_path(cache_dir: &Path) -> PathBuf {
     cache_dir.join("packages").join(".lru.json")
 }
 
-/// 从内容寻址归档缓存读取并**强制复算 SHA-256**（11-persistence-and-caching.md §4.2，`E2E-PERSIST-005`）。
+/// 从内容寻址归档缓存读取并**强制复算 SHA-256**（09-persistence-and-caching.md §4.2，`E2E-PERSIST-005`）。
 ///
 /// 若本地缓存文件被篡改或截断，立即静默删除并返回 `None`，由调用方回退重新下载校验。
 pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<u8>> {

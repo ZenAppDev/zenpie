@@ -1,7 +1,7 @@
 ---
 supersedes: [ADR-0007]
 aliases: [ADR-0007]
-sources: [docs/architecture/13-cross-device-sync.md, docs/architecture/11-persistence-and-caching.md, "crates/zenpie-gateway/src/gateway/sync/**", "crates/zenpie-x/src/sync/**"]
+sources: [docs/architecture/11-cross-device-sync.md, docs/architecture/09-persistence-and-caching.md, "crates/zenpie-gateway/src/gateway/sync/**", "crates/zenpie-x/src/sync/**"]
 recheck-when: "GitHub Git Data API cannot carry the needed sync semantics, or the plugin sandbox gains unrestricted outbound network access"
 created: 2026-12-13
 ---

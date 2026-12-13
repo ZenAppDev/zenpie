@@ -1,7 +1,7 @@
 # ZenPie 技能库（`skills-hub`）架构规范
 
 > 定位：记录核心组件 `skills` 槽位（官方插件 `core/skills-hub`）与桌面端内嵌 `zenpie-agent` 薄宿主安全原语（只读 `$ZENPIE_SKILLS/**`、固定 40 位 commit SHA 直连审阅、`skills-lock.json` 与 `SyncExecutor`）的职责边界及本地编辑扩展契约（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[09-mcp-hub.md](09-mcp-hub.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[07-mcp-hub.md](07-mcp-hub.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)。
 
 ---
 

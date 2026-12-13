@@ -329,7 +329,7 @@ impl KeyPool {
             .map_or(0, |s| s.consecutive_failures)
     }
 
-    /// 按持久化健康态恢复单把 Key 的冷却或失效状态（11-persistence-and-caching.md §3.2）。
+    /// 按持久化健康态恢复单把 Key 的冷却或失效状态（09-persistence-and-caching.md §3.2）。
     ///
     /// 绝不涉及任何明文凭据；已过期的冷却记录由调用方跳过，只恢复尚未到期的冷却或永久失效标记。
     pub fn restore_health(

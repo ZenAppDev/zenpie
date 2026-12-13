@@ -1,4 +1,4 @@
-//! Layer B/C（`daemon` + `desktop`）：多实例对等联邦全链路端到端验收（06-e2e-testing.md §2.5 `E2E-GATEWAY-006` / `E2E-FED-001`..`008`）。
+//! Layer B/C（`daemon` + `desktop`）：多实例对等联邦全链路端到端验收（05-e2e-testing.md §2.5 `E2E-GATEWAY-006` / `E2E-FED-001`..`008`）。
 //!
 //! 全部拉起真实 `zenpie serve` 多节点进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游：零外网、零共享全局状态。
 

@@ -1,4 +1,4 @@
-//! 三平台统一标准目录 `~/.zenpie/`（11-persistence-and-caching.md §2）。
+//! 三平台统一标准目录 `~/.zenpie/`（09-persistence-and-caching.md §2）。
 //!
 //! | 平台 | 默认根目录 |
 //! | --- | --- |
@@ -7,13 +7,13 @@
 //!
 //! 统一划分为 6 个职责分明的子目录：`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`。
 //! 设置 `ZENPIE_HOME=<dir>` 时全部目录收拢到该目录下（测试、便携模式与容器用），
-//! 这是 e2e 隔离真实用户目录的唯一入口（06-e2e-testing.md Layer B / C）。
+//! 这是 e2e 隔离真实用户目录的唯一入口（05-e2e-testing.md Layer B / C）。
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// 一个实例的全部标准目录（11-persistence-and-caching.md §2.1）。
+/// 一个实例的全部标准目录（09-persistence-and-caching.md §2.1）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dirs {
     /// 用户偏好与外部源清单（`config/`，纯明文配置，可备份迁移）。
@@ -101,7 +101,7 @@ impl Dirs {
         self.config.join("update-prefs.json")
     }
 
-    /// 跨设备同步配置：`<config>/sync.toml`（13-cross-device-sync.md §8.1）。
+    /// 跨设备同步配置：`<config>/sync.toml`（11-cross-device-sync.md §8.1）。
     pub fn sync_config_path(&self) -> PathBuf {
         self.config.join("sync.toml")
     }

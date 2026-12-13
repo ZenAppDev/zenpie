@@ -1,7 +1,7 @@
 ---
 supersedes: [ADR-0005]
 aliases: [ADR-0005]
-sources: [crates/zenpie-desktop/src/federation.rs, crates/zenpie-desktop/src/agent_sync/keys.rs, crates/zenpie-gateway/src/gateway/sync.rs, docs/architecture/13-cross-device-sync.md]
+sources: [crates/zenpie-desktop/src/federation.rs, crates/zenpie-desktop/src/agent_sync/keys.rs, crates/zenpie-gateway/src/gateway/sync.rs, docs/architecture/11-cross-device-sync.md]
 recheck-when: hardware-backed non-exportable credential storage or enterprise policy requires OS keyring
 created: 2026-12-12
 ---

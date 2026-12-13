@@ -1,6 +1,6 @@
 //! Layer A（`inproc`）：加载器 Stage 0/1 扫描摘要与 Stage 2 守门端到端场景。
 //!
-//! 场景目录对照见 `docs/architecture/06-e2e-testing.md` §2.2。
+//! 场景目录对照见 `docs/architecture/05-e2e-testing.md` §2.2。
 
 #![forbid(unsafe_code)]
 

@@ -1,5 +1,5 @@
 //! 跨设备同步配置（`config/sync.toml`）、本机基线账本（`state/sync-state.json`）与三方哈希漂移状态机
-//! （13-cross-device-sync.md §6、§8.1）。
+//! （11-cross-device-sync.md §6、§8.1）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

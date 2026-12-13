@@ -1,7 +1,7 @@
 # ZenPie 本地优先持久化与多层缓存架构规范
 
 > 状态：已落地（单二进制目录与日志命名对齐 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)，插件隔离黄页/目录/同步缓存与薄宿主边界对齐 [ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[04-cicd-ota.md](04-cicd-ota.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[13-cross-device-sync.md](13-cross-device-sync.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
+> 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[04-cicd-ota.md](04-cicd-ota.md)、[06-multi-instance-federation.md](06-multi-instance-federation.md)、[11-cross-device-sync.md](11-cross-device-sync.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
 
 ---
 

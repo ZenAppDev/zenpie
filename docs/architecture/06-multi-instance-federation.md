@@ -1,8 +1,8 @@
 # ZenPie 远程服务器连接、工作区直管与单跳转发规范
 
-> 状态：已落地。管理密钥 `0600` 文件化存储见 [ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)；跨格式入口转换见 [14-protocol-translation.md](14-protocol-translation.md)。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[04-cicd-ota.md](04-cicd-ota.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)、[13-cross-device-sync.md](13-cross-device-sync.md)。
-> 术语约定：产品界面与用户文档统一使用日常用语 **「远程服务器 / 连接远程服务器 / 本机 ▾ / 切回本机 / 网络范围（本机、局域网、公网）」**（「多设备同步」专指 [13-cross-device-sync.md](13-cross-device-sync.md) 的私有 Git 配置同步）；底层线上协议路径（`/v1/federation/catalog`、`/api/v1/peers`、`/api/v1/zone-profiles`）与 HTTP 头保持稳定向后兼容。
+> 状态：已落地。管理密钥 `0600` 文件化存储见 [ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)；跨格式入口转换见 [12-protocol-translation.md](12-protocol-translation.md)。
+> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[04-cicd-ota.md](04-cicd-ota.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)、[11-cross-device-sync.md](11-cross-device-sync.md)。
+> 术语约定：产品界面与用户文档统一使用日常用语 **「远程服务器 / 连接远程服务器 / 本机 ▾ / 切回本机 / 网络范围（本机、局域网、公网）」**（「多设备同步」专指 [11-cross-device-sync.md](11-cross-device-sync.md) 的私有 Git 配置同步）；底层线上协议路径（`/v1/federation/catalog`、`/api/v1/peers`、`/api/v1/zone-profiles`）与 HTTP 头保持稳定向后兼容。
 
 ---
 

@@ -241,7 +241,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_inner(path, bytes, false)
 }
 
-/// 原子写入敏感文件：Unix 上在 `rename` 之前收紧临时文件权限为 `0600`（11-persistence-and-caching.md §6.1）。
+/// 原子写入敏感文件：Unix 上在 `rename` 之前收紧临时文件权限为 `0600`（09-persistence-and-caching.md §6.1）。
 pub fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_inner(path, bytes, true)
 }
@@ -303,7 +303,7 @@ pub fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-/// 分级自愈读取（`config/` 与 `state/` 偏好和运行态，11-persistence-and-caching.md §6.2）：
+/// 分级自愈读取（`config/` 与 `state/` 偏好和运行态，09-persistence-and-caching.md §6.2）：
 /// - 文件不存在：返回 `(T::default(), None)`；
 /// - 文件损坏或 JSON 解析失败：将坏文件原子重命名为 `<name>.corrupt.<unix_ts>` 留证，返回 `(T::default(), Some(corrupt_path))`。
 pub fn load_json_or_quarantine<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<PathBuf>) {
@@ -339,7 +339,7 @@ pub fn quarantine_corrupt_file(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// 分级自愈读取（`cache/` 可丢弃缓存，11-persistence-and-caching.md §6.2）：
+/// 分级自愈读取（`cache/` 可丢弃缓存，09-persistence-and-caching.md §6.2）：
 /// - 解析失败时静默删除损坏缓存文件并返回 `None`，由调用方按需重建。
 pub fn load_cache_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let bytes = fs::read(path).ok()?;
@@ -352,7 +352,7 @@ pub fn load_cache_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     }
 }
 
-/// `~/.zenpie/` 各分类目录占用统计（11-persistence-and-caching.md §5.3 / §7）。
+/// `~/.zenpie/` 各分类目录占用统计（09-persistence-and-caching.md §5.3 / §7）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StorageUsage {
     /// 根目录路径（`~/.zenpie` 或 `ZENPIE_HOME`）。
@@ -400,7 +400,7 @@ pub fn storage_usage(dirs: &dirs::Dirs) -> StorageUsage {
     }
 }
 
-/// 一键清理缓存（11-persistence-and-caching.md §5.3）：
+/// 一键清理缓存（09-persistence-and-caching.md §5.3）：
 /// **仅**清空 `cache/` 下可重建文件，严格保留 `config/`、`data/` 与 `state/`（含 `discovery-seen.json`）。
 /// 返回释放的字节数。
 pub fn clear_cache(dirs: &dirs::Dirs) -> io::Result<u64> {

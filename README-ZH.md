@@ -74,7 +74,7 @@ zenpie key add --api --label laptop
 ### 纯净石墨界面、系统托盘与私有 Git 多设备同步
 
 - **纯净石墨工作台、总览实时流图与低内存托盘。** 默认采用清爽耐看的「纯净石墨浅色 / 深色」主题，内置 12 套以上主题与 WCAG AA 对比度校验强调色、总览实时请求拓扑流图（请求完成后保留 10 秒并保持 `0%` 空闲 CPU 占用）、6 套跨平台精选字体方案（`系统默认` 置顶、OS 已装字体探测、基于 CPUI `0.3.0` 的实时免重启切换与按需下载开源字体）、Windows/macOS `440px` 托盘快捷浮层、关闭窗口低内存驻留以及单二进制自动更新。[界面与布局规范](docs/architecture/02-layout.md)
-- **基于个人私有 GitHub 仓库的多设备同步。** 通过纯 Rust `tools-git-sync` Wasm 插件经 HTTPS（`api.github.com`）在个人多台 Mac 与 Windows 电脑间同步路线、配置编排与可选端到端加密密钥（`enc:sync:v1:`），支持三方合并规划与冲突审阅，零系统 `git` CLI 依赖且无需注册第三方云账号。[多设备同步规范](docs/architecture/13-cross-device-sync.md)
+- **基于个人私有 GitHub 仓库的多设备同步。** 通过纯 Rust `tools-git-sync` Wasm 插件经 HTTPS（`api.github.com`）在个人多台 Mac 与 Windows 电脑间同步路线、配置编排与可选端到端加密密钥（`enc:sync:v1:`），支持三方合并规划与冲突审阅，零系统 `git` CLI 依赖且无需注册第三方云账号。[多设备同步规范](docs/architecture/11-cross-device-sync.md)
 
 ## 总体架构
 

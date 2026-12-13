@@ -17,7 +17,7 @@ M3 要求完成 `api` / `abi` / `decl` 定版 `1.0`，但 `03-plugin-abi.md §8.
 
 1. **`1.0` 冻结范围**：覆盖 `zenpie-abi`（`zenpie:plugin@1.0.0`）、`zenpie-decl`、`zenpie-api` 与 `zenpie-plugin`（Track A，含 `testing` 合规测试特性）；`zenpie-abi` 保持 `#![forbid(unsafe_code)]`，不固化 `abi_stable` / `async-ffi`。
 2. **Track B 降格为 Post-1.0 增量扩展**：保留 `plugin.toml` 的 `kind = "rust-dylib"` 与 Stage 2 无头拦截守门；未来按需以独立 crate（如 `zenpie-abi-sabi`）增量接入。
-3. **一致性与 E2E 口径对齐**：`03-plugin-abi.md §8.2` 第 7 项在 `1.0` 界定为 `FakeHost == zenpie-host` 双宿主同构回归；`E2E-LOADER-008` 移入 `06-e2e-testing.md §2.7` Post-1.0 目录。
+3. **一致性与 E2E 口径对齐**：`03-plugin-abi.md §8.2` 第 7 项在 `1.0` 界定为 `FakeHost == zenpie-host` 双宿主同构回归；`E2E-LOADER-008` 移入 `05-e2e-testing.md §2.7` Post-1.0 目录。
 
 ## 否决的方案
 
@@ -33,4 +33,4 @@ M3 要求完成 `api` / `abi` / `decl` 定版 `1.0`，但 `03-plugin-abi.md §8.
 ## 附录
 
 2026-12-08 现状基线：工作区 `0.1.1`，`ABI_VERSION = "0.1"`，`crates/zenpie-abi` 仅含 `core` 模块且启用 `#![forbid(unsafe_code)]`；`wasmi` 实测冷加载 `< 5 ms`、流式零拷贝代理开销 `< 1 ms`（[ADR-0002](0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)）。
-相关规范：[01-architecture.md](../architecture/01-architecture.md)、[03-plugin-abi.md](../architecture/03-plugin-abi.md)、[06-e2e-testing.md](../architecture/06-e2e-testing.md)。
+相关规范：[01-architecture.md](../architecture/01-architecture.md)、[03-plugin-abi.md](../architecture/03-plugin-abi.md)、[05-e2e-testing.md](../architecture/05-e2e-testing.md)。

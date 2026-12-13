@@ -1,6 +1,6 @@
 //! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方插件（插件仓现场编译）+ 本地 Fake 上游。
 //!
-//! 场景目录见 06-e2e-testing.md §2.3（E2E-GATEWAY-002 ~ 005）。
+//! 场景目录见 05-e2e-testing.md §2.3（E2E-GATEWAY-002 ~ 005）。
 
 #![forbid(unsafe_code)]
 

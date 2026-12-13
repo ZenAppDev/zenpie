@@ -1,7 +1,7 @@
 # ZenPie CI/CD 发版流水线与单二进制 OTA 自更新规范
 
 > 状态：统一单二进制 `zenpie` 发行矩阵与 OTA（[ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)、[ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)）。
-> 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[06-e2e-testing.md](06-e2e-testing.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
+> 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[05-e2e-testing.md](05-e2e-testing.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
 
 ---
 

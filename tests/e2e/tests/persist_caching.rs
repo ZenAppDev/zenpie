@@ -1,4 +1,4 @@
-//! 本地优先持久化与多层 SWR 缓存端到端验收（11-persistence-and-caching.md §8、`E2E-PERSIST-001`–`006`）。
+//! 本地优先持久化与多层 SWR 缓存端到端验收（09-persistence-and-caching.md §8、`E2E-PERSIST-001`–`006`）。
 //!
 //! 全部基于本地 `TempDir` 与进程内 HTTPS Fake Registry（测试 CA）：零外网、零宿主机真实目录触碰。
 

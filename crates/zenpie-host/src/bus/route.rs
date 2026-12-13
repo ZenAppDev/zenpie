@@ -34,7 +34,7 @@ pub trait SlotHandler: Send + Sync {
     }
 }
 
-/// 独占槽位数据面租约（14-protocol-translation.md §4.4）。
+/// 独占槽位数据面租约（12-protocol-translation.md §4.4）。
 ///
 /// 持有该代路由的在途计数守卫（与 [`Retired::drain`] 共享）：调用方在整条流式响应（含 `BodyHandle`
 /// 管道生命周期）期间持有本租约，确保热切换或停用会等待在途流排空后再释放旧代实例池。

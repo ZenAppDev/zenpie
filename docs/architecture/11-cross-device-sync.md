@@ -1,8 +1,8 @@
 # ZenPie 多设备同步架构规范（插件化私有仓库方案）
 
 > 状态：已落地。远端传输、目标规约与三方合并规划解耦到 `Slot::Tools` 纯 Rust Wasm 插件（传输决策见 [ADR-0025](../adr/0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md)，插件化上位决策见 [ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
-> 职责区分：**「多设备同步」**通过同步插件对接用户自己的私有 GitHub 仓库在个人多台电脑（macOS / Windows）之间同步配置、技能编排与可选端到端加密密钥；运行期连接或管理 Linux Docker 等其他机器上的服务见 [08-multi-instance-federation.md](08-multi-instance-federation.md)（**「远程服务器」**）。
+> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[06-multi-instance-federation.md](06-multi-instance-federation.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)。
+> 职责区分：**「多设备同步」**通过同步插件对接用户自己的私有 GitHub 仓库在个人多台电脑（macOS / Windows）之间同步配置、技能编排与可选端到端加密密钥；运行期连接或管理 Linux Docker 等其他机器上的服务见 [06-multi-instance-federation.md](06-multi-instance-federation.md)（**「远程服务器」**）。
 
 ---
 

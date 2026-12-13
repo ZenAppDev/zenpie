@@ -69,7 +69,7 @@ struct PoolEntry {
 /// KeyPool 上报事件回调：参数依次为 `(plugin_id, pool_id, key_id, outcome)`。
 pub type KeyPoolReportHook = Arc<dyn Fn(&str, &str, &str, KeyOutcome) + Send + Sync + 'static>;
 
-/// 持久化到 `state/keypool-health.json` 的单把 Key 健康记录（11-persistence-and-caching.md §3.2）。
+/// 持久化到 `state/keypool-health.json` 的单把 Key 健康记录（09-persistence-and-caching.md §3.2）。
 ///
 /// **安全约束**：严禁包含任何明文凭据，仅记录标识与冷却/失效状态。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

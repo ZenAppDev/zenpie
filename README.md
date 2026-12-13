@@ -73,7 +73,7 @@ zenpie key add --api --label laptop
 ### Quiet graphite workspace, system tray, and private Git sync
 
 - **Graphite-neutral UI, live flow topology & system tray.** Features a crisp `GraphiteLight` / `GraphiteDark` default palette alongside 12+ themes and WCAG AA verified accents, an Overview live flow topology card with 10-second post-completion retention and `0%` idle CPU usage, 6 curated OS-aware font schemes (`System Default` first, live runtime switching via CPUI `0.3.0`, and on-demand open-source font downloads), a `440px` tray quick-status popover, close-to-tray low-memory mode, and single-binary OTA updates. [Layout guide](docs/architecture/02-layout.md)
-- **Cross-device sync via your own private GitHub repo.** Sync routes, provider layouts, profiles, and optional end-to-end encrypted keys (`enc:sync:v1:`) across your personal Macs and PCs via the pure-Rust `tools-git-sync` Wasm plugin over HTTPS (`api.github.com`) with three-way merge planning and conflict review—zero system `git` CLI or cloud account required. [Cross-device sync](docs/architecture/13-cross-device-sync.md)
+- **Cross-device sync via your own private GitHub repo.** Sync routes, provider layouts, profiles, and optional end-to-end encrypted keys (`enc:sync:v1:`) across your personal Macs and PCs via the pure-Rust `tools-git-sync` Wasm plugin over HTTPS (`api.github.com`) with three-way merge planning and conflict review—zero system `git` CLI or cloud account required. [Cross-device sync](docs/architecture/11-cross-device-sync.md)
 
 ## Architecture
 

@@ -172,7 +172,7 @@ jobs:
           ZENPIE_PLUGINS_REPO: ${{ github.workspace }}/.zenpie-plugins
         run: cargo test -p zenpie-e2e
       - name: Wasm proxy perf smoke (E2E-PERF-001, quick)
-        # 共享 Runner 抖动大，只做冒烟与归档；验收数据以参考硬件上的完整采样为准（06-e2e-testing.md §3.7）
+        # 共享 Runner 抖动大，只做冒烟与归档；验收数据以参考硬件上的完整采样为准（05-e2e-testing.md §3.7）
         if: runner.os == 'Linux'
         env:
           ZENPIE_BENCH_OUT: ${{ runner.temp }}/wasm-proxy-perf.json

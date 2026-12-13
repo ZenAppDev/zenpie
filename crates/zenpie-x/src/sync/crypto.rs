@@ -1,4 +1,4 @@
-//! 端到端加密凭据协议（`enc:sync:v1:`，13-cross-device-sync.md §4）。
+//! 端到端加密凭据协议（`enc:sync:v1:`，11-cross-device-sync.md §4）。
 //!
 //! 100% 复用工作区统一纯 Rust 密码学原语（[`crate::crypto`]，基于 `graviola` + `subtle`），
 //! 与各设备本机 `MasterKey` 物理隔离，支持强字段 AAD 绑定与“未变零 Diff”幂等导出。

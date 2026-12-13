@@ -1,4 +1,4 @@
-//! 独占 `protocol` 槽位协调器与动态协议路由表（14-protocol-translation.md、ADR-0010）。
+//! 独占 `protocol` 槽位协调器与动态协议路由表（12-protocol-translation.md、ADR-0010）。
 //!
 //! - 彻底退役宿主内置 `protocol_codec`，跨协议转换、推理强度改写与 WebSearch 模拟编解码统一委托
 //!   激活的独占 `Slot::Protocol` 插件（`core/protocol-bridge`）；同协议直通走零拷贝 `BodyHandle` 管道；

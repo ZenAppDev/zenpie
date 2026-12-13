@@ -1,5 +1,5 @@
 ---
-sources: [docs/architecture/14-protocol-translation.md, "wit/**", "crates/zenpie-abi/**", crates/zenpie-host/src/slot.rs, crates/zenpie-gateway/src/gateway/inference.rs]
+sources: [docs/architecture/12-protocol-translation.md, "wit/**", "crates/zenpie-abi/**", crates/zenpie-host/src/slot.rs, crates/zenpie-gateway/src/gateway/inference.rs]
 recheck-when: "wasmi streaming SSE translation hits a throughput ceiling on new workloads, or the host ships ABI 2.0"
 created: 2026-12-09
 ---
@@ -17,7 +17,7 @@ ZenPie 推理网关此前仅支持同协议零拷贝直通（`/v1/chat/completio
 
 ## 结论
 
-**采用网关侧新增独占槽位 `protocol` 与 Core Wasm ABI `1.1` 次版本演进承载 M×N 协议转换。**详设见 [14-protocol-translation.md](../architecture/14-protocol-translation.md)：
+**采用网关侧新增独占槽位 `protocol` 与 Core Wasm ABI `1.1` 次版本演进承载 M×N 协议转换。**详设见 [12-protocol-translation.md](../architecture/12-protocol-translation.md)：
 
 1. **独占槽位与同协议零损耗**：新增网关独占槽位 `Slot::Protocol`（world `protocol-plugin`，首批参考插件 `protocol-bridge` 维护在独立插件仓，覆盖 `openai_chat`、`openai_responses`、`anthropic`、`gemini` 四协议互转，同步补齐 `zenpie` 网关 `/v1/responses` 入站）。同协议候选始终优先并走既有 `BodyHandle` 零拷贝直通，未激活插件时零开销。
 2. **ABI `1.1` 黑盒契约与向后兼容**：WIT 包升至 `zenpie:plugin@1.1.0`（仅加法新增 `interface protocol`：`capabilities`、`translate-request`、`translate-response`），Canonical IR 封装在插件内部不锁死 WIT；宿主 `GENERATIONS` 保留 `1.0` 兼容代，存量 `1.0` 插件零重编。

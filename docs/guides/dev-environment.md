@@ -83,7 +83,7 @@ $env:ZENPIE_PLUGINS_REPO = Join-Path $PWD '.zenpie-plugins'
 cargo test --locked -p zenpie-e2e
 ```
 
-已有插件仓检出时，可以将 `ZENPIE_PLUGINS_REPO` 改为其绝对路径。未设置变量时，测试会在 ZenPie 的同级目录查找 `../zenpie-plugins`。设置 `ZENPIE_E2E_ARTIFACT_DIR` 可在失败时保留诊断文件。要对照某次 CI 结果，请使用同一个插件仓提交。[端到端测试规范](../architecture/06-e2e-testing.md) · [CI](../../.github/workflows/ci.yml)
+已有插件仓检出时，可以将 `ZENPIE_PLUGINS_REPO` 改为其绝对路径。未设置变量时，测试会在 ZenPie 的同级目录查找 `../zenpie-plugins`。设置 `ZENPIE_E2E_ARTIFACT_DIR` 可在失败时保留诊断文件。要对照某次 CI 结果，请使用同一个插件仓提交。[端到端测试规范](../architecture/05-e2e-testing.md) · [CI](../../.github/workflows/ci.yml)
 
 ## 常用开发命令
 

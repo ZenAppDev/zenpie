@@ -1,4 +1,4 @@
-//! 网关结构化持久日志（11-persistence-and-caching.md §3.3）。
+//! 网关结构化持久日志（09-persistence-and-caching.md §3.3）。
 //!
 //! - 内存保留最近 `500` 条环形缓冲供 `/api/v1/logs` 瞬时读取；
 //! - 独立异步刷盘协程每 `500 ms` 或每累积 `64` 条批量追加至 `~/.zenpie/logs/zenpie-YYYY-MM-DD.jsonl`（权限 `0600`）；

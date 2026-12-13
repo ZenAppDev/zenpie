@@ -5,7 +5,7 @@
 //!
 //! - MCP（含所有活跃 `Slot::Tools` 插件动态反射出的整插件能力 `tool:<plugin_id>`，兼容旧版 `tool:<plugin_id>::<name>`）
 //!   在本地服务或当前服务器运行：经管理接口写入插件设置后广播 `plugin.settings_changed`；
-//! - 远程服务器导出的 MCP 工具（08-multi-instance-federation.md §5.1）按服务器生成 `peer:<peer_id>` 行，
+//! - 远程服务器导出的 MCP 工具（06-multi-instance-federation.md §5.1）按服务器生成 `peer:<peer_id>` 行，
 //!   未分配时默认不加载（§7.3：新增远程服务器不会自动扩大任何 AI 工具的可见范围）；
 //! - 技能库在本机运行：写入内嵌 `zenpie-agent` 的插件设置并持久化落盘，下次 `list-index` 即刻生效。
 

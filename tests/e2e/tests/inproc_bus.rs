@@ -1,6 +1,6 @@
 //! Layer A（`inproc`）：Stage 0–2 守门衔接能力槽位总线（`SlotBus`）端到端场景。
 //!
-//! 场景目录对照见 `docs/architecture/06-e2e-testing.md` §2.2。
+//! 场景目录对照见 `docs/architecture/05-e2e-testing.md` §2.2。
 
 #![forbid(unsafe_code)]
 

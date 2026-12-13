@@ -1,7 +1,7 @@
 # ZenPie 接口格式兼容与协议转换架构规范（核心组件 `protocol` 槽位）
 
 > 状态：已落地 ABI `1.1`、纯插件化 `protocol-bridge`、动态协议路由表、声明式遥测规格与基线零拷贝透传（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[12-middleware-and-observer.md](12-middleware-and-observer.md)。
+> 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[06-multi-instance-federation.md](06-multi-instance-federation.md)、[10-middleware-and-observer.md](10-middleware-and-observer.md)。
 
 ---
 

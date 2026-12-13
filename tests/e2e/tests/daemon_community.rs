@@ -1,5 +1,5 @@
 //! Layer B（`daemon`）：社区多源零特权、独立单插件仓库（无 `registry.json`）直装、
-//! 同独占槽位原子切换与 `pin` 版本锁（06-e2e-testing.md §2.5 `E2E-DISCOVERY-003`）。
+//! 同独占槽位原子切换与 `pin` 版本锁（05-e2e-testing.md §2.5 `E2E-DISCOVERY-003`）。
 
 #![forbid(unsafe_code)]
 

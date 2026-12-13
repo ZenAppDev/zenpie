@@ -1,4 +1,4 @@
-//! 跨节点请求追踪（08-multi-instance-federation.md §6.2「用量与日志」联邦视图）。
+//! 跨节点请求追踪（06-multi-instance-federation.md §6.2「用量与日志」联邦视图）。
 //!
 //! 每次推理请求与 MCP 工具调用在本节点留下一条 [`RequestTrace`]：调用方、请求的模型/工具、
 //! 依次尝试的每一跳（本机 provider / 单跳 Peer / 本机 MCP）及其状态与耗时。跨节点转发时两端共用
@@ -6,7 +6,7 @@
 //! 串成完整调用链并展示每跳延迟。
 //!
 //! 只保留内存环形缓冲（最近 [`CAPACITY`] 条），不落盘、不含任何凭据；
-//! JSONL 持久化随 11-persistence-and-caching.md §3.3 统一日志管线落地。
+//! JSONL 持久化随 09-persistence-and-caching.md §3.3 统一日志管线落地。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

@@ -1,7 +1,7 @@
 # ZenPie 请求处理（`middleware`）与用量统计（`observer`）管线规范
 
 > 状态：已落地（脱敏后还原与宿主本机识别选型见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)，通用声明式动作视图见 [ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[06-e2e-testing.md](06-e2e-testing.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[05-e2e-testing.md](05-e2e-testing.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)。
 
 ---
 

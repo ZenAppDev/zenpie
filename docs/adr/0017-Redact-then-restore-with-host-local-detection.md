@@ -1,7 +1,7 @@
 ---
 supersedes: [ADR-0015]
 aliases: [ADR-0015]
-sources: [docs/architecture/12-middleware-and-observer.md, docs/architecture/03-plugin-abi.md, wit/zenpie-plugin.wit]
+sources: [docs/architecture/10-middleware-and-observer.md, docs/architecture/03-plugin-abi.md, wit/zenpie-plugin.wit]
 recheck-when: "the host adds a random-number import, a pure Rust ONNX runtime passes CC=/bin/false, or PRODUCT.md admits GB-scale local inference"
 created: 2026-12-10
 ---

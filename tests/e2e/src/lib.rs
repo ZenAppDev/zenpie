@@ -1,4 +1,4 @@
-//! ZenPie 端到端（E2E）测试共享 Harness（`docs/architecture/06-e2e-testing.md`）。
+//! ZenPie 端到端（E2E）测试共享 Harness（`docs/architecture/05-e2e-testing.md`）。
 //!
 //! ## 分层边界与演进接缝
 //!

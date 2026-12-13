@@ -1,7 +1,7 @@
 # ZenPie 插件 ABI 契约、Core Wasm 二进制协议与加载器规范
 
 > 状态：ABI `1.1`（当前代 `1.1`，向下兼容 `1.0`；预发布 `0.1` 已退役，见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)；Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
-> 配套文档：[01-architecture.md](01-architecture.md)、[06-e2e-testing.md](06-e2e-testing.md)、[14-protocol-translation.md](14-protocol-translation.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
+> 配套文档：[01-architecture.md](01-architecture.md)、[05-e2e-testing.md](05-e2e-testing.md)、[12-protocol-translation.md](12-protocol-translation.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
 > 适用范围：定义 `zenpie-abi`、`zenpie-plugin`（含 `testing` 合规测试特性）、`zenpie-host` 与 `zenpie-agent` 的契约边界、9 类槽位、Core Wasm `1.1` 调用约定、打包分发格式与 7 阶段加载器生命周期。
 
 ---

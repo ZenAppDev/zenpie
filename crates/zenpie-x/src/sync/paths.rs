@@ -1,4 +1,4 @@
-//! 跨平台路径清洗与展开、规范序列化及硬排除清单守门（13-cross-device-sync.md §3、§5）。
+//! 跨平台路径清洗与展开、规范序列化及硬排除清单守门（11-cross-device-sync.md §3、§5）。
 
 use std::collections::BTreeMap;
 

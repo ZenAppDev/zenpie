@@ -1,6 +1,6 @@
 //! Layer A（`inproc`）：从磁盘到上线的完整生命周期——Stage 0–2 守门之后，由 `Loader` 走完 Stage 3–7。
 //!
-//! 场景目录对照见 `docs/architecture/06-e2e-testing.md` §2.2（`E2E-LOADER-007`、`E2E-LOADER-010`、
+//! 场景目录对照见 `docs/architecture/05-e2e-testing.md` §2.2（`E2E-LOADER-007`、`E2E-LOADER-010`、
 //! `E2E-LOADER-011`）。
 
 #![forbid(unsafe_code)]
