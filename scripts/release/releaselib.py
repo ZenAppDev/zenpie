@@ -173,11 +173,24 @@ def _link_defs(prev: Optional[str], version: str, repo: str) -> Tuple[str, str]:
     return unreleased, this
 
 
-def promote_changelog(text: str, version: str, date: str, prev: Optional[str], repo: str = REPO_URL) -> str:
-    """把 `## [Unreleased]` 晋升为 `## [version] - date`（已手写目标区段时原样保留），并更新文末链接。"""
+def promote_changelog(
+    text: str,
+    version: str,
+    date: str,
+    prev: Optional[str],
+    repo: str = REPO_URL,
+    allow_empty: bool = False,
+) -> str:
+    """把 `## [Unreleased]` 晋升为 `## [version] - date`（已手写目标区段时原样保留），并更新文末链接。
+
+    `allow_empty=True` 用于 `-rc.N` 预发布：目标区段没有真实条目时原样返回，不触发非空门禁。
+    """
+    original = text
     has_target = changelog_section(text, version) is not None
     if not has_target:
         if changelog_section(text, "Unreleased") is None:
+            if allow_empty:
+                return original
             raise ReleaseError("CHANGELOG.md 缺少 `## [Unreleased]` 区段")
         text = re.sub(
             r"^## \[Unreleased\][^\n]*$",
@@ -187,6 +200,8 @@ def promote_changelog(text: str, version: str, date: str, prev: Optional[str], r
             flags=re.M,
         )
     if not has_real_entries(changelog_section(text, version)):
+        if allow_empty:
+            return original
         raise ReleaseError(f"CHANGELOG.md 的 {version} 区段没有真实变更条目（§3.3 非空门禁）")
     unreleased, this = _link_defs(prev, version, repo)
     lines = [l for l in text.rstrip("\n").splitlines()]

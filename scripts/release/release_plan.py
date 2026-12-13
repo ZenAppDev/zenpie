@@ -164,9 +164,12 @@ def plan(
     head_subject = git(["log", "-1", "--format=%s", head], cwd=cwd)
     manual = BUMP_SUBJECT_RE.match(head_subject)
     try:
-        changelog = git(["show", f"{head}:CHANGELOG.md"], cwd=cwd)
+        changelog: Optional[str] = git(["show", f"{head}:CHANGELOG.md"], cwd=cwd)
     except ReleaseError:
-        raise ReleaseError("仓库根目录缺少 CHANGELOG.md（§3.3）") from None
+        if prerelease:
+            changelog = None
+        else:
+            raise ReleaseError("仓库根目录缺少 CHANGELOG.md（§3.3）") from None
 
     if not prerelease:
         if (
@@ -207,9 +210,7 @@ def plan(
             and ws_base >= target_base
         ):
             version = manual.group(1)
-            section = changelog_section(changelog, version)
-            if not has_real_entries(section):
-                raise ReleaseError(f"手工 bump 提交的 CHANGELOG.md 缺少 {version} 的真实条目")
+            section = changelog_section(changelog, version) if changelog is not None else None
             return {
                 "release": "true",
                 "prerelease": "true",
@@ -219,21 +220,28 @@ def plan(
                 "sha": head,
                 "prev_tag": f"v{prev}" if prev else "",
                 "cleanup_ref": "",
-                "notes": section or "",
+                "notes": section if has_real_entries(section) else "",
             }
         version = fmt_release_version(target_base, next_rc)
 
     date = today or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    # 先在内存里完成三份改写与校验，全部通过才落盘
-    new_changelog = promote_changelog(changelog, version, date, prev or None)
+    # 先在内存里完成改写与校验，全部通过才落盘；预发布允许 CHANGELOG 为空
+    new_changelog = (
+        promote_changelog(changelog, version, date, prev or None, allow_empty=prerelease)
+        if changelog is not None
+        else None
+    )
     new_toml = rewrite_cargo_toml(cargo_toml, version)
     new_lock = rewrite_cargo_lock(git(["show", f"{head}:Cargo.lock"], cwd=cwd), version, ws_raw)
 
     git(["checkout", "--quiet", "--detach", head], cwd=cwd)
-    for name, text in (("Cargo.toml", new_toml), ("Cargo.lock", new_lock), ("CHANGELOG.md", new_changelog)):
+    files_to_commit = [("Cargo.toml", new_toml), ("Cargo.lock", new_lock)]
+    if new_changelog is not None and new_changelog != changelog:
+        files_to_commit.append(("CHANGELOG.md", new_changelog))
+    for name, text in files_to_commit:
         with open(os.path.join(cwd, name), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-    git(["add", "Cargo.toml", "Cargo.lock", "CHANGELOG.md"], cwd=cwd)
+    git(["add", *(name for name, _ in files_to_commit)], cwd=cwd)
     git(
         ["-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
          "commit", "--quiet", "-m", f"chore(release): bump to {version}"],
@@ -243,6 +251,7 @@ def plan(
     cleanup_ref = f"ci/release-{version}-{run_id}"
     if push:
         git(["push", "--quiet", remote, f"{sha}:refs/heads/{cleanup_ref}"], cwd=cwd)
+    notes_section = changelog_section(new_changelog, version) if new_changelog is not None else None
     return {
         "release": "true",
         "prerelease": "true" if prerelease else "false",
@@ -252,7 +261,7 @@ def plan(
         "sha": sha,
         "prev_tag": f"v{prev}" if prev else "",
         "cleanup_ref": cleanup_ref,
-        "notes": changelog_section(new_changelog, version) or "",
+        "notes": notes_section if has_real_entries(notes_section) else "",
     }
 
 
@@ -369,14 +378,34 @@ def self_test() -> None:
             ["show", f"{r['sha']}:CHANGELOG.md"], cwd=work
         )
 
-        # 4. 空 CHANGELOG：硬门禁
-        case("空 CHANGELOG 区段被拦截")
+        # 4. 空 CHANGELOG：正式版硬门禁，预发布放行且保持原 CHANGELOG 不变
+        case("空 CHANGELOG 区段：正式版拦截，RC 预发布放行")
         _, work = make_fixture(os.path.join(tmp, "c4"), entries="<!-- 在这里写变更 -->\n- TBD")
+        head_empty = git(["rev-parse", "HEAD"], cwd=work)
         try:
-            plan(work, git(["rev-parse", "HEAD"], cwd=work), ZERO, "1")
-            raise AssertionError("空 CHANGELOG 必须失败")
+            plan(work, head_empty, ZERO, "1")
+            raise AssertionError("正式版空 CHANGELOG 必须失败")
         except ReleaseError as e:
             assert "真实变更条目" in str(e), e
+        r_rc_empty = plan(work, head_empty, ZERO, "2", mode="rc", push=False, today="2026-03-04")
+        assert r_rc_empty["release"] == "true" and r_rc_empty["prerelease"] == "true", r_rc_empty
+        assert r_rc_empty["version"] == "0.1.0-rc.1" and r_rc_empty["notes"] == "", r_rc_empty
+        rc_changelog = git(["show", f"{r_rc_empty['sha']}:CHANGELOG.md"], cwd=work)
+        assert "## [0.1.0-rc.1]" not in rc_changelog, rc_changelog
+        assert git(["diff", "--name-only", f"{head_empty}..{r_rc_empty['sha']}"], cwd=work).splitlines() == [
+            "Cargo.lock",
+            "Cargo.toml",
+        ]
+
+        # 4b. 手工 RC bump 提交缺少 CHANGELOG 条目同样放行
+        case("手工 RC bump 提交缺少 CHANGELOG 条目时放行")
+        git(["checkout", "--quiet", "main"], cwd=work)
+        _write(work, "Cargo.toml", CARGO_TOML_TMPL.format(v="0.1.0-rc.2"))
+        _write(work, "Cargo.lock", CARGO_LOCK_TMPL.format(v="0.1.0-rc.2"))
+        git(["commit", "--quiet", "-am", "chore(release): bump to 0.1.0-rc.2"], cwd=work)
+        manual_rc_head = git(["rev-parse", "HEAD"], cwd=work)
+        r_manual_rc = plan(work, manual_rc_head, ZERO, "3", mode="rc", push=False)
+        assert r_manual_rc["reason"] == "manual rc bump commit" and r_manual_rc["notes"] == "", r_manual_rc
 
         # 5. 防重跑：HEAD 已发布 / bump 提交的父提交就是 HEAD
         case("重跑同一提交不凭空造新补丁号")
