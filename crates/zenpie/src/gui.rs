@@ -492,6 +492,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     if let Some(ref h) = home {
         apply_explicit_home_env(h);
     }
+    crate::apply_standard_unix_path_env();
 
     #[cfg(windows)]
     if std::env::var_os("CARGO").is_some() {

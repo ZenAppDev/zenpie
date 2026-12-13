@@ -218,6 +218,25 @@ fn attach_console_for_cli() {
     win_console::attach_parent_console();
 }
 
+/// 在任何后台线程启动前，为 Unix 桌面启动器（如 macOS `ZenPie.app` / LaunchAgent）补齐缺失的标准 `PATH` 目录。
+///
+/// 纯静态零子进程：只把磁盘上真实存在且尚未包含的标准目录（Homebrew、`/etc/paths.d/*`、常见用户与版本管理器目录）
+/// 追加到现有 `PATH` 末尾，绝不覆盖用户终端原有优先级。
+#[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "在主线程尚未派生工作线程时补齐桌面启动器缺失的标准 PATH，确保 Agent 探测与本地 stdio MCP 子进程可用"
+)]
+pub(crate) fn apply_standard_unix_path_env() {
+    if let Some(augmented) = zenpie_x::process::augment_unix_path_env_for_current_user() {
+        // SAFETY: called on the main thread before spawning worker threads or tokio runtimes.
+        unsafe { std::env::set_var("PATH", augmented) };
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn apply_standard_unix_path_env() {}
+
 fn detect_implicit_gui() -> bool {
     #[cfg(all(windows, feature = "gui"))]
     {

@@ -627,6 +627,9 @@ pub(crate) fn run_command(home: Option<&PathBuf>, command: Command) -> ExitCode 
             dev_allow_private_network,
             allow_stdio_mcp,
         } => {
+            if !headless {
+                crate::apply_standard_unix_path_env();
+            }
             process_memory::register_gateway_hooks();
             serve_ota::serve(
                 home,
