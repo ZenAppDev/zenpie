@@ -170,6 +170,7 @@ pub(super) struct MatrixAlignmentProbes {
     pub(super) header_col_centers: BTreeMap<String, f32>,
     pub(super) cell_centers: BTreeMap<(String, String), f32>,
     pub(super) row_ids_rendered: Vec<String>,
+    pub(super) mcp_table_card_height: f32,
     pub(super) mcp_dir_categories_rendered: Vec<String>,
     pub(super) mcp_sources_drawer_rendered: bool,
     pub(super) mcp_sources_count_rendered: usize,

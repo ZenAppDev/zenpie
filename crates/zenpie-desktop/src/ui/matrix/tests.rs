@@ -229,6 +229,11 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
         "reflected tools-media plugin must normalize to unified row id `tool:tools-media`"
     );
     assert!(probes.row_ids_rendered.iter().any(|id| id == "context7"));
+    assert!(
+        probes.mcp_table_card_height > 80.0,
+        "MCP unified table card must grow to fit header and rows (got height {:.2}px)",
+        probes.mcp_table_card_height
+    );
     assert_eq!(
         probes.header_col_centers.len(),
         4,

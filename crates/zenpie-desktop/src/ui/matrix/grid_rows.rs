@@ -58,18 +58,24 @@ impl MatrixWorkbenchState {
                     effects,
                 );
 
-                // Unified rounded bordered table card (header + rows inside one clean frame)
-                ui.column()
+                // Unified rounded bordered table card (header + rows inside one clean frame).
+                // Note: never call `.overflow_hidden()` on an auto-height column in CPUI, or CPUI
+                // collapses its layout-axis height to padding (`0px`). Use `p(1.0)` + `rounded_t`/`rounded_b`
+                // so the header & last row fit cleanly inside the 1px border.
+                let inner_r = (size::CARD_RADIUS - 1.0).max(0.0);
+                let (_, card_resp) = ui
+                    .column()
                     .w_fill()
+                    .p(1.0)
                     .rounded(size::CARD_RADIUS)
                     .bg(c(p.canvas))
                     .border(1.0, c(p.hairline))
-                    .overflow_hidden()
-                    .children(|ui| {
+                    .children_with_response(|ui| {
                         ui.row()
                             .w_fill()
                             .px(MCP_TABLE_PX)
                             .py(12.0)
+                            .rounded_t(inner_r)
                             .bg(c(p.surface_container_low))
                             .items_center()
                             .gap(12.0)
@@ -123,6 +129,7 @@ impl MatrixWorkbenchState {
                                 .w_fill()
                                 .px(MCP_TABLE_PX)
                                 .py(28.0)
+                                .rounded_b(inner_r)
                                 .items_center()
                                 .children(|ui| {
                                     label(
@@ -133,6 +140,7 @@ impl MatrixWorkbenchState {
                                     );
                                 });
                         } else {
+                            let last_idx = filtered_rows.len().saturating_sub(1);
                             for (idx, dr) in filtered_rows.iter().enumerate() {
                                 #[cfg(test)]
                                 self.test_probes.row_ids_rendered.push(dr.row_id.clone());
@@ -140,6 +148,7 @@ impl MatrixWorkbenchState {
                                 if idx > 0 {
                                     hairline_h(ui, p);
                                 }
+                                let is_last = idx == last_idx;
                                 ui.key(("matrix-row", dr.row_id.as_str()), |ui| {
                                     if let Some(id) = self.render_mcp_table_row(
                                         ui,
@@ -147,6 +156,7 @@ impl MatrixWorkbenchState {
                                         dr,
                                         &props.agent_columns,
                                         all_col_ids,
+                                        is_last.then_some(inner_r),
                                         effects,
                                     ) {
                                         *inspect_entry_id = Some(id);
@@ -155,6 +165,12 @@ impl MatrixWorkbenchState {
                             }
                         }
                     });
+                #[cfg(test)]
+                {
+                    self.test_probes.mcp_table_card_height = card_resp.rect().h;
+                }
+                #[cfg(not(test))]
+                let _ = card_resp;
 
                 if props.mcp_servers.is_empty() && filter == MatrixFilter::All {
                     tonal_section(ui, p)
@@ -371,6 +387,10 @@ impl MatrixWorkbenchState {
     }
 
     /// 渲染 MCPs 统一圆角表格内的单条数据行（左信息区 + 中间工具勾选列 + 「加载 · 开关」列 + 「操作」`···` 列）。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Unified table row accepts optional bottom corner radius for last row"
+    )]
     pub(super) fn render_mcp_table_row(
         &mut self,
         ui: &mut Ui<'_>,
@@ -378,6 +398,7 @@ impl MatrixWorkbenchState {
         dr: &DisplayGridRow,
         columns: &[AgentColumnSpec],
         all_col_ids: &[String],
+        bottom_radius: Option<f32>,
         effects: &mut Vec<MatrixSideEffect>,
     ) -> Option<String> {
         let is_inspected = self.inspected_entry_id.as_deref() == Some(dr.row_id.as_str());
@@ -390,6 +411,7 @@ impl MatrixWorkbenchState {
             .w_fill()
             .px(MCP_TABLE_PX)
             .py(14.0)
+            .when_some(bottom_radius, |r, rad| r.rounded_b(rad))
             .bg(if is_inspected {
                 c_alpha(p.primary_container, 0.45)
             } else {
