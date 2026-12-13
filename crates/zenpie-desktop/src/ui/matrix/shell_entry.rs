@@ -273,7 +273,6 @@ impl ShellView {
             mcp_test_results: live.mcp_test_results.clone(),
             keypools: live.keypools.clone(),
             peers: live.peers.clone(),
-            skills_checked: live.skills_checked.clone(),
             external_skills: self.external_skills.clone(),
             external_skills_loading: self.external_skills_loading,
             current_entry_id,

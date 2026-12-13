@@ -54,7 +54,6 @@ impl ShellView {
             agents: Vec::new(),
             selected: BTreeMap::new(),
             drafts: BTreeMap::new(),
-            skills_checked: BTreeSet::new(),
             overview: None,
             keypools: Vec::new(),
             providers: Vec::new(),

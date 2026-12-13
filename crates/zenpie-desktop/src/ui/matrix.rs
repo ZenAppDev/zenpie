@@ -22,7 +22,7 @@ mod skills_repo_sheet;
 mod tests;
 mod third_party;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
@@ -89,7 +89,6 @@ pub(super) struct WorkbenchProps {
     pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
     pub(super) keypools: Vec<PoolStatus>,
     pub(super) peers: Vec<PeerInfo>,
-    pub(super) skills_checked: BTreeSet<String>,
     pub(super) external_skills: Vec<zenpie_agent::ExternalSkill>,
     pub(super) external_skills_loading: bool,
     pub(super) current_entry_id: Option<String>,
@@ -413,7 +412,6 @@ impl MatrixWorkbenchState {
                     ui,
                     props,
                     precomputed_rows.as_deref().unwrap_or(&[]),
-                    &mut effects,
                 );
                 if let Some(prefill) = header_actions.open_paste {
                     open_paste_req = Some(prefill);

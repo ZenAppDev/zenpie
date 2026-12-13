@@ -1,18 +1,17 @@
 //! MCPs 与技能库统一的三段式头部布局（参照插件管理页 `ui/plugins.rs` 的头部层级与视觉规范）：
 //! - 标题行：`H1("MCPs" | "技能库")` + 刷新图标按钮 + 副标题；右侧展示同步状态
 //! - Row 1：主切换分段器（`已添加 (N)` | `MCP市场` / `技能市场`）+ MCPs「管理市场源」文字链；右侧固定宽度搜索框
-//! - Row 2：`rounded_full()` 筛选胶囊条（`已添加` 为状态筛选，`市场` 为动态分类/主题）+ 技能批量加载 + 右侧「手动添加」文字链
+//! - Row 2：`rounded_full()` 筛选胶囊条（`已添加` 为状态筛选，`市场` 为动态分类/主题）+ 右侧「手动添加」文字链
 
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_decl::LoadMode;
 
 use super::app_grid::DisplayGridRow;
-use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
+use super::{MatrixPageTab, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::paste::looks_like_paste_shortcut;
-use crate::matrix::{Capability, MatrixFilter, MatrixRow};
+use crate::matrix::{Capability, MatrixFilter};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, label, pointer_on_hover, segmented_control, state_layer_hover, weight,
@@ -88,7 +87,6 @@ impl MatrixWorkbenchState {
         ui: &mut Ui<'_>,
         props: &WorkbenchProps,
         assigned_rows: &[DisplayGridRow],
-        effects: &mut Vec<MatrixSideEffect>,
     ) -> MatrixHeaderActions {
         let p = props.palette;
         let cap = props.capability;
@@ -457,59 +455,6 @@ impl MatrixWorkbenchState {
                             if active_tab == MatrixPageTab::Assigned {
                                 if let Some(hint) = &self.status_hint {
                                     label(ui, type_scale::SUB, p.warn, hint);
-                                }
-                                if cap == Capability::Skills && !assigned_rows.is_empty() {
-                                    let use_checked = !props.skills_checked.is_empty();
-                                    ui.row().items_center().gap(6.0).children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            p.text_tertiary,
-                                            "批量加载：",
-                                        );
-                                        if ui.button("全部常驻").outline().clicked() {
-                                            let batch: Vec<MatrixRow> = assigned_rows
-                                                .iter()
-                                                .filter(|dr| {
-                                                    !use_checked
-                                                        || props.skills_checked.contains(&dr.row_id)
-                                                })
-                                                .flat_map(|dr| dr.underlying_rows.iter().cloned())
-                                                .filter(|r| {
-                                                    r.assignment.load_mode != LoadMode::Static
-                                                })
-                                                .map(|mut r| {
-                                                    r.assignment.load_mode = LoadMode::Static;
-                                                    r
-                                                })
-                                                .collect();
-                                            effects.push(MatrixSideEffect::MutateRows {
-                                                cell_key: None,
-                                                batch,
-                                            });
-                                        }
-                                        if ui.button("全部按需").outline().clicked() {
-                                            let batch: Vec<MatrixRow> = assigned_rows
-                                                .iter()
-                                                .filter(|dr| {
-                                                    !use_checked
-                                                        || props.skills_checked.contains(&dr.row_id)
-                                                })
-                                                .flat_map(|dr| dr.underlying_rows.iter().cloned())
-                                                .filter(|r| {
-                                                    r.assignment.load_mode != LoadMode::Dynamic
-                                                })
-                                                .map(|mut r| {
-                                                    r.assignment.load_mode = LoadMode::Dynamic;
-                                                    r
-                                                })
-                                                .collect();
-                                            effects.push(MatrixSideEffect::MutateRows {
-                                                cell_key: None,
-                                                batch,
-                                            });
-                                        }
-                                    });
                                 }
                             } else if cap == Capability::Mcp {
                                 let active_source = props
