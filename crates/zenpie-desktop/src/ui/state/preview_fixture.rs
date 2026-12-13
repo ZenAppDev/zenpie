@@ -346,7 +346,6 @@ impl ShellView {
             agents,
             selected: BTreeMap::new(),
             drafts: BTreeMap::new(),
-            skills_checked: BTreeSet::from([s("rust-audit"), s("ui-review")]),
             overview: Some(overview),
             keypools: prov.keypools,
             providers: prov.providers,

@@ -1,4 +1,4 @@
-//! 技能库「本机全局技能（未纳入 ZenPie 共管）」发现与一键纳管卡片区块。
+//! 技能库「未纳入ZenPie的技能」发现与一键纳管卡片区块。
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -11,7 +11,9 @@ use super::{MatrixWorkbenchState, WorkbenchProps};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{c, hairline_h, label, status_pill, tonal_section, weight};
+use crate::ui::components::{
+    c, hairline_h, label, pointer_on_hover, state_layer_hover, status_pill, tonal_section, weight,
+};
 
 fn format_bytes_compact(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
@@ -63,45 +65,57 @@ impl MatrixWorkbenchState {
             .border(1.0, c(p.hairline))
             .gap(10.0)
             .children(|ui| {
-                // Header row
+                // Header row: 点击表头可展开/折叠，右侧仅保留「重新扫描」
+                let hover_bg = state_layer_hover(p, false);
                 ui.row()
                     .w_fill()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .children(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            ui.icon(IconName::FileText)
-                                .size(15.0)
-                                .text_color(c(p.accent_text));
-                            label(
-                                ui,
-                                type_scale::BODY,
-                                p.text_primary,
-                                format!("本机全局技能（未纳入 ZenPie 共管，{count}）"),
-                            )
-                            .font_weight(weight(600))
-                            .truncate();
-                        });
+                        let (_, header_resp) = ui
+                            .row()
+                            .w_fill()
+                            .items_center()
+                            .gap(8.0)
+                            .px(4.0)
+                            .py(2.0)
+                            .rounded(size::COMPACT_CONTROL_RADIUS)
+                            .hover(|s| s.bg(hover_bg))
+                            .children_with_response(|ui| {
+                                ui.icon(if collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .size(14.0)
+                                .text_color(c(p.text_tertiary));
+                                ui.icon(IconName::FileText)
+                                    .size(15.0)
+                                    .text_color(c(p.accent_text));
+                                label(
+                                    ui,
+                                    type_scale::BODY,
+                                    p.text_primary,
+                                    format!("未纳入ZenPie的技能 ({count})"),
+                                )
+                                .font_weight(weight(600))
+                                .truncate();
+                            });
+                        pointer_on_hover(ui, &header_resp);
+                        if header_resp.clicked() {
+                            self.external_skills_collapsed = !self.external_skills_collapsed;
+                        }
 
-                        ui.row().items_center().gap(6.0).children(|ui| {
-                            if ui
-                                .button(if loading { "扫描中…" } else { "重新扫描" })
-                                .icon(IconName::Refresh)
-                                .ghost()
-                                .disabled(loading)
-                                .clicked()
-                            {
-                                let _ = props.tx.send(Command::ScanExternalSkills);
-                            }
-                            if ui
-                                .button(if collapsed { "展开" } else { "收起" })
-                                .ghost()
-                                .clicked()
-                            {
-                                self.external_skills_collapsed = !self.external_skills_collapsed;
-                            }
-                        });
+                        if ui
+                            .button(if loading { "扫描中…" } else { "重新扫描" })
+                            .icon(IconName::Refresh)
+                            .ghost()
+                            .disabled(loading)
+                            .clicked()
+                        {
+                            let _ = props.tx.send(Command::ScanExternalSkills);
+                        }
                     });
 
                 if self.external_skills_collapsed {

@@ -37,7 +37,9 @@ pub(super) fn directory_grid_metrics(ui: &Ui<'_>) -> (usize, f32) {
     } else {
         size::SIDEBAR_W
     };
-    let avail = (vp_w - sb_w - 58.0).max(340.0);
+    let avail = (vp_w - sb_w - 2.0 * size::CONTENT_PAD.1)
+        .min(size::CONTENT_MAX_W - 2.0 * size::CONTENT_PAD.1)
+        .max(340.0);
     let mut cols = grid_columns(vp_w).clamp(1, 3);
     let calc_w = |n: usize| ((avail - size::GRID_GAP * (n as f32 - 1.0)) / n as f32).floor();
     while cols > 1 && calc_w(cols) < 280.0 {
@@ -328,7 +330,6 @@ impl MatrixWorkbenchState {
         );
 
         scroll_column(ui)
-            .px(24.0)
             .pt(4.0)
             .gap(14.0)
             .children(|ui| {

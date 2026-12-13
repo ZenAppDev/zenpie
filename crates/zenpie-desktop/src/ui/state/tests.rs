@@ -17,7 +17,6 @@ impl LiveMatrix {
             agents: vec![],
             selected: BTreeMap::new(),
             drafts: BTreeMap::new(),
-            skills_checked: BTreeSet::new(),
             overview: None,
             keypools: vec![],
             providers: vec![],

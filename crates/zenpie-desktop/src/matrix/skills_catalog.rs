@@ -99,6 +99,13 @@ impl SkillsCuratedCatalogMeta {
         }
     }
 
+    /// 判断主题代码是否在当前元数据中有效。
+    pub fn has_topic(&self, code: &str) -> bool {
+        self.topics_or_default()
+            .iter()
+            .any(|t| t.code.eq_ignore_ascii_case(code.trim()))
+    }
+
     /// 解析主题展示名（未命中时回退至原代码或「通用技能」）。
     pub fn topic_label(&self, code: &str) -> String {
         let trimmed = code.trim();

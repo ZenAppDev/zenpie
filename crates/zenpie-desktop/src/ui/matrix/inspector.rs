@@ -355,7 +355,13 @@ impl MatrixWorkbenchState {
                             .mcp_servers
                             .iter()
                             .find(|s| s.id == primary_row.assignment.id)
-                            && self.render_inspector_mcp_server_card(ui, props, srv, effects)
+                            && self.render_inspector_mcp_server_card(
+                                ui,
+                                props,
+                                &primary_row,
+                                srv,
+                                effects,
+                            )
                         {
                             close_requested = true;
                         }

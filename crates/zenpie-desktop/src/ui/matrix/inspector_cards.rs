@@ -2,16 +2,17 @@
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{McpServerInfo, PoolKeyStatus, ReflectedToolInfo};
+use zenpie_api::{McpServerInfo, McpServerToolInfo, PoolKeyStatus, ReflectedToolInfo};
+use zenpie_decl::Targets;
 
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{MatrixRow, tool_plugin_id};
 use crate::pages::Status;
 use crate::session::Command;
-use crate::tokens::type_scale;
+use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    dot, hairline_h, info_pill, label, mask_account, mono_text, status_color, subtle_pill,
-    tonal_section, weight,
+    bounded_scroll_box, c, dot, hairline_h, info_pill, label, mask_account, mono_text,
+    status_color, subtle_pill, tonal_section, weight,
 };
 
 fn friendly_category_label(cat: &str) -> &'static str {
@@ -69,6 +70,67 @@ fn friendly_capability_item(tool: &ReflectedToolInfo) -> (String, String) {
             (title, tool.description.trim().to_string())
         }
     }
+}
+
+fn render_mcp_tools_list(ui: &mut Ui<'_>, p: &Palette, tools: &[McpServerToolInfo]) {
+    let render_items = |ui: &mut Ui<'_>| {
+        for (idx, tool) in tools.iter().enumerate() {
+            if idx > 0 {
+                hairline_h(ui, p);
+            }
+            ui.column()
+                .w_fill()
+                .px(12.0)
+                .py(9.0)
+                .gap(3.0)
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(6.0)
+                        .children(|ui| {
+                            mono_text(ui, p.text_primary, &tool.name).font_weight(weight(600));
+                            if let Some(title) = tool
+                                .title
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|t| !t.is_empty() && *t != tool.name)
+                            {
+                                subtle_pill(ui, p, title);
+                            }
+                        });
+                    let desc = tool.description.trim();
+                    if !desc.is_empty() {
+                        label(ui, type_scale::CAPTION, p.text_secondary, desc).w_fill();
+                    }
+                });
+        }
+    };
+
+    ui.column().w_fill().gap(6.0).children(|ui| {
+        label(
+            ui,
+            type_scale::CAPTION,
+            p.text_secondary,
+            format!("提供的接口 ({})", tools.len()),
+        )
+        .font_weight(weight(600));
+
+        ui.column()
+            .w_fill()
+            .p(1.0)
+            .rounded(8.0)
+            .bg(c(p.canvas))
+            .border(1.0, c(p.hairline))
+            .children(|ui| {
+                if tools.len() > 6 {
+                    bounded_scroll_box(ui, 240.0).children(render_items);
+                } else {
+                    render_items(ui);
+                }
+            });
+    });
 }
 
 impl MatrixWorkbenchState {
@@ -208,6 +270,7 @@ impl MatrixWorkbenchState {
         &mut self,
         ui: &mut Ui<'_>,
         props: &WorkbenchProps,
+        row: &MatrixRow,
         server: &McpServerInfo,
         effects: &mut Vec<MatrixSideEffect>,
     ) -> bool {
@@ -215,6 +278,32 @@ impl MatrixWorkbenchState {
         let is_stdio = server.command.is_some();
         let confirming = self.pending_delete_mcp.as_deref() == Some(server.id.as_str());
         let mut deleted_close = false;
+        let is_assigned_and_enabled = row.assignment.enabled
+            && match &row.assignment.targets {
+                Targets::Global => true,
+                Targets::Specific { agents } => !agents.is_empty(),
+                _ => false,
+            };
+
+        let existing_res = props.mcp_test_results.get(&server.id);
+        let should_auto_probe = !is_stdio
+            && match existing_res {
+                None => !self.auto_tested_mcp_servers.contains_key(&server.id),
+                Some(res) => {
+                    res.ok
+                        && res.tool_count.unwrap_or(0) > 0
+                        && res.tools.is_empty()
+                        && is_assigned_and_enabled
+                        && self.auto_tested_mcp_servers.get(&server.id).copied() != Some(true)
+                }
+            };
+        if should_auto_probe {
+            self.auto_tested_mcp_servers
+                .insert(server.id.clone(), is_assigned_and_enabled);
+            let _ = props.tx.send(Command::TestMcpServer {
+                id: server.id.clone(),
+            });
+        }
 
         tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
             ui.row()
@@ -285,6 +374,40 @@ impl MatrixWorkbenchState {
                     dot(ui, p, st);
                     label(ui, type_scale::SUB, status_color(p, st), &msg).w_fill();
                 });
+                if res.ok {
+                    if !res.tools.is_empty() {
+                        render_mcp_tools_list(ui, p, &res.tools);
+                    } else if res.tool_count == Some(0) {
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_tertiary,
+                            "该 MCP 服务当前未暴露任何工具接口。",
+                        );
+                    } else if let Some(n) = res.tool_count {
+                        let hint = if !is_assigned_and_enabled {
+                            format!(
+                                "已探测到 {n} 个工具；启用并分配给任意 AI 工具（或切换为「全部工具」）后点击「测试连接」即可查看完整接口列表。"
+                            )
+                        } else {
+                            format!(
+                                "已探测到 {n} 个工具；点击上方「测试连接」重新读取接口列表。"
+                            )
+                        };
+                        label(ui, type_scale::CAPTION, p.text_tertiary, hint).w_fill();
+                    }
+                }
+            } else {
+                label(
+                    ui,
+                    type_scale::CAPTION,
+                    p.text_tertiary,
+                    if is_stdio {
+                        "点击上方「测试连接」以探测连通性并读取接口列表。"
+                    } else {
+                        "正在读取服务接口列表…"
+                    },
+                );
             }
 
             if is_stdio {
