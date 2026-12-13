@@ -1,4 +1,4 @@
-//! 纯 Rust `rustls` + `rustls-graviola` 客户端 TLS 构造原语（零 C 编译，ADR-0012）。
+//! 纯 Rust `rustls` + `rustls-graviola` 客户端 TLS 构造原语（零 C 编译，ADR-0021，取代原 ADR-0012）。
 //!
 //! 供 `zenpie-x::ota` 与 `zenpie-core::net` 共用，统一：
 //! - 注入纯 Rust `rustls_graviola::default_provider()`（杜绝 `ring` / `aws-lc-rs` / `openssl-sys`）；

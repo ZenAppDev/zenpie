@@ -1,4 +1,4 @@
-//! 多实例对等联邦管理器（06-multi-instance-federation.md §2–§4、§7–§8）。
+//! 多实例对等联邦管理器（ 06-multi-instance-federation.md
 //!
 //! 核心职责：
 //! - 不可变节点身份 `instance_id` 持久化（`<data-dir>/instance.json`）；
@@ -339,7 +339,7 @@ impl Shared {
         };
         let client = build_peer_http(&self.dirs, &self.config().net, &record)?;
 
-        // 握手探测：若对端可达且返回自身 instance_id，直接拒绝 `federation_self_peer`（08 规范 §3.2）
+        // 握手探测：若对端可达且返回自身 instance_id，直接拒绝 `federation_self_peer`（06-multi-instance-federation.md）
         let mut rt = PeerRuntime::default();
         if record.enabled {
             match fetch_peer_catalog(

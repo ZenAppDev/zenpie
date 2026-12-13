@@ -1,4 +1,4 @@
-//! `zenpie serve`：双端口双平面网关（01-architecture.md §2.1、§6）。
+//! `zenpie serve`：双端口双平面网关（01-architecture.md）。
 //!
 //! ```text
 //!  推理面 127.0.0.1:3625  /v1/models /v1beta/models /v1/chat/completions /v1/responses /v1/messages /v1beta/models/{m}:(stream)GenerateContent /mcp /healthz  API Key（可绑定 Agent）
@@ -533,15 +533,15 @@ async fn start_inner(
     tasks.push(tokio::spawn(federation::peer_probe_loop(Arc::clone(
         &shared,
     ))));
-    // 结构化 JSONL 日志异步刷盘与滚动清理（11 规范 §3.3）
+    // 结构化 JSONL 日志异步刷盘与滚动清理（09-persistence-and-caching.md）
     tasks.push(tokio::spawn(
         Arc::clone(&shared.logs).run_flusher(shared.shutdown.subscribe()),
     ));
-    // KeyPool 健康状态 1s 防抖异步落盘（11 规范 §3.2）
+    // KeyPool 健康状态 1s 防抖异步落盘（09-persistence-and-caching.md）
     tasks.push(tokio::spawn(
         Arc::clone(&shared).run_keypool_health_flusher(shared.shutdown.subscribe()),
     ));
-    // 跨设备同步后台只读 fetch 提醒（默认关闭时零 Git 调用、零网络请求，13 规范 §1.2）
+    // 跨设备同步后台只读 fetch 提醒（默认关闭时零 Git 调用、零网络请求，11-cross-device-sync.md 的「规则」一节）
     tasks.push(tokio::spawn(sync::background_fetch_loop(Arc::clone(
         &shared,
     ))));

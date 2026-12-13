@@ -89,7 +89,7 @@ pub(super) fn export_local_files(
         }
     }
 
-    // 受管 AGENTS.md 全局与模板指令规则（13 规范 §3.1，统一 LF 换行；绝不直接读取/改写原生 Agent 文件）
+    // 受管 AGENTS.md 全局与模板指令规则（11-cross-device-sync.md 的「规则」一节，统一 LF 换行；绝不直接读取/改写原生 Agent 文件）
     if sync_cfg.sync_agents_md {
         let global_agents = s.dirs.global_agents_md_path();
         if global_agents
@@ -162,7 +162,7 @@ pub(super) fn export_local_files(
         }
     }
 
-    // 跨设备桌面偏好（硬排除窗口坐标 { x, y, width, height, maximized }，13 规范 §3.2）
+    // 跨设备桌面偏好（硬排除窗口坐标 { x, y, width, height, maximized }，11-cross-device-sync.md 的「规则」一节）
     if sync_cfg.sync_desktop_prefs {
         let desktop_path = s.dirs.desktop_config_path();
         if let Ok(raw) = fs::read_to_string(&desktop_path)
@@ -186,7 +186,7 @@ pub(super) fn export_local_files(
 }
 
 /// 导入 `local/*` 到 `~/.zenpie/config/`；若更新了 Profile 或 `AGENTS.md`，仅返回受影响 Agent id 列表标记为 `PendingSync`，
-/// 绝不直接修改 `~/.claude` / `~/.codex` 等原生配置文件（13 规范 §3.2 / §6.2 / `E2E-SYNC-005`）。
+/// 绝不直接修改 `~/.claude` / `~/.codex` 等原生配置文件（11-cross-device-sync.md 的「规则」一节 / `E2E-SYNC-005`）。
 pub(super) fn import_local_files(
     s: &Shared,
     local_updates: &BTreeMap<String, Vec<u8>>,

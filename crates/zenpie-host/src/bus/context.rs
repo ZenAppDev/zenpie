@@ -1,10 +1,10 @@
-//! 总线调用上下文：调用链与超时预算（§2.2 第 3 条）。
+//! 总线调用上下文：调用链与超时预算（03-plugin-abi.md 的「槽位与跨插件调用」一节）第 3 条。
 
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-/// 默认最大跳数（§2.2）。
+/// 默认最大跳数（03-plugin-abi.md 的「槽位与跨插件调用」一节）。
 pub const DEFAULT_MAX_HOPS: usize = 8;
 
 /// 一次总线调用的上下文。

@@ -1,7 +1,7 @@
-//! 工作区分层表：`docs/architecture/01-architecture.md` §8 的可执行版本。
+//! 工作区分层表：`docs/architecture/01-architecture.md`「两个仓库怎么分工」一节的可执行版本。
 //!
 //! 用「允许集」而不是「禁止边」表达：新增 crate 时默认什么都依赖不了，
-//! 必须显式登记才能连边。这样 §8 的意图（`zenpie-desktop` 只经管理 API 契约与网关通信、
+//! 必须显式登记才能连边。这样「两个仓库怎么分工」一节的意图（`zenpie-desktop` 只经管理 API 契约与网关通信、
 //! 独立发版的契约 crate 不能反向依赖宿主）不会因为漏写一条禁止边而失效。
 
 /// 一个 crate 在分层里的位置与它被允许依赖的下层。
@@ -94,7 +94,7 @@ pub const LAYERS: &[Layer] = &[
         name: "zenpie-e2e",
         role: "端到端测试承载 crate（仅本仓库，不发布）",
         allows: &[
-            // Layer C：无头驱动 zenpie-desktop 的 daemonctl、内置 client 与能力中心矩阵（05-e2e-testing.md §1）
+            // Layer C：无头驱动 zenpie-desktop 的 daemonctl、内置 client 与能力中心矩阵（docs/architecture/05-e2e-testing.md 的「五层测试」一节）
             "zenpie-desktop",
             "zenpie-abi",
             "zenpie-agent",
@@ -111,8 +111,8 @@ pub const LAYERS: &[Layer] = &[
         role: "插件声明式界面与桌面页面离线预览工具（不发布）",
         allows: &["zenpie-decl", "zenpie-host", "zenpie-desktop"],
     },
-    // 桌面端库：只能经管理 API 契约（zenpie-api + 内置 client）与网关通信；内嵌 zenpie-agent 见 D5；
-    // 不得依赖 zenpie-core / zenpie-gateway / zenpie-host / zenpie-plugin（§8 红线）。
+    // 桌面端库：只能经管理 API 契约（zenpie-api + 内置 client）与网关通信；内嵌 zenpie-agent 见 ADR-0020；
+    // 不得依赖 zenpie-core / zenpie-gateway / zenpie-host / zenpie-plugin（「两个仓库怎么分工」一节的红线）。
     Layer {
         name: "zenpie-desktop",
         role: "cpui 桌面端外壳库",
@@ -202,7 +202,7 @@ mod tests {
         }
     }
 
-    /// §8 红线逐条固化。
+    /// 「两个仓库怎么分工」一节的红线逐条固化。
     #[test]
     fn section_8_red_lines() {
         assert!(!allowed("zenpie-desktop", "zenpie-core"));

@@ -1,4 +1,4 @@
-"""发版脚本共用工具（04-cicd-ota.md §3）：SemVer、CHANGELOG、三份版本文件改写与 git 封装。
+"""发版脚本共用工具（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）：SemVer、CHANGELOG、三份版本文件改写与 git 封装。
 
 只用 Python 标准库（3.9+），三平台 Runner 与开发机都能直接跑。
 """
@@ -105,7 +105,7 @@ PATCH_CARRY_MAX = 9
 
 
 def choose_version(workspace: Version, occupied: Iterable[Version]) -> Version:
-    """§3.2：空闲且不低于最高稳定标签就直接用；否则从 max(workspace, highest) 起递增 PATCH，满 9 进位 MINOR（0.4.9 → 0.5.0，MINOR 不自动进位至 1.0.0）。"""
+    """选下一个版本号：空闲且不低于最高稳定标签就直接用；否则从 max(workspace, highest) 起递增 PATCH，满 9 进位 MINOR（0.4.9 → 0.5.0，MINOR 不自动进位至 1.0.0）。"""
     occ = set(occupied)
     highest = max(occ) if occ else None
     if workspace not in occ and (highest is None or workspace > highest):
@@ -148,7 +148,7 @@ _PLACEHOLDERS = {"-", "- none", "- n/a", "- tbd", "- todo", "无", "- 无", "tbd
 
 
 def has_real_entries(section: Optional[str]) -> bool:
-    """§3.3：剥离标题、HTML 注释、链接定义与 Full Changelog 行后必须还有真实条目。"""
+    """CHANGELOG 非空门禁（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）：剥离标题、HTML 注释、链接定义与 Full Changelog 行后必须还有真实条目。"""
     if not section:
         return False
     text = re.sub(r"<!--.*?-->", "", section, flags=re.S)

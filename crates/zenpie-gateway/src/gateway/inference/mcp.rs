@@ -250,7 +250,7 @@ fn peer_ctx(s: &Shared, caller: &Caller) -> (Value, PeerToolIndex) {
         let Some((health, cat)) = catalogs.get(&peer.id) else {
             continue;
         };
-        // 单节点离线隔离（§5.1）：不可达节点的工具整体不下发，不阻塞其他节点
+        // 单节点离线隔离：不可达节点的工具整体不下发，不阻塞其他节点
         if *health == PeerHealth::Unreachable || cat.mcp_tools.is_empty() {
             continue;
         }
@@ -278,7 +278,7 @@ fn peer_ctx(s: &Shared, caller: &Caller) -> (Value, PeerToolIndex) {
     (Value::Array(list), index)
 }
 
-/// 聚合目录：本机自有工具 +（允许单跳联邦时）经 `mcp` 插件三维矩阵放行的对等节点工具（08 规范 §5.1）。
+/// 聚合目录：本机自有工具 +（允许单跳联邦时）经 `mcp` 插件三维矩阵放行的对等节点工具（06-multi-instance-federation.md）。
 ///
 /// 宿主只负责下发与转发：哪些 Peer 工具对哪个 Agent 可见、静态还是动态、叫什么名字都由插件决定；
 /// 插件回传的 Peer 条目必须能在下发表里找到，否则丢弃（插件无法借此让宿主转发到任意节点或工具）。

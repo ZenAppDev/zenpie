@@ -1,4 +1,4 @@
-//! 单二进制纯 Rust OTA 自更新核心（04-cicd-ota.md §5）。
+//! 单二进制纯 Rust OTA 自更新核心（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 //!
 //! 统一单二进制 `zenpie`（macOS / Windows 含 GUI + CLI/网关；Linux 统一通过多架构 Docker 镜像交付）共用本模块：
 //! - 纯 Rust `reqwest` + `rustls-graviola` + `webpki-roots`（零 C 编译）；
@@ -34,15 +34,15 @@ pub const DEFAULT_DOWNLOAD_BASE: &str = "https://github.com/ZenAppDev/zenpie";
 /// 辅助替换模式命令行标记。
 pub const APPLY_ARG: &str = "--zenpie-apply-update";
 
-/// 单归档体积硬上限（256 MiB，§5.3）。
+/// 单归档体积硬上限（256 MiB，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-/// `.sha256` sidecar 体积硬上限（64 KiB，§5.3）。
+/// `.sha256` sidecar 体积硬上限（64 KiB，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
-/// 单个解压二进制体积硬上限（256 MiB，§5.3）。
+/// 单个解压二进制体积硬上限（256 MiB，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
-/// 请求与下载逐块空闲超时（30s，§5.2 / §5.3）。
+/// 请求与下载逐块空闲超时（30s，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-/// 启动对账连续重装弹熔断上限（3 次，§5.4）。
+/// 启动对账连续重装弹熔断上限（3 次，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const MAX_PENDING_ATTEMPTS: u32 = 3;
 
 /// OTA 错误。
@@ -136,7 +136,7 @@ impl fmt::Display for PreId {
     }
 }
 
-/// SemVer 2.0 语义版本（`MAJOR.MINOR.PATCH` 及可选预发布段，兼容 `v` 前缀，04-cicd-ota.md §3.2 / §5.1）。
+/// SemVer 2.0 语义版本（`MAJOR.MINOR.PATCH` 及可选预发布段，兼容 `v` 前缀，见 docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」与「自更新怎么保证安全」两节）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SemVer {
     /// 主版本。
@@ -256,7 +256,7 @@ impl fmt::Display for SemVer {
     }
 }
 
-/// OTA 更新通道（04-cicd-ota.md §5.1）。
+/// OTA 更新通道（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateChannel {
@@ -274,7 +274,7 @@ impl UpdateChannel {
     }
 }
 
-/// 发布产物家族（04-cicd-ota.md §4：全平台统一单一 `zenpie` 家族）。
+/// 发布产物家族（docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：全平台统一单一 `zenpie` 家族）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AssetFamily {
@@ -290,7 +290,7 @@ impl AssetFamily {
         }
     }
 
-    /// 精确文件名白名单（§5.3：绝不提取归档内其他任意可执行文件）。
+    /// 精确文件名白名单（见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节；绝不提取归档内其他任意可执行文件）。
     pub fn expected_binaries(self, os: &str) -> Vec<String> {
         let ext = if os == "windows" { ".exe" } else { "" };
         vec![format!("zenpie{ext}")]
@@ -357,7 +357,7 @@ impl OtaConfig {
     }
 }
 
-/// 自动豁免开关（04-cicd-ota.md §5.5.5）：
+/// 自动豁免开关（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）：
 /// `debug_assertions` 或 `ZENPIE_NO_UPDATE=1` 一律跳过自更新。
 pub fn is_update_disabled() -> bool {
     if cfg!(debug_assertions) {
@@ -404,7 +404,7 @@ pub struct PendingBinary {
     pub sha256: String,
 }
 
-/// `<data-dir>/update/manifest.json`（最后原子写入作为提交标记，§5.4）。
+/// `<data-dir>/update/manifest.json`（最后原子写入作为提交标记，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingManifest {
     /// 目标版本。
@@ -432,7 +432,7 @@ pub struct PreparedUpdate {
     pub manifest: PendingManifest,
 }
 
-/// 端到端 OTA 状态机（§5.1）。
+/// 端到端 OTA 状态机（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UpdateState {
     /// 初始空闲。
@@ -456,7 +456,7 @@ pub enum UpdateState {
 }
 
 impl UpdateState {
-    /// 手动检查防重入（§5.6）：处于 `Downloading` 或 `Ready` 时不开启并发下载。
+    /// 手动检查防重入（见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）：处于 `Downloading` 或 `Ready` 时不开启并发下载。
     pub fn is_busy_or_ready(&self) -> bool {
         matches!(
             self,
@@ -465,7 +465,7 @@ impl UpdateState {
     }
 }
 
-/// 启动崩溃对账结果（§5.4）。
+/// 启动崩溃对账结果（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingUpdate {
     /// 目标版本已生效，已清理暂存，供 UI 弹出一次性「已更新到 vX.Y.Z」。
@@ -479,7 +479,7 @@ pub enum PendingUpdate {
 /// 纯 Rust HTTP 客户端类型别名（供桌面端与守护进程复用，无需各自声明 reqwest 依赖）。
 pub type HttpClient = reqwest::Client;
 
-/// 构建纯 Rust `rustls-graviola` HTTPS 客户端（零 C 编译，§1 / §5.2），遵循 `~/.zenpie/config/network.toml`。
+/// 构建纯 Rust `rustls-graviola` HTTPS 客户端（零 C 编译，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节），遵循 `~/.zenpie/config/network.toml`。
 pub fn http_client() -> Result<HttpClient, OtaError> {
     http_client_with_extra_roots(&[])
 }
@@ -515,7 +515,7 @@ pub fn http_client_with_network_config(
         .map_err(|e| OtaError::Http(brief(&e.to_string())))
 }
 
-/// 截断错误到首行最多 160 字符（§5.2 防止撑爆界面提示）。
+/// 截断错误到首行最多 160 字符（防止撑爆界面提示）。
 pub(crate) fn brief(msg: &str) -> String {
     let line = msg.lines().next().unwrap_or(msg).trim();
     if line.chars().count() <= 160 {
@@ -546,7 +546,7 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-/// 下载地址绝对白名单校验（§5.2 第 4 条）。
+/// 下载地址绝对白名单校验（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 ///
 /// 强制 `url == "<download_base>/releases/download/<tag>/<expected_name>"`，
 /// 并拒绝 `?`、`#`、`\`、`%`、空路径段、`.`、`..`。
@@ -581,7 +581,7 @@ pub fn validate_download_url(
     Ok(())
 }
 
-/// OTA Release 检查默认 Fresh TTL：6 小时（09-persistence-and-caching.md §4.2）。
+/// OTA Release 检查默认 Fresh TTL：6 小时（docs/architecture/09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 6 * 3600;
 /// OTA 缓存结构版本（`2`：按更新通道 `Stable` / `Prerelease` 隔离缓存）。
 const OTA_CACHE_SCHEMA_VERSION: u32 = 2;
@@ -723,7 +723,7 @@ fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
     }
 }
 
-/// 检查最新版本（只读 HTTPS，零遥测，§5.2）。
+/// 检查最新版本（只读 HTTPS，零遥测，见 docs/architecture/04-cicd-ota.md 的「发版规则」一节）。
 ///
 /// - `UpdateChannel::Stable`：只查询 `/releases/latest`，绝不推送预发布版本；
 /// - `UpdateChannel::Prerelease`：查询 `/releases?per_page=20`，在正式版与预发布版中选择最高可用版本。
@@ -769,7 +769,7 @@ pub async fn check_latest(
     }
 }
 
-/// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 按通道隔离 + 离线回落）的版本检查（09-persistence-and-caching.md §4.2）。
+/// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 按通道隔离 + 离线回落）的版本检查（docs/architecture/09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub async fn check_latest_cached(
     client: &reqwest::Client,
     cfg: &OtaConfig,

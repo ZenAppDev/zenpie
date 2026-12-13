@@ -1,4 +1,4 @@
-//! 单源多 Key 池：健康状态机与调度（03-plugin-abi.md §2.3）。
+//! 单源多 Key 池：健康状态机与调度（03-plugin-abi.md 的「槽位与跨插件调用」一节）。
 //!
 //! 状态机：
 //!
@@ -329,7 +329,7 @@ impl KeyPool {
             .map_or(0, |s| s.consecutive_failures)
     }
 
-    /// 按持久化健康态恢复单把 Key 的冷却或失效状态（09-persistence-and-caching.md §3.2）。
+    /// 按持久化健康态恢复单把 Key 的冷却或失效状态（09-persistence-and-caching.md 的「目录分工」一节）。
     ///
     /// 绝不涉及任何明文凭据；已过期的冷却记录由调用方跳过，只恢复尚未到期的冷却或永久失效标记。
     pub fn restore_health(

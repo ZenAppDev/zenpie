@@ -1,4 +1,4 @@
-//! OTA 归档校验与安全解压（04-cicd-ota.md §5.3）。
+//! OTA 归档校验与安全解压（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 //!
 //! 全部纯 Rust（`graviola` + `tar`/`flate2` + `zip`）；拒绝路径穿越、符号链接、硬链接、
 //! 盘符注入、非白名单可执行文件，并按实际写入字节数拦截压缩炸弹。
@@ -16,7 +16,7 @@ use crate::archive::{copy_limited_with_sha256, validate_dir_path, validate_relat
 
 use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError};
 
-/// 流式哈希缓冲区大小（64 KiB，04-cicd-ota.md §5.3）。
+/// 流式哈希缓冲区大小（64 KiB，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub(crate) const HASH_CHUNK_BYTES: usize = STREAM_CHUNK_BYTES;
 
 /// 单个解压出的目标二进制文件及其 SHA-256。

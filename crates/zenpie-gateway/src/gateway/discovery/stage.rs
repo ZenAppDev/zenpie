@@ -480,7 +480,7 @@ impl Shared {
         st.save(&self.dirs.data, id).map_err(de)
     }
 
-    /// 无头批量更新：只自动放行「权限未扩张且未升格 rust-dylib」的更新（§6.1 `--yes-unchanged-perms`）。
+    /// 无头批量更新：只自动放行「权限未扩张且未升格 rust-dylib」的更新（ `--yes-unchanged-perms`）。
     pub async fn update_unchanged_perms(self: &Arc<Self>) -> Result<Value, GatewayError> {
         let mut applied = Vec::new();
         let mut needs_review = Vec::new();

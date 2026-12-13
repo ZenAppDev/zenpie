@@ -34,7 +34,7 @@ where
     Ok(<Option<String> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// router 返回的一个候选（支持本机 `provider` 与单跳 `peer`，08 规范 §4.2、14 规范 §5.1）。
+/// router 返回的一个候选（支持本机 `provider` 与单跳 `peer`，06-multi-instance-federation.md、12-protocol-translation.md）。
 ///
 /// 同时兼容新版 `target = "peer"` 字段以及 `router-core v0.1.x` 的
 /// `plugin = "peer", provider = "<peer_id>"` 紧凑透传写法。
@@ -54,13 +54,13 @@ pub(super) struct RouteCandidate {
     pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) pool: Option<String>,
-    /// 目标上游协议（缺省表示与入站协议一致；与入站不同时触发独占 `protocol` 槽位转换，14 规范 §5.1）。
+    /// 目标上游协议（缺省表示与入站协议一致；与入站不同时触发独占 `protocol` 槽位转换，12-protocol-translation.md）。
     #[serde(default)]
     pub(super) protocol: Option<String>,
     /// 是否允许跨协议转换（缺省 `true`，设为 `false` 时宿主二次防御拦截异协议转换）。
     #[serde(default = "default_true")]
     pub(super) allow_protocol_translation: bool,
-    /// 默认 `false`：严禁从本机/内网静默回退到外部公网节点（08 规范 §4.3）。
+    /// 默认 `false`：严禁从本机/内网静默回退到外部公网节点（06-multi-instance-federation.md）。
     #[serde(default)]
     pub(super) allow_cross_zone_fallback: bool,
 }

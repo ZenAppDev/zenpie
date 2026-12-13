@@ -510,7 +510,7 @@ pub struct ReflectedToolsResponse {
     pub tools: Vec<ReflectedToolInfo>,
 }
 
-/// KeyPool 里一把 Key 的实时状态（02-layout.md §4.1 `KeyPoolEditor`）。
+/// KeyPool 里一把 Key 的实时状态（02-layout.md）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PoolKeyStatus {
     /// id。

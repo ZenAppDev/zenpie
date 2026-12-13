@@ -7,7 +7,7 @@ use zenpie_decl::{LoadMode, Node, PageLayout, SettingType, SyncPlan, UiDeclError
 
 #[test]
 fn page_layout_has_exactly_the_four_templates() {
-    // 02-layout.md §3：模板 A/B/C/D，多一个少一个都不行。
+    // 模板 A/B/C/D，多一个少一个都不行。
     let all = [
         PageLayout::MasterDetail,
         PageLayout::GridCards,
@@ -45,7 +45,7 @@ fn page_layout_roundtrips() {
 
 #[test]
 fn three_host_builtin_settings() {
-    // §4 第 3 条：宿主内置三个高阶声明组件。
+    // 宿主内置三个高阶声明组件。
     let wire: Vec<String> = [
         SettingType::KeyPool,
         SettingType::AgentTargets,
@@ -73,7 +73,7 @@ fn load_mode_is_static_or_dynamic() {
 
 #[test]
 fn unknown_setting_type_degrades_instead_of_failing() {
-    // 03 §8.1：新插件可安全跑在旧版桌面端上——未识别的枚举值不能导致整页失败。
+    // 03-plugin-abi.md 的「ABI 版本」一节：新插件可安全跑在旧版桌面端上——未识别的枚举值不能导致整页失败。
     let setting: SettingType = serde_json::from_str(r#""video_preview_next_gen""#)
         .expect("未知设置类型必须降级而不是报错");
     assert_eq!(setting, SettingType::Unknown);
@@ -132,7 +132,7 @@ fn known_node_variants_parse() {
 
 #[test]
 fn sync_plan_has_four_operation_kinds() {
-    // 01-architecture.md §5：EditStructured / EditManagedMarkdown / SyncSkill / ManageOwnedFile。
+    // 01-architecture.md 的「安全边界」一节：EditStructured / EditManagedMarkdown / SyncSkill / ManageOwnedFile。
     let plan = SyncPlan::new("agent-codex").push(SyncPlan::edit_structured("/tmp/a.toml"));
     let json = serde_json::to_value(&plan).expect("序列化 SyncPlan");
     let ops = json["operations"]

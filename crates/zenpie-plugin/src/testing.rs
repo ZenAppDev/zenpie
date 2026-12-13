@@ -1,5 +1,5 @@
 //! 插件一致性测试套件：`FakeHost`、越权与基数冲突检测、`BodyHandle` 零泄漏验证、
-//! Trap/Panic 围栏与 `dump_decl` 声明式快照一致性（03-plugin-abi.md §9，05-e2e-testing.md `E2E-PLUGIN-001`）。
+//! Trap/Panic 围栏与 `dump_decl` 声明式快照一致性（03-plugin-abi.md 的「合规测试套件」一节；`E2E-PLUGIN-001` 见 tests/e2e/tests/conformance_plugin.rs）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use zenpie_abi::core as abi;
 use zenpie_decl::{DeclNode, MAX_DEPTH, MAX_NODES, PageLayout, validate_layout, validate_tree};
 
-/// 独占槽位列表（01-architecture.md §2、12-protocol-translation.md：全系统最多 1 个激活实例）。
+/// 独占槽位列表（01-architecture.md 的「槽位：核心组件与扩展插件」一节、12-protocol-translation.md：全系统最多 1 个激活实例）。
 pub const EXCLUSIVE_SLOTS: &[&str] = &["router", "protocol", "mcp", "skills"];
 
 /// 插件在测试中声明的最小权限集合，对齐 `plugin.toml` 的 `[capabilities]`。
@@ -472,7 +472,7 @@ impl ConformanceSuite {
         if input.id.trim().is_empty() {
             issues.push("empty plugin id".to_string());
         }
-        // 与宿主一致：仅允许已登记的 ABI 代（core-wasm-abi.md §8 第 4 条）
+        // 与宿主一致：仅允许已登记的 ABI 代（03-plugin-abi.md 的「ABI 版本」一节）
         if !abi::GENERATIONS.iter().any(|g| g.abi == input.abi_version) {
             issues.push(format!(
                 "abi_version `{}` is not supported (expected one of {:?})",

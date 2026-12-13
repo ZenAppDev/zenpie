@@ -1,52 +1,45 @@
-# ZenPie 本地优先持久化与多层缓存架构规范
+# 本地数据与缓存
 
-> 状态：已落地（单二进制目录与日志命名对齐 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)，插件隔离黄页/目录/同步缓存与薄宿主边界对齐 [ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[04-cicd-ota.md](04-cicd-ota.md)、[06-multi-instance-federation.md](06-multi-instance-federation.md)、[11-cross-device-sync.md](11-cross-device-sync.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
+## 这篇讲什么
 
----
+ZenPie 把用户数据、运行状态和缓存分开放进同一个目录，并在需要联网的地方外面加一层缓存。这篇说明每个目录的分工和缓存的刷新方式，写给要判断「某个文件删了会不会出事」或者要改存储、缓存代码的人。
 
-## 1. 五条持久化与缓存铁律
+## 五条规则
 
-1. **本地优先、首帧零网络阻塞**：桌面端冷启动或切入「插件管理」「总览」「MCP 服务」「技能库」「AI 工具」时，首帧直接从本地磁盘与持久缓存渲染已装资产、偏好与上次快照；所有远端请求（`registry.json`、发现黄页、OTA 检查、远程服务器探活）一律在首帧后后台异步执行，严禁用网络拉取挡住本地已装列表。
-2. **本地资产与远端目录彻底解耦**：本地已装插件与核心组件状态（`local_plugins`）和远端插件市场缓存目录（`remote_catalog`）在管理接口、内存状态槽与 SSE 事件上完全分离，互不阻塞。
-3. **缓存先行 + SWR 后台去重刷新**：缓存处于 `fresh_ttl` 内零外网请求；过期或手动刷新时按订阅源执行 **Single-Flight 同源合并 + `ETag` / `If-None-Match` 条件请求**，网关与桌面端共享同一份插件索引缓存。
-4. **纯 Rust 零 C 原子落盘**：不引入 `libsqlite3-sys`；所有 JSON/TOML/JSONL 文件统一通过 `zenpie-x::atomic_write`（同目录临时文件 + `sync_data` + `0600` 权限收紧 + 原子 `rename`，Windows 附短退避重试）写入，敏感密钥统一以 `enc:v1:` 加密。
-5. **真源、运行态、缓存分目录与单进程单写者**：`config/` 与 `data/` 为用户持久真源；`state/` 存放可恢复运行态与已读基线；`cache/` 随时可一键清理重建而不丢失任何配置、密钥或已读状态；每个文件同一时刻仅由唯一归属进程写入。
+**1. 打开页面先显示本地内容，网络请求都在后台做。** 桌面端冷启动，或者切到「插件管理」「总览」「MCP 服务」「技能库」「AI 工具」时，先用本地磁盘和缓存里已有的内容把画面画出来。插件市场目录、更新检查、远程服务器探活都在画面出来之后才发。任何一次网络请求都不能挡住本地已装列表的显示。
 
----
+**2. 已安装的插件和远端插件市场目录是两份数据，互不阻塞。** 前者是本机磁盘上的插件，后者是订阅源上的目录缓存。它们在管理接口、内存状态和 SSE 事件里各自独立，一边慢或者一边失败，另一边照常可用。
 
-## 2. `~/.zenpie/` 统一目录结构与单写者边界
+**3. 缓存在新鲜期内不发请求，过期后同一个来源只发一次请求，并用 ETag 做条件请求。** 缓存还在新鲜期内就直接用，不碰网络。过期后同一个订阅源的并发刷新合并成一次请求，带上 `If-None-Match`。服务端返回 `304` 时只更新拉取时间；请求失败或被限流时退回本地缓存。插件索引缓存的处理在 [`crates/zenpie-host/src/discovery/cache.rs`](../../crates/zenpie-host/src/discovery/cache.rs)。
 
-macOS / Linux 默认位于 `~/.zenpie/`（`0700`），Windows 默认位于 `%USERPROFILE%\.zenpie\`（剥离 `\\?\`），支持 `ZENPIE_HOME=<dir>` 整体覆写（Docker 容器 `/data` 或开发隔离目录）。6 个子目录是 `config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`，定义与权限收紧都在 [`crates/zenpie-x/src/dirs.rs`](../../crates/zenpie-x/src/dirs.rs)。目录里放什么文件由代码决定，这里只记已核对过的几条：
+**4. 写文件先写临时文件再原子改名。** 内容先写进同目录的临时文件，刷盘后 `rename` 覆盖目标文件，进程在任何一步被杀，旧文件都保持完整。敏感文件用 `atomic_write_restricted` 写入：它在改名之前把临时文件权限收紧为 `0600`。不是所有文件都收紧权限，只有函数名带 `_restricted` 的那条路径会。实现见 [`crates/zenpie-x/src/lib.rs`](../../crates/zenpie-x/src/lib.rs) 的 `atomic_write` 与 `atomic_write_restricted`。
 
-- **`config/`**：`desktop.json`、`network.toml`、`AGENTS.md`、`agent-sync-policies.json`、`update-prefs.json`、`plugin-sources.toml`、`sync.toml`、`profiles/{global.json, projects/<slug>.json}`。远程服务器清单不在这里，是 `data/gateway.json` 的 `peers` 字段（`zenpie-core/src/config.rs`），旧文档写的 config 下 peers 文件并不存在。
-- **`data/`**：`master.key`、`instance.json`、`sync.key`、`sync-git.token`、`gateway.json`、`trust-ledger.toml`、`agent-trust-ledger.toml`、`agent-active.json`、`agent-settings.json`、`desktop-nodes.json`、`desktop-agent-keys.json`、`plugins/`、`skills/`、`update/` 等。
-- **`state/`**：`loading-probe.json`、`discovery-seen.json`、`agent-sync-state.json`、`sync-state.json`、`keypool-health.json`。**`cache/`**：`scan-index.json`、`packages/`、`ota-latest.json`。
-- **`logs/`**：`zenpie-gateway.YYYY-MM-DD.log`、`zenpie-gui.YYYY-MM-DD.log`、`zenpie-YYYY-MM-DD.jsonl`。**`run/`**：IPC 套接字、单实例锁、`sync.lock`。
+**5. 用户数据、运行状态和缓存分开放，每个文件同一时刻只有一个进程写。** `config/` 和 `data/` 是用户数据，删了会丢东西；`state/` 是可以恢复的运行状态；`cache/` 随时可以删，删掉后重新计算。两个进程要交换数据时走管理接口，不互相改写对方的文件。
 
-### 单写者与分级损坏自愈边界
+## 目录分工
 
-| 资产分类 | 唯一写者 | 损坏处理策略 |
-| --- | --- | --- |
-| **`data/` 安全真源**（`gateway.json`、`*trust-ledger.toml`、`skills-lock.json`） | `zenpie serve` 写网关账本与配置；`zenpie --gui`（`zenpie-agent`）写本机插件与技能账本 | **严格 Fail-Closed**：拒绝静默重置，明确报告路径与损坏原因，防止绕过权限确认或覆盖密钥 |
-| **`config/` 与 `state/` 偏好及运行态**（`desktop.json`、`discovery-seen.json`、`keypool-health.json`、`sync-state.json`） | 桌面端写界面偏好与已读基线；后台服务写密钥健康度、同步基线与崩溃探针 | **留证回退**：原子重命名为 `<name>.corrupt.<unix_ts>` 后以安全默认值启动，绝不卡死界面 |
-| **`cache/` 可丢弃缓存** | `zenpie serve` 主写共享 `cache/discovery/`（未启动时由 `zenpie-agent` 兜底），各自宿主写 `scan-index.json` | **静默重建**：直接删除损坏缓存条目并按需重新计算或回源，一键「清理缓存」仅清空 `cache/` |
+默认根目录是 `~/.zenpie`，Windows 上是 `%USERPROFILE%\.zenpie`。设置 `ZENPIE_HOME` 可以把整个根目录换到别处，六个子目录都会跟着走，测试、便携模式和容器都靠这个隔离真实用户目录。目录定义在 [`crates/zenpie-x/src/dirs.rs`](../../crates/zenpie-x/src/dirs.rs)。
 
----
+六个子目录各自负责一件事：
 
-## 3. 接口读写分离与性能预算
+- `config/`：用户偏好和外部源清单，明文保存。
+- `data/`：持久数据，包括核心业务配置、加密凭据、信任账本和插件目录。
+- `state/`：可以恢复的运行状态，例如崩溃探针、已读基线、同步基线和密钥冷却状态。
+- `cache/`：随时可以删的加速缓存，例如索引快照、扫描快检索引和插件安装包归档。
+- `logs/`：按日滚动的脱敏日志。
+- `run/`：临时运行文件，例如 IPC 套接字、单实例锁和同步锁。
 
-- **纯本地秒读 vs 显式后台同步**：
-  - `GET /api/v1/plugins`、`GET /api/v1/plugins/catalog`、`GET /api/v1/plugins/updates` 为**纯本地只读接口**（`< 1 ms`，`0` 次外网请求）；桌面端收到 `plugin.*` SSE 事件时只调本地只读接口刷新画面，避免 SSE 回流风暴。
-  - `POST /api/v1/plugins/sync` 触发过期订阅源的后台刷新（Single-Flight + `ETag`，`304` 时仅更新 `fetched_at`）。
-  - `mcp-hub`、`skills-hub` 的发现黄页缓存、`tools-model-catalog` 的 `models.dev` 紧凑目录索引（6 小时 TTL + `ETag`）以及 `tools-git-sync` 的远端树/Blob 缓存，均保存在各自插件隔离存储 `data/plugins/<id>/data/` 中；宿主 [`crates/zenpie-gateway/src/gateway/provider_models/store.rs`](../../crates/zenpie-gateway/src/gateway/provider_models/store.rs) 仅保留供应商模型列表 SWR 缓存（`cache/provider-models.json`）。
-- **核心性能与空间预算**：打开「插件管理」本地视图 p95 `< 16 ms`；桌面冷启动至首帧可见已装资产 p95 `< 150 ms`；`cache/` + `logs/` 默认可丢弃总预算 `<= 512 MiB`（超限自动 LRU 清理）。
+权限收紧只作用于根目录和其中三个子目录：根目录的名字是 `.zenpie` 时收紧为 `0700`，`data/`、`logs/`、`run/` 也收紧为 `0700`。其余子目录不单独收紧权限。这些都在 [`crates/zenpie-x/src/dirs.rs`](../../crates/zenpie-x/src/dirs.rs) 的 `Dirs::ensure` 里。
 
----
+## 缓存怎么刷新
 
-## 4. 端到端验收锚点
+每一种缓存有自己的上限和过期时间，都由各自的源文件决定：
 
-由 [`tests/e2e/tests/persist_caching.rs`](../../tests/e2e/tests/persist_caching.rs) 完整覆盖：
+- **插件索引**：新鲜期、后台同步超时、限流冷却都在 [`crates/zenpie-host/src/discovery.rs`](../../crates/zenpie-host/src/discovery.rs)。网关和桌面端共用同一份订阅源索引缓存。
+- **插件安装包**：内容寻址归档，有容量上限和未访问淘汰窗口，超出上限时先淘汰最久没被访问的包。常量同样在 [`crates/zenpie-host/src/discovery.rs`](../../crates/zenpie-host/src/discovery.rs)。
+- **待确认的安装预览**：暂存的包元数据有保留时间，过期后需要重新取一次，常量在 [`crates/zenpie-host/src/discovery.rs`](../../crates/zenpie-host/src/discovery.rs)。
+- **供应商模型列表**：缓存文件是 `cache/provider-models.json`。新鲜期内直接用，过期后由后台按固定周期扫描，只对已经绑了 Key 的供应商发请求。到期时间、扫描周期和单次请求预算在 [`crates/zenpie-gateway/src/gateway/provider_models/store.rs`](../../crates/zenpie-gateway/src/gateway/provider_models/store.rs)。
+- **日志**：先写进内存环形缓冲，按条数阈值或固定周期刷到 JSONL 文件。单个文件有分片上限，日志按天保留，目录总量超过上限时删最旧的文件。常量在 [`crates/zenpie-gateway/src/gateway/logs.rs`](../../crates/zenpie-gateway/src/gateway/logs.rs)。
+- **媒体文件**：临时签名媒体缓存在 `cache/media/`，有过期时间和磁盘占用上限，进程启动时清掉上一轮留下的文件。常量在 [`crates/zenpie-gateway/src/gateway/media.rs`](../../crates/zenpie-gateway/src/gateway/media.rs)。
 
-- **`E2E-PERSIST-001..003`**：远端索引挂起时本地已装列表与缓存目录零阻塞秒回、30 分钟 Fresh TTL 零外网请求与并发 Single-Flight `If-None-Match` 合并、跨重启全量恢复偏好/同步快照/已读基线/密钥冷却态与 JSONL 日志。
-- **`E2E-PERSIST-004..006`**：`scan-index.json` 快检不降级字节篡改拦截、`cache/packages/` 内容寻址免重下与坏包自愈、三类目录分级损坏处置与「清理缓存」零真源丢失。
+覆盖这些行为的测试在 [`tests/e2e/tests/`](../../tests/e2e/tests/)。

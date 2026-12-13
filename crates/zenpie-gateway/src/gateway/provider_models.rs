@@ -1,6 +1,6 @@
 //! 供应商模型目录自动与手动刷新引擎（SWR 磁盘缓存、SingleFlight 去重、30m TTL 与仅增量路由同步）。
 //!
-//! Core Wasm 插件运行在 `wasm32-unknown-unknown` 沙箱中，没有系统时钟（03-plugin-abi.md §4），
+//! Core Wasm 插件运行在 `wasm32-unknown-unknown` 沙箱中，没有系统时钟（ 03-plugin-abi.md
 //! 因此本模块在宿主侧统一承担：
 //! 1. **磁盘 SWR 缓存**：持久化至 `~/.zenpie/cache/provider-models.json`，支持零阻塞首帧读取，
 //!    文件损坏自动自愈；上游失败或离线时保留最近一次成功目录（`stale = true`），绝不清空可用模型。

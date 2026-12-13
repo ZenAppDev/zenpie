@@ -1,4 +1,4 @@
-//! 跨平台路径清洗与展开、规范序列化及硬排除清单守门（11-cross-device-sync.md §3、§5）。
+//! 跨平台路径清洗与展开、规范序列化及硬排除清单守门（docs/architecture/11-cross-device-sync.md 的「哪些内容不会同步」与「冲突怎么处理」两节）。
 
 use std::collections::BTreeMap;
 
@@ -88,7 +88,7 @@ fn is_logical_prefix(p: &str) -> bool {
     false
 }
 
-/// 导出路径清洗（13 规范 §5）：
+/// 导出路径清洗（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）：
 /// - 将本机路径归约为 `$REPO_ROOT/...`、`$ZENPIE_HOME/...` 或 `$HOME/...`（统一 POSIX `/`）；
 /// - 已是逻辑前缀的路径规范化为 POSIX `/`；
 /// - 无法归约的 OS 裸绝对路径（`/Volumes/...`、`D:\secret\...`、UNC）严格 fail-closed 拦截！
@@ -138,7 +138,7 @@ pub fn sanitize_path(raw: &str, ctx: &PathContext) -> Result<String, SyncError> 
     Ok(clean)
 }
 
-/// 导入路径展开（13 规范 §5）：将 `$HOME` / `$ZENPIE_HOME` / `$REPO_ROOT` 还原为目标机原生路径。
+/// 导入路径展开（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）：将 `$HOME` / `$ZENPIE_HOME` / `$REPO_ROOT` 还原为目标机原生路径。
 pub fn resolve_path(logical: &str, ctx: &PathContext) -> Result<String, SyncError> {
     let clean = to_posix_clean(logical);
     if clean.split('/').any(|seg| seg == "..") {
@@ -253,7 +253,7 @@ fn transform_path_leaf(
     }
 }
 
-/// 硬排除清单守门（13 规范 §3.2）：任何禁止同步或含路径穿越的相对路径一律拒绝。
+/// 硬排除清单守门（docs/architecture/11-cross-device-sync.md 的「哪些内容不会同步」一节）：任何禁止同步或含路径穿越的相对路径一律拒绝。
 pub fn is_hard_excluded(rel_path: &str) -> bool {
     let p = rel_path.trim().replace('\\', "/");
     if p.is_empty()
@@ -322,7 +322,7 @@ pub fn normalize_lf(text: &str) -> Vec<u8> {
     s.into_bytes()
 }
 
-/// 递归按键名升序规范序列化 JSON（2 空格缩进、LF 换行、尾 `\n`，13 规范 §3.1）。
+/// 递归按键名升序规范序列化 JSON（2 空格缩进、LF 换行、尾 `\n`，见 docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
 pub fn canonical_json_bytes(value: &Value) -> Vec<u8> {
     let sorted = sort_json(value);
     let text = serde_json::to_string_pretty(&sorted).unwrap_or_else(|_| "{}".into());

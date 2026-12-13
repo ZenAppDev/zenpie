@@ -1,4 +1,4 @@
-//! Stage 3–7 编排（03-plugin-abi.md §7）：把 Stage 2 放行的插件真正装进运行时与能力槽位总线。
+//! Stage 3–7 编排（03-plugin-abi.md 的「加载器的七个阶段」一节）：把 Stage 2 放行的插件真正装进运行时与能力槽位总线。
 //!
 //! ```text
 //! activate(dir, candidate)
@@ -9,8 +9,8 @@
 //! reload(dir, candidate)：旁路完整构建 gen+1，成功才原子切流；旧代排空后整体释放（Stage 6）
 //! ```
 //!
-//! **M0 范围**：只实现 Track A（`wasm`）。`declarative` 无需运行时，`rust-dylib`（Track B）返回
-//! [`LoadError::UnsupportedKind`]，其 `abi_stable` 加载器随 `zenpie-abi::sabi` 契约另行落地。
+//! **范围**：只实现 Track A（`wasm`）。`declarative` 无需运行时，`rust-dylib`（Track B）返回
+//! [`LoadError::UnsupportedKind`]，见 ADR-0006。
 
 mod metadata_cache;
 #[cfg(test)]

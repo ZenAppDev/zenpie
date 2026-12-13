@@ -1,4 +1,4 @@
-//! 09 §3.1 的官方 MCP 黄页查询与确认契约。
+//! 官方 MCP 黄页查询与确认契约（07-mcp-hub.md 的「宿主与 mcp-hub 插件的分工」一节）。
 
 use std::collections::BTreeMap;
 use std::fmt;

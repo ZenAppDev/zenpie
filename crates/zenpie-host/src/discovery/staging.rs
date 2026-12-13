@@ -53,7 +53,7 @@ pub fn remove_staged_meta(state_dir: &Path, id: &str) {
     let _ = std::fs::remove_dir_all(staged_meta_dir(state_dir, id));
 }
 
-/// 启动自检并恢复未过期（`< 24h`）且暂存目录仍完整的待确认包，过期或损坏的自动清理（11 规范 §3.2）。
+/// 启动自检并恢复未过期（`< 24h`）且暂存目录仍完整的待确认包，过期或损坏的自动清理（09-persistence-and-caching.md 的「目录分工」一节）。
 pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<String, Staged> {
     let root = state_dir.join("staged");
     let Ok(entries) = std::fs::read_dir(&root) else {
@@ -106,7 +106,7 @@ pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<Stri
 
 // ------------------------------------------------------------------ 暂存、Diff、应用与回滚
 
-/// 下载地址白名单（§5.1）：必须是 `<repository>/releases/download/<tag>/<file>.zenpie-plugin`，
+/// 下载地址白名单（ADR-0013 来源绑定）：必须是 `<repository>/releases/download/<tag>/<file>.zenpie-plugin`，
 /// 且不含 `? # \ %`、空段、`.` 或 `..`。
 pub fn validate_download_url(repository: &str, tag: &str, url: &str) -> Result<(), DiscoveryError> {
     let bad = |why: &str| DiscoveryError::UntrustedUrl(format!("{url}：{why}"));

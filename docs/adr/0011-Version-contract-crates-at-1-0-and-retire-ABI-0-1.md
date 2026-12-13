@@ -12,23 +12,23 @@ created: 2026-12-09
 
 ## 背景
 
-ADR-0009 曾保留 `LEGACY_0_1`（`abi_version = "0.1"` / `zenpie:plugin@0.1.0`）以及 `decl_version = "0.1"` 的兼容路径，理由是当时官方插件仍停留在 `0.1` 预发布代。截至 2026-12-09，官方插件仓（`ZenAppDev/zenpie-plugins`）全部 15 个插件均已迁移至 `abi_version = "1.0"`、`decl_version = "1.0"` 并统一升级至 `1.0.0`，继续维护预发布 `0.1` 兼容分支只会增加 ABI 校验、测试夹具与文档的维护负担。
+ADR-0009 曾保留 `LEGACY_0_1`（`abi_version = "0.1"` / `zenpie:plugin@0.1.0`）和 `decl_version = "0.1"` 的兼容路径，因为当时官方插件还停在 `0.1` 预发布代。截至 2026-12-09，官方插件仓（`ZenAppDev/zenpie-plugins`）全部 15 个插件都已迁移到 `abi_version = "1.0"`、`decl_version = "1.0"`，并统一升到 `1.0.0`。继续维护预发布 `0.1` 兼容分支，只会增加 ABI 校验、测试夹具和文档的维护量。
 
-同时，契约 crate 独立 `1.0.0` 发版与结构体 `Default` 演进约定继续有效。
+契约 crate 独立发 `1.0.0`、结构体按 `Default` 演进的约定继续有效。
 
 ## 结论
 
-1. **退役预发布 `0.1`，仅保留 `1.0+` 按代演进**：删除 `zenpie_abi::core::LEGACY_0_1`，`zenpie-host` 与 `zenpie-preview` 明确拒绝 `0.x` 版本；保留 `AbiGeneration`、`GENERATIONS` 与 `wasmi::Linker::alias_module` 按代挂载机制（现已登记 `1.1` `CURRENT` 与 `1.0` `LEGACY_1_0`，见 [ADR-0010](0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)）。
-2. **工作区统一跟随主版本号（`0.0.3` 起）**：自 `0.0.3` 起全部工作区成员 crate（含 4 个契约 crate）统一通过 `version.workspace = true` 跟随 `[workspace.package].version` 发布（`releaselib` 同步改写全部内部成员）。协议兼容仍按 `AbiGeneration`（`1.0` / `1.1`）独立判定。
-3. **结构体演进**：契约 crate 的公开结构体全部实现 `Default`，`1.x` 只追加带 `#[serde(default)]` 的字段，下游构造时写 `..Default::default()`，不给结构体加 `#[non_exhaustive]`。
+1. **退役预发布 `0.1`，只保留 `1.0+` 按代演进**：删除 `zenpie_abi::core::LEGACY_0_1`，`zenpie-host` 和 `zenpie-preview` 不再接受 `0.x` 版本。按代挂载机制保留下来：`AbiGeneration`、`GENERATIONS` 和 `wasmi::Linker::alias_module`，现在登记了 `1.1`（`CURRENT`）和 `1.0`（`LEGACY_1_0`），见 [ADR-0010](0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)。
+2. **工作区统一跟随主版本号（从 `0.0.3` 起）**：从 `0.0.3` 起，全部工作区成员 crate（含 4 个契约 crate）都通过 `version.workspace = true` 跟随 `[workspace.package].version` 发布，`releaselib` 会同步改写所有内部成员。协议兼容仍按 `AbiGeneration`（`1.0` / `1.1`）单独判定。
+3. **结构体按 `Default` 演进**：契约 crate 的公开结构体都实现 `Default`，`1.x` 只追加带 `#[serde(default)]` 的字段，下游构造时写 `..Default::default()`，不给结构体加 `#[non_exhaustive]`。
 
 ## 否决的方案
 
-- **继续把 `LEGACY_0_1` 保留到宿主 `2.0`**：官方插件仓已全量迁移至 `1.0`，预发布 `0.1` 插件已无维护价值，继续保留会拖累 Stage 0/4 校验逻辑、测试矩阵与文档清晰度。
-- **连同 `AbiGeneration` / `GENERATIONS` 机制一并删除**：将导致未来发布 ABI `1.1` 时需要重新实现按代命名和 `alias_module` 复用，保留轻量表结构成本极低且无运行时开销。
-- **契约 crate 回到跟随工作区版本**或**对结构体加 `#[non_exhaustive]`**：否决理由沿用原 ADR-0009。
+- **把 `LEGACY_0_1` 留到宿主 `2.0`**：官方插件仓已经全部迁到 `1.0`，预发布 `0.1` 插件没有维护价值，留着会拖累 Stage 0/4 校验逻辑、测试矩阵和文档。
+- **连同 `AbiGeneration` / `GENERATIONS` 机制一起删掉**：将来发 ABI `1.1` 时要重新实现按代命名和 `alias_module` 复用。这张表很轻，没有运行时开销。
+- **契约 crate 回到跟随工作区版本**，或**给结构体加 `#[non_exhaustive]`**：理由沿用原 ADR-0009。
 
 ## 重查条件
 
-- `wasmi` 原生支持 Component Model，或宿主改用 Canonical ABI：命名方式与按代兼容机制需要重新设计。
-- 某个独立仓库插件生态需要独立 SemVer 节奏且与宿主工作区解耦时，再评估拆出独立版本。
+- `wasmi` 原生支持 Component Model，或宿主改用 Canonical ABI：命名方式和按代兼容机制要重新设计。
+- 某个独立仓库插件生态需要独立的 SemVer 节奏、并与宿主工作区解耦时，再评估拆出独立版本。

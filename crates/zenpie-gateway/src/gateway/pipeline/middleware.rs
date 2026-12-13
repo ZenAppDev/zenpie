@@ -140,7 +140,7 @@ impl PipelineManager {
                 .or_else(|| outcome.get("short_circuit"))
                 .filter(|v| !v.is_null());
 
-            // 12 规范 §3.2：req 与 short-circuit 同时为 Some 视为 invalid-input
+            // req 与 short-circuit 同时为 Some 时按出错策略处理（fail_closed 拦截、fail_open 旁路跳过），见 10-middleware-and-observer.md 的「请求处理链」一节
             if new_req_val.is_some() && sc_val.is_some() {
                 let msg = format!(
                     "中间件 {} on-request 冲突载荷：同时返回了 req 与 short-circuit",
@@ -179,7 +179,7 @@ impl PipelineManager {
                     .insert(binding.plugin_id.clone(), meta.clone());
             }
 
-            // 短路响应路径：跳过后续中间件与上游，仅对已通过的外层前缀执行 on-response（12 规范 §3.2）
+            // 短路响应路径：跳过后续中间件与上游，仅对已通过的外层前缀执行 on-response（10-middleware-and-observer.md）
             if let Some(sc) = sc_val {
                 let sc_status = sc
                     .get("status")

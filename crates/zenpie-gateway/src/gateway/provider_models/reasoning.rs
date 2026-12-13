@@ -70,7 +70,7 @@ pub(super) fn is_pure_passthrough_protocols(protocols: &[String]) -> bool {
     has_any
 }
 
-/// Reconcile `protocols` with `supported_apis` (12-protocol-translation.md §2.2):
+/// Reconcile `protocols` with `supported_apis` ( 12-protocol-translation.md
 /// - If `supported_apis` recognizes >= 1 protocol and ALL belong to `PASSTHROUGH_PROTOCOLS`
 ///   (no `CHAT_PROTOCOLS`), replace `protocols` with ONLY those passthrough protocols (stripping
 ///   default `"openai"` / `"openai_chat"`).

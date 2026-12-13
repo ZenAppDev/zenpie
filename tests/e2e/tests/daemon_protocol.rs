@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：M×N 独占插件协议转换端到端验收（`docs/architecture/12-protocol-translation.md` §9，
+//! Layer B（`daemon`）：M×N 独占插件协议转换端到端验收（`docs/architecture/12-protocol-translation.md` 的「一个请求怎么被转换」一节，
 //! `E2E-PROTO-001`..`007`）。
 //!
 //! 全部使用真实 `zenpie serve` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 四协议上游 +

@@ -1,4 +1,4 @@
-//! `zenpie-preview`：插件声明式界面离线预览与 Stage 0 清单校验库（03-plugin-abi.md §9，`E2E-PLUGIN-002`）。
+//! `zenpie-preview`：插件声明式界面离线预览与 Stage 0 清单校验库（docs/architecture/03-plugin-abi.md 的「加载器的七个阶段」一节、用例 `E2E-PLUGIN-002`）。
 //!
 //! 让插件作者无需启动完整桌面端或网关，就能：
 //! - 校验 `plugin.toml` 是否通过 Stage 0 静态检查；

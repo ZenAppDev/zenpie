@@ -1,5 +1,5 @@
 //! Layer E（`ota-release`）：三平台单二进制纯 Rust OTA 原子替换、安全校验与崩溃熔断对账
-//! （04-cicd-ota.md §5、05-e2e-testing.md §2.4 `E2E-OTA-002`）。
+//! （docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节；用例 `E2E-OTA-002`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
 //!
 //! 全部使用进程内本地 `axum` Fake GitHub Releases 服务与临时目录，严禁触碰公网或宿主机真实配置。
 

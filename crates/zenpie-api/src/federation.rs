@@ -6,9 +6,9 @@ use zenpie_decl::{Assignment, LoadMode, Targets};
 
 use crate::{NetworkZone, default_true};
 
-// ------------------------------------------------------------------ 多实例对等联邦契约（08 规范 §8）
+// ------------------------------------------------------------------ 多实例对等联邦契约（06-multi-instance-federation.md）
 
-/// 对等节点可达性健康态（08 规范 §4.5）。
+/// 对等节点可达性健康态（06-multi-instance-federation.md 的「网络范围」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -197,7 +197,7 @@ pub struct UpdatePeerRequest {
     pub allow_insecure_http: Option<bool>,
 }
 
-// ------------------------------------------------------------------ 跨设备配置同步契约（13 规范 §8.2）
+// ------------------------------------------------------------------ 跨设备配置同步契约（11-cross-device-sync.md 的「命令与界面」一节）
 
 fn default_sync_branch() -> String {
     "main".into()

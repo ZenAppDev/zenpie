@@ -14,7 +14,7 @@ use crate::{
     setup_provider_and_route, start_node,
 };
 
-/// E2E-FED-006：联邦 MCP 三维矩阵（08 §5.1 阶段二）——对等节点工具按 Agent 分配、动态渐进单跳调用、单节点离线隔离，
+/// E2E-FED-006：联邦 MCP 三维矩阵（docs/architecture/06-multi-instance-federation.md 的「远程 MCP 工具」一节）——对等节点工具按 Agent 分配、动态渐进单跳调用、单节点离线隔离，
 /// 且非传递：对端 `/v1/federation/catalog` 只导出自有工具。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
@@ -187,7 +187,7 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
     );
 }
 
-/// E2E-FED-008：全链路追踪（08 §6.2 阶段二）——入口节点与对端节点共用 X-Zenpie-Request-Id，
+/// E2E-FED-008：全链路追踪（docs/architecture/06-multi-instance-federation.md 的「转发规则与防环」一节）——入口节点与对端节点共用 X-Zenpie-Request-Id，
 /// 桌面端在全部受管节点上按 ID 串起完整调用链并展示每跳延迟。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_008_request_id_links_cross_node_traces() {

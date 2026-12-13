@@ -77,7 +77,7 @@ pub(super) async fn dispatch_peer_candidate(
         translated: false,
         stream: false,
     };
-    // 单跳非传递硬门禁（08 规范 §3.1）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
+    // 单跳非传递硬门禁（06-multi-instance-federation.md）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
     if fed.no_peer_forward {
         return CandidateStep::done(
             pipeline_error_for(
@@ -148,7 +148,7 @@ pub(super) async fn dispatch_peer_candidate(
         ));
         return CandidateStep::Next;
     }
-    // 安全域防外泄硬门禁（08 规范 §4.3）：本机/内网失败后默认严禁静默回退至公网 external 节点
+    // 安全域防外泄硬门禁（06-multi-instance-federation.md）：本机/内网失败后默认严禁静默回退至公网 external 节点
     if *attempted_private_zone
         && peer_zone == NetworkZone::External
         && !candidate.allows_cross_zone_fallback()
@@ -180,7 +180,7 @@ pub(super) async fn dispatch_peer_candidate(
     let crossing_zone = *attempted_private_zone && peer_zone == NetworkZone::External;
     let is_private_peer = matches!(peer_zone, NetworkZone::Local | NetworkZone::Intranet);
     let rt = s.peers.runtime(peer_id);
-    // 0 ms 快速失败（08 规范 §4.5）：已判定 Unreachable 或已停用的 Peer 绝不白等 TCP 超时
+    // 0 ms 快速失败（06-multi-instance-federation.md）：已判定 Unreachable 或已停用的 Peer 绝不白等 TCP 超时
     if !rec.enabled || rt.health == PeerHealth::Unreachable {
         *had_target_failure = true;
         *had_affinity_breaking_failure = true;
@@ -523,7 +523,7 @@ pub(super) async fn dispatch_peer_candidate(
         builder = builder.header(hn, hv);
     }
     if crossing_zone {
-        // 用户显式放行的跨安全域回退：日志与追踪里都要明确标注（08 规范 §4.3）
+        // 用户显式放行的跨安全域回退：日志与追踪里都要明确标注（06-multi-instance-federation.md）
         tb.trace.cross_zone_fallback = true;
         tracing::warn!(peer = %peer_id, req_id = %fed.request_id, "触发跨安全域回退：本机/内网候选失败后转发到远端节点");
     }

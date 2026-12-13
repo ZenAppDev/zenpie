@@ -1,4 +1,4 @@
-//! `.zenpie-plugin` 打包与安全解包（03-plugin-abi.md §6.1，05 规范 §5.1）。
+//! `.zenpie-plugin` 打包与安全解包（03-plugin-abi.md 的「插件包与清单」一节，ADR-0013）。
 //!
 //! - **格式**：标准 `.tar.gz`（纯 Rust `tar` + `flate2` `rust_backend`），条目位于归档根目录；
 //! - **确定性**：条目按路径字节序排序，mtime / uid / gid 归零，权限统一为 `0644`（可执行库 `0755`），

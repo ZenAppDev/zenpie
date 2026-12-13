@@ -17,9 +17,9 @@ use zenpie_x::now_unix_ms;
 
 use super::{OBSERVER_DRAIN_BUDGET, PipelineManager, Shared, lock, redact_observer_text};
 
-/// 观察者熔断器连续失败阈值（12 规范 §4.1）。
+/// 观察者熔断器连续失败阈值（10-middleware-and-observer.md）。
 const CIRCUIT_FAILURE_THRESHOLD: u32 = 5;
-/// 观察者熔断器冷却时长（30 秒，12 规范 §4.1）。
+/// 观察者熔断器冷却时长（30 秒，10-middleware-and-observer.md）。
 const CIRCUIT_COOLDOWN_MS: u64 = 30_000;
 /// 队列满丢弃告警 SSE 限流间隔（毫秒）。
 const DROP_ALERT_INTERVAL_MS: u64 = 2_000;
@@ -306,7 +306,7 @@ impl PipelineManager {
             .map_err(|_| format!("观察者 {plugin_id} 未返回 flush 结果"))
     }
 
-    /// 在重载或停用指定观察者前，先优雅排空其队列并执行最终 `flush()`（12 规范 §4.1）。
+    /// 在重载或停用指定观察者前，先优雅排空其队列并执行最终 `flush()`（10-middleware-and-observer.md）。
     pub(crate) async fn drain_observer(&self, plugin_id: &str, budget: Duration) {
         let worker = {
             let mut workers = self.obs_workers.lock().await;

@@ -1,4 +1,4 @@
-//! 架构守门集成测试：对真实工作区跑 §7 / §8 的规则。
+//! 架构守门集成测试：对真实工作区跑 docs/architecture/01-architecture.md「两个仓库怎么分工」一节的规则。
 //!
 //! 这一层不重复规则逻辑，只负责把 `cargo metadata` 的真结果喂给
 //! `zenpie_deps_guard`，因此规则单测（`src/lib.rs`）失败时这里一定也失败。
@@ -20,8 +20,7 @@ fn workspace_metadata() -> cargo_metadata::Metadata {
 
 /// 三个目标平台各取一份「该平台实际会编译」的元数据（`--filter-platform`）。
 ///
-/// 不过滤时元数据包含 wasm 等我们从不构建的目标专属依赖（例如 gpui-kit 资源包在 wasm 上才用的
-/// reqwest + ring），会让守门报假阳性。
+/// 不过滤时元数据包含 wasm 等我们从不构建的目标专属依赖，会让守门报假阳性。
 fn platform_metadata() -> Vec<(&'static str, cargo_metadata::Metadata)> {
     PLATFORMS
         .iter()

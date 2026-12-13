@@ -1,4 +1,4 @@
-//! 三平台单二进制 OTA 原子替换器（04-cicd-ota.md §5.5）。
+//! 三平台单二进制 OTA 原子替换器（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 //!
 //! - 跨进程排他锁（`<first-target>.zenpie-update-lock`，永不 unlink）串行化兄弟替换器；
 //! - 幂等校验：若目标文件已全部匹配预期 SHA-256，后到替换器跳过覆盖仅按自身 `relaunch` 决定重启；
@@ -37,7 +37,7 @@ pub struct ApplyArgs {
     pub relaunch: bool,
 }
 
-/// 在 `main()` 最早期拦截 `--zenpie-apply-update`（04-cicd-ota.md §5.5.4 第 1 步）。
+/// 在 `main()` 最早期拦截 `--zenpie-apply-update`（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 ///
 /// 未命中时返回 `Ok(None)`，命中但参数不完整时返回 `Err`。
 pub fn parse_apply_args<I, S>(args: I) -> Result<Option<ApplyArgs>, String>
@@ -362,7 +362,7 @@ impl ArmedReplacer {
     }
 }
 
-/// 装弹平台原生替换器（04-cicd-ota.md §5.5.2 / §5.5.3）。
+/// 装弹平台原生替换器（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 ///
 /// - Unix：生成严格单引号转义的 `/bin/sh` 脚本并在后台启动；
 /// - Windows：自拷贝当前可执行文件为唯一 helper 并以脱离进程组启动。
@@ -408,7 +408,7 @@ pub fn shell_quote(s: &str) -> String {
     out
 }
 
-/// 生成 Unix 原子替换 `/bin/sh` 脚本（04-cicd-ota.md §5.5.3）。
+/// 生成 Unix 原子替换 `/bin/sh` 脚本（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 ///
 /// 单独公开以便在跨平台单元测试中校验严格单引号转义、新 inode `mv -f` 与回滚分支。
 pub fn render_unix_script(
@@ -633,7 +633,7 @@ fn arm_windows_helper(
     let mut child =
         match spawn_with(no_window | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
             Ok(c) => c,
-            // Job 不允许脱离时自动回退去掉 CREATE_BREAKAWAY_FROM_JOB（04-cicd-ota.md §5.5.2）
+            // Job 不允许脱离时自动回退去掉 CREATE_BREAKAWAY_FROM_JOB（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）
             Err(e) if e.raw_os_error() == Some(5) => {
                 spawn_with(no_window | CREATE_NEW_PROCESS_GROUP)
                     .map_err(|e| OtaError::Replace(format!("无法启动 Windows 更新助手：{e}")))?

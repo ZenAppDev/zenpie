@@ -232,7 +232,7 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         String::from_utf8_lossy(&canonical_json_bytes(&mcp_val)).into_owned(),
     );
 
-    // 6. gateway/pipeline.json（中间件/观察者编排与插件设置，12 规范 §5.1 + 13 规范 §3）
+    // 6. gateway/pipeline.json（中间件/观察者编排与插件设置，10-middleware-and-observer.md + 11-cross-device-sync.md 的「规则」一节）
     if !pipeline_settings.is_empty() || !cfg.pipeline.is_empty() {
         let pipeline_val = sanitize_value_paths(
             &json!({
@@ -248,7 +248,7 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         );
     }
 
-    // 6b. gateway/protocol.json（独占 protocol 槽位配置与插件设置，14 规范 §7.1）
+    // 6b. gateway/protocol.json（独占 protocol 槽位配置与插件设置，12-protocol-translation.md）
     if !protocol_settings.is_empty() || !cfg.protocol.is_default() {
         let protocol_val = sanitize_value_paths(
             &json!({

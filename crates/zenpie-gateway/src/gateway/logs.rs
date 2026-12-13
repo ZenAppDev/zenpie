@@ -1,4 +1,4 @@
-//! 网关结构化持久日志（09-persistence-and-caching.md §3.3）。
+//! 网关结构化持久日志（ 09-persistence-and-caching.md
 //!
 //! - 内存保留最近 `500` 条环形缓冲供 `/api/v1/logs` 瞬时读取；
 //! - 独立异步刷盘协程每 `500 ms` 或每累积 `64` 条批量追加至 `~/.zenpie/logs/zenpie-YYYY-MM-DD.jsonl`（权限 `0600`）；
@@ -19,17 +19,17 @@ use tokio::sync::Notify;
 use zenpie_api::LogEntry;
 use zenpie_host::wasm::{EventSink, HostKeyPools, KeyPoolRegistry, LogRecord, LogSink};
 
-/// 内存环形缓冲保留条数（也是重启回填条数，§3.3）。
+/// 内存环形缓冲保留条数（也是重启回填条数，）。
 pub const MEMORY_LOG_CAPACITY: usize = 500;
-/// 累积满多少条立即触发异步刷盘（§3.3）。
+/// 累积满多少条立即触发异步刷盘。
 pub const FLUSH_BATCH_THRESHOLD: usize = 64;
-/// 定时刷盘周期（§3.3）。
+/// 定时刷盘周期。
 pub const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
-/// 单文件分片上限：16 MiB（§3.3）。
+/// 单文件分片上限：16 MiB。
 pub const MAX_LOG_FILE_BYTES: u64 = 16 * 1024 * 1024;
-/// 日志保留天数：7 天（§3.3）。
+/// 日志保留天数：7 天。
 pub const LOG_RETENTION_DAYS: u64 = 7;
-/// 日志目录总容量上限：128 MiB（§3.3）。
+/// 日志目录总容量上限：128 MiB。
 pub const MAX_TOTAL_LOG_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

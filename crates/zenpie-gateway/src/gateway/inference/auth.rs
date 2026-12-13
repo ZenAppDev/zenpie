@@ -22,7 +22,7 @@ pub(crate) struct Caller {
     pub(crate) models: Vec<String>,
     pub(super) allowed_zones: Vec<String>,
     pub(super) allowed_envs: Vec<String>,
-    /// API Key 绑定的安全域 Profile（08 规范 §4.4）；与 Key 自身白名单取交集。
+    /// API Key 绑定的安全域 Profile（06-multi-instance-federation.md）；与 Key 自身白名单取交集。
     pub(super) profile: Option<ZoneScope>,
 }
 

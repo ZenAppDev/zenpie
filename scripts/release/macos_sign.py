@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""macOS Developer ID 代码签名与 Apple 公证辅助脚本（04-cicd-ota.md §4.3）。
+"""macOS Developer ID 代码签名与 Apple 公证辅助脚本（docs/architecture/04-cicd-ota.md 的「代码签名」一节）。
 
 使用仓库 / 组织级 5 个 Apple Secrets（P12 证书 + Apple ID 公证）：
 - `APPLE_CERTIFICATE`：Base64 编码的 Developer ID Application `.p12` 证书

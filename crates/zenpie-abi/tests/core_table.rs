@@ -1,7 +1,7 @@
-//! Core Wasm ABI 常量表与 WIT 真源的一致性守门（core-wasm-abi.md §8）。
+//! Core Wasm ABI 常量表与 WIT 真源的一致性守门（03-plugin-abi.md 的「导入与导出的命名」一节）。
 //!
-//! 1. 类型白名单：WIT 里出现 §4 未覆盖的类型即失败；
-//! 2. 签名推导：常量表的每个函数都必须在 WIT 中存在且一一对应，数据面函数集合与 §5.3 一致；
+//! 1. 类型白名单：WIT 里出现 03-plugin-abi.md「值的编码规则」一节未覆盖的类型即失败；
+//! 2. 签名推导：常量表的每个函数都必须在 WIT 中存在且一一对应，数据面函数集合与 03-plugin-abi.md「宿主与插件之间怎么传数据」一节一致；
 //! 3. world：常量表的 world 与 WIT 的 world 导入导出完全一致。
 
 use std::collections::BTreeSet;
@@ -30,7 +30,7 @@ fn interface_functions(resolve: &Resolve, name: &str) -> Vec<String> {
     iface.functions.keys().cloned().collect()
 }
 
-/// §4 的类型白名单。`nested_option` 用来拦截 `option<option<T>>`。
+/// 「值的编码规则」一节的类型白名单。`nested_option` 用来拦截 `option<option<T>>`。
 fn check_type(
     resolve: &Resolve,
     ty: &Type,

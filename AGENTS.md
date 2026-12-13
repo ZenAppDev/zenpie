@@ -12,8 +12,10 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 
 ## 检查覆盖不到的约定
 
-1. 改动跨模块边界、公共 API 或 ABI，或者设计新功能时，先提 Issue 或只含方案的 PR，等待 24 小时无人反对。修改 `docs/architecture/` 需要维护者明确同意。
-2. 某项架构约束需要调整时，先发起讨论并记录 ADR，再改代码。
+检查只能拦住写得出来的规则，下面两条要靠人判断。它们分别对应 [CONTRIBUTING.md](CONTRIBUTING.md) 分档共识表里的 L2 和 L3，条件写在那张表里。
+
+1. **要改跨模块边界、公共 API 或 ABI，或者要设计新功能时，先公开方案。** 先提一个 Issue，或者一个只含方案的 PR，公示 24 小时。窗口内没有人反对，才可以开始写代码。
+2. **要调整已有的架构约束时，先讨论，再记录 ADR，然后才改代码。** 把结论写进 ADR 之后再动代码，后来的人才知道当时为什么这么定。
 
 ## 写文档和维护规则
 
@@ -68,4 +70,5 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0025 Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · `docs/architecture/11-cross-device-sync.md` +3
 
 <!-- docstrata:end -->
+
 

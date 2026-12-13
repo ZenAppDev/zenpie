@@ -1,15 +1,15 @@
-//! 声明式节点树（02-layout.md §5）。
+//! 声明式节点树。
 //!
-//! 每个节点都带一个固定的 `type` 标签；桌面端按标签映射到 `desktop::ui` 组件。
+//! 每个节点都带一个固定的 `type` 标签；桌面端按标签映射到 `zenpie-desktop` 的 `ui` 组件。
 //! 不认识的标签一律降级为 [`DeclNode::Unknown`] 并原样保留载荷——这是
-//! 「新插件能安全跑在旧版桌面端上」（03-plugin-abi.md §8.1）的落点。
+//! 「新插件能安全跑在旧版桌面端上」（03-plugin-abi.md 的「ABI 版本」一节）的落点。
 
 use serde::{Deserialize, Serialize};
 
-/// 单页节点数上限（03 §8.2 的 `dump_decl` 断言）。
+/// 单页节点数上限（03-plugin-abi.md 的「合规测试套件」一节 `dump_decl_limits` 检查）。
 pub const MAX_NODES: usize = 300;
 
-/// 节点树深度上限（03 §8.2 的 `dump_decl` 断言）。
+/// 节点树深度上限（03-plugin-abi.md 的「合规测试套件」一节 `dump_decl_limits` 检查）。
 pub const MAX_DEPTH: usize = 6;
 
 /// 一个声明式节点。
@@ -75,7 +75,7 @@ pub enum DeclNode {
     /// 未知节点：旧版桌面端遇到新版插件的节点时降级到这里。
     ///
     /// 桌面端用 `UnsupportedNodeBox` 显示「此区域需更新桌面端后显示」，
-    /// 其余节点照常渲染（02-layout.md §5）。
+    /// 其余节点照常渲染（03-plugin-abi.md 的「合规测试套件」一节 `decl_forward_compat`）。
     #[serde(other)]
     Unknown,
 }

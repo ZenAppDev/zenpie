@@ -1,4 +1,4 @@
-//! `BodyHandle` 句柄表（03-plugin-abi.md §3.2）。
+//! `BodyHandle` 句柄表（03-plugin-abi.md 的「WIT 接口分层」一节）。
 //!
 //! - **直通路径**：`http-send` 返回的上游响应体以 [`Body::Channel`] 存进句柄表，插件把句柄原样塞进
 //!   返回值，宿主取出后直接转发，数据帧不进入 Wasm 线性内存。
@@ -22,7 +22,7 @@ pub fn live_body_handles() -> usize {
     LIVE_BODY_HANDLES.load(Ordering::Relaxed)
 }
 
-/// 单次调用内最多同时存活的句柄数（§3.2 默认 64）。
+/// 单次调用内最多同时存活的句柄数（默认 64）。
 pub const MAX_LIVE_HANDLES: usize = 64;
 
 /// 管道容量（块数）。写满后 `body-write-chunk` 挂起插件，形成背压。
@@ -201,7 +201,7 @@ impl BodyTable {
         }
     }
 
-    /// 当前仍存活的句柄数（读 + 写）。用于泄漏断言（03-plugin-abi.md §8.2 第 5 条）。
+    /// 当前仍存活的句柄数（读 + 写）。用于泄漏断言（03-plugin-abi.md 的「合规测试套件」一节 `body_handle_zero_leak`）。
     pub fn live(&self) -> usize {
         self.bodies.len() + self.writers.len()
     }

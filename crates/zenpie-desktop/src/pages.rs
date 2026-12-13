@@ -1,14 +1,14 @@
-//! 4 套标准页面模板的视图模型（02-layout.md §3、§4）与 M0 原型数据。
+//! 4 套标准页面模板的视图模型（02-layout.md）与原型数据。
 //!
-//! M0 的目标是「主骨架与 4 套模板三平台实跑」：数据先用贴近线框图的原型数据，
+//! 主骨架与 4 套标准页面模板已可运行：数据先用贴近线框图的原型数据，
 //! 演示与预览数据模型；实时页面数据经 `client`（管理 API）与 `zenpie-decl`（插件声明）驱动。
-//! 插件声明的节点树经 [`DeclNode`] 渲染，未知节点降级为占位框（02-layout.md §5）。
+//! 插件声明的节点树经 [`DeclNode`] 渲染，未知节点降级为占位框（02-layout.md）。
 
 use zenpie_decl::{DeclNode, LoadMode, PageLayout};
 
 use crate::shell::{CapabilityPlugin, PageId};
 
-/// 真实运行状态（只有它们能用彩色，02-layout.md §1.1）。
+/// 真实运行状态（只有它们能用彩色，02-layout.md）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     /// 正常 / 已同步 / 在线。
@@ -98,7 +98,7 @@ pub struct GridCardsPage {
     pub drawer: Option<Drawer>,
 }
 
-/// 右侧抽屉（`Plan-Only` Diff 审批，02-layout.md §4.2）。
+/// 右侧抽屉（`Plan-Only` Diff 审批，02-layout.md）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drawer {
     /// 标题。
@@ -204,7 +204,7 @@ fn s(v: &str) -> String {
     v.to_string()
 }
 
-/// M0 原型：已激活的独占总控插件。
+/// 原型数据：已激活的独占总控插件。
 pub fn demo_capabilities() -> Vec<CapabilityPlugin> {
     vec![
         CapabilityPlugin {
@@ -242,7 +242,7 @@ fn mcp_page() -> MasterDetailPage {
                 summary: s("已停用"),
                 status: Status::Idle,
             },
-            // 联网搜索反射为 MCP 工具（07-websearch.md），与上游服务同列管理
+            // 联网搜索反射为 MCP 工具（07-mcp-hub.md 的「宿主与 mcp-hub 插件的分工」一节），与上游服务同列管理
             ListRow {
                 title: s("web_search（内置）"),
                 summary: s("Tavily → Brave · 2 个 Agent · 动态渐进"),
@@ -703,7 +703,7 @@ pub fn demo_page(page: &PageId, drawer: bool) -> PageContent {
     }
 }
 
-/// 声明式节点到渲染组件的映射（02-layout.md §5）。
+/// 声明式节点到渲染组件的映射（02-layout.md）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeclRender {
     /// 键值对行。
@@ -712,7 +712,7 @@ pub enum DeclRender {
     Table(Vec<String>, Vec<Vec<String>>),
     /// 未知节点：`UnsupportedNodeBox`。
     Unsupported,
-    /// 其余节点先以单行文字呈现（M0 只覆盖原型用到的节点）。
+    /// 其余节点先以单行文字呈现（只覆盖原型用到的节点）。
     Other(String),
 }
 

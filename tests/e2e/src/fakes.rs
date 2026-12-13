@@ -1,4 +1,4 @@
-//! 进程内 Fake 上游（05-e2e-testing.md §5.3）。
+//! 进程内 Fake 上游（docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
 //!
 //! [`FakeHttp`] 直接实现宿主的 [`HttpTransport`]，按 URL 返回脚本化响应并记录每个请求；
 //! 用于验证插件经宿主发出的请求（白名单、请求头、请求体）与 `BodyHandle` 流式路径，零真实网络。

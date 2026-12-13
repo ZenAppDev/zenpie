@@ -1,10 +1,10 @@
-//! 宿主导入实现与链接器（core-wasm-abi.md §5.2 / §5.3 / §5.6）。
+//! 宿主导入实现与链接器（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 //!
 //! 所有导入都是同步函数：能立即完成的直接返回；需要异步 IO 的（`sleep-ms`、`http-send`、
 //! `body-read-chunk`、写满的 `body-write-chunk`、`bus-invoke`、`return`）把待办操作记到
 //! [`HostState::pending`] 后返回 [`Suspend`]，由驱动器（`instance.rs`）在 tokio 上完成再恢复。
 //!
-//! **能力授权在这里判定**（§7 第 5 条）：未授权的调用不陷阱，而是返回 `capability-denied`，
+//! **能力授权在这里判定**（03-plugin-abi.md 的「加载器的七个阶段」一节）：未授权的调用不陷阱，而是返回 `capability-denied`，
 //! 与 `zenpie-plugin::testing` 的越权用例预期一致。
 
 use std::fmt;
@@ -28,7 +28,7 @@ use super::services::{HostServices, KeyOutcome, LogRecord, OutboundRequest, vali
 use crate::Capabilities;
 use crate::bus::{CallContext, ErrorCode, PluginError};
 
-/// 挂起信号：宿主导入返回它，`wasmi` 产生可恢复的 host trap（§5.4）。
+/// 挂起信号：宿主导入返回它，`wasmi` 产生可恢复的 host trap（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 #[derive(Debug)]
 pub(crate) struct Suspend;
 
@@ -40,7 +40,7 @@ impl fmt::Display for Suspend {
 
 impl HostError for Suspend {}
 
-/// ABI 违规：一律按陷阱处理，不尝试容错（§5.5）。
+/// ABI 违规：一律按陷阱处理，不尝试容错（03-plugin-abi.md 的「加载器的七个阶段」一节）。
 #[derive(Debug)]
 pub(crate) struct AbiViolation(pub(crate) String);
 
@@ -243,7 +243,7 @@ pub(crate) fn encode_headers(headers: &[(String, Vec<u8>)]) -> Value {
 pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> {
     let mut l = Linker::<HostState>::new(engine);
 
-    // ------------------------------------------------ JSON 约定（§5.2）
+    // ------------------------------------------------ JSON 约定（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）
     l.func_wrap(
         HOST_MODULE,
         "log",
@@ -467,7 +467,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
-    // ------------------------------------------------ 数据面原始字节约定（§5.3）
+    // ------------------------------------------------ 数据面原始字节约定（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）
     l.func_wrap(
         HOST_MODULE,
         "body-from-bytes",
@@ -664,7 +664,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
-    // ------------------------------------------------ ABI 运行时（§5.2 收件箱、§5.6 提前返回）
+    // ------------------------------------------------ ABI 运行时（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节：收件箱与提前返回）
     l.func_wrap(
         ABI_MODULE,
         "take",
@@ -710,8 +710,8 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
-    // ------------------------------------------------ 兼容同主版本旧次版本代（core-wasm-abi.md §8 第 4 条）
-    // 将来 1.1+ 新增代时，把同一套实现经 alias_module 挂到旧模块名下。
+    // ------------------------------------------------ 兼容同主版本旧次版本代（03-plugin-abi.md 的「ABI 版本」一节）
+    // 当前代之外的每一代，都把同一套实现经 alias_module 挂到旧模块名下。
     for g in GENERATIONS.iter().filter(|g| **g != CURRENT) {
         for (from, to) in [
             (HOST_MODULE, g.host_module),

@@ -1,5 +1,5 @@
 //! Layer D（`conformance`）：插件一致性测试套件（`zenpie-plugin::testing`）与真实宿主对齐、
-//! 以及离线预览工具 `zenpie-preview` 的 `1.x` 前向兼容降级验收（05-e2e-testing.md §2.5 `E2E-PLUGIN-001` & `E2E-PLUGIN-002`）。
+//! 以及离线预览工具 `zenpie-preview` 的 `1.x` 前向兼容降级验收（用例 `E2E-PLUGIN-001` & `E2E-PLUGIN-002`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
 
 #![forbid(unsafe_code)]
 

@@ -1,63 +1,61 @@
-# ZenPie 请求处理（`middleware`）与用量统计（`observer`）管线规范
+# 请求处理与用量统计
 
-> 状态：已落地（脱敏后还原与宿主本机识别选型见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)，通用声明式动作视图见 [ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[05-e2e-testing.md](05-e2e-testing.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)。
+## 这篇讲什么
 
----
+请求处理（`middleware`）在请求发往上游之前和响应回到客户端之前插入插件代码；用量统计（`observer`）在旁边异步记录发生了什么。两者都跑在 `zenpie serve` 网关里，都可以同时装多个。这篇写给要配置请求处理插件、或者要判断某个请求在哪里出了错的人。
 
-## 1. 定位与五条硬原则
+## 五条原则
 
-`middleware`（请求处理）与 `observer`（用量统计/观测）是运行在 `zenpie serve` 网关内的两类多例扩展槽位（`cardinality = "multi"`）：
+**1. 没启用任何插件时没有任何额外开销。** 没有请求处理插件时，中间件列表为空，请求直接进上游；没有用量统计插件时，事件连构造都不做。
 
-1. **零启用零开销**：未启用任何 `middleware.*` 或 `observer.*` 时，网关直接跳过管线循环与事件构造，AI 接口与 `/mcp` 零额外分配。
-2. **显式确定性顺序**：`middleware.*` 执行顺序由 `data/gateway.json` 中 `pipeline.middlewares` 的有序列表唯一决定，不依赖目录扫描或字典序。
-3. **不越权、不穿防**：请求处理链位于密钥鉴权与 AI 工具白名单守门之后，禁止扩大模型/MCP 可见范围、禁止突破网络范围规则或篡改 `X-Zenpie-*` 单跳防环头。
-4. **流式零拷贝优先**：不改写载荷的插件原样透传 `BodyHandle`，Wasm 线性内存零增长；流式改写 SSE 时通过 `body-new-pipe` + `zenpie:abi@1.x#return` 提前交出响应头（[03-plugin-abi.md §4.4.5](03-plugin-abi.md)）。
-5. **用量统计严格异步只读**：每个 `observer.*` 拥有独立有界异步队列，慢响应、队列满或插件陷阱绝不阻塞主请求；事件入队前强制经宿主凭据脱敏。
+**2. 执行顺序由配置里 `pipeline.middlewares` 的列表顺序决定。** 请求阶段按列表顺序执行，响应阶段按同一份列表逆序执行。顺序不看目录扫描结果，也不看插件 id 的字母序。
 
----
+**3. 中间件不能扩大可见范围、不能改 `X-Zenpie-*` 开头的内部头、不能突破网络范围。** 请求处理链跑在调用密钥鉴权之后，鉴权那时已经确定了这次请求能用哪些模型、能去哪个网络范围。插件伪造或篡改内部头、把请求地址改掉，都会被宿主拦下。
 
-## 2. 数据面执行管线
+**4. 不改写内容的中间件把响应句柄原样传下去。** 传下去的是同一个数据句柄，宿主不复制请求体或响应体。改写内容的插件用管道逐块接，不必等整条流结束。
+
+**5. 用量统计只读、异步，永远不阻塞主请求，事件入队前先脱敏。** 队列满、插件慢或插件出错都不会让主请求等待。
+
+## 请求处理链
 
 ```text
-客户端 / AI 工具 (:3625 /v1/* 与 /mcp)
-  │
-  ▼  1. 调用密钥鉴权 → 锁定当前工具可见范围与网络范围规则
-  ▼  2. 请求处理链 (M1 → M2 → ... → Mk on-request；支持透传、替换 BodyHandle 或短路返回)
-  ▼  3. 业务执行 (router → 多密钥池 → provider.* / 远程服务器单跳转发，或 mcp-hub)
-  ▼  4. 响应处理链 (Mk → ... → M2 → M1 on-response 洋葱逆序；短路时仅回溯外层已通过前缀)
-  │
-  ├──▶ 返回客户端响应
-  └──▶ 5. 宿主脱敏管线 ──▶ 6. 异步独立有界队列扇出 ──▶ observer-1..m (on-event / flush)
+客户端 / AI 工具
+  ↓
+① 调用密钥鉴权：确定这次请求能用哪些模型、能去哪个网络范围
+  ↓
+② 请求处理链：M1 → M2 → … → Mk
+  ↓
+③ 选路与上游调用：本机供应商，或转发给远程服务器
+  ↓
+④ 响应处理链：Mk → … → M2 → M1
+  ↓
+⑤ 返回客户端
 ```
 
-### 2.1 `middleware.*` 对称短路、故障策略与保护边界
+实现见 [`crates/zenpie-gateway/src/gateway/pipeline.rs`](../../crates/zenpie-gateway/src/gateway/pipeline.rs) 与 [`crates/zenpie-gateway/src/gateway/pipeline/middleware.rs`](../../crates/zenpie-gateway/src/gateway/pipeline/middleware.rs)。
 
-- **上下文与短路**：宿主传入 `ctx`（含 `request_id`、`surface`（`inference` / `mcp`）、`agent_id`、`model`、`target_zone`、`short_circuited_by` 与单插件上限 `64 KiB` 的只读 `middleware_meta`）。当 `M2.on-request` 返回 `short_circuit` 时，跳过后续中间件与上游，仅逆序执行外层 `M1.on-response`；同时返回 `req` 与 `short_circuit` 视为 `invalid-input`。
-- **故障隔离策略（`on_error`）**：
-  - `fail_open`（常规默认）：超时、Fuel 耗尽或返回错误时记录告警并原样旁路跳过。
-  - `fail_closed`（脱敏等安全插件推荐）：`on-request` 故障立即返回 `503 (middleware_failed)`，**绝不将未脱敏载荷发往上游**；`on-response` 在响应头发出前返回 `503`，已流式发出响应头时以流错误终止管道并作废该 Wasm 实例。
-- **句柄回收与防越界复核**：替换 `BodyHandle` 后宿主立即回收旧句柄；出链后宿主强制重写/复核 `X-Zenpie-Via`、`X-Zenpie-Hops-Remaining` 等内部头，若插件将模型或地址改出当前调用密钥授权范围则直接以 `403 (scope_violation)` 拦截。
+**上下文对下游只读。** 每个中间件拿到的是一份 JSON 快照，里面有请求 id、`surface`（`inference` 或 `mcp`）、agent、模型、目标网络范围、是谁短路的，以及各插件写下的附加数据。插件改自己手里的副本不会影响宿主。插件想往下游留数据，就写回 `meta`，宿主按插件 id 分开存放，一个插件只能写自己的那份。
 
-### 2.2 `observer.*` 有界队列、脱敏与停机排空
+**短路只回溯外层。** 某个中间件决定短路时，跳过它后面的中间件和上游，只倒着执行它外层已经通过的中间件的响应处理。上游根本没被调用。
 
-- **独立背压与异常自动避开**：每插件独立有界通道（默认容量 `1024`，上限 `8192`），主路径只做非阻塞发送（满队列按 `drop_newest` 计入 `dropped_events`）；连续失败达默认 5 次后冷却 30 秒，到期半开探活。
-- **强制脱敏与标准事件**：入队前自动抹除所有已保存密钥、`Authorization` / `X-Api-Key` / `X-Zenpie-Admin-Key` 与 OAuth 令牌，默认不含请求/响应正文；标准事件覆盖 `request.started`、`request.completed`、`request.failed`、`keypool.outcome`、`mcp.tool_called` 与 `plugin.lifecycle`。
-- **有序刷盘（`flush`）**：周期性（默认 30 秒且有新事件）、手动调用 `POST /api/v1/observers/{id}/flush`、插件重载或 `zenpie stop` 停止服务时，在排空预算内处理剩余队列并执行 `observer.flush()`。
+**同时返回新请求和短路信号，视为这个中间件出错。** 两个都给了，宿主无法判断插件想要哪个结果，按它的出错策略处理，并记一次错误。
 
----
+**出错策略两种：**
 
-## 3. 管理接口与界面归位
+- `fail_open`（默认）：记录告警，跳过这个中间件继续走后面的流程。
+- `fail_closed`：直接返回 `503`，绝不把没处理过的请求发出去。脱敏这类安全插件应该用它。响应处理阶段出错时同样返回 `503`。
 
-- **管理接口与桌面端归位（对齐 [02-layout.md](02-layout.md)）**：
-  - 管理接口（`:3626`）提供 `GET/PUT /api/v1/pipeline`、`POST /api/v1/observers/{id}/flush` 及 SSE `pipeline.updated` / `observer.health_changed`（实现见 [`crates/zenpie-gateway/src/gateway/pipeline.rs`](../../crates/zenpie-gateway/src/gateway/pipeline.rs)）。
-  - 桌面端不增加一级侧栏项：请求处理顺序与故障策略内嵌于 `路由与转发 -> 请求处理顺序` 标签页；两类插件的安装、分类筛选与声明式设置在 `插件管理` 的 `请求处理` 与 `用量统计` 分类下统一管理。
+**越权直接拒绝。** 中间件把模型或请求地址改到调用密钥授权范围之外，宿主返回 `403`，并说明是哪个插件改的。
 
----
+## 用量统计
 
-## 4. 端到端验收锚点
+- **一个插件一条队列。** 每个用量统计插件有自己独立的有界队列，满了丢掉最新进来的那条，计入丢弃数，并按限流间隔发一条 SSE 告警。主请求只做一次非阻塞投递，不等待。
+- **连续失败就暂停一段时间。** 连续失败达到阈值后暂停送事件，冷却到期先放一条探测事件，成功才恢复正常投递。阈值和冷却时长在 [`crates/zenpie-gateway/src/gateway/pipeline/observer.rs`](../../crates/zenpie-gateway/src/gateway/pipeline/observer.rs)。
+- **脱敏按值匹配。** 事件在入队前脱敏，匹配的是密钥前缀模式和已经保存的密钥明文，不是请求头名字。前缀见 [`crates/zenpie-gateway/src/gateway/pipeline.rs`](../../crates/zenpie-gateway/src/gateway/pipeline.rs) 的 `redact_observer_text`。默认事件不带请求体和响应体。
+- **什么时候刷盘。** 定时刷（有新事件才刷）、调用 `POST /api/v1/observers/{id}/flush` 手动刷、插件重载或停用前先把队列排空、网关停止时排空全部队列。
 
-由 [`tests/e2e/tests/daemon_pipeline.rs`](../../tests/e2e/tests/daemon_pipeline.rs) 完整覆盖：
+## 界面在哪
 
-- **`E2E-MW-001..003`**：显式顺序与短路对称、千块 SSE 透传零内存增长与流式改写零句柄泄漏、`fail_open` vs `fail_closed` 隔离及越权改模型/伪造内部头拦截。
-- **`E2E-OBS-001..002`**：慢插件/满队列零主路径阻塞与全字段密钥脱敏、连续故障冷却隔离及停服 `flush()` 零丢账。
+- 不增加一级侧栏项。
+- 执行顺序和出错策略在「路由与转发 → 请求处理顺序」。这个标签只在装了至少一个请求处理插件时出现。
+- 两类插件的安装、分类筛选和设置在「插件管理」的「请求处理」和「用量统计」分类下。

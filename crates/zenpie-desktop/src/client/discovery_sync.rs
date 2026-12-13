@@ -47,27 +47,27 @@ impl AdminClient {
         self.delete(&paths::zone_profile(id)).await
     }
 
-    /// 读取中间件与观察者执行管线配置及运行态（12 规范 §5.2）。
+    /// 读取中间件与观察者执行管线配置及运行态（10-middleware-and-observer.md）。
     pub async fn pipeline(&self) -> Result<PipelineStatus, ClientError> {
         self.get(paths::PIPELINE).await
     }
 
-    /// 原子更新中间件编排与观察者订阅配置（12 规范 §5.2）。
+    /// 原子更新中间件编排与观察者订阅配置（10-middleware-and-observer.md）。
     pub async fn put_pipeline(&self, cfg: &PipelineConfig) -> Result<PipelineStatus, ClientError> {
         self.put(paths::PIPELINE, cfg).await
     }
 
-    /// 读取独占 `protocol` 协议转换槽位配置与运行态（14 规范 §7.2）。
+    /// 读取独占 `protocol` 协议转换槽位配置与运行态（12-protocol-translation.md）。
     pub async fn protocol(&self) -> Result<ProtocolStatus, ClientError> {
         self.get(paths::PROTOCOL).await
     }
 
-    /// 原子更新协议转换配置（`lossy_mode` / `expose_warning_header` / `max_instances`，14 规范 §7.2）。
+    /// 原子更新协议转换配置（`lossy_mode` / `expose_warning_header` / `max_instances`，12-protocol-translation.md）。
     pub async fn put_protocol(&self, cfg: &ProtocolConfig) -> Result<ProtocolStatus, ClientError> {
         self.put(paths::PROTOCOL, cfg).await
     }
 
-    /// 手动触发指定观察者的 `flush()`（12 规范 §5.2）。
+    /// 手动触发指定观察者的 `flush()`（10-middleware-and-observer.md）。
     pub async fn flush_observer(&self, id: &str) -> Result<ObserverFlushResult, ClientError> {
         self.post(&paths::observer_flush(id), &json!({})).await
     }
@@ -101,7 +101,7 @@ impl AdminClient {
         self.delete(&format!("{}/{id}", paths::SOURCES)).await
     }
 
-    /// 纯本地只读索引目录（零外网请求，11 规范 §4.3）。
+    /// 纯本地只读索引目录（零外网请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub async fn plugin_catalog(
         &self,
         source: Option<&str>,
@@ -122,12 +122,12 @@ impl AdminClient {
         self.get(&path).await
     }
 
-    /// 纯本地只读更新比对（基于本地缓存索引，零外网请求，11 规范 §4.3）。
+    /// 纯本地只读更新比对（基于本地缓存索引，零外网请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub async fn plugin_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
         self.get(paths::PLUGIN_UPDATES).await
     }
 
-    /// 显式异步同步插件索引（Fresh TTL + Single-Flight + ETag，11 规范 §4.3）。
+    /// 显式异步同步插件索引（Fresh TTL + Single-Flight + ETag，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub async fn sync_plugins(
         &self,
         req: &PluginSyncRequest,
@@ -148,7 +148,7 @@ impl AdminClient {
         .await
     }
 
-    /// 按指定缓存模式读取或刷新索引自发现目录（11 规范 §4.3）。
+    /// 按指定缓存模式读取或刷新索引自发现目录（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub async fn discover_with_mode(
         &self,
         source: Option<&str>,
@@ -167,7 +167,7 @@ impl AdminClient {
         self.post(paths::CHECK_UPDATES, &json!({})).await
     }
 
-    /// 按指定缓存模式检查已安装插件更新（11 规范 §4.3）。
+    /// 按指定缓存模式检查已安装插件更新（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub async fn check_updates_with_mode(
         &self,
         cache_mode: CacheMode,
@@ -176,12 +176,12 @@ impl AdminClient {
             .await
     }
 
-    /// 查询存储目录与缓存占用统计（11 规范 §5.3）。
+    /// 查询存储目录与缓存占用统计（09-persistence-and-caching.md 的「目录分工」一节）。
     pub async fn storage_stats(&self) -> Result<StorageStats, ClientError> {
         self.get(paths::STORAGE).await
     }
 
-    /// 清理可重建缓存（仅清空 `cache/`，11 规范 §5.3）。
+    /// 清理可重建缓存（仅清空 `cache/`，09-persistence-and-caching.md 的「目录分工」一节）。
     pub async fn clear_cache(&self) -> Result<ClearCacheResult, ClientError> {
         self.post(paths::STORAGE_CLEAR_CACHE, &json!({})).await
     }
@@ -278,7 +278,7 @@ impl AdminClient {
         self.post(&paths::plugin(id, "unpin"), &json!({})).await
     }
 
-    /// 读取跨设备同步状态（13 规范 §8.2）。
+    /// 读取跨设备同步状态（11-cross-device-sync.md 的「规则」一节）。
     pub async fn sync_status(&self) -> Result<SyncStatus, ClientError> {
         self.get(paths::SYNC_STATUS).await
     }

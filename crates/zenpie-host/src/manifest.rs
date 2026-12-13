@@ -1,13 +1,13 @@
-//! `plugin.toml` 清单结构（03-plugin-abi.md §6.3 的完整 Schema）。
+//! `plugin.toml` 清单结构（字段与校验规则以本文件为准，见 03-plugin-abi.md 的「插件包与清单」一节）。
 //!
-//! 字段名与线上形态严格对齐规范：这里改一个名字就是改清单格式，
+//! 字段名与线上形态就是清单格式：这里改一个名字就是改清单格式，
 //! 会让已发布的插件全部装不上。
 
 use serde::{Deserialize, Serialize};
 
 use crate::{Cardinality, ManifestError, Slot};
 
-/// 插件形态（§1.1）。
+/// 插件形态（03-plugin-abi.md 的「三种插件形态」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PluginKind {
@@ -38,13 +38,13 @@ impl PluginKind {
         }
     }
 
-    /// 动态库形态是否被当前宿主策略允许（§7 Stage 2 的 `--allow-dylib-plugins`）。
+    /// 动态库形态是否被当前宿主策略允许（03-plugin-abi.md 的「加载器的七个阶段」一节：准入阶段的 `--allow-dylib-plugins`）。
     pub const fn is_dylib(self) -> bool {
         matches!(self, PluginKind::RustDylib)
     }
 }
 
-/// 激活时机（§6.3）。
+/// 激活时机。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Activation {
@@ -54,7 +54,7 @@ pub enum Activation {
     Lazy,
 }
 
-/// 导航槽位（§6.3）：只有独占槽位能进「能力中心」主侧边栏。
+/// 导航槽位：只有独占槽位能进「能力中心」主侧边栏。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NavSlot {
@@ -64,7 +64,7 @@ pub enum NavSlot {
     None,
 }
 
-/// 声明式界面的页面声明（§6.3 的 `[ui]`）。
+/// 声明式界面的页面声明（清单的 `[ui]`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ui {
     /// 导航槽位。
@@ -95,7 +95,7 @@ pub struct ModuleDecl {
     pub cardinality: Cardinality,
 }
 
-/// 最小权限声明（§6.3 的 `[capabilities]`）。
+/// 最小权限声明（清单的 `[capabilities]`）。
 ///
 /// 全部字段默认空/`false`：**未声明即拒绝**，这是权限模型的核心。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +133,7 @@ impl Capabilities {
     }
 }
 
-/// 插件自声明资源期望（§6.3 的 `[limits]`），受宿主硬上限钳制。
+/// 插件自声明资源期望（清单的 `[limits]`），受宿主硬上限钳制。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Limits {
@@ -304,7 +304,7 @@ impl Manifest {
             return Ok(());
         };
         if ui.nav_slot == NavSlot::Capability {
-            // 只有独占槽位能进「能力中心」（02-layout.md §2.3 的防膨胀规则）。
+            // 只有独占槽位能进「能力中心」（02-layout.md 的「侧栏不随插件数量变长」一节）。
             let all_exclusive = self
                 .modules
                 .iter()
@@ -440,7 +440,7 @@ impl Manifest {
             return Ok(());
         }
         if self.kind.is_dylib() {
-            // §7 Stage 2：远端无头实例默认 --allow-dylib-plugins=false。
+            // 03-plugin-abi.md 的「加载器的七个阶段」一节，准入阶段：远端无头实例默认 --allow-dylib-plugins=false。
             return Err(ManifestError::InvalidField {
                 field: "kind".to_string(),
                 reason: "当前宿主策略不允许 rust-dylib 插件".to_string(),
@@ -474,7 +474,7 @@ impl Manifest {
     }
 }
 
-/// 宿主侧策略开关（对应 `zenpied` 的启动参数）。
+/// 宿主侧策略开关（对应 `zenpie serve` 的启动参数）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostPolicy {
     /// 是否允许 `rust-dylib` 插件；官方 Docker 镜像默认 `false`。
@@ -491,7 +491,7 @@ impl Default for HostPolicy {
 }
 
 impl HostPolicy {
-    /// 远端无头实例的默认策略（01-architecture.md §11 第 3 条）。
+    /// 远端无头实例的默认策略（01-architecture.md 的「本地服务、桌面端与远程服务器」一节）。
     pub const fn headless() -> Self {
         Self {
             allow_dylib_plugins: false,
@@ -499,7 +499,7 @@ impl HostPolicy {
     }
 }
 
-/// 插件声明的 `major.minor` 是否在宿主支持列表内（03-plugin-abi.md §8.1）。
+/// 插件声明的 `major.minor` 是否在宿主支持列表内（03-plugin-abi.md 的「ABI 版本」一节）。
 ///
 /// 契约从 `1.0` 起按 SemVer 演进：插件要求的次版本不高于宿主同主版本里最高的那一个即可；
 /// `0.x` 预发布版本不再受支持。

@@ -1,4 +1,4 @@
-//! Stage 7：单插件初始化崩溃探针隔离与 3 次 / 60 秒全局安全模式（03-plugin-abi.md §7 Stage 7）。
+//! Stage 7：单插件初始化崩溃探针隔离与 3 次 / 60 秒全局安全模式（03-plugin-abi.md 的「加载器的七个阶段」一节）。
 //!
 //! 全部状态落在 `<state-dir>` 下的小文件里，原子写入（`zenpie_x::atomic_write`）：
 //!
@@ -8,7 +8,7 @@
 //! | `quarantine.json` | 被隔离的 `(plugin_id, sha256)`；同一插件换了新包（哈希变化）自动解除 |
 //! | `running.json` | 本次运行的启动时间；正常退出时删除。启动时仍在 → 上次非正常退出 |
 //! | `crash-history.json` | 最近的非正常退出时间戳 |
-//! | `safe-mode.json` | 全局安全模式；只能显式清除（`zenpied safe-mode clear`） |
+//! | `safe-mode.json` | 全局安全模式；只能显式清除（`zenpie safe-mode clear`） |
 //!
 //! 探针只能发现「进程死掉」这一类故障：Wasm 陷阱、`catch_unwind` 捕获的 panic 都不会让进程退出，
 //! 它们在 Stage 4/5 就地转成错误，不会触发隔离。

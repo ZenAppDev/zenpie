@@ -138,7 +138,7 @@ pub struct ProviderQuotaWindow {
     pub aside: bool,
 }
 
-/// 归一化后的供应商配额与余额快照（03-plugin-abi.md §3.3）。
+/// 归一化后的供应商配额与余额快照（03-plugin-abi.md 的「槽位与跨插件调用」一节）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProviderQuotaSnapshot {
     /// 计费方案或 provider 标识（兼容 `plan` 与 `provider_id`）。

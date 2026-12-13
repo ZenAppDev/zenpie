@@ -1,4 +1,4 @@
-//! 能力槽位总线（03-plugin-abi.md §2.2，01-architecture.md §9 的 `ArcSwap` 原子切流）。
+//! 能力槽位总线（03-plugin-abi.md 的「槽位与跨插件调用」一节；`ArcSwap` 原子切流是本文件的实现取舍）。
 //!
 //! 插件之间不直接链接，一切跨插件协作都经 `bus-invoke(slot, method, payload)`：
 //!
@@ -215,7 +215,7 @@ impl SlotBus {
         &self.entities
     }
 
-    /// 原子获取独占槽位当前生效代的数据面租约（12-protocol-translation.md §4.4）。
+    /// 原子获取独占槽位当前生效代的数据面租约（12-protocol-translation.md 的「一个请求怎么被转换」一节）。
     ///
     /// 与 [`SlotBus::invoke`] 共用 `ArcSwap` 原子读取、`OnceCell` single-flight 懒实例化与
     /// `InflightGuard` 在途计数；调用方持有返回的 [`ExclusiveLease`] 直到流式传输结束，

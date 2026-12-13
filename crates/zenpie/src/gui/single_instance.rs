@@ -96,7 +96,7 @@ pub(super) fn signal_existing_instance(runtime: &std::path::Path) -> bool {
     })
 }
 
-/// 抢占桌面端单实例端点（04-cicd-ota.md §5.5.4 第 3 步）。
+/// 抢占桌面端单实例端点（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 /// 返回 `Ok(Some(guard))` 表示当前进程成为唯一实例；`Ok(None)` 表示已有实例在运行（已通知唤起窗口后可直接退出）。
 pub(super) fn acquire_desktop_instance(
     runtime: &std::path::Path,

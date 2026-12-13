@@ -1,4 +1,4 @@
-//! 声明式夹具插件构建器（`05-e2e-testing.md` §3.3）。
+//! 声明式夹具插件构建器（`docs/architecture/05-e2e-testing.md` 的「五层测试」一节）。
 //!
 //! 通过链式 API 在临时目录动态生成合规（或特定变异）的 `plugin.toml`、入口产物、
 //! `icon.svg`、`assets/` 与运行期 `data/` 文件，使每个 E2E 场景只凸显自身关心的差异字段。

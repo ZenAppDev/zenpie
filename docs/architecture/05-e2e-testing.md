@@ -1,50 +1,42 @@
-# ZenPie 端到端测试框架与验收规范
+# 端到端测试
 
-> 定位：定义工作区端到端验收套件（[`tests/e2e/`](../../tests/e2e/)，crate `zenpie-e2e`）的五层隔离模型、无外网确定性（Hermetic）工程纪律、性能配对差分基准以及尚未落地的远期追踪项。已落地场景清单以 [`tests/e2e/tests/`](../../tests/e2e/tests/) 中的可执行测试源码为唯一真源，不在文档中重复手抄。
-> 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[04-cicd-ota.md](04-cicd-ota.md)、[CONTRIBUTING.md](../../CONTRIBUTING.md)。
+## 这篇讲什么
 
----
+[`tests/e2e/`](../../tests/e2e/)（crate `zenpie-e2e`）验证跨 crate 的完整链路：插件从落盘到被唤醒，网关从收到请求到把响应交回客户端，发版从下载到替换。各 crate 自己的单元测试管模块内部的状态机和分支。要改测试、加场景或审 PR 的人读这篇。
 
-## 1. 五层验收模型
+## 五层测试
 
-单 crate `tests/` 负责模块内部状态机与语法分支；[`tests/e2e/`](../../tests/e2e/) 站在真实磁盘目录、跨进程 HTTP/IPC 与用户可感知行为视角验证完整链路。分五层（`inproc` 进程内宿主、`daemon` 后台服务进程、`desktop` 桌面工作台、`plugin-conformance` 插件合规、`ota-release` 发版与 OTA），每一层的用例编号与文件名以 [`tests/e2e/tests/`](../../tests/e2e/tests/) 的源码为唯一真源，本文件不复述清单。
+五层共用同一套夹具和本地假服务，区别在于站在哪一层验证。已经落地的场景以 [`tests/e2e/tests/`](../../tests/e2e/tests/) 的源码为准。
 
----
+- **进程内（`inproc`）**：`E2eWorld` 搭一套隔离的目录树（插件、数据、缓存、状态），按 `PluginSpec` 生成真实的插件目录与 `plugin.toml`，跑完扫描、校验、信任登记到槽位调用的整条链路。被测插件是用 `zenpie-plugin` SDK 真编译出来的 Wasm 模块，不是手写字节码。
+- **后台服务进程（`daemon`）**：拉起真实的 `zenpie serve` 子进程，每个场景独占自己的 `ZENPIE_HOME`，推理接口和管理接口都绑 `127.0.0.1:0` 取随机端口。就绪信号从 serve 打印的 `ready` 行里读，场景结束先请求优雅停机，超时再强杀。
+- **桌面端（`desktop`）**：无头跑桌面端的界面树与内嵌 `zenpie-agent`，`$HOME` 换成沙箱目录，验证能力表勾选后的可见集、同步计划落盘与回滚。
+- **插件合规（[`conformance_plugin.rs`](../../tests/e2e/tests/conformance_plugin.rs)）**：用 `zenpie-plugin::testing` 的一致性套件检查清单与能力声明，再让同一套夹具在真实宿主上跑一遍，确认两边结论一致；顺带验证离线预览工具 `zenpie-preview` 的兼容行为。
+- **发版与自更新（[`ota_updater.rs`](../../tests/e2e/tests/ota_updater.rs)）**：用本地假 GitHub Releases 服务走完下载、校验、跨进程替换和崩溃后的恢复。
 
-## 2. 延期与待解锁场景跟踪
+还有两类场景没进套件，等能力落地再补：脱敏中间件接本机识别模型（[ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)）；`rust-dylib` 动态库加载（[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
 
-严禁在 `tests/e2e` 中编写空测试、永真桩或长期无 Issue 的 `#[ignore]` 占位用例。当前仅以下两项远期扩展尚未进入可执行套件：
+## 写测试的规则
 
-| 场景 ID | 范围 | 所属层 | 验收重点 | 解锁前置条件 |
-| --- | --- | --- | --- | --- |
-| `E2E-ECO-003` | 脱敏中间件接入宿主本机识别模型（`host-detect` 规划中，未落地） | Layer B + Layer D | 选路摘要仅含脱敏后文本；已发出历史在后续轮次逐字节不变；新代 `host-detect` 权限与 world 守门；模型经用户确认下载并核验 SHA-256；停用零残留（[ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)） | WIT `1.x` 新增 `host-detect` 导入与宿主纯 Rust 本机识别后端落地 |
-| `E2E-LOADER-008` | Post-1.0 Track B `rust-dylib` 动态库加载 | Layer A | 独立 inode 副本加载、布局核验、初始化 panic 隔离与重载不调用 `dlclose`/`FreeLibrary` | [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 重查条件触发并引入独立动态库 ABI 扩展包 |
+- 不访问真实公网。GitHub、上游模型接口这类外部依赖都用 [`tests/e2e/src/`](../../tests/e2e/src/) 里的本地假服务，它们能录制请求、按脚本返回状态码，并在析构时立即关停。
+- 每个场景独占一个临时目录和一个随机端口，场景之间不共享磁盘和端口。
+- 时序用 `ManualClock`、`tokio` 的暂停时间、`Notify` 和 `Barrier` 对齐，不靠固定 `sleep` 猜。
+- 断言优先落在结构化的枚举、错误码和状态快照上。
+- 源码和测试文件都启用 `#![forbid(unsafe_code)]`。
+- `.unwrap()` 由工作区的 clippy 约束管：根 [`Cargo.toml`](../../Cargo.toml) 把 `unwrap_used` 记成警告，手动触发的 `test` 作业里 `RUSTFLAGS: -D warnings` 让这条警告变成错误。
+- 测试失败时自动保留现场：[`tests/e2e/src/artifact.rs`](../../tests/e2e/src/artifact.rs) 把工作区副本和 `diagnosis.json` 写到 `ZENPIE_E2E_ARTIFACT_DIR` 指定的目录，没设这个变量就写到系统临时目录。`ZENPIE_E2E_KEEP_ARTIFACTS` 接受 `1`、`true` 和 `yes`，设了以后即使场景通过也保留。
+- 端到端测试目前只在手动触发的 workflow 里跑：`workflow_dispatch` 勾选 `run_e2e` 才执行，PR 不跑，见 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 的 `e2e` 作业。
 
----
+为什么不用 cucumber：2026-12-07 实测 `cucumber` 会带进约 130 个传递依赖，它的许可证 `BlueOak-1.0.0` 不在 [`deny.toml`](../../deny.toml) 允许的许可证列表里。所以场景直接写成 `E2eWorld` 上的 `given_*` 和 `when_*` 方法，只用标准 `cargo test`。
 
-## 3. 核心工程纪律
+## 性能基准
 
-### 3.1 Hermetic 无外网、随机端口与确定性时序
+两个基准是 [`tests/e2e/benches/wasm_proxy_perf.rs`](../../tests/e2e/benches/wasm_proxy_perf.rs) 和 [`tests/e2e/benches/protocol_sse_perf.rs`](../../tests/e2e/benches/protocol_sse_perf.rs)，各自的阈值写在文件头注释里。
 
-1. **100% 离线可过**：任何测试不得访问真实公网（`api.github.com`、`raw.githubusercontent.com` 或上游模型 API），统一使用 [`tests/e2e/src/`](../../tests/e2e/src/) 中的本地 `axum` Fake 服务（支持请求录制、状态码脚本队列并在 `Drop` 时立即优雅关停）。
-2. **完全隔离与确定性同步**：每场景独占 `TempDir` 与随机端口 `127.0.0.1:0`；并发与排空时序统一用 `ManualClock`、`tokio::time::pause()` 或 `Notify`/`Barrier`/`oneshot` 对齐，禁止靠固定 `sleep` 猜时序，CI 不开启自动重跑掩盖偶发失败。
-3. **结构化断言与代码红线**：优先断言结构化枚举、机器错误码与状态快照；`tests/e2e` 启用 `#![forbid(unsafe_code)]` 且禁止 `.unwrap()`。
-4. **失败诊断自动保留**：正常通过随 `TempDir` 即刻清空；发生 panic 且设置了 `ZENPIE_E2E_ARTIFACT_DIR=<dir>`（或显式开启 `ZENPIE_E2E_KEEP_ARTIFACTS=1`）时，自动将临时工作区副本、状态快照与子进程日志转储至 `<artifact_dir>/<scenario_id>-<timestamp>/`。
+共享 CI 机器的计时抖动大，单次测量的绝对值不可信，所以两个基准都做同机配对比较：同一轮里交替测本地直连和经过 Wasm 管线的耗时，再比较两者的差，让同一台机器的抖动在相减时抵消。
 
-### 3.2 性能基准双轨规范（`< 5 ms` 编译与 `< 1 ms` 流式开销）
+除了计时，还有不依赖计时的结构断言：[`tests/e2e/tests/inproc_wasm.rs`](../../tests/e2e/tests/inproc_wasm.rs) 检查直通路径下上游字节不进 Wasm 线性内存，实例被闲置回收后再次调用也不重新编译。
 
-共享 CI 虚拟机的墙钟抖动会造成假阳性，因此采用双轨验证。基线数据与协议槽位选型见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)：
+## PR 要贴什么证据
 
-- **常驻结构不变量（[`tests/e2e/tests/inproc_wasm.rs`](../../tests/e2e/tests/inproc_wasm.rs)）**：断言 `BodyHandle` 直通转发千级 SSE 分片期间 Wasm 线性内存零增长、控制面跨边界调用次数为 $O(1)$，且并发请求下 `wasmi::Module::new` 仅编译 1 次。
-- **同机配对差分基准（[`tests/e2e/benches/wasm_proxy_perf.rs`](../../tests/e2e/benches/wasm_proxy_perf.rs)、[`tests/e2e/benches/protocol_sse_perf.rs`](../../tests/e2e/benches/protocol_sse_perf.rs)）**：交替采样本地直连 $T_{\text{direct}}$ 与经网关 Wasm 管线 $T_{\text{proxied}}$，验证 `Module::new` p95 `< 5 ms`、流式代理附加 $\Delta T$ p95 `< 1 ms`。
-
-### 3.3 为什么采用纯 Rust `E2eWorld` 而不引入 `cucumber`
-
-2026-12-07 实测：`cucumber 0.23.0` 会拉入约 130 个传递依赖与双版本 `syn`，且其许可证 `BlueOak-1.0.0` 被本仓 [`deny.toml`](../../deny.toml) 拦截。因此 `zenpie-e2e` 直接基于标准 `cargo test` 采用零新增依赖的 `E2eWorld`（`given_*` / `when_*` / `then_*` 编排，测试函数以 `/// E2E-<DOMAIN>-<NNN>: ...` 注释与 `e2e_<domain>_<nnn>_*` 命名双向绑定）。
-
----
-
-## 4. PR 验证证据清单
-
-代码与文档 PR 须贴出真实执行的命令与结论，未在本地执行的跨平台项要如实说明。命令清单随 CI 变化，以 [CONTRIBUTING.md](../../CONTRIBUTING.md) 与 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 为准。
-
+[CONTRIBUTING.md](../../CONTRIBUTING.md) 要求代码 PR 附带真实跑过的验证证据（命令输出或截图），作者对每一行 diff 负责。具体跑哪些检查以 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 为准；没在本机跑过的跨平台项要写清楚。

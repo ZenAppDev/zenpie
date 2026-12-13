@@ -1,6 +1,6 @@
 //! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方插件（插件仓现场编译）+ 本地 Fake 上游。
 //!
-//! 场景目录见 05-e2e-testing.md §2.3（E2E-GATEWAY-002 ~ 005）。
+//! 用例 E2E-GATEWAY-002 ~ 005 以 tests/e2e/tests/ 源码为准，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节。
 
 #![forbid(unsafe_code)]
 
@@ -548,7 +548,7 @@ fn tool_names(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// E2E-GATEWAY-004 / E2E-WEBSEARCH-001·002·005：独立 `Slot::Tools` 插件 `tools-web-search` 经 `mcp-hub` 动态反射为 MCP 工具（07-websearch.md）。
+/// E2E-GATEWAY-004 / E2E-WEBSEARCH-001·002·005：独立 `Slot::Tools` 插件 `tools-web-search` 经 `mcp-hub` 动态反射为 MCP 工具（docs/architecture/07-mcp-hub.md 的「宿主与 mcp-hub 插件的分工」一节）。
 /// 多源搜索与 Key 池轮换、`fetch` 经 Tavily extract 代抓、按 Agent 可见性过滤、
 /// 私网目标拒绝、非可重试 4xx 不回退、全源失败聚合报错。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1,6 +1,6 @@
-//! 跨设备配置与四维 Profile 私有 Git 同步协调器及管理 API（11-cross-device-sync.md、ADR-0007）。
+//! 跨设备配置与四维 Profile 私有 Git 同步协调器及管理 API（11-cross-device-sync.md、ADR-0025（取代原 ADR-0007））。
 //!
-//! - 严格遵守单写者边界（11 规范 §2.2）：通过 `export_gateway_snapshot` / `import_gateway_snapshot`
+//! - 严格遵守单写者边界（11-cross-device-sync.md 的「规则」一节）：通过 `export_gateway_snapshot` / `import_gateway_snapshot`
 //!   与 `Shared`（唯一 `gateway.json` 写者）交换规范 JSON；
 //! - 严禁同步 `instance_id`、`trust-ledger.toml`、`master.key`、`admin_keys`、插件二进制或窗口像素坐标；
 //! - 冲突时严格暂停，绝不静默覆写；遇到远端修改不同文件导致 non-fast-forward 时自动无冲突合并；
@@ -517,7 +517,7 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     let remote_manifest = parse_remote_manifest(&remote_full);
     refresh_local_timestamps(&mut state, &local_files, now, Some(&backend.plugin_id));
 
-    // 在应用任何变更前优先校验 SyncKey 指纹与密文完整性（严格 fail-closed，13 规范 §4.2）
+    // 在应用任何变更前优先校验 SyncKey 指纹与密文完整性（严格 fail-closed，11-cross-device-sync.md 的「规则」一节）
     let decrypted_secrets = if apply {
         verify_and_open_remote_secrets(&remote_full, &cfg, key.as_ref())?
     } else {
@@ -756,7 +756,7 @@ async fn sync_push_with_cfg(
             });
         }
 
-        // 若远端在其他互不冲突的文件上领先，先安全合并导入本机，再合并进本次提交（13 规范 §6.2）
+        // 若远端在其他互不冲突的文件上领先，先安全合并导入本机，再合并进本次提交（11-cross-device-sync.md 的「冲突怎么处理」一节）
         let mut auto_merged = Vec::new();
         if !plan.remote_ahead.is_empty() {
             let decrypted = verify_and_open_remote_secrets(&remote_full, cfg, key)?;

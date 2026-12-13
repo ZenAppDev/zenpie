@@ -1,49 +1,41 @@
-# ZenPie 多设备同步架构规范（插件化私有仓库方案）
+# 多设备同步
 
-> 状态：已落地。远端传输、目标规约与三方合并规划解耦到 `Slot::Tools` 纯 Rust Wasm 插件（传输决策见 [ADR-0025](../adr/0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md)，插件化上位决策见 [ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[06-multi-instance-federation.md](06-multi-instance-federation.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)。
-> 职责区分：**「多设备同步」**通过同步插件对接用户自己的私有 GitHub 仓库在个人多台电脑（macOS / Windows）之间同步配置、技能编排与可选端到端加密密钥；运行期连接或管理 Linux Docker 等其他机器上的服务见 [06-multi-instance-federation.md](06-multi-instance-federation.md)（**「远程服务器」**）。
+## 这篇讲什么
 
----
+多设备同步通过你自己的私有 GitHub 仓库，在你的几台电脑之间来回同步配置、指令规则，以及可选的加密密钥。它和「远程服务器」不是一回事：后者是运行期连接另一台机器上的服务，见 [06-multi-instance-federation.md](06-multi-instance-federation.md)。这篇写给要开启同步、或者要排查同步冲突的人。
 
-## 1. 核心原则与安全红线
+## 规则
 
-1. **零云端 SaaS、零 C 编译、零系统 Git / Windows MSYS2 依赖、仅限私有仓库**：远端仓库传输、目标短标识规约（`sync-normalize-target`）与三方合并规划（`sync-plan-merge`）由外部 `Slot::Tools` 纯 Rust Core Wasm 插件承担（官方插件 `tools-git-sync` 通过宿主 `http-send` 纯 Rust HTTPS 直连 `api.github.com` Git Data API），宿主内核不派生任何 `git.exe` / `ssh.exe` / `sh.exe` 子进程，彻底消除 Windows 缺失 `msys-*.dll` 报错与免装系统 Git。网关按能力动态发现声明 `remote-sync` 的活跃插件（零硬编码插件 ID），且仅向插件传递文件哈希与时间戳；`SyncLock`、`SyncKey`、`SecretsEnvelope`、`gateway/*` 快照导出及硬排除守门严格留在核心。因同步内容包含用户配置与可选密钥信封，插件在每次检查、拉取与推送时强制核验仓库 `private == true`，**严禁绑定公开仓库**。
-2. **默认关闭、全量文件化密钥（零 OS 钥匙串）**：`sync.enabled` 与 `sync_secrets` 默认均为 `false`；本机密钥与上传令牌均以 `0600` 普通文件存于 `~/.zenpie/data/`（见 [ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)）。GitHub 上传 Token（PAT）经桌面端/CLI 直接录入并保存在 `.zenpie/data/sync-git.token`（或读取 `ZENPIE_SYNC_GIT_TOKEN`），绝不入仓；仅当用户开启 `sync_secrets` 并配置独立 `SyncKey`（恢复口令 `zp-sync-v1-<base32>`，存于 `.zenpie/data/sync.key`，`0600`，与本机 `MasterKey` 物理隔离）时，才以 `enc:sync:v1:` 加密写入 `secrets/secrets.enc.json`。
-3. **单写者快照边界**：同步协调器持有 `run/sync.lock`，经网关管理接口 `/api/v1/sync/export|import` 与进程内 `zenpie-agent` 交换规范化快照，不直接跨进程改写 `data/gateway.json`；无头 `zenpie sync` 仅同步 `gateway/`（与网关密钥项），原样保留仓库中的 `local/` 子树。
-4. **周期自动同步与默认较新优先裁决**：默认开启每 `15` 分钟后台双向自动同步（`auto_fetch_interval_mins = 15`，`auto_sync = true`；`SyncKey` 未解锁时自动跳过密文变更并保留远端指纹；关闭 `auto_sync` 则仅执行只读远端检查）。三方冲突默认采用 `latest_wins`（按 `local_file_updated_at` 与远端 `manifest.json` 的 `file_updated_at` 自动保留较新一方，新设备首次接入空配置自动视作基线一致）；切为 `manual` 时暂停并逐文件等待 `keep_local` / `accept_remote` 裁决。
-5. **沙箱隔离与零钩子风险**：同步插件运行于 `wasmi` 沙箱，仅声明 `http_allow_hosts = ["api.github.com"]` 与 `storage = true`（缓存不可变 Git Blob 与树索引以支持离线状态比对与增量推送），无本地文件写权限、无子进程权限，从根源消除 Git 钩子代码执行风险。
+**1. 只同步到用户自己的私有 GitHub 仓库。** 检查仓库是不是私有由同步插件负责：插件在每次读取和推送前都核验仓库标记为私有，公开仓库直接拒绝。宿主只在连通性测试里读这个标记。
 
----
+**2. 传输由 `tools-git-sync` 插件通过宿主的 HTTPS 完成。** 插件声明允许访问的域名，用宿主提供的 HTTP 能力调用 GitHub API。宿主不启动系统的 `git` 或 `ssh`，用户的电脑上不需要装 Git。
 
-## 2. 同步仓库结构与硬排除资产
+**3. 默认关闭。** 没配置远程仓库、没打开开关时，同步相关的定时任务不做事。密钥同步也是单独的开关，默认不开。
 
-所有导出 JSON 按键名升序、2 空格缩进与统一 LF 换行序列化，消除跨平台 CRLF 伪差异（实现见 [`crates/zenpie-gateway/src/gateway/sync.rs`](../../crates/zenpie-gateway/src/gateway/sync.rs)）：
+**4. 密钥和令牌是权限受限的文件。** 上传令牌保存在 `data/sync-git.token`，同步恢复口令保存在 `data/sync.key`，都是 `0600` 文件，都不会进仓库（见 [ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)）。令牌和同步密钥也可以从环境变量读，宿主先看环境变量再读文件，见 [`crates/zenpie-x/src/sync/crypto.rs`](../../crates/zenpie-x/src/sync/crypto.rs) 的 `load_from_env_or_file`。
 
-### 硬排除清单
+**5. 锁、同步密钥和密钥信封留在宿主。** 同步过程持有 `run/sync.lock`，同一时刻只有一个进程在同步。恢复口令的派生、加密信封 `secrets/secrets.enc.json` 的生成和开启都在宿主里完成，插件只拿到文件哈希和时间戳，看不到明文也看不到密文。
 
-- **硬排除资产（严禁导出至 Git 仓库，由 [`crates/zenpie-x/src/sync/paths.rs`](../../crates/zenpie-x/src/sync/paths.rs) 守门）**：`config/network.toml`、`data/instance.json`、`data/master.key`、`data/sync.key`、`data/sync-git.token`、`data/desktop-nodes.json`（含明文 `admin_key` 的本地原文件）、`data/desktop-agent-keys.json`、`data/trust-ledger.toml` 与 `data/agent-trust-ledger.toml`、`data/plugins/` 二进制包、`data/update/`、`data/models/`、`data/agent-snapshots/`、`state/`、`cache/`、`logs/`、`run/`、窗口像素坐标，以及 `~/.claude` / `~/.codex` 等外部 AI 工具原生配置文件。
+**6. 自动同步默认开启，到达检查周期就双向同步一次。** 两台电脑交换配置本来就要来回跑，后台自动做比每次手动更实际。关掉自动同步后，到点只做只读的远端检查，不改本机文件。周期、各项开关和冲突策略的默认值在 [`crates/zenpie-x/src/sync/plan.rs`](../../crates/zenpie-x/src/sync/plan.rs) 的 `SyncConfig::default`。
 
----
+## 哪些内容不会同步
 
-## 3. 端到端密钥协议、跨平台路径清洗与三方合并
+密钥、令牌、主密钥、远程服务器的管理密钥、插件安装包、缓存、日志和运行状态都不会进仓库，AI 工具自己的配置文件也不会。完整清单由 [`crates/zenpie-x/src/sync/paths.rs`](../../crates/zenpie-x/src/sync/paths.rs) 的 `is_hard_excluded` 决定，加新文件前先看它。
 
-- **`enc:sync:v1:` 未变零 Diff 加密**：`SyncKey` 经 `HKDF-SHA256` 派生加密子密钥与指纹（`HMAC-SHA256` 前 16 位十六进制）；每条凭据以 `AES-256-GCM` 加密并绑定逻辑路径作为 AAD（覆盖 `keypools/<plugin>/<pool>/key-<id>`，且在 `sync_peers_template = true` 时覆盖转发 `peers/<id>/api_key` 与 `desktop_nodes/<id>/admin_key`）。导入端先写拓扑文件（保留本机既有 `admin_key`），再把解密后的管理密钥合并回 `data/desktop-nodes.json`（`0600`），全程零系统钥匙串调用。推送前若明文未变，原样保留既有密文，Git 产生 **0 行 Diff**；缺/错 `SyncKey` 或 AAD 校验失败时严格 fail-closed，不清空本机密钥。
-- **跨 OS 逻辑路径解耦**：所有同步路径在导出时清洗为 `$HOME/...`、`$ZENPIE_HOME/...` 或 `$REPO_ROOT/...`（配合 Git `repo_match` 绑定项目）并统一为 POSIX `/`；无法归约为逻辑前缀的裸绝对路径直接拦截并提示改为仅保留本机。
-- **三方状态机**：基于 `state/sync-state.json` 的 `base_hashes`、`local_hashes` 与 `remote_hashes` 判定 `Clean`、`RemoteAhead`、`LocalAhead`、`Converged` 与 `Conflict`；当活跃 `remote-sync` 插件声明 `plan_merge = true` 时由插件计算三方合并计划（宿主侧仅透传哈希与时间戳并复核策略，插件未声明时走 [`crates/zenpie-x/src/sync/plan.rs`](../../crates/zenpie-x/src/sync/plan.rs) 兜底）。若另一台设备推送了不同文件改动，协调器自动无冲突合并后再提交推送；同文件冲突按 `conflict_policy` 执行 `latest_wins` 自动裁决或 `manual` 暂停等待逐文件选择。
+## 冲突怎么处理
 
----
+**三方比较。** 每次比较需要三份哈希：上次同步时的基线、本机当前内容、远端当前内容。基线存在本机的状态文件里，远端的内容每次拉取时现算，不落盘。三份哈希决定这个文件是没变、只有远端改了、只有本机改了，还是两边都改了。
 
-## 4. CLI、管理接口与桌面端归位
+**默认较新的那方胜出。** 按文件最近一次内容变化的时间比，较新的一方保留。也可以改成逐个文件手动决定：这时同步会暂停，等你对每个冲突文件选保留本机版本还是采用远端版本。
 
-- **CLI 子命令（`zenpie sync`）**：支持 `zenpie sync init <owner/repo> [--branch main] [--token <PAT>] [--enable-secrets]`、`test`、`status [--json]`、`fetch`、`pull [--apply]`、`push [-m <msg>]` 与 `resolve <path> --keep-local|--accept-remote`。
-- **管理接口与设置页**：管理接口（`:3626`）提供 `/api/v1/sync/{status,config,test,export,import,fetch,pull,push,resolve}` 及 SSE `sync.status_changed`；桌面端全部操作收敛在 **`设置 -> 多设备同步`** 页（直接填写 GitHub 用户名 + 私有仓库名 + 上传 Token、一键测试连接、录入恢复口令、预览拉取/推送、逐文件冲突裁决与未装插件一键前往安装引导），不增加一级侧栏项。
+**谁来算合并计划。** 同步插件如果声明自己会算，宿主直接采用它返回的结果，不再自己复核；插件没声明时由宿主自己算，入口是 [`crates/zenpie-gateway/src/gateway/sync/plugin_transport.rs`](../../crates/zenpie-gateway/src/gateway/sync/plugin_transport.rs) 的 `fallback_plan_merge`，三方判定在 [`crates/zenpie-x/src/sync/plan.rs`](../../crates/zenpie-x/src/sync/plan.rs) 的 `compute_three_way`。
 
----
+**跨系统路径。** 导出时把本机路径改写成 `$HOME/...`、`$ZENPIE_HOME/...` 这类逻辑前缀，换一台机器再还原成那台机器的路径。无法改写成本机已知前缀的裸绝对路径会被拦下，提示改成只保留本机。`$REPO_ROOT` 前缀的转换逻辑已经写好，但目前还没有调用方传进来，只有单元测试覆盖。
 
-## 5. 端到端验收锚点
+**导出格式固定。** 导出的 JSON 按键名升序、两空格缩进、统一 LF 换行序列化，避免换行差异被当成文件改动。实现在 [`crates/zenpie-x/src/sync/paths.rs`](../../crates/zenpie-x/src/sync/paths.rs) 的 `canonical_json_bytes`。
 
-由 [`tests/e2e/tests/daemon_sync.rs`](../../tests/e2e/tests/daemon_sync.rs) 完整覆盖（使用本地内存 Mock HTTP 远端仓 + 真实 `Slot::Tools` Wasm 同步插件夹具模拟双设备，100% 离线且零外部 `git` 依赖）：
+## 命令与界面
 
-- **`E2E-SYNC-001..003`**：双设备配置往返与硬排除资产断言（新设备插件进入待确认态）、`enc:sync:v1:` 密钥加解密/AAD 防置换/未变 0 字节差异、Windows 与 POSIX 逻辑路径互转及裸绝对路径拦截。
-- **`E2E-SYNC-004..009`**：同文件并发修改 `Conflict` 暂停与逐项裁决（不同文件自动合并）、沙箱无子进程权限（Git 钩子无法执行）与外部 AI 工具原生配置文件零静默改写、全局 `AGENTS.md` 往返同步、`local/skills-manifest.json` 与受管技能树完整往返，以及全量恢复与 `LatestWins` 零变更幂等验证。
+- **命令行**：`zenpie sync` 的子命令是 `init`、`test`、`status`、`fetch`、`pull`、`push`、`resolve`。`init` 绑定远程仓库，可以给仓库位置、分支、令牌、是否同步密钥、恢复口令和设备名；`pull` 不加参数只预览变更。参数定义见 [`crates/zenpie/src/cli.rs`](../../crates/zenpie/src/cli.rs) 的 `SyncCommand`。
+- **管理接口**：`/api/v1/sync/*` 挂在管理鉴权下，处理函数见 [`crates/zenpie-gateway/src/gateway/sync/http.rs`](../../crates/zenpie-gateway/src/gateway/sync/http.rs)。
+- **桌面端**：所有操作都在「设置 → 多设备同步」。

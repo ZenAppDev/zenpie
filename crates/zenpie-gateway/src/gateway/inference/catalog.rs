@@ -545,7 +545,7 @@ pub(super) async fn federation_catalog(
         })
         .collect();
 
-    // 只导出自有工具：不向 mcp 插件下发任何 Peer（非传递单跳，§3.1），并防御性丢弃带 peer 标记的条目
+    // 只导出自有工具：不向 mcp 插件下发任何 Peer（非传递单跳，），并防御性丢弃带 peer 标记的条目
     let local_tools =
         match local_mcp_catalog(&s, Some(&caller), effective_agent, false, json!([])).await {
             Ok(entries) => entries

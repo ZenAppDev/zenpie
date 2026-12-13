@@ -1,8 +1,8 @@
-//! 单个 Wasm 实例与 `call_resumable` 驱动器（core-wasm-abi.md §5.1、§5.4–§5.6）。
+//! 单个 Wasm 实例与 `call_resumable` 驱动器（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 //!
 //! - **fuel 只当分片计数器**：每次进入或恢复执行前设 [`CallOptions::fuel_slice`]，用尽时核对墙钟，
-//!   未超时就让出 tokio 线程再续（§5.5、实测报告 M7/M8）。
-//! - **挂起期间不执行任何插件代码**：异步操作完成后结果进收件箱，插件用 `take` 取回（§5.2）。
+//!   未超时就让出 tokio 线程再续（03-plugin-abi.md 的「加载器的七个阶段」一节）。
+//! - **挂起期间不执行任何插件代码**：异步操作完成后结果进收件箱，插件用 `take` 取回（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 //! - **陷阱即作废**：驱动器返回错误时调用方必须丢弃整个实例，不再复用。
 
 use std::sync::{Arc, Mutex};
@@ -25,9 +25,9 @@ use crate::bus::{ErrorCode, PluginError};
 /// 一次导出调用的执行参数。
 #[derive(Debug, Clone, Copy)]
 pub struct CallOptions {
-    /// 墙钟截止时间（提前返回之前适用，§5.6 第 4 条）。
+    /// 墙钟截止时间（提前返回之前适用，见03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
     pub deadline: Instant,
-    /// fuel 分片大小，默认 1 M（实测报告 M8）。
+    /// fuel 分片大小，默认 1 M。
     pub fuel_slice: u64,
     /// 提前返回之后的「无进展超时」。
     pub stream_idle_timeout: Duration,
@@ -55,7 +55,7 @@ pub enum CallError {
 }
 
 impl CallError {
-    /// 折叠成交还给调用方的 `plugin-error`（§5.5：超时类为 `timeout`，其余为 `internal`）。
+    /// 折叠成交还给调用方的 `plugin-error`（03-plugin-abi.md 的「加载器的七个阶段」一节：超时类为 `timeout`，其余为 `internal`）。
     pub fn into_plugin_error(self) -> PluginError {
         let code = match self {
             CallError::Timeout => ErrorCode::Timeout,
@@ -67,7 +67,7 @@ impl CallError {
     }
 }
 
-/// 提前返回（§5.6）或正常结束时交给调用方的返回载荷。
+/// 提前返回（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）或正常结束时交给调用方的返回载荷。
 pub(crate) type EarlyTx = oneshot::Sender<Result<Option<Vec<u8>>, CallError>>;
 
 /// 一个已实例化的插件实例。
@@ -171,7 +171,7 @@ impl Instance {
         Ok(buf)
     }
 
-    /// 调用一个导出，驱动到结束。`early` 在提前返回（§5.6）或结束时被消费。
+    /// 调用一个导出，驱动到结束。`early` 在提前返回（见03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）或结束时被消费。
     ///
     /// 返回 `Ok(None)` 表示返回值已经经 `early` 交付（无返回值或提前返回）。
     pub(crate) async fn call(
@@ -350,7 +350,7 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
                 Some(Ok(c)) => c,
             };
             if chunk.is_empty() {
-                // 空块不能用 OK(0) 表达（§5.3 要求 n >= 1），直接读下一块。
+                // 空块不能用 OK(0) 表达（原始字节约定要求 n >= 1），直接读下一块。
                 lock(&table).put_back(body, stream);
                 return Box::pin(run_op(store, Op::ReadChunk { body, ptr, cap })).await;
             }

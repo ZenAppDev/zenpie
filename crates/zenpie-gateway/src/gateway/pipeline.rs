@@ -35,7 +35,7 @@ use zenpie_x::now_unix_ms;
 use self::observer::{ObserverMetrics, ObserverTarget, ObserverWorker};
 use super::{Shared, lock};
 
-/// 中间件严禁伪造或篡改的联邦与安全边界头（12 规范 §3.5）。
+/// 中间件严禁伪造或篡改的联邦与安全边界头（10-middleware-and-observer.md）。
 pub(crate) const PROTECTED_HEADERS: &[&str] = &[
     federation_headers::VIA,
     federation_headers::HOPS_REMAINING,
@@ -61,14 +61,14 @@ pub(crate) const DROP_RESPONSE_HEADERS: &[&str] = &[
     "set-cookie",
 ];
 
-/// 单次请求/响应头改写总字节数上限（64 KiB，12 规范 §3.5）。
+/// 单次请求/响应头改写总字节数上限（64 KiB，10-middleware-and-observer.md）。
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-/// 单个中间件 `meta` JSON 上限（64 KiB，12 规范 §3.1）。
+/// 单个中间件 `meta` JSON 上限（64 KiB，10-middleware-and-observer.md）。
 const MAX_META_BYTES: usize = 64 * 1024;
 /// 中间件改写请求体字节数上限（16 MiB，与 axum 入口一致）。
 const MAX_REWRITTEN_REQUEST_BYTES: usize = 16 << 20;
 
-/// 观察者停用 / 热重载 / 优雅停机排空与最终 `flush()` 预算（5 秒，12 规范 §4.1）。
+/// 观察者停用 / 热重载 / 优雅停机排空与最终 `flush()` 预算（5 秒，10-middleware-and-observer.md）。
 pub(crate) const OBSERVER_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
 pub(crate) fn b64(v: &[u8]) -> String {
@@ -122,7 +122,7 @@ fn parse_wire_headers(list: &[Value]) -> Result<Vec<(String, Vec<u8>)>, String> 
     Ok(out)
 }
 
-/// 检查中间件输出的头列表是否试图新增、篡改或伪造受保护联邦/安全头（12 规范 §3.5）。
+/// 检查中间件输出的头列表是否试图新增、篡改或伪造受保护联邦/安全头（10-middleware-and-observer.md）。
 fn check_protected_headers_unchanged(
     original: &HeaderMap,
     rewritten: &[(String, Vec<u8>)],
@@ -143,7 +143,7 @@ fn check_protected_headers_unchanged(
     Ok(())
 }
 
-// ------------------------------------------------------------------ 强制宿主脱敏守门（12 规范 §4.2）
+// ------------------------------------------------------------------ 强制宿主脱敏守门（10-middleware-and-observer.md）
 
 /// 对观察者事件文本执行强制凭据脱敏：
 /// 1) 抹除全部活跃 KeyPool 明文；
@@ -318,7 +318,7 @@ impl PipelineResponse {
     }
 }
 
-/// 中间件执行上下文（12 规范 §3.1，每次调用以 JSON 传入 `ctx`）。
+/// 中间件执行上下文（10-middleware-and-observer.md，每次调用以 JSON 传入 `ctx`）。
 #[derive(Debug, Clone)]
 pub(crate) struct MiddlewareContext {
     pub(crate) request_id: String,

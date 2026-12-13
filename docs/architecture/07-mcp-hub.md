@@ -1,33 +1,29 @@
-# ZenPie MCP 服务中枢（`mcp-hub`）与 `Slot::Tools` 动态反射架构规范
+# MCP 服务
 
-> 定位：记录核心组件 `mcp` 槽位（官方插件 `core/mcp-hub`）、通用工具槽位 `Slot::Tools` 动态反射、受控临时媒体缓存/零拷贝视频流代理，以及 `zenpie serve` 薄宿主安全原语的职责边界（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[06-multi-instance-federation.md](06-multi-instance-federation.md)、[08-skills-hub.md](08-skills-hub.md)。
+## 这篇讲什么
 
----
+MCP 是把外部工具接给 AI 用的协议。ZenPie 用官方插件 `mcp-hub` 管 MCP 服务，宿主在旁边提供加密、密钥和主机白名单。这篇讲两者各做什么、本机 stdio 服务有哪些限制、工具太多时怎么让 AI 挑。
 
-## 1. 职责边界与零预置原则
+## 宿主与 mcp-hub 插件的分工
 
-- **零预装 MCP 服务**：无论是 `zenpie-core` 默认配置、`zenpie-gateway` 运行态还是 `mcp-hub` / 桌面端首次启动，均保持 **0 个预安装 MCP 服务**（不预置 `context7` 或任何第三方服务）；发现黄页仅为只读浏览目录，只有用户显式确认添加或粘贴导入后才会写入受管配置。
-- **纯插件 `mcp-hub` + `Slot::Tools` 动态反射 + 薄宿主原语**：MCP 协议握手、远程服务器工具汇聚、发现黄页、导入解析与渐进披露全部由官方插件 `mcp-hub` 承载，动作清单与实现见外仓 [mcp-hub README](https://github.com/ZenAppDev/zenpie-plugins/blob/main/core/mcp-hub/README.md)。宿主只负责 `MasterKey` 加密、KeyPool 密钥读写、`HttpPolicy` / `granted_hosts` 复核与已下发工具白名单校验，明文凭据不跨 Wasm 边界；`zenpie-gateway` 收集活跃 `Slot::Tools` 插件的工具（规范化 ID `tool:<plugin_id>::<name>`）并在未装 `mcp-hub` 时于 `/mcp` 独立反射。
-- **受控临时媒体缓存与零拷贝视频流代理**：
-  - 宿主维护 `<cache>/media/` 临时磁盘 LRU（`1h` TTL、`256 MiB` 上限、每次启动清空），暴露 `GET /v1/media/{id}?t=<exp>.<HMAC-SHA256>`（绑定调用方 API Key 并在 Key 吊销后立即返回 `403`、支持 `Range` 分片、强制 `X-Content-Type-Options: nosniff` 与严格 SVG 沙箱 CSP）。
-  - 拦截 `Slot::Tools` 返回的 `_meta["zenpie/media_blobs"]`：落盘写入 `<cache>/media/`、剥离原始字节、填充 `_meta["zenpie/files"] = [{url, mime_type, inline}]`，仅在非 SVG 且体积 `<= 5 MiB` 时附带内联 MCP `image` 块。
-  - 拦截 `_meta["zenpie/video_stream"]`（`{id, provider_plugin_id, provider_id, upstream_content_path, mime_type}`）：签发 `{base_url}/v1/videos/{id}/content?t=<exp>.<HMAC-SHA256>`，由 `GET /v1/videos/{id}/content` 通过 `Body::Channel` 零拷贝流式转发至 `provider:<plugin_id>` `GET <upstream_content_path>`（Wasm 侧 0 字节视频缓冲）。
+- 不预装任何 MCP 服务：默认配置、`mcp-hub` 和桌面端首次启动都没有预置服务，包括 `context7`。只有用户自己添加或粘贴导入后，才会写进配置。
+- 握手、聚合、发现、导入解析都在插件 `mcp-hub`（插件仓 `core/mcp-hub`）里做。
+- 宿主负责的都是基础设施：用主密钥加密、密钥池读写、主机白名单复核、已下发工具的白名单校验。明文凭据不跨 Wasm 边界。
+- 没装 `mcp-hub` 时，`/mcp` 仍然提供 `Slot::Tools` 插件的工具。
+- 生成的图片和视频落在本机缓存目录，用签名链接下载。链接绑定调用方的密钥，密钥吊销后链接立即失效。大视频不在 Wasm 里缓冲，宿主拿到上游的流就直接转给调用方，见 [`crates/zenpie-gateway/src/gateway/media.rs`](../../crates/zenpie-gateway/src/gateway/media.rs)。
 
----
+## 本机 stdio MCP 的安全约束
 
-## 2. 本机 `stdio` MCP 生命周期与统一单入口披露
+本机 stdio MCP 是一个子进程，宿主通过标准输入输出的 JSON 行跟它交换数据。握手和工具列表由 `mcp-hub` 驱动，宿主这套行交换原语的约束见 [`crates/zenpie-host/src/wasm/mcp_stdio.rs`](../../crates/zenpie-host/src/wasm/mcp_stdio.rs)：
 
-### 2.1 本机 `stdio` MCP 安全约束
+- 只接受结构化的命令和参数，直接执行，不经 shell。命令里拒绝控制字符和 `..` 路径穿越。
+- 环境变量的值加密保存。启动子进程时只继承最少的一组系统变量，不继承 `ZENPIE_*` 这类宿主自己的变量。
+- 每次调用按需启动子进程，结束后清理整棵进程树。
+- 无头 `zenpie serve` 默认关闭 stdio MCP，要显式加 `--allow-stdio-mcp` 或设 `ZENPIE_ALLOW_STDIO_MCP=1`；本机桌面服务默认开放。
+- 明文 HTTP 只接受回环地址的字面量（`127.0.0.1` 或 `::1`，写成 `localhost` 会被拒绝），而且只对 mcp 槽位开放。
 
-宿主经 `mcp-stdio-call` 仅提供协议无关的短生命周期 stdio JSON 行步骤交换原语（输入 `steps: [{write, expect_id?}]`，返回 `{responses}`），MCP 协议握手（`initialize` / `notifications/initialized`）与工具目录、Schema、调用及在线测试全部由 `core/mcp-hub` 驱动：
+## 工具太多时怎么给 AI 看
 
-1. **禁止 Shell 拼接与路径穿越**：只接受结构化 `(command, args[])` 直接执行，不经 `sh -c` 或 `cmd /c`；`command` 拒绝控制字符与 `..` 路径穿越，参数数量/长度、步骤数（1–16 步）与 env 名称/值均设上限（env 名称须符合 `[A-Za-z_][A-Za-z0-9_]*`、最长 128 字节且大小写不敏感去重），Windows 使用 `CREATE_NO_WINDOW` 并拒绝 `.bat`/`.cmd` 参数中的换行符。
-2. **加密环境变量、最小继承与显式确认**：`env` 在 `plugin_settings` 中仅保存 `{name, pool}`，值以 `enc:v1:` 存入 KeyPool（落盘 `0600`）并在错误与 `Debug` 输出中打码；子进程启动前清空继承环境，仅透传最小 OS/运行时白名单（严禁继承 `ZENPIE_*` 等宿主密钥）再叠加显式 `env`。插件导入同时要求纯 `mcp` world、清单 `mcp_stdio = true` 与宿主运行期开关，权限扩张需要重新确认。
-3. **按需启动与进程树清理**：每次调用按 `steps` 写入单行 JSON 并匹配 `expect_id`（对子进程发来的含 `method` 与 `id` 的反向请求自动回复 `-32601`）；完成后关闭 stdin 并等待 100ms 优雅退出，未退出、超时/取消或异常则异步/后台强制清理整棵进程树并回收子进程。Unix 使用独立进程组（检查整组存活后再 `SIGKILL`），Windows 使用 `taskkill /T`；输出按行解析 JSON，单行上限 8 MiB，支持可选 `timeout_ms` 且钳制在 30 秒硬上限内。
-4. **远程无头默认关闭**：`zenpie serve --headless`（含 Docker）默认拒绝添加和调用 stdio MCP，只有显式 `--allow-stdio-mcp` / `ZENPIE_ALLOW_STDIO_MCP=1` 才开放；本机桌面服务默认开放。
-5. **回环 HTTP 边界**：`allow_local_http = true` 仅对 `mcp` 槽位开放，管理面与运行期 `HttpPolicy` 双重核验，明文 HTTP 仅接受回环 IP 字面量且主机必须来自用户授权；`localhost`、局域网、公网 HTTP 与回环 HTTPS 不因此放行。
-
-### 2.2 统一 `zenpie` 单入口渐进披露（MCP + `Slot::Tools` + 技能库）
-
-当前 `/mcp` 已提供 `zenpie_find_tools` / `zenpie_call_tool` 单入口：按权限检索并按需展开 MCP 工具与 `Slot::Tools` 工具的 Schema 后再调用，实现见 [`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs) 与 [`crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs)。把本机 `zenpie-agent` 的只读技能摘要经本机受控 IPC 汇入同一入口仍在规划中（见 [08-skills-hub.md](08-skills-hub.md)）；远程服务器不触碰任何本机文件。
+- `/mcp` 只给 AI 两个入口：`zenpie_find_tools` 和 `zenpie_call_tool`。AI 先按自己的权限检索，命中的工具才展开完整定义，再用第二个工具真正执行。
+- 宿主只把调用方已授权的工具目录交给插件，插件返回的工具名必须落在这个集合里，否则丢弃，见 [`crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs)。
+- 把本机技能摘要接到同一个入口还没实现，见 [08-skills-hub.md](08-skills-hub.md)。

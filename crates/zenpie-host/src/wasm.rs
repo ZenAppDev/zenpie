@@ -1,4 +1,4 @@
-//! Track A：纯 Rust `wasmi` Core Wasm 运行时（03-plugin-abi.md §3、§7 Stage 3–5，ADR-0002、ADR-0003）。
+//! Track A：纯 Rust `wasmi` Core Wasm 运行时（03-plugin-abi.md 的「WIT 接口分层」与「加载器的七个阶段」两节，ADR-0002、ADR-0003）。
 //!
 //! ```text
 //! WasmRuntime ──compile()──▶ WasmModule（Stage 3：Arc<Module> 常驻；Stage 4 前半：静态校验）
@@ -8,9 +8,9 @@
 //!                        └─ call()：取实例 → call_resumable 驱动（fuel 分片 + 墙钟超时）→ 归还 / 作废
 //! ```
 //!
-//! **实例池与状态模型**（core-wasm-abi.md §9 待决项，本实现的取舍）：多实例、实例本身不承诺状态——
+//! **实例池与状态模型**（本实现的取舍）：多实例、实例本身不承诺状态——
 //! 每次调用独占一个实例，用完归还；陷阱即作废；并发度受 `max_instances` 约束。
-//! 需要跨调用状态的插件用 `storage-*`。实测实例化 25 µs、单实例 384 KB（实测报告 M2/M11），代价很低。
+//! 需要跨调用状态的插件用 `storage-*`。实测实例化 25 µs、单实例 384 KB，代价很低。
 
 mod body;
 mod imports;
@@ -51,7 +51,7 @@ use instance::Instance;
 /// Wasm 线性内存页大小。
 const WASM_PAGE: u64 = 64 * 1024;
 
-/// `protocol` 独占槽位并发实例池默认上限（12-protocol-translation.md §4.4 / D6）。
+/// `protocol` 独占槽位并发实例池默认上限（12-protocol-translation.md 的「一个请求怎么被转换」一节）。
 pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
 /// `protocol` 独占槽位并发实例池宿主硬上限。
 pub const MAX_PROTOCOL_INSTANCES: usize = 128;
@@ -65,7 +65,7 @@ pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(300);
 /// 运行时配置（宿主硬上限；插件 `[limits]` 只能在这之内收窄或声明期望）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeConfig {
-    /// fuel 分片，默认 1 M（实测报告 M8）。
+    /// fuel 分片，默认 1 M。
     pub fuel_slice: u64,
     /// 分配/释放等运行时函数的 fuel 上限。
     pub runtime_fuel: u64,
@@ -80,9 +80,9 @@ pub struct RuntimeConfig {
     pub provider_call_timeout: Duration,
     /// `tools` 插件的默认单次调用超时（如生图/生视频同步与 20s 混合轮询，默认 60s，受 `max_call_timeout` 钳制）。
     pub tools_call_timeout: Duration,
-    /// 提前返回后的无进展超时（§5.6 第 4 条）。
+    /// 提前返回后的无进展超时（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
     pub stream_idle_timeout: Duration,
-    /// 默认线性内存上限（MiB，§3 默认 64）。
+    /// 默认线性内存上限（MiB，默认 64）。
     pub default_memory_mb: u32,
     /// 线性内存的宿主硬上限（MiB）。
     pub max_memory_mb: u32,
@@ -161,7 +161,7 @@ impl WasmRuntime {
             .compilation_mode(CompilationMode::LazyTranslation)
             .fuel_cost(CustomFuelCosts {
                 bytes_copied_per_fuel: 64,
-                // wasmi 2.0.5 在懒翻译时若剩余 fuel 低于翻译成本，compile_or_get_func_entry
+                // wasmi（版本以根 Cargo.toml 为准）在懒翻译时若剩余 fuel 低于翻译成本，compile_or_get_func_entry
                 // 会把 ResumableOutOfFuelError 包装成普通 Error 陷阱而不是可恢复的 OutOfFuel；
                 // 模块已在 Stage 3 完成校验，翻译成本不再从执行分片中扣除。
                 fuel_per_bytes_translated: 0,
@@ -179,7 +179,7 @@ impl WasmRuntime {
         &self.config
     }
 
-    /// 累计 `Module::new` 次数（性能不变量：同一插件只编译一次，05-e2e-testing.md §3.7）。
+    /// 累计 `Module::new` 次数（性能不变量：同一插件只编译一次，05-e2e-testing.md 的「性能基准」一节）。
     pub fn compiles(&self) -> u64 {
         self.compiles.load(Ordering::Relaxed)
     }
@@ -408,7 +408,7 @@ impl fmt::Debug for WasmPlugin {
 /// 一次导出调用的结果。
 ///
 /// 持有本次调用的句柄表：调用方从里面取走响应体（[`CallOutput::take_body`]）；
-/// 本对象析构即回收全部未取走的句柄（03-plugin-abi.md §3.2「防泄漏兜底」）。
+/// 本对象析构即回收全部未取走的句柄（03-plugin-abi.md 的「值的编码规则」一节：句柄只在当次导出调用内有效）。
 #[derive(Debug)]
 pub struct CallOutput {
     /// WIT 返回值的 JSON（含 `result` 信封）；无返回值时为 `None`。
@@ -584,9 +584,9 @@ impl WasmPlugin {
         }
     }
 
-    /// 调用一个导出：`interface` / `function` 为 WIT 名，`args` 为参数对象 JSON（§4）。
+    /// 调用一个导出：`interface` / `function` 为 WIT 名，`args` 为参数对象 JSON（03-plugin-abi.md 的「值的编码规则」一节）。
     ///
-    /// 调用在独立 tokio 任务里执行：提前返回（§5.6）时本函数先返回，插件在后台继续写管道；
+    /// 调用在独立 tokio 任务里执行：提前返回（见03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）时本函数先返回，插件在后台继续写管道；
     /// 调用方 drop 返回的 future 不会打断插件，插件由超时或下游关闭结束。
     pub async fn call(
         self: &Arc<Self>,
@@ -660,7 +660,7 @@ impl WasmPlugin {
             {
                 let mut table = lock(&task_bodies);
                 match &failed {
-                    // 提前返回之后陷阱：以 body-finish(err) 语义结束全部管道（§5.6 第 5 条）。
+                    // 提前返回之后陷阱：以 body-finish(err) 语义结束全部管道（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
                     Some(e) => {
                         let err = e.clone().into_plugin_error();
                         for w in table.writer_handles() {
@@ -676,14 +676,14 @@ impl WasmPlugin {
             data.pending = None;
             if failed.is_some() {
                 this.stats.traps.fetch_add(1, Ordering::Relaxed);
-                // 陷阱的实例直接丢弃（§5.5）。
+                // 陷阱的实例直接丢弃（03-plugin-abi.md 的「加载器的七个阶段」一节）。
             } else {
                 this.release(inst);
             }
             this.touch_used();
             drop(permit);
             // 先归还实例、释放许可，再交付结果：调用方恢复执行时，池状态已经确定。
-            // 提前返回的调用早在 §5.6 的 `return` 处交付过结果，这里 `early` 已为空。
+            // 提前返回的调用早在03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节的 `return` 处交付过结果，这里 `early` 已为空。
             if let Some(tx) = early.take() {
                 let _ = tx.send(result);
             }

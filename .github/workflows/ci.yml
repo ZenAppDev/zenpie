@@ -40,7 +40,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # 04-cicd-ota.md §3.6：无头 zenpie 官方多架构 Docker 镜像（GHCR 仓库名必须小写）
+  # docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：无头 zenpie 官方多架构 Docker 镜像（GHCR 仓库名必须小写）
   IMAGE: ghcr.io/zenappdev/zenpie
 
 jobs:
@@ -93,7 +93,7 @@ jobs:
 
   publishable:
     if: *pr-checks
-    # §8：四个「独立发版」的 1.x 契约 crate 必须能干净打包。
+    # docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节：四个「独立发版」的 1.x 契约 crate 必须能干净打包。
     # 一旦它们顺手 path 依赖了宿主实现，cargo package 会在 crates.io 索引里找不到包而失败。
     name: Contract Crates Package
     runs-on: ubuntu-latest
@@ -172,7 +172,7 @@ jobs:
           ZENPIE_PLUGINS_REPO: ${{ github.workspace }}/.zenpie-plugins
         run: cargo test -p zenpie-e2e
       - name: Wasm proxy perf smoke (E2E-PERF-001, quick)
-        # 共享 Runner 抖动大，只做冒烟与归档；验收数据以参考硬件上的完整采样为准（05-e2e-testing.md §3.7）
+        # 共享 Runner 抖动大，只做冒烟与归档；验收数据以参考硬件上的完整采样为准（docs/architecture/05-e2e-testing.md 的「性能基准」一节）
         if: runner.os == 'Linux'
         env:
           ZENPIE_BENCH_OUT: ${{ runner.temp }}/wasm-proxy-perf.json
@@ -402,7 +402,7 @@ jobs:
   release-image:
     needs: release-plan
     if: needs.release-plan.outputs.release == 'true'
-    # 04-cicd-ota.md §3.6：两种架构各在原生 Runner 上构建（不走 QEMU 模拟编译），
+    # docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：两种架构各在原生 Runner 上构建（不走 QEMU 模拟编译），
     # 只按摘要推送、不挂任何标签；Release 创建成功后才由 release-image-tags 挂上 vX.Y.Z
     name: Release Image (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}

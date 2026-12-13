@@ -8,26 +8,26 @@ created: 2026-12-10
 
 ## 背景
 
-此前将桌面端和无头网关拆为 `zenpie-desktop` 与 `zenpied` 两个二进制。这导致打包签名、Windows 自安装、双二进制 OTA 协调以及 `main.rs` 初始化逻辑重复维护，且用户需要记忆两套命令名。
+以前桌面端和无头网关是两个二进制：`zenpie-desktop` 和 `zenpied`。这样一来，打包签名、Windows 自安装、双二进制 OTA 协调和 `main.rs` 的初始化逻辑都要维护两遍，用户还要记两个命令名。
 
 ## 结论
 
-将全仓收敛为唯一二进制 `zenpie`，彻底移除 `zenpied` 和 `zenpie-desktop`（不保留兼容垫片），并从 `0.0.1` 重新起步（独立 `1.x` 契约 crate 保持不变）：
+全仓只剩一个二进制 `zenpie`。`zenpied` 和 `zenpie-desktop` 两个可执行文件已经删掉，不保留兼容垫片，版本从 `0.0.1` 重新起步（独立的 `1.x` 契约 crate 不变）。本地套接字和命名管道的端点名仍然叫 `zenpied`，见 [`crates/zenpie-x/src/ipc.rs`](../../crates/zenpie-x/src/ipc.rs)。
 
-1. **三 crate 分层**：`crates/zenpie-gateway`（零 C 纯库，并入 `CORE_ZERO_C_ROOTS`）、`crates/zenpie-desktop`（`#![forbid(unsafe_code)]` 纯库，守住 §8 边界）与 `crates/zenpie`（唯一 `[[bin]] name = "zenpie"`，默认启用 `gui`，支持 `--no-default-features` 无头构建）。
-2. **默认 CLI、`--gui` 启动桌面并拉起自身 `serve`**：命令行默认运行无头网关与 CLI 子命令；传入 `--gui`（或由 macOS `ZenPie.app` `ZENPIE_GUI=1`、Windows 快捷方式与资源管理器无参双击触发）打开桌面界面并调用 `std::env::current_exe()` 启动 `serve` 子进程。
-3. **桌面原生归档与 Linux 纯 Docker 发行**：macOS 和 Windows 发布含 GUI + CLI 的统一 `zenpie` 归档（macOS 另附 `.dmg`）；Linux 仅以 `--no-default-features` 构建并发布官方多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（`linux/amd64` + `linux/arm64`），不再分发原生 Linux `.tar.gz` 二进制包。
-4. **单二进制 OTA 闭环**：IPC `status` 返回网关 PID 供停服与替换前等待退出，`DesktopUpdater` 写入 `relaunch_args = ["--gui"]`，Windows 启用 GUI 子系统并在交互终端按需附着父控制台（`mcp` 与重定向管道除外）。
+1. **三个 crate 分层**：`crates/zenpie-gateway`（纯库，不编译 C 代码，在 `CORE_ZERO_C_ROOTS` 里）、`crates/zenpie-desktop`（纯库，`#![forbid(unsafe_code)]`）和 `crates/zenpie`（唯一的 `[[bin]] name = "zenpie"`，默认启用 `gui`，也支持 `--no-default-features` 做无头构建）。分层约束由 [`tests/deps/src/layers.rs`](../../tests/deps/src/layers.rs) 检查，桌面端与网关的分工见 [01-architecture.md](../architecture/01-architecture.md) 的「两个仓库怎么分工」。
+2. **默认跑 CLI，`--gui` 打开桌面并拉起自己的 `serve`**：命令行默认运行无头网关和 CLI 子命令。传 `--gui`（或由 macOS `ZenPie.app` 的 `ZENPIE_GUI=1`、Windows 快捷方式、资源管理器无参双击触发）时打开桌面界面，并用 `std::env::current_exe()` 启动一个 `serve` 子进程。
+3. **桌面端发原生归档，Linux 只发 Docker 镜像**：macOS 和 Windows 发布含 GUI 与 CLI 的统一 `zenpie` 归档（macOS 另附 `.dmg`）。Linux 只用 `--no-default-features` 构建，发布官方多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（`linux/amd64` + `linux/arm64`），不再分发原生 Linux `.tar.gz` 二进制包。
+4. **单二进制 OTA**：IPC `status` 返回网关 PID，桌面端等这个进程退出后再替换文件。`DesktopUpdater` 写 `relaunch_args = ["--gui"]`。Windows 版用 GUI 子系统，在交互终端里按需附着父控制台（`mcp` 和重定向管道除外）。
 
 ## 否决的方案
 
-- **保留 `zenpied` 薄垫片**：仍需维护双二进制打包、签名、自安装与 OTA；在 `0.0.1` 节点直接切清更彻底。
-- **默认无参启动 GUI**：在 SSH、服务器或脚本中直接运行 `zenpie` 会错误初始化图形栈。
-- **合并为单个 crate**：会破坏 `zenpie-desktop` 隔离红线与 `zenpie-gateway` 零 C 守门。
+- **保留 `zenpied` 兼容垫片**：两个二进制的打包、签名、自安装和 OTA 还是都要维护；在 `0.0.1` 这个节点一次删干净更省事。
+- **默认无参就启动 GUI**：在 SSH、服务器或脚本里直接运行 `zenpie` 会错误地初始化图形栈。
+- **合并成一个 crate**：会破坏 `zenpie-desktop` 的隔离约束和 `zenpie-gateway` 不编译 C 代码的检查。
 
 ## 重查条件
 
-当 macOS/Windows 分发要求桌面与网关使用不同签名身份，或两端需要彻底拆开发布节奏时，重新评估本决策。
+当 macOS 或 Windows 的分发要求桌面与网关用不同签名身份，或两端需要彻底拆开发布节奏时，重新评估本决策。
 
 ## 附录
 

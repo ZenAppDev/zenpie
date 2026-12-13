@@ -1,4 +1,4 @@
-//! 三平台统一标准目录 `~/.zenpie/`（09-persistence-and-caching.md §2）。
+//! 三平台统一标准目录 `~/.zenpie/`（docs/architecture/09-persistence-and-caching.md 的「目录分工」一节）。
 //!
 //! | 平台 | 默认根目录 |
 //! | --- | --- |
@@ -7,13 +7,13 @@
 //!
 //! 统一划分为 6 个职责分明的子目录：`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`。
 //! 设置 `ZENPIE_HOME=<dir>` 时全部目录收拢到该目录下（测试、便携模式与容器用），
-//! 这是 e2e 隔离真实用户目录的唯一入口（05-e2e-testing.md Layer B / C）。
+//! 这是 e2e 隔离真实用户目录的唯一入口（docs/architecture/05-e2e-testing.md 的「五层测试」一节）。
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// 一个实例的全部标准目录（09-persistence-and-caching.md §2.1）。
+/// 一个实例的全部标准目录（docs/architecture/09-persistence-and-caching.md 的「目录分工」一节）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dirs {
     /// 用户偏好与外部源清单（`config/`，纯明文配置，可备份迁移）。
@@ -86,12 +86,12 @@ impl Dirs {
         self.config.join("desktop.json")
     }
 
-    /// 全局受管指令规则正文：`<config>/AGENTS.md`（11 规范 §2.1）。
+    /// 全局受管指令规则正文：`<config>/AGENTS.md`（docs/architecture/11-cross-device-sync.md）。
     pub fn global_agents_md_path(&self) -> PathBuf {
         self.config.join("AGENTS.md")
     }
 
-    /// 可选额外 `AGENTS.md` 规则模板目录：`<config>/agents-md`（13 规范 §3.1）。
+    /// 可选额外 `AGENTS.md` 规则模板目录：`<config>/agents-md`（docs/architecture/11-cross-device-sync.md）。
     pub fn agents_md_dir(&self) -> PathBuf {
         self.config.join("agents-md")
     }
@@ -101,7 +101,7 @@ impl Dirs {
         self.config.join("update-prefs.json")
     }
 
-    /// 跨设备同步配置：`<config>/sync.toml`（11-cross-device-sync.md §8.1）。
+    /// 跨设备同步配置：`<config>/sync.toml`（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
     pub fn sync_config_path(&self) -> PathBuf {
         self.config.join("sync.toml")
     }
@@ -116,12 +116,12 @@ impl Dirs {
         self.config.join("profiles")
     }
 
-    /// 跨设备同步 Git 工作副本目录：`<data>/sync-repo`（13 规范 §2）。
+    /// 跨设备同步仓库目录：`<data>/sync-repo`（ADR-0025 之后宿主不再维护 Git 工作副本，目前无调用方）。
     pub fn sync_repo_dir(&self) -> PathBuf {
         self.data.join("sync-repo")
     }
 
-    /// 跨设备同步加密密钥文件（`0600`）：`<data>/sync.key`（13 规范 §4.1）。
+    /// 跨设备同步加密密钥文件（`0600`）：`<data>/sync.key`（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
     pub fn sync_key_path(&self) -> PathBuf {
         self.data.join("sync.key")
     }
@@ -131,17 +131,17 @@ impl Dirs {
         self.data.join("sync-git.token")
     }
 
-    /// 跨设备同步基线与冲突状态账本：`<state>/sync-state.json`（13 规范 §6.1）。
+    /// 跨设备同步基线与冲突状态账本：`<state>/sync-state.json`（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
     pub fn sync_state_path(&self) -> PathBuf {
         self.state.join("sync-state.json")
     }
 
-    /// 跨设备同步进程独占锁：`<runtime>/sync.lock`（13 规范 §2）。
+    /// 跨设备同步进程独占锁：`<runtime>/sync.lock`（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
     pub fn sync_lock_path(&self) -> PathBuf {
         self.runtime.join("sync.lock")
     }
 
-    /// 受控 `git` 注入的空钩子目录（防 RCE）：`<runtime>/empty-hooks`（13 规范 §7）。
+    /// 同步用的空钩子目录：`<runtime>/empty-hooks`（宿主已不再调用系统 `git`，见 ADR-0025；目前无调用方）。
     pub fn sync_empty_hooks_dir(&self) -> PathBuf {
         self.runtime.join("empty-hooks")
     }

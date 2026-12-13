@@ -1,4 +1,4 @@
-//! 端到端加密凭据协议（`enc:sync:v1:`，11-cross-device-sync.md §4）。
+//! 端到端加密凭据协议（`enc:sync:v1:`，docs/architecture/11-cross-device-sync.md 的「规则」一节）。
 //!
 //! 100% 复用工作区统一纯 Rust 密码学原语（[`crate::crypto`]，基于 `graviola` + `subtle`），
 //! 与各设备本机 `MasterKey` 物理隔离，支持强字段 AAD 绑定与“未变零 Diff”幂等导出。
@@ -18,9 +18,9 @@ use crate::crypto::{
     hkdf_sha256_32, hmac_sha256, random_bytes,
 };
 
-/// 密文前缀（13 规范 §4.2）。
+/// 密文前缀（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
 pub const SYNC_ENVELOPE_PREFIX: &str = "enc:sync:v1:";
-/// 恢复口令前缀（13 规范 §4.1）。
+/// 恢复口令前缀（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
 pub const SYNC_KEY_PREFIX: &str = "zp-sync-v1-";
 /// `secrets/secrets.enc.json` 格式版本。
 pub const SECRETS_ENVELOPE_SCHEMA_VERSION: u32 = 1;
@@ -144,7 +144,7 @@ impl SyncKey {
         hkdf_sha256_32(Some(HKDF_SALT), &self.0, info)
     }
 
-    /// 计算不可逆密钥指纹：`hex(HMAC-SHA256(fp_key, "zenpie-sync-v1"))[0..16]`（13 规范 §4.1）。
+    /// 计算不可逆密钥指纹：`hex(HMAC-SHA256(fp_key, "zenpie-sync-v1"))[0..16]`（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
     pub fn fingerprint(&self) -> String {
         let fp_key = self.derive_subkey(FP_KEY_INFO);
         let tag = hmac_sha256(&fp_key, FP_MSG);
@@ -212,7 +212,7 @@ impl SyncKey {
         })
     }
 
-    /// 未变零 Diff 加密（13 规范 §4.2）：若仓库内已有同路径密文且常量时间比对明文未变化，
+    /// 未变零 Diff 加密（docs/architecture/11-cross-device-sync.md 的「规则」一节）：若仓库内已有同路径密文且常量时间比对明文未变化，
     /// 原样保留旧密文（0 行 Git Diff）；否则用新随机 nonce 重加密。
     pub fn seal_entry_idempotent(
         &self,
@@ -231,7 +231,7 @@ impl SyncKey {
     }
 }
 
-/// `secrets/secrets.enc.json` 规范信封结构（13 规范 §4.2）。
+/// `secrets/secrets.enc.json` 规范信封结构（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretsEnvelope {
     /// 格式版本（固定 1）。

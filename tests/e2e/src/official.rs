@@ -1,4 +1,4 @@
-//! 官方插件夹具：从插件仓 `ZenAppDev/zenpie-plugins` 现场编译（05-e2e-testing.md §5.2）。
+//! 官方插件夹具：从插件仓 `ZenAppDev/zenpie-plugins` 现场编译（docs/architecture/05-e2e-testing.md）。
 //!
 //! 插件仓路径取 `ZENPIE_PLUGINS_REPO`，缺省为主仓旁边的 `../zenpie-plugins`（CI 会检出到这里）。
 //! 编译时把 SDK 依赖 patch 到当前主仓源码，保证测的是「当前 SDK + 当前插件」的组合。

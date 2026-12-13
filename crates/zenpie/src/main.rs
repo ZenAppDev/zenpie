@@ -230,7 +230,7 @@ fn detect_implicit_gui() -> bool {
 }
 
 fn main() -> ExitCode {
-    // 04-cicd-ota.md §5.5.4 第 1 步：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
+    // docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
     match zenpie_x::ota::replace::parse_apply_args_os(std::env::args_os()) {
         Ok(Some(apply)) => {
             #[cfg(windows)]

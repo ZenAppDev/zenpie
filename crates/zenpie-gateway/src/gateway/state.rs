@@ -129,7 +129,7 @@ impl zenpie_host::wasm::HostGrants for ConfigGrants {
     }
 }
 
-/// `state/keypool-health.json` 文件结构（绝不含任何明文凭据，11 规范 §3.2）。
+/// `state/keypool-health.json` 文件结构（绝不含任何明文凭据，09-persistence-and-caching.md）。
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct KeypoolHealthFile {
     #[serde(default)]
@@ -290,11 +290,11 @@ pub struct Shared {
     pub(crate) bus: Arc<SlotBus>,
     pub(crate) keypools: Arc<HostKeyPools>,
     pub(crate) peers: Arc<super::federation::PeerManager>,
-    /// 跨节点请求追踪环形缓冲（08 规范 §6.2）。
+    /// 跨节点请求追踪环形缓冲（06-multi-instance-federation.md）。
     pub(crate) traces: super::trace::TraceStore,
-    /// 中间件洋葱拦截链与异步只读观察者执行管线（12 规范）。
+    /// 中间件洋葱拦截链与异步只读观察者执行管线（10-middleware-and-observer.md）。
     pub(crate) pipeline: super::pipeline::PipelineManager,
-    /// 独占 `protocol` 协议转换槽位协调器与动态协议端点路由表（14 规范）。
+    /// 独占 `protocol` 协议转换槽位协调器与动态协议端点路由表（12-protocol-translation.md）。
     pub(crate) protocol: super::protocol::ProtocolManager,
     /// 供应商配额 60 秒服务端 TTL 缓存与 Single-Flight 去重器。
     pub(crate) quota_cache: super::admin::ProviderQuotaCache,
@@ -319,7 +319,7 @@ pub struct Shared {
     pub(crate) http_policy: HttpPolicy,
     /// Per-`(provider_id, model)` HTTP 400 effort-refusal clamp cache (Magpie Tier 4 pattern).
     pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
-    /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（11 规范 §4.1 / §4.3）。
+    /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（09-persistence-and-caching.md 的「缓存怎么刷新」一节 / ）。
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
     /// Bounded host-verified MCP Registry preview cache for TOCTOU-free confirm (max 64 entries).
     pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
@@ -552,7 +552,7 @@ impl Shared {
                 }
             }));
         }
-        // 将 KeyPool 健康回报桥接到观察者总线的 keypool.outcome 标准事件（12 规范 §4.3）
+        // 将 KeyPool 健康回报桥接到观察者总线的 keypool.outcome 标准事件（10-middleware-and-observer.md）
         let weak = Arc::downgrade(&shared);
         shared
             .keypools
@@ -735,7 +735,7 @@ impl Shared {
             })
     }
 
-    /// 启动期按配置初始化全部 KeyPool，并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（11 规范 §3.2）。
+    /// 启动期按配置初始化全部 KeyPool，并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（09-persistence-and-caching.md）。
     pub(crate) fn init_keypools(&self) -> Result<(), GatewayError> {
         let cfg = self.config();
         for (plugin, pools) in &cfg.keypools {
@@ -865,7 +865,7 @@ impl Shared {
         }
     }
 
-    /// KeyPool 健康状态 1s 防抖后台落盘循环（11 规范 §3.2）。
+    /// KeyPool 健康状态 1s 防抖后台落盘循环（09-persistence-and-caching.md）。
     pub(crate) async fn run_keypool_health_flusher(
         self: Arc<Self>,
         mut shutdown: watch::Receiver<bool>,

@@ -1,4 +1,4 @@
-//! 能力槽位总线的验收测试（03-plugin-abi.md §2.1、§2.2，01-architecture.md §9）。
+//! 能力槽位总线的验收测试（03-plugin-abi.md 的「槽位与跨插件调用」一节）。
 
 use std::future::Future;
 use std::sync::Arc;

@@ -8,7 +8,7 @@ rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
-# §8：独立发版，插件作者与社区直接依赖 crates.io 上的版本
+# 独立发版，插件作者与社区直接依赖 crates.io 上的版本（见 docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节、tests/deps/src/layers.rs）
 publish = true
 
 [features]

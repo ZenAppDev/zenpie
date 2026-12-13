@@ -1,5 +1,5 @@
 #![cfg_attr(test, recursion_limit = "1024")]
-//! ZenPie Desktop 库：CPUI 即时模式外壳（01-architecture.md §4，02-layout.md）。
+//! ZenPie Desktop 库：CPUI 即时模式外壳（01-architecture.md、02-layout.md）。
 //!
 //! - [`tokens`]：视觉 Token（纯数据）；
 //! - [`shell`]：App Shell 导航与模板映射（纯 Rust，可无头测试）；

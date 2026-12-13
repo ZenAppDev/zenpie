@@ -1,30 +1,30 @@
-# ZenPie 技能库（`skills-hub`）架构规范
+# 技能库
 
-> 定位：记录核心组件 `skills` 槽位（官方插件 `core/skills-hub`）与桌面端内嵌 `zenpie-agent` 薄宿主安全原语（只读 `$ZENPIE_SKILLS/**`、固定 40 位 commit SHA 直连审阅、`skills-lock.json` 与 `SyncExecutor`）的职责边界及本地编辑扩展契约（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[07-mcp-hub.md](07-mcp-hub.md)、[09-persistence-and-caching.md](09-persistence-and-caching.md)。
+## 这篇讲什么
 
----
+技能是写给 AI 看的指令文件（`SKILL.md`）。技能库负责把远端仓库里的技能装进本机、分配给你在用的 AI 工具，并同步到各工具的配置里。这篇讲插件和宿主各做什么、技能存在哪、装和同步时要守什么规则。
 
-## 1. 宿主安全边界与已落地实现
+## 宿主与 skills-hub 插件的分工
 
-- **纯插件 `skills-hub` + `zenpie-agent` 固定提交安全审阅**：`core/skills-hub` 负责按 AI 工具过滤的轻索引、静态文件聚合、按需渐进披露，以及精选推荐元数据（`catalogs/skills-curated.json`、`skills-curated-meta`、`skills-capabilities` 主题表）、`skills.sh` 搜索与 GitHub 仓库目录树发现。宿主与桌面端不再硬编码精选技能目录或主题规则，也不硬编码 `"skills-hub"` 插件 ID，统一动态解析活跃或已配置的 `Slot::Skills` 插件。`skills-hub` 不申请 `raw.githubusercontent.com` 权限：发现元数据交回宿主后，由 [`crates/zenpie-agent/src/skills_discovery.rs`](../../crates/zenpie-agent/src/skills_discovery.rs) 按固定 40 位 commit SHA 下载原始文件，完成 frontmatter 解析与静态风险扫描，经用户确认后写入 `~/.zenpie/data/skills/` 与 `skills-lock.json`，再经只读虚拟根 `$ZENPIE_SKILLS/**` 暴露给插件。无头/Docker `zenpie serve` 不运行 `skills` 槽位，不触碰本地文件。
-- **POSIX 相对路径与远端/本地物理隔离**：技能路径统一归一化为 POSIX 相对路径（拒绝绝对路径、反斜杠与 `..` 穿越）并惰性按需读取；远端锁定技能（`origin: "remote"`，目录 `<id>`，登记于 `skills-lock.json`）与本机自建技能（`origin: "local"`，目录 `local/<id>`）物理隔离，远端安装不得覆盖本机技能；`~/.zenpie/data/agent-settings.json` 仅保存分配元数据与相对路径，绝不内联保存技能正文。
-- **页内发现黄页与多技能仓库聚合（对齐 [02-layout.md](02-layout.md)）**：桌面端 `技能库` 页顶栏提供 **`已添加与分配 | 发现黄页`** 切换：
-  - `已添加与分配` 采用全宽二维矩阵按已装 AI 编程工具勾选启用状态与「常驻 / 按需」模式，内置「本机全局技能」扫描（聚合多工具目录、清理失效符号链接与无效本机空目录、一键挪入共管或仅复制，见 [`crates/zenpie-agent/src/skills_external.rs`](../../crates/zenpie-agent/src/skills_external.rs)），点击行在右侧详情面板预览渲染后的 `SKILL.md` 与锁定的 commit SHA。
-  - `发现黄页`（[`crates/zenpie-desktop/src/ui/matrix/skills_directory.rs`](../../crates/zenpie-desktop/src/ui/matrix/skills_directory.rs)）合并本地精选目录浏览、关键词检索与 `owner/repo` / GitHub 仓库地址直查，同一仓库下的多技能折叠为单张仓库卡片（`选择技能 (N)…`），批量勾选并审阅安全扫描结果后入库；可管理的远程服务器技能同步通过 `/api/v1/skills*` 直管。
-- **零自动执行与手改优先**：ZenPie 永不自动运行技能包内的 `scripts/`；同步落盘检测到外部手改导致 SHA-256 漂移时立即暂停交由用户决定保留或覆盖；解绑或卸载仅清理由锁文件登记的受管项，不误删用户手写同名技能。
+- 索引、聚合、搜索、按需给 AI 看，都在插件 `core/skills-hub` 里做。
+- 宿主（桌面端内嵌的 `zenpie-agent`）负责下载和落盘：按固定的 commit 下载原始文件，做风险扫描，经用户确认后写进 `~/.zenpie/data/skills/` 和 `skills-lock.json`，再通过只读的 `$ZENPIE_SKILLS` 虚拟根交给插件读。相关代码见 [`crates/zenpie-agent/src/skills_discovery.rs`](../../crates/zenpie-agent/src/skills_discovery.rs) 和 [`crates/zenpie-agent/src/skills_library.rs`](../../crates/zenpie-agent/src/skills_library.rs)。
+- 插件不申请 `raw.githubusercontent.com` 的访问权限，技能正文都由宿主直连抓取。
+- 无头 `zenpie serve` 不运行 skills 槽位，也不会去改 `~/.claude` 这类 AI 工具目录。网关自己有 `/api/v1/skills` 接口，只管理它数据目录下的技能，见 [`crates/zenpie-gateway/src/gateway/remote_agent.rs`](../../crates/zenpie-gateway/src/gateway/remote_agent.rs)。
 
----
+## 技能放在哪
 
-## 2. 未落地路线图（规划中）
+- 远端安装的技能和本机自建的技能分开放：远端的目录名就是技能 id，本机自建的放在 `local/<id>` 下，远端安装不会覆盖本机的同名技能。
+- 技能路径都是相对 `<data>/skills/` 的路径。绝对路径、盘符、反斜杠和 `..` 都会被拒绝。
+- `agent-settings.json` 只存分配信息和路径，不存技能正文。
 
-下面三件事都还没实现，代码里没有对应入口；它们与 §1 的现行契约分开，不要当成已有能力引用。
+## 发现与安装
 
-1. **自定义目录选择与可视化新建**：在已落地的多工具全局技能自动扫描与一键挪入共管（`skills_external.rs`）之外，后续支持通过系统文件夹选择器纳管任意自定义 `SKILL.md` 目录（`link` / `copy`），以及在表单中直接新建/编辑 `local/<id>` 技能。
-2. **放置范围冲突保护与跨平台链接**：
-   - `global_agents`（落盘至 `~/.agents/skills/<id>/`）与 `per_agent`（落盘至单个 AI 工具专属目录）：当某个支持 `.agents/skills/` 的工具将该技能设为关闭时，界面自动提示切换为 `per_agent` 防止绕过隐藏。
-   - `link` 模式在 macOS/Linux 使用同卷 `symlink`、在 Windows 优先使用免管理员提权的 **NTFS Junction**（失败时自动降级为带 SHA-256 登记的 `copy` 受管副本）。
-3. **单技能更新 Diff 与本机 CLI**：比对远端最新 commit SHA 与 `skills-lock.json`，展示 `SKILL.md` / `scripts/` 行级 Diff 与安全复查后原子更新并保留上一版回滚快照；后续配套提供 `zenpie skills` 本机子命令（未经 `--review` 确认不写盘）。
+- 技能库页顶栏在「已添加」和「技能市场」之间切换，见 [`crates/zenpie-desktop/src/ui/matrix.rs`](../../crates/zenpie-desktop/src/ui/matrix.rs)。
+- 「技能市场」能浏览精选推荐目录、按关键词检索，也能直接输入 `owner/repo` 或 GitHub 仓库地址去查。同一个仓库里的多个技能折成一张仓库卡片，勾选后一起审阅安装，见 [`crates/zenpie-desktop/src/ui/matrix/skills_directory.rs`](../../crates/zenpie-desktop/src/ui/matrix/skills_directory.rs)。
+- 本机已有的全局技能可以扫出来，一键改成由 ZenPie 管理，或只复制一份，同时清理失效的符号链接，见 [`crates/zenpie-agent/src/skills_external.rs`](../../crates/zenpie-agent/src/skills_external.rs)。
 
----
+## 同步到 AI 工具时的规则
 
+- 永远不自动运行技能包里的 `scripts/`。
+- 发现用户手改过（内容哈希变了）就暂停，让用户决定保留哪个版本。
+- 删除技能只动 ZenPie 自己管理的目录和 `skills-lock.json` 里的登记，AI 工具目录里用户自己写的技能不会被删。

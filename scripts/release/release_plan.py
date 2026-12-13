@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Stage 1 `release-plan`（04-cicd-ota.md §3.1–§3.3）。
+"""Stage 1 `release-plan`（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）。
 
 1. 扫描 `before..HEAD` 的提交主题，没有 `[release]` 就静默结束（`release=false`）；
 2. 防重跑：HEAD 已被稳定 Tag 指向，或某个稳定 Tag 指向的 `chore(release): bump to X.Y.Z` 提交的唯一父提交就是 HEAD；
-3. 已占版本 = 远端 Git Tags ∪ GitHub Releases；按 §3.2 仲裁空闲版本；
+3. 已占版本 = 远端 Git Tags ∪ GitHub Releases；按 releaselib.py `choose_version` 的规则仲裁空闲版本；
 4. 手工预备的 bump 提交（版本空闲且不低于最高标签）直接复用；
 5. 否则在内存里改写 Cargo.toml / Cargo.lock / CHANGELOG.md，全部校验通过后落盘、提交，
    推到临时引用 `refs/heads/ci/release-<version>-<run_id>`，**绝不动 main**。
@@ -224,7 +224,7 @@ def plan(
         version = fmt_release_version(target_base, next_rc)
 
     date = today or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    # 先在内存里完成三份改写与校验，全部通过才落盘（§3.2.3）
+    # 先在内存里完成三份改写与校验，全部通过才落盘
     new_changelog = promote_changelog(changelog, version, date, prev or None)
     new_toml = rewrite_cargo_toml(cargo_toml, version)
     new_lock = rewrite_cargo_lock(git(["show", f"{head}:Cargo.lock"], cwd=cwd), version, ws_raw)

@@ -19,7 +19,7 @@ use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
 use super::CatalogPluginRow;
 
-/// 单个插件 `icon.svg` 体积硬上限（32 KiB，与 `03-plugin-abi.md` §6.1 对齐）。
+/// 单个插件 `icon.svg` 体积硬上限（32 KiB，与 `03-plugin-abi.md`  对齐）。
 pub const MAX_PLUGIN_ICON_BYTES: usize = 32 * 1024;
 const ICON_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const ICON_FETCH_CONCURRENCY: usize = 6;

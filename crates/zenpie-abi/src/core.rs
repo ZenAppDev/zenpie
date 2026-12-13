@@ -1,31 +1,31 @@
-//! Core Wasm ABI 常量表（[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) §4）。
+//! Core Wasm ABI 常量表（[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) 的「导入与导出的命名」一节）。
 //!
-//! 规范 §8 第 2 条：「由 WIT 机械推导每个函数的 Core 名称与签名，生成常量表，
-//! 宿主链接器与 SDK 宏都只读这张表」。这里就是那张表：
+//! 做法：由 WIT 机械推导每个函数的 Core 名称与签名，生成常量表，
+//! 宿主链接器与 SDK 宏都只读这张表。这里就是那张表：
 //!
 //! - 宿主（`zenpie-host`）按 [`HOST_IMPORTS`] / [`LOCAL_PROBE_IMPORTS`] / [`ABI_IMPORTS`] 注册导入，
 //!   按 [`WORLDS`] 核验插件导出；
 //! - SDK（`zenpie-plugin`）按同一张表生成导入声明与导出名。
 //!
 //! 表本身是手写的常量，**与 WIT 的一致性由 `tests/core_table.rs` 用 `wit-parser` 逐函数核对**：
-//! WIT 新增、删除或改签名而表没跟上，测试立即失败（§8 第 1、2 条）。
+//! WIT 新增、删除或改签名而表没跟上，测试立即失败（见 03-plugin-abi.md 的「导入与导出的命名」一节）。
 
-/// 本规范版本（`zenpie:abi` 自定义段里的 `abi` 字段，§2）。
+/// 本规范版本（`zenpie:abi` 自定义段里的 `abi` 字段，见 03-plugin-abi.md 的「ABI 版本」一节）。
 ///
-/// `1.0` 起按 SemVer 演进（03-plugin-abi.md §8.1、ADR-0006、ADR-0010）：次版本只允许 WIT 新增可选接口/方法与
+/// `1.0` 起按 SemVer 演进（03-plugin-abi.md 的「ABI 版本」一节、ADR-0006、ADR-0010）：次版本只允许 WIT 新增可选接口/方法与
 /// record 尾部可选字段，删改已有签名必须升主版本。
 pub const ABI_VERSION: &str = "1.1";
 
-/// 对应的 WIT 包标识（§2 的 `wit` 字段）。
+/// 对应的 WIT 包标识（`zenpie:abi` 自定义段的 `wit` 字段，见 03-plugin-abi.md 的「ABI 版本」一节）。
 pub const WIT_PACKAGE: &str = "zenpie:plugin@1.1.0";
 
-/// WIT 包版本，拼进 Core 模块名（§3）。
+/// WIT 包版本，拼进 Core 模块名（见 03-plugin-abi.md 的「导入与导出的命名」一节）。
 pub const WIT_VERSION: &str = "1.1.0";
 
-/// 自定义段名（§2）。
+/// 自定义段名（见 03-plugin-abi.md 的「ABI 版本」一节）。
 pub const CUSTOM_SECTION: &str = "zenpie:abi";
 
-/// ABI 运行时导入模块（§3，不在 WIT 内）：`take` 与 `return`。
+/// ABI 运行时导入模块（03-plugin-abi.md 的「导入与导出的命名」一节，不在 WIT 内）：`take` 与 `return`。
 pub const ABI_MODULE: &str = "zenpie:abi@1.1";
 
 /// 宿主导入模块：`zenpie:plugin/host@1.1.0`。
@@ -34,7 +34,7 @@ pub const HOST_MODULE: &str = "zenpie:plugin/host@1.1.0";
 /// 本地只读探测导入模块：`zenpie:plugin/host-local-probe@1.1.0`（仅 `local-base` 系列 world）。
 pub const LOCAL_PROBE_MODULE: &str = "zenpie:plugin/host-local-probe@1.1.0";
 
-/// 宿主兼容的一个 ABI 版本：同一张函数表在 Core 层的全部命名（`03-plugin-abi.md` §8.1）。
+/// 宿主兼容的一个 ABI 版本：同一张函数表在 Core 层的全部命名（`03-plugin-abi.md` 的「ABI 版本」一节）。
 ///
 /// 同主版本下的 `1.x` 次版本复用同一套基础函数表与 JSON 编码，仅模块名与导出名里的版本号不同，
 /// 因此宿主把同一套导入实现按代别名挂载即可兼容同主版本下的多个次版本。
@@ -55,7 +55,7 @@ pub struct AbiGeneration {
 }
 
 impl AbiGeneration {
-    /// 导出名：`zenpie:plugin/<interface>@<version>#<function>`（§3）。
+    /// 导出名：`zenpie:plugin/<interface>@<version>#<function>`（见 03-plugin-abi.md 的「导入与导出的命名」一节）。
     pub fn export_name(&self, interface: &str, function: &str) -> String {
         format!("zenpie:plugin/{interface}@{}#{function}", self.wit_version)
     }
@@ -109,30 +109,30 @@ pub const GENERATIONS: &[AbiGeneration] = &[CURRENT, LEGACY_1_0];
 
 /// 按 `zenpie:abi` 段的 `abi` / `wit` 字段找到对应的代（两者都精确匹配）。
 ///
-/// WIT 包版本拼在导入模块名里（§3），所以每一代都要显式登记：将来的 `1.1` 宿主会把
-/// `1.0` 也列进 [`GENERATIONS`]，旧插件照常加载，这正是 SemVer 次版本兼容的落地方式。
+/// WIT 包版本拼在导入模块名里（见 03-plugin-abi.md 的「导入与导出的命名」一节），所以每一代都要显式登记：
+/// `1.1` 宿主把 `1.0` 也列进 [`GENERATIONS`]，旧插件照常加载，这正是 SemVer 次版本兼容的落地方式。
 pub fn generation(abi: &str, wit: &str) -> Option<&'static AbiGeneration> {
     GENERATIONS
         .iter()
         .find(|g| g.abi == abi && g.wit_package == wit)
 }
 
-/// 必须导出的线性内存名（§1）。
+/// 必须导出的线性内存名（见 03-plugin-abi.md 的「加载器的七个阶段」一节）。
 pub const EXPORT_MEMORY: &str = "memory";
 
-/// 必须导出的分配函数名（§1）：`(size: i32, align: i32) -> i32`。
+/// 必须导出的分配函数名（见 03-plugin-abi.md 的「加载器的七个阶段」一节）：`(size: i32, align: i32) -> i32`。
 pub const EXPORT_ALLOC: &str = "zenpie_alloc";
 
-/// 必须导出的释放函数名（§1）：`(ptr: i32, size: i32, align: i32)`。
+/// 必须导出的释放函数名（见 03-plugin-abi.md 的「加载器的七个阶段」一节）：`(ptr: i32, size: i32, align: i32)`。
 pub const EXPORT_FREE: &str = "zenpie_free";
 
-/// 数据面 i64 状态字里的「空」（§5.3 的 `NONE`）。
+/// 数据面 i64 状态字里的「空」（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 pub const STATUS_NONE: i64 = i64::MIN;
 
-/// 单条控制面消息的默认上限（§4）：16 MiB。
+/// 单条控制面消息的默认上限：16 MiB。
 pub const MAX_MESSAGE_BYTES: usize = 16 << 20;
 
-/// Core Wasm 值类型。规范只用到 `i32` 与 `i64`（§5）。
+/// Core Wasm 值类型。规范只用到 `i32` 与 `i64`（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CoreType {
     /// `i32`
@@ -152,7 +152,7 @@ pub struct CoreSig {
 
 use CoreType::{I32, I64};
 
-/// JSON 约定（§5.1 / §5.2）：`(ptr: i32, len: i32) -> i64`。
+/// JSON 约定（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）：`(ptr: i32, len: i32) -> i64`。
 pub const SIG_JSON: CoreSig = CoreSig {
     params: &[I32, I32],
     results: &[I64],
@@ -190,11 +190,11 @@ pub struct CoreFn {
 /// 调用约定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Convention {
-    /// 默认 JSON 约定（§5.1 / §5.2）。
+    /// 默认 JSON 约定（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
     Json,
-    /// 数据面原始字节约定（§5.3），签名逐函数查表。
+    /// 数据面原始字节约定（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节），签名逐函数查表。
     RawBytes,
-    /// ABI 运行时（§5.2 `take`、§5.6 `return`）。
+    /// ABI 运行时（`take` 与 `return`，见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
     Runtime,
 }
 
@@ -267,7 +267,7 @@ pub const ABI_IMPORTS: &[CoreFn] = &[
 pub struct ExportInterface {
     /// WIT 接口名。
     pub name: &'static str,
-    /// 函数名（全部走 JSON 约定，§5.1）。
+    /// 函数名（全部走 JSON 约定，见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
     pub functions: &'static [&'static str],
 }
 
@@ -430,7 +430,7 @@ pub fn slot_interface(slot: &str) -> Option<&'static ExportInterface> {
     world_for_slot(slot).and_then(|w| w.exports.iter().find(|i| i.name != UI_DECL.name))
 }
 
-/// 当前代的导出名：`zenpie:plugin/<interface>@<version>#<function>`（§3）。
+/// 当前代的导出名：`zenpie:plugin/<interface>@<version>#<function>`（见 03-plugin-abi.md 的「导入与导出的命名」一节）。
 pub fn export_name(interface: &str, function: &str) -> String {
     CURRENT.export_name(interface, function)
 }
@@ -443,12 +443,12 @@ pub fn parse_export_name(name: &str) -> Option<(&str, &str)> {
     (version == WIT_VERSION).then_some((iface, function))
 }
 
-/// 按导入模块与字段名查当前代的表（宿主链接期校验用，§7 第 2 条）。
+/// 按导入模块与字段名查当前代的表（宿主链接期校验用，见 03-plugin-abi.md 的「加载器的七个阶段」一节）。
 pub fn import(module: &str, name: &str) -> Option<&'static CoreFn> {
     CURRENT.import(module, name)
 }
 
-/// `zenpie:abi` 自定义段的载荷（§2）。
+/// `zenpie:abi` 自定义段的载荷（见 03-plugin-abi.md 的「ABI 版本」一节）。
 ///
 /// 手写最小 JSON 解析会引入歧义；这里只定义字段，解析交给调用方的 JSON 库。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,7 +463,7 @@ pub struct AbiSection {
     pub sdk: String,
 }
 
-/// 把返回值打包成 i64：高 32 位指针、低 32 位长度（§5.1）。
+/// 把返回值打包成 i64：高 32 位指针、低 32 位长度（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 pub const fn pack_ptr_len(ptr: u32, len: u32) -> i64 {
     (((ptr as u64) << 32) | len as u64) as i64
 }

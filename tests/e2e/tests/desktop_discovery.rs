@@ -1,6 +1,6 @@
 //! Layer C（`zenpie-desktop`，无头）：桌面端插件中心索引自发现、原生权限 Diff 审批弹窗、
 //! 网关 `zenpie` 与本机 `zenpie-agent` 双宿主不断流热更新与一键回退
-//! （05-plugin-discovery-update.md §6–§7、05-e2e-testing.md §2.4 `E2E-DISCOVERY-002`）。
+//! （docs/architecture/03-plugin-abi.md 的「插件包与清单」与「加载器的七个阶段」两节、用例 `E2E-DISCOVERY-002`）。
 //!
 //! 全部对接本地 HTTPS Fake Registry（测试 CA 签发）：零公网、零宿主机真实目录触碰。
 
