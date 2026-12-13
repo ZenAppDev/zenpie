@@ -33,6 +33,7 @@ use crate::ui::state::LiveMatrix;
 #[derive(Clone, PartialEq)]
 pub(super) struct PluginTabSnapshot {
     pub(super) plugin_id: String,
+    pub(super) active_provider_id: String,
     pub(super) plugin_version: String,
     pub(super) manifest_allow_hosts: Vec<String>,
     pub(super) supports_custom_instances: bool,
@@ -532,7 +533,9 @@ impl ProviderPluginTabState {
                                                 self.notice = Some("正在诊断接口连通性…".into());
                                                 let _ = tx.send(Command::RefreshProviderModels {
                                                     plugin_id: Some(snap.plugin_id.clone()),
-                                                    provider_id: None,
+                                                    provider_id: Some(
+                                                        snap.active_provider_id.clone(),
+                                                    ),
                                                     sync_routes: true,
                                                 });
                                             }
@@ -541,7 +544,7 @@ impl ProviderPluginTabState {
                                             self.notice = Some("已发起模型列表同步…".into());
                                             let _ = tx.send(Command::RefreshProviderModels {
                                                 plugin_id: Some(snap.plugin_id.clone()),
-                                                provider_id: None,
+                                                provider_id: Some(snap.active_provider_id.clone()),
                                                 sync_routes: true,
                                             });
                                         }
@@ -678,6 +681,7 @@ pub(super) fn build_plugin_tab_snapshot(
     shell: &ShellView,
     live: &LiveMatrix,
     group: &ProviderBrandGroup,
+    active_provider_id: &str,
 ) -> PluginTabSnapshot {
     let installed_row = live_installed_plugins(live)
         .iter()
@@ -703,6 +707,7 @@ pub(super) fn build_plugin_tab_snapshot(
         .any(|v| v.cap.supports_custom_instances);
     PluginTabSnapshot {
         plugin_id: group.plugin_id.clone(),
+        active_provider_id: active_provider_id.to_string(),
         plugin_version,
         manifest_allow_hosts,
         supports_custom_instances,

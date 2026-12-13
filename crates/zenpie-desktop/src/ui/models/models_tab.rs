@@ -275,9 +275,9 @@ impl ProviderModelsTabState {
                                     .outline()
                                     .icon_only()
                                     .tooltip(if snap.refreshing {
-                                        "刷新中…"
+                                        "正在刷新当前供应商模型列表…"
                                     } else {
-                                        "刷新模型列表"
+                                        "刷新当前供应商模型列表"
                                     })
                                     .disabled(snap.refreshing)
                                     .clicked()

@@ -314,7 +314,7 @@ impl ShellView {
                 ProviderDetailTab::PluginConfig => (
                     None,
                     None,
-                    Some(build_plugin_tab_snapshot(self, live, group)),
+                    Some(build_plugin_tab_snapshot(self, live, group, active_pid)),
                 ),
             }
         });

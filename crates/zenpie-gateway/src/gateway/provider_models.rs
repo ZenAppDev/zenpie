@@ -116,7 +116,7 @@ pub(crate) async fn refresh_models(
             s,
             &store.catalog_refresh_flight,
             now,
-            filter.force,
+            filter.force && !explicit_target,
         ),
     );
     let mut tasks = Vec::new();
@@ -231,7 +231,7 @@ pub(crate) async fn refresh_models(
 
     futures_util::future::join_all(tasks).await;
 
-    if catalog_refreshed {
+    if catalog_refreshed && !explicit_target {
         let mut cached = store.cached_entries_for_enrichment(&active_set, &refreshed_keys);
         if !cached.is_empty() {
             let mut batch: Vec<catalog_plugin::EnrichRequest<'_>> = cached
