@@ -138,6 +138,9 @@ pub struct LocalPlugin {
     pub can_rollback: bool,
     /// 声明的能力（权限审批与插件详情展示用）。
     pub capabilities: Value,
+    /// 插件自带的 SVG 图标源码（经安全校验，<= 32 KiB，不含脚本与外链）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
     /// 状态。
     #[serde(flatten)]
     pub state: LocalState,
@@ -200,6 +203,7 @@ pub(super) struct Record {
     pub(super) rejected_source: Option<String>,
     pub(super) dir: PathBuf,
     pub(super) state: LocalState,
+    pub(super) icon_svg: Option<String>,
 }
 
 fn derive_dirs(data_dir: PathBuf) -> Dirs {

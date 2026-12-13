@@ -13,7 +13,7 @@ use super::inspector::{
     native_settings_page,
 };
 use super::search::record_debug_bounds;
-use super::{friendly_plugin_status, plugin_inspector_scroll_id};
+use super::{friendly_plugin_status, plugin_icon_tile, plugin_inspector_scroll_id};
 use crate::pages::Status;
 use crate::plugins::{PluginHost, RemoveConfirmModel, format_capability_summary};
 use crate::session::Command;
@@ -474,6 +474,12 @@ impl PluginInspectorState {
         let has_unsaved_schema = has_schema_fields && self.has_unsaved_schema_changes();
         let show_generic_action_result = self.latest_action_result.is_some();
 
+        let icon_svg = shell
+            .live
+            .as_ref()
+            .and_then(|l| l.plugin_icon_svg(&self.row.id))
+            .map(str::to_string);
+
         ui.column().fill().overflow_hidden().children(|ui| {
             // Header
             ui.row()
@@ -484,26 +490,36 @@ impl PluginInspectorState {
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            label(ui, type_scale::GROUP, p.text_primary, &display_name).truncate();
-                            status_pill(ui, &p, st, status_label);
-                        });
-                        mono_text(
+                    ui.row().w_fill().items_start().gap(12.0).children(|ui| {
+                        plugin_icon_tile(
                             ui,
-                            p.text_secondary,
-                            format!(
-                                "{} · v{} · {}",
-                                self.row.id,
-                                self.row.version,
-                                PluginCategory::slot_label(&self.row.slots)
-                            ),
-                        )
-                        .truncate();
-                        if !self.description.trim().is_empty() {
-                            label(ui, type_scale::SUB, p.text_secondary, &self.description)
-                                .line_clamp(2);
-                        }
+                            &p,
+                            icon_svg.as_deref(),
+                            &self.row.slots,
+                            self.row.active,
+                        );
+                        ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                label(ui, type_scale::GROUP, p.text_primary, &display_name)
+                                    .truncate();
+                                status_pill(ui, &p, st, status_label);
+                            });
+                            mono_text(
+                                ui,
+                                p.text_secondary,
+                                format!(
+                                    "{} · v{} · {}",
+                                    self.row.id,
+                                    self.row.version,
+                                    PluginCategory::slot_label(&self.row.slots)
+                                ),
+                            )
+                            .truncate();
+                            if !self.description.trim().is_empty() {
+                                label(ui, type_scale::SUB, p.text_secondary, &self.description)
+                                    .line_clamp(2);
+                            }
+                        });
                     });
 
                     ui.row().items_center().gap(4.0).children(|ui| {

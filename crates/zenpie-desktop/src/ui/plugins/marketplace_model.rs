@@ -325,6 +325,7 @@ mod tests {
             update_count: 1,
             diagnostics: BTreeMap::new(),
             descriptions: BTreeMap::new(),
+            icons: BTreeMap::new(),
         };
         assert_eq!(
             resolve_marketplace_install_state(&stale_installed, Some(&local_with_older)),
@@ -390,6 +391,7 @@ mod tests {
             last_synced_at: Some(1_700_000_000),
             stale: false,
             sources: Vec::new(),
+            icons: BTreeMap::new(),
         };
         let local = LocalPluginsSnapshot {
             installed: vec![local_row("mcp-hub", "mcp", "1.0.0", false, None)],

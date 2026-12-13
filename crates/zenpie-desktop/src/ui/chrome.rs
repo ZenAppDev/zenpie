@@ -9,6 +9,7 @@ use super::components::{
     state_layer_hover, weight,
 };
 use super::motion::motion_for;
+use super::svg_icon::render_plugin_icon;
 use super::{ShellView, state};
 use crate::federation::zone_label;
 use crate::pages::Status;
@@ -484,10 +485,31 @@ impl ShellView {
         }
     }
 
+    fn nav_plugin_id<'a>(&'a self, page: &'a PageId) -> Option<&'a str> {
+        match page {
+            PageId::Mcp => self
+                .capabilities
+                .iter()
+                .find(|c| c.slot == "mcp")
+                .map(|c| c.plugin_id.as_str()),
+            PageId::Skills => self
+                .capabilities
+                .iter()
+                .find(|c| c.slot == "skills")
+                .map(|c| c.plugin_id.as_str()),
+            PageId::Capability(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
     fn nav_leaf_pill(&mut self, ui: &mut Ui<'_>, item: &NavItem, collapsed: bool, is_child: bool) {
         let p = *self.palette();
         let active = item.page == self.page;
         let icon = nav_icon(&item.page, &self.capabilities);
+        let nav_svg = self
+            .nav_plugin_id(&item.page)
+            .and_then(|pid| self.live.as_ref().and_then(|l| l.plugin_icon_svg(pid)))
+            .map(str::to_string);
         let update_count = if item.page == PageId::Plugins {
             self.live
                 .as_ref()
@@ -529,7 +551,7 @@ impl ShellView {
             .children_with_response(|ui| {
                 ui.row().items_center().gap(10.0).children(|ui| {
                     if !is_child || collapsed {
-                        ui.icon(icon).size(16.0).text_color(c(icon_fg));
+                        render_plugin_icon(ui, nav_svg.as_deref(), icon, 16.0, icon_fg);
                     }
                     if !collapsed {
                         let scale = if is_child {

@@ -389,6 +389,7 @@ mod tests {
             update_count: count,
             diagnostics,
             descriptions,
+            icons: BTreeMap::new(),
         };
         let remote = RemoteCatalogSnapshot {
             catalog: vec![CatalogPluginRow {
@@ -422,6 +423,7 @@ mod tests {
             last_synced_at: Some(1_700_000_000),
             stale: false,
             sources: Vec::new(),
+            icons: BTreeMap::new(),
         };
 
         assert_eq!(

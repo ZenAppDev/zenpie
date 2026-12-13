@@ -244,6 +244,7 @@ fn marketplace_card_grid_aligns_same_row_cards_at_default_window_size() {
         update_count: 0,
         diagnostics: BTreeMap::new(),
         descriptions: BTreeMap::new(),
+        icons: BTreeMap::new(),
     };
     let remote = RemoteCatalogSnapshot {
         catalog: items,
@@ -255,6 +256,7 @@ fn marketplace_card_grid_aligns_same_row_cards_at_default_window_size() {
             outcome: "updated".into(),
             ..SourceSyncInfo::default()
         }],
+        icons: BTreeMap::new(),
     };
 
     shell.seed_plugin_test_state(local, Some(remote));

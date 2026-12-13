@@ -664,6 +664,7 @@ pub(super) fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot)
         update_count: 0,
         diagnostics: BTreeMap::new(),
         descriptions,
+        icons: BTreeMap::new(),
     };
 
     let catalog = RemoteCatalogSnapshot {
@@ -697,6 +698,7 @@ pub(super) fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot)
             rate_limit_until: None,
             error: None,
         }],
+        icons: BTreeMap::new(),
     };
 
     (local, catalog)

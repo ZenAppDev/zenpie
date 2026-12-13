@@ -24,6 +24,7 @@ use crate::ui::components::{
     status_pill, tonal_section, weight,
 };
 use crate::ui::state::pipeline_status_to_config;
+use crate::ui::svg_icon::render_plugin_icon;
 
 /// 核心智能路由组件（`Slot::Router`，如 `router-core`）的当前可用状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -512,6 +513,13 @@ impl ShellView {
                                                 format!("{}", idx + 1),
                                             )
                                             .font_weight(weight(600));
+                                            render_plugin_icon(
+                                                ui,
+                                                live.plugin_icon_svg(&mw.plugin_id),
+                                                IconName::Settings,
+                                                16.0,
+                                                p.text_primary,
+                                            );
                                             dot(ui, &p, st);
                                             ui.column().w_fill().gap(1.0).children(|ui| {
                                                 label(

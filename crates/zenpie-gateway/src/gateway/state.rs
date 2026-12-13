@@ -150,6 +150,8 @@ pub(crate) struct PluginRecord {
     pub(crate) rejected_source: Option<String>,
     pub(crate) dir: PathBuf,
     pub(crate) state: PluginState,
+    /// 插件目录内经安全校验的 `icon.svg` 内容（扫描时缓存，避免管理面频繁读盘）。
+    pub(crate) icon_svg: Option<String>,
 }
 
 /// 网关统一时钟源：生产模式下偏移恒为 0，仅在显式开启 `--dev-allow-private-network` 时可由本机 IPC 推进。

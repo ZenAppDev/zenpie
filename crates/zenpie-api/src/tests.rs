@@ -24,18 +24,22 @@ fn plugin_state_wire_shape() {
         },
         ui: None,
         capabilities: Value::Null,
+        icon_svg: Some("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"/>".into()),
     };
     let v = serde_json::to_value(&info).expect("ser");
     assert_eq!(v["state"], "active");
     assert_eq!(v["instantiated"], false);
     assert_eq!(v["description"], "MCP 工具与检索中枢");
+    assert!(v["icon_svg"].as_str().is_some());
     let back: PluginInfo = serde_json::from_value(v.clone()).expect("de");
     assert_eq!(back, info);
 
     let mut legacy = v;
     legacy.as_object_mut().expect("obj").remove("description");
+    legacy.as_object_mut().expect("obj").remove("icon_svg");
     let legacy_back: PluginInfo = serde_json::from_value(legacy).expect("legacy de");
     assert_eq!(legacy_back.description, "");
+    assert_eq!(legacy_back.icon_svg, None);
 }
 
 #[test]

@@ -47,6 +47,7 @@ fn provider_install_classification_and_new_provider_default_models_enable_work()
         update_count: 0,
         diagnostics: BTreeMap::new(),
         descriptions: BTreeMap::new(),
+        icons: BTreeMap::new(),
     };
     assert_eq!(
         classify_installed_provider(&local, "provider-mimo"),
@@ -152,6 +153,7 @@ fn post_install_activation_plan_respects_install_only_and_install_and_enable() {
         update_count: 0,
         diagnostics: BTreeMap::new(),
         descriptions: BTreeMap::new(),
+        icons: BTreeMap::new(),
     };
 
     // 「仅安装」：后端默认自动启用的 provider / tools 需要显式停用，其余保持未启用
@@ -223,6 +225,7 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_and_skip_private_or_unsync
         enabled: active,
         can_rollback: false,
         capabilities: serde_json::Value::Null,
+        icon_svg: None,
         state: if active {
             LocalState::Active
         } else {

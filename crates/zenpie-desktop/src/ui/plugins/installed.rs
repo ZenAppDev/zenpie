@@ -416,7 +416,8 @@ impl ShellView {
                 .children_with_response(|ui| {
                     // Left: icon tile + metadata
                     ui.row().w_fill().items_start().gap(12.0).children(|ui| {
-                        plugin_icon_tile(ui, &p, &row.slots, row.active);
+                        let icon_svg = local.resolve_icon_svg(&row.id, remote_catalog);
+                        plugin_icon_tile(ui, &p, icon_svg, &row.slots, row.active);
                         ui.column().w_fill().gap(4.0).children(|ui| {
                             ui.flow().w_fill().items_center().gap(7.0).children(|ui| {
                                 label(

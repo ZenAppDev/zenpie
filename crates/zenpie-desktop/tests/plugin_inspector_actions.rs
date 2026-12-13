@@ -380,6 +380,7 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
         last_synced_at: Some(1_700_000_000),
         stale: false,
         sources: Vec::new(),
+        icons: Default::default(),
     };
 
     let cleaner_describe = PluginUiDescribe {

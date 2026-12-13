@@ -26,6 +26,11 @@ use crate::ui::components::{
     tonal_section, weight,
 };
 use crate::ui::state::LiveMatrix;
+use crate::ui::svg_icon::{plugin_icon_badge, render_plugin_icon};
+
+const MCP_TAB_ICON_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M15.688 2.343a2.588 2.588 0 00-3.61 0l-9.626 9.44a.863.863 0 01-1.203 0 .823.823 0 010-1.18l9.626-9.44a4.313 4.313 0 016.016 0 4.116 4.116 0 011.204 3.54 4.3 4.3 0 013.609 1.18l.05.05a4.115 4.115 0 010 5.9l-8.706 8.537a.274.274 0 000 .393l1.788 1.754a.823.823 0 010 1.18.863.863 0 01-1.203 0l-1.788-1.753a1.92 1.92 0 010-2.754l8.706-8.538a2.47 2.47 0 000-3.54l-.05-.049a2.588 2.588 0 00-3.607-.003l-7.172 7.034-.002.002-.098.097a.863.863 0 01-1.204 0 .823.823 0 010-1.18l7.273-7.133a2.47 2.47 0 00-.003-3.537z"/><path d="M14.485 4.703a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a4.115 4.115 0 000 5.9 4.314 4.314 0 006.016 0l7.12-6.982a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a2.588 2.588 0 01-3.61 0 2.47 2.47 0 010-3.54l7.12-6.982z"/></svg>"#;
+
+const SKILLS_TAB_ICON_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/></svg>"#;
 
 /// Shared rendering context passed to all tabs inside the right-pane detail card.
 pub(super) struct DetailTabCtx<'a> {
@@ -54,11 +59,19 @@ pub(super) enum AgentDetailTab {
 impl AgentDetailTab {
     pub(super) fn icon(self) -> IconName {
         match self {
-            Self::Config => IconName::Cube,
+            Self::Config => IconName::Cpu,
             Self::Mcp => IconName::Layers,
-            Self::Skills => IconName::Cpu,
+            Self::Skills => IconName::Bookmark,
             Self::Rules => IconName::FileText,
             Self::History => IconName::History,
+        }
+    }
+
+    pub(super) fn icon_svg(self) -> Option<&'static str> {
+        match self {
+            Self::Mcp => Some(MCP_TAB_ICON_SVG),
+            Self::Skills => Some(SKILLS_TAB_ICON_SVG),
+            Self::Config | Self::Rules | Self::History => None,
         }
     }
 
@@ -187,6 +200,15 @@ pub(super) fn render_agent_detail_card(
                                 }
                             });
                         }
+
+                        plugin_icon_badge(
+                            ui,
+                            p,
+                            live.plugin_icon_svg(&row.plugin_id),
+                            IconName::Terminal,
+                            34.0,
+                            18.0,
+                        );
 
                         ui.column().min_w(0.0).gap(4.0).children(|ui| {
                             ui.row().items_center().gap(8.0).children(|ui| {
@@ -336,7 +358,7 @@ pub(super) fn render_agent_detail_card(
                                 .items_center()
                                 .gap(6.0)
                                 .children(|ui| {
-                                    ui.icon(tab.icon()).size(15.0).text_color(c(fg));
+                                    render_plugin_icon(ui, tab.icon_svg(), tab.icon(), 15.0, fg);
                                     label(ui, type_scale::BODY, fg, *tab_label)
                                         .font_weight(weight(if selected { 600 } else { 500 }));
                                 });
@@ -539,7 +561,7 @@ fn render_config_tab(
                     render_setting_label_col(
                         ui,
                         p,
-                        IconName::Cube,
+                        AgentDetailTab::Config.icon(),
                         "默认模型",
                         "选择启用后使用的基础模型",
                     );

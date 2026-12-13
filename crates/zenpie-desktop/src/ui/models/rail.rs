@@ -19,11 +19,14 @@ use crate::ui::components::{
     c, c_alpha, dot, hairline_h, hairline_v, info_pill, label, pointer_on_hover, scroll_column,
     segmented_control, state_layer_hover, subtle_pill, weight,
 };
+use crate::ui::state::LiveMatrix;
+use crate::ui::svg_icon::render_plugin_icon;
 
 /// Fixed width of the `模型供应商` left master rail.
 pub(super) const PROVIDER_RAIL_W: f32 = 260.0;
 
 pub(super) struct ProviderRailParams<'a> {
+    pub(super) live: &'a LiveMatrix,
     pub(super) groups: &'a [ProviderBrandGroup],
     pub(super) peers: &'a [&'a PeerInfo],
     pub(super) inactive_plugins: &'a [&'a InstalledPluginRow],
@@ -146,7 +149,16 @@ pub(super) fn render_provider_left_rail(
                                             .children(|ui| {
                                                 ui.row().w_fill().items_center().gap(7.0).children(
                                                     |ui| {
-                                                        dot(ui, p, group.status);
+                                                        let icon_svg = params
+                                                            .live
+                                                            .plugin_icon_svg(&group.plugin_id);
+                                                        render_plugin_icon(
+                                                            ui,
+                                                            icon_svg,
+                                                            IconName::Cpu,
+                                                            15.0,
+                                                            title_fg,
+                                                        );
                                                         label(
                                                             ui,
                                                             type_scale::BODY,
@@ -188,13 +200,19 @@ pub(super) fn render_provider_left_rail(
                                                     });
                                             });
 
-                                        ui.row().w_fill().pl(14.0).children(|ui| {
-                                            label(ui, type_scale::CAPTION, sub_fg, &sub_line)
-                                                .truncate();
-                                        });
+                                        ui.row()
+                                            .w_fill()
+                                            .pl(22.0)
+                                            .items_center()
+                                            .gap(5.0)
+                                            .children(|ui| {
+                                                dot(ui, p, group.status);
+                                                label(ui, type_scale::CAPTION, sub_fg, &sub_line)
+                                                    .truncate();
+                                            });
 
                                         if let Some(note) = &search_note {
-                                            ui.row().w_fill().pl(14.0).children(|ui| {
+                                            ui.row().w_fill().pl(22.0).children(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::CAPTION,
@@ -365,24 +383,40 @@ pub(super) fn render_provider_left_rail(
                                         .justify_between()
                                         .gap(6.0)
                                         .children(|ui| {
-                                            ui.column().w_fill().children(|ui| {
-                                                label(ui, type_scale::SUB, p.text_primary, display)
-                                                    .truncate();
-                                                label(
-                                                    ui,
-                                                    type_scale::CAPTION,
-                                                    if needs_confirm {
-                                                        p.warn
-                                                    } else {
-                                                        p.text_tertiary
-                                                    },
-                                                    if needs_confirm {
-                                                        "待确认权限"
-                                                    } else {
-                                                        "已停用"
-                                                    },
-                                                );
-                                            });
+                                            ui.row().w_fill().items_center().gap(8.0).children(
+                                                |ui| {
+                                                    render_plugin_icon(
+                                                        ui,
+                                                        params.live.plugin_icon_svg(&pl.id),
+                                                        IconName::Cpu,
+                                                        15.0,
+                                                        p.text_secondary,
+                                                    );
+                                                    ui.column().w_fill().children(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::SUB,
+                                                            p.text_primary,
+                                                            display,
+                                                        )
+                                                        .truncate();
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            if needs_confirm {
+                                                                p.warn
+                                                            } else {
+                                                                p.text_tertiary
+                                                            },
+                                                            if needs_confirm {
+                                                                "待确认权限"
+                                                            } else {
+                                                                "已停用"
+                                                            },
+                                                        );
+                                                    });
+                                                },
+                                            );
                                             if needs_confirm
                                                 && let Some(expected_sha256) = pl.sha256.clone()
                                             {

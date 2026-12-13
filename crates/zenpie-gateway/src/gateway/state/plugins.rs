@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use zenpie_api::{PluginInfo, PluginState, PluginUi, SlotInfo};
 use zenpie_host::{
     Candidate, GateOutcome, NavSlot, PluginKind, ScanIndex, Slot, digest_dir, digest_dir_cached,
-    gate, scan_root,
+    gate, read_plugin_icon_svg, scan_root,
 };
 
 use super::{PluginRecord, Shared, host_version, lock};
@@ -39,6 +39,7 @@ impl Shared {
             }
             let source = crate::gateway::discovery::installed_source(&self.dirs, &dir.manifest.id)
                 .unwrap_or_else(|| dir.manifest.repository.clone());
+            let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
             // L1 扫描快检：文件未变直接命中缓存；任一元信息变动立即全量重算
             match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
                 Ok((sha256, hit)) => {
@@ -58,6 +59,7 @@ impl Shared {
                             rejected_source: None,
                             dir: dir.path.clone(),
                             state: PluginState::Inactive,
+                            icon_svg,
                         },
                     );
                     candidates.push(c);
@@ -73,6 +75,7 @@ impl Shared {
                             state: PluginState::Rejected {
                                 reason: e.to_string(),
                             },
+                            icon_svg,
                         },
                     );
                 }
@@ -94,6 +97,7 @@ impl Shared {
             }
             let source = crate::gateway::discovery::installed_source(&self.dirs, &dir.manifest.id)
                 .unwrap_or_else(|| dir.manifest.repository.clone());
+            let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
             records.insert(
                 dir.manifest.id.clone(),
                 PluginRecord {
@@ -104,6 +108,7 @@ impl Shared {
                     state: PluginState::Rejected {
                         reason: err.to_string(),
                     },
+                    icon_svg,
                 },
             );
         }
@@ -340,6 +345,7 @@ impl Shared {
                     capabilities: m
                         .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
                         .unwrap_or(Value::Null),
+                    icon_svg: rec.icon_svg.clone(),
                 }
             })
             .collect()

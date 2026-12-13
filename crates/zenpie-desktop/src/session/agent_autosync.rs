@@ -236,7 +236,7 @@ pub(super) async fn auto_resync_local_agents(
 
     let mut report = AutoResyncReport::default();
     for candidate in candidates {
-        match crate::agent_sync::plan_agent_sync_with_policy(
+        match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
             &ctx.admin,
             &ctx.host,
             &ctx.config_dir,
@@ -244,7 +244,7 @@ pub(super) async fn auto_resync_local_agents(
             &ctx.inference_url,
             &candidate.plugin_id,
             &candidate.policy,
-        )
+        ))
         .await
         {
             Ok(preview) => {
