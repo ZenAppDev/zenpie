@@ -11,7 +11,9 @@ use super::modals::InstallPreviewSpec;
 use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use super::{exclusive_slot_of, plugin_icon_tile};
 use crate::pages::Status;
-use crate::plugins::{CatalogPluginRow, LocalPluginsSnapshot, PluginHost, RemoveConfirmModel};
+use crate::plugins::{
+    CatalogPluginRow, LocalPluginsSnapshot, PluginHost, RemoveConfirmModel, resolve_plugin_icon_svg,
+};
 use crate::session::Command;
 use crate::shell::PluginCategory;
 use crate::tokens::{grid_columns, sidebar_collapsed, size, type_scale};
@@ -384,7 +386,10 @@ impl ShellView {
                             .gap(10.0)
                             .children(|ui| {
                                 ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                                    plugin_icon_tile(ui, &p, &slots, is_installed_active);
+                                    let remote_ref =
+                                        self.live.as_ref().and_then(|l| l.remote_catalog.as_ref());
+                                    let icon_svg = resolve_plugin_icon_svg(id, local, remote_ref);
+                                    plugin_icon_tile(ui, &p, icon_svg, &slots, is_installed_active);
                                     ui.column().w_fill().gap(2.0).children(|ui| {
                                         label(ui, type_scale::GROUP, p.text_primary, display_name)
                                             .truncate();

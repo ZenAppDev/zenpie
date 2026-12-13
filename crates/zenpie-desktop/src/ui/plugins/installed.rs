@@ -186,12 +186,20 @@ impl ShellView {
                     )
                     .w_fill();
                 });
-                if ui
-                    .button("一键更新常规插件")
-                    .icon(IconName::Refresh)
-                    .primary()
-                    .clicked()
-                {
+                let hover_bg = state_layer_hover(&p, false);
+                let (_, update_link_resp) = ui
+                    .row()
+                    .items_center()
+                    .px(8.0)
+                    .py(4.0)
+                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                    .hover(|s| s.bg(hover_bg))
+                    .children_with_response(|ui| {
+                        label(ui, type_scale::SUB, p.accent_text(), "一键更新常规插件")
+                            .font_weight(weight(500));
+                    });
+                pointer_on_hover(ui, &update_link_resp);
+                if update_link_resp.clicked() {
                     apply_safe = true;
                 }
             });
@@ -416,7 +424,8 @@ impl ShellView {
                 .children_with_response(|ui| {
                     // Left: icon tile + metadata
                     ui.row().w_fill().items_start().gap(12.0).children(|ui| {
-                        plugin_icon_tile(ui, &p, &row.slots, row.active);
+                        let icon_svg = local.resolve_icon_svg(&row.id, remote_catalog);
+                        plugin_icon_tile(ui, &p, icon_svg, &row.slots, row.active);
                         ui.column().w_fill().gap(4.0).children(|ui| {
                             ui.flow().w_fill().items_center().gap(7.0).children(|ui| {
                                 label(

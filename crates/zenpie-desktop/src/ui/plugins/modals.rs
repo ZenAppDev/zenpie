@@ -7,6 +7,7 @@ use cpui_icons::IconName;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use zenpie_api::{AddPoolKeyRequest, PoolKeyStatus, UpdatePoolKeyRequest};
 
+use super::plugin_icon_tile;
 use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use crate::hub;
 use crate::plugins::{PluginHost, RemoveConfirmModel, resolve_installed_description};
@@ -313,25 +314,41 @@ impl ShellView {
                             label(ui, type_scale::H1, p.text_primary, "确认卸载插件");
                         });
 
+                        let remove_icon_svg = self
+                            .live
+                            .as_ref()
+                            .and_then(|l| l.plugin_icon_svg(&model.id))
+                            .map(str::to_string);
                         bounded_scroll_box(ui, 360.0).gap(10.0).children(|ui| {
-                            tonal_section(ui, &p).p(12.0).gap(4.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::GROUP,
-                                    p.text_primary,
-                                    format!("{display_name}  v{}", model.version),
-                                );
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!(
-                                        "分类：{} · 运行环境：{} · ID：{}",
-                                        PluginCategory::slot_label(&model.slots),
-                                        model.host.label(),
-                                        model.id
-                                    ),
-                                );
+                            tonal_section(ui, &p).p(12.0).children(|ui| {
+                                ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                                    plugin_icon_tile(
+                                        ui,
+                                        &p,
+                                        remove_icon_svg.as_deref(),
+                                        &model.slots,
+                                        model.active,
+                                    );
+                                    ui.column().w_fill().gap(4.0).children(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::GROUP,
+                                            p.text_primary,
+                                            format!("{display_name}  v{}", model.version),
+                                        );
+                                        label(
+                                            ui,
+                                            type_scale::SUB,
+                                            p.text_secondary,
+                                            format!(
+                                                "分类：{} · 运行环境：{} · ID：{}",
+                                                PluginCategory::slot_label(&model.slots),
+                                                model.host.label(),
+                                                model.id
+                                            ),
+                                        );
+                                    });
+                                });
                             });
 
                             let remove_impact = if model.slots.iter().any(|s| s == "router") {
@@ -556,6 +573,36 @@ impl ShellView {
             }
         };
 
+        let approval_plugin_id = match modal {
+            ApprovalModalState::Loading(ctx) | ApprovalModalState::Failed { context: ctx, .. } => {
+                ctx.plugin_id.as_str()
+            }
+            ApprovalModalState::Ready(dialog) => dialog.plugin_id.as_str(),
+        };
+        let approval_icon_svg = self
+            .live
+            .as_ref()
+            .and_then(|l| l.plugin_icon_svg(approval_plugin_id))
+            .map(str::to_string);
+        let approval_slots: Vec<String> = self
+            .live
+            .as_ref()
+            .and_then(|l| {
+                l.local_plugins
+                    .as_ref()
+                    .and_then(|lp| lp.installed.iter().find(|r| r.id == approval_plugin_id))
+                    .map(|r| r.slots.clone())
+                    .or_else(|| {
+                        l.remote_catalog.as_ref().and_then(|rc| {
+                            rc.catalog
+                                .iter()
+                                .find(|c| c.entry.id == approval_plugin_id)
+                                .map(|c| c.entry.slots.iter().map(|s| s.slot.clone()).collect())
+                        })
+                    })
+            })
+            .unwrap_or_default();
+
         ui.overlay(Place::Fill)
             .center()
             .p(24.0)
@@ -579,7 +626,16 @@ impl ShellView {
                             .justify_between()
                             .gap(10.0)
                             .children(|ui| {
-                                label(ui, type_scale::H1, p.text_primary, &title).w_fill();
+                                ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                                    plugin_icon_tile(
+                                        ui,
+                                        &p,
+                                        approval_icon_svg.as_deref(),
+                                        &approval_slots,
+                                        true,
+                                    );
+                                    label(ui, type_scale::H1, p.text_primary, &title).w_fill();
+                                });
                                 let close_resp = ui
                                     .button("关闭")
                                     .icon(IconName::Close)

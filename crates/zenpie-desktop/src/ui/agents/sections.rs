@@ -3,10 +3,9 @@
 use cpui::Ui;
 use cpui_icons::IconName;
 
-use super::model_picker::{build_model_picker_entries_for_router, resolve_model_entry};
 use super::{
-    AGENT_WEB_SEARCH_MODES, AgentUiAction, GLOBAL_CONTEXT_LIMIT_PRESETS, canonical_agent_id,
-    friendly_tool_name, with_agents_ui,
+    AGENT_WEB_SEARCH_MODES, AgentUiAction, GLOBAL_CONTEXT_LIMIT_PRESETS, friendly_tool_name,
+    with_agents_ui,
 };
 use crate::agent_sync::AgentOwnershipMode;
 use crate::pages::Status;
@@ -16,11 +15,12 @@ use crate::ui::components::{
     c, c_alpha, dot, label, pointer_on_hover, state_layer_hover, tonal_section, weight,
 };
 use crate::ui::key_sheet::sheet_error_box;
+use crate::ui::models::RouterEngineAvailability;
 use crate::ui::models::route_catalog::{
     format_context_input_value, matches_context_preset, parse_context_tokens_input,
 };
-use crate::ui::models::{RouterEngineAvailability, resolve_router_engine_availability};
 use crate::ui::state::LiveMatrix;
+use crate::ui::svg_icon::render_plugin_icon;
 
 /// Derive a representative global default policy summary from the active detected agents.
 fn derive_global_policy_defaults(
@@ -422,7 +422,6 @@ pub(super) fn render_agent_rail_item(
     selected: bool,
 ) -> bool {
     let display = friendly_tool_name(&row.plugin_id, &row.name);
-    let agent_id = canonical_agent_id(&row.plugin_id);
     let is_active_detected = row.active && row.detected;
     let mode = row.policy.mode;
 
@@ -433,33 +432,6 @@ pub(super) fn render_agent_rail_item(
     } else {
         Status::Ok
     };
-
-    // Show explicitly chosen default model name; leave empty when no default model is selected.
-    let model_badge: Option<String> = row
-        .policy
-        .default_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|pinned| {
-            let router_active = !resolve_router_engine_availability(
-                live.router_status.as_ref(),
-                live.local_plugins.as_ref(),
-            )
-            .is_blocked();
-            let entries = build_model_picker_entries_for_router(
-                &live.detailed_models,
-                &live.provider_models,
-                &live.router_settings,
-                &live.model_policy,
-                &agent_id,
-                Some(live.keypools.as_slice()),
-                router_active,
-            );
-            resolve_model_entry(pinned, &entries)
-                .map(|e| e.display_model.clone())
-                .unwrap_or_else(|| pinned.to_string())
-        });
 
     let hover_bg = state_layer_hover(p, selected);
     let mut clicked = false;
@@ -478,55 +450,30 @@ pub(super) fn render_agent_rail_item(
             .justify_between()
             .gap(8.0)
             .children_with_response(|ui| {
+                let item_fg = if selected {
+                    p.on_primary_container()
+                } else {
+                    p.text_primary
+                };
                 ui.row()
                     .w_fill()
                     .min_w(0.0)
                     .items_center()
-                    .gap(9.0)
+                    .gap(8.0)
                     .children(|ui| {
-                        dot(ui, p, status_dot);
-                        label(
+                        render_plugin_icon(
                             ui,
-                            type_scale::BODY,
-                            if selected {
-                                p.on_primary_container()
-                            } else {
-                                p.text_primary
-                            },
-                            &display,
-                        )
-                        .w_fill()
-                        .font_weight(weight(if selected { 600 } else { 500 }))
-                        .truncate();
-                    });
-
-                if let Some(model_name) = &model_badge {
-                    ui.row()
-                        .max_w(136.0)
-                        .px(9.0)
-                        .py(3.0)
-                        .rounded_full()
-                        .bg(c(if selected {
-                            p.canvas
-                        } else {
-                            p.surface_container_high()
-                        }))
-                        .items_center()
-                        .children(|ui| {
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                if selected {
-                                    p.accent_text()
-                                } else {
-                                    p.text_secondary
-                                },
-                                model_name,
-                            )
-                            .font_weight(weight(500))
+                            live.plugin_icon_svg(&row.plugin_id),
+                            IconName::Terminal,
+                            16.0,
+                            item_fg,
+                        );
+                        label(ui, type_scale::BODY, item_fg, &display)
+                            .w_fill()
+                            .font_weight(weight(if selected { 600 } else { 500 }))
                             .truncate();
-                        });
-                }
+                    });
+                dot(ui, p, status_dot);
             });
         pointer_on_hover(ui, &resp);
         if resp.clicked() {

@@ -10,7 +10,7 @@ use zenpie_host::discovery::{self, InstallState};
 use zenpie_host::wasm::{FsLocalProbe, LocalProbe};
 use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, digest_dir,
-    digest_dir_cached, gate, scan_root,
+    digest_dir_cached, gate, read_plugin_icon_svg, scan_root,
 };
 use zenpie_x::crypto::sha256_hex;
 
@@ -150,6 +150,7 @@ impl LocalHost {
                 continue;
             }
             let id = dir.manifest.id.clone();
+            let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
             match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
                 Ok((sha256, hit)) => {
                     if !hit {
@@ -173,6 +174,7 @@ impl LocalHost {
                             rejected_source: None,
                             dir: dir.path,
                             state: LocalState::Inactive,
+                            icon_svg,
                         },
                     );
                 }
@@ -190,6 +192,7 @@ impl LocalHost {
                             state: LocalState::Rejected {
                                 reason: e.to_string(),
                             },
+                            icon_svg,
                         },
                     );
                 }
@@ -210,6 +213,7 @@ impl LocalHost {
                 continue;
             }
             let id = dir.manifest.id.clone();
+            let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
             let source = InstallState::load(&self.data_dir, &id)
                 .map(|s| s.source_label())
                 .unwrap_or_else(|| dir.manifest.repository.clone());
@@ -223,6 +227,7 @@ impl LocalHost {
                     state: LocalState::Rejected {
                         reason: err.to_string(),
                     },
+                    icon_svg,
                 },
             );
         }
@@ -326,6 +331,7 @@ impl LocalHost {
                     capabilities: m
                         .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
                         .unwrap_or(Value::Null),
+                    icon_svg: r.icon_svg.clone(),
                     state: r.state.clone(),
                 }
             })

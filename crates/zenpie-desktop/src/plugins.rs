@@ -6,6 +6,7 @@
 //! - 常规插件批量更新严格只放行「无需新增权限且未切换 `rust-dylib`」的更新，其余留待逐个确认；
 //! - 支持双宿主平滑更新、单仓库自动识别后台/本机插件、保留 `data/` 与一键回退至上一版本快照。
 
+pub(crate) mod icons;
 mod ops;
 mod preview;
 
@@ -352,6 +353,8 @@ pub struct LocalPluginsSnapshot {
     pub diagnostics: BTreeMap<String, PluginUpdateDiagnostic>,
     /// 按插件 id 索引的一句话功能简介（直接取自 `PluginInfo.description` 与 `LocalPlugin.description`）。
     pub descriptions: BTreeMap<String, String>,
+    /// 按插件 id 索引的安全 SVG 图标源码（直接取自已安装插件的 `icon.svg`）。
+    pub icons: BTreeMap<String, String>,
 }
 
 impl LocalPluginsSnapshot {
@@ -384,6 +387,41 @@ impl LocalPluginsSnapshot {
             .filter(|s| !s.is_empty())
             .unwrap_or("")
     }
+
+    /// 查询指定已安装插件的 SVG 图标源码（若缺失或为空返回 `None`）。
+    pub fn icon_svg(&self, id: &str) -> Option<&str> {
+        self.icons
+            .get(id)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// 解析插件 SVG 图标：优先使用已安装插件自带图标，缺失时回退至插件市场本地缓存图标。
+    pub fn resolve_icon_svg<'a>(
+        &'a self,
+        id: &str,
+        remote: Option<&'a RemoteCatalogSnapshot>,
+    ) -> Option<&'a str> {
+        if let Some(svg) = self.icon_svg(id) {
+            return Some(svg);
+        }
+        remote.and_then(|r| r.icon_svg(id))
+    }
+}
+
+/// 解析已安装或市场插件的 SVG 图标（兼容 `local` 尚未就绪的场景）。
+pub fn resolve_plugin_icon_svg<'a>(
+    id: &str,
+    local: Option<&'a LocalPluginsSnapshot>,
+    remote: Option<&'a RemoteCatalogSnapshot>,
+) -> Option<&'a str> {
+    if let Some(snap) = local
+        && let Some(svg) = snap.icon_svg(id)
+    {
+        return Some(svg);
+    }
+    remote.and_then(|r| r.icon_svg(id))
 }
 
 /// 解析已安装插件简介（兼容 `local` 尚未就绪的场景）。
@@ -415,6 +453,19 @@ pub struct RemoteCatalogSnapshot {
     pub stale: bool,
     /// 各插件来源同步状态摘要。
     pub sources: Vec<SourceSyncInfo>,
+    /// 按插件 id 索引的本地缓存 SVG 图标源码（纯本地只读加载，后台同步后增量刷新）。
+    pub icons: BTreeMap<String, String>,
+}
+
+impl RemoteCatalogSnapshot {
+    /// 查询插件市场目录缓存中的指定插件 SVG 图标源码。
+    pub fn icon_svg(&self, id: &str) -> Option<&str> {
+        self.icons
+            .get(id)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
 }
 
 /// 插件管理全量快照。
@@ -508,6 +559,7 @@ impl PluginCenter {
 
         let mut installed = Vec::new();
         let mut descriptions = BTreeMap::new();
+        let mut icons = BTreeMap::new();
         for p in gw_plugins {
             let slots: Vec<String> = p.slots.iter().map(|s| s.slot.clone()).collect();
             let active = matches!(p.state, PluginState::Active { .. });
@@ -530,6 +582,9 @@ impl PluginCenter {
             let trimmed_desc = p.description.trim();
             if !trimmed_desc.is_empty() {
                 descriptions.insert(p.id.clone(), trimmed_desc.to_string());
+            }
+            if let Some(svg) = p.icon_svg.filter(|s| icons::validate_plugin_icon_svg(s)) {
+                icons.insert(p.id.clone(), svg);
             }
             installed.push(InstalledPluginRow {
                 id: p.id,
@@ -571,6 +626,9 @@ impl PluginCenter {
                 let trimmed_desc = p.description.trim();
                 if !trimmed_desc.is_empty() {
                     descriptions.insert(p.id.clone(), trimmed_desc.to_string());
+                }
+                if let Some(svg) = p.icon_svg.filter(|s| icons::validate_plugin_icon_svg(s)) {
+                    icons.insert(p.id.clone(), svg);
                 }
                 installed.push(InstalledPluginRow {
                     id: p.id,
@@ -642,6 +700,7 @@ impl PluginCenter {
             update_count,
             diagnostics,
             descriptions,
+            icons,
         })
     }
 
@@ -673,13 +732,30 @@ impl PluginCenter {
             })
             .collect();
         let new_count = catalog.iter().filter(|c| c.new_in_registry).count();
+        let icons = icons::load_cached_catalog_icons(&self.cache_dir, &catalog);
         Ok(RemoteCatalogSnapshot {
             catalog,
             new_count,
             last_synced_at: resp.last_synced_at,
             stale: resp.stale,
             sources: resp.sources,
+            icons,
         })
+    }
+
+    /// 后台异步补齐插件市场缺失或已更新版本的 `icon.svg` 本地缓存。
+    pub async fn sync_catalog_icons(
+        &self,
+        remote: &RemoteCatalogSnapshot,
+    ) -> Option<BTreeMap<String, String>> {
+        let sources = self.admin.sources().await.ok()?.sources;
+        icons::sync_missing_catalog_icons(
+            &self.cache_dir,
+            &self.data_dir,
+            &remote.catalog,
+            &sources,
+        )
+        .await
     }
 
     /// 显式异步同步远端插件来源索引（Fresh TTL + Single-Flight + ETag）。

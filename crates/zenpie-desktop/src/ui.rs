@@ -41,6 +41,7 @@ mod remote_sheet;
 mod router;
 mod settings;
 mod state;
+mod svg_icon;
 mod theme_sync;
 mod usage;
 

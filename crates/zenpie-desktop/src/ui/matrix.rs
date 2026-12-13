@@ -1,5 +1,5 @@
 //! `MCP 服务` 与 `技能库` 工作台顶层容器：
-//! - 顶部弹簧分段切换（`已添加与分配 (N)` | `市场`）+ 右侧 `+ 手动添加 / 粘贴导入`
+//! - 顶部弹簧分段切换（`已添加 (N)` | `MCP市场` / `技能市场`）+ MCPs「管理市场源」文字链 + 右侧 `+ 手动添加 / 粘贴导入`
 //! - `ShellView::live_matrix` 路由与缺失核心组件引导位于 `ui/matrix/shell_entry.rs`
 //! - `zenpie-decl 1.1` 第三方扩展能力通用视图位于 `ui/matrix/third_party.rs`
 
@@ -10,6 +10,8 @@ mod inspector;
 mod inspector_cards;
 mod mcp_directory;
 mod mcp_guided_sheet;
+mod mcp_header;
+mod mcp_sources_sheet;
 pub(super) mod paste_import;
 mod paste_skill_steps;
 mod shell_entry;
@@ -70,6 +72,8 @@ pub(super) struct AgentColumnSpec {
 #[derive(Clone)]
 pub(super) struct WorkbenchProps {
     pub(super) palette: Palette,
+    pub(super) reduce_motion: bool,
+    pub(super) key_sheet_open: bool,
     pub(super) hide_accounts: bool,
     pub(super) workspace_is_local: bool,
     pub(super) capability: Capability,
@@ -152,6 +156,7 @@ pub(super) struct MatrixWorkbenchState {
     skill_md_page: usize,
     external_skills_collapsed: bool,
     paste_sheet: Option<paste_import::PasteImportState>,
+    mcp_sources_open: bool,
     mcp_directory: mcp_directory::McpDirectoryState,
     skills_directory: skills_directory::SkillsDirectoryState,
     #[cfg(test)]
@@ -166,6 +171,8 @@ pub(super) struct MatrixAlignmentProbes {
     pub(super) cell_centers: BTreeMap<(String, String), f32>,
     pub(super) row_ids_rendered: Vec<String>,
     pub(super) mcp_dir_categories_rendered: Vec<String>,
+    pub(super) mcp_sources_drawer_rendered: bool,
+    pub(super) mcp_sources_count_rendered: usize,
     pub(super) skills_dir_card_count: usize,
 }
 
@@ -182,6 +189,7 @@ impl MatrixWorkbenchState {
             self.pending_delete_mcp = None;
             self.pending_delete_skill = None;
             self.paste_sheet = None;
+            self.mcp_sources_open = false;
             ui.close_dialog(PASTE_IMPORT_SHEET_KEY);
         }
         self.last_capability = Some(props.capability);
@@ -275,6 +283,7 @@ impl MatrixWorkbenchState {
     pub(super) fn open_inspector(&mut self, _ui: &mut Ui<'_>, entry_id: String) {
         self.last_inspected_entry_id = Some(entry_id.clone());
         self.inspected_entry_id = Some(entry_id);
+        self.mcp_sources_open = false;
         self.pending_delete_mcp = None;
         self.pending_delete_skill = None;
         self.skill_md_page = 0;
@@ -285,6 +294,16 @@ impl MatrixWorkbenchState {
         self.inspected_entry_id = None;
         self.pending_delete_mcp = None;
         self.pending_delete_skill = None;
+    }
+
+    pub(super) fn open_mcp_sources_drawer(&mut self) {
+        self.mcp_sources_open = true;
+        self.close_inspector();
+        self.bulk_popover_col = None;
+    }
+
+    pub(super) fn close_mcp_sources_drawer(&mut self) {
+        self.mcp_sources_open = false;
     }
 
     pub(super) fn close_paste_sheet(&mut self, ui: &mut Ui<'_>) {
@@ -313,6 +332,7 @@ impl MatrixWorkbenchState {
             prefill,
         ));
         self.bulk_popover_col = None;
+        self.mcp_sources_open = false;
         ui.open_dialog(PASTE_IMPORT_SHEET_KEY);
     }
 
@@ -375,105 +395,153 @@ impl MatrixWorkbenchState {
         let active_tab = self.active_tab(cap);
         let entry_count = props.rows.len();
         let mut effects = Vec::new();
-        let mut open_paste_empty = false;
+        let mut open_paste_req: Option<Option<String>> = None;
+        let mut trigger_mcp_refresh = false;
 
         ui.column().fill().overflow_hidden().children(|ui| {
             ui.column().fill().children(|ui| {
-                // Top bar: page title + segmented toggle (`已添加与分配 (N)` | `市场`) + `+ 手动添加 / 粘贴导入`
-                ui.row()
-                    .w_fill()
-                    .px(24.0)
-                    .py(14.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(16.0)
-                    .children(|ui| {
-                        ui.row().items_center().gap(16.0).children(|ui| {
-                            label(ui, type_scale::H1, p.text_primary, cap.page_title());
-                            let tab_opts = [
-                                format!("已添加与分配 ({entry_count})"),
-                                "市场".to_string(),
-                            ];
-                            if let Some(idx) = segmented_control(
+                if cap == Capability::Mcp {
+                    let failed_row_ids: Vec<String> = self
+                        .failed_cells
+                        .keys()
+                        .map(|(rid, _)| rid.clone())
+                        .collect();
+                    let precomputed_rows = (active_tab == MatrixPageTab::Assigned)
+                        .then(|| app_grid::compute_display_rows(props, &failed_row_ids));
+                    let header_actions = self.render_mcp_page_header(
+                        ui,
+                        props,
+                        precomputed_rows.as_deref().unwrap_or(&[]),
+                    );
+                    if let Some(prefill) = header_actions.open_paste {
+                        open_paste_req = Some(prefill);
+                    }
+                    if header_actions.trigger_refresh {
+                        trigger_mcp_refresh = true;
+                    }
+
+                    let active_tab_now = self.active_tab(cap);
+                    if active_tab_now != MatrixPageTab::Directory
+                        && self.mcp_directory.active_stream.is_some()
+                    {
+                        self.mcp_directory.poll_async(ui, props);
+                    }
+                    ui.column().fill().children(|ui| match active_tab_now {
+                        MatrixPageTab::Assigned => {
+                            self.render_app_grid_with_rows(
                                 ui,
-                                &p,
-                                &tab_opts,
-                                usize::from(active_tab == MatrixPageTab::Directory),
-                            ) {
-                                let next = if idx == 1 {
-                                    MatrixPageTab::Directory
-                                } else {
-                                    MatrixPageTab::Assigned
-                                };
-                                self.set_active_tab(cap, next);
-                            }
-                        });
-                        if ui.button("+ 手动添加 / 粘贴导入").primary().clicked() {
-                            open_paste_empty = true;
+                                props,
+                                &mut effects,
+                                precomputed_rows,
+                                false,
+                            );
+                        }
+                        MatrixPageTab::Directory => {
+                            self.render_mcp_directory_tab(ui, props);
                         }
                     });
-                hairline_h(ui, &p);
-
-                // Remote skills workspace notice banner
-                if cap == Capability::Skills && !props.workspace_is_local {
+                } else {
+                    // Top bar for Skills: page title + segmented toggle (`已添加 (N)` | `技能市场`) + `+ 手动添加 / 粘贴导入`
                     ui.row()
                         .w_fill()
-                        .mx(24.0)
-                        .mt(12.0)
-                        .px(14.0)
-                        .py(9.0)
-                        .rounded(size::CARD_RADIUS)
-                        .bg(c(p.primary_container))
-                        .border(1.0, c(p.hairline))
+                        .px(24.0)
+                        .py(14.0)
                         .items_center()
                         .justify_between()
-                        .gap(12.0)
+                        .gap(16.0)
                         .children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                ui.icon(IconName::Server)
-                                    .size(14.0)
-                                    .text_color(c(p.on_primary_container));
-                                label(
+                            ui.row().items_center().gap(16.0).children(|ui| {
+                                label(ui, type_scale::H1, p.text_primary, cap.page_title());
+                                let tab_opts = [
+                                    format!("已添加 ({entry_count})"),
+                                    "技能市场".to_string(),
+                                ];
+                                if let Some(idx) = segmented_control(
                                     ui,
-                                    type_scale::SUB,
-                                    p.on_primary_container,
-                                    "正在管理远程服务器技能库：技能检索与安全审计在本地完成，安装、分配与删除直接写入当前远程服务器。",
-                                )
-                                .w_fill();
+                                    &p,
+                                    &tab_opts,
+                                    usize::from(active_tab == MatrixPageTab::Directory),
+                                ) {
+                                    let next = if idx == 1 {
+                                        MatrixPageTab::Directory
+                                    } else {
+                                        MatrixPageTab::Assigned
+                                    };
+                                    self.set_active_tab(cap, next);
+                                }
                             });
-                            if ui.button("切回本机").outline().clicked() {
-                                let _ = props
-                                    .tx
-                                    .send(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
+                            if ui.button("+ 手动添加 / 粘贴导入").primary().clicked() {
+                                open_paste_req = Some(None);
                             }
                         });
-                }
+                    hairline_h(ui, &p);
 
-                // Main tab body
-                let active_tab_now = self.active_tab(cap);
-                ui.column().fill().children(|ui| match (cap, active_tab_now) {
-                    (_, MatrixPageTab::Assigned) => {
-                        self.render_app_grid(ui, props, &mut effects);
+                    // Remote skills workspace notice banner
+                    if !props.workspace_is_local {
+                        ui.row()
+                            .w_fill()
+                            .mx(24.0)
+                            .mt(12.0)
+                            .px(14.0)
+                            .py(9.0)
+                            .rounded(size::CARD_RADIUS)
+                            .bg(c(p.primary_container))
+                            .border(1.0, c(p.hairline))
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .children(|ui| {
+                                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                    ui.icon(IconName::Server)
+                                        .size(14.0)
+                                        .text_color(c(p.on_primary_container));
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.on_primary_container,
+                                        "正在管理远程服务器技能库：技能检索与安全审计在本地完成，安装、分配与删除直接写入当前远程服务器。",
+                                    )
+                                    .w_fill();
+                                });
+                                if ui.button("切回本机").outline().clicked() {
+                                    let _ = props.tx.send(Command::SelectWorkspaceScope(
+                                        WorkspaceTarget::Local,
+                                    ));
+                                }
+                            });
                     }
-                    (Capability::Mcp, MatrixPageTab::Directory) => {
-                        self.render_mcp_directory_tab(ui, props, &mut effects);
-                    }
-                    (Capability::Skills, MatrixPageTab::Directory) => {
-                        self.render_skills_directory_tab(ui, props, &mut effects);
-                    }
-                });
+
+                    // Main tab body
+                    let active_tab_now = self.active_tab(cap);
+                    ui.column().fill().children(|ui| match active_tab_now {
+                        MatrixPageTab::Assigned => {
+                            self.render_app_grid(ui, props, &mut effects);
+                        }
+                        MatrixPageTab::Directory => {
+                            self.render_skills_directory_tab(ui, props, &mut effects);
+                        }
+                    });
+                }
             });
 
             // Unified 520px in-page floating detail inspector drawer (overlays page without squeezing)
             self.render_inspector_sheet(ui, props, &mut effects);
         });
 
-        if open_paste_empty {
-            self.open_paste_sheet(ui, props, None);
+        if trigger_mcp_refresh {
+            self.mcp_directory.initialized = true;
+            self.mcp_directory.start_search(ui, props, true, None);
+        }
+
+        if let Some(prefill) = open_paste_req {
+            self.open_paste_sheet(ui, props, prefill);
         }
 
         // 520px Paste-Import / Manual-Add sheet
         self.render_paste_import_sheet(ui, props, &mut effects);
+
+        // 520px MCP market sources slide-over drawer
+        self.render_mcp_sources_sheet(ui, props, &mut effects);
 
         effects
     }

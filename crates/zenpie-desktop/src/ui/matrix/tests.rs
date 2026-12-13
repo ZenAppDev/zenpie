@@ -453,6 +453,8 @@ fn detached_generation_result_row_heals_title_and_renders_offscreen() {
 
     let props = super::WorkbenchProps {
         palette: *ShellView::new(PageId::Mcp, ThemeMode::Dark, false).palette(),
+        reduce_motion: true,
+        key_sheet_open: false,
         hide_accounts: false,
         workspace_is_local: true,
         capability: Capability::Mcp,
@@ -804,6 +806,8 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
 
     let props = super::WorkbenchProps {
         palette: *ShellView::new(PageId::Mcp, ThemeMode::Light, false).palette(),
+        reduce_motion: true,
+        key_sheet_open: false,
         hide_accounts: false,
         workspace_is_local: true,
         capability: Capability::Mcp,
@@ -858,7 +862,8 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
     ctx.frame(&mut off, &mut shell);
     assert!(!off.snapshot().pixels.is_empty());
 
-    // When mcp-hub is absent, rendering PageId::Mcp closes open MCP edit/paste sheets
+    // When mcp-hub is absent, rendering PageId::Mcp closes open MCP edit/paste/sources sheets
+    shell.matrix_search.workbench.open_mcp_sources_drawer();
     shell.capabilities.clear();
     if let Some(live) = &mut shell.live {
         live.mcp_enabled = false;
@@ -866,4 +871,39 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
     ctx.frame(&mut off, &mut shell);
     assert!(!shell.models_ui.key_sheets.has_mcp_edit());
     assert!(shell.matrix_search.workbench.paste_sheet.is_none());
+    assert!(!shell.matrix_search.workbench.mcp_sources_open);
+}
+
+#[test]
+fn mcp_sources_drawer_renders_sources_and_closes_on_capability_switch() {
+    let (live, _rx) = sample_live_matrix();
+    let mut shell = make_shell(PageId::Mcp, live);
+    let mut off =
+        Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+
+    shell.matrix_search.workbench.open_mcp_sources_drawer();
+    ctx.frame(&mut off, &mut shell);
+
+    let probes = &shell.matrix_search.workbench.test_probes;
+    assert!(
+        probes.mcp_sources_drawer_rendered,
+        "opening MCP market sources drawer must render the slide-over sheet"
+    );
+    assert_eq!(
+        probes.mcp_sources_count_rendered, 2,
+        "drawer must render all sources declared by mcp_curated_meta"
+    );
+
+    // Switching to Skills page automatically closes the MCP sources drawer
+    shell.goto(PageId::Skills);
+    ctx.frame(&mut off, &mut shell);
+    assert!(!shell.matrix_search.workbench.mcp_sources_open);
+    assert!(
+        !shell
+            .matrix_search
+            .workbench
+            .test_probes
+            .mcp_sources_drawer_rendered
+    );
 }

@@ -1042,7 +1042,7 @@ pub(super) async fn dispatch_command(
                 payload,
             );
         }
-        other => return dispatch_ops_command(rt, other, tx).await,
+        other => return Box::pin(dispatch_ops_command(rt, other, tx)).await,
     }
     CommandFlow::Continue
 }

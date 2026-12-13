@@ -185,6 +185,15 @@ impl LiveMatrix {
         self.local_plugins.as_ref().map_or(0, |s| s.update_count)
     }
 
+    /// 查找指定插件的安全 SVG 图标源码（优先已安装插件，回退市场缓存图标）。
+    pub(in crate::ui) fn plugin_icon_svg(&self, plugin_id: &str) -> Option<&str> {
+        crate::plugins::resolve_plugin_icon_svg(
+            plugin_id,
+            self.local_plugins.as_ref(),
+            self.remote_catalog.as_ref(),
+        )
+    }
+
     pub(in crate::ui) fn active_remote_server(&self) -> Option<&WorkspaceServerSummary> {
         let id = self.active_workspace.remote_id()?;
         self.workspace_servers.iter().find(|s| s.id == id)
@@ -828,6 +837,11 @@ impl ShellView {
             Update::RemoteCatalog(remote) => {
                 crate::agent_labels::sync_from_remote_catalog(&remote);
                 live.remote_catalog = Some(remote);
+            }
+            Update::CatalogIcons(icons) => {
+                if let Some(remote) = &mut live.remote_catalog {
+                    remote.icons = icons;
+                }
             }
             Update::CatalogSyncing(syncing) => live.catalog_syncing = syncing,
             Update::Storage(stats) => live.storage = Some(stats),

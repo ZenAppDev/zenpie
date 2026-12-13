@@ -32,6 +32,7 @@ use super::components::{
     state_layer_hover, tonal_section, weight,
 };
 use super::state::format_synced_ago;
+use super::svg_icon::render_plugin_icon;
 use crate::pages::Status;
 use crate::plugins::{
     EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, RemoteCatalogSnapshot,
@@ -76,24 +77,27 @@ pub(super) fn slot_icon_for(slots: &[String]) -> IconName {
     IconName::Modules
 }
 
-pub(super) fn plugin_icon_tile(ui: &mut Ui<'_>, p: &Palette, slots: &[String], active: bool) {
+pub(super) fn plugin_icon_tile(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    icon_svg: Option<&str>,
+    slots: &[String],
+    active: bool,
+) {
     let icon = slot_icon_for(slots);
-    let is_core = exclusive_slot_of(slots).is_some();
-    let (bg, fg) = if is_core && active {
-        (p.info_soft, p.info)
-    } else if active {
-        (p.surface_container_high, p.text_primary)
+    let fg = if active {
+        p.text_primary
     } else {
-        (p.surface_container_high, p.text_secondary)
+        p.text_secondary
     };
     ui.row()
         .size(36.0, 36.0)
         .rounded(9.0)
-        .bg(c(bg))
+        .bg(c(p.surface_container_high))
         .border(1.0, c(p.hairline))
         .center()
         .children(|ui| {
-            ui.icon(icon).size(17.0).text_color(c(fg));
+            render_plugin_icon(ui, icon_svg, icon, 18.0, fg);
         });
 }
 
@@ -387,8 +391,6 @@ impl ShellView {
         };
         let marketplace_tab_label = if new_count > 0 {
             format!("插件市场 ({catalog_total} · {new_count} 新)")
-        } else if update_count > 0 {
-            format!("插件市场 ({catalog_total} · {update_count} 可更新)")
         } else {
             format!("插件市场 ({catalog_total})")
         };

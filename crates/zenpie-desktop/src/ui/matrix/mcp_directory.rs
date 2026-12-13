@@ -1,32 +1,30 @@
-//! 页内可浏览 MCP「市场」主视图（`ui/matrix/mcp_directory.rs`）。
+//! 页内可浏览「MCP市场」主视图（`ui/matrix/mcp_directory.rs`）。
 //!
-//! - 搜索框（支持直接识别粘贴的 URL 或 `mcpServers` JSON 一键跳转导入）
-//! - 5 个来源胶囊（`全部 | 官方精选 | Official Registry | Glama | Smithery`）+ 第三方目录密钥快捷入口
-//! - 7 个分类胶囊（`全部 | 代码与 Git | 文档检索 | 数据库与云 | 设计与协作 | 搜索与网页 | 运维监控`）
-//! - 响应式 2/3 列卡片网格；需密钥引导配置弹窗位于 `ui/matrix/mcp_guided_sheet.rs`。
+//! - 搜索框、分类胶囊与「管理市场源」入口已统一收拢至页面三段式头部（`ui/matrix/mcp_header.rs`）
+//! - 市场来源切换与第三方目录搜索密钥管理位于右侧抽屉（`ui/matrix/mcp_sources_sheet.rs`）
+//! - 本模块负责市场目录状态机、响应式 2/3 列卡片网格及需密钥引导弹窗（`ui/matrix/mcp_guided_sheet.rs`）。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::mcp_registry as mcp;
 
-use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
+use super::{MatrixWorkbenchState, WorkbenchProps};
 use crate::hub::{Request, Response, find_installed_mcp_server};
 use crate::matrix::Capability;
 use crate::matrix::catalog::{
     McpAuthBadge, attribution_display_and_url, filter_mcp_listings, mcp_source_badge,
     resolve_mcp_auth_badge, resolve_mcp_category,
 };
-use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::pages::Status;
 use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::components::{
-    c, empty_state_card, hairline_h, info_pill, label, pointer_on_hover, scroll_column,
-    state_layer_hover, status_pill, subtle_pill, weight,
+    c, empty_state_card, info_pill, label, pointer_on_hover, scroll_column, status_pill,
+    subtle_pill,
 };
-use crate::ui::hub_drawer::{HubStream, format_synced_ago, open_external_url};
+use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
 
 pub(super) const MCP_GUIDED_SHEET_KEY: &str = "mcp-guided-setup-sheet";
@@ -310,249 +308,14 @@ impl McpDirectoryState {
 }
 
 impl MatrixWorkbenchState {
-    pub(super) fn render_mcp_directory_tab(
-        &mut self,
-        ui: &mut Ui<'_>,
-        props: &WorkbenchProps,
-        effects: &mut Vec<MatrixSideEffect>,
-    ) {
+    pub(super) fn render_mcp_directory_tab(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
         self.mcp_directory.poll_async(ui, props);
 
         let p = props.palette;
-        let query_snapshot = self.mcp_directory.query.clone();
-        let paste_detected = props.plugin_ui.is_some()
-            && looks_like_paste_shortcut(&query_snapshot, Capability::Mcp);
-
-        let mut jump_paste_prefill: Option<String> = None;
         let mut jump_manage_id: Option<String> = None;
-        let mut trigger_refresh = false;
-        let mut switch_source: Option<String> = None;
         let mut load_more_cursor: Option<String> = None;
         let mut add_listing: Option<(mcp::Listing, bool)> = None;
         let meta = &props.mcp_curated_meta;
-        if self.mcp_directory.source_id.is_empty() {
-            self.mcp_directory.source_id = "all".into();
-        }
-        if self.mcp_directory.category_code.is_empty()
-            || !meta.has_category(&self.mcp_directory.category_code)
-        {
-            self.mcp_directory.category_code = "all".into();
-        }
-        let active_source = meta.find_source(&self.mcp_directory.source_id);
-        let active_source_id = active_source.id.as_str();
-
-        let thumb_spec = p.shadow_thumb_spec()[0];
-        let thumb_shadow = cpui::Color::hex(0x000000).alpha(thumb_spec.alpha);
-
-        // Header controls (search bar + source pills + category chips)
-        ui.column()
-            .w_fill()
-            .px(24.0)
-            .py(14.0)
-            .bg(c(p.surface_container_low))
-            .gap(10.0)
-            .children(|ui| {
-                // Row 1: Search input + paste jump + refresh
-                ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                    let resp = ui
-                        .text_input(&mut self.mcp_directory.query)
-                        .placeholder(
-                            "搜索 MCPs（如 GitHub、Context7、Supabase、Figma）或直接粘贴地址…",
-                        )
-                        .icon(IconName::Search)
-                        .clearable()
-                        .w_fill()
-                        .response();
-                    if resp.changed() {
-                        let raw = self.mcp_directory.query.trim();
-                        if !(raw.starts_with('{') || raw.contains("://")) {
-                            self.mcp_directory.debounce_deadline =
-                                Some(Instant::now() + Duration::from_millis(240));
-                            ui.request_repaint_after(Duration::from_millis(240));
-                        }
-                    }
-                    if resp.submitted() {
-                        let raw = self.mcp_directory.query.trim();
-                        if raw.starts_with('{') || raw.contains("://") {
-                            jump_paste_prefill = Some(self.mcp_directory.query.clone());
-                        } else {
-                            trigger_refresh = true;
-                        }
-                    }
-
-                    if paste_detected && ui.button("识别到粘贴地址 · 一键导入").primary().clicked()
-                    {
-                        jump_paste_prefill = Some(self.mcp_directory.query.clone());
-                        self.mcp_directory.query.clear();
-                    }
-
-                    if ui
-                        .button("刷新")
-                        .icon(IconName::Refresh)
-                        .outline()
-                        .disabled(self.mcp_directory.loading)
-                        .clicked()
-                    {
-                        trigger_refresh = true;
-                    }
-                });
-
-                // Row 2: 5 source pills + optional directory key button + synced ago note
-                let sync_note = self.mcp_directory.page.fetched_at.map(|_| {
-                    let ago = format_synced_ago(self.mcp_directory.page.fetched_at);
-                    if self.mcp_directory.page.offline {
-                        format!("离线缓存 · {ago}")
-                    } else {
-                        ago
-                    }
-                });
-
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
-                                for src in meta.sources_or_default() {
-                                    let active = active_source_id.eq_ignore_ascii_case(&src.id);
-                                    let hover_bg = state_layer_hover(&p, false);
-                                    let (_, resp) = ui
-                                        .row()
-                                        .h(32.0)
-                                        .px(12.0)
-                                        .rounded(size::COMPACT_TRACK_RADIUS)
-                                        .bg(c(if active {
-                                            p.segment_thumb
-                                        } else {
-                                            p.surface_container
-                                        }))
-                                        .border(
-                                            1.0,
-                                            c(if active { p.border_strong } else { p.hairline }),
-                                        )
-                                        .when(active, |r| {
-                                            r.shadow(
-                                                thumb_spec.blur,
-                                                thumb_spec.offset_y,
-                                                thumb_shadow,
-                                            )
-                                        })
-                                        .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                                        .items_center()
-                                        .children_with_response(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::SUB,
-                                                if active {
-                                                    p.text_primary
-                                                } else {
-                                                    p.text_secondary
-                                                },
-                                                &src.label,
-                                            )
-                                            .font_weight(weight(if active { 600 } else { 500 }));
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() && !active {
-                                        switch_source = Some(src.id.clone());
-                                    }
-                                }
-                            });
-
-                            if let Some(pool) = active_source
-                                .optional_key_pool
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                            {
-                                let title = active_source
-                                    .optional_key_label
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or("目录搜索密钥");
-                                let has_key = props.keypools.iter().any(|kp| {
-                                    kp.plugin == props.plugin_id
-                                        && kp.pool == pool
-                                        && !kp.keys.is_empty()
-                                });
-                                if ui
-                                    .button(if has_key {
-                                        "已配置目录密钥"
-                                    } else {
-                                        "配置目录搜索密钥"
-                                    })
-                                    .outline()
-                                    .clicked()
-                                {
-                                    effects.push(MatrixSideEffect::OpenAddKey {
-                                        plugin: props.plugin_id.clone(),
-                                        pool: pool.to_string(),
-                                        title: title.to_string(),
-                                    });
-                                }
-                            }
-                        });
-
-                        if let Some(note) = sync_note {
-                            label(ui, type_scale::CAPTION, p.text_tertiary, note);
-                        }
-                    });
-
-                // Row 3: dynamic category chips
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(6.0)
-                    .children(|ui| {
-                        for cat in meta.categories_or_default() {
-                            #[cfg(test)]
-                            self.test_probes
-                                .mcp_dir_categories_rendered
-                                .push(cat.code.clone());
-
-                            let active = self
-                                .mcp_directory
-                                .category_code
-                                .eq_ignore_ascii_case(&cat.code);
-                            let hover_bg = state_layer_hover(&p, active);
-                            let (_, resp) = ui
-                                .row()
-                                .h(32.0)
-                                .px(12.0)
-                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                .bg(c(if active {
-                                    p.primary_container
-                                } else {
-                                    p.surface_container
-                                }))
-                                .hover(|s| s.bg(hover_bg))
-                                .items_center()
-                                .children_with_response(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        if active {
-                                            p.on_primary_container
-                                        } else {
-                                            p.text_secondary
-                                        },
-                                        &cat.label,
-                                    )
-                                    .font_weight(weight(if active { 600 } else { 500 }));
-                                });
-                            pointer_on_hover(ui, &resp);
-                            if resp.clicked() {
-                                self.mcp_directory.category_code = cat.code.clone();
-                            }
-                        }
-                    });
-            });
-        hairline_h(ui, &p);
 
         // Responsive 2/3-col card width calculation
         let (cols, card_w) = directory_grid_metrics(ui);
@@ -566,7 +329,7 @@ impl MatrixWorkbenchState {
 
         scroll_column(ui)
             .px(24.0)
-            .pt(16.0)
+            .pt(4.0)
             .gap(14.0)
             .children(|ui| {
                 if let Some(msg) = &self.mcp_directory.notice {
@@ -587,7 +350,7 @@ impl MatrixWorkbenchState {
                         &p,
                         IconName::Search,
                         "未找到匹配的 MCPs",
-                        "可切换上方分类/来源筛选，或点击右上角「+ 手动添加 / 粘贴导入」直接填入服务地址。",
+                        "可切换上方分类筛选或点击顶部「管理市场源」切换来源，也可以点击「手动添加」直接填入或粘贴服务配置。",
                         |_| {},
                     );
                 } else {
@@ -802,22 +565,13 @@ impl MatrixWorkbenchState {
             });
 
         // Apply directory interactions
-        if let Some(src_id) = switch_source {
-            self.mcp_directory.source_id = src_id;
-            self.mcp_directory.page = mcp::SearchPage::default();
-            self.mcp_directory.start_search(ui, props, false, None);
-        } else if trigger_refresh {
-            self.mcp_directory.start_search(ui, props, true, None);
-        } else if let Some(cursor) = load_more_cursor {
+        if let Some(cursor) = load_more_cursor {
             self.mcp_directory
                 .start_search(ui, props, false, Some(cursor));
         }
 
         if let Some((hit, quick)) = add_listing {
             self.mcp_directory.start_listing_add(ui, props, &hit, quick);
-        }
-        if let Some(prefill) = jump_paste_prefill {
-            self.open_paste_sheet(ui, props, Some(prefill));
         }
         if let Some(existing_id) = jump_manage_id {
             self.jump_to_assigned_entry(ui, Capability::Mcp, existing_id);

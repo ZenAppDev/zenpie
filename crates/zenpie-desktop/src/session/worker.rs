@@ -771,7 +771,7 @@ pub(super) async fn run(
             }
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
-                if dispatch_command(&mut rt, cmd, tx).await == CommandFlow::Break {
+                if Box::pin(dispatch_command(&mut rt, cmd, tx)).await == CommandFlow::Break {
                     break;
                 }
             }

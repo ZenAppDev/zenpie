@@ -23,6 +23,8 @@ use crate::ui::components::{
     segmented_control, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::models::RoutingSection;
+use crate::ui::state::LiveMatrix;
+use crate::ui::svg_icon::render_plugin_icon;
 
 /// Strict left-aligned label column width shared by chat & passthrough endpoint tables.
 pub(in crate::ui) const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 164.0;
@@ -364,7 +366,7 @@ impl ShellView {
             render_passthrough_block(ui, &p, &base_url, catalog, caps, &mut actions);
 
             // 7. Core format component slot card
-            render_slot_block(ui, &p, &state, &ext_plugins, &mut actions);
+            render_slot_block(ui, &p, live, &state, &ext_plugins, &mut actions);
         });
 
         for action in actions {
@@ -687,6 +689,7 @@ fn render_passthrough_block(
 fn render_slot_block(
     ui: &mut Ui<'_>,
     p: &Palette,
+    live: &LiveMatrix,
     state: &ProtocolEngineState,
     ext_plugins: &[InstalledPluginRow],
     actions: &mut Vec<ProtocolAction>,
@@ -750,6 +753,13 @@ fn render_slot_block(
                             .gap(10.0)
                             .children(|ui| {
                                 ui.row().items_center().gap(8.0).children(|ui| {
+                                    render_plugin_icon(
+                                        ui,
+                                        live.plugin_icon_svg(&plugin.id),
+                                        IconName::Replace,
+                                        16.0,
+                                        p.text_primary,
+                                    );
                                     dot(ui, p, if is_active { Status::Ok } else { Status::Idle });
                                     label(ui, type_scale::BODY, p.text_primary, display_name)
                                         .font_weight(weight(500));

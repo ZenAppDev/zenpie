@@ -57,6 +57,7 @@ use super::components::{
     status_color, status_pill, subtle_pill, tonal_section, weight,
 };
 use super::key_sheet::KeySheetHost;
+use super::svg_icon::plugin_icon_badge;
 use crate::federation::zone_label;
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
@@ -311,6 +312,7 @@ impl ShellView {
                 &mut self.models_ui.location_filter,
                 &mut self.models_ui.inactive_folded_open,
                 ProviderRailParams {
+                    live,
                     groups: &groups,
                     peers: &peer_refs,
                     inactive_plugins: &inactive_refs,
@@ -352,6 +354,8 @@ impl ShellView {
                                 .gap(12.0)
                                 .children(|ui| {
                                     ui.row().items_center().flex_wrap().gap(10.0).children(|ui| {
+                                        let svg = live.plugin_icon_svg(&group.plugin_id);
+                                        plugin_icon_badge(ui, &p, svg, IconName::Cpu, 32.0, 18.0);
                                         label(ui, type_scale::H1, p.text_primary, &group.title);
                                         status_pill(ui, &p, group.status, &status_label);
                                         if group.is_custom_endpoint {
@@ -360,39 +364,20 @@ impl ShellView {
                                     });
 
                                     if let Some(inst) = &group.custom_instance {
-                                        let confirming = self
-                                            .models_ui
-                                            .pending_delete_std_instance
-                                            .as_deref()
-                                            == Some(inst.id.as_str());
+                                        let confirming = self.models_ui.pending_delete_std_instance.as_deref() == Some(inst.id.as_str());
                                         ui.row().items_center().gap(6.0).children(|ui| {
                                             if ui.button("编辑接口").outline().clicked() {
-                                                header_edit_std =
-                                                    Some((group.plugin_id.clone(), inst.clone()));
+                                                header_edit_std = Some((group.plugin_id.clone(), inst.clone()));
                                             }
                                             if confirming {
-                                                if ui
-                                                    .button("确认删除")
-                                                    .danger()
-                                                    .clicked()
-                                                {
-                                                    header_confirm_del_std = Some((
-                                                        group.plugin_id.clone(),
-                                                        inst.id.clone(),
-                                                    ));
+                                                if ui.button("确认删除").danger().clicked() {
+                                                    header_confirm_del_std = Some((group.plugin_id.clone(), inst.id.clone()));
                                                 }
                                                 if ui.button("取消").ghost().clicked() {
-                                                    self.models_ui.pending_delete_std_instance =
-                                                        None;
+                                                    self.models_ui.pending_delete_std_instance = None;
                                                 }
-                                            } else if ui
-                                                .button("删除接口")
-                                                .danger()
-                                                .ghost()
-                                                .clicked()
-                                            {
-                                                self.models_ui.pending_delete_std_instance =
-                                                    Some(inst.id.clone());
+                                            } else if ui.button("删除接口").danger().ghost().clicked() {
+                                                self.models_ui.pending_delete_std_instance = Some(inst.id.clone());
                                             }
                                         });
                                     }

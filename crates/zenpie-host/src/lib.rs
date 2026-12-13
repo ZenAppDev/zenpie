@@ -22,6 +22,7 @@ pub mod bus;
 pub mod discovery;
 mod error;
 mod gate;
+pub mod icon;
 pub mod loader;
 mod manifest;
 pub mod package;
@@ -34,6 +35,10 @@ pub use error::{ManifestError, ScanError};
 pub use gate::{
     Candidate, CapabilityDelta, GateEntry, GateOutcome, GateRejection, GateReport, InvalidVersion,
     PendingReason, TrustLedger, TrustRecord, Version, gate,
+};
+pub use icon::{
+    MAX_PLUGIN_ICON_BYTES, is_safe_icon_rel_path, read_icon_svg_at, read_plugin_icon_svg,
+    validate_icon_svg,
 };
 pub use manifest::{
     Activation, Capabilities, HostPolicy, Limits, Manifest, ModuleDecl, NavSlot, PluginKind, Ui,

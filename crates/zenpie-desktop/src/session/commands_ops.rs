@@ -561,7 +561,7 @@ pub(super) async fn dispatch_ops_command(
                 &plugin_id,
                 policy.clone(),
             );
-            match crate::agent_sync::plan_agent_sync_with_policy(
+            match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
                 &rt.local_admin,
                 &rt.host,
                 &rt.config_dir,
@@ -569,7 +569,7 @@ pub(super) async fn dispatch_ops_command(
                 &rt.local_inference_url,
                 &plugin_id,
                 &policy,
-            )
+            ))
             .await
             {
                 Ok(preview) => {
@@ -593,7 +593,7 @@ pub(super) async fn dispatch_ops_command(
                     .await
                     .is_ok_and(|preview| !preview.is_empty())
             } else {
-                match crate::agent_sync::plan_agent_sync_with_policy(
+                match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
                     &rt.local_admin,
                     &rt.host,
                     &rt.config_dir,
@@ -601,7 +601,7 @@ pub(super) async fn dispatch_ops_command(
                     &rt.local_inference_url,
                     &plugin_id,
                     &policy,
-                )
+                ))
                 .await
                 {
                     Ok(preview) => !preview.is_empty(),
@@ -872,7 +872,7 @@ pub(super) async fn dispatch_ops_command(
                 }
             }
         }
-        other => return dispatch_sync_and_io_command(rt, other, tx).await,
+        other => return Box::pin(dispatch_sync_and_io_command(rt, other, tx)).await,
     }
     CommandFlow::Continue
 }

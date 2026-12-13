@@ -233,6 +233,7 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
         update_count: 0,
         diagnostics: BTreeMap::new(),
         descriptions,
+        icons: BTreeMap::new(),
     };
     let remote = RemoteCatalogSnapshot {
         catalog: vec![
@@ -257,6 +258,7 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
             outcome: "updated".into(),
             ..SourceSyncInfo::default()
         }],
+        icons: BTreeMap::new(),
     };
 
     h.shell.seed_plugin_test_state(local, Some(remote));

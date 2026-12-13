@@ -538,6 +538,7 @@ pub(crate) enum Update {
     SavedBatch(Vec<MatrixRow>),
     LocalPlugins(LocalPluginsSnapshot),
     RemoteCatalog(RemoteCatalogSnapshot),
+    CatalogIcons(std::collections::BTreeMap<String, String>),
     CatalogSyncing(bool),
     Storage(StorageStats),
     Sync(SyncStatus),
@@ -594,42 +595,48 @@ pub(crate) fn connect_with_waker(
     let (commands, requests) = unbounded_channel();
     let (raw_events, mut raw_rx) = unbounded_channel();
     let (events, updates) = unbounded_channel();
-    std::thread::spawn(move || {
-        let result = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())
-            .and_then(|rt| {
-                let forwarder_events = events.clone();
-                let forwarder_wake = wake_slot.clone();
-                rt.block_on(async move {
-                    let forwarder = tokio::spawn(async move {
-                        loop {
-                            tokio::select! {
-                                _ = forwarder_events.closed() => break,
-                                ev = raw_rx.recv() => match ev {
-                                    Some(update) => {
-                                        if forwarder_events.send(update).is_err() {
-                                            break;
+    let spawn_res = std::thread::Builder::new()
+        .name("zenpie-session".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| {
+                    let forwarder_events = events.clone();
+                    let forwarder_wake = wake_slot.clone();
+                    rt.block_on(async move {
+                        let forwarder = tokio::spawn(async move {
+                            loop {
+                                tokio::select! {
+                                    _ = forwarder_events.closed() => break,
+                                    ev = raw_rx.recv() => match ev {
+                                        Some(update) => {
+                                            if forwarder_events.send(update).is_err() {
+                                                break;
+                                            }
+                                            notify_wake_slot(&forwarder_wake);
                                         }
-                                        notify_wake_slot(&forwarder_wake);
+                                        None => break,
                                     }
-                                    None => break,
                                 }
                             }
-                        }
-                    });
-                    let res = worker::run(requests, &raw_events).await;
-                    drop(raw_events);
-                    let _ = forwarder.await;
-                    res
-                })
-            });
-        if let Err(message) = result {
-            let _ = events.send(Update::Error(message));
-            notify_wake_slot(&wake_slot);
-        }
-        crate::tray_memory::collect_allocator_memory();
-    });
+                        });
+                        let res = Box::pin(worker::run(requests, &raw_events)).await;
+                        drop(raw_events);
+                        let _ = forwarder.await;
+                        res
+                    })
+                });
+            if let Err(message) = result {
+                let _ = events.send(Update::Error(message));
+                notify_wake_slot(&wake_slot);
+            }
+            crate::tray_memory::collect_allocator_memory();
+        });
+    if let Err(err) = spawn_res {
+        tracing::error!("failed to spawn zenpie-session thread: {err}");
+    }
     (commands, updates)
 }

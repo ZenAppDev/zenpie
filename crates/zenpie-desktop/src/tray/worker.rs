@@ -180,6 +180,7 @@ pub fn spawn_tray_sync_worker_with_callbacks(
     let (tx, mut rx) = unbounded_channel::<SyncCommand>();
     let _ = std::thread::Builder::new()
         .name("zenpie-tray-sync".into())
+        .stack_size(8 * 1024 * 1024)
         .spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -626,7 +627,7 @@ impl SyncWorker {
             );
         }
         let inference_url = format_endpoint_url(inference_addr);
-        match plan_agent_sync_with_policy(
+        match Box::pin(plan_agent_sync_with_policy(
             client,
             host,
             &self.dirs.config,
@@ -634,7 +635,7 @@ impl SyncWorker {
             &inference_url,
             &plugin.id,
             &agent_policy,
-        )
+        ))
         .await
         {
             Ok(preview) => match host.apply(&preview, &preview.digest) {

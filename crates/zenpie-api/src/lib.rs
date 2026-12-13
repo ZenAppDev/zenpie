@@ -595,6 +595,9 @@ pub struct PluginInfo {
     pub ui: Option<PluginUi>,
     /// 申请的能力（权限审批展示用）。
     pub capabilities: Value,
+    /// 插件自带的 SVG 图标源码（经宿主安全校验，<= 32 KiB，不含脚本与外链）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
 }
 
 /// `POST /api/v1/plugins/{id}/confirm`：确认当前摘要（防止确认的不是用户看到的那一版）。

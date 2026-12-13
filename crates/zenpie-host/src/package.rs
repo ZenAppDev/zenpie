@@ -52,8 +52,8 @@ fn io(e: impl std::fmt::Display) -> PackageError {
     PackageError::Io(e.to_string())
 }
 
-/// 纳入打包的文件：`plugin.toml`、清单登记的产物、`icon.svg`、`assets/**`、`lib/**`、`README.md`、`LICENSE`。
-fn collect(dir: &Path) -> Result<BTreeMap<String, PathBuf>, PackageError> {
+/// 纳入打包的文件：`plugin.toml`、清单登记的产物、`icon.svg`（及 `[ui].icon` 自定义安全路径）、`assets/**`、`lib/**`、`README.md`、`LICENSE`。
+fn collect(dir: &Path, manifest: &Manifest) -> Result<BTreeMap<String, PathBuf>, PackageError> {
     let mut files = BTreeMap::new();
     for name in [
         "plugin.toml",
@@ -65,6 +65,17 @@ fn collect(dir: &Path) -> Result<BTreeMap<String, PathBuf>, PackageError> {
         let p = dir.join(name);
         if p.is_file() {
             files.insert(name.to_string(), p);
+        }
+    }
+    if let Some(icon_rel) = manifest
+        .ui
+        .as_ref()
+        .map(|u| u.icon.trim())
+        .filter(|s| crate::is_safe_icon_rel_path(s))
+    {
+        let p = dir.join(icon_rel);
+        if p.is_file() {
+            files.insert(icon_rel.to_string(), p);
         }
     }
     for sub in ["assets", "lib"] {
@@ -102,7 +113,7 @@ pub fn pack(dir: &Path) -> Result<(Vec<u8>, String), PackageError> {
     manifest
         .validate(&HostPolicy::default())
         .map_err(|e| PackageError::Manifest(e.to_string()))?;
-    let files = collect(dir)?;
+    let files = collect(dir, &manifest)?;
     for entry in manifest.entry_files() {
         if !files.contains_key(entry) {
             return Err(PackageError::Missing(entry.to_string()));

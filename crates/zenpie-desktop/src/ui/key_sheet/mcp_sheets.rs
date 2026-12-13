@@ -264,6 +264,10 @@ impl KeySheetHost {
         }
     }
 
+    pub(in crate::ui) fn has_open_sheet(&self) -> bool {
+        self.single_key.is_some() || self.mcp_edit.is_some()
+    }
+
     #[cfg(test)]
     pub(in crate::ui) fn has_mcp_edit(&self) -> bool {
         self.mcp_edit.is_some()
