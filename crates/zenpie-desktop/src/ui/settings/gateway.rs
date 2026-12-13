@@ -1,29 +1,31 @@
 //! 本地服务与密钥页（`PageId::Gateway`）：
 //! 服务状态与监听地址、AI/管理密钥列表、快速接入代码、中间件管线编排、访问范围规则与协议兼容详情抽屉。
 
-use cpui::{Scrollbar, Ui};
+use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use zenpie_api::ObserverCircuitState;
 
 use super::normalize_http_url;
-use super::sheets_keys::{KeysZonesSheetsState, render_keys_zones_sheets};
+use super::sheets_keys::{KeysZonesRenderCtx, KeysZonesSheetsState, render_keys_zones_sheets};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    dot, hairline_h, label, mono_chip, padded_page, page_header_bar, scroll_column,
-    section_heading, status_pill, subtle_pill, tonal_section, weight,
+    dot, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_chip, padded_page,
+    page_header_bar, scroll_column, section_heading, status_pill, subtle_pill, tonal_section,
+    weight,
 };
+use crate::ui::motion::motion_for;
 use crate::ui::protocol::ProtocolSnippetsView;
 use crate::ui::state::pipeline_status_to_config;
 
 const GATEWAY_LOCAL_STATE_KEY: &str = "settings-gateway-page-state";
-const PROTOCOL_DETAILS_SHEET_KEY: &str = "gw-protocol-details-sheet";
 
 #[derive(Debug, Default)]
 struct GatewayPageState {
     sheets: KeysZonesSheetsState,
+    protocol_sheet_open: bool,
 }
 
 impl ShellView {
@@ -85,41 +87,130 @@ impl ShellView {
         let mut open_api_key = false;
         let mut open_protocol_sheet = false;
         let mut copy_notice: Option<&'static str> = None;
+        let mut goto_routing = false;
+        let reduce_motion = self.reduce_motion();
+        let allow_escape = !self.palette_open
+            && !self.remote_sheet_open
+            && !self.models_ui.key_sheets.has_open_sheet();
 
-        padded_page(ui).gap(16.0).children(|ui| {
-            page_header_bar(
-                ui,
-                &p,
-                "本地服务与密钥",
-                Some("查看本地服务运行状态与接口地址，创建 AI 调用密钥并复制快速接入代码"),
-                |ui| {
-                    if ui
-                        .button("创建 AI 调用密钥")
-                        .icon(IconName::Plus)
-                        .primary()
-                        .clicked()
-                    {
-                        open_api_key = true;
-                    }
-                },
-            );
-
-            scroll_column(ui).gap(16.0).children(|ui| {
-                if self.gateway_status_section(ui) {
-                    open_protocol_sheet = true;
-                }
-                self.settings_access_keys_card(ui, &mut state.sheets);
-                if let Some(notice) = ProtocolSnippetsView::render_with_copy_notice(
+        ui.column().fill().overflow_hidden().children(|ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
+                page_header_bar(
                     ui,
                     &p,
-                    &base_url,
-                    protocol_snippets.as_ref(),
-                ) {
-                    copy_notice = Some(notice);
-                }
-                self.gateway_pipeline_section(ui);
-                self.settings_zone_profiles_card(ui, &mut state.sheets);
+                    "本地服务与密钥",
+                    Some("查看本地服务运行状态与接口地址，创建 AI 调用密钥并复制快速接入代码"),
+                    |ui| {
+                        if ui
+                            .button("创建 AI 调用密钥")
+                            .icon(IconName::Plus)
+                            .primary()
+                            .clicked()
+                        {
+                            open_api_key = true;
+                        }
+                    },
+                );
+
+                scroll_column(ui).gap(16.0).children(|ui| {
+                    if self.gateway_status_section(ui) {
+                        open_protocol_sheet = true;
+                    }
+                    self.settings_access_keys_card(ui, &mut state.sheets);
+                    if let Some(notice) = ProtocolSnippetsView::render_with_copy_notice(
+                        ui,
+                        &p,
+                        &base_url,
+                        protocol_snippets.as_ref(),
+                    ) {
+                        copy_notice = Some(notice);
+                    }
+                    self.gateway_pipeline_section(ui);
+                    self.settings_zone_profiles_card(ui, &mut state.sheets);
+                });
             });
+
+            if open_api_key {
+                state.protocol_sheet_open = false;
+                state.sheets.open_api_key(ui);
+            } else if open_protocol_sheet {
+                state.sheets.close_all();
+                state.protocol_sheet_open = true;
+            } else if state.sheets.any_open() {
+                state.protocol_sheet_open = false;
+            }
+
+            // In-page floating protocol matrix & snippets detail drawer
+            let protocol_progress = ui.animate_with(
+                "gw-protocol-details-drawer",
+                if state.protocol_sheet_open { 1.0 } else { 0.0 },
+                motion_for(reduce_motion, 0.18),
+            );
+            if state.protocol_sheet_open && protocol_progress > 0.0 {
+                let slide_offset = 24.0 * (1.0 - protocol_progress);
+                let mut close_protocol = false;
+                let _ = floating_page_drawer_sized(
+                    ui,
+                    &p,
+                    720.0,
+                    slide_offset,
+                    protocol_progress,
+                    |ui| {
+                        if drawer_header_bar(ui, &p, "接口格式兼容详情", None).clicked() {
+                            close_protocol = true;
+                        }
+                        scroll_column(ui)
+                            .px(20.0)
+                            .py(16.0)
+                            .gap(14.0)
+                            .children(|ui| {
+                                self.render_protocol_matrix_card(ui);
+                                ProtocolSnippetsView::render(
+                                    ui,
+                                    &p,
+                                    &base_url,
+                                    protocol_snippets.as_ref(),
+                                );
+                            });
+                        hairline_h(ui, &p);
+                        ui.row()
+                            .w_fill()
+                            .px(20.0)
+                            .py(12.0)
+                            .justify_between()
+                            .items_center()
+                            .gap(8.0)
+                            .children(|ui| {
+                                if ui.button("前往路由与转发").outline().clicked() {
+                                    goto_routing = true;
+                                    close_protocol = true;
+                                }
+                                if ui.button("关闭").ghost().clicked() {
+                                    close_protocol = true;
+                                }
+                            });
+                    },
+                );
+                if allow_escape && ui.take_key(Key::Escape) {
+                    close_protocol = true;
+                }
+                if close_protocol {
+                    state.protocol_sheet_open = false;
+                }
+            }
+
+            render_keys_zones_sheets(
+                ui,
+                &p,
+                &mut state.sheets,
+                KeysZonesRenderCtx {
+                    tx: tx.as_ref(),
+                    zone_profiles: &zone_profiles,
+                    agents: &agents,
+                    reduce_motion,
+                    allow_escape,
+                },
+            );
         });
 
         if let Some(notice) = copy_notice {
@@ -128,66 +219,9 @@ impl ShellView {
             }
             self.push_toast(notice, false);
         }
-
-        if open_api_key {
-            state.sheets.open_api_key(ui);
-        }
-        if open_protocol_sheet {
-            ui.open_dialog(PROTOCOL_DETAILS_SHEET_KEY);
-        }
-
-        // Inline protocol matrix & snippets detail sheet
-        let mut goto_routing = false;
-        let mut close_protocol = false;
-        ui.sheet(PROTOCOL_DETAILS_SHEET_KEY)
-            .title("接口格式兼容详情")
-            .size(720.0)
-            .children(|ui| {
-                ui.scroll()
-                    .fill()
-                    .scrollbar(Scrollbar::Never)
-                    .children(|ui| {
-                        ui.column().w_fill().gap(14.0).children(|ui| {
-                            self.render_protocol_matrix_card(ui);
-                            ProtocolSnippetsView::render(
-                                ui,
-                                &p,
-                                &base_url,
-                                protocol_snippets.as_ref(),
-                            );
-                        });
-                    });
-                ui.row()
-                    .w_fill()
-                    .pt(10.0)
-                    .justify_between()
-                    .items_center()
-                    .gap(8.0)
-                    .children(|ui| {
-                        if ui.button("前往路由与转发").outline().clicked() {
-                            goto_routing = true;
-                            close_protocol = true;
-                        }
-                        if ui.button("关闭").ghost().clicked() {
-                            close_protocol = true;
-                        }
-                    });
-            });
-        if close_protocol {
-            ui.close_dialog(PROTOCOL_DETAILS_SHEET_KEY);
-        }
         if goto_routing {
             self.open_protocol_details();
         }
-
-        render_keys_zones_sheets(
-            ui,
-            &p,
-            &mut state.sheets,
-            tx.as_ref(),
-            &zone_profiles,
-            &agents,
-        );
 
         ui.local_mut(GATEWAY_LOCAL_STATE_KEY, GatewayPageState::default, |slot| {
             *slot = state;

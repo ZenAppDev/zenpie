@@ -1,6 +1,6 @@
-//! 设置 -> 远程服务器列表卡片（工作区受管节点切换/断开/测试/移除 + 联邦上游 Peer 增删改查表单抽屉）。
+//! 设置 -> 远程服务器列表卡片（工作区受管节点切换/断开/测试/移除 + 联邦上游 Peer 增删改查页内浮动抽屉）。
 
-use cpui::{Scrollbar, Ui};
+use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest};
@@ -11,14 +11,14 @@ use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
 use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mask_account, mono_chip, mono_text, section_heading, subtle_pill,
-    tonal_section,
+    c, dot, drawer_header_bar, floating_page_drawer, hairline_h, label, mask_account, mono_chip,
+    mono_text, scroll_column, section_heading, subtle_pill, tonal_section,
 };
-
-pub(super) const PEER_SHEET_KEY: &str = "settings-peer-form-sheet";
+use crate::ui::motion::motion_for;
 
 #[derive(Debug)]
 pub(super) struct PeerFormState {
+    pub(super) open: bool,
     pub(super) editing_id: Option<String>,
     pub(super) id: String,
     pub(super) name: String,
@@ -36,6 +36,7 @@ pub(super) struct PeerFormState {
 impl Default for PeerFormState {
     fn default() -> Self {
         Self {
+            open: false,
             editing_id: None,
             id: String::new(),
             name: String::new(),
@@ -53,7 +54,7 @@ impl Default for PeerFormState {
 }
 
 impl PeerFormState {
-    pub(super) fn open(&mut self, ui: &mut Ui<'_>, existing: Option<&PeerInfo>) {
+    pub(super) fn open(&mut self, _ui: &mut Ui<'_>, existing: Option<&PeerInfo>) {
         *self = match existing {
             Some(peer) => {
                 let zone_idx = match peer.zone {
@@ -62,6 +63,7 @@ impl PeerFormState {
                     _ => 3,
                 };
                 Self {
+                    open: true,
                     editing_id: Some(peer.id.clone()),
                     id: peer.id.clone(),
                     name: peer.name.clone(),
@@ -76,9 +78,11 @@ impl PeerFormState {
                     error: None,
                 }
             }
-            None => Self::default(),
+            None => Self {
+                open: true,
+                ..Self::default()
+            },
         };
-        ui.open_dialog(PEER_SHEET_KEY);
     }
 
     fn build_command(&self) -> Result<Command, String> {
@@ -459,7 +463,18 @@ pub(super) fn render_peer_sheet(
     p: &Palette,
     state: &mut PeerFormState,
     tx: Option<&UnboundedSender<Command>>,
+    reduce_motion: bool,
+    allow_escape: bool,
 ) {
+    let progress = ui.animate_with(
+        "settings-peer-form-drawer",
+        if state.open { 1.0 } else { 0.0 },
+        motion_for(reduce_motion, 0.18),
+    );
+    if !state.open || progress <= 0.0 {
+        return;
+    }
+
     let is_edit = state.editing_id.is_some();
     let title = if is_edit {
         "编辑远程服务器"
@@ -472,169 +487,168 @@ pub(super) fn render_peer_sheet(
         &[(0, "自动识别"), (1, "本机"), (2, "局域网"), (3, "公网")]
     };
 
+    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut submit_cmd: Option<Command> = None;
 
-    ui.sheet(PEER_SHEET_KEY)
-        .title(title)
-        .size(520.0)
-        .children(|ui| {
-            ui.scroll()
-                .fill()
-                .scrollbar(Scrollbar::Never)
-                .children(|ui| {
-                    ui.column().w_fill().gap(12.0).p(4.0).children(|ui| {
-                        if let Some(err) = &state.error {
-                            label(ui, type_scale::SUB, p.error, err);
+    let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+        if drawer_header_bar(ui, p, title, None).clicked() {
+            close_now = true;
+        }
+        scroll_column(ui)
+            .px(20.0)
+            .py(16.0)
+            .gap(12.0)
+            .children(|ui| {
+                if let Some(err) = &state.error {
+                    label(ui, type_scale::SUB, p.error, err);
+                }
+
+                ui.row().w_fill().gap(10.0).children(|ui| {
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "服务器标识");
+                        if let Some(eid) = &state.editing_id {
+                            ui.row()
+                                .w_fill()
+                                .px(10.0)
+                                .py(7.0)
+                                .rounded(6.0)
+                                .bg(c(p.surface_container_high))
+                                .children(|ui| {
+                                    mono_text(ui, p.text_secondary, eid);
+                                });
+                        } else {
+                            ui.text_input(&mut state.id)
+                                .placeholder("小写字母、数字或连字符，如 office-gpu")
+                                .autofocus()
+                                .w_fill();
                         }
-
-                        ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column().w_fill().gap(4.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "服务器标识");
-                                if let Some(eid) = &state.editing_id {
-                                    ui.row()
-                                        .w_fill()
-                                        .px(10.0)
-                                        .py(7.0)
-                                        .rounded(6.0)
-                                        .bg(c(p.surface_container_high))
-                                        .children(|ui| {
-                                            mono_text(ui, p.text_secondary, eid);
-                                        });
-                                } else {
-                                    ui.text_input(&mut state.id)
-                                        .placeholder("小写字母、数字或连字符，如 office-gpu")
-                                        .autofocus()
-                                        .w_fill();
-                                }
-                            });
-                            ui.column().w_fill().gap(4.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "显示名称");
-                                let mut input = ui
-                                    .text_input(&mut state.name)
-                                    .placeholder("显示名称，如 公司服务器")
-                                    .w_fill();
-                                if is_edit {
-                                    input = input.autofocus();
-                                }
-                                drop(input);
-                            });
-                        });
-
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "AI 接口地址");
-                            ui.text_input(&mut state.inference_url)
-                                .placeholder("https://zp.example.com 或 http://10.0.0.5:3625")
-                                .mono()
-                                .w_fill();
-                        });
-
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "AI 调用密钥");
-                            ui.text_input(&mut state.api_key)
-                                .password()
-                                .revealable()
-                                .placeholder(if is_edit {
-                                    "留空保持原 AI 调用密钥不变"
-                                } else {
-                                    "必填：该远程服务器的 AI 调用密钥（自动加密保存）"
-                                })
-                                .w_fill();
-                        });
-
-                        ui.column().w_fill().gap(6.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "所属网络范围");
-                            ui.row().gap(6.0).items_center().children(|ui| {
-                                for &(idx, lbl) in zone_opts {
-                                    let active = state.zone_idx == idx;
-                                    let btn = ui.button(lbl);
-                                    let clicked = if active {
-                                        btn.primary().clicked()
-                                    } else {
-                                        btn.outline().clicked()
-                                    };
-                                    if clicked {
-                                        state.zone_idx = idx;
-                                    }
-                                }
-                            });
-                        });
-
-                        ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column().w_fill().gap(4.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "环境备注（选填）");
-                                ui.text_input(&mut state.env)
-                                    .placeholder("选填：环境备注，如 公司 / 家里 / 云服务器")
-                                    .w_fill();
-                            });
-                            ui.column().w_fill().gap(4.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "独立代理（选填）");
-                                ui.text_input(&mut state.proxy)
-                                    .placeholder(
-                                        "留空跟随全局代理，或填写 direct / http://127.0.0.1:7897",
-                                    )
-                                    .mono()
-                                    .w_fill();
-                            });
-                        });
-
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "管理接口地址（选填）");
-                            ui.text_input(&mut state.admin_url)
-                                .placeholder(
-                                    "选填：远程服务器管理接口地址，如 http://10.0.0.5:3626",
-                                )
-                                .mono()
-                                .w_fill();
-                        });
-
-                        ui.flow().w_fill().gap(16.0).children(|ui| {
-                            ui.checkbox(&mut state.enabled, "启用该远程服务器");
-                            ui.checkbox(&mut state.allow_insecure_http, "允许局域网 HTTP 连接");
-                        });
+                    });
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "显示名称");
+                        let mut input = ui
+                            .text_input(&mut state.name)
+                            .placeholder("显示名称，如 公司服务器")
+                            .w_fill();
+                        if is_edit {
+                            input = input.autofocus();
+                        }
+                        drop(input);
                     });
                 });
 
-            ui.row()
-                .w_fill()
-                .pt(8.0)
-                .justify_end()
-                .gap(8.0)
-                .children(|ui| {
-                    if ui.button("取消").ghost().clicked() {
-                        close_now = true;
-                    }
-                    if ui
-                        .button(if is_edit {
-                            "保存修改"
+                ui.column().w_fill().gap(4.0).children(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, "AI 接口地址");
+                    ui.text_input(&mut state.inference_url)
+                        .placeholder("https://zp.example.com 或 http://10.0.0.5:3625")
+                        .mono()
+                        .w_fill();
+                });
+
+                ui.column().w_fill().gap(4.0).children(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, "AI 调用密钥");
+                    ui.text_input(&mut state.api_key)
+                        .password()
+                        .revealable()
+                        .placeholder(if is_edit {
+                            "留空保持原 AI 调用密钥不变"
                         } else {
-                            "保存并连接"
+                            "必填：该远程服务器的 AI 调用密钥（自动加密保存）"
                         })
-                        .primary()
-                        .clicked()
-                    {
-                        match state.build_command() {
-                            Ok(cmd) => {
-                                submit_cmd = Some(cmd);
-                                close_now = true;
-                            }
-                            Err(err) => {
-                                state.error = Some(err);
+                        .w_fill();
+                });
+
+                ui.column().w_fill().gap(6.0).children(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, "所属网络范围");
+                    ui.row().gap(6.0).items_center().children(|ui| {
+                        for &(idx, lbl) in zone_opts {
+                            let active = state.zone_idx == idx;
+                            let btn = ui.button(lbl);
+                            let clicked = if active {
+                                btn.primary().clicked()
+                            } else {
+                                btn.outline().clicked()
+                            };
+                            if clicked {
+                                state.zone_idx = idx;
                             }
                         }
-                    }
+                    });
                 });
-        });
 
+                ui.row().w_fill().gap(10.0).children(|ui| {
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "环境备注（选填）");
+                        ui.text_input(&mut state.env)
+                            .placeholder("选填：环境备注，如 公司 / 家里 / 云服务器")
+                            .w_fill();
+                    });
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "独立代理（选填）");
+                        ui.text_input(&mut state.proxy)
+                            .placeholder("留空跟随全局代理，或填写 direct / http://127.0.0.1:7897")
+                            .mono()
+                            .w_fill();
+                    });
+                });
+
+                ui.column().w_fill().gap(4.0).children(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, "管理接口地址（选填）");
+                    ui.text_input(&mut state.admin_url)
+                        .placeholder("选填：远程服务器管理接口地址，如 http://10.0.0.5:3626")
+                        .mono()
+                        .w_fill();
+                });
+
+                ui.flow().w_fill().gap(16.0).children(|ui| {
+                    ui.checkbox(&mut state.enabled, "启用该远程服务器");
+                    ui.checkbox(&mut state.allow_insecure_http, "允许局域网 HTTP 连接");
+                });
+            });
+
+        hairline_h(ui, p);
+        ui.row()
+            .w_fill()
+            .px(20.0)
+            .py(12.0)
+            .justify_end()
+            .gap(8.0)
+            .children(|ui| {
+                if ui.button("取消").ghost().clicked() {
+                    close_now = true;
+                }
+                if ui
+                    .button(if is_edit {
+                        "保存修改"
+                    } else {
+                        "保存并连接"
+                    })
+                    .primary()
+                    .clicked()
+                {
+                    match state.build_command() {
+                        Ok(cmd) => {
+                            submit_cmd = Some(cmd);
+                            close_now = true;
+                        }
+                        Err(err) => {
+                            state.error = Some(err);
+                        }
+                    }
+                }
+            });
+    });
+
+    if allow_escape && ui.take_key(Key::Escape) {
+        close_now = true;
+    }
     if let Some(cmd) = submit_cmd
         && let Some(sender) = tx
     {
         let _ = sender.send(cmd);
     }
     if close_now {
-        ui.close_dialog(PEER_SHEET_KEY);
-    }
-    if ui.dialog_dismissed(PEER_SHEET_KEY) {
+        state.open = false;
         state.error = None;
     }
 }

@@ -367,13 +367,37 @@ pub fn floating_page_drawer<R>(
     opacity: f32,
     body: impl FnOnce(&mut Ui<'_>) -> R,
 ) -> (R, Response) {
+    floating_page_drawer_sized(ui, p, size::DRAWER_W, slide_offset_x, opacity, body)
+}
+
+/// Width-configurable in-page floating right drawer overlapping the current page without squeezing
+/// content (leaving TopBar & Sidebar visible).
+///
+/// Clamps wide drawers (`> DRAWER_W`) cleanly inside narrow viewports so the drawer never
+/// overflows the left edge of the workspace sheet.
+pub fn floating_page_drawer_sized<R>(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    width: f32,
+    slide_offset_x: f32,
+    opacity: f32,
+    body: impl FnOnce(&mut Ui<'_>) -> R,
+) -> (R, Response) {
+    let win_w = ui.window_size().0;
+    let effective_w = if win_w > 0.0 {
+        width
+            .min((win_w - 120.0).max(size::DRAWER_W))
+            .max(size::DRAWER_W)
+    } else {
+        width.max(size::DRAWER_W)
+    };
     let (blur, oy, shadow_col) = super::motion::overlay_shadow(p);
     ui.row()
         .absolute()
         .top(0.0)
         .right(0.0)
         .bottom(0.0)
-        .w(size::DRAWER_W)
+        .w(effective_w)
         .h_fill()
         .overflow_hidden()
         .when(slide_offset_x > 0.0, |r| r.offset(slide_offset_x, 0.0))
@@ -385,10 +409,52 @@ pub fn floating_page_drawer<R>(
             ui.column()
                 .fill()
                 .min_w(0.0)
-                .max_w(size::DRAWER_W - 1.0)
+                .max_w(effective_w - 1.0)
                 .overflow_hidden()
                 .children(body)
         })
+}
+
+/// Standard top header bar + bottom hairline for an in-page floating drawer.
+///
+/// Returns the close button [`Response`] so callers can both close the drawer on click and
+/// optionally record debug bounds in headless UI tests.
+pub fn drawer_header_bar(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: impl Display,
+    subtitle: Option<&str>,
+) -> Response {
+    let mut close_resp: Option<Response> = None;
+    ui.row()
+        .w_fill()
+        .px(20.0)
+        .py(16.0)
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .children(|ui| {
+            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                label(ui, type_scale::GROUP, p.text_primary, title)
+                    .font_weight(weight(600))
+                    .truncate();
+                if let Some(sub) = subtitle
+                    && !sub.is_empty()
+                {
+                    label(ui, type_scale::CAPTION, p.text_secondary, sub);
+                }
+            });
+            close_resp = Some(
+                ui.button("关闭")
+                    .icon(IconName::Close)
+                    .ghost()
+                    .icon_only()
+                    .tooltip("关闭")
+                    .response(),
+            );
+        });
+    hairline_h(ui, p);
+    close_resp.expect("drawer_header_bar always renders close button")
 }
 
 /// Clean section heading row with subtle icon and optional right control.

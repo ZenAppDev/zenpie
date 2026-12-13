@@ -1,8 +1,8 @@
-//! 插件来源管理与从 GitHub 仓库链接直接安装抽屉（支持后台服务与本机 AI 工具/技能库插件自动识别，CPUI 即时模式）。
+//! 插件来源管理与从 GitHub 仓库链接直接安装页内浮动抽屉（支持后台服务与本机 AI 工具/技能库插件自动识别，CPUI 即时模式）。
 
 use std::time::Duration;
 
-use cpui::{Color, Key, Place, Ui};
+use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -11,10 +11,12 @@ use zenpie_api::SourceInfo;
 use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse};
 use crate::session::Command;
-use crate::tokens::{size, type_scale};
+use crate::tokens::type_scale;
 use crate::ui::ShellView;
-use crate::ui::components::{c, c_alpha, hairline_h, hairline_v, label, scroll_column, weight};
-use crate::ui::motion::{motion_for, overlay_shadow};
+use crate::ui::components::{
+    c, c_alpha, drawer_header_bar, floating_page_drawer, hairline_h, label, scroll_column, weight,
+};
+use crate::ui::motion::motion_for;
 
 const OFFICIAL_SOURCE_DISPLAY_NAME: &str = "ZenPie Official Plugins @ ZenAppDev";
 
@@ -148,7 +150,14 @@ impl ShellView {
         });
     }
 
-    /// 渲染右侧 `520px` 滑出式插件来源管理抽屉（与插件配置抽屉保持完全一致的容器、动效与交互规范）。
+    /// 关闭插件来源管理抽屉（由导航离开插件页或托盘隐藏调用）。
+    pub(in crate::ui) fn clear_plugin_sources_drawer(&self) {
+        with_plugins_ui_mut(self, |st| {
+            st.sources.open = false;
+        });
+    }
+
+    /// 渲染右侧 `520px` 页内浮动插件来源管理抽屉（使用标准 `floating_page_drawer`，不遮挡顶栏与侧边栏）。
     pub(super) fn render_plugin_sources_drawer(
         &self,
         ui: &mut Ui<'_>,
@@ -172,77 +181,28 @@ impl ShellView {
         }
 
         let p = *self.palette();
-        let scrim_base = if p.is_dark() { 0.44 } else { 0.24 };
         let slide_offset = 24.0 * (1.0 - progress);
-        let (blur, oy, shadow_col) = overlay_shadow(&p);
         let mut close_requested = false;
         let mut pending_request: Option<(PluginDrawerRequest, Option<String>, bool)> = None;
         let mut validation_error: Option<String> = None;
 
-        ui.overlay(Place::Fill)
-            .flex_row()
-            .bg(Color::hex(0x000000).alpha(scrim_base * progress))
-            .children(|ui| {
-                let (_, scrim_resp) = ui.column().fill().children_with_response(|_| {});
-                record_debug_bounds(self, "sources-drawer-backdrop", scrim_resp.rect());
-                if scrim_resp.clicked() {
-                    close_requested = true;
-                }
+        let (_, panel_resp) = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
+            let close_resp = drawer_header_bar(
+                ui,
+                &p,
+                "管理插件源",
+                Some("从 GitHub 仓库直装插件，或维护已订阅的插件目录来源"),
+            );
+            record_debug_bounds(self, "sources-drawer-close", close_resp.rect());
+            if close_resp.clicked() {
+                close_requested = true;
+            }
 
-                let (_, panel_resp) = ui
-                    .row()
-                    .w(size::DRAWER_W)
-                    .h_fill()
-                    .overflow_hidden()
-                    .offset(slide_offset, 0.0)
-                    .opacity(progress)
-                    .bg(c_alpha(p.elevated, p.elevated_alpha))
-                    .shadow(blur, oy, shadow_col)
-                    .children_with_response(|ui| {
-                        hairline_v(ui, &p);
-                        ui.column().fill().overflow_hidden().children(|ui| {
-                            // 顶部标准抽屉标题栏
-                            ui.row()
-                                .w_fill()
-                                .px(20.0)
-                                .py(16.0)
-                                .items_center()
-                                .justify_between()
-                                .gap(12.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().gap(2.0).children(|ui| {
-                                        label(ui, type_scale::GROUP, p.text_primary, "管理插件源")
-                                            .font_weight(weight(600));
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            p.text_secondary,
-                                            "从 GitHub 仓库直装插件，或维护已订阅的插件目录来源",
-                                        );
-                                    });
-                                    let close_resp = ui
-                                        .button("关闭")
-                                        .icon(IconName::Close)
-                                        .ghost()
-                                        .icon_only()
-                                        .tooltip("关闭")
-                                        .response();
-                                    record_debug_bounds(
-                                        self,
-                                        "sources-drawer-close",
-                                        close_resp.rect(),
-                                    );
-                                    if close_resp.clicked() {
-                                        close_requested = true;
-                                    }
-                                });
-                            hairline_h(ui, &p);
-
-                            scroll_column(ui)
-                                .px(20.0)
-                                .py(16.0)
-                                .gap(16.0)
-                                .children(|ui| {
+            scroll_column(ui)
+                .px(20.0)
+                .py(16.0)
+                .gap(16.0)
+                .children(|ui| {
                                     if let Some(err) = &drawer.error {
                                         ui.column()
                                             .w_fill()
@@ -449,13 +409,16 @@ impl ShellView {
                                             }
                                         });
                                     });
-                                });
-                        });
-                    });
-                record_debug_bounds(self, "sources-drawer-panel", panel_resp.rect());
-            });
+                });
+        });
+        record_debug_bounds(self, "sources-drawer-panel", panel_resp.rect());
 
-        if is_open && ui.take_key(Key::Escape) {
+        if is_open
+            && !self.palette_open
+            && !self.remote_sheet_open
+            && !self.models_ui.key_sheets.has_open_sheet()
+            && ui.take_key(Key::Escape)
+        {
             close_requested = true;
         }
         if close_requested {

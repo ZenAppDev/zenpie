@@ -29,8 +29,6 @@ use crate::ui::components::{
 use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
 
-pub(super) const SKILLS_REPO_SHEET_KEY: &str = "skills-repo-review-sheet";
-
 pub(super) struct RepoSelectionModalState {
     pub(super) repository: String,
     pub(super) items: Vec<(String, String, bool)>,
@@ -127,7 +125,6 @@ impl SkillsDirectoryState {
                     }
                     if added_count > 0 {
                         self.modal = None;
-                        ui.close_dialog(SKILLS_REPO_SHEET_KEY);
                         self.notice = Some(format!("已成功添加 {added_count} 个技能至技能库"));
                     } else if let Some(err) = last_err
                         && let Some(m) = &mut self.modal
@@ -301,7 +298,6 @@ impl SkillsDirectoryState {
             installing: false,
             error: None,
         });
-        ui.open_dialog(SKILLS_REPO_SHEET_KEY);
         self.discover_into_modal(
             ui,
             props,
@@ -339,7 +335,6 @@ impl SkillsDirectoryState {
             installing: false,
             error: None,
         });
-        ui.open_dialog(SKILLS_REPO_SHEET_KEY);
         self.discover_into_modal(ui, props, repository.to_string(), None);
     }
 }
@@ -587,8 +582,5 @@ impl MatrixWorkbenchState {
         if let Some(skill_id) = jump_manage_id {
             self.jump_to_assigned_entry(ui, Capability::Skills, skill_id);
         }
-
-        // Render 520px repo selection & security review sheet if active
-        self.skills_directory.render_repo_sheet(ui, props);
     }
 }

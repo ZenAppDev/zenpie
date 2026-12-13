@@ -1,5 +1,5 @@
-//! Shared CPUI right-edge modal sheets for single-key add/edit and plugin-driven MCP server editing
-//! (`ui/matrix*`, `ui/plugins*`, `ui/usage*`).
+//! Shared in-page floating right drawers for single-key add/edit and plugin-driven MCP server
+//! editing (`ui/matrix*`, `ui/plugins*`, `ui/usage*`).
 //!
 //! MCP server edit fields are driven generically by `mcp-hub`'s `zenpie-decl 1.1`
 //! `edit_mcp_server` `ActionSpec` (zero hardcoded HTTP/stdio form layouts); encrypted auth headers
@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use cpui::Ui;
+use cpui::{Key, Ui};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPoolKeyRequest, McpServerInfo, PoolKeyStatus, UpdatePoolKeyRequest};
@@ -18,11 +18,13 @@ use crate::hub::{PreparedMcpSecret, Request, Response};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
-use crate::ui::components::{c, label, scroll_column, weight};
+use crate::ui::components::{
+    c, drawer_header_bar, floating_page_drawer, floating_page_drawer_sized, hairline_h, label,
+    scroll_column, weight,
+};
+use crate::ui::motion::motion_for;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
 
-const SINGLE_KEY_SHEET_KEY: &str = "zenpie-single-key-sheet";
-const MCP_EDIT_SHEET_KEY: &str = "zenpie-mcp-edit-sheet";
 const ACTION_EDIT_MCP: &str = "edit_mcp_server";
 
 #[derive(Debug)]
@@ -41,7 +43,6 @@ enum KeySheetMode {
 #[derive(Debug)]
 struct SheetMeta {
     title: String,
-    opened: bool,
     pending: Option<PendingHubCall>,
     error: Option<String>,
 }
@@ -50,16 +51,8 @@ impl SheetMeta {
     fn new(title: String) -> Self {
         Self {
             title,
-            opened: false,
             pending: None,
             error: None,
-        }
-    }
-
-    fn open_once(&mut self, ui: &mut Ui<'_>, key: &'static str) {
-        if !self.opened {
-            ui.open_dialog(key);
-            self.opened = true;
         }
     }
 
@@ -258,10 +251,13 @@ impl KeySheetHost {
         });
     }
 
-    pub(in crate::ui) fn close_mcp_edit(&mut self, ui: &mut Ui<'_>) {
-        if self.mcp_edit.take().is_some() {
-            ui.close_dialog(MCP_EDIT_SHEET_KEY);
-        }
+    pub(in crate::ui) fn close_mcp_edit(&mut self, _ui: &mut Ui<'_>) {
+        self.mcp_edit = None;
+    }
+
+    pub(in crate::ui) fn clear_all(&mut self) {
+        self.single_key = None;
+        self.mcp_edit = None;
     }
 
     pub(in crate::ui) fn has_open_sheet(&self) -> bool {
@@ -311,9 +307,11 @@ impl ShellView {
             .open_mcp_edit(server, describe.as_ref());
     }
 
-    /// Render any active single-key or MCP server sheet overlay.
+    /// Render any active single-key or MCP server in-page floating drawer inside the workspace sheet.
     pub fn render_key_sheets_overlay(&mut self, ui: &mut Ui<'_>) {
         let p = *self.palette();
+        let reduce_motion = self.reduce_motion();
+        let allow_escape = !self.palette_open && !self.remote_sheet_open;
         let tx = self.live.as_ref().map(|l| l.tx.clone());
         let tx_ref = tx.as_ref();
         let mcp_plugin_id = self
@@ -333,27 +331,39 @@ impl ShellView {
         });
 
         let ks = &mut self.models_ui.key_sheets;
+        let single_progress = ui.animate_with(
+            "zenpie-single-key-drawer",
+            if ks.single_key.is_some() { 1.0 } else { 0.0 },
+            motion_for(reduce_motion, 0.18),
+        );
+        let mcp_progress = ui.animate_with(
+            "zenpie-mcp-edit-drawer",
+            if ks.mcp_edit.is_some() { 1.0 } else { 0.0 },
+            motion_for(reduce_motion, 0.18),
+        );
         let mut toast = None;
-        drive_sheet(
-            ui,
-            &mut ks.single_key,
-            SINGLE_KEY_SHEET_KEY,
-            &mut toast,
-            |u, s| render_single_key_sheet(u, &p, tx_ref, s),
-        );
-        drive_sheet(
-            ui,
-            &mut ks.mcp_edit,
-            MCP_EDIT_SHEET_KEY,
-            &mut toast,
-            |u, s| {
-                let (desc, loading, err) = match &mcp_ui_ctx {
-                    Some((d, l, e)) => (d.as_ref(), *l, e.as_deref()),
-                    None => (None, false, None),
-                };
-                render_mcp_edit_sheet(u, &p, tx_ref, desc, loading, err, s)
-            },
-        );
+        drive_sheet(&mut ks.single_key, &mut toast, |s| {
+            render_single_key_sheet(ui, &p, tx_ref, s, single_progress, allow_escape)
+        });
+        drive_sheet(&mut ks.mcp_edit, &mut toast, |s| {
+            let ctx = match &mcp_ui_ctx {
+                Some((d, l, e)) => McpEditDrawerCtx {
+                    describe: d.as_ref(),
+                    describe_loading: *l,
+                    describe_error: e.as_deref(),
+                    progress: mcp_progress,
+                    allow_escape,
+                },
+                None => McpEditDrawerCtx {
+                    describe: None,
+                    describe_loading: false,
+                    describe_error: None,
+                    progress: mcp_progress,
+                    allow_escape,
+                },
+            };
+            render_mcp_edit_sheet(ui, &p, tx_ref, ctx, s)
+        });
         if let Some((msg, is_err)) = toast {
             self.push_toast(msg, is_err);
         }
@@ -361,19 +371,16 @@ impl ShellView {
 }
 
 fn drive_sheet<S>(
-    ui: &mut Ui<'_>,
     slot: &mut Option<S>,
-    key: &'static str,
     toast: &mut Option<(String, bool)>,
-    render: impl FnOnce(&mut Ui<'_>, &mut S) -> (bool, Option<(String, bool)>),
+    render: impl FnOnce(&mut S) -> (bool, Option<(String, bool)>),
 ) {
     if let Some(st) = slot.as_mut() {
-        let (should_close, next_toast) = render(ui, st);
+        let (should_close, next_toast) = render(st);
         if next_toast.is_some() {
             *toast = next_toast;
         }
         if should_close {
-            ui.close_dialog(key);
             *slot = None;
         }
     }
@@ -400,19 +407,13 @@ fn sheet_cancel_save(ui: &mut Ui<'_>, busy: bool, save_label: &str) -> (bool, bo
     (cancel, save)
 }
 
-fn sheet_footer_end(ui: &mut Ui<'_>, busy: bool, save_label: &str) -> (bool, bool) {
-    let mut out = (false, false);
-    ui.row().w_fill().pt(8.0).justify_end().children(|ui| {
-        out = sheet_cancel_save(ui, busy, save_label);
-    });
-    out
-}
-
 fn render_single_key_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
     tx: Option<&UnboundedSender<Command>>,
     st: &mut SingleKeySheetState,
+    progress: f32,
+    allow_escape: bool,
 ) -> (bool, Option<(String, bool)>) {
     let mut toast = None;
     if let Some(call) = st.meta.pending.as_mut()
@@ -428,7 +429,6 @@ fn render_single_key_sheet(
             Err(err) => st.meta.error = Some(err),
         }
     }
-    st.meta.open_once(ui, SINGLE_KEY_SHEET_KEY);
 
     let busy = st.meta.pending.is_some();
     let (mut cancel_clicked, mut submit_clicked) = (false, false);
@@ -456,11 +456,16 @@ fn render_single_key_sheet(
         )
     };
 
-    ui.sheet(SINGLE_KEY_SHEET_KEY)
-        .title(title)
-        .size(480.0)
-        .children(|ui| {
-            scroll_column(ui).gap(12.0).children(|ui| {
+    let slide_offset = 24.0 * (1.0 - progress);
+    let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+        if drawer_header_bar(ui, p, &title, None).clicked() {
+            cancel_clicked = true;
+        }
+        scroll_column(ui)
+            .px(20.0)
+            .py(16.0)
+            .gap(12.0)
+            .children(|ui| {
                 if let Some(err) = &st.meta.error {
                     sheet_error_box(ui, p, err);
                 }
@@ -496,12 +501,24 @@ fn render_single_key_sheet(
                         ui.text_input(&mut st.priority).w_fill();
                     });
                 });
+            });
 
-                let (c, s) = sheet_footer_end(ui, busy, save_lbl);
+        hairline_h(ui, p);
+        ui.row()
+            .w_fill()
+            .px(20.0)
+            .py(12.0)
+            .justify_end()
+            .children(|ui| {
+                let (c, s) = sheet_cancel_save(ui, busy, save_lbl);
                 cancel_clicked |= c;
                 submit_clicked |= s;
             });
-        });
+    });
+
+    if allow_escape && ui.take_key(Key::Escape) {
+        cancel_clicked = true;
+    }
 
     if submit_clicked {
         let (lbl, secret) = (st.label.trim().to_string(), st.secret.trim().to_string());
@@ -549,10 +566,7 @@ fn render_single_key_sheet(
         }
     }
 
-    (
-        cancel_clicked || ui.dialog_dismissed(SINGLE_KEY_SHEET_KEY),
-        toast,
-    )
+    (cancel_clicked, toast)
 }
 
 fn next_default_env_name(rows: &[SecretRowDraft]) -> String {
@@ -618,19 +632,31 @@ fn build_mcp_prepare_payload(
     Ok((values, secrets))
 }
 
+struct McpEditDrawerCtx<'a> {
+    describe: Option<&'a PluginUiDescribe>,
+    describe_loading: bool,
+    describe_error: Option<&'a str>,
+    progress: f32,
+    allow_escape: bool,
+}
+
 fn render_mcp_edit_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
     tx: Option<&UnboundedSender<Command>>,
-    describe: Option<&PluginUiDescribe>,
-    describe_loading: bool,
-    describe_error: Option<&str>,
+    ctx: McpEditDrawerCtx<'_>,
     st: &mut McpServerEditSheetState,
 ) -> (bool, Option<(String, bool)>) {
+    let McpEditDrawerCtx {
+        describe,
+        describe_loading,
+        describe_error,
+        progress,
+        allow_escape,
+    } = ctx;
     if let Some(toast) = st.meta.poll_mcp_edit(ui) {
         return (true, Some(toast));
     }
-    st.meta.open_once(ui, MCP_EDIT_SHEET_KEY);
 
     let busy = st.meta.pending.is_some();
     let title = st.meta.title.clone();
@@ -641,11 +667,16 @@ fn render_mcp_edit_sheet(
     let mut reload_ui = false;
     let (mut save_clicked, mut delete_confirmed, mut cancel_clicked) = (false, false, false);
 
-    ui.sheet(MCP_EDIT_SHEET_KEY)
-        .title(title)
-        .size(540.0)
-        .children(|ui| {
-            scroll_column(ui).gap(12.0).children(|ui| {
+    let slide_offset = 24.0 * (1.0 - progress);
+    let _ = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
+        if drawer_header_bar(ui, p, &title, None).clicked() {
+            cancel_clicked = true;
+        }
+        scroll_column(ui)
+            .px(20.0)
+            .py(16.0)
+            .gap(12.0)
+            .children(|ui| {
                 if let Some(err) = &st.meta.error {
                     sheet_error_box(ui, p, err);
                 }
@@ -772,32 +803,49 @@ fn render_mcp_edit_sheet(
                         }
                     }
                 }
-
-                ui.row()
-                    .w_fill()
-                    .pt(8.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row().items_center().gap(6.0).children(|ui| {
-                            if st.confirm_delete {
-                                if ui.button("确认永久删除服务").danger().disabled(busy).clicked() {
-                                    delete_confirmed = true;
-                                }
-                                if ui.button("取消").ghost().disabled(busy).clicked() {
-                                    st.confirm_delete = false;
-                                }
-                            } else if ui.button("删除此 MCPs").danger().ghost().disabled(busy).clicked() {
-                                st.confirm_delete = true;
-                            }
-                        });
-                        let (c, s) = sheet_cancel_save(ui, busy || edit_action.is_none(), "保存设置");
-                        cancel_clicked |= c;
-                        save_clicked |= s;
-                    });
             });
-        });
+
+        hairline_h(ui, p);
+        ui.row()
+            .w_fill()
+            .px(20.0)
+            .py(12.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .children(|ui| {
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    if st.confirm_delete {
+                        if ui
+                            .button("确认永久删除服务")
+                            .danger()
+                            .disabled(busy)
+                            .clicked()
+                        {
+                            delete_confirmed = true;
+                        }
+                        if ui.button("取消").ghost().disabled(busy).clicked() {
+                            st.confirm_delete = false;
+                        }
+                    } else if ui
+                        .button("删除此 MCPs")
+                        .danger()
+                        .ghost()
+                        .disabled(busy)
+                        .clicked()
+                    {
+                        st.confirm_delete = true;
+                    }
+                });
+                let (c, s) = sheet_cancel_save(ui, busy || edit_action.is_none(), "保存设置");
+                cancel_clicked |= c;
+                save_clicked |= s;
+            });
+    });
+
+    if allow_escape && ui.take_key(Key::Escape) {
+        cancel_clicked = true;
+    }
 
     if reload_ui && let Some(sender) = tx {
         let _ = sender.send(Command::LoadPluginUi(st.server.plugin_id.clone()));
@@ -840,8 +888,7 @@ fn render_mcp_edit_sheet(
         }
     }
 
-    let dismissed = cancel_clicked || ui.dialog_dismissed(MCP_EDIT_SHEET_KEY);
-    (dismissed, None)
+    (cancel_clicked, None)
 }
 
 #[cfg(test)]

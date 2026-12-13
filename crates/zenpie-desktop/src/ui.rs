@@ -269,6 +269,7 @@ impl ShellView {
     pub(super) fn clear_inactive_page_views(&mut self) {
         if self.page != PageId::Plugins {
             self.clear_plugin_inspector();
+            self.clear_plugin_sources_drawer();
         }
         if self.page != PageId::Agents {
             self.clear_agent_drawers();
@@ -276,11 +277,13 @@ impl ShellView {
         if self.page != PageId::Overview {
             self.flow_canvas_state.reset();
         }
+        self.models_ui.key_sheets.clear_all();
     }
 
     /// Drop transient subviews when hiding the window to the system tray.
     pub(super) fn drop_window_subviews(&mut self) {
         self.clear_plugin_inspector();
+        self.clear_plugin_sources_drawer();
         self.clear_agent_drawers();
         self.remote_sheet = None;
         self.flow_canvas_state.reset();
@@ -391,8 +394,9 @@ impl ShellView {
                             .when(!p.is_dark(), |col| col.shadow_sm())
                             .children(|ui| {
                                 self.remote_workspace_banner(ui);
-                                ui.column().fill().children(|ui| {
+                                ui.column().fill().overflow_hidden().children(|ui| {
                                     self.content(ui);
+                                    self.render_key_sheets_overlay(ui);
                                 });
                             });
                     });
@@ -402,7 +406,6 @@ impl ShellView {
         // Floating overlays & toasts
         self.command_palette_overlay(ui);
         self.remote_pairing_sheet_overlay(ui);
-        self.render_key_sheets_overlay(ui);
         self.flush_toasts(ui);
         self.schedule_pending_timers(ui);
     }

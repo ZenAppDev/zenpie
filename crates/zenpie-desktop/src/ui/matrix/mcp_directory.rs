@@ -27,8 +27,6 @@ use crate::ui::components::{
 use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
 
-pub(super) const MCP_GUIDED_SHEET_KEY: &str = "mcp-guided-setup-sheet";
-
 /// Responsive 2/3-column directory card grid metrics shared by MCP & Skills discovery views.
 pub(super) fn directory_grid_metrics(ui: &Ui<'_>) -> (usize, f32) {
     let (vp_w, _) = ui.window_size();
@@ -244,7 +242,6 @@ impl McpDirectoryState {
                     match res {
                         Ok(Response::Added(msg)) => {
                             self.guided = None;
-                            ui.close_dialog(MCP_GUIDED_SHEET_KEY);
                             self.notice = Some(msg);
                         }
                         Ok(_) => {}
@@ -305,7 +302,6 @@ impl McpDirectoryState {
             secret_values,
             selected_agents: BTreeSet::new(),
         });
-        ui.open_dialog(MCP_GUIDED_SHEET_KEY);
     }
 }
 
@@ -577,8 +573,5 @@ impl MatrixWorkbenchState {
         if let Some(existing_id) = jump_manage_id {
             self.jump_to_assigned_entry(ui, Capability::Mcp, existing_id);
         }
-
-        // Render 480px Guided Setup sheet if open
-        self.mcp_directory.render_guided_sheet(ui, props);
     }
 }

@@ -1,22 +1,23 @@
-//! 技能黄页「多技能仓库选择 + 静态安全审阅 + `SKILL.md` 预览」弹窗。
+//! 技能市场「多技能仓库选择 + 静态安全审阅 + `SKILL.md` 预览」`520px` 页内浮动抽屉。
 
 use std::sync::{Arc, mpsc};
 
-use cpui::{Side, Ui};
+use cpui::{Key, Ui};
 use tokio::sync::mpsc::unbounded_channel;
 use zenpie_agent::skills_discovery as skills;
 
 use super::WorkbenchProps;
-use super::skills_directory::{SKILLS_REPO_SHEET_KEY, SkillsDirectoryState, SkillsHubOp};
+use super::skills_directory::{SkillsDirectoryState, SkillsHubOp};
 use crate::hub::{Request, Response};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::type_scale;
 use crate::ui::components::{
-    bounded_scroll_box, c, c_alpha, hairline_h, label, mono_chip, mono_text, status_pill,
-    tonal_section, weight,
+    bounded_scroll_box, c, c_alpha, drawer_header_bar, floating_page_drawer, hairline_h, label,
+    mono_chip, mono_text, scroll_column, status_pill, tonal_section, weight,
 };
 use crate::ui::hub_drawer::HubStream;
+use crate::ui::motion::motion_for;
 
 fn resolve_candidate_path(repo: &skills::RepositorySkills, id_or_path: &str) -> Option<String> {
     if let Some(exact) = repo.candidates().iter().find(|c| c.as_str() == id_or_path) {
@@ -190,11 +191,13 @@ impl SkillsDirectoryState {
     }
 
     pub(super) fn render_repo_sheet(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
-        if ui.dialog_dismissed(SKILLS_REPO_SHEET_KEY) {
-            self.modal = None;
-            return;
-        }
-        if self.modal.is_none() {
+        let is_open = self.modal.is_some();
+        let progress = ui.animate_with(
+            "skills-repo-review-drawer",
+            if is_open { 1.0 } else { 0.0 },
+            motion_for(props.reduce_motion, 0.18),
+        );
+        if !is_open || progress <= 0.0 {
             return;
         }
 
@@ -205,273 +208,275 @@ impl SkillsDirectoryState {
             .map(|m| format!("{} · 选择技能与安全审阅", m.repository))
             .unwrap_or_default();
 
+        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_now = false;
         let mut confirm_now = false;
         let mut load_review_req: Option<(Arc<skills::RepositorySkills>, String)> = None;
 
-        ui.sheet(SKILLS_REPO_SHEET_KEY)
-            .title(&title)
-            .side(Side::Right)
-            .size(520.0)
-            .children(|ui| {
-                let Some(modal) = self.modal.as_mut() else {
-                    return;
-                };
-                let checked_cnt = modal.checked.len();
-                let installing = modal.installing;
+        let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+            if drawer_header_bar(ui, p, &title, None).clicked() {
+                close_now = true;
+            }
+            let Some(modal) = self.modal.as_mut() else {
+                return;
+            };
+            let checked_cnt = modal.checked.len();
+            let installing = modal.installing;
 
-                ui.column().fill().gap(12.0).children(|ui| {
-                    bounded_scroll_box(ui, 520.0).gap(12.0).children(|ui| {
-                        // Checklist header for multi-skill repos
-                        if modal.items.len() > 1 {
-                            let all_uninstalled: Vec<String> = modal
-                                .items
-                                .iter()
-                                .filter(|(_, _, inst)| !*inst)
-                                .map(|(k, _, _)| k.clone())
-                                .collect();
+            scroll_column(ui)
+                .px(20.0)
+                .py(16.0)
+                .gap(12.0)
+                .children(|ui| {
+                    // Checklist header for multi-skill repos
+                    if modal.items.len() > 1 {
+                        let all_uninstalled: Vec<String> = modal
+                            .items
+                            .iter()
+                            .filter(|(_, _, inst)| !*inst)
+                            .map(|(k, _, _)| k.clone())
+                            .collect();
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!("勾选要添加的技能（已选 {} 项）", modal.checked.len()),
+                                );
+                                ui.row().gap(6.0).children(|ui| {
+                                    if ui.button("全选未安装").ghost().clicked() {
+                                        modal.checked = all_uninstalled.iter().cloned().collect();
+                                    }
+                                    if ui.button("清空").ghost().clicked() {
+                                        modal.checked.clear();
+                                    }
+                                });
+                            });
+                    }
+
+                    // Skill checklist items
+                    for (idx, (key, item_title, is_installed)) in modal.items.iter().enumerate() {
+                        let mut is_checked = modal.checked.contains(key);
+                        let is_previewing = modal.previewing_id.as_deref() == Some(key.as_str());
+                        ui.key(("repo-item", idx), |ui| {
+                            ui.row()
+                                .w_fill()
+                                .px(10.0)
+                                .py(8.0)
+                                .rounded(8.0)
+                                .bg(if is_previewing {
+                                    c_alpha(p.primary_container, 0.55)
+                                } else {
+                                    c(p.surface_container)
+                                })
+                                .items_center()
+                                .justify_between()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                        if ui
+                                            .checkbox(&mut is_checked, "")
+                                            .disabled(*is_installed || installing)
+                                            .changed()
+                                        {
+                                            if is_checked {
+                                                modal.checked.insert(key.clone());
+                                            } else {
+                                                modal.checked.remove(key);
+                                            }
+                                        }
+                                        label(ui, type_scale::BODY, p.text_primary, item_title)
+                                            .w_fill()
+                                            .font_weight(weight(500))
+                                            .truncate();
+                                        if *is_installed {
+                                            status_pill(ui, p, Status::Ok, "已添加");
+                                        }
+                                    });
+                                    if ui
+                                        .button(if is_previewing {
+                                            "正在预览"
+                                        } else {
+                                            "预览与安全检查"
+                                        })
+                                        .outline()
+                                        .clicked()
+                                    {
+                                        if let Some(repo) = &modal.repo_discovered {
+                                            load_review_req = Some((repo.clone(), key.clone()));
+                                        } else {
+                                            modal.previewing_id = Some(key.clone());
+                                        }
+                                    }
+                                });
+                        });
+                    }
+
+                    // Static security review & file preview panel
+                    if let Some(prev_key) = modal.previewing_id.clone()
+                        && let Some(review) = modal.reviews.get(&prev_key).cloned()
+                    {
+                        let clean = review.findings().is_empty();
+                        tonal_section(ui, p).p(12.0).gap(8.0).children(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
+                                .gap(8.0)
                                 .children(|ui| {
                                     label(
                                         ui,
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        format!(
-                                            "勾选要添加的技能（已选 {} 项）",
-                                            modal.checked.len()
-                                        ),
-                                    );
-                                    ui.row().gap(6.0).children(|ui| {
-                                        if ui.button("全选未安装").ghost().clicked() {
-                                            modal.checked =
-                                                all_uninstalled.iter().cloned().collect();
-                                        }
-                                        if ui.button("清空").ghost().clicked() {
-                                            modal.checked.clear();
-                                        }
-                                    });
-                                });
-                        }
-
-                        // Skill checklist items
-                        for (idx, (key, item_title, is_installed)) in modal.items.iter().enumerate()
-                        {
-                            let mut is_checked = modal.checked.contains(key);
-                            let is_previewing =
-                                modal.previewing_id.as_deref() == Some(key.as_str());
-                            ui.key(("repo-item", idx), |ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .px(10.0)
-                                    .py(8.0)
-                                    .rounded(8.0)
-                                    .bg(if is_previewing {
-                                        c_alpha(p.primary_container, 0.55)
-                                    } else {
-                                        c(p.surface_container)
-                                    })
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(8.0)
-                                    .children(|ui| {
-                                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                            if ui
-                                                .checkbox(&mut is_checked, "")
-                                                .disabled(*is_installed || installing)
-                                                .changed()
-                                            {
-                                                if is_checked {
-                                                    modal.checked.insert(key.clone());
-                                                } else {
-                                                    modal.checked.remove(key);
-                                                }
-                                            }
-                                            label(ui, type_scale::BODY, p.text_primary, item_title)
-                                                .w_fill()
-                                                .font_weight(weight(500))
-                                                .truncate();
-                                            if *is_installed {
-                                                status_pill(ui, p, Status::Ok, "已添加");
-                                            }
-                                        });
-                                        if ui
-                                            .button(if is_previewing {
-                                                "正在预览"
-                                            } else {
-                                                "预览与安全检查"
-                                            })
-                                            .outline()
-                                            .clicked()
-                                        {
-                                            if let Some(repo) = &modal.repo_discovered {
-                                                load_review_req = Some((repo.clone(), key.clone()));
-                                            } else {
-                                                modal.previewing_id = Some(key.clone());
-                                            }
-                                        }
-                                    });
-                            });
-                        }
-
-                        // Static security review & file preview panel
-                        if let Some(prev_key) = modal.previewing_id.clone()
-                            && let Some(review) = modal.reviews.get(&prev_key).cloned()
-                        {
-                            let clean = review.findings().is_empty();
-                            tonal_section(ui, p).p(12.0).gap(8.0).children(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(8.0)
-                                    .children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::BODY,
-                                            p.text_primary,
-                                            format!("{} · 静态安全审阅", review.name()),
-                                        )
-                                        .font_weight(weight(600));
-                                        status_pill(
-                                            ui,
-                                            p,
-                                            if clean { Status::Ok } else { Status::Warn },
-                                            if clean {
-                                                "安全检查通过".to_string()
-                                            } else {
-                                                format!("{} 条风险提示", review.findings().len())
-                                            },
-                                        );
-                                    });
-
-                                ui.row().gap(6.0).children(|ui| {
-                                    mono_chip(
+                                        type_scale::BODY,
+                                        p.text_primary,
+                                        format!("{} · 静态安全审阅", review.name()),
+                                    )
+                                    .font_weight(weight(600));
+                                    status_pill(
                                         ui,
                                         p,
-                                        format!(
-                                            "提交 {}",
-                                            &review.commit()[..10.min(review.commit().len())]
-                                        ),
-                                    );
-                                });
-
-                                for f in review.findings().iter().take(6) {
-                                    let ln = f.line.map(|l| format!(":{l}")).unwrap_or_default();
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.warn,
-                                        format!("• {}{ln} — {}", f.path, f.reason),
-                                    );
-                                }
-
-                                ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
-                                    for path in review.paths() {
-                                        let active = modal.active_file == path;
-                                        let btn = ui.button(path);
-                                        let clicked = if active {
-                                            btn.primary().clicked()
+                                        if clean { Status::Ok } else { Status::Warn },
+                                        if clean {
+                                            "安全检查通过".to_string()
                                         } else {
-                                            btn.outline().clicked()
-                                        };
-                                        if clicked {
-                                            modal.active_file = path.to_string();
-                                        }
-                                    }
+                                            format!("{} 条风险提示", review.findings().len())
+                                        },
+                                    );
                                 });
 
-                                if let Some(content) = review.file(&modal.active_file) {
-                                    let safe_slice: String =
-                                        skills::review_text(content).chars().take(6_000).collect();
-                                    bounded_scroll_box(ui, 180.0)
-                                        .p(10.0)
-                                        .rounded(8.0)
-                                        .bg(c(p.surface_container_low))
-                                        .border(1.0, c(p.hairline))
-                                        .children(|ui| {
-                                            mono_text(ui, p.text_primary, &safe_slice);
-                                        });
-                                }
+                            ui.row().gap(6.0).children(|ui| {
+                                mono_chip(
+                                    ui,
+                                    p,
+                                    format!(
+                                        "提交 {}",
+                                        &review.commit()[..10.min(review.commit().len())]
+                                    ),
+                                );
                             });
-                        } else if modal.busy {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "正在拉取固定提交并执行静态安全扫描…",
-                            );
-                        }
 
-                        // Target agents pills
-                        let active_cols: Vec<_> = props
-                            .agent_columns
-                            .iter()
-                            .filter(|c| !c.stale_uninstalled)
-                            .collect();
-                        if !active_cols.is_empty() {
-                            hairline_h(ui, p);
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                "启用到哪些 AI 工具（不选则默认全部可用）",
-                            );
+                            for f in review.findings().iter().take(6) {
+                                let ln = f.line.map(|l| format!(":{l}")).unwrap_or_default();
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.warn,
+                                    format!("• {}{ln} — {}", f.path, f.reason),
+                                );
+                            }
+
                             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
-                                for col in active_cols {
-                                    let on = modal.selected_agents.contains(&col.id);
-                                    if super::inspector::render_agent_toggle_chip(
-                                        ui, p, &col.id, on,
-                                    ) && !modal.selected_agents.remove(&col.id)
-                                    {
-                                        modal.selected_agents.insert(col.id.clone());
+                                for path in review.paths() {
+                                    let active = modal.active_file == path;
+                                    let btn = ui.button(path);
+                                    let clicked = if active {
+                                        btn.primary().clicked()
+                                    } else {
+                                        btn.outline().clicked()
+                                    };
+                                    if clicked {
+                                        modal.active_file = path.to_string();
                                     }
                                 }
                             });
-                        }
 
-                        if let Some(err) = &modal.error {
-                            ui.row()
-                                .w_fill()
-                                .p(10.0)
-                                .rounded(8.0)
-                                .bg(c(p.error_soft))
-                                .children(|ui| {
-                                    label(ui, type_scale::SUB, p.error, err);
-                                });
-                        }
-                    });
+                            if let Some(content) = review.file(&modal.active_file) {
+                                let safe_slice: String =
+                                    skills::review_text(content).chars().take(6_000).collect();
+                                bounded_scroll_box(ui, 180.0)
+                                    .p(10.0)
+                                    .rounded(8.0)
+                                    .bg(c(p.surface_container_low))
+                                    .border(1.0, c(p.hairline))
+                                    .children(|ui| {
+                                        mono_text(ui, p.text_primary, &safe_slice);
+                                    });
+                            }
+                        });
+                    } else if modal.busy {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "正在拉取固定提交并执行静态安全扫描…",
+                        );
+                    }
 
-                    ui.spacer();
-                    hairline_h(ui, p);
-                    ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                        if ui.button("取消").ghost().clicked() {
-                            close_now = true;
-                        }
-                        if ui
-                            .button(if installing {
-                                "正在审阅并写入…".to_string()
-                            } else {
-                                format!("确认添加已选 ({checked_cnt})")
-                            })
-                            .primary()
-                            .disabled(installing || checked_cnt == 0)
-                            .clicked()
-                        {
-                            confirm_now = true;
-                        }
-                    });
+                    // Target agents pills
+                    let active_cols: Vec<_> = props
+                        .agent_columns
+                        .iter()
+                        .filter(|c| !c.stale_uninstalled)
+                        .collect();
+                    if !active_cols.is_empty() {
+                        hairline_h(ui, p);
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_primary,
+                            "启用到哪些 AI 工具（不选则默认全部可用）",
+                        );
+                        ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+                            for col in active_cols {
+                                let on = modal.selected_agents.contains(&col.id);
+                                if super::inspector::render_agent_toggle_chip(ui, p, &col.id, on)
+                                    && !modal.selected_agents.remove(&col.id)
+                                {
+                                    modal.selected_agents.insert(col.id.clone());
+                                }
+                            }
+                        });
+                    }
+
+                    if let Some(err) = &modal.error {
+                        ui.row()
+                            .w_fill()
+                            .p(10.0)
+                            .rounded(8.0)
+                            .bg(c(p.error_soft))
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.error, err);
+                            });
+                    }
                 });
-            });
 
+            hairline_h(ui, p);
+            ui.row()
+                .w_fill()
+                .px(20.0)
+                .py(12.0)
+                .justify_end()
+                .gap(8.0)
+                .children(|ui| {
+                    if ui.button("取消").ghost().clicked() {
+                        close_now = true;
+                    }
+                    if ui
+                        .button(if installing {
+                            "正在审阅并写入…".to_string()
+                        } else {
+                            format!("确认添加已选 ({checked_cnt})")
+                        })
+                        .primary()
+                        .disabled(installing || checked_cnt == 0)
+                        .clicked()
+                    {
+                        confirm_now = true;
+                    }
+                });
+        });
+
+        if !props.key_sheet_open && ui.take_key(Key::Escape) {
+            close_now = true;
+        }
         if let Some((repo, key)) = load_review_req {
             self.load_candidate_review(ui, props, repo, key);
         }
         if close_now {
             self.modal = None;
-            ui.close_dialog(SKILLS_REPO_SHEET_KEY);
         } else if confirm_now {
             self.confirm_checked_skills(ui, props);
         }

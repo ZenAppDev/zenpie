@@ -512,21 +512,27 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
         "隐藏已安装 ({hide_rect:?}) must align right inside category filter bar ({row2_rect:?})"
     );
 
-    // 4. Clicking 「管理插件源」 opens standard 520px slide-over drawer with backdrop & close button
+    // 4. Clicking 「管理插件源」 opens standard 520px in-page floating drawer (leaving TopBar visible)
     h.click_bounds("plugins-manage-sources-link");
     let drawer_rect = h
         .shell
         .plugin_debug_bounds("sources-drawer-panel")
-        .expect("sources slide-over drawer must open");
+        .expect("sources in-page floating drawer must open");
     assert!(
         (drawer_rect.w - 520.0).abs() <= 1.0,
         "sources drawer must use standard 520px drawer width, got {}",
         drawer_rect.w
     );
     assert!(
+        drawer_rect.y > 0.0,
+        "sources drawer must stay inside workspace sheet below TopBar, got y={}",
+        drawer_rect.y
+    );
+    assert!(
         h.shell
             .plugin_debug_bounds("sources-drawer-backdrop")
-            .is_some()
+            .is_none(),
+        "in-page sources drawer must not render an app-level full-window backdrop"
     );
     assert!(
         h.shell
