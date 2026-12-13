@@ -177,6 +177,7 @@ impl ShellView {
             let mut open_marketplace = false;
             self.matrix_search.workbench.close_paste_sheet(ui);
             if !is_skills {
+                self.matrix_search.workbench.close_mcp_sources_drawer();
                 self.models_ui.key_sheets.close_mcp_edit(ui);
             }
             ui.column().fill().children(|ui| {
@@ -257,6 +258,8 @@ impl ShellView {
 
         let props = WorkbenchProps {
             palette: p,
+            reduce_motion: self.reduce_motion(),
+            key_sheet_open: self.models_ui.key_sheets.has_open_sheet(),
             hide_accounts: self.hide_accounts(),
             workspace_is_local: live.active_workspace.is_local(),
             capability: cap,
