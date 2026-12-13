@@ -390,9 +390,13 @@ impl MatrixWorkbenchState {
                     .children(|ui| {
                         ui.row().items_center().gap(16.0).children(|ui| {
                             label(ui, type_scale::H1, p.text_primary, cap.page_title());
+                            let market_tab = match cap {
+                                Capability::Mcp => "MCP市场",
+                                Capability::Skills => "技能市场",
+                            };
                             let tab_opts = [
-                                format!("已添加与分配 ({entry_count})"),
-                                "市场".to_string(),
+                                format!("已添加 ({entry_count})"),
+                                market_tab.to_string(),
                             ];
                             if let Some(idx) = segmented_control(
                                 ui,
