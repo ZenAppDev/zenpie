@@ -667,13 +667,13 @@ impl ShellView {
 
             // Right-side 520px floating trace detail drawer (overlaps page without squeezing)
             if let Some(trace) = &selected_trace {
-                let (drawer_out, _) = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
+                let drawer = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
                     super::usage::trace_drawer::render_trace_drawer(ui, &p, trace, hide_accounts)
                 });
-                if drawer_out.close_clicked {
+                if drawer.inner.close_clicked || drawer.outside_clicked {
                     next_selected = Some(None);
                 }
-                if let Some(id) = drawer_out.copy_request_id {
+                if let Some(id) = drawer.inner.copy_request_id {
                     copy_req_id = Some(id);
                 }
             }

@@ -733,7 +733,7 @@ impl ShellView {
                 if allow_escape && ui.take_key(Key::Escape) {
                     drawer_actions.push(AgentUiAction::ClosePreview);
                 }
-                let _ = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
+                let drawer = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
                     drawer::render_agent_preview_drawer(
                         ui,
                         &p,
@@ -743,6 +743,9 @@ impl ShellView {
                         &mut drawer_actions,
                     );
                 });
+                if drawer.outside_clicked {
+                    drawer_actions.push(AgentUiAction::ClosePreview);
+                }
             }
             for action in drawer_actions {
                 self.handle_agent_action(action);

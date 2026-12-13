@@ -881,7 +881,7 @@ impl MatrixWorkbenchState {
         let mut trigger_manual_submit = false;
         let mut pending_hub_req: Option<Request> = None;
 
-        let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
             if drawer_header_bar(ui, p, "手动添加 / 粘贴导入", None).clicked() {
                 close_now = true;
             }
@@ -959,7 +959,7 @@ impl MatrixWorkbenchState {
                 });
         });
 
-        if !props.key_sheet_open && ui.take_key(Key::Escape) {
+        if drawer.outside_clicked || (!props.key_sheet_open && ui.take_key(Key::Escape)) {
             close_now = true;
         }
         if let Some(existing_id) = jump_existing {

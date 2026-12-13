@@ -62,7 +62,7 @@ impl McpDirectoryState {
         let mut submit_now = false;
         let mut next_ep_idx: Option<usize> = None;
 
-        let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
             if drawer_header_bar(ui, p, &title, None).clicked() {
                 close_now = true;
             }
@@ -228,7 +228,7 @@ impl McpDirectoryState {
                 });
         });
 
-        if !props.key_sheet_open && ui.take_key(Key::Escape) {
+        if drawer.outside_clicked || (!props.key_sheet_open && ui.take_key(Key::Escape)) {
             close_now = true;
         }
 

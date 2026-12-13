@@ -149,7 +149,7 @@ impl ShellView {
             if state.protocol_sheet_open && protocol_progress > 0.0 {
                 let slide_offset = 24.0 * (1.0 - protocol_progress);
                 let mut close_protocol = false;
-                let _ = floating_page_drawer_sized(
+                let drawer = floating_page_drawer_sized(
                     ui,
                     &p,
                     720.0,
@@ -191,7 +191,7 @@ impl ShellView {
                             });
                     },
                 );
-                if allow_escape && ui.take_key(Key::Escape) {
+                if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
                     close_protocol = true;
                 }
                 if close_protocol {

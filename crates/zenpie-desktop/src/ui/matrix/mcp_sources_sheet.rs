@@ -90,7 +90,7 @@ impl MatrixWorkbenchState {
         let mut switch_source: Option<String> = None;
         let mut trigger_refresh = false;
 
-        let _ = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
             // 顶部标准抽屉标题栏
             ui.row()
                 .w_fill()
@@ -338,6 +338,9 @@ impl MatrixWorkbenchState {
                 });
         });
 
+        if is_open && drawer.outside_clicked {
+            close_requested = true;
+        }
         if is_open
             && !props.key_sheet_open
             && self.paste_sheet.is_none()

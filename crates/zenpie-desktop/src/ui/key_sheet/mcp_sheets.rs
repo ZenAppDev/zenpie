@@ -457,7 +457,7 @@ fn render_single_key_sheet(
     };
 
     let slide_offset = 24.0 * (1.0 - progress);
-    let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, &title, None).clicked() {
             cancel_clicked = true;
         }
@@ -516,7 +516,7 @@ fn render_single_key_sheet(
             });
     });
 
-    if allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
         cancel_clicked = true;
     }
 
@@ -668,7 +668,7 @@ fn render_mcp_edit_sheet(
     let (mut save_clicked, mut delete_confirmed, mut cancel_clicked) = (false, false, false);
 
     let slide_offset = 24.0 * (1.0 - progress);
-    let _ = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
         if drawer_header_bar(ui, p, &title, None).clicked() {
             cancel_clicked = true;
         }
@@ -843,7 +843,7 @@ fn render_mcp_edit_sheet(
             });
     });
 
-    if allow_escape && ui.take_key(Key::Escape) {
+    if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
         cancel_clicked = true;
     }
 

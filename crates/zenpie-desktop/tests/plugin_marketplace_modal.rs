@@ -35,17 +35,7 @@ impl TestHarness {
         self.shell.pump_plugin_test_tap();
     }
 
-    fn click_bounds(&mut self, selector: &str) {
-        let rect = self
-            .shell
-            .plugin_debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing plugin_debug_bounds for `{selector}`"));
-        assert!(
-            rect.w > 0.0 && rect.h > 0.0,
-            "selector `{selector}` has zero size: {rect:?}"
-        );
-        let cx = rect.x + rect.w * 0.5;
-        let cy = rect.y + rect.h * 0.5;
+    fn click_at(&mut self, cx: f32, cy: f32) {
         self.ctx.input.pointer = Some((cx, cy));
         self.ctx.input.pressed = true;
         self.ctx.input.down = true;
@@ -55,6 +45,18 @@ impl TestHarness {
         self.ctx.input.released = true;
         self.ctx.frame(&mut self.target, &mut self.shell);
         self.draw();
+    }
+
+    fn click_bounds(&mut self, selector: &str) {
+        let rect = self
+            .shell
+            .plugin_debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing plugin_debug_bounds for `{selector}`"));
+        assert!(
+            rect.w > 0.0 && rect.h > 0.0,
+            "selector `{selector}` has zero size: {rect:?}"
+        );
+        self.click_at(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
     }
 }
 
@@ -562,6 +564,23 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
             .plugin_debug_bounds("sources-drawer-panel")
             .is_none(),
         "clicking drawer close button must dismiss sources drawer"
+    );
+
+    // Clicking outside the sources drawer panel inside the workspace page also dismisses it
+    h.click_bounds("plugins-manage-sources-link");
+    let reopened = h
+        .shell
+        .plugin_debug_bounds("sources-drawer-panel")
+        .expect("reopened sources-drawer-panel");
+    h.click_at(
+        (reopened.x - 40.0).max(row2_rect.x + 20.0),
+        reopened.y + 80.0,
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("sources-drawer-panel")
+            .is_none(),
+        "clicking outside the sources drawer must dismiss it"
     );
 
     // 5. On 已安装 tab, 「自动更新常规插件」 sits right-aligned inside the category filter bar (row 2)

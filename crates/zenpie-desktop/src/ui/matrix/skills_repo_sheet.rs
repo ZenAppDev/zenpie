@@ -213,7 +213,7 @@ impl SkillsDirectoryState {
         let mut confirm_now = false;
         let mut load_review_req: Option<(Arc<skills::RepositorySkills>, String)> = None;
 
-        let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
             if drawer_header_bar(ui, p, &title, None).clicked() {
                 close_now = true;
             }
@@ -469,7 +469,7 @@ impl SkillsDirectoryState {
                 });
         });
 
-        if !props.key_sheet_open && ui.take_key(Key::Escape) {
+        if drawer.outside_clicked || (!props.key_sheet_open && ui.take_key(Key::Escape)) {
             close_now = true;
         }
         if let Some((repo, key)) = load_review_req {
