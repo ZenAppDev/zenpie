@@ -1,4 +1,4 @@
-//! 三平台用户级开机自启（零管理员权限、纯 Rust、零额外依赖，01-architecture.md §2.2）。
+//! 三平台用户级开机自启（零管理员权限、纯 Rust、零额外依赖，见 docs/architecture/02-layout.md 的「托盘与两种退出」一节）。
 //!
 //! - **macOS**：`~/Library/LaunchAgents/<label>.plist`
 //! - **Linux**：`$XDG_CONFIG_HOME/systemd/user/<unit>.service`（缺省 `~/.config/systemd/user/`）

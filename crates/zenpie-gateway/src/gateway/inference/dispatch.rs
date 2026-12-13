@@ -36,7 +36,7 @@ use crate::gateway::provider_models::active_provider_plugins;
 use crate::gateway::routing::{extract_route_features, passthrough_route_features};
 use crate::gateway::trace::TraceBuilder;
 
-/// 模型代理入口：处理请求并为通过鉴权的调用留下一条追踪记录（08 规范 §6.2）。
+/// 模型代理入口：处理请求并为通过鉴权的调用留下一条追踪记录（06-multi-instance-federation.md）。
 pub(super) async fn proxy(
     s: Arc<Shared>,
     headers: HeaderMap,
@@ -407,7 +407,7 @@ pub(super) fn headers_map_to_wire(headers: &HeaderMap) -> Vec<Value> {
         .collect()
 }
 
-/// 解析 Peer 候选的目标上游协议（14 规范 §5.2 / D5）：
+/// 解析 Peer 候选的目标上游协议（12-protocol-translation.md）：
 /// - 路由候选显式指定 `protocol` 时直接采用；
 /// - 否则查 Peer 目录中该模型原生支持的协议：若包含入站协议 `inbound` 则同协议直通；
 ///   若仅支持其他协议 `N` 且入口节点激活了可转换 `inbound -> N` 的 `protocol` 插件，则选用 `N` 做入口兜底转换。
@@ -441,7 +441,7 @@ pub(super) fn resolve_peer_target_protocol(
 }
 
 /// 核对联邦 Peer 的 `FederationCatalog` 是否允许以非对话透传协议 `inbound` 单跳转发 `remote_model`
-/// （14-protocol-translation.md §2.2）：
+/// （ 12-protocol-translation.md
 /// - 对端尚未缓存目录、对端目录未列出该限定名，或对端该模型条目 `protocols` 为空（未限制协议）时放行单跳；
 /// - 对端目录明确声明了该模型的 `protocols` 列表时，必须包含相同入站协议 `inbound`。
 pub(super) fn peer_catalog_supports_passthrough(
@@ -644,7 +644,7 @@ pub(super) async fn proxy_dispatch(
             default_meta,
         );
     }
-    // 中间件改写为越界安全域的 Peer 模型时，立即以 scope_violation 拦截（12 规范 §3.5）
+    // 中间件改写为越界安全域的 Peer 模型时，立即以 scope_violation 拦截（10-middleware-and-observer.md）
     if mw_changed_model
         && let Some((peer_id, _)) = model.split_once('/')
         && let Some(peer) = cfg_snapshot.peers.iter().find(|p| p.id == peer_id)

@@ -611,7 +611,7 @@ mod platform {
             tray.wake_with(waker);
             tray.set_tooltip(tooltip);
             // Leave native NSMenu unset so clicking the menu bar icon directly toggles the
-            // 440px CPUI status popover (per 02-layout.md §3, zero native gray menu).
+            // 440px CPUI status popover (per the 托盘与两种退出 section of docs/architecture/02-layout.md, zero native gray menu).
             Ok(Self { tray })
         }
 

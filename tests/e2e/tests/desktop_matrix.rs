@@ -1,5 +1,5 @@
 //! Layer C（`zenpie-desktop`，无头）：`daemonctl` 托管真实 `zenpie` 网关，能力中心三维矩阵勾选后
-//! 网关与内嵌 `zenpie-agent` 同步反映最新可见集（06-e2e-testing.md §2.4 `E2E-DESKTOP-002`）。
+//! 网关与内嵌 `zenpie-agent` 同步反映最新可见集（用例 `E2E-DESKTOP-002`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
 //!
 //! 外部服务一律是本地 Fake 上游；`$HOME` 为沙箱目录。
 

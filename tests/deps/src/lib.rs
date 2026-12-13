@@ -3,9 +3,10 @@
 //! 这里只做「元数据 → 违规列表」的判定，不碰进程与文件系统，
 //! 便于用合成数据单测规则本身，避免守门测试退化成永远通过的空壳。
 //!
-//! 规则来源：docs/architecture/01-architecture.md
-//! - §7 技术栈：全栈零 C 编译依赖，封禁一批会触发 `cc`/`cmake` 的 crate。
-//! - §8 布局：`zenpie-desktop` UI 层不依赖 `zenpie-core`/`zenpie-gateway`/`zenpie-host`/`zenpie-plugin`；
+//! 规则来源：docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节，
+//! 分层表见 `tests/deps/src/layers.rs`。
+//! - 零 C 编译：核心、宿主与网关全栈零 C 编译依赖，封禁一批会触发 `cc`/`cmake` 的 crate。
+//! - 分层：`zenpie-desktop` UI 层不依赖 `zenpie-core`/`zenpie-gateway`/`zenpie-host`/`zenpie-plugin`；
 //!   `zenpie-gateway` 与无头 `zenpie --no-default-features` 不依赖图形框架与 `zenpie-agent`。
 
 pub mod hygiene;
@@ -16,7 +17,7 @@ pub mod tree;
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// 确实会编译 C/C++ 源码、且无法通过特性开关关掉的 crate（§7 硬封禁清单）。
+/// 确实会编译 C/C++ 源码、且无法通过特性开关关掉的 crate（硬封禁清单，没有例外）。
 ///
 /// 判据是「crate 内含 `.c`/`.cc` 源文件并由 `cc` 编译」，不是「依赖树里出现过 `cc`」：
 /// `psm` 只汇编 `.s`、`embed-resource` 只编 Windows 资源，二者都依赖 `cc` 但不编 C。
@@ -49,7 +50,7 @@ pub struct AuditedCc {
     pub reason: &'static str,
 }
 
-/// 允许在无头 `zenpie --no-default-features` 可执行入口引入 `cc` 的第三方 crate 与审计结论（ADR-0012）。
+/// 允许在无头 `zenpie --no-default-features` 可执行入口引入 `cc` 的第三方 crate 与审计结论（ADR-0021，取代原 ADR-0012）。
 ///
 /// 仅对可执行入口 `zenpie`（无头模式）生效：[`CORE_ZERO_C_ROOTS`]（`zenpie-gateway` / `zenpie-host` / `zenpie-core`）
 /// 严禁任何构建工具使用者，不看任何白名单。全仓硬封禁清单（[`BANNED_FFI_CRATES`]）在网关树上同样零豁免。
@@ -73,9 +74,9 @@ pub const GATEWAY_AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
     },
 ];
 
-/// 允许间接引入 `cc` 的第三方 crate 与审计结论（ADR-0012 全工作区白名单）。
+/// 允许间接引入 `cc` 的第三方 crate 与审计结论（ADR-0021 全工作区白名单，取代原 ADR-0012）。
 ///
-/// 除 [`GATEWAY_AUDITED_CC_CONSUMERS`] 外均为桌面侧 CPUI/winit 在 Linux 下的来源。新增条目必须同步更新 ADR 与零 C 实测报告。
+/// 除 [`GATEWAY_AUDITED_CC_CONSUMERS`] 外均为桌面侧 CPUI/winit 在 Linux 下的来源。新增条目必须同步更新 ADR-0021 及其附录的实测记录。
 pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
     AuditedCc {
         name: "libmimalloc-sys",
@@ -105,7 +106,7 @@ pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
 /// 迁移到纯 Rust 渲染的 CPUI 后，三平台桌面端不再需要 `freetype-sys` 豁免（全工作区零豁免）。
 pub const DESKTOP_BANNED_EXCEPTIONS: &[(&str, &str)] = &[];
 
-/// 核心、宿主与网关库根 crate：从它们可达的依赖必须真·零 C、零豁免（ADR-0012、ADR-0002，`CC=/bin/false` 可构建）。
+/// 核心、宿主与网关库根 crate：从它们可达的依赖必须不编译任何 C 代码、没有例外（ADR-0021、ADR-0002，`CC=/bin/false` 可构建）。
 pub const CORE_ZERO_C_ROOTS: &[&str] = &["zenpie-gateway", "zenpie-host", "zenpie-core"];
 
 /// 统一可执行入口 crate：关闭默认 `gui` 特性（`--no-default-features`）时走无头网关零 C 与无图形依赖检查。
@@ -424,7 +425,7 @@ pub fn check_daemon_is_headless(metadata: &Metadata) -> Vec<Violation> {
     out
 }
 
-/// 规则 4：网关与核心/宿主根的 C 依赖红线（ADR-0012）。
+/// 规则 4：网关与核心/宿主根的 C 依赖红线（ADR-0021）。
 ///
 /// - [`CORE_ZERO_C_ROOTS`]（`zenpie-gateway` / `zenpie-host` / `zenpie-core`）：真·零 C、零豁免，`CC=/bin/false` 可构建；
 /// - 统一可执行入口 `zenpie --no-default-features` 的无头网关白名单（[`GATEWAY_AUDITED_CC_CONSUMERS`]）
@@ -703,7 +704,7 @@ mod tests {
         );
     }
 
-    /// 审计白名单的每一条都要写清平台与结论，且只允许 ADR-0012 登记的来源。
+    /// 审计白名单的每一条都要写清平台与结论，且只允许 ADR-0021 登记的来源。
     #[test]
     fn audited_cc_consumers_are_documented_desktop_sources() {
         for a in GATEWAY_AUDITED_CC_CONSUMERS

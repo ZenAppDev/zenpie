@@ -47,7 +47,7 @@ fn cache_path(cache_dir: &Path, source: &str) -> PathBuf {
 }
 
 fn load_cache(cache_dir: &Path, source: &str) -> IndexCache {
-    // 损坏缓存静默删除重建（11 规范 §6.2）
+    // 损坏缓存静默删除重建（09-persistence-and-caching.md 的「目录分工」一节）
     zenpie_x::load_cache_json(&cache_path(cache_dir, source)).unwrap_or_default()
 }
 
@@ -59,7 +59,7 @@ fn save_cache(cache_dir: &Path, source: &str, c: &IndexCache) -> Result<(), Disc
     .map_err(io)
 }
 
-/// 删除某个订阅源的索引缓存文件（删源即删，§4.2）。
+/// 删除某个订阅源的索引缓存文件（删源即删，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub fn remove_source_cache(cache_dir: &Path, source: &str) {
     let _ = zenpie_x::remove_if_exists(&cache_path(cache_dir, source));
 }
@@ -79,7 +79,7 @@ pub struct CachedIndex {
     pub etag: Option<String>,
 }
 
-/// 纯本地读取某个源的索引缓存（严禁发起任何网络请求，11 规范 §4.1 / §4.3）。
+/// 纯本地读取某个源的索引缓存（严禁发起任何网络请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 ///
 /// 缓存不存在或解析/仓库校验失败时静默删除损坏缓存并返回 `None`。
 pub fn read_cached_index(
@@ -286,7 +286,7 @@ async fn fetch_index_inner(
 
 // ------------------------------------------------------------------ 已读基线（state/discovery-seen.json）
 
-/// 独立于 `cache/` 的订阅源已读基线（11-persistence-and-caching.md §3.2）。
+/// 独立于 `cache/` 的订阅源已读基线（09-persistence-and-caching.md 的「目录分工」一节）。
 ///
 /// 清空 `cache/` 时不会丢失已浏览记录，避免老插件重新弹「新上架」。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,7 +317,7 @@ fn seen_state_path(state_dir: &Path) -> PathBuf {
 }
 
 impl DiscoverySeen {
-    /// 读取 `state/discovery-seen.json`；文件损坏时留证备份 `.corrupt.<ts>` 并回退默认值（§6.2）。
+    /// 读取 `state/discovery-seen.json`；文件损坏时留证备份 `.corrupt.<ts>` 并回退默认值（09-persistence-and-caching.md 的「目录分工」一节）。
     pub fn load(state_dir: &Path) -> Self {
         let (seen, quarantined) =
             zenpie_x::load_json_or_quarantine::<Self>(&seen_state_path(state_dir));
@@ -358,7 +358,7 @@ pub fn mark_seen_state(
 
 // ------------------------------------------------------------------ L2 更新比对快照缓存
 
-/// 双宿主更新比对汇总快照（`cache/discovery/update-summary.json`，11 规范 §4.2）。
+/// 双宿主更新比对汇总快照（`cache/discovery/update-summary.json`，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSummaryCache {
     /// 格式版本（`1`：纳入宿主版本/策略、安装来源/锁定态与完整索引内容）。
@@ -529,7 +529,7 @@ fn package_lru_path(cache_dir: &Path) -> PathBuf {
     cache_dir.join("packages").join(".lru.json")
 }
 
-/// 从内容寻址归档缓存读取并**强制复算 SHA-256**（11-persistence-and-caching.md §4.2，`E2E-PERSIST-005`）。
+/// 从内容寻址归档缓存读取并**强制复算 SHA-256**（09-persistence-and-caching.md 的「缓存怎么刷新」一节，`E2E-PERSIST-005`）。
 ///
 /// 若本地缓存文件被篡改或截断，立即静默删除并返回 `None`，由调用方回退重新下载校验。
 pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<u8>> {

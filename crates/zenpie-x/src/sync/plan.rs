@@ -1,5 +1,5 @@
 //! 跨设备同步配置（`config/sync.toml`）、本机基线账本（`state/sync-state.json`）与三方哈希漂移状态机
-//! （13-cross-device-sync.md §6、§8.1）。
+//! （docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」与「规则」两节）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -33,7 +33,7 @@ fn default_proxy() -> String {
     "inherit".into()
 }
 
-/// 冲突自动裁决策略（13 规范 §6.2）。
+/// 冲突自动裁决策略（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncConflictPolicy {
@@ -44,7 +44,7 @@ pub enum SyncConflictPolicy {
     Manual,
 }
 
-/// `~/.zenpie/config/sync.toml`（13 规范 §8.1）。
+/// `~/.zenpie/config/sync.toml`（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfig {
     /// 格式版本（固定 1）。
@@ -245,7 +245,7 @@ pub fn format_github_owner_repo(owner: &str, repo: &str) -> Option<String> {
     format_repo_slug(owner, repo)
 }
 
-/// 同步仓库根目录 `manifest.json`（13 规范 §3.1）。
+/// 同步仓库根目录 `manifest.json`（docs/architecture/11-cross-device-sync.md）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncManifest {
     /// 格式版本（固定 1）。
@@ -285,7 +285,7 @@ impl Default for SyncManifest {
     }
 }
 
-/// 单文件三方状态判定（13 规范 §6.2）。
+/// 单文件三方状态判定（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileStatus {
@@ -301,7 +301,7 @@ pub enum FileStatus {
     Conflict,
 }
 
-/// 冲突裁决动作（13 规范 §6.2）。
+/// 冲突裁决动作（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictResolution {
@@ -333,7 +333,7 @@ pub struct ConflictEntry {
     pub remote_preview: String,
 }
 
-/// `~/.zenpie/state/sync-state.json` 本机基线账本（13 规范 §6.1）。
+/// `~/.zenpie/state/sync-state.json` 本机基线账本（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {
     /// 格式版本（固定 1）。
@@ -363,16 +363,16 @@ pub struct SyncState {
     /// 用户逐项裁决但尚未最终推送/收敛的临时选择：`path -> resolution`。
     #[serde(default)]
     pub resolutions: BTreeMap<String, ConflictResolution>,
-    /// 本机项目目录覆写映射（`project_slug -> local_path`，绝不回推污染远端，13 规范 §5）。
+    /// 本机项目目录覆写映射（`project_slug -> local_path`，绝不回推污染远端，见 docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
     #[serde(default)]
     pub local_path_overrides: BTreeMap<String, String>,
-    /// 同步导入后待用户在「插件中心」走 Stage 2 确认的新插件清单（13 规范 §6.2）。
+    /// 同步导入后待用户在「插件中心」走 Stage 2 确认的新插件清单（docs/architecture/11-cross-device-sync.md）。
     #[serde(default)]
     pub pending_install_plugins: Vec<String>,
     /// 同步导入时远端期望启用但本机尚未安装/信任的 `agent-active` 插件 ID（防止未确认前反向推送抹除远端配置）。
     #[serde(default)]
     pub pending_agent_active: Vec<String>,
-    /// 同步导入后影响原生 Agent 的待同步列表（`PendingSync`，须走 `SyncPlan` Diff 审核，13 规范 §6.2）。
+    /// 同步导入后影响原生 Agent 的待同步列表（`PendingSync`，须走 `SyncPlan` Diff 审核，见 docs/architecture/11-cross-device-sync.md）。
     #[serde(default)]
     pub pending_sync_agents: Vec<String>,
 }
@@ -442,7 +442,7 @@ fn preview_bytes(bytes: Option<&Vec<u8>>) -> String {
     }
 }
 
-/// 执行严格的 Base / Local / Remote 三方哈希比对（13 规范 §6.2）。
+/// 执行严格的 Base / Local / Remote 三方哈希比对（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
 ///
 /// - 忽略 `manifest.json`（元数据由每次提交自动生成）；
 /// - 遵循 `resolutions`：若用户已显式裁决某冲突项为 `KeepLocal` 或 `AcceptRemote`，自动转化为对应方向的变更。

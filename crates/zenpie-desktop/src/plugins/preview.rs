@@ -15,7 +15,7 @@ pub struct PermissionDiffLine {
     pub value: String,
 }
 
-/// 原生权限确认对话框数据模型（系统级模态，插件不可伪造，05-plugin-discovery-update.md §6.3）。
+/// 原生权限确认对话框数据模型（系统级模态，插件不可伪造，ADR-0013 与 03-plugin-abi.md）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalDialogModel {
     /// 插件 id。

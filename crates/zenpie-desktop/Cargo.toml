@@ -11,9 +11,9 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
-# §8 分层约束：zenpie-desktop UI 库只能经由管理 API 契约（zenpie-api / 内置 client 模块）
+# 分层约束（docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节、tests/deps/src/layers.rs）：zenpie-desktop UI 库只能经由管理 API 契约（zenpie-api / 内置 client 模块）
 # 与网关通信，不得依赖 zenpie-core / zenpie-gateway / zenpie-plugin / zenpie-host。
-# 这条红线由 tests/deps 的 layering 规则强制。
+# 这条红线由 tests/deps/src/layers.rs 的分层规则强制。
 
 [dependencies]
 # D5：桌面端内嵌本地加载器（skills / agent.* 插件在这里跑）

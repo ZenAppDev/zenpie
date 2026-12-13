@@ -1,4 +1,4 @@
-//! 纯 Rust 凭证加密 `enc:v1:`（01-architecture.md §6）。
+//! 纯 Rust 凭证加密 `enc:v1:`（01-architecture.md 的「安全边界」一节）。
 //!
 //! - 格式：`enc:v1:<base64(nonce[12] ‖ AES-256-GCM 密文+tag)>`；
 //! - 数据密钥：`HKDF-SHA256(master_key, salt = "zenpie", info = "enc:v1")`；

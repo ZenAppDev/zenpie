@@ -1,8 +1,8 @@
 //! 插件作者 SDK（`1.x`）：用纯 Rust 编写 Core Wasm 插件
-//! （[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) §4–§5）。
+//! （[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) 的「宿主与插件之间怎么传数据」一节）。
 //!
-//! - [`abi_section!`] / [`abi_section_1_1!`]：写入 `zenpie:abi` 自定义段，声明实现的 world（§4.2）；
-//! - [`export!`] / [`export_1_1!`]：把 `fn(Value) -> Option<Value>` 导出为 `zenpie:plugin/<iface>@<ver>#<fn>`（§4.4）；
+//! - [`abi_section!`] / [`abi_section_1_1!`]：写入 `zenpie:abi` 自定义段，声明实现的 world（见 `03-plugin-abi.md` 的「ABI 版本」一节）；
+//! - [`export!`] / [`export_1_1!`]：把 `fn(Value) -> Option<Value>` 导出为 `zenpie:plugin/<iface>@<ver>#<fn>`（见 `03-plugin-abi.md` 的「导入与导出的命名」一节）；
 //! - `guest::host` / `guest::v1_1::host`：全部宿主导入的安全封装（`wasm32` 目标下可用）。
 //!
 //! Track B（`rust-dylib`）不在 `1.0` 范围内（ADR-0006）。
@@ -170,7 +170,7 @@ macro_rules! __abi_parts_1_1 {
     };
 }
 
-/// 声明 ABI `1.0` 插件实现的 world，写入 `zenpie:abi` 自定义段（`03-plugin-abi.md` §4.2）。
+/// 声明 ABI `1.0` 插件实现的 world，写入 `zenpie:abi` 自定义段（`03-plugin-abi.md` 的「ABI 版本」一节）。
 ///
 /// ```ignore
 /// zenpie_plugin::abi_section!("mcp-hub-plugin", "observer-plugin");
@@ -211,7 +211,7 @@ macro_rules! abi_section_1_1 {
 
 /// 把 `fn(Value) -> Option<Value>` 导出为 ABI `1.0` WIT 导出（`@1.0.0#`）。
 ///
-/// 处理函数收到参数对象（§4），返回完整 WIT 返回值 JSON；`None` 表示无返回值或已提前返回。
+/// 处理函数收到参数对象（见 `03-plugin-abi.md` 的「值的编码规则」一节），返回完整 WIT 返回值 JSON；`None` 表示无返回值或已提前返回。
 ///
 /// ```ignore
 /// fn call_tool(args: Value) -> Option<Value> { zenpie_plugin::result(Ok(args)) }
@@ -224,7 +224,7 @@ macro_rules! export {
         const _: () = {
             #[unsafe(export_name = concat!("zenpie:plugin/", $iface, "@1.0.0#", $function))]
             extern "C" fn __zenpie_export(ptr: *mut u8, len: usize) -> i64 {
-                // SAFETY: 宿主按 §5.1 传入参数缓冲区。
+                // SAFETY: 宿主按 03-plugin-abi.md「宿主与插件之间怎么传数据」一节传入参数缓冲区。
                 unsafe { $crate::guest::dispatch(ptr, len, $handler) }
             }
         };
@@ -244,7 +244,7 @@ macro_rules! export_1_1 {
         const _: () = {
             #[unsafe(export_name = concat!("zenpie:plugin/", $iface, "@1.1.0#", $function))]
             extern "C" fn __zenpie_export(ptr: *mut u8, len: usize) -> i64 {
-                // SAFETY: 宿主按 §5.1 传入参数缓冲区。
+                // SAFETY: 宿主按 03-plugin-abi.md「宿主与插件之间怎么传数据」一节传入参数缓冲区。
                 unsafe { $crate::guest::v1_1::dispatch(ptr, len, $handler) }
             }
         };

@@ -1,6 +1,6 @@
-//! 9 类槽位与基数约束（01-architecture.md §1.1、14-protocol-translation.md）。
+//! 9 类槽位与基数约束（01-architecture.md 的「槽位：核心组件与扩展插件」一节、12-protocol-translation.md）。
 //!
-//! 联网搜索、生图/生视频等工具以 `tools` 多例插件实现，经网关反射为标准 `/mcp` 工具（07-websearch.md、09-mcp-hub.md）。
+//! 联网搜索、生图/生视频等工具以 `tools` 多例插件实现，经网关反射为标准 `/mcp` 工具（07-mcp-hub.md 的「宿主与 mcp-hub 插件的分工」一节）。
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ pub enum Slot {
     Mcp,
     /// 唯一 Skills 总控。
     Skills,
-    /// 唯一 M×N 协议转换总控（14-protocol-translation.md、ADR-0010）。
+    /// 唯一 M×N 协议转换总控（12-protocol-translation.md、ADR-0010）。
     Protocol,
     /// 模型供应商（可多例）。
     Provider,
@@ -51,7 +51,7 @@ impl Slot {
     /// 该槽位内置的基数约束。
     ///
     /// 这是**宿主规则**，不是插件可声明的：`router` 永远是独占，
-    /// 插件若声明成 `multi` 属于清单伪报，必须拒绝（§6.3 的 `cardinality` 一致性）。
+    /// 插件若声明成 `multi` 属于清单伪报，必须拒绝（清单 `cardinality` 一致性，规则在 `manifest.rs`）。
     pub const fn cardinality(self) -> Cardinality {
         match self {
             Slot::Router | Slot::Mcp | Slot::Skills | Slot::Protocol => Cardinality::Exclusive,
@@ -61,7 +61,7 @@ impl Slot {
         }
     }
 
-    /// 该槽位是否运行在网关侧（`zenpied`）。
+    /// 该槽位是否运行在网关侧（`zenpie serve`）。
     ///
     /// `skills` 与 `agent` 跑在桌面端内嵌的 `zenpie-agent` 里（D5），
     /// 远端无头实例永远不该看到它们。

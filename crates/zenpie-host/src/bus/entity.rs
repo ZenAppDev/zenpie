@@ -1,4 +1,4 @@
-//! 多例槽位的实体 id 冲突守门（§2.1）。
+//! 多例槽位的实体 id 冲突守门（03-plugin-abi.md 的「槽位与跨插件调用」一节）。
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};

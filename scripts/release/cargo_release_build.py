@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""发布构建包装（04-cicd-ota.md §3.4，对应规范中的 `cargo_release_build.sh`；用 Python 以便三平台 Runner 共用）。
+"""发布构建包装（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节；用 Python 以便三平台 Runner 共用）。
 
 - 索引预热：探测 `https://index.crates.io/config.json`，最多 5 次线性退避；
 - 构建：`cargo build --profile dist --locked --target <triple> -p <pkg>...`（`RUSTFLAGS=-Dwarnings` 由调用方注入）；

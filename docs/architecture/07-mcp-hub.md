@@ -1,0 +1,29 @@
+# MCP 服务
+
+## 这篇讲什么
+
+MCP 是把外部工具接给 AI 用的协议。ZenPie 用官方插件 `mcp-hub` 管 MCP 服务，宿主在旁边提供加密、密钥和主机白名单。这篇讲两者各做什么、本机 stdio 服务有哪些限制、工具太多时怎么让 AI 挑。
+
+## 宿主与 mcp-hub 插件的分工
+
+- 不预装任何 MCP 服务：默认配置、`mcp-hub` 和桌面端首次启动都没有预置服务，包括 `context7`。只有用户自己添加或粘贴导入后，才会写进配置。
+- 握手、聚合、发现、导入解析都在插件 `mcp-hub`（插件仓 `core/mcp-hub`）里做。
+- 宿主负责的都是基础设施：用主密钥加密、密钥池读写、主机白名单复核、已下发工具的白名单校验。明文凭据不跨 Wasm 边界。
+- 没装 `mcp-hub` 时，`/mcp` 仍然提供 `Slot::Tools` 插件的工具。
+- 生成的图片和视频落在本机缓存目录，用签名链接下载。链接绑定调用方的密钥，密钥吊销后链接立即失效。大视频不在 Wasm 里缓冲，宿主拿到上游的流就直接转给调用方，见 [`crates/zenpie-gateway/src/gateway/media.rs`](../../crates/zenpie-gateway/src/gateway/media.rs)。
+
+## 本机 stdio MCP 的安全约束
+
+本机 stdio MCP 是一个子进程，宿主通过标准输入输出的 JSON 行跟它交换数据。握手和工具列表由 `mcp-hub` 驱动，宿主这套行交换原语的约束见 [`crates/zenpie-host/src/wasm/mcp_stdio.rs`](../../crates/zenpie-host/src/wasm/mcp_stdio.rs)：
+
+- 只接受结构化的命令和参数，直接执行，不经 shell。命令里拒绝控制字符和 `..` 路径穿越。
+- 环境变量的值加密保存。启动子进程时只继承最少的一组系统变量，不继承 `ZENPIE_*` 这类宿主自己的变量。
+- 每次调用按需启动子进程，结束后清理整棵进程树。
+- 无头 `zenpie serve` 默认关闭 stdio MCP，要显式加 `--allow-stdio-mcp` 或设 `ZENPIE_ALLOW_STDIO_MCP=1`；本机桌面服务默认开放。
+- 明文 HTTP 只接受回环地址的字面量（`127.0.0.1` 或 `::1`，写成 `localhost` 会被拒绝），而且只对 mcp 槽位开放。
+
+## 工具太多时怎么给 AI 看
+
+- `/mcp` 只给 AI 两个入口：`zenpie_find_tools` 和 `zenpie_call_tool`。AI 先按自己的权限检索，命中的工具才展开完整定义，再用第二个工具真正执行。
+- 宿主只把调用方已授权的工具目录交给插件，插件返回的工具名必须落在这个集合里，否则丢弃，见 [`crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs)。
+- 把本机技能摘要接到同一个入口还没实现，见 [08-skills-hub.md](08-skills-hub.md)。

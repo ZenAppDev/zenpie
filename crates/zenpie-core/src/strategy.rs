@@ -1,4 +1,4 @@
-//! 三种内置调度策略（§2.3）。
+//! 三种内置调度策略（03-plugin-abi.md 的「槽位与跨插件调用」一节）。
 
 use serde::{Deserialize, Serialize};
 

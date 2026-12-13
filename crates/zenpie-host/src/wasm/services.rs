@@ -1,7 +1,7 @@
-//! 宿主能力服务：宿主导入背后的真实实现（03-plugin-abi.md §3.1 `interface host`）。
+//! 宿主能力服务：宿主导入背后的真实实现（03-plugin-abi.md 的「WIT 接口分层」一节：`interface host`）。
 //!
-//! 运行时只依赖这里的 trait，具体实现由进程装配：`zenpied` 注入纯 Rust `reqwest` 传输与加密存储，
-//! 测试注入内存假实现。**能力授权在宿主导入处判定**（core-wasm-abi.md §7 第 5 条），
+//! 运行时只依赖这里的 trait，具体实现由进程装配：`zenpie serve` 注入纯 Rust `reqwest` 传输与加密存储，
+//! 测试注入内存假实现。**能力授权在宿主导入处判定**（03-plugin-abi.md 的「加载器的七个阶段」一节），
 //! 这些服务只负责「被允许之后怎么做」。
 
 mod keypool;
@@ -69,7 +69,7 @@ pub trait HttpTransport: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<InboundResponse, PluginError>>;
 }
 
-/// `http-send` 的出站策略（03-plugin-abi.md §7 Stage 5）。默认最严格。
+/// `http-send` 的出站策略（03-plugin-abi.md 的「加载器的七个阶段」一节）。默认最严格。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HttpPolicy {
     /// 是否允许明文 `http://`（仅测试与本地开发）。

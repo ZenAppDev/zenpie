@@ -1,4 +1,4 @@
-//! 本机 IPC 命令（01-architecture.md §2.1：本机 CLI 经平台安全 IPC 委托运行中的 `zenpie serve`，保证数据目录唯一写入者）。
+//! 本机 IPC 命令（ 01-architecture.md CLI 经平台安全 IPC 委托运行中的 `zenpie serve`，保证数据目录唯一写入者）。
 //!
 //! IPC 端点只有同一用户能连（Unix `0600` 套接字 / 本机命名管道），因此它是本机的信任根：
 //! 首次启动没有任何管理 Key 时，桌面端 daemonctl 与 CLI 经 IPC 签发第一把。

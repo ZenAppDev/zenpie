@@ -1,6 +1,6 @@
 //! 管理 API 的纯 Rust `reqwest` 客户端（桌面端与 e2e 共用）。
 //!
-//! 依赖 `zenpie-api` 契约，并统一复用 `zenpie_x::tls::client_config` 注入纯 Rust `rustls-graviola` provider（ADR-0012）。
+//! 依赖 `zenpie-api` 契约，并统一复用 `zenpie_x::tls::client_config` 注入纯 Rust `rustls-graviola` provider（ADR-0021（原 ADR-0012））。
 
 mod discovery_sync;
 pub mod manager;
@@ -660,7 +660,7 @@ impl AdminClient {
         self.get(&path).await
     }
 
-    /// 本节点的请求追踪记录（最新在前）；给定 `request_id` 时只返回该 ID 的记录（08 规范 §6.2）。
+    /// 本节点的请求追踪记录（最新在前）；给定 `request_id` 时只返回该 ID 的记录（06-multi-instance-federation.md）。
     pub async fn requests(
         &self,
         request_id: Option<&str>,

@@ -1,9 +1,9 @@
-//! 管理面 API 契约（`127.0.0.1:3626` 的 `/api/v1/*` 与 SSE，01-architecture.md §6、ADR-0013）。
+//! 管理面 API 契约(`127.0.0.1:3626` 的 `/api/v1/*` 与 SSE，01-architecture.md 的「安全边界」一节、ADR-0013）。
 //!
 //! 网关的 axum 路由与 `zenpie-desktop` 的 `AdminClient` 共用这里的路径与类型；桌面端只认这层契约，
 //! 不依赖网关实现（tests/deps 分层红线）。所有结构体对未知字段宽容，便于双端独立演进。
 //!
-//! `1.0` 起按 SemVer 演进（03-plugin-abi.md §8.1）：`1.x` 只追加路径常量、带 `#[serde(default)]` 的字段
+//! `1.0` 起按 SemVer 演进（03-plugin-abi.md 的「ABI 版本」一节）：`1.x` 只追加路径常量、带 `#[serde(default)]` 的字段
 //! 与 `#[non_exhaustive]` 枚举的新变体。所有结构体都实现了 `Default`，下游构造时请写
 //! `..Default::default()`，追加字段就不会让你的代码编译失败。
 
@@ -47,13 +47,13 @@ pub(crate) fn one() -> u32 {
     1
 }
 
-/// 管理面鉴权头（§6）。
+/// 管理面鉴权头（01-architecture.md 的「安全边界」一节）。
 pub const ADMIN_HEADER: &str = "x-zenpie-admin-key";
 
-/// 多实例对等联邦协议版本（08-multi-instance-federation.md §8.1）。
+/// 多实例对等联邦协议版本（06-multi-instance-federation.md 的「转发规则与防环」一节）。
 pub const FEDERATION_PROTOCOL_VERSION: u32 = 1;
 
-/// 联邦标准 HTTP 头常量（08-multi-instance-federation.md §3.2）。
+/// 联邦标准 HTTP 头常量（06-multi-instance-federation.md 的「转发规则与防环」一节）。
 pub mod federation_headers {
     /// 发起转发节点的不可变 `instance_id`（纵深防环）。
     pub const VIA: &str = "x-zenpie-via";
@@ -94,7 +94,7 @@ pub mod paths {
     pub const KEYPOOLS: &str = "/api/v1/keypools";
     /// 全部活跃模型供应商插件声明的供应商列表（不触发上游配额查询）。
     pub const PROVIDERS: &str = "/api/v1/providers";
-    /// 全部活跃模型供应商的配额与余额聚合快照（按需查询，03-plugin-abi.md §3.3）。
+    /// 全部活跃模型供应商的配额与余额聚合快照（按需查询，见 03-plugin-abi.md 的「槽位与跨插件调用」一节）。
     pub const PROVIDERS_QUOTA: &str = "/api/v1/providers/quota";
     /// 供应商模型目录缓存快照（纯本地零阻塞读取，含各供应商拉取状态与 stale 标记）。
     pub const PROVIDERS_MODELS: &str = "/api/v1/providers/models";
@@ -118,11 +118,11 @@ pub mod paths {
     pub const ROUTER: &str = "/api/v1/router";
     /// 订阅源。
     pub const SOURCES: &str = "/api/v1/plugins/sources";
-    /// 纯本地只读索引目录（仅读本地缓存与已读基线，严禁外网请求，11 规范 §4.3）。
+    /// 纯本地只读索引目录（仅读本地缓存与已读基线，严禁外网请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub const PLUGIN_CATALOG: &str = "/api/v1/plugins/catalog";
-    /// 纯本地只读更新比对（基于本地缓存索引与已装版本比对，严禁外网请求，11 规范 §4.3）。
+    /// 纯本地只读更新比对（基于本地缓存索引与已装版本比对，严禁外网请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub const PLUGIN_UPDATES: &str = "/api/v1/plugins/updates";
-    /// 显式异步索引同步（Fresh TTL + Single-Flight + ETag，11 规范 §4.3）。
+    /// 显式异步索引同步（Fresh TTL + Single-Flight + ETag，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub const PLUGIN_SYNC: &str = "/api/v1/plugins/sync";
     /// 多源 MCP 黄页来源列表（委托给活跃 `Slot::Mcp` 插件）。
     pub const MCP_REGISTRY_SOURCES: &str = "/api/v1/mcp/registries/sources";
@@ -138,9 +138,9 @@ pub mod paths {
     pub const CHECK_UPDATES: &str = "/api/v1/plugins/check-updates";
     /// 安装（从索引或包 URL）。
     pub const INSTALL: &str = "/api/v1/plugins/install";
-    /// 存储空间占用统计（11 规范 §5.3）。
+    /// 存储空间占用统计（09-persistence-and-caching.md 的「目录分工」一节）。
     pub const STORAGE: &str = "/api/v1/storage";
-    /// 清理可重建缓存（仅清空 `cache/`，严禁触碰 `config/`、`data/`、`state/`，11 规范 §5.3）。
+    /// 清理可重建缓存(仅清空 `cache/`,严禁触碰 `config/`、`data/`、`state/`，09-persistence-and-caching.md 的「目录分工」一节）。
     pub const STORAGE_CLEAR_CACHE: &str = "/api/v1/storage/clear-cache";
     /// 网关停机（排空后退出，供 daemonctl / OTA 使用）。
     pub const SHUTDOWN: &str = "/api/v1/shutdown";
@@ -150,35 +150,35 @@ pub mod paths {
     pub const LOGS_FILES: &str = "/api/v1/logs/files";
     /// 读取单个日志文件的尾部内容（严格目录禁闭校验）。
     pub const LOGS_TAIL: &str = "/api/v1/logs/tail";
-    /// 管理面对等节点列表与注册（08 规范 §8.2）。
+    /// 管理面对等节点列表与注册（06-multi-instance-federation.md）。
     pub const PEERS: &str = "/api/v1/peers";
-    /// 推理面只读联邦自有能力目录（08 规范 §8.1）。
+    /// 推理面只读联邦自有能力目录（06-multi-instance-federation.md 的「转发规则与防环」一节）。
     pub const FEDERATION_CATALOG: &str = "/v1/federation/catalog";
-    /// 安全域 Profile（08 规范 §4.4：API Key 绑定后按 Key ∩ Profile 收窄可用安全域）。
+    /// 安全域 Profile（06-multi-instance-federation.md 的「网络范围」一节）：API Key 绑定后按 Key ∩ Profile 收窄可用安全域。
     pub const ZONE_PROFILES: &str = "/api/v1/zone-profiles";
-    /// 跨节点请求追踪记录（08 规范 §6.2「用量与日志」联邦视图，按 `X-Zenpie-Request-Id` 关联）。
+    /// 跨节点请求追踪记录（06-multi-instance-federation.md 的「转发规则与防环」一节，按 `X-Zenpie-Request-Id` 关联）。
     pub const REQUESTS: &str = "/api/v1/requests";
-    /// 中间件与观察者执行管线配置与运行态（12 规范 §5.2）。
+    /// 中间件与观察者执行管线配置与运行态（10-middleware-and-observer.md 的「界面在哪」一节）。
     pub const PIPELINE: &str = "/api/v1/pipeline";
-    /// 独占 `protocol` 协议转换槽位配置与运行态（14 规范 §7.2）。
+    /// 独占 `protocol` 协议转换槽位配置与运行态（12-protocol-translation.md）。
     pub const PROTOCOL: &str = "/api/v1/protocol";
-    /// 跨设备同步状态（13 规范 §8.2）。
+    /// 跨设备同步状态（11-cross-device-sync.md 的「命令与界面」一节）。
     pub const SYNC_STATUS: &str = "/api/v1/sync/status";
-    /// 跨设备同步配置读写（13 规范 §8.2）。
+    /// 跨设备同步配置读写（11-cross-device-sync.md 的「命令与界面」一节）。
     pub const SYNC_CONFIG: &str = "/api/v1/sync/config";
     /// 测试远程同步仓库与上传 Token 连通性。
     pub const SYNC_TEST: &str = "/api/v1/sync/test";
-    /// 网关规范快照导出（单写者边界，13 规范 §2 / §8.2）。
+    /// 网关规范快照导出（单写者边界，11-cross-device-sync.md 的「规则」与「命令与界面」两节）。
     pub const SYNC_EXPORT: &str = "/api/v1/sync/export";
-    /// 网关规范快照导入（单写者边界，13 规范 §2 / §8.2）。
+    /// 网关规范快照导入（单写者边界，11-cross-device-sync.md 的「规则」与「命令与界面」两节）。
     pub const SYNC_IMPORT: &str = "/api/v1/sync/import";
-    /// 仅只读 `git fetch` 并计算三方差异（13 规范 §8.2）。
+    /// 仅只读 `git fetch` 并计算三方差异（11-cross-device-sync.md 的「命令与界面」一节）。
     pub const SYNC_FETCH: &str = "/api/v1/sync/fetch";
-    /// 预览或应用无冲突远端变更（13 规范 §8.2）。
+    /// 预览或应用无冲突远端变更（11-cross-device-sync.md 的「命令与界面」一节）。
     pub const SYNC_PULL: &str = "/api/v1/sync/pull";
-    /// 规范导出并提交推送本地变更（13 规范 §8.2）。
+    /// 规范导出并提交推送本地变更（11-cross-device-sync.md 的「命令与界面」一节）。
     pub const SYNC_PUSH: &str = "/api/v1/sync/push";
-    /// 逐项解决三方并发冲突（13 规范 §8.2）。
+    /// 逐项解决三方并发冲突（11-cross-device-sync.md 的「命令与界面」一节）。
     pub const SYNC_RESOLVE: &str = "/api/v1/sync/resolve";
     /// 远程管理面受管全局指令规则读写（`<config>/AGENTS.md`）。
     pub const AGENT_RULES: &str = "/api/v1/agent-rules";
@@ -198,7 +198,7 @@ pub mod paths {
         format!("/api/v1/skills/{id}")
     }
 
-    /// `/api/v1/observers/{id}/flush`（12 规范 §5.2）。
+    /// `/api/v1/observers/{id}/flush`（10-middleware-and-observer.md 的「界面在哪」一节）。
     pub fn observer_flush(id: &str) -> String {
         format!("/api/v1/observers/{id}/flush")
     }
@@ -283,7 +283,7 @@ pub struct ApiError {
     pub message: String,
 }
 
-/// 节点所属安全域（08-multi-instance-federation.md §4.3）。
+/// 节点所属安全域（06-multi-instance-federation.md 的「网络范围」一节）。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
 )]
@@ -327,7 +327,7 @@ impl NetworkZone {
         }
     }
 
-    /// 从主机名或 IP 字面量分类默认安全域（08 规范 §4.3：兼容 `*.localhost`、`.home.arpa`、`.ts.net`、单标签内网主机名与 IPv4-mapped IPv6）。
+    /// 从主机名或 IP 字面量分类默认安全域（06-multi-instance-federation.md 的「网络范围」一节：兼容 `*.localhost`、`.home.arpa`、`.ts.net`、单标签内网主机名与 IPv4-mapped IPv6)。
     pub fn classify_host(host: &str) -> Self {
         let lower = host.trim().to_ascii_lowercase();
         if lower.is_empty() {
@@ -366,7 +366,7 @@ impl NetworkZone {
         Self::External
     }
 
-    /// 从节点 URL 推断默认安全域（08 规范 §4.3 推断规则）。
+    /// 从节点 URL 推断默认安全域（06-multi-instance-federation.md 的「网络范围」一节）。
     pub fn infer_from_url(url: &str) -> Self {
         let authority = url
             .trim()
@@ -484,7 +484,7 @@ impl Default for ModelWebSearchCapability {
 pub struct Status {
     /// 版本。
     pub version: String,
-    /// 不可变节点身份（`inst_<id>`，08 规范 §3.2）。
+    /// 不可变节点身份（`inst_<id>`，06-multi-instance-federation.md 的「转发规则与防环」一节）。
     #[serde(default)]
     pub instance_id: String,
     /// 节点安全域。
@@ -618,7 +618,7 @@ pub struct NewKeyRequest {
     /// 允许的模型（仅 API Key）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
-    /// 允许访问的安全域白名单（空为不限，用于 Project Profile 防外泄收窄，08 规范 §4.4）。
+    /// 允许访问的安全域白名单(空为不限,用于 Project Profile 防外泄收窄，06-multi-instance-federation.md 的「网络范围」一节）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_zones: Vec<NetworkZone>,
     /// 允许访问的环境标签白名单（如 `["公司"]`，空为不限）。
@@ -662,7 +662,7 @@ pub struct KeySummary {
     pub created_at: u64,
 }
 
-/// 安全域 Profile（08 规范 §4.4）：一组可复用的安全域 / 环境标签收窄规则。
+/// 安全域 Profile（06-multi-instance-federation.md 的「网络范围」一节）：一组可复用的安全域 / 环境标签收窄规则。
 ///
 /// 多把 API Key（例如公司仓库里各个 Agent 用的 Key）绑定同一个 Profile 后，改一处即可同时收窄；
 /// 空白名单表示该维度不限。

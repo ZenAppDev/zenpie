@@ -24,7 +24,7 @@ use zenpie_host::bus::CallContext;
 use super::{AdminError, AdminResult};
 use crate::gateway::{GatewayError, Shared, federation, lock, pipeline, protocol, provider_models};
 
-/// 最近的插件与网关日志（已打码，含重启 JSONL 回填，11 规范 §3.3），供「用量与日志」页。
+/// 最近的插件与网关日志（已打码，含重启 JSONL 回填，09-persistence-and-caching.md），供「用量与日志」页。
 pub(super) async fn logs(State(s): State<Arc<Shared>>) -> Json<Vec<zenpie_api::LogEntry>> {
     let entries: Vec<zenpie_api::LogEntry> = s.logs.recent().into_iter().rev().take(500).collect();
     Json(entries)
@@ -257,7 +257,7 @@ pub(super) async fn put_model_policy(
     Ok(Json(out))
 }
 
-/// `GET /api/v1/storage`：统计 `~/.zenpie/` 目录与各类空间占用（11 规范 §5.3）。
+/// `GET /api/v1/storage`：统计 `~/.zenpie/` 目录与各类空间占用（09-persistence-and-caching.md 的「目录分工」一节）。
 pub(super) async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_api::StorageStats> {
     let u = zenpie_x::storage_usage(&s.dirs);
     Json(zenpie_api::StorageStats {
@@ -269,7 +269,7 @@ pub(super) async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_a
     })
 }
 
-/// `POST /api/v1/storage/clear-cache`：仅清空 `cache/` 可重建文件，保留 `config/`、`data/`、`state/`（11 规范 §5.3）。
+/// `POST /api/v1/storage/clear-cache`：仅清空 `cache/` 可重建文件，保留 `config/`、`data/`、`state/`（09-persistence-and-caching.md 的「目录分工」一节）。
 pub(super) async fn clear_cache(
     State(s): State<Arc<Shared>>,
 ) -> AdminResult<zenpie_api::ClearCacheResult> {
@@ -287,7 +287,7 @@ pub(super) struct RequestsQuery {
     limit: Option<usize>,
 }
 
-/// `GET /api/v1/requests?request_id=&limit=`：本节点的请求追踪记录（最新在前，08 规范 §6.2）。
+/// `GET /api/v1/requests?request_id=&limit=`：本节点的请求追踪记录（最新在前，06-multi-instance-federation.md）。
 pub(super) async fn requests(
     State(s): State<Arc<Shared>>,
     Query(q): Query<RequestsQuery>,
@@ -691,7 +691,7 @@ pub(super) async fn put_pipeline(
         .validate()
         .map_err(|msg| AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", msg))?;
 
-    // 校验引用的插件均已安装且声明了匹配的槽位（12 规范 §5.2）
+    // 校验引用的插件均已安装且声明了匹配的槽位（10-middleware-and-observer.md）
     {
         let plugins = lock(&s.plugins);
         for mw in &record.middlewares {

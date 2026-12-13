@@ -17,7 +17,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// 槽位处理器：一个已实例化插件在总线上的入口。
 ///
-/// 总线只认逻辑槽位与 JSON 载荷（§2.2 第 2 条），Wasm 与 `rust-dylib` 后端各自实现这个 trait，
+/// 总线只认逻辑槽位与 JSON 载荷（03-plugin-abi.md 的「槽位与跨插件调用」一节），Wasm 与 `rust-dylib` 后端各自实现这个 trait，
 /// 调用方感知不到目标是哪种后端。`ctx` 是已经进入本插件的上下文，插件再调总线时原样传回即可。
 pub trait SlotHandler: Send + Sync {
     /// 处理一次调用。
@@ -34,7 +34,7 @@ pub trait SlotHandler: Send + Sync {
     }
 }
 
-/// 独占槽位数据面租约（14-protocol-translation.md §4.4）。
+/// 独占槽位数据面租约（12-protocol-translation.md 的「一个请求怎么被转换」一节）。
 ///
 /// 持有该代路由的在途计数守卫（与 [`Retired::drain`] 共享）：调用方在整条流式响应（含 `BodyHandle`
 /// 管道生命周期）期间持有本租约，确保热切换或停用会等待在途流排空后再释放旧代实例池。

@@ -1,4 +1,4 @@
-//! 插件 SVG 图标安全校验与读取（03-plugin-abi.md §6.1）。
+//! 插件 SVG 图标安全校验与读取（03-plugin-abi.md 的「插件包与清单」一节）。
 //!
 //! 约束：
 //! - 相对路径禁止穿越（`..`）、绝对路径、盘符、反斜杠与符号链接；
@@ -9,7 +9,7 @@ use std::path::{Component, Path};
 
 use crate::Manifest;
 
-/// 插件 `icon.svg` 体积上限（32 KiB，03-plugin-abi.md §6.1）。
+/// 插件 `icon.svg` 体积上限（32 KiB，03-plugin-abi.md 的「插件包与清单」一节）。
 pub const MAX_PLUGIN_ICON_BYTES: usize = 32 * 1024;
 
 /// 校验插件清单中的图标相对路径是否安全（禁止路径穿越、绝对路径与非 `.svg` 文件）。

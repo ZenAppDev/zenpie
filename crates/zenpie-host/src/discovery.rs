@@ -56,15 +56,15 @@ pub const OFFICIAL_REPOSITORY: &str = "https://github.com/ZenAppDev/zenpie-plugi
 /// 官方索引地址。
 pub const OFFICIAL_INDEX_URL: &str =
     "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json";
-/// 索引缓存默认 Fresh TTL：30 分钟（11-persistence-and-caching.md §4.2）。
+/// 索引缓存默认 Fresh TTL：30 分钟（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub const DEFAULT_FRESH_TTL_SECS: u64 = 30 * 60;
-/// SWR 后台索引同步请求总超时：10 秒（11-persistence-and-caching.md §4.1）。
+/// SWR 后台索引同步请求总超时：10 秒（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub const SWR_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
-/// 内容寻址插件归档缓存容量上限：256 MiB（11-persistence-and-caching.md §4.2）。
+/// 内容寻址插件归档缓存容量上限：256 MiB（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub const DEFAULT_PACKAGE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
-/// 内容寻址归档优先淘汰未访问窗口：14 天（11-persistence-and-caching.md §4.2）。
+/// 内容寻址归档优先淘汰未访问窗口：14 天（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub const DEFAULT_PACKAGE_CACHE_STALE_SECS: u64 = 14 * 86_400;
-/// 待用户确认的暂存包元数据默认保留 TTL：24 小时（11-persistence-and-caching.md §3.2）。
+/// 待用户确认的暂存包元数据默认保留 TTL：24 小时（09-persistence-and-caching.md 的「目录分工」一节）。
 pub const STAGED_TTL_SECS: u64 = 24 * 3600;
 
 /// 自发现与更新失败。
@@ -149,7 +149,7 @@ pub(super) fn io(e: impl std::fmt::Display) -> DiscoveryError {
 
 // ------------------------------------------------------------------ 订阅源
 
-/// 一个索引订阅源（`<data>/plugin-sources.toml`，§3.1）。
+/// 一个索引订阅源（`<data>/plugin-sources.toml`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     /// id。
@@ -228,7 +228,7 @@ pub struct SlotDecl {
     pub cardinality: String,
 }
 
-/// `registry.json` 的一个条目（§2.1）。
+/// `registry.json` 的一个条目（ADR-0013）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistryEntry {
     /// id。

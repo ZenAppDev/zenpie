@@ -1,5 +1,5 @@
 name: Task / Spike（任务与技术验证认领）
-description: 拆解可独立执行的开发任务或 M0 技术验证（Spike），方便成员认领防撞车
+description: 拆解可以独立执行的开发任务或技术验证（Spike），方便成员认领、避免两人做同一件事
 title: "task: <简短任务标题>"
 labels: ["task"]
 body:

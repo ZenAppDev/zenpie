@@ -17,7 +17,7 @@ use crate::gateway::{GatewayError, pipeline};
 impl Shared {
     /// Stage 0–2 → 上线：扫描插件目录、守门、按启用集合激活 / 重载 / 停用。
     ///
-    /// 只管网关槽位插件；`skills` / `agent` 插件由桌面端的 `zenpie-agent` 加载（D5）。
+    /// 只管网关槽位插件；`skills` / `agent` 插件由桌面端的 `zenpie-agent` 加载（见 ADR-0020）。
     pub async fn refresh_plugins(self: &Arc<Self>) -> Result<(), GatewayError> {
         let _serial = self.refresh_lock.lock().await;
         let scan = scan_root(&self.dirs.plugins(), &self.host_policy);
@@ -254,7 +254,7 @@ impl Shared {
             .collect();
         *lock(&self.plugins) = records;
 
-        // 12 规范 §5.1：新激活的 middleware / observer 插件默认追加到 pipeline 末尾，确保顺序确定
+        // 10-middleware-and-observer.md：新激活的 middleware / observer 插件默认追加到 pipeline 末尾，确保顺序确定
         let active_mws = self.loader.loaded_for_slot(Slot::Middleware);
         let active_obs = self.loader.loaded_for_slot(Slot::Observer);
         let need_pipeline_sync = {
@@ -351,7 +351,7 @@ impl Shared {
             .collect()
     }
 
-    /// 用户确认当前摘要：写入信任账本。`expected_sha256` 必须等于真字节复核结果（防 TOCTOU，11 规范 §4.2）。
+    /// 用户确认当前摘要：写入信任账本。`expected_sha256` 必须等于真字节复核结果（防 TOCTOU，09-persistence-and-caching.md）。
     pub async fn confirm_plugin(
         self: &Arc<Self>,
         id: &str,
@@ -423,7 +423,7 @@ impl Shared {
         let c = candidate.ok_or_else(|| GatewayError::Invalid(format!("插件 {id} 不可加载")))?;
         let is_observer = c.manifest.modules.iter().any(|m| m.slot == Slot::Observer);
         if is_observer {
-            // Stage 6 热重载前先排空旧代观察者队列并执行最终 flush()（12 规范 §4.1）
+            // Stage 6 热重载前先排空旧代观察者队列并执行最终 flush()（10-middleware-and-observer.md）
             self.pipeline
                 .drain_observer(id, pipeline::OBSERVER_DRAIN_BUDGET)
                 .await;

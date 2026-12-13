@@ -1,4 +1,4 @@
-//! Stage 0/1：静态扫描与确定性摘要（03-plugin-abi.md §7）。
+//! Stage 0/1：静态扫描与确定性摘要（03-plugin-abi.md 的「加载器的七个阶段」一节）。
 //!
 //! 关键约束：**只读 `plugin.toml`，绝不执行任何插件代码**。
 //! 联合 SHA-256 必须与遍历顺序无关，否则同一份插件在不同机器上会得到不同哈希，
@@ -62,7 +62,7 @@ fn parse_incompatible_plugin_dir(dir: &Path) -> Option<PluginDir> {
 
 /// 计算文件集合的联合 SHA-256。
 ///
-/// 规则（§7 Stage 0/1）：按**相对路径的字节序**排序后依次喂入
+/// 规则（03-plugin-abi.md 的「加载器的七个阶段」一节，扫描阶段）：按**相对路径的字节序**排序后依次喂入
 /// `相对路径长度 + 路径 + 文件长度 + 内容`，保证与文件系统遍历顺序无关。
 pub fn combine_sha256(files: &BTreeMap<String, Vec<u8>>) -> String {
     let mut hasher = Sha256Hasher::new();
@@ -77,7 +77,7 @@ pub fn combine_sha256(files: &BTreeMap<String, Vec<u8>>) -> String {
 
 /// Stage 1：计算插件目录的确定性联合 SHA-256。
 ///
-/// 纳入摘要的文件（§7 Stage 0/1）：`plugin.toml`、清单登记的产物（[`Manifest::entry_files`]）
+/// 纳入摘要的文件（03-plugin-abi.md 的「加载器的七个阶段」一节，扫描阶段）：`plugin.toml`、清单登记的产物（[`Manifest::entry_files`]）
 /// 与 `assets/` 下的全部文件。
 ///
 /// - `data/` 是插件运行期的隔离 KV，内容随使用变化，**必须排除**，否则每次运行后都会触发重新确认。
@@ -281,7 +281,7 @@ pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
     report
 }
 
-// ------------------------------------------------------------------ L1 扫描快检索引（11 规范 §4.2）
+// ------------------------------------------------------------------ L1 扫描快检索引（09-persistence-and-caching.md 的「缓存怎么刷新」一节）
 
 /// 受摘要覆盖的单个文件的元信息指纹。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,7 +316,7 @@ pub struct ScanIndexEntry {
     pub combined_sha256: String,
 }
 
-/// 本地已装插件扫描快检缓存（`cache/scan-index.json`，11-persistence-and-caching.md §4.2）。
+/// 本地已装插件扫描快检缓存（`cache/scan-index.json`，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 ///
 /// 仅用于加速常规扫描：任一文件增删或 `(size, mtime, ctime, ino)` 变化立即全量重算；
 /// Stage 2 首次确认、权限审批与激活校验时通过 `force_full_verify = true` 强制做真字节复核。
@@ -344,7 +344,7 @@ impl Default for ScanIndex {
 }
 
 impl ScanIndex {
-    /// 从 `cache/scan-index.json` 读取；不存在或损坏时静默删除并返回空索引（§6.2）。
+    /// 从 `cache/scan-index.json` 读取；不存在或损坏时静默删除并返回空索引（09-persistence-and-caching.md 的「目录分工」一节）。
     pub fn load(path: &Path) -> Self {
         zenpie_x::load_cache_json::<Self>(path)
             .filter(|idx| idx.schema_version == 1)

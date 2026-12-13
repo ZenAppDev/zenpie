@@ -1,4 +1,4 @@
-//! 桌面端单二进制 OTA 更新控制器（04-cicd-ota.md §5.1–§5.6）。
+//! 桌面端单二进制 OTA 更新控制器（04-cicd-ota.md）。
 //!
 //! 纯 Rust、无 GUI 依赖：管理偏好设置、状态机防重入、下载暂存与后台装弹（`relaunch = false`），
 //! 以及点击「立即重启更新」时的 `daemonctl` 停止本地服务 + 单二进制 `zenpie` 原子替换装弹（`relaunch = true`，
@@ -107,7 +107,7 @@ fn read_shared_ota(
     }
 }
 
-/// 设置页可控的更新偏好（04-cicd-ota.md §5.6）。
+/// 设置页可控的更新偏好（04-cicd-ota.md）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdatePreferences {
     /// 启动与每日检查更新（仅只读 HTTPS，零遥测）。
@@ -519,7 +519,7 @@ impl DesktopUpdater {
         self.applied_notice = None;
     }
 
-    /// 顶栏按需素净提示文案（无更新时返回 `None`，保持完全留白，04-cicd-ota.md §5.6）。
+    /// 顶栏按需素净提示文案（无更新时返回 `None`，保持完全留白，04-cicd-ota.md）。
     pub fn topbar_hint(&self) -> Option<String> {
         if let Some(ver) = &self.applied_notice {
             return Some(format!("已更新到 v{ver}"));
@@ -539,7 +539,7 @@ impl DesktopUpdater {
         }
     }
 
-    /// 启动期清扫残留 + 对账（04-cicd-ota.md §5.5.4 第 4–5 步）。
+    /// 启动期清扫残留 + 对账（04-cicd-ota.md）。
     ///
     /// 返回 `PendingUpdate::Armed` 时调用方应立即退出，交由替换器拉起新版本。
     pub fn startup_reconcile(

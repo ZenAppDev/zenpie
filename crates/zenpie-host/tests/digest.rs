@@ -1,4 +1,4 @@
-//! Stage 1 目录摘要的验收测试（03-plugin-abi.md §7 Stage 0/1）。
+//! Stage 1 目录摘要的验收测试（03-plugin-abi.md 的「加载器的七个阶段」一节，扫描阶段）。
 
 use std::collections::BTreeMap;
 use std::fs;

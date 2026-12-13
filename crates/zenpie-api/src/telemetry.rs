@@ -43,7 +43,7 @@ pub struct TraceHop {
     /// 补充说明（已脱敏）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// 实际发往上游的目标协议（14 规范 §7.2；未发生转换时可为空）。
+    /// 实际发往上游的目标协议（12-protocol-translation.md；未发生转换时可为空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_protocol: Option<String>,
     /// 本跳是否触发了跨协议转换。
@@ -149,7 +149,7 @@ pub struct AffinityStats {
 /// 一次推理或 MCP 工具调用在本节点上的追踪记录（`GET /api/v1/requests`）。
 ///
 /// 跨节点时两端用同一个 `request_id`；对端记录的 `via` 含入口节点的 `instance_id`，
-/// 桌面端据此把多台节点的记录串成完整调用链（08 规范 §6.2）。
+/// 桌面端据此把多台节点的记录串成完整调用链（06-multi-instance-federation.md 的「转发规则与防环」一节）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct RequestTrace {
     /// 跨节点共享追踪 ID（`X-Zenpie-Request-Id`）。
@@ -194,7 +194,7 @@ pub struct RequestTrace {
     /// Prompt Cache 写入创建 Token 数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u64>,
-    /// 本次是否触发了用户显式放行的跨安全域回退（08 规范 §4.3）。
+    /// 本次是否触发了用户显式放行的跨安全域回退（06-multi-instance-federation.md 的「网络范围」一节）。
     #[serde(default)]
     pub cross_zone_fallback: bool,
     /// 实际发往上游的路由模型 ID（来自最终承接跳）。
@@ -338,7 +338,7 @@ pub struct LogTailResponse {
 /// `GET /api/v1/logs` 的一条已打码日志。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LogEntry {
-    /// 记录时间（Unix 秒，11 规范 §3.3 持久日志）。
+    /// 记录时间（Unix 秒，09-persistence-and-caching.md 的「目录分工」一节）。
     #[serde(default)]
     pub ts: u64,
     /// 插件 id。

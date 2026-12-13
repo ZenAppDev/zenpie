@@ -1,4 +1,4 @@
-//! 宿主内置的高阶设置组件与加载模式（01-architecture.md §4 第 3 条）。
+//! 宿主内置的高阶设置组件与加载模式（01-architecture.md）。
 
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +22,7 @@ pub enum SettingType {
     Unknown,
 }
 
-/// 能力的加载模式（01-architecture.md §1.2 第三维）。
+/// 能力的加载模式（渐进展开的规则见 07-mcp-hub.md 的「工具太多时怎么给 AI 看」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -44,7 +44,7 @@ impl LoadMode {
     }
 }
 
-/// 「给哪个 Agent」（01-architecture.md §1.2 第二维，`SettingType::AgentTargets` 的数据形态）。
+/// 「给哪个 Agent」（01-architecture.md；`SettingType::AgentTargets` 的数据形态）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 #[non_exhaustive]

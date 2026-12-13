@@ -1,4 +1,4 @@
-//! Layer B/C（`daemon` + `desktop`）：多实例对等联邦全链路端到端验收（06-e2e-testing.md §2.5 `E2E-GATEWAY-006` / `E2E-FED-001`..`008`）。
+//! Layer B/C（`daemon` + `desktop`）：多实例对等联邦全链路端到端验收（用例 `E2E-GATEWAY-006` / `E2E-FED-001`..`008`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
 //!
 //! 全部拉起真实 `zenpie serve` 多节点进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游：零外网、零共享全局状态。
 
@@ -385,7 +385,7 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
     let body_ba = resp_ba.text().await.expect("text");
     assert!(body_ba.contains("from-node-a"), "body={body_ba}");
 
-    // 4. 对等节点工具归 A 的 mcp-hub 三维矩阵管理（08 §5.1）：未分配前默认不可见（§7.3）
+    // 4. 对等节点工具归 A 的 mcp-hub 三维矩阵管理（docs/architecture/06-multi-instance-federation.md 的「远程 MCP 工具」一节）：未分配前默认不可见
     activate(&admin_a, "mcp-hub").await;
     let list_a = || async {
         resp_json(
@@ -804,7 +804,7 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     let ok_text = ok.text().await.expect("text");
     assert!(ok_text.contains("from-cloud"), "body={ok_text}");
 
-    // 3. 显式放行的跨安全域回退在追踪记录里明确标注（08 §4.3），被拦截的那次也留下 blocked 跳
+    // 3. 显式放行的跨安全域回退在追踪记录里明确标注（docs/architecture/06-multi-instance-federation.md 的「网络范围」一节），被拦截的那次也留下 blocked 跳
     let traces = admin_local
         .requests(Some(&ok_rid), 5)
         .await

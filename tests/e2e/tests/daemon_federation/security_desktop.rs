@@ -249,7 +249,7 @@ async fn e2e_fed_005_desktop_federation_zero_blackbox_management() {
     );
 }
 
-/// E2E-FED-007：安全域 Profile（08 §4.4 阶段二）——多把 API Key 绑定同一 Profile，改一处即同时收窄；
+/// E2E-FED-007：安全域 Profile（docs/architecture/06-multi-instance-federation.md 的「网络范围」一节）——多把 API Key 绑定同一 Profile，改一处即同时收窄；
 /// 生效范围为 Key ∩ Profile；仍被绑定的 Profile 不可删除；Profile 丢失时 fail-closed。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_007_zone_profiles_narrow_bound_keys() {

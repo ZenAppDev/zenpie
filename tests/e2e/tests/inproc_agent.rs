@@ -1,5 +1,5 @@
 //! Layer A（`inproc`）：`zenpie-agent` 本机宿主加载真实 Wasm agent 插件，
-//! `plan-sync` → 预览 → 确认落盘 → 一键回滚（06-e2e-testing.md §2.4 `E2E-AGENT-001`）。
+//! `plan-sync` → 预览 → 确认落盘 → 一键回滚（用例 `E2E-AGENT-001`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
 //!
 //! 全部在沙箱 `$HOME` 中运行，绝不触碰真实用户目录。
 

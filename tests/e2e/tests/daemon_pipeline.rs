@@ -1,5 +1,5 @@
 //! Layer B（`daemon`）与 Layer A 混合补充：中间件洋葱拦截链与异步只读观察者执行管线全链路验收
-//! （`docs/architecture/12-middleware-and-observer.md` §8、`docs/architecture/06-e2e-testing.md` `E2E-ECO-001`）。
+//! （`docs/architecture/10-middleware-and-observer.md` 的「请求处理链」一节、用例 `E2E-ECO-001`）。
 //!
 //! 全部使用仓内 Hermetic Wasm 夹具（`tests/e2e/fixtures/guest`）+ 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游：
 //! 零外网、零外部仓库依赖。

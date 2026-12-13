@@ -1,4 +1,4 @@
-//! `desktop::ui`: ZenPie CPUI immediate-mode rendering shell & 14-theme Graphite-first engine.
+//! 桌面端 UI：ZenPie CPUI immediate-mode rendering shell & 14-theme Graphite-first engine.
 //!
 //! Renders the outer chrome (`sidebar` / glass gradient), integrated TitleBar with always-visible
 //! Workspace Switcher (`本机 ▾ / 🌐 远程服务器 ▾`), 2-level collapsible Navigation Drawer

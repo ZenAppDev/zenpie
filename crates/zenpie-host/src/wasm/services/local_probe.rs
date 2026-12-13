@@ -7,7 +7,7 @@ use crate::bus::PluginError;
 
 use super::storage::io_err;
 
-/// `host-local-probe` 的实现（仅 `zenpie-agent` 本地加载器注入，§3.1）。
+/// `host-local-probe` 的实现（仅 `zenpie-agent` 本地加载器注入，03-plugin-abi.md 的「WIT 接口分层」一节）。
 pub trait LocalProbe: Send + Sync + 'static {
     /// 路径是否存在。
     fn path_exists(&self, caps: &Capabilities, virtual_path: &str) -> Result<bool, PluginError>;
@@ -54,7 +54,7 @@ pub(super) fn split_virtual(p: &str) -> Option<(VirtualRoot, &str)> {
     None
 }
 
-/// 以真实文件系统实现的只读探测，按 `agent_paths` 白名单与规范化后的真实路径守门（§7 Stage 5）。
+/// 以真实文件系统实现的只读探测，按 `agent_paths` 白名单与规范化后的真实路径守门（03-plugin-abi.md 的「加载器的七个阶段」一节）。
 #[derive(Debug, Clone)]
 pub struct FsLocalProbe {
     home: PathBuf,
@@ -407,7 +407,7 @@ impl LocalProbe for FsLocalProbe {
                 "`{binary}` 不在 probe_binaries 白名单内"
             )));
         }
-        // M0 只定位、不执行：执行外部二进制取版本号需要子进程回收与超时（zenpie-x，M2）。
+        // 只定位、不执行：执行外部二进制取版本号需要子进程回收与超时（属于 zenpie-x 的 `process` 模块），这里不做。
         let exts: Vec<String> = if cfg!(windows) {
             std::env::var("PATHEXT")
                 .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())

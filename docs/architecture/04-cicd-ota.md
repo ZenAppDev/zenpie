@@ -1,82 +1,67 @@
-# ZenPie CI/CD 发版流水线与单二进制 OTA 自更新规范
+# CI、发版与自更新
 
-> 状态：统一单二进制 `zenpie` 发行矩阵与 OTA（[ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)、[ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)）。
-> 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[06-e2e-testing.md](06-e2e-testing.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
+## 这篇讲什么
 
----
+这篇讲一次改动怎么变成安装包、安装包发到哪里，以及已经装好的 ZenPie 怎么升到新版本。写给参与发版和维护发版脚本的人。
 
-## 1. 核心发版红线
+## 发版规则
 
-1. **人工克制发版**：常规 Pull Request 仅执行质量门禁，绝不自动发版；正式版仅在合入 `main` 的非 bot 推送包含 `[release]` 或在 `main` 上手动触发 `workflow_dispatch`（`release_mode=stable`）时发布；`-rc.N` 预发布可在任意本仓分支通过给同仓 PR 贴 `release:rc` 标签（需维护者写权限，发版结束后自动移除标签）或在任意分支手动触发 `workflow_dispatch`（`release_mode=rc`）构建发布，且均须通过 `CHANGELOG.md` 非空门禁。
-2. **单提交真源**：同一次发布的 macOS、Windows 原生归档与 Linux 多架构 Docker 镜像全部从同一个已锁定版本的提交构建。
-3. **纯 Rust 零 C 更新链路**：OTA 检查、流式下载、四重 SHA-256 校验与 `.tar.gz`/`.zip` 解压全部复用工作区纯 Rust 组件，不引入原生解压或 TLS C 库。
-4. **默认不越界与零遥测**：OTA 仅向公开 GitHub Releases API 发起只读 HTTPS 请求，不携带任何机器指纹；安装重启经用户确认或退出时执行，绝不触碰本机 AI 工具配置文件。
+1. 常规 PR 只跑检查，不发版。正式版由人手动触发，入口见「正式版与预发布怎么触发」。
+2. 同一次发布的所有安装包都从同一个提交构建，macOS 归档、Windows 归档和多架构镜像都一样。
+3. 检查更新只向 GitHub Releases 发一个只读请求，请求里不带任何机器标识。
+4. 安装更新要用户确认。从下载到替换的整个过程中，程序不读写本机 AI 工具的配置文件。
 
----
+## PR 会跑哪些检查
 
-## 2. CI 质量门禁（`.github/workflows/ci.yml` & `harness.yml`）
+PR 上跑一组轻量检查：格式、依赖与许可证、核心与网关在没有 C 编译器的环境里能否构建、公开契约 crate 能否打包、发版脚本能否通过自测。PR 标题格式与文档检查另在 `harness.yml` 里跑。
 
-- **`harness.yml`（PR 事件）**：PR 标题 Conventional Commits 校验（`pr-title`），以及文档与常驻上下文检查（`docstrata`，跑 `npm run context:check`）。
-- **`ci.yml` 的 PR 门禁只有 5 个作业**：`fmt`、`deps`（`cargo deny` + `zenpie-deps-guard`）、`gateway-zero-c`（以 `CC=/bin/false` 构建核心、宿主与网关库）、`publishable`（4 个公开契约 crate 的 `cargo package`）与 `check-release`（发版脚本 `--self-test`）。
-- **不在 PR 门禁里的作业**：`clippy` 与工作区单测（`test`）只在手动 `workflow_dispatch(release_mode=none)` 时运行；再勾选 `run_e2e=true` 才额外跑三平台 E2E、性能冒烟与 `desktop-smoke`。
-- **发版入口**：`workflow_dispatch` 的 `release_mode=rc|stable`、贴 `release:rc` 标签的 PR，以及带 `[release]` 的 `main` 推送（`cancel-in-progress: false` 防并发）都直接进入 `release-plan`。
+`clippy` 与全量单测不在 PR 检查里，只在手动触发 `workflow_dispatch` 并选 `release_mode=none` 时运行；同时勾上 `run_e2e` 才会再跑三平台 E2E 与桌面冒烟。同一分支的新推送会取消还在跑的旧检查，发版流程和贴了 `release:rc` 标签的那次 PR 运行不取消。
 
-作业定义以 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 与 [`.github/workflows/harness.yml`](../../.github/workflows/harness.yml) 为准。
+作业定义见 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 与 [`.github/workflows/harness.yml`](../../.github/workflows/harness.yml)。
 
----
+## 正式版与预发布怎么触发
 
-## 3. 受控正式版与分支 `-rc.N` 预发布流水线
+三个入口：
 
-四个阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-cleanup`（`if: always()`）。阶段细节、临时引用 `ci/release-<ver>-<run_id>` 与 `release:rc` 标签清理都在发版脚本里，本文件不复述：脚本见 [`scripts/release/`](../../scripts/release/)，编排回归由 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py) 覆盖。
-### Docker 多架构镜像（`ghcr.io/zenappdev/zenpie`）
+- 在 `main` 上手动触发 `workflow_dispatch`，`release_mode` 选 `stable` 发正式版，选 `rc` 发预发布（`rc` 可以在任意分支上发）。
+- 给同仓库的 PR 贴 `release:rc` 标签，发一个 `-rc.N` 预发布。贴标签的人需要有写权限，发版结束后标签自动移除。
+- 往 `main` 推送带 `[release]` 的提交，发正式版。
 
-官方镜像由根目录 [`Dockerfile`](../../Dockerfile) 构建（先以 `CC=/bin/false` 断言 `zenpie-gateway` / `zenpie-host` / `zenpie-core` 零 C，再以 `--profile dist --no-default-features` 构建启用 `mimalloc` 的无头 `zenpie`）：
+三个入口都要过同一道检查：要发布的那一版在 `CHANGELOG.md` 里必须有真实条目，没有就在规划阶段失败。
 
-- **双架构原生构建**：在 `ubuntu-24.04`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 Runner 并行构建，不走 QEMU 模拟。
-- **不可变版本标签与 `:latest` 对齐**：Release 发布成功后由 `release-image-tags` 合成双架构清单并挂 `:vX.Y.Z` 或 `:vX.Y.Z-rc.N`；仅正式版触发 [`.github/workflows/docker-latest.yml`](../../.github/workflows/docker-latest.yml) 将 `:latest` 对齐到 GitHub 当前 **Latest** Release 对应的镜像摘要（只重挂标签，不重新编译，预发布绝不改写 `:latest`）。
+阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-cleanup`。细节在 [`scripts/release/`](../../scripts/release/)，编排回归测试是 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)。
 
----
+## 各平台发什么
 
-## 4. 发行产物矩阵与分阶段签名
+ZenPie 只有一个可执行文件，桌面端和本地服务是同一个程序。Linux 上官方只发镜像，不发原生二进制包，见 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)。
 
-ZenPie 按平台定位分发对应形态（[ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)）：**macOS 与 Windows 分发统一原生 `zenpie` 归档（含桌面 `--gui` 与 CLI/后台服务），Linux 仅分发官方多架构 Docker 镜像（不发布原生 Linux `.tar.gz` 二进制包）**。
-
-| 平台与目标 | 发行形态 | 发布产物 | 启动与升级方式 |
-| --- | --- | --- | --- |
-| **macOS Apple Silicon**<br>`aarch64-apple-darwin` | 桌面 GUI + CLI/服务 | `zenpie-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-v<ver>-aarch64-apple-darwin.tar.gz`（各附 `.sha256`） | 首次安装拖入 `ZenPie.app`（[`scripts/release/make_dmg.sh`](../../scripts/release/make_dmg.sh) 注入 `ZENPIE_GUI=1`）；内建 OTA 拉取 `.tar.gz` |
-| **Windows x64**<br>`x86_64-pc-windows-msvc` | 桌面 GUI + CLI/服务 | `zenpie-v<ver>-x86_64-pc-windows-msvc.zip`（附 `.sha256`） | 双击免 UAC 自安装至 `%USERPROFILE%\.zenpie\bin\zenpie.exe` 并建 `--gui` 快捷方式（`ZENPIE_NO_INSTALL=1` 便携）；内建 OTA 拉取 `.zip` |
-| **Windows ARM64**<br>`aarch64-pc-windows-msvc` | 桌面 GUI + CLI/服务 | `zenpie-v<ver>-aarch64-pc-windows-msvc.zip`（附 `.sha256`） | 同上（`windows-11-arm` 原生构建） |
-| **Linux（x64 / ARM64）**<br>`linux/amd64` + `linux/arm64` | 无头远程服务器（`--no-default-features`） | `ghcr.io/zenappdev/zenpie:v<ver>`<br>`ghcr.io/zenappdev/zenpie:latest` | `docker compose pull` / 拉取新版镜像重建容器（容器内默认 `ZENPIE_NO_UPDATE=1` 禁用二进制自覆盖，挂载 `/data` 卷保留配置与密钥） |
-
-- **分阶段代码签名**：未配置外部证书 Secret 时，macOS 采用 `codesign --sign -` ad-hoc 签名、Windows 依赖四重 `.sha256` 校验；配置证书后，`make_dmg.sh` 同一节点无缝切入 Developer ID Hardened Runtime 公证（`wasmi` 无 JIT，无需申请 `com.apple.security.cs.allow-jit`）。Windows 归档没有配置代码签名，只靠四重 `.sha256` 校验。
-
----
-
-## 5. 单二进制纯 Rust OTA 自更新架构
-
-实现真源位于 [`crates/zenpie-x/src/ota/`](../../crates/zenpie-x/src/ota/) 与 [`crates/zenpie-desktop/src/updater.rs`](../../crates/zenpie-desktop/src/updater.rs)。
-
-### 5.1 检查、四重 SHA-256 校验与持久化暂存
-
-1. **版本发现、通道隔离与 URL 白名单**：默认 `Stable` 通道只请求 GitHub Releases 的 `latest` 接口并过滤预发布版；`Prerelease` 通道改取最近 20 条正式版与 `-rc.N` 预发布版中的最高版本。版本号按 SemVer 2.0 比较（如 `0.0.4-rc.1 < 0.0.4-rc.2 < 0.0.4`）。支持 `~/.zenpie/config/network.toml` 代理与按通道隔离的 6 小时 `ETag` 缓存。界面开关在「设置 → 通用 → 软件更新」，CLI 为 `zenpie update check|apply --channel|--prerelease`。仅当新版本更高时，按 `(OS, ARCH)` 匹配唯一归档，并强制核验下载 URL 前缀（拒绝查询串、转义与 `..`）。不在原生归档矩阵内的平台（如 Intel macOS、Linux）静默返回无更新。
-2. **安全解压与四重流式 SHA-256**：单包与解压后可执行文件上限均为 `256 MiB`（按实际写出字节数限流防压缩炸弹），仅提取 `zenpie` / `zenpie.exe`；依次在「下载归档比对 `.sha256` → 解压完成 → 写入 `<data-dir>/update/zenpie[.exe].pending` → 替换落盘后」执行四次 64 KiB 分块流式校验，任一步不匹配立即中止并从 `.zenpie-previous` 回滚。
-3. **原子提交标记与 3 次熔断对账**：`<data-dir>/update/manifest.json`（含 `version`、`sha256`、`relaunch_args`）固定最后原子写入。启动对账 `reconcile_pending_update()` 检测到已生效时清理暂存并展示一次性更新完成轻提示；检测到待应用且 `attempts < 3` 时**先落盘递增 `attempts`** 再装弹替换，连续失败满 3 次自动丢弃损坏暂存，杜绝无限重启死循环。
-
-### 5.2 单二进制双进程协同替换（桌面 `--gui` + 本地 `serve`）
-
-桌面端与本地后台服务共用同一份 `zenpie[.exe]` 映像，替换前必须先释放双进程文件锁：
-
-1. **排空停止本地服务并等待 PID 退出**：触发「全部退出」或更新重启时，先断开 SSE 连接（不误取消已装弹的 OTA 替换器），再经 IPC `status` 取 `zenpie serve` 的 PID，通过 IPC `stop` 停服，超时后用 HTTP `POST /admin/shutdown` 兜底。`zenpie serve` 退出时以 `shutdown_timeout(2s)` 回收运行时，释放进程与可执行文件锁。
-2. **Windows 自拷贝脱离辅助进程**：将自身拷贝为带单调序号的 `<data-dir>/update/zenpie-update-helper-*.exe`（清除标准句柄继承标志并以 `CREATE_NO_WINDOW` 启动），通过**只读匿名 `stdin` 管道等待父进程 EOF** 再核验进程表退出（零轮询、抗 PID 复用），随后抢占持久化文件锁 `<exe>.zenpie-update-lock`，经同目录 `.zenpie-incoming` / `.zenpie-previous` 完成原子替换与复验，并按 `relaunch_args`（桌面端为 `["--gui"]`）重拉起。
-3. **macOS 新 inode 原子换包**：脱离 `/bin/sh` 脚本（全单引号字面量转义）使用 `cp -p` + 同卷 `mv -f` 切换新 inode（规避 Apple Silicon 原地覆写已映射签名页触发 `SIGKILL`），运行在 `ZenPie.app` 内时同步更新 `Info.plist` 版本（`CFBundleShortVersionString` 写完整版本、`CFBundleVersion` 将 `-rc.N` 映射为纯数字 `X.Y.Z.N`）；只读目录（如未拖出 `.dmg`）直接提示移至可写目录，不尝试提权。
-4. **`main()` 初始化顺序防竞态**：严格按「拦截 `--zenpie-apply-update` → 处理 `--version`/`--help` 与初始化 `logs/zenpie-*.log` → Windows 发布版非便携 GUI 自安装至 `~/.zenpie/bin/zenpie.exe` → 抢占单实例锁 → 清理已退出进程的过期暂存（锁占用时跳过）→ `reconcile_pending_update()` → 启动服务或桌面界面」顺序执行。
-
----
-
-## 6. 多仓库发版协同
-
-| 发布对象 | 仓库 | 版本规则与分发渠道 |
+| 平台 | 发什么 | 用户怎么升级 |
 | --- | --- | --- |
-| **统一运行时 `zenpie`** | `ZenAppDev/zenpie` | 工作区统一 SemVer（`v0.0.1` 起），发布 macOS/Windows GitHub Releases 归档与 `ghcr.io/zenappdev/zenpie` 多架构镜像 |
-| **4 个公开契约 crate** | `ZenAppDev/zenpie` | 跟随工作区统一版本号（`version.workspace = true`），由 CI `publishable` 守护可发布性（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)） |
-| **官方与社区插件** | `ZenAppDev/zenpie-plugins` 及社区仓 | 单插件独立 SemVer，打包 `.zenpie-plugin` 并更新静态 `registry.json`，客户端经本地优先 SWR 发现与安装前权限确认热更新（[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)） |
+| macOS（Apple Silicon） | 桌面端加 CLI 的 `.dmg` 与 `.tar.gz`，各附 `.sha256` | 首次打开 `.dmg`，把 ZenPie 拖进「应用程序」；之后在应用内更新 |
+| Windows（x64 与 ARM64） | 桌面端加 CLI 的 `.zip`，附 `.sha256` | 解压后运行一次，它把自己装到用户目录并建好快捷方式；之后在应用内更新 |
+| Linux（x64 与 ARM64） | 只有多架构镜像 `ghcr.io/zenappdev/zenpie` | `docker compose pull` 取新镜像重建容器；镜像里关闭了进程内自更新 |
+
+## 代码签名
+
+没配证书时，macOS 打 ad-hoc 签名，Windows 不签名。两者的完整性都靠发布出来的 `.sha256` 校验。
+
+配了 Apple 证书与公证凭据后，签名改用 Developer ID，打开 Hardened Runtime，签名后提交公证，通过后把公证票据附到 `.dmg` 上。二进制与 `.dmg` 都会被签名。
+
+macOS 这两条路径的细节在 [`scripts/release/make_dmg.sh`](../../scripts/release/make_dmg.sh)。
+
+## 自更新怎么保证安全
+
+实现都在 [`crates/zenpie-x/src/ota/`](../../crates/zenpie-x/src/ota/)，设计意图是下面几条：
+
+1. 校验分四次：下载完归档查一次 SHA-256，解压后再查一次，写入暂存目录后查一次，替换到位后查一次。任何一次不符就中止，并按备份整组回滚。
+2. 同一个新版本连续安装失败到上限，就丢弃暂存，不会无限重启。
+3. 替换前先停掉本地服务：先发 IPC `stop`，没有退出再用 HTTP `POST /api/v1/shutdown` 补一次，然后等进程退出、文件锁释放。
+4. Windows 换不掉自己正在运行的程序，所以把自身拷成一个辅助进程，等父进程退出、抢到文件锁后由它替换、复验并重新拉起。
+5. macOS 换成新文件，不原地覆盖。原地写已映射的签名页会被系统直接杀掉进程。
+6. 程序启动时先处理上次没做完的更新：已经生效的清理暂存并提示一次，还没完成的先记下这次尝试，再交给替换器执行替换。
+
+在「设置 → 通用 → 软件更新」里可以检查更新。安装和重启要用户确认。
+
+## 插件怎么发
+
+插件不随 ZenPie 安装包发布。官方插件在 `ZenAppDev/zenpie-plugins` 单独发版，客户端从静态 `registry.json` 读版本与 SHA-256 摘要，装之前给用户看新增的权限，见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。

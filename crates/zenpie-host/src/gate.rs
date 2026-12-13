@@ -1,4 +1,4 @@
-//! Stage 2：权限、哈希、策略与独占基数守门（03-plugin-abi.md §7 Stage 2、§2.1、§6.2）。
+//! Stage 2：权限、哈希、策略与独占基数守门（03-plugin-abi.md 的「加载器的七个阶段」、「槽位与跨插件调用」与「插件包与清单」三节）。
 //!
 //! 输入是 Stage 0/1 已经扫过、算好摘要的插件，输出是每个插件「能不能进 Stage 3」的判定。
 //! 本阶段仍然**不执行任何插件代码**，全部判定只依赖清单、摘要、持久化启用配置与信任账本。
@@ -9,8 +9,8 @@
 //!
 //! 1. 同一个 id 出现在多个目录（例如安装目录被手工复制）；
 //! 2. `min_host_version`；
-//! 3. 独占槽位的启用冲突（§2.1 的 `exclusive_slot_conflict`）；
-//! 4. 信任账本比对（§6.2：首次安装、哈希变化、来源变化、能力扩张、升级为 `rust-dylib`）。
+//! 3. 独占槽位的启用冲突（「槽位与跨插件调用」一节的 `exclusive_slot_conflict`）；
+//! 4. 信任账本比对（ADR-0013：首次安装、哈希变化、来源变化、能力扩张、升级为 `rust-dylib`）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -41,7 +41,7 @@ impl Candidate {
     }
 }
 
-/// 信任账本中的一条确认快照（§6.2 的 `(id, version, source, sha256, kind, capabilities)`）。
+/// 信任账本中的一条确认快照（ADR-0013 的 `(id, version, source, sha256, kind, capabilities)`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustRecord {
     /// 插件 id。
@@ -150,7 +150,7 @@ impl TrustLedger {
     }
 }
 
-/// 需要用户重新确认的原因（§6.2）。
+/// 需要用户重新确认的原因（ADR-0013）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PendingReason {
@@ -312,7 +312,7 @@ pub enum GateRejection {
         /// 原始写法。
         value: String,
     },
-    /// 同一独占槽位有多个启用插件（§2.1），需要用户显式指定唯一生效项。
+    /// 同一独占槽位有多个启用插件（03-plugin-abi.md 的「槽位与跨插件调用」一节），需要用户显式指定唯一生效项。
     #[error("独占槽位 `{}` 同时启用了多个插件：{}", .slot.as_str(), .plugins.join("、"))]
     ExclusiveSlotConflict {
         /// 冲突的槽位。

@@ -1,4 +1,4 @@
-//! 多节点平等直连管理器（08-multi-instance-federation.md §6 / §8.4）。
+//! 多节点平等直连管理器（06-multi-instance-federation.md）。
 //!
 //! 桌面端与测试层通过 [`InstanceManager`] 并行直连本机与任意数量远端/内网 `zenpie` 管理面：
 //! - **零黑盒**：每个已授权节点都持有独立 [`AdminClient`]，可平等查询并编辑其 `KeyPool`、插件、日志与 Peer；
@@ -19,7 +19,7 @@ use super::{AdminClient, ClientError};
 pub enum NodeAccessMode {
     /// 已配置该节点管理 Key，可零黑盒读写其全部管理面细节。
     Managed,
-    /// 未配置管理 Key，仅作为推理对等节点参与数据面单跳汇聚与只读展示（08 规范 §6.3）。
+    /// 未配置管理 Key，仅作为推理对等节点参与数据面单跳汇聚与只读展示（06-multi-instance-federation.md）。
     InferenceOnly,
 }
 
@@ -151,7 +151,7 @@ impl InstanceManager {
         );
     }
 
-    /// 登记一个仅推理（无管理 Key）的只读节点（08 规范 §6.3 优雅降级）。
+    /// 登记一个仅推理（无管理 Key）的只读节点（06-multi-instance-federation.md 优雅降级）。
     pub fn register_inference_only(&mut self, config: InstanceConfig) {
         let id = config.id.clone();
         let snap = InstanceSnapshot::offline(
@@ -254,7 +254,7 @@ impl InstanceManager {
 
     /// 在全部受管节点上按 `request_id` 查询追踪记录（只读推理节点与离线节点跳过，不阻断其他节点）。
     ///
-    /// 结果按调用链排序：入口节点（`via` 为空）在前，经它单跳转发到的节点随后（08 规范 §6.2）。
+    /// 结果按调用链排序：入口节点（`via` 为空）在前，经它单跳转发到的节点随后（06-multi-instance-federation.md）。
     pub async fn trace_request(&self, request_id: &str) -> Vec<NodeTrace> {
         let mut out = Vec::new();
         for entry in self.nodes.values() {

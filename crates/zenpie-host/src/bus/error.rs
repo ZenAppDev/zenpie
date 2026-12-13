@@ -53,7 +53,7 @@ impl ErrorCode {
         ErrorCode::Internal,
     ];
 
-    /// 按 WIT 名字解析；未知的 case 按 core-wasm-abi.md §4 归为 `internal`。
+    /// 按 WIT 名字解析；未知的 case 按（03-plugin-abi.md 的「值的编码规则」一节）归为 `internal`。
     pub fn from_wit(name: &str) -> Self {
         Self::ALL
             .into_iter()
@@ -124,7 +124,7 @@ impl PluginError {
         Self::new(ErrorCode::InvalidInput, message)
     }
 
-    /// WIT `plugin-error` 的 JSON 线上形态（core-wasm-abi.md §4，字段名 kebab-case）。
+    /// WIT `plugin-error` 的 JSON 线上形态（03-plugin-abi.md 的「值的编码规则」一节，字段名 kebab-case）。
     pub fn to_wire(&self) -> serde_json::Value {
         serde_json::json!({
             "code": self.code.as_wit(),
@@ -161,7 +161,7 @@ impl PluginError {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum BusError {
-    /// 调用方没有在 `[capabilities].use_slots` 中声明目标槽位（§2.2 第 1 条）。
+    /// 调用方没有在 `[capabilities].use_slots` 中声明目标槽位（03-plugin-abi.md 的「槽位与跨插件调用」一节）第 1 条。
     #[error("插件 `{caller}` 未在 use_slots 中声明槽位 `{}`", .slot.as_str())]
     CapabilityDenied {
         /// 调用方插件 id。
@@ -186,13 +186,13 @@ pub enum BusError {
         /// 目标插件 id。
         plugin_id: String,
     },
-    /// 调用链出现环路（§2.2 第 3 条）。
+    /// 调用链出现环路（03-plugin-abi.md 的「槽位与跨插件调用」一节）第 3 条。
     #[error("检测到总线调用环路：{}", .path.join(" -> "))]
     CycleDetected {
         /// 含重复插件在内的完整调用链。
         path: Vec<String>,
     },
-    /// 调用链超过最大跳数（§2.2 第 3 条，默认 8）。
+    /// 调用链超过最大跳数（03-plugin-abi.md 的「槽位与跨插件调用」一节第 3 条，默认 8）。
     #[error("总线调用超过最大跳数 {max}")]
     MaxHopsExceeded {
         /// 当前上限。

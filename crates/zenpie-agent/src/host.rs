@@ -161,7 +161,7 @@ pub struct LocalApplyOutcome {
     pub reason: Option<String>,
 }
 
-/// 单个 Agent 插件的持久化同步快照状态（`state/agent-sync-state.json`，11-persistence-and-caching.md §3.2）。
+/// 单个 Agent 插件的持久化同步快照状态（`state/agent-sync-state.json`，09-persistence-and-caching.md §3.2）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AgentSyncRecord {
     /// 最近一次落盘生成的快照 ID（用于重启后仍可一键回滚）。

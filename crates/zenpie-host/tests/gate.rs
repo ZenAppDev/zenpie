@@ -1,4 +1,4 @@
-//! 权限、哈希、策略与独占基数守门（`gate`）验收测试（03-plugin-abi.md §7 Stage 2、§2.1、§6.2）。
+//! 权限、哈希、策略与独占基数守门（`gate`）验收测试（03-plugin-abi.md 的「加载器的七个阶段」、「槽位与跨插件调用」与「插件包与清单」三节）。
 
 use std::collections::BTreeSet;
 

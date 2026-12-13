@@ -1,12 +1,12 @@
-//! 能力分配二维矩阵控制器与纯函数模型（02-layout.md §4.1，E2E-DESKTOP-002）。
+//! 能力分配二维矩阵控制器与纯函数模型（02-layout.md，E2E-DESKTOP-002）。
 //!
 //! 每个条目包含三个控制维度：是否启用（`enabled`）× 分配给哪些 AI 工具（`targets`）× 常驻或按需加载（`load_mode`），
 //! 统一保存在核心组件模块设置里的 `assignments`（`zenpie_decl::Assignment`）。
 //!
 //! - MCP（含所有活跃 `Slot::Tools` 插件动态反射出的整插件能力 `tool:<plugin_id>`，兼容旧版 `tool:<plugin_id>::<name>`）
 //!   在本地服务或当前服务器运行：经管理接口写入插件设置后广播 `plugin.settings_changed`；
-//! - 远程服务器导出的 MCP 工具（08-multi-instance-federation.md §5.1）按服务器生成 `peer:<peer_id>` 行，
-//!   未分配时默认不加载（§7.3：新增远程服务器不会自动扩大任何 AI 工具的可见范围）；
+//! - 远程服务器导出的 MCP 工具（06-multi-instance-federation.md）按服务器生成 `peer:<peer_id>` 行，
+//!   未分配时默认不加载（06-multi-instance-federation.md：新增远程服务器不会自动扩大任何 AI 工具的可见范围）；
 //! - 技能库在本机运行：写入内嵌 `zenpie-agent` 的插件设置并持久化落盘，下次 `list-index` 即刻生效。
 
 pub mod catalog;
@@ -137,7 +137,7 @@ pub(crate) fn default_assignment(id: &str, label: &str) -> Assignment {
 }
 
 /// 未分配时的默认值：外部 MCP 服务与技能为「全部 AI 工具、常驻加载」；
-/// 动态反射的 `Slot::Tools` 工具（`tool:*`）与远程服务器工具（`peer:*`，08 规范 §7.3）默认关闭，需在矩阵中显式开启。
+/// 动态反射的 `Slot::Tools` 工具（`tool:*`）与远程服务器工具（`peer:*`，06-multi-instance-federation.md）默认关闭，需在矩阵中显式开启。
 pub(crate) fn unassigned(id: &str, label: &str) -> Assignment {
     if id.starts_with(TOOL_PREFIX) || id.starts_with(PEER_PREFIX) {
         Assignment {

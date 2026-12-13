@@ -3,7 +3,7 @@ name = "zenpie-fixture-guest"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "E2E 夹具插件：用 zenpie-plugin SDK 编译出的真实 Core Wasm 模块（06-e2e-testing.md §5.2）"
+description = "E2E 夹具插件：用 zenpie-plugin SDK 编译出的真实 Core Wasm 模块（05-e2e-testing.md §5.2）"
 
 # 独立于主工作区：由 tests/e2e 在测试时按需编译到 wasm32-unknown-unknown
 [workspace]

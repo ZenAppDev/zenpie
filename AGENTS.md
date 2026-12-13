@@ -12,8 +12,10 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 
 ## 检查覆盖不到的约定
 
-1. 改动跨模块边界、公共 API 或 ABI，或者设计新功能时，先提 Issue 或只含方案的 PR，等待 24 小时无人反对。修改 `docs/architecture/` 需要维护者明确同意。
-2. 某项架构约束需要调整时，先发起讨论并记录 ADR，再改代码。
+检查只能拦住写得出来的规则，下面两条要靠人判断。它们分别对应 [CONTRIBUTING.md](CONTRIBUTING.md) 分档共识表里的 L2 和 L3，条件写在那张表里。
+
+1. **要改跨模块边界、公共 API 或 ABI，或者要设计新功能时，先公开方案。** 先提一个 Issue，或者一个只含方案的 PR，公示 24 小时。窗口内没有人反对，才可以开始写代码。
+2. **要调整已有的架构约束时，先讨论，再记录 ADR，然后才改代码。** 把结论写进 ADR 之后再动代码，后来的人才知道当时为什么这么定。
 
 ## 写文档和维护规则
 
@@ -56,15 +58,15 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0003 Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/architecture/03-plugin-abi.md` +4
 - ADR-0006 Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +3
 - ADR-0008 Generate brand assets from code with graphite-light default · `assets/brand/**` +2
-- ADR-0010 Add exclusive protocol slot with ABI 1.1 for MxN translation · `docs/architecture/14-protocol-translation.md` +4
+- ADR-0010 Add exclusive protocol slot with ABI 1.1 for MxN translation · `docs/architecture/12-protocol-translation.md` +4
 - ADR-0011 Version contract crates at 1.0 and retire ABI 0.1 · `crates/zenpie-abi/**` +5
 - ADR-0013 Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · `crates/zenpie-host/src/discovery.rs` +2
-- ADR-0017 Redact then restore with host local detection · `docs/architecture/12-middleware-and-observer.md` +2
+- ADR-0017 Redact then restore with host local detection · `docs/architecture/10-middleware-and-observer.md` +2
 - ADR-0020 Unify desktop and gateway into a single zenpie binary · `Cargo.toml` +9
 - ADR-0021 Use CPUI with zero-C guard · `crates/**` +5
 - ADR-0022 Store all secrets as 0600 files under .zenpie/data without OS keyring · `crates/zenpie-desktop/src/federation.rs` +3
 - ADR-0023 Pluginize gateway routing and protocol codecs with dynamic table · `PRODUCT.md` +22
 - ADR-0024 Pluginize gateway catalog, telemetry, mcp, and sync planning · `tests/deps/src/plugin_boundary.rs` +24
-- ADR-0025 Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · `docs/architecture/13-cross-device-sync.md` +3
+- ADR-0025 Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · `docs/architecture/11-cross-device-sync.md` +3
 
 <!-- docstrata:end -->

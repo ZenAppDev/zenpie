@@ -1,4 +1,4 @@
-//! 管理面（`127.0.0.1:3626`）：`X-Zenpie-Admin-Key` 常量时间哈希鉴权（§6）。
+//! 管理面（`127.0.0.1:3626`）：`X-Zenpie-Admin-Key` 常量时间哈希鉴权。
 
 mod config_routes;
 mod keys;

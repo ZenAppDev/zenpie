@@ -1,4 +1,4 @@
-//! 基于 `cargo tree --target <triple>` 的零 C 判定（ADR-0012）。
+//! 基于 `cargo tree --target <triple>` 的零 C 判定（ADR-0021，取代原 ADR-0012）。
 //!
 //! 为什么不用 `cargo metadata`：metadata 的特性是**跨全部目标平台统一**计算的，即使加了
 //! `--filter-platform` 也一样。若某个依赖在 wasm 等非构建目标上引入了 `ring` 等特性，
@@ -66,7 +66,7 @@ impl TreeGraph {
     }
 }
 
-/// 零 C 判定范围（ADR-0012）。
+/// 零 C 判定范围（ADR-0021）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeScope {
     /// 核心、宿主与网关库（`zenpie-gateway` / `zenpie-host` / `zenpie-core`）：零豁免，严禁任何 C 源码与构建工具使用者。
@@ -102,7 +102,7 @@ pub fn check_zero_c(tree: &TreeGraph, os: &str, gateway: bool) -> Vec<Violation>
     )
 }
 
-/// 按分层范围执行零 C 判定（ADR-0012）。
+/// 按分层范围执行零 C 判定（ADR-0021）。
 pub fn check_zero_c_scope(tree: &TreeGraph, os: &str, scope_kind: TreeScope) -> Vec<Violation> {
     let mut out = Vec::new();
     let (scope, strict_rule) = match scope_kind {

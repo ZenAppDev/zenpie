@@ -1,4 +1,4 @@
-//! E2E-PERF-001：Wasm 模块加载与流式代理附加开销基准（06-e2e-testing.md §3.7）。
+//! E2E-PERF-001：Wasm 模块加载与流式代理附加开销基准（docs/architecture/05-e2e-testing.md 的「性能基准」一节）。
 //!
 //! ```text
 //! cargo bench -p zenpie-e2e --bench wasm_proxy_perf            # 完整采样

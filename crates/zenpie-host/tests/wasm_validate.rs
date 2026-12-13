@@ -1,4 +1,4 @@
-//! Stage 4 静态校验的负向用例（core-wasm-abi.md §7）。用手写 WAT 精确构造每一种违规。
+//! Stage 4 静态校验的负向用例（03-plugin-abi.md 的「加载器的七个阶段」一节）。用手写 WAT 精确构造每一种违规。
 
 use zenpie_host::Manifest;
 use zenpie_host::wasm::{LoadError, WasmRuntime};
@@ -229,7 +229,7 @@ fn rejects_simd_and_memory64_at_compile_time() {
 #[tokio::test]
 async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
     // 构造一个被调用的内部大函数：若翻译按字节扣 fuel，小分片下首次进入会撞上
-    // wasmi 2.0.5 的 ResumableOutOfFuelError 非可恢复陷阱。
+    // wasmi（版本以根 Cargo.toml 为准）的 ResumableOutOfFuelError 非可恢复陷阱。
     let nops = "nop\n".repeat(400);
     let wat = format!(
         r#"(module
@@ -273,7 +273,7 @@ async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
     assert!(out.value.is_none());
 }
 
-// ---------- 预发布 0.1 已退役，不再支持（core-wasm-abi.md §11） ----------
+// ---------- 预发布 0.1 已退役，不再支持（03-plugin-abi.md 的「ABI 版本」一节） ----------
 
 /// 0.1 SDK 产出的 observer：段、导入模块与导出名全部带 0.1 版本号。
 fn legacy_module(extra: &str) -> Vec<u8> {

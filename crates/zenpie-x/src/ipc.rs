@@ -1,4 +1,4 @@
-//! 本机 IPC 与单实例（01-architecture.md §2.2「本机 IPC / 单实例」）。
+//! 本机 IPC 与单实例（docs/architecture/01-architecture.md 的「本地服务、桌面端与远程服务器」一节）。
 //!
 //! - Unix：`<runtime>/zenpied.sock`，权限 `0600`，所在目录 `0700`；
 //! - Windows：命名管道 `\\.\pipe\zenpied-<目录摘要>`，`FIRST_PIPE_INSTANCE` 抢占单实例、拒绝远程客户端。

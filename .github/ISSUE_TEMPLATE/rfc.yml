@@ -12,7 +12,7 @@ body:
     attributes:
       label: 背景与问题
       description: 为什么要讨论这件事？关联哪个架构章节或痛点？
-      placeholder: 例如：docs/architecture/01-architecture.md §11 待决策 #2 ...
+      placeholder: 例如：docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节 ...
     validations:
       required: true
   - type: textarea

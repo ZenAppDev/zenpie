@@ -1,4 +1,4 @@
-//! Stage 4 实例化之前的静态校验（core-wasm-abi.md §7）。全程只解析字节，**不执行任何插件代码**。
+//! Stage 4 实例化之前的静态校验（03-plugin-abi.md 的「加载器的七个阶段」一节）。全程只解析字节，**不执行任何插件代码**。
 
 use std::collections::BTreeSet;
 
@@ -183,7 +183,7 @@ pub(crate) fn required_worlds(manifest: &Manifest) -> Vec<(Slot, &'static World)
         .collect()
 }
 
-/// 跑完 §7 的第 1–4 条。返回解析后的自定义段。
+/// 跑完03-plugin-abi.md 的「加载器的七个阶段」一节里校验阶段的第 1–4 项。返回解析后的自定义段。
 ///
 /// 与规范的一处细化：`ui-decl` 导出只在清单声明了 `[ui]` 或 `decl_version` 时强制要求；
 /// 无界面的插件（多数 `provider` / `observer`）不必为了凑 world 导出空实现。
@@ -193,7 +193,7 @@ pub fn validate_module(
     manifest: &Manifest,
     max_memory_pages: u64,
 ) -> Result<AbiSection, LoadError> {
-    // §7 第 1 条：自定义段
+    // 第 1 项：自定义段
     let sections: Vec<&[u8]> = module
         .custom_sections()
         .filter(|s| s.name() == CUSTOM_SECTION)
@@ -238,7 +238,7 @@ pub fn validate_module(
         && required.iter().all(|(slot, _)| *slot == Slot::Mcp)
         && manifest.capabilities.mcp_stdio;
 
-    // §7 第 2 条：导入白名单与签名
+    // 第 2 项：导入白名单与签名
     for import in module.imports() {
         let (m, n) = (import.module(), import.name());
         let unknown = || LoadError::AbiImportUnknown {
@@ -260,7 +260,7 @@ pub fn validate_module(
         }
     }
 
-    // §7 第 3 条：必须导出
+    // 第 3 项：必须导出
     let export_ty = |name: &str| {
         module
             .exports()
@@ -315,7 +315,7 @@ pub fn validate_module(
         }
     }
 
-    // §7 第 4 条：start 段（wasmi 不暴露，用 wasmparser 预扫）
+    // 第 4 项：start 段（wasmi 不暴露，用 wasmparser 预扫）
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload {
             Ok(wasmparser::Payload::StartSection { .. }) => {

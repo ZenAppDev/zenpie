@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""三段式 Release 正文（04-cicd-ota.md §3.3）。
+"""三段式 Release 正文（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）。
 
 1. 人工变更摘要（置顶）：CHANGELOG.md 的该版本区段，绝不用 commit 主题覆盖；
 2. `## What's Changed`：`POST /repos/{repo}/releases/generate-notes`；不可用时降级为 `compare` 接口的提交列表；

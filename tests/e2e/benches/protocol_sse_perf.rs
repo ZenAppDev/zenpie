@@ -1,4 +1,4 @@
-//! `wasmi` 解释器下跨协议流式 SSE 转换性能基准（14-protocol-translation.md §8.2）。
+//! `wasmi` 解释器下跨协议流式 SSE 转换性能基准（docs/architecture/05-e2e-testing.md 的「性能基准」一节）。
 //!
 //! ```text
 //! cargo bench -p zenpie-e2e --bench protocol_sse_perf

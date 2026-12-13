@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""三平台归档打包（04-cicd-ota.md §4.1 / §4.2）。
+"""三平台归档打包（docs/architecture/04-cicd-ota.md 的「各平台发什么」一节）。
 
     package.py --family zenpie --version 0.0.1 --target aarch64-apple-darwin \
                --bin-dir target/aarch64-apple-darwin/dist --out dist

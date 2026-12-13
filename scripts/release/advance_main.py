@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 3 `advance-main`（04-cicd-ota.md §3.5）：把版本提交无强推地写回 main。
+"""Stage 3 `advance-main`（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）：把版本提交无强推地写回 main。
 
 1. 快进优先：origin/main 是 built_sha 的祖先 → `git push <built_sha>:main`；
 2. 安全重放：main 在构建期间前进了 → 在最新 origin/main 上重做三份版本文件的改写：

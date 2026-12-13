@@ -140,7 +140,7 @@ pub struct Discovered {
     pub incompatible: Option<String>,
 }
 
-/// 新插件自发现（§4.1）：只产出列表，不做任何安装。
+/// 新插件自发现：只产出列表，不做任何安装。
 pub fn discover(
     source_id: &str,
     index: &RegistryIndex,
@@ -167,7 +167,7 @@ pub fn discover(
         .collect()
 }
 
-/// 已安装插件的更新状态（§4.2）。
+/// 已安装插件的更新状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 #[non_exhaustive]

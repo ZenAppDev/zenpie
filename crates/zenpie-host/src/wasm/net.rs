@@ -1,7 +1,7 @@
 //! `http-send` 的真实传输：纯 Rust `reqwest`（[`zenpie_core::net`]）。
 //!
 //! 响应体由后台任务逐块泵进 [`Body::Channel`]：插件原样转交句柄时，字节直接从 `reqwest` 流到下游，
-//! 不进 Wasm 线性内存（03-plugin-abi.md §3.2 直通路径）。
+//! 不进 Wasm 线性内存（03-plugin-abi.md 的「设计原则」一节：大块数据走句柄直通）。
 
 use std::sync::Arc;
 use std::time::Duration;

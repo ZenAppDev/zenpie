@@ -83,7 +83,7 @@ pub struct AdminKeyRecord {
     pub created_at: u64,
 }
 
-/// 一把推理面 API Key：可绑定到某个 Agent，按 Agent 收窄模型与 MCP 工具（含 `web_search` / `fetch`）可见范围（§6）。
+/// 一把推理面 API Key：可绑定到某个 Agent，按 Agent 收窄模型与 MCP 工具（含 `web_search` / `fetch`）可见范围（01-architecture.md 的「安全边界」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiKeyRecord {
     /// 稳定 id。
@@ -111,7 +111,7 @@ pub struct ApiKeyRecord {
     pub created_at: u64,
 }
 
-/// 安全域 Profile（08-multi-instance-federation.md §4.4）：可被多把 API Key 复用的安全域收窄规则。
+/// 安全域 Profile（06-multi-instance-federation.md 的「网络范围」一节）：可被多把 API Key 复用的安全域收窄规则。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneProfileRecord {
     /// 稳定 id。
@@ -171,7 +171,7 @@ pub struct NetSettings {
     pub extra_roots: Vec<PathBuf>,
 }
 
-/// 对等联邦节点记录（08-multi-instance-federation.md §8.3）。
+/// 对等联邦节点记录（06-multi-instance-federation.md 的「网络范围」一节）。
 ///
 /// 仅存储加密后的**对端推理 API Key**（`enc:v1:`），绝不保存任何对端管理 Key。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,16 +247,16 @@ pub struct GatewayConfig {
     /// 用户运行期为插件授权的额外主机：`plugin_id → [host]`（如自建 MCP 服务、OpenAI 兼容端点）。
     #[serde(default)]
     pub granted_hosts: BTreeMap<String, Vec<String>>,
-    /// 关联的对等联邦节点（08 规范 §8.3）。
+    /// 关联的对等联邦节点（06-multi-instance-federation.md 的「网络范围」一节）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<PeerRecord>,
-    /// 安全域 Profile（08 规范 §4.4）。
+    /// 安全域 Profile（06-multi-instance-federation.md 的「网络范围」一节）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zone_profiles: Vec<ZoneProfileRecord>,
-    /// 中间件与观察者执行管线编排（12 规范 §5.1）。
+    /// 中间件与观察者执行管线编排（10-middleware-and-observer.md 的「请求处理链」一节）。
     #[serde(default, skip_serializing_if = "PipelineConfigRecord::is_empty")]
     pub pipeline: PipelineConfigRecord,
-    /// 独占 `protocol` 协议转换配置（14 规范 §7.1）。
+    /// 独占 `protocol` 协议转换配置（12-protocol-translation.md）。
     #[serde(default, skip_serializing_if = "ProtocolConfigRecord::is_default")]
     pub protocol: ProtocolConfigRecord,
     /// Built-in model router configuration (auto-migrated from legacy `router-core`).
@@ -311,7 +311,7 @@ pub fn peer_key_context(peer_id: &str) -> String {
     format!("peers/{peer_id}/api_key")
 }
 
-/// 校验 Peer URL 传输安全（08 规范 §7.2）：
+/// 校验 Peer URL 传输安全（06-multi-instance-federation.md 的「网络范围」一节）：
 /// 非回环地址默认强制 HTTPS；`external` 公网严禁明文 HTTP；仅 `intranet` 在 `allow_insecure_http = true` 时放行 HTTP。
 pub fn validate_peer_url(url: &str, zone: &str, allow_insecure_http: bool) -> Result<(), String> {
     let trimmed = url.trim();

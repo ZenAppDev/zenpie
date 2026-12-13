@@ -1,4 +1,4 @@
-//! 真实编译产物夹具（06-e2e-testing.md §5.2 第 2 条）。
+//! 真实编译产物夹具（docs/architecture/05-e2e-testing.md 的「五层测试」一节）。
 //!
 //! 测试运行时按需把 `tests/e2e/fixtures/guest` 编译成 `wasm32-unknown-unknown` 模块，结果用 `OnceLock`
 //! 缓存在进程内；每个变体使用独立的 target 目录，多个测试二进制并行构建时由 cargo 文件锁串行化。

@@ -1,5 +1,5 @@
 //! Wasm 端运行时胶水（`wasm32-unknown-unknown`），严格按 Core Wasm ABI 规范实现
-//! （[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) §4）。
+//! （[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) 的「宿主与插件之间怎么传数据」一节）。
 //!
 //! 作者不直接碰指针：
 //! - ABI `1.0` 插件使用 [`crate::abi_section!`]、[`crate::export!`] 与 [`host`]；
@@ -8,7 +8,7 @@
 //! 之所以用显式模块而非 Cargo feature 区分 `1.0`/`1.1`，是为了避免同一 workspace 同时构建
 //! `1.0` 与 `1.1` 插件时触发 Cargo 特性统一导致 `1.0` 插件被意外升级成 `1.1` 导入导出。
 //!
-//! **异步语义**：宿主导入在 Wasm 端都是同步阻塞调用（宿主侧用 resumable 挂起实现异步，§5.4），
+//! **异步语义**：宿主导入在 Wasm 端都是同步阻塞调用（宿主侧用 resumable 挂起实现异步，见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节），
 //! 所以这里的 API 全部是同步函数，不存在并发执行。
 
 #![expect(
@@ -24,9 +24,9 @@ use crate::PluginError;
 
 const STATUS_NONE: i64 = i64::MIN;
 
-// ---------------------------------------------------------------- §1 运行时导出
+// ---------------------------------------------------------------- 运行时导出
 
-/// 分配（§1）：宿主经它在插件内存里放参数。
+/// 分配：宿主经它在插件内存里放参数（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 #[unsafe(no_mangle)]
 pub extern "C" fn zenpie_alloc(size: usize, align: usize) -> *mut u8 {
     if size == 0 {
@@ -39,7 +39,7 @@ pub extern "C" fn zenpie_alloc(size: usize, align: usize) -> *mut u8 {
     }
 }
 
-/// 释放（§1）：宿主复制完返回值后调用。
+/// 释放：宿主复制完返回值后调用（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 #[unsafe(no_mangle)]
 pub extern "C" fn zenpie_free(ptr: *mut u8, size: usize, align: usize) {
     if size == 0 || ptr.is_null() {
@@ -51,10 +51,10 @@ pub extern "C" fn zenpie_free(ptr: *mut u8, size: usize, align: usize) {
     }
 }
 
-/// 接管宿主经 `zenpie_alloc(n, 1)` 写入的参数缓冲区（所有权转交插件，§6）。
+/// 接管宿主经 `zenpie_alloc(n, 1)` 写入的参数缓冲区（所有权转交插件，见 03-plugin-abi.md 的「内存所有权」一节）。
 ///
 /// # Safety
-/// `ptr`/`len` 必须来自宿主按 §5.1 写入的参数缓冲区。
+/// `ptr`/`len` 必须来自宿主按 03-plugin-abi.md「宿主与插件之间怎么传数据」一节写入的参数缓冲区。
 pub unsafe fn take_args(ptr: *mut u8, len: usize) -> Value {
     if len == 0 {
         return Value::Null;
@@ -64,7 +64,7 @@ pub unsafe fn take_args(ptr: *mut u8, len: usize) -> Value {
     serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("ABI 违规：参数不是合法 JSON：{e}"))
 }
 
-/// 把返回载荷交给宿主：高 32 位指针、低 32 位长度（§5.1）。
+/// 把返回载荷交给宿主：高 32 位指针、低 32 位长度（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 pub fn ret(value: &Value) -> i64 {
     let bytes = serde_json::to_vec(value)
         .unwrap_or_default()
@@ -140,7 +140,7 @@ macro_rules! define_guest_abi {
                 fn abi_return(ptr: *const u8, len: usize);
             }
 
-            /// 首次导出调用时安装 panic hook：陷阱之前先把 panic 信息经 `log` 交给宿主（§5.5）。
+            /// 首次导出调用时安装 panic hook：陷阱之前先把 panic 信息经 `log` 交给宿主（见 03-plugin-abi.md 的「加载器的七个阶段」一节）。
             pub fn init() {
                 static ONCE: std::sync::Once = std::sync::Once::new();
                 ONCE.call_once(|| {
@@ -169,7 +169,7 @@ macro_rules! define_guest_abi {
             fn take(n: i64) -> Vec<u8> {
                 let n = n as usize;
                 let mut buf = vec![0u8; n];
-                // SAFETY: 缓冲区长度与收件箱一致（§5.2 第 3 条）。
+                // SAFETY: 缓冲区长度与收件箱一致（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
                 unsafe { abi_take(buf.as_mut_ptr(), n) };
                 buf
             }
@@ -191,7 +191,7 @@ macro_rules! define_guest_abi {
                 crate::unwrap_result(call_json(f, args).unwrap_or(Value::Null))
             }
 
-            /// 数据面状态字（§5.3）→ `Ok(Some(n))` / `Ok(None)` / `Err`。
+            /// 数据面状态字（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）→ `Ok(Some(n))` / `Ok(None)` / `Err`。
             fn status(r: i64) -> Result<Option<usize>, PluginError> {
                 match r {
                     STATUS_NONE => Ok(None),
@@ -409,7 +409,7 @@ macro_rules! define_guest_abi {
                         .map(|v| (!v.is_null()).then_some(v))
                 }
 
-                /// 提前返回（§5.6）：先把完整返回值交给宿主，函数随后必须以 `None` 结束。
+                /// 提前返回（见 03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）：先把完整返回值交给宿主，函数随后必须以 `None` 结束。
                 pub fn early_return(value: &Value) {
                     let bytes = serde_json::to_vec(value).unwrap_or_default();
                     // SAFETY: 宿主复制后即返回，缓冲区在调用期间有效。

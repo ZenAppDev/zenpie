@@ -529,7 +529,7 @@ pub(super) fn retain_configured_quota_entry(
     }
 }
 
-/// `GET /api/v1/providers/quota`：服务端 60 秒 TTL 缓存 + Single-Flight 并发查询全部已激活 `provider` 插件的配额与余额（03-plugin-abi.md §3.3）。
+/// `GET /api/v1/providers/quota`：服务端 60 秒 TTL 缓存 + Single-Flight 并发查询全部已激活 `provider` 插件的配额与余额（ 03-plugin-abi.md
 ///
 /// 单个插件或 provider 的超时、未配置、不支持或报错均局部隔离，绝不拖垮其它条目，且全部提示文本经宿主强制脱敏。
 /// 传入 `?configured_only=true` 时，自动跳过未配置 KeyPool 的供应商与不支持配额的供应商；

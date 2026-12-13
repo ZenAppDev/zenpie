@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：拉起真实 `zenpie` 二进制的网关子进程（06-e2e-testing.md §1 Layer B）。
+//! Layer B（`daemon`）：拉起真实 `zenpie` 二进制的网关子进程（docs/architecture/05-e2e-testing.md 的「五层测试」一节）。
 //!
 //! - 隔离：每个场景独立 `ZENPIE_HOME`（`TempDir`），注入测试 `ZENPIE_MASTER_KEY` / `ZENPIE_ADMIN_KEY` 与
 //!   `ZENPIE_NO_UPDATE=1`，双平面绑定 `127.0.0.1:0` 随机端口；

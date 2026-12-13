@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::bus::{ErrorCode, PluginError};
 
-/// 易失内存存储键前缀：仅存于宿主进程内存，绝不落盘至 `data/`（03-plugin-abi.md §6.1）。
+/// 易失内存存储键前缀：仅存于宿主进程内存，绝不落盘至 `data/`（03-plugin-abi.md 的「插件包与清单」一节）。
 pub const VOLATILE_KEY_PREFIX: &str = "mem.";
 
 /// 可选原子版本比较（CAS）帧魔数（8 字节，首字节 `0x00` 不会与合法 UTF-8 / JSON 冲突）。
@@ -61,7 +61,7 @@ struct PluginVolatileStore {
     total_bytes: usize,
 }
 
-/// 落在 `<plugins-dir>/<id>/data/` 下的文件存储（03-plugin-abi.md §6.1）；每个键一个文件，原子写入。
+/// 落在 `<plugins-dir>/<id>/data/` 下的文件存储（03-plugin-abi.md 的「插件包与清单」一节）；每个键一个文件，原子写入。
 ///
 /// 以 `mem.` 开头的键直接读写宿主进程内的隔离内存表（跨并发实例共享，绝不落盘，支持可选 `\x00ZPCAS01` 乐观 CAS 帧）。
 #[derive(Debug, Clone)]

@@ -54,7 +54,7 @@ pub trait KeyPoolRegistry: Send + Sync + 'static {
     fn acquire(&self, plugin_id: &str, pool_id: &str) -> Result<KeyLease, PluginError>;
     /// 回报使用结果，驱动冷却状态机。
     fn report(&self, plugin_id: &str, pool_id: &str, key_id: &str, outcome: KeyOutcome);
-    /// 日志打码：把活跃池里出现的 Key 明文替换掉（03-plugin-abi.md §2.3「凭证保护」）。
+    /// 日志打码：把活跃池里出现的 Key 明文替换掉（03-plugin-abi.md 的「槽位与跨插件调用」一节）。
     fn redact(&self, text: &str) -> String {
         text.to_string()
     }
@@ -69,7 +69,7 @@ struct PoolEntry {
 /// KeyPool 上报事件回调：参数依次为 `(plugin_id, pool_id, key_id, outcome)`。
 pub type KeyPoolReportHook = Arc<dyn Fn(&str, &str, &str, KeyOutcome) + Send + Sync + 'static>;
 
-/// 持久化到 `state/keypool-health.json` 的单把 Key 健康记录（11-persistence-and-caching.md §3.2）。
+/// 持久化到 `state/keypool-health.json` 的单把 Key 健康记录（09-persistence-and-caching.md 的「目录分工」一节）。
 ///
 /// **安全约束**：严禁包含任何明文凭据，仅记录标识与冷却/失效状态。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -108,7 +108,7 @@ impl fmt::Debug for HostKeyPools {
 }
 
 impl HostKeyPools {
-    /// 注册健康状态变更回调（供 `zenpied` 触发 1s 防抖落盘至 `state/keypool-health.json`）。
+    /// 注册健康状态变更回调（供 `zenpie serve` 触发 1s 防抖落盘至 `state/keypool-health.json`）。
     pub fn set_on_change(&self, cb: Arc<dyn Fn() + Send + Sync>) {
         *self
             .on_change

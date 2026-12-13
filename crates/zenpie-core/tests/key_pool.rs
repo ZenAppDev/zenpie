@@ -1,4 +1,4 @@
-//! `KeyPool` 行为验收（03-plugin-abi.md §2.3 逐条对应）。
+//! `KeyPool` 行为验收（规则定义在 `zenpie-core::pool`，见 03-plugin-abi.md 的「槽位与跨插件调用」一节）。
 //!
 //! 全部用例都推进注入时钟，不 sleep，因此可以精确断言退避序列。
 

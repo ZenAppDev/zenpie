@@ -1,7 +1,7 @@
-//! 跨平台子进程辅助原语（01-architecture.md §2.2「子进程与 PATH」）。
+//! 跨平台子进程辅助原语。
 //!
 //! Windows 上当 GUI 进程（`WINDOWS_GUI` 子系统）或无控制台进程拉起控制台子进程
-//! （如 `zenpied.exe`、`git.exe`、`reg.exe`）时，如果不传 `CREATE_NO_WINDOW`，
+//! （如 `zenpie.exe`、`reg.exe`）时，如果不传 `CREATE_NO_WINDOW`，
 //! 系统会为每个子进程弹出黑色控制台窗口。本模块集中封装该标志，供同步与异步
 //! `Command` 统一调用，在非 Windows 平台上为空操作。
 

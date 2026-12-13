@@ -3,7 +3,7 @@
 //! 核心逻辑在 `zenpie_host::discovery`（双宿主共用）；这里只做编排：订阅源持久化、暂存预览、
 //! 信任账本与热重载联动、失败自动回滚，以及管理 API / IPC 的入口。
 //!
-//! 网关只管理网关槽位插件；`skills` / `agent` 插件由桌面端内嵌的 `zenpie-agent` 管理（D5）。
+//! 网关只管理网关槽位插件；`skills` / `agent` 插件由桌面端内嵌的 `zenpie-agent` 管理（见 ADR-0020）。
 
 mod stage;
 #[cfg(test)]
@@ -161,7 +161,7 @@ impl Shared {
         Ok(src)
     }
 
-    /// 删除订阅源（已安装插件不受影响，同时删除对应索引缓存，§4.2）。
+    /// 删除订阅源（已安装插件不受影响，同时删除对应索引缓存，）。
     pub fn remove_source(&self, id: &str) -> Result<(), GatewayError> {
         let mut all = self.sources()?;
         let before = all.sources.len();
@@ -263,7 +263,7 @@ impl Shared {
             .collect()
     }
 
-    /// 纯本地只读索引目录（`GET /api/v1/plugins/catalog`，严禁发起任何外网请求，11 规范 §4.3）。
+    /// 纯本地只读索引目录（`GET /api/v1/plugins/catalog`，严禁发起任何外网请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub fn catalog_local(
         &self,
         source: Option<&str>,
@@ -339,7 +339,7 @@ impl Shared {
         })
     }
 
-    /// 纯本地更新比对（`GET /api/v1/plugins/updates`，仅基于本地缓存索引，严禁发外网请求，11 规范 §4.3）。
+    /// 纯本地更新比对（`GET /api/v1/plugins/updates`，仅基于本地缓存索引，严禁发外网请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub fn updates_local(&self) -> Result<Vec<UpdateStatus>, GatewayError> {
         let now = zenpie_x::now_unix_secs();
         let ttl = fresh_ttl_secs();
@@ -445,7 +445,7 @@ impl Shared {
         let last_synced_at = sources.iter().filter_map(|s| s.fetched_at).max();
         let any_changed = sources.iter().any(|s| s.outcome == "fetched");
 
-        // 仅在真正有更新正文落盘时广播目录更新，304 与 Fresh 命中不惊动界面重绘（11 规范 §4.1）
+        // 仅在真正有更新正文落盘时广播目录更新，304 与 Fresh 命中不惊动界面重绘（09-persistence-and-caching.md 的「缓存怎么刷新」一节）
         if any_changed {
             let enabled_sources: BTreeSet<String> = self
                 .sources()?

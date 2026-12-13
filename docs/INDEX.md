@@ -93,12 +93,12 @@
 - `docs/architecture/`
   - `01-architecture.md`：ADR-0023、ADR-0024
   - `03-plugin-abi.md`：ADR-0002、ADR-0003、ADR-0006、ADR-0011、ADR-0017、ADR-0023
-  - `09-mcp-hub.md`：ADR-0023、ADR-0024
-  - `10-skills-hub.md`：ADR-0023、ADR-0024
-  - `11-persistence-and-caching.md`：ADR-0023、ADR-0024、ADR-0025
-  - `12-middleware-and-observer.md`：ADR-0017、ADR-0024
-  - `13-cross-device-sync.md`：ADR-0022、ADR-0024、ADR-0025
-  - `14-protocol-translation.md`：ADR-0010、ADR-0023、ADR-0024
+  - `07-mcp-hub.md`：ADR-0023、ADR-0024
+  - `08-skills-hub.md`：ADR-0023、ADR-0024
+  - `09-persistence-and-caching.md`：ADR-0023、ADR-0024、ADR-0025
+  - `10-middleware-and-observer.md`：ADR-0017、ADR-0024
+  - `11-cross-device-sync.md`：ADR-0022、ADR-0024、ADR-0025
+  - `12-protocol-translation.md`：ADR-0010、ADR-0023、ADR-0024
 - `scripts/release/`
   - `make_dmg.sh`：ADR-0008、ADR-0020
   - `package.py`：ADR-0008、ADR-0020
@@ -119,13 +119,13 @@
 - [architecture/02-layout.md](architecture/02-layout.md)
 - [architecture/03-plugin-abi.md](architecture/03-plugin-abi.md)
 - [architecture/04-cicd-ota.md](architecture/04-cicd-ota.md)
-- [architecture/06-e2e-testing.md](architecture/06-e2e-testing.md)
-- [architecture/08-multi-instance-federation.md](architecture/08-multi-instance-federation.md)
-- [architecture/09-mcp-hub.md](architecture/09-mcp-hub.md)
-- [architecture/10-skills-hub.md](architecture/10-skills-hub.md)
-- [architecture/11-persistence-and-caching.md](architecture/11-persistence-and-caching.md)
-- [architecture/12-middleware-and-observer.md](architecture/12-middleware-and-observer.md)
-- [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md)
-- [architecture/14-protocol-translation.md](architecture/14-protocol-translation.md)
+- [architecture/05-e2e-testing.md](architecture/05-e2e-testing.md)
+- [architecture/06-multi-instance-federation.md](architecture/06-multi-instance-federation.md)
+- [architecture/07-mcp-hub.md](architecture/07-mcp-hub.md)
+- [architecture/08-skills-hub.md](architecture/08-skills-hub.md)
+- [architecture/09-persistence-and-caching.md](architecture/09-persistence-and-caching.md)
+- [architecture/10-middleware-and-observer.md](architecture/10-middleware-and-observer.md)
+- [architecture/11-cross-device-sync.md](architecture/11-cross-device-sync.md)
+- [architecture/12-protocol-translation.md](architecture/12-protocol-translation.md)
 
 <!-- docstrata:end -->

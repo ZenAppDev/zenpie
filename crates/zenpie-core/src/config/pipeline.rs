@@ -4,18 +4,18 @@ use serde::{Deserialize, Serialize};
 
 use super::default_true;
 
-/// 默认中间件回调超时（毫秒，12 规范 §3.4）。
+/// 默认中间件回调超时（毫秒，10-middleware-and-observer.md 的「请求处理链」一节）。
 pub const DEFAULT_MIDDLEWARE_TIMEOUT_MS: u64 = 2000;
-/// 默认观察者回调超时（毫秒，12 规范 §4.2）。
+/// 默认观察者回调超时（毫秒，10-middleware-and-observer.md 的「用量统计」一节）。
 pub const DEFAULT_OBSERVER_TIMEOUT_MS: u64 = 3000;
-/// 默认观察者独立有界队列容量（12 规范 §4.2）。
+/// 默认观察者独立有界队列容量（10-middleware-and-observer.md 的「用量统计」一节）。
 pub const DEFAULT_OBSERVER_QUEUE_CAPACITY: usize = 1024;
-/// 观察者独立有界队列硬上限（12 规范 §4.2）。
+/// 观察者独立有界队列硬上限（10-middleware-and-observer.md 的「用量统计」一节）。
 pub const MAX_OBSERVER_QUEUE_CAPACITY: usize = 8192;
-/// 默认观察者定时刷盘周期（秒，12 规范 §4.4）。
+/// 默认观察者定时刷盘周期（秒，10-middleware-and-observer.md 的「用量统计」一节）。
 pub const DEFAULT_OBSERVER_FLUSH_INTERVAL_SECS: u64 = 30;
 
-/// 默认观察者订阅的标准事件集合（12 规范 §4.3）。
+/// 默认观察者订阅的标准事件集合（10-middleware-and-observer.md 的「用量统计」一节）。
 pub const DEFAULT_OBSERVER_EVENTS: &[&str] = &[
     "request.started",
     "request.completed",
@@ -56,7 +56,7 @@ fn default_obs_timeout_ms() -> u64 {
     DEFAULT_OBSERVER_TIMEOUT_MS
 }
 
-/// `gateway.json` 中单个中间件的编排记录（12 规范 §5.1）。
+/// `gateway.json` 中单个中间件的编排记录（10-middleware-and-observer.md 的「请求处理链」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MiddlewareConfigRecord {
     /// 插件 id。
@@ -88,7 +88,7 @@ impl MiddlewareConfigRecord {
     }
 }
 
-/// `gateway.json` 中单个观察者的订阅记录（12 规范 §5.1）。
+/// `gateway.json` 中单个观察者的订阅记录（10-middleware-and-observer.md 的「请求处理链」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObserverConfigRecord {
     /// 插件 id。
@@ -124,7 +124,7 @@ impl ObserverConfigRecord {
     }
 }
 
-/// `gateway.json` 中的 `pipeline` 节点（12 规范 §5.1）。
+/// `gateway.json` 中的 `pipeline` 节点（10-middleware-and-observer.md 的「请求处理链」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PipelineConfigRecord {
     /// 有序中间件编排列表（外层在前，内层在后）。
@@ -141,7 +141,7 @@ impl PipelineConfigRecord {
         self.middlewares.is_empty() && self.observers.is_empty()
     }
 
-    /// 新激活的 `middleware.*` 插件未在编排中时，按默认配置追加至末尾（12 规范 §5.1）。
+    /// 新激活的 `middleware.*` 插件未在编排中时，按默认配置追加至末尾（10-middleware-and-observer.md 的「请求处理链」一节）。
     pub fn ensure_middleware(&mut self, plugin_id: &str) -> bool {
         if self.middlewares.iter().any(|m| m.plugin_id == plugin_id) {
             return false;
@@ -151,7 +151,7 @@ impl PipelineConfigRecord {
         true
     }
 
-    /// 新激活的 `observer.*` 插件未在编排中时，按默认配置追加至末尾（12 规范 §5.1）。
+    /// 新激活的 `observer.*` 插件未在编排中时，按默认配置追加至末尾（10-middleware-and-observer.md 的「请求处理链」一节）。
     pub fn ensure_observer(&mut self, plugin_id: &str) -> bool {
         if self.observers.iter().any(|o| o.plugin_id == plugin_id) {
             return false;
@@ -211,7 +211,7 @@ impl PipelineConfigRecord {
     }
 }
 
-/// `protocol` 独占槽位默认并发实例数（14 规范 §4.4 / §7.1）。
+/// `protocol` 独占槽位默认并发实例数（12-protocol-translation.md 的「一个请求怎么被转换」一节）。
 pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
 /// `protocol` 独占槽位最大并发实例数硬上限。
 pub const MAX_PROTOCOL_MAX_INSTANCES: usize = 128;
@@ -224,7 +224,7 @@ fn default_protocol_max_instances() -> usize {
     DEFAULT_PROTOCOL_MAX_INSTANCES
 }
 
-/// `gateway.json` 中的协议转换配置段（14 规范 §7.1）。
+/// `gateway.json` 中的协议转换配置段（12-protocol-translation.md）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolConfigRecord {
     /// 不对称特性降级策略：`best_effort` / `strict`。

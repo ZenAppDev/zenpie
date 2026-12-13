@@ -1,4 +1,4 @@
-//! `daemonctl`：桌面端托管本机 `zenpie serve` 网关进程（01-architecture.md §2.1、04-cicd-ota.md §5.5）。
+//! `daemonctl`：桌面端托管本机 `zenpie serve` 网关进程（01-architecture.md、04-cicd-ota.md）。
 //!
 //! ```text
 //! start() ──IPC status──▶ 已在运行：核对版本
@@ -213,7 +213,7 @@ async fn spawn(
     let (log_path, log) = open_boot_log(&dirs.logs)?;
     let mut cmd = Command::new(&opts.bin);
     // Windows 上桌面端为 GUI 子系统，拉起控制台形态的 zenpie serve 必须带 CREATE_NO_WINDOW，
-    // 否则系统会弹出常驻黑色控制台窗口（01-architecture.md §2.2）。
+    // 否则系统会弹出常驻黑色控制台窗口（01-architecture.md）。
     zenpie_x::process::configure_tokio_no_window(&mut cmd);
     if let Some(h) = &opts.home {
         cmd.arg("--home").arg(h).env_remove("ZENPIE_HOME");

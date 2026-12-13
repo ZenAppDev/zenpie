@@ -1,4 +1,4 @@
-//! 独占 `protocol` 槽位协调器与动态协议路由表（14-protocol-translation.md、ADR-0010）。
+//! 独占 `protocol` 槽位协调器与动态协议路由表（12-protocol-translation.md、ADR-0010）。
 //!
 //! - 彻底退役宿主内置 `protocol_codec`，跨协议转换、推理强度改写与 WebSearch 模拟编解码统一委托
 //!   激活的独占 `Slot::Protocol` 插件（`core/protocol-bridge`）；同协议直通走零拷贝 `BodyHandle` 管道；
@@ -45,13 +45,13 @@ use super::{Shared, lock};
 
 /// 单次 `capabilities()` 控制面调用预算。
 const CAPS_BUDGET: Duration = Duration::from_secs(10);
-/// `translate-request-outcome.meta` 上限（64 KiB，14 规范 §4.3）。
+/// `translate-request-outcome.meta` 上限（64 KiB，12-protocol-translation.md）。
 const MAX_META_BYTES: usize = 64 * 1024;
-/// 单次转换最多保留的警告条数（14 规范 §4.3）。
+/// 单次转换最多保留的警告条数（12-protocol-translation.md）。
 const MAX_WARNINGS: usize = 32;
-/// 单条警告最大字节数（14 规范 §4.3）。
+/// 单条警告最大字节数（12-protocol-translation.md）。
 const MAX_WARNING_BYTES: usize = 256;
-/// `X-Zenpie-Translation-Warnings` 响应头长度上限（1 KiB，14 规范 §6.2）。
+/// `X-Zenpie-Translation-Warnings` 响应头长度上限（1 KiB，12-protocol-translation.md）。
 const MAX_WARNING_HEADER_BYTES: usize = 1024;
 
 /// 规范化协议名称：统一复用 [`zenpie_x::protocol::normalize_protocol`]（大小写不敏感，去除首尾空白）。
@@ -82,7 +82,7 @@ pub(crate) struct ProtocolManager {
 /// 数据面租约：独占 `Slot::Protocol` 插件租约。
 pub(crate) struct ProtocolLease(pub(crate) ExclusiveLease);
 
-/// 协议转换失败分类（14 规范 §3.2）。
+/// 协议转换失败分类（12-protocol-translation.md）。
 #[derive(Debug, Clone)]
 pub(crate) enum TranslationError {
     /// 未安装或未激活 `Slot::Protocol` 插件（返回 `503 protocol_plugin_required` 及中文引导）。

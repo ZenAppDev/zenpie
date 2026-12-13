@@ -1,4 +1,4 @@
-//! 进程内 E2E 场景容器 `E2eWorld` 与总线模拟原语（`06-e2e-testing.md` §3.2、§4.3）。
+//! 进程内 E2E 场景容器 `E2eWorld` 与总线模拟原语（`docs/architecture/05-e2e-testing.md` 的「五层测试」与「写测试的规则」两节）。
 //!
 //! 每个场景构造一个独立 [`E2eWorld`]，拥有隔离的 `plugins/`、`data/`、`cache/`、`state/`
 //! 临时目录树，通过语义化的 `given_*` / `when_*` 方法串联：

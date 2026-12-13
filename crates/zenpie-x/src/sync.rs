@@ -1,4 +1,4 @@
-//! 跨设备配置与四维 Profile 安全同步引擎（13-cross-device-sync.md、ADR-0007）。
+//! 跨设备配置与四维 Profile 安全同步引擎（docs/architecture/11-cross-device-sync.md、ADR-0025（取代原 ADR-0007））。
 //!
 //! 职责边界（位于 L0 `zenpie-x`，供 `zenpie-gateway` 与 `zenpie-desktop` / `zenpie-agent` 共享且严格零 C 编译）：
 //! - [`crypto`]：独立 `SyncKey`（`zp-sync-v1-<base32>`）与 `enc:sync:v1:` `AES-256-GCM` 逐条 AAD 加密 + 未变零 Diff；

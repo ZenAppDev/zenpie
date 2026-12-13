@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
-# Multi-arch OCI image for headless `zenpie` (04-cicd-ota.md §4.1 / ADR-0012 / ADR-0020).
+# Multi-arch OCI image for headless `zenpie` (docs/architecture/04-cicd-ota.md, section 「各平台发什么」 / ADR-0021（原 ADR-0012） / ADR-0020).
 # Local: docker build -t zenpie:dev .
-# Release: built per-arch and pushed by .github/workflows/ci.yml (release-image), see 04-cicd-ota.md §3.6.
+# Release: built per-arch and pushed by .github/workflows/ci.yml (release-image), see docs/architecture/04-cicd-ota.md, section 「各平台发什么」.
 
 FROM rust:1-slim-bookworm AS builder
 
@@ -42,7 +42,7 @@ RUN apt-get update \
 
 COPY --from=builder /tmp/zenpie /usr/local/bin/zenpie
 
-# 容器镜像由编排器更新，禁用进程内 OTA 自更新（04-cicd-ota.md §5.6）
+# 容器镜像由编排器更新，禁用进程内 OTA 自更新（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」与「各平台发什么」两节）
 ENV ZENPIE_NO_UPDATE=1 \
     ZENPIE_HOME=/data \
     ZENPIE_LOG=info

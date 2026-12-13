@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::default_true;
 
-// ------------------------------------------------------------------ 中间件与观察者管线契约（12 规范 §5）
+// ------------------------------------------------------------------ 中间件与观察者管线契约（10-middleware-and-observer.md）
 
-/// 默认观察者订阅的标准事件集合（12 规范 §4.3）。
+/// 默认观察者订阅的标准事件集合（10-middleware-and-observer.md 的「用量统计」一节）。
 pub const DEFAULT_OBSERVER_EVENTS: &[&str] = &[
     "request.started",
     "request.completed",
@@ -14,7 +14,7 @@ pub const DEFAULT_OBSERVER_EVENTS: &[&str] = &[
     "plugin.lifecycle",
 ];
 
-/// 中间件出错时的故障策略（12 规范 §3.4）。
+/// 中间件出错时的故障策略（10-middleware-and-observer.md 的「请求处理链」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -36,7 +36,7 @@ impl MiddlewareErrorPolicy {
     }
 }
 
-/// 中间件订阅的入口面（12 规范 §2.1 / §5.1）。
+/// 中间件订阅的入口面（10-middleware-and-observer.md 的「请求处理链」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -196,7 +196,7 @@ pub struct MiddlewareRuntimeStatus {
     pub last_error: Option<String>,
 }
 
-/// 观察者熔断器状态（12 规范 §4.2）。
+/// 观察者熔断器状态（10-middleware-and-observer.md 的「用量统计」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -292,7 +292,7 @@ pub struct ObserverFlushResult {
     pub error: Option<String>,
 }
 
-// ------------------------------------------------------------------ 协议转换契约（14 规范 §7.2）
+// ------------------------------------------------------------------ 协议转换契约（12-protocol-translation.md）
 
 /// 协议转换诊断响应头常量。
 pub mod protocol_headers {
@@ -300,7 +300,7 @@ pub mod protocol_headers {
     pub const TRANSLATION_WARNINGS: &str = "x-zenpie-translation-warnings";
 }
 
-/// 跨协议不对称特性的降级模式（14 规范 §6.2 / D4）。
+/// 跨协议不对称特性的降级模式（12-protocol-translation.md 的「降级与出错」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProtocolLossyMode {

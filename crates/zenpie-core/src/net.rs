@@ -1,9 +1,9 @@
-//! 纯 Rust 出站 HTTP 客户端（01-architecture.md D7 / §7，ADR-0004）。
+//! 纯 Rust 出站 HTTP 客户端（零 C 约束见 ADR-0021）。
 //!
 //! `reqwest`（关闭默认特性，`rustls-no-provider`）+ `zenpie_x::tls`（`rustls` + **`rustls-graviola`**
 //! 纯 Rust `CryptoProvider`）：整棵树没有 `ring` / `aws-lc-sys` / `openssl-sys`，`CC=/bin/false` 可构建。
 //!
-//! 关键点（零 C 依赖实测报告 §2）：必须显式 `use_preconfigured_tls`，否则 `reqwest` 会自己再挑一个 provider。
+//! 关键点（零 C 依赖实测的教训）：必须显式 `use_preconfigured_tls`，否则 `reqwest` 会自己再挑一个 provider。
 
 #[cfg(any(test, feature = "test-dns"))]
 use std::collections::BTreeMap;

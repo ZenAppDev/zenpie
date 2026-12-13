@@ -1,14 +1,14 @@
 //! `plugin.toml` 与 Stage 0/1 的外部验收测试。
 //!
-//! 用例全部取自 03-plugin-abi.md §6.3 的规范原文，包括那份完整的
-//! `mcp-hub` 示例清单——如果我们的解析器装不下规范给的例子，就是实现错了。
+//! 用例对应 `zenpie-host/src/manifest.rs` 的清单规则，包括那份完整的
+//! `mcp-hub` 示例清单——如果我们的解析器装不下这份示例，就是实现错了。
 
 use zenpie_host::{
     Activation, Cardinality, HostPolicy, Manifest, ManifestError, NavSlot, PluginKind, Slot,
     combine_sha256, scan_dir,
 };
 
-/// §6.3 的完整示例，原样照抄。
+/// 完整的 `mcp-hub` 示例清单，原样照抄。
 const MCP_HUB: &str = r#"
 schema_version = 1
 id = "mcp-hub"
@@ -46,7 +46,7 @@ call_timeout_ms = 15000
 idle_reclaim_secs = 300
 "#;
 
-/// §6.3 末尾描述的本地 Agent 插件形态。
+/// 本地 Agent 插件形态的示例清单。
 const AGENT_CODEX: &str = r#"
 schema_version = 1
 id = "agent-codex"
@@ -192,7 +192,7 @@ storage = true
 
 #[test]
 fn rejects_lying_about_cardinality() {
-    // 清单伪报：独占槽位声明成 multi，必须拒绝（§6.3）。
+    // 清单伪报：独占槽位声明成 multi，必须拒绝（清单 `cardinality` 一致性，规则在 `manifest.rs`）。
     let text = MCP_HUB.replace(r#"cardinality = "exclusive""#, r#"cardinality = "multi""#);
     let m = Manifest::parse(&text).expect("语法仍合法");
     let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
@@ -367,7 +367,7 @@ cardinality = "exclusive""#,
 
 #[test]
 fn multi_slot_plugin_cannot_enter_capability_sidebar() {
-    // 02-layout.md §2.3：多例插件不得直插主侧边栏。
+    // 02-layout.md 的「侧栏不随插件数量变长」一节：多例插件不得直插主侧边栏。
     let text = AGENT_CODEX.replace(r#"nav_slot = "none""#, r#"nav_slot = "capability""#);
     let m = Manifest::parse(&text).expect("语法合法");
     assert!(matches!(
@@ -545,7 +545,7 @@ fn accepts_plain_hostnames() {
 
 #[test]
 fn headless_host_rejects_dylib_plugins() {
-    // §7 Stage 2：远端无头默认 --allow-dylib-plugins=false。
+    // 03-plugin-abi.md 的「加载器的七个阶段」一节，准入阶段：远端无头默认 --allow-dylib-plugins=false。
     let text = MCP_HUB.replace(r#"kind = "wasm""#, r#"kind = "rust-dylib""#);
     let m = Manifest::parse(&text).expect("语法合法");
     assert!(

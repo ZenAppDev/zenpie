@@ -1,4 +1,4 @@
-//! 网关核心原语：宿主通用 `KeyPool` 多凭据调度（03-plugin-abi.md §2.3）与纯 Rust 出站 HTTP 客户端（[`net`]）。
+//! 网关核心原语：宿主通用 `KeyPool` 多凭据调度（03-plugin-abi.md 的「槽位与跨插件调用」一节）与纯 Rust 出站 HTTP 客户端（[`net`]）。
 //!
 //! ## KeyPool
 //!

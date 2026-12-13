@@ -13,7 +13,7 @@ pub enum ManifestError {
     #[error("plugin.toml 解析失败：{0}")]
     Toml(String),
 
-    /// 清单格式版本不受支持（§6.3 要求固定为 `1`）。
+    /// 清单格式版本不受支持（固定为 `1`）。
     #[error("schema_version {actual} 不受支持，当前只接受 {expected}")]
     UnsupportedSchemaVersion { actual: u32, expected: u32 },
 
@@ -53,7 +53,7 @@ pub enum ManifestError {
         actual: crate::Cardinality,
     },
 
-    /// 独占槽位插件试图进主侧边栏（§1.1 与 02-layout.md §2.3）。
+    /// 独占槽位插件试图进主侧边栏（03-plugin-abi.md 的「槽位与跨插件调用」一节与 02-layout.md 的「侧栏不随插件数量变长」一节）。
     #[error("槽位 `{slot}` 是独占槽位，nav_slot 只能是 `capability`")]
     InvalidNavSlot { slot: String },
 
