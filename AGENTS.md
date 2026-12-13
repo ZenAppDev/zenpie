@@ -8,17 +8,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 
 ## 已由检查保证的规则
 
-下列规则由 CI 或仓库设置强制执行，违反时会直接报错：
-
-| 规则 | 执行位置 |
-| --- | --- |
-| 改动只能通过 PR 合入 `main`，只允许 Squash merge | GitHub ruleset `protect-main` 和仓库合并设置 |
-| PR 标题使用 Conventional Commits 英文前缀 | `.github/workflows/harness.yml` |
-| `zenpie-gateway`、`zenpie-host` 和 `zenpie-core` 不依赖 C 编译器 | `.github/workflows/ci.yml` 中的 `gateway-zero-c`、`tests/deps/tests/workspace.rs`、`deny.toml` |
-| crate 分层和依赖方向 | `tests/deps/tests/workspace.rs` |
-| 核心插件边界、冻结 WIT ABI（`1.1.0` 与 `interface host` 白名单）及网关顶层模块白名单 | `tests/deps/tests/workspace.rs` |
-| `docs/` 目录、英文文件名、ADR 格式和失效链接 | `npm run context:check` 中的 `docstrata check` |
-| 常驻上下文大小、失效的路径引用、文档抄写源码、skill 按需加载 | `npm run context:check` 中的 `scripts/context-lint.mjs` |
+「改动只能通过 PR 合入 `main`，只允许 Squash merge」来自 GitHub ruleset `protect-main` 与仓库合并设置，不在本仓库代码里。其余规则全部由检查强制，违反时直接报错：PR 标题前缀、核心与网关零 C 编译、crate 分层与依赖方向、核心插件边界与冻结的 WIT ABI、网关顶层模块白名单、`docs/` 目录与失效链接、常驻上下文大小与文档抄写源码。执行位置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)、[`.github/workflows/harness.yml`](.github/workflows/harness.yml) 与 [`tests/deps/`](tests/deps/)。
 
 ## 检查覆盖不到的约定
 
@@ -65,7 +55,6 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0002 Use wasmi for pure Rust zero-C Wasm plugins · `Cargo.toml` +4
 - ADR-0003 Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/architecture/03-plugin-abi.md` +4
 - ADR-0006 Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +3
-- ADR-0007 Use a private Git repo via system git CLI for device sync · `docs/architecture/13-cross-device-sync.md` +3
 - ADR-0008 Generate brand assets from code with graphite-light default · `assets/brand/**` +2
 - ADR-0010 Add exclusive protocol slot with ABI 1.1 for MxN translation · `docs/architecture/14-protocol-translation.md` +4
 - ADR-0011 Version contract crates at 1.0 and retire ABI 0.1 · `crates/zenpie-abi/**` +5
@@ -74,7 +63,8 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0020 Unify desktop and gateway into a single zenpie binary · `Cargo.toml` +9
 - ADR-0021 Use CPUI with zero-C guard · `crates/**` +5
 - ADR-0022 Store all secrets as 0600 files under .zenpie/data without OS keyring · `crates/zenpie-desktop/src/federation.rs` +3
-- ADR-0023 Pluginize gateway routing and protocol codecs with dynamic table · `PRODUCT.md` +23
+- ADR-0023 Pluginize gateway routing and protocol codecs with dynamic table · `PRODUCT.md` +22
 - ADR-0024 Pluginize gateway catalog, telemetry, mcp, and sync planning · `tests/deps/src/plugin_boundary.rs` +24
+- ADR-0025 Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · `docs/architecture/13-cross-device-sync.md` +3
 
 <!-- docstrata:end -->

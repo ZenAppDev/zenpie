@@ -51,13 +51,16 @@ cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway 
 
 ## 验证改动
 
-在仓库根目录运行与 CI 对应的格式、Lint 和工作区测试。只改一个 crate 时，可先用 `cargo test --locked -p zenpie-abi` 这类命令做定向验证。
+与 CI 对应的格式、Lint、测试命令，以及 PR 要贴的证据清单，见[协作指南](../../CONTRIBUTING.md)。`clippy` 与工作区全量测试**不在 PR 门禁里**，只在手动 `workflow_dispatch(release_mode=none)` 时由 CI 运行；本地跑它们属于建议。只改一个 crate 时先用 `cargo test --locked -p zenpie-abi` 这类定向命令。文档检查同样是 `npm run context:check`，命令说明见协作指南第 1 节。
 
-```bash
-cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets
-cargo test --locked --workspace --exclude zenpie-e2e
-```
+### 文档清理：开发前后各一遍
+
+`context:check` 只拦失效路径、抄源码和常驻上下文超限，拦不住“文档写的和代码不一样”这类漂移。这类漂移靠开发者在自己的分支上、用自己的 token 清，不要留给下一个人：
+
+1. **开工前**：按 [docs/INDEX.md](../INDEX.md) “按代码位置”找到你要改的文件对应的 ADR 与架构文档，先读一遍。发现它描述的模块、接口或流程已经和代码对不上，先把文档改对，再开始写功能。用 `npm run context:lint -- --all` 看一遍存量问题。
+2. **开发后**：提 PR 前再过一遍。本次改动若改了模块边界、公共接口、ABI、目录结构或检查命令，逐项更新 `docs/architecture/` 对应篇与 ADR 的“重查条件”；改了 ADR 的结论就用 `npx docstrata record --supersedes <旧编号>` 记新 ADR，不要直接改旧 ADR 的正文。最后跑 `npm run context:check`，确认没有新增失效引用。
+
+文档只写代码里看不出来的东西（模块边界、契约含义、为什么这样选）。字段、函数签名、检查命令清单一律链接到源文件，不要抄进文档。写法见 [technical-writing](../../.agents/skills/technical-writing/SKILL.md)。
 
 ### 端到端测试
 
@@ -81,18 +84,6 @@ cargo test --locked -p zenpie-e2e
 ```
 
 已有插件仓检出时，可以将 `ZENPIE_PLUGINS_REPO` 改为其绝对路径。未设置变量时，测试会在 ZenPie 的同级目录查找 `../zenpie-plugins`。设置 `ZENPIE_E2E_ARTIFACT_DIR` 可在失败时保留诊断文件。要对照某次 CI 结果，请使用同一个插件仓提交。[端到端测试规范](../architecture/06-e2e-testing.md) · [CI](../../.github/workflows/ci.yml)
-
-### 文档检查
-
-首次协作时初始化项目级 docstrata，之后用 `context:check` 校验文档和 ADR 索引。分支、PR 和评审流程见[协作指南](../../CONTRIBUTING.md)。
-
-```bash
-npm install
-npm run context:setup
-npm run context:check
-```
-
-若使用较新版 `npm`（11+）拉取 `package.json` 中的 GitHub tarball 依赖时遇到 `EALLOWREMOTE`，改用 `npm install --allow-remote=all`。
 
 ## 常用开发命令
 

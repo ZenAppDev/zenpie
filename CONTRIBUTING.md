@@ -41,16 +41,16 @@ npm run context:setup
 | 档位 | 适用范围 | 共识方式 | 合入要求 |
 | --- | --- | --- | --- |
 | **L1 常规改动** | Bugfix、单测、文档勘误、已认领任务的独立实现、技术探针（Spike） | **Do-ocracy**（实干者主导） | CI 全绿即可自合；由 `CODEOWNERS` 自动通知相关人抽查 |
-| **L2 方案 / 接口** | 新功能 Spec、公共 API/ABI 改动、技术选型结论、重要新决策 | **24h Lazy Consensus**（懒人共识） | 先开 RFC Issue 或 Spec-only PR 并将链接贴群；**24h 内无有效 `-1` 即通过** |
-| **L3 架构基线** | 改动 `docs/architecture/` 核心设计、推翻已定案约束、变更安全/依赖红线 | **显式共识** | 须获得架构负责人或维护者显式 `+1`；建议同步记录 ADR |
+
+**L2 方案 / 接口** 与 **L3 架构基线** 的共识条件写在 [AGENTS.md](AGENTS.md) 的「检查覆盖不到的约定」一节：跨模块边界、公共 API/ABI 或新功能先等 24 小时无人反对，改 `docs/architecture/` 需维护者明确同意。这里不重复。
 
 **表态约定**：`+1` 赞成；`0` 不反对、不阻拦；`-1` 否决（**必须附具体原因或替代方案**，否则视为无效）。技术争议超 24h 未收敛时，以最小可运行 PoC / 实测数据为准。
 
 ## 4. 文档与 Context 规范
 
 - **语言**：文档正文**中文为主**；**文件名与 ADR 标题统一使用英文**（面向长期国际化开源协作）。
-- **目录**：业务文档统一归入 `docs/` 规范子目录（`architecture/`、`specs/`、`guides/`、`knowledge/`、`adr/`、`archive/`），根目录不散放文档。
-- **ADR 边界**：能写进类型、测试和代码注释的不写 ADR；代码表达不了的不可逆决策、被否决方案、实测数据与外部限制，按 [AGENTS.md](AGENTS.md) 中的 `docstrata` 规则记录（是否记录由架构师与开发者灵活判断，不机械拆分）。
+- **目录**：业务文档统一归入 `docs/` 的 `architecture/`、`guides/`、`knowledge/`、`adr/`、`archive/` 五个子目录（真源是 `.docstrata/config.json` 的 `docDirs`），根目录不散放文档。
+- **ADR 边界**：能写进类型、测试和代码注释的不写 ADR，其余按 [AGENTS.md](AGENTS.md) 中的 `docstrata` 规则记录。写文档的句子规则见 `.agents/skills/technical-writing/SKILL.md`，这里不重复。
 
 ## 5. AI 协作底线
 

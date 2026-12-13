@@ -1,7 +1,7 @@
 # ZenPie 接口格式兼容与协议转换架构规范（核心组件 `protocol` 槽位）
 
 > 状态：已落地 ABI `1.1`、纯插件化 `protocol-bridge`、动态协议路由表、声明式遥测规格与基线零拷贝透传（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
-> 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[07-websearch.md](07-websearch.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[12-middleware-and-observer.md](12-middleware-and-observer.md)。
+> 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[12-middleware-and-observer.md](12-middleware-and-observer.md)。
 
 ---
 
@@ -19,30 +19,7 @@
 
 ## 2. 动态协议路由表：4 套对话互转 + 5 套基线透传 + 插件扩展端点
 
-[`crates/zenpie-core/src/router.rs`](../../crates/zenpie-core/src/router.rs)、[`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs) 与 [`crates/zenpie-gateway/src/gateway/inference.rs`](../../crates/zenpie-gateway/src/gateway/inference.rs) 使用开放字符串协议 ID（`protocol_id: String`），将 AI 接口（`:3625`）的基线端点划分为两类，并动态并入 `Slot::Protocol` 与 `Slot::Provider` 声明的自定义端点：
-
-### 2.1 对话生成协议（`CHAT_PROTOCOLS` · 支持 4×4 跨格式互转）
-
-| 规范协议 ID | 兼容别名 | 入站端点（`:3625`） | 模型名位置与流式判定 |
-| --- | --- | --- | --- |
-| `openai_chat` | `openai` | `POST /v1/chat/completions` | JSON Body `model`；`stream == true` |
-| `openai_responses` | `responses` | `POST /v1/responses` | JSON Body `model`；`stream == true` |
-| `anthropic` | — | `POST /v1/messages` | JSON Body `model`；`stream == true` |
-| `gemini` | — | `POST /v1beta/models/{model}:generateContent` / `:streamGenerateContent`（含 `/v1/...` 与 `/publishers/...` 别名） | URL `{model}`；动作 `streamGenerateContent` |
-
-- **模型目录联动**：`GET /v1/models` 与 `GET /v1beta/models` 按当前激活转换器的有向图展示原生可达及允许跨格式转换到达的模型（仅转换可达项附只读 `"translated": true`）。
-
-### 2.2 非对话透传协议（`PASSTHROUGH_PROTOCOLS` · 严格同格式直接转发）
-
-向量嵌入、文档重排与结构化选项判定在语义上不能与对话生成互转，因此统一采用**同格式直通**：
-
-| 规范协议 ID | 兼容别名 | 入站端点（`:3625`） | 透传约束 |
-| --- | --- | --- | --- |
-| `embeddings` | `embedding`, `openai_embeddings` | `POST /v1/embeddings` | 复用调用密钥鉴权、网络范围、请求处理链、多密钥轮换、跨候选备用与远程服务器单跳转发；固定不触发跨格式转换 |
-| `rerank` | `reranking`, `openai_rerank`, `cohere_rerank` | `POST /v1/rerank` | 同上；非流式遥测同时兼容 `usage` 与 Cohere 风格 `meta.tokens` |
-| `systemone` | `system_one`, `decisions`, `decision`, `jev` | `POST /v1/systemone` | 同上；沙箱内 `router-core` 仍直连已授权外部 HTTPS 域名，不回连本机回环 |
-| `images` | `image` | `POST /v1/images/generations`、`POST /v1/images/edits` | 同上；零拷贝透传大体积图像生成与编辑请求，不注入思考参数 |
-| `videos` | `video` | `POST /v1/videos`、`POST /v1/videos/generations` | 同上；零拷贝透传视频生成请求，与 `/v1/videos/{id}/content` 受控流式代理配合使用 |
+端点清单是 [`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs) 里的数据，不在文档里抄写：4 套对话生成协议（`openai_chat`、`openai_responses`、`anthropic`、`gemini`，支持 4×4 跨格式互转），以及 5 套非对话透传协议（`embeddings`、`rerank`、`systemone`、`images`、`videos`，严格同格式直接转发——它们在语义上不能与对话生成互转）。协议 ID 是开放字符串，基线端点按 2 类划分。
 
 除上述 9 套基线端点外，`Slot::Protocol::capabilities.endpoints` 与 `Slot::Provider::list-providers.endpoints` 均可按 `ProtocolEndpointSpec`（`id`、`aliases`、`method`、`path`、`stream_path`、`path_prefixes`、`error_style`）动态注册新的入站端点，无需重新编译网关。
 
@@ -50,7 +27,7 @@
 1. 选路固定令 `translatable_protocols = []`，未显式声明该透传协议的聊天候选绝不误接请求；
 2. 禁止注入对话思考强度参数（`reasoning_effort` / `thinking`），禁止触发智能选路聊天摘要重入；
 3. 上游模型名不变时直接零重序列化转发原始 `Bytes`（保障大批量向量浮点无损），模型名映射变化时仅改写顶层 `"model"` 字段；
-4. 桌面端向 6 款 AI 编程工具同步对话模型列表时自动剔除纯向量/重排模型，避免污染对话模型选择器。
+4. 桌面端向 7 款 AI 编程工具同步对话模型列表时自动剔除纯向量/重排模型，避免污染对话模型选择器。
 
 ---
 

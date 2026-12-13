@@ -1,4 +1,4 @@
-//! `E2E-SYNC-004`..`006`：三方冲突暂停与自动合并、Git 钩子防 RCE 加固、`Plan-Only` 边界与 `AGENTS.md` 同步。
+//! `E2E-SYNC-004`..`006`：三方冲突暂停与自动合并、沙箱无子进程权限（Git 钩子无法执行）、`Plan-Only` 边界与 `AGENTS.md` 同步。
 
 use std::fs;
 
@@ -176,9 +176,9 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     assert!(daemon_b.stop());
 }
 
-/// E2E-SYNC-005：Git 钩子防 RCE 加固、原生 Agent `Plan-Only` 边界（不直接改 `~/.claude`/`~/.codex`）与 `zenpie sync` CLI。
+/// E2E-SYNC-005：同步走 `Slot::Tools` 插件、宿主不派生子进程（Git 钩子无法执行）、原生 Agent `Plan-Only` 边界（不直接改 `~/.claude`/`~/.codex`）与 `zenpie sync` CLI。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn e2e_sync_005_git_hook_hardening_and_agent_plan_only_boundary() {
+async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
     let remote_url = remote.url();

@@ -28,19 +28,7 @@ ZenPie 采用“薄宿主安全原语 + 独立插件”架构（[ADR-0023](../ad
 
 ### 2.1 槽位基数约束（`exclusive` vs `multi`）
 
-全部 9 类槽位定义与宿主归属以 [`crates/zenpie-host/src/slot.rs`](../../crates/zenpie-host/src/slot.rs) 为唯一真源，基数由宿主锁定，插件清单不得伪报。下表只记与插件作者直接相关的接管规则；联网搜索（`web_search` / `fetch`）由 `mcp` 承载，见 [07-websearch.md](07-websearch.md)：
-
-| 槽位（`slot`） | 基数 | 运行宿主 | 运行与接管规则 |
-| --- | --- | --- | --- |
-| `router` | `exclusive` | `zenpie serve` | 无宿主内置路由引擎（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）；直连 `{provider}/{model}` 与 `{peer}/{model}` 始终可用，路线选路委派给 `router-core`（缺插件返回 `503 router_plugin_required`） |
-| `mcp` | `exclusive` | `zenpie serve` | 无宿主内置运行时回退（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）；由 `mcp-hub`（或替代插件）提供远程 MCP、4 源发现黄页与远程服务器工具 |
-| `protocol` | `exclusive` | `zenpie serve` | 无宿主内置编解码器（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）；宿主保留动态协议路由表与同协议零拷贝透传，跨协议转换与控制操作委派给 `1.1` 插件（如 `protocol-bridge`，[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） |
-| `skills` | `exclusive` | `zenpie-agent` | 无宿主内置运行时回退；由桌面端内嵌 `zenpie-agent` 运行 `skills-hub`（或替代插件） |
-| `provider` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；单插件可注册多个 `provider_id` |
-| `agent` | `multi` | `zenpie-agent` | 允许同时激活 `0..N` 个；一 AI 工具一插件，注册唯一 `agent_id` |
-| `tools` | `multi` | `zenpie serve` | 实用工具插件（如联网搜索、媒体生成、清理批处理），支持动态反射到 `/mcp` 并按需渲染 `ui-decl` |
-| `middleware` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；按 `gateway.json` 显式顺序执行请求/响应拦截链 |
-| `observer` | `multi` | `zenpie serve` | 允许同时激活 `0..N` 个；异步只读订阅脱敏后的请求与用量事件 |
+9 类槽位的定义、基数与宿主归属以 [`crates/zenpie-host/src/slot.rs`](../../crates/zenpie-host/src/slot.rs) 为唯一真源，基数由宿主锁定，插件清单不得伪报。插件作者只要守住下面两条：
 
 - **独占冲突守门**：同一 `exclusive` 槽位出现超过 1 个启用项时，Stage 2 拒绝启动该槽位并返回 `exclusive_slot_conflict`。
 - **多例实体防撞**：同一 `multi` 槽位下重复注册相同 `provider_id` 或 `agent_id` 时，后加载者注册失败并记录诊断，不影响已运行插件。
@@ -200,16 +188,7 @@ WIT 中出现上表以外的类型（`variant`、`flags`、`resource`、`stream`
 
 `zenpie-plugin` 封装全部线性内存分配、收件箱读取与提前返回细节，源码见 [`crates/zenpie-plugin/src/lib.rs`](../../crates/zenpie-plugin/src/lib.rs) 与 [`crates/zenpie-plugin/src/guest.rs`](../../crates/zenpie-plugin/src/guest.rs)：
 
-- **按代显式宏（避免同工作区 Cargo 特性合并）**：
-  - ABI `1.1` 插件（含 `protocol-plugin`）：使用 `abi_section_1_1!(...)`、`export_1_1!(iface, fn, handler)` 与 `guest::v1_1::host`。
-  - ABI `1.0` 插件：使用 `abi_section!(...)`、`export!(iface, fn, handler)` 与 `guest::host`。
-- **结果信封与阻塞语义**：`result` / `unwrap_result` / `PluginError` 统一封装 `{"ok"}` / `{"err"}`；在 Wasm 端所有宿主导入均为顺序阻塞调用（由宿主侧 `call_resumable` 异步驱动）。
-
-构建命令：
-
-```sh
-cargo build --target wasm32-unknown-unknown --release
-```
+- 按代选宏，不要混用：ABI `1.1` 用 `abi_section_1_1!` / `export_1_1!` 与 `guest::v1_1::host`；ABI `1.0` 用 `abi_section!` / `export!` 与 `guest::host`。`result` / `unwrap_result` / `PluginError` 统一封装 `{"ok"}` / `{"err"}` 信封，Wasm 端所有宿主导入都是顺序阻塞调用。构建命令与源码见 [`crates/zenpie-plugin/src/lib.rs`](../../crates/zenpie-plugin/src/lib.rs)。
 
 ---
 
@@ -227,9 +206,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 索引发现、来源绑定 SHA-256 与安装前权限变更确认见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)（实现见 [`crates/zenpie-host/src/discovery.rs`](../../crates/zenpie-host/src/discovery.rs)）。`plugin.toml` 全字段以 [`crates/zenpie-host/src/manifest.rs`](../../crates/zenpie-host/src/manifest.rs) 与其测试为准，本文只列作者最常改错的约束：
 
-- `schema_version` 固定为 `1`；`abi_version` 与可选 `decl_version` 仅支持 `1.x`（`0.1` 已退役）。
-- `[[modules]]` 至少 1 项，`cardinality` 必须与宿主槽位内置基数一致；`[ui].nav_slot = "capability"` 仅允许独占槽位声明，多例插件必须为 `"none"`。
-- `[capabilities]` 默认全关：`storage = true` 开放 `data/` 与 `mem.*`；`agent_paths` 与 `probe_binaries` 仅限 `skills` / `agent` 本地槽位；`allow_private_network = true` 仅限纯 `provider` 插件访问白名单主机解析出的局域网地址（如 RFC1918 / IPv6 ULA，回环、链路本地与云元数据地址仍拒绝）；`allow_local_http = true` 与 `mcp_stdio = true` 仅限 `mcp` 槽位，分别放行用户明确授权的回环 IP 明文 HTTP 与协议无关的 stdio JSON 行步骤交换原语（`mcp-stdio-call`：输入 `steps: [{write, expect_id?}]`，返回 `{responses}`，不内置上层协议握手）。`mcp-stdio-call` 仅在声明 `mcp_stdio` 的纯 `mcp` world 中允许导入，不经过 shell、清空继承环境并仅透传最小白名单，调用超时或取消会异步清理进程树。
+`plugin.toml` 的字段、默认值与校验规则全部在 [`crates/zenpie-host/src/manifest.rs`](../../crates/zenpie-host/src/manifest.rs) 及其测试里定义，本文件不再抄写。
 
 ---
 
@@ -258,7 +235,7 @@ cargo build --target wasm32-unknown-unknown --release
 | `CURRENT` | `1.1` / `zenpie:plugin@1.1.0` | `zenpie:plugin/host@1.1.0`、`zenpie:plugin/host-local-probe@1.1.0`、`zenpie:abi@1.1` | `zenpie:plugin/<iface>@1.1.0#<fn>` | 当前默认代，含独占 `protocol` 槽位（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） |
 | `LEGACY_1_0` | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `1.0` 稳定代插件免重编兼容 |
 
-- **严格同代一致性**：同一模块不得混用不同代的导入/导出命名；未登记的代（含已退役的 `0.1`）或与 `plugin.toml` `abi_version` 不一致的模块均以 `abi_incompatible` 拒绝。后续若引入本机识别模型宿主导入（如 `host-detect`，见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)），同样按 `1.x` 新代加法扩展。
+- **严格同代一致性**：同一模块不得混用不同代的导入/导出命名；未登记的代（含已退役的 `0.1`）或与 `plugin.toml` `abi_version` 不一致的模块均以 `abi_incompatible` 拒绝。本机识别模型宿主导入 `host-detect` 仍在规划中（未落地，见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)），落地时同样按 `1.x` 新代加法扩展。
 - **4 个公开契约 crate 统一跟随工作区版本**：`zenpie-decl`（`DECL_SCHEMA_VERSION = "1.1"` 加法扩展类型化 `ConfigSchema`/`ActionSpec`/`StatusView`）、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`（含可选 `testing` 合规测试特性）自 `0.0.3` 起与宿主工作区共享统一版本号（`version.workspace = true`），公开结构体实现 `Default` 且只追加 `#[serde(default)]` 字段（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
 
 ### 8.2 插件一致性测试套件（`zenpie-plugin::testing`）

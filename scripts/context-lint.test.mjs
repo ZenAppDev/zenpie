@@ -129,6 +129,17 @@ test("项目 skill 缺少按需加载标记会失败", () => {
   assert.match(r.out, /\.agents\/skills\/t\/SKILL\.md .*disable-model-invocation: true/);
 });
 
+test("skill 文件是 CRLF 行尾时不算缺字段", () => {
+  const crlf = "---\r\nname: s\r\ndescription: d\r\ndisable-model-invocation: true\r\n---\r\n正文\r\n";
+  const { root, base } = repo({ "crates/a/x.rs": "" });
+  write(root, { ".agents/skills/s/SKILL.md": crlf });
+  assert.equal(lint(root, "--all").code, 0);
+  write(root, { ".agents/skills/t/SKILL.md": "---\r\nname: t\r\ndescription: d\r\n---\r\n正文\r\n" });
+  const r = lint(root, "--base", base);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /\.agents\/skills\/t\/SKILL\.md .*disable-model-invocation: true/);
+});
+
 test("CHANGELOG 和 docs/archive 描述历史，不检查", () => {
   const { root, base } = repo({ "crates/a/x.rs": "" });
   write(root, {

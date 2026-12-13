@@ -16,50 +16,18 @@
 
 ## 2. CI 质量门禁（`.github/workflows/ci.yml` & `harness.yml`）
 
-- **`pull_request`（快速常驻门禁）**：
-  - `harness.yml`：PR 标题 Conventional Commits 校验 + `npm run context:test` + `npm run context:check`（`docstrata check` 与 `scripts/context-lint.mjs`）。
-  - `fmt`：`cargo fmt --all --check`。
-  - `deps`：`cargo deny check bans licenses sources` + `cargo test -p zenpie-deps-guard`（架构分层、文件卫生与零 C 依赖审计）。
-  - `gateway-zero-c`：`CC=/bin/false CXX=/bin/false cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core`，零豁免验证核心、宿主与网关库真·零 C 编译。
-  - `publishable`：`cargo package` 验证 4 个公开契约 crate（`zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`）。
-  - `check-release`：运行 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py) 覆盖 [`scripts/release/`](../../scripts/release/) 全部发版脚本的 `--self-test`。
-- **`workflow_dispatch`（按需回归或手动发版）**：默认 `release_mode=none` 时运行 `cargo clippy --workspace --all-targets` 与工作区单测（`test` 作业），勾选 `run_e2e=true` 时额外执行三平台 `zenpie-e2e`、性能基准冒烟与 `desktop-smoke`；选择 `release_mode=rc`（任意本仓分支）或 `release_mode=stable`（仅限 `main`）时直接进入 `release-plan` 发版流程。
-- **`pull_request`（`labeled` = `release:rc`）**：仅对本仓分支 PR 生效并校验操作者写权限，从 PR 当前分支 `HEAD` 构建并发布 `-rc.N` 预发布，结束后在 PR 回复发布链接并自动移除 `release:rc` 标签。
-- **`push`（`main` 串行发版）**：设置 `cancel-in-progress: false` 防止并发发版冲突，直接进入 `release-plan`。
+- **`harness.yml`（PR 事件）**：PR 标题 Conventional Commits 校验（`pr-title`），以及文档与常驻上下文检查（`docstrata`，跑 `npm run context:check`）。
+- **`ci.yml` 的 PR 门禁只有 5 个作业**：`fmt`、`deps`（`cargo deny` + `zenpie-deps-guard`）、`gateway-zero-c`（以 `CC=/bin/false` 构建核心、宿主与网关库）、`publishable`（4 个公开契约 crate 的 `cargo package`）与 `check-release`（发版脚本 `--self-test`）。
+- **不在 PR 门禁里的作业**：`clippy` 与工作区单测（`test`）只在手动 `workflow_dispatch(release_mode=none)` 时运行；再勾选 `run_e2e=true` 才额外跑三平台 E2E、性能冒烟与 `desktop-smoke`。
+- **发版入口**：`workflow_dispatch` 的 `release_mode=rc|stable`、贴 `release:rc` 标签的 PR，以及带 `[release]` 的 `main` 推送（`cancel-in-progress: false` 防并发）都直接进入 `release-plan`。
+
+作业定义以 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 与 [`.github/workflows/harness.yml`](../../.github/workflows/harness.yml) 为准。
 
 ---
 
 ## 3. 受控正式版与分支 `-rc.N` 预发布流水线
 
-发版编排脚本位于 [`scripts/release/release_plan.py`](../../scripts/release/release_plan.py)、[`scripts/release/cargo_release_build.py`](../../scripts/release/cargo_release_build.py)、[`scripts/release/package.py`](../../scripts/release/package.py)、[`scripts/release/verify_assets.py`](../../scripts/release/verify_assets.py) 与 [`scripts/release/advance_main.py`](../../scripts/release/advance_main.py)：
-
-```text
-正式版：push main (含 [release]) / workflow_dispatch (main, release_mode=stable)
-预发布：同仓 PR 贴 `release:rc` 标签 / workflow_dispatch (任意本仓分支, release_mode=rc)
-  └──▶ Stage 1: release-plan
-         ├─ 校验分支与写权限（正式版锁死 main；PR RC 仅限同仓且校验操作者写权限）
-         ├─ 合并远端 Git Tags + GitHub Releases 仲裁空闲正式基线 SemVer（不自动跨越 1.0.0）
-         ├─ RC 模式为目标基线分配下一个空闲 `-rc.N`（N >= 1），从当前分支 HEAD 构版
-         ├─ 校验非空 CHANGELOG.md，统一改写全部工作区内部 crate 版本
-         └─ 推送版本提交至临时引用 refs/heads/ci/release-<ver>-<run_id>（不动当前分支与 main）
-                │
-                ▼
-       Stage 2: release-build (macOS + Windows) & release-image (Linux amd64 + arm64)
-         ├─ cargo_release_build.py 预热 crates.io，仅对瞬时网络抖动重试，编译错误立败
-         ├─ 打包 macOS (.tar.gz + .dmg) 与 Windows x64/ARM64 (.zip) 单一 zenpie 归档及 .sha256
-         └─ 原生 Runner 构建 linux/amd64 与 linux/arm64 镜像，仅按摘要推送 GHCR
-                │
-                ▼
-       Stage 3: release-publish ──▶ release-image-tags ──▶ docker-latest.yml (仅正式版)
-         ├─ 全部产物与镜像就绪后创建 annotated Git Tag 与 GitHub Release（RC 附带 --prerelease）
-         ├─ 正式版通过 advance_main.py 无强推写回 main；RC 跳过回写并在 PR 下评论发布链接
-         └─ 合成多架构镜像清单挂 ghcr.io/zenappdev/zenpie:v<ver>（仅正式版同步更新 :latest）
-                │
-                ▼
-       Stage 4: release-cleanup (if: always())
-         └─ 删除临时引用 ci/release-<ver>-<run_id> 并移除 PR 的一次性 release:rc 标签
-```
-
+四个阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-cleanup`（`if: always()`）。阶段细节、临时引用 `ci/release-<ver>-<run_id>` 与 `release:rc` 标签清理都在发版脚本里，本文件不复述：脚本见 [`scripts/release/`](../../scripts/release/)，编排回归由 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py) 覆盖。
 ### Docker 多架构镜像（`ghcr.io/zenappdev/zenpie`）
 
 官方镜像由根目录 [`Dockerfile`](../../Dockerfile) 构建（先以 `CC=/bin/false` 断言 `zenpie-gateway` / `zenpie-host` / `zenpie-core` 零 C，再以 `--profile dist --no-default-features` 构建启用 `mimalloc` 的无头 `zenpie`）：
@@ -80,7 +48,7 @@ ZenPie 按平台定位分发对应形态（[ADR-0020](../adr/0020-Unify-desktop-
 | **Windows ARM64**<br>`aarch64-pc-windows-msvc` | 桌面 GUI + CLI/服务 | `zenpie-v<ver>-aarch64-pc-windows-msvc.zip`（附 `.sha256`） | 同上（`windows-11-arm` 原生构建） |
 | **Linux（x64 / ARM64）**<br>`linux/amd64` + `linux/arm64` | 无头远程服务器（`--no-default-features`） | `ghcr.io/zenappdev/zenpie:v<ver>`<br>`ghcr.io/zenappdev/zenpie:latest` | `docker compose pull` / 拉取新版镜像重建容器（容器内默认 `ZENPIE_NO_UPDATE=1` 禁用二进制自覆盖，挂载 `/data` 卷保留配置与密钥） |
 
-- **分阶段代码签名**：未配置外部证书 Secret 时，macOS 采用 `codesign --sign -` ad-hoc 签名、Windows 依赖四重 `.sha256` 校验；配置证书后，`make_dmg.sh` 同一节点无缝切入 Developer ID Hardened Runtime 公证（`wasmi` 无 JIT，无需申请 `com.apple.security.cs.allow-jit`），Windows 切入 Authenticode 签名。
+- **分阶段代码签名**：未配置外部证书 Secret 时，macOS 采用 `codesign --sign -` ad-hoc 签名、Windows 依赖四重 `.sha256` 校验；配置证书后，`make_dmg.sh` 同一节点无缝切入 Developer ID Hardened Runtime 公证（`wasmi` 无 JIT，无需申请 `com.apple.security.cs.allow-jit`）。Windows 归档没有配置代码签名，只靠四重 `.sha256` 校验。
 
 ---
 
