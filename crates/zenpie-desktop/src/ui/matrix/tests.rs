@@ -911,3 +911,38 @@ fn mcp_sources_drawer_renders_sources_and_closes_on_capability_switch() {
             .mcp_sources_drawer_rendered
     );
 }
+
+#[test]
+fn mcp_inspector_renders_discovered_tools_list_offscreen() {
+    let (mut live, _rx) = sample_live_matrix();
+    live.mcp_test_results.insert(
+        "context7".into(),
+        zenpie_api::McpServerTestResult {
+            id: "context7".into(),
+            ok: true,
+            tool_count: Some(2),
+            tools: vec![
+                zenpie_api::McpServerToolInfo {
+                    name: "resolve-library-id".into(),
+                    title: Some("Resolve Library".into()),
+                    description: "Resolve a package name to a Context7 library ID.".into(),
+                },
+                zenpie_api::McpServerToolInfo {
+                    name: "get-library-docs".into(),
+                    title: None,
+                    description: "Fetch up-to-date documentation for a library.".into(),
+                },
+            ],
+            latency_ms: 142,
+            message: None,
+        },
+    );
+    let mut shell = make_shell(PageId::Mcp, live);
+    shell.matrix_search.workbench.inspected_entry_id = Some("context7".into());
+    let mut off =
+        Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+    assert!(!off.snapshot().pixels.is_empty());
+}

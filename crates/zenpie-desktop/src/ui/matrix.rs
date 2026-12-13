@@ -153,6 +153,7 @@ pub(super) struct MatrixWorkbenchState {
     last_inspected_entry_id: Option<String>,
     pending_delete_mcp: Option<String>,
     pending_delete_skill: Option<String>,
+    auto_tested_mcp_servers: BTreeMap<String, bool>,
     skill_md_page: usize,
     external_skills_collapsed: bool,
     paste_sheet: Option<paste_import::PasteImportState>,

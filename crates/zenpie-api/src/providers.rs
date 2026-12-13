@@ -455,6 +455,19 @@ pub struct UpdateMcpServerRequest {
     pub auth_headers: Option<Vec<McpAuthHeaderInput>>,
 }
 
+/// 单个 MCP 服务暴露的工具/接口摘要（随连通性探测结果返回）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerToolInfo {
+    /// 工具原生名称（如 `"search_cloudflare_documentation"`）。
+    pub name: String,
+    /// 可选展示标题。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 工具说明。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
 /// 测试远程 MCP 服务连通性响应（`POST /api/v1/mcp/servers/{id}/test`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpServerTestResult {
@@ -465,6 +478,9 @@ pub struct McpServerTestResult {
     /// 探测到的工具数量（成功且插件支持时有值）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_count: Option<usize>,
+    /// 探测到的工具/接口明细列表（可选；兼容旧版仅返回 `tool_count` 的插件）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<McpServerToolInfo>,
     /// 本次探测耗时（毫秒）。
     #[serde(default)]
     pub latency_ms: u64,
