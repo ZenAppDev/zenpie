@@ -1,19 +1,21 @@
-//! MCP 黄页 `480px` 密钥与分配引导弹窗（掩码输入框 + `去官网获取密钥 ↗` + AI 工具勾选胶囊）。
+//! MCP 市场 `520px` 密钥与分配引导页内浮动抽屉（掩码输入框 + `去官网获取密钥 ↗` + AI 工具勾选胶囊）。
 
 use std::collections::BTreeMap;
 
-use cpui::{Side, Ui};
+use cpui::{Key, Ui};
 use zenpie_api::mcp_registry as mcp;
 
 use super::WorkbenchProps;
-use super::mcp_directory::{MCP_GUIDED_SHEET_KEY, McpDirectoryState, McpHubOp};
+use super::mcp_directory::{McpDirectoryState, McpHubOp};
 use crate::hub::Request;
 use crate::matrix::catalog::resolve_header_console_url;
 use crate::tokens::type_scale;
 use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, label, mono_text, tonal_section, weight,
+    c, drawer_header_bar, floating_page_drawer, hairline_h, label, mono_text, scroll_column,
+    tonal_section, weight,
 };
 use crate::ui::hub_drawer::{HubStream, open_external_url};
+use crate::ui::motion::motion_for;
 
 impl McpDirectoryState {
     pub(super) fn dispatch_confirm(
@@ -37,11 +39,13 @@ impl McpDirectoryState {
     }
 
     pub(super) fn render_guided_sheet(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
-        if ui.dialog_dismissed(MCP_GUIDED_SHEET_KEY) {
-            self.guided = None;
-            return;
-        }
-        if self.guided.is_none() {
+        let is_open = self.guided.is_some();
+        let progress = ui.animate_with(
+            "mcp-guided-setup-drawer",
+            if is_open { 1.0 } else { 0.0 },
+            motion_for(props.reduce_motion, 0.18),
+        );
+        if !is_open || progress <= 0.0 {
             return;
         }
 
@@ -53,174 +57,180 @@ impl McpDirectoryState {
             .map(|g| format!("添加 {} · 填写密钥与分配", g.preview.listing.title))
             .unwrap_or_default();
 
+        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_now = false;
         let mut submit_now = false;
         let mut next_ep_idx: Option<usize> = None;
 
-        ui.sheet(MCP_GUIDED_SHEET_KEY)
-            .title(&title)
-            .side(Side::Right)
-            .size(480.0)
-            .children(|ui| {
-                let Some(guided) = self.guided.as_mut() else {
-                    return;
-                };
-                let preview = &guided.preview;
-                let has_ep = guided.endpoint_idx < preview.endpoints.len();
+        let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+            if drawer_header_bar(ui, p, &title, None).clicked() {
+                close_now = true;
+            }
+            let Some(guided) = self.guided.as_mut() else {
+                return;
+            };
+            let preview = &guided.preview;
+            let has_ep = guided.endpoint_idx < preview.endpoints.len();
 
-                ui.column().fill().gap(12.0).children(|ui| {
-                    bounded_scroll_box(ui, 520.0).gap(12.0).children(|ui| {
+            scroll_column(ui)
+                .px(20.0)
+                .py(16.0)
+                .gap(12.0)
+                .children(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        &preview.listing.description,
+                    );
+
+                    if preview.endpoints.len() > 1 {
+                        ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+                            for (idx, ep) in preview.endpoints.iter().enumerate() {
+                                let active = idx == guided.endpoint_idx;
+                                let btn = ui.button(&ep.host);
+                                let clicked = if active {
+                                    btn.primary().clicked()
+                                } else {
+                                    btn.outline().clicked()
+                                };
+                                if clicked && idx != guided.endpoint_idx {
+                                    next_ep_idx = Some(idx);
+                                }
+                            }
+                        });
+                    }
+
+                    if let Some(ep) = preview.endpoints.get(guided.endpoint_idx) {
+                        tonal_section(ui, p).p(10.0).gap(4.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                "即将授权连接的远程地址",
+                            );
+                            mono_text(ui, p.text_primary, &ep.url).truncate();
+                        });
+
+                        for field in &ep.headers {
+                            let console_url = resolve_header_console_url(
+                                &props.mcp_curated_meta,
+                                None,
+                                &preview.listing.name,
+                                &ep.host,
+                                field,
+                            );
+                            ui.column().w_fill().gap(6.0).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(8.0)
+                                    .children(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::BODY,
+                                            p.text_primary,
+                                            format!(
+                                                "{}（{}）",
+                                                field.name,
+                                                if field.required { "必填" } else { "选填" }
+                                            ),
+                                        )
+                                        .font_weight(weight(600));
+                                        if let Some(href) = console_url
+                                            && ui.button("去官网获取密钥 ↗").ghost().clicked()
+                                        {
+                                            open_external_url(&href);
+                                        }
+                                    });
+                                if !field.description.trim().is_empty() {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        &field.description,
+                                    );
+                                }
+                                let val =
+                                    guided.secret_values.entry(field.name.clone()).or_default();
+                                ui.text_input(val).password().revealable().placeholder(
+                                    if field.required {
+                                        "必填密钥（自动加密存储）"
+                                    } else {
+                                        "选填密钥（留空则免密钥连接）"
+                                    },
+                                );
+                            });
+                        }
+                    }
+
+                    let active_cols: Vec<_> = props
+                        .agent_columns
+                        .iter()
+                        .filter(|c| !c.stale_uninstalled)
+                        .collect();
+                    if !active_cols.is_empty() {
+                        hairline_h(ui, p);
                         label(
                             ui,
                             type_scale::SUB,
-                            p.text_secondary,
-                            &preview.listing.description,
+                            p.text_primary,
+                            "启用到哪些 AI 工具（不选则默认全部可用）",
                         );
-
-                        if preview.endpoints.len() > 1 {
-                            ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
-                                for (idx, ep) in preview.endpoints.iter().enumerate() {
-                                    let active = idx == guided.endpoint_idx;
-                                    let btn = ui.button(&ep.host);
-                                    let clicked = if active {
-                                        btn.primary().clicked()
-                                    } else {
-                                        btn.outline().clicked()
-                                    };
-                                    if clicked && idx != guided.endpoint_idx {
-                                        next_ep_idx = Some(idx);
-                                    }
+                        ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+                            for col in active_cols {
+                                let is_on = guided.selected_agents.contains(&col.id);
+                                if super::inspector::render_agent_toggle_chip(ui, p, &col.id, is_on)
+                                    && !guided.selected_agents.remove(&col.id)
+                                {
+                                    guided.selected_agents.insert(col.id.clone());
                                 }
-                            });
-                        }
-
-                        if let Some(ep) = preview.endpoints.get(guided.endpoint_idx) {
-                            tonal_section(ui, p).p(10.0).gap(4.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    p.text_tertiary,
-                                    "即将授权连接的远程地址",
-                                );
-                                mono_text(ui, p.text_primary, &ep.url).truncate();
-                            });
-
-                            for field in &ep.headers {
-                                let console_url = resolve_header_console_url(
-                                    &props.mcp_curated_meta,
-                                    None,
-                                    &preview.listing.name,
-                                    &ep.host,
-                                    field,
-                                );
-                                ui.column().w_fill().gap(6.0).children(|ui| {
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(8.0)
-                                        .children(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::BODY,
-                                                p.text_primary,
-                                                format!(
-                                                    "{}（{}）",
-                                                    field.name,
-                                                    if field.required {
-                                                        "必填"
-                                                    } else {
-                                                        "选填"
-                                                    }
-                                                ),
-                                            )
-                                            .font_weight(weight(600));
-                                            if let Some(href) = console_url
-                                                && ui.button("去官网获取密钥 ↗").ghost().clicked()
-                                            {
-                                                open_external_url(&href);
-                                            }
-                                        });
-                                    if !field.description.trim().is_empty() {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            &field.description,
-                                        );
-                                    }
-                                    let val =
-                                        guided.secret_values.entry(field.name.clone()).or_default();
-                                    ui.text_input(val).password().revealable().placeholder(
-                                        if field.required {
-                                            "必填密钥（自动加密存储）"
-                                        } else {
-                                            "选填密钥（留空则免密钥连接）"
-                                        },
-                                    );
-                                });
                             }
-                        }
+                        });
+                    }
 
-                        let active_cols: Vec<_> = props
-                            .agent_columns
-                            .iter()
-                            .filter(|c| !c.stale_uninstalled)
-                            .collect();
-                        if !active_cols.is_empty() {
-                            hairline_h(ui, p);
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                "启用到哪些 AI 工具（不选则默认全部可用）",
-                            );
-                            ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
-                                for col in active_cols {
-                                    let is_on = guided.selected_agents.contains(&col.id);
-                                    if super::inspector::render_agent_toggle_chip(
-                                        ui, p, &col.id, is_on,
-                                    ) && !guided.selected_agents.remove(&col.id)
-                                    {
-                                        guided.selected_agents.insert(col.id.clone());
-                                    }
-                                }
+                    if let Some(err) = &self.error {
+                        ui.row()
+                            .w_fill()
+                            .p(10.0)
+                            .rounded(8.0)
+                            .bg(c(p.error_soft))
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.error, err);
                             });
-                        }
-
-                        if let Some(err) = &self.error {
-                            ui.row()
-                                .w_fill()
-                                .p(10.0)
-                                .rounded(8.0)
-                                .bg(c(p.error_soft))
-                                .children(|ui| {
-                                    label(ui, type_scale::SUB, p.error, err);
-                                });
-                        }
-                    });
-
-                    ui.spacer();
-                    hairline_h(ui, p);
-                    ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                        if ui.button("取消").ghost().clicked() {
-                            close_now = true;
-                        }
-                        if ui
-                            .button(if busy {
-                                "正在连接验证…"
-                            } else {
-                                "确认并添加"
-                            })
-                            .primary()
-                            .disabled(busy || !has_ep)
-                            .clicked()
-                        {
-                            submit_now = true;
-                        }
-                    });
+                    }
                 });
-            });
+
+            hairline_h(ui, p);
+            ui.row()
+                .w_fill()
+                .px(20.0)
+                .py(12.0)
+                .justify_end()
+                .gap(8.0)
+                .children(|ui| {
+                    if ui.button("取消").ghost().clicked() {
+                        close_now = true;
+                    }
+                    if ui
+                        .button(if busy {
+                            "正在连接验证…"
+                        } else {
+                            "确认并添加"
+                        })
+                        .primary()
+                        .disabled(busy || !has_ep)
+                        .clicked()
+                    {
+                        submit_now = true;
+                    }
+                });
+        });
+
+        if !props.key_sheet_open && ui.take_key(Key::Escape) {
+            close_now = true;
+        }
 
         if let Some(idx) = next_ep_idx
             && let Some(guided) = &mut self.guided
@@ -237,7 +247,6 @@ impl McpDirectoryState {
 
         if close_now {
             self.guided = None;
-            ui.close_dialog(MCP_GUIDED_SHEET_KEY);
         } else if submit_now {
             self.submit_guided_setup(ui, props);
         }

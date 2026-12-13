@@ -226,6 +226,7 @@ enum Row1Action {
 impl ShellView {
     /// 打开指定已安装插件的 `520px` 右侧滑出详情抽屉，并统一触发声明式界面与密钥池刷新。
     pub fn open_plugin_inspector(&mut self, plugin_id: String) {
+        self.clear_plugin_sources_drawer();
         self.inspected_plugin_id = Some(plugin_id.clone());
         if let Some(live) = &self.live
             && !live.plugin_ui_loading.contains(&plugin_id)
@@ -690,7 +691,7 @@ impl ShellView {
                 }
             }
 
-            // In-page floating 520px plugin inspector drawer (overlaps page without squeezing)
+            // In-page floating 520px plugin drawers (overlap page without squeezing)
             let current_inspected_row = self.inspected_plugin_id().and_then(|id| {
                 self.live
                     .as_ref()
@@ -699,10 +700,10 @@ impl ShellView {
                     .cloned()
             });
             self.render_plugin_inspector_slide_over(ui, current_inspected_row);
+            self.render_plugin_sources_drawer(ui, &tx_clone);
         });
 
-        // Sources sheet and native modals
-        self.render_plugin_sources_drawer(ui, &tx_clone);
+        // Native modals
         let approval_opt = self.live.as_ref().and_then(|l| l.approval.clone());
         let pending_remove_opt = self.live.as_ref().and_then(|l| l.pending_remove.clone());
         if let Some(modal) = approval_opt.as_ref() {

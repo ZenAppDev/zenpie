@@ -40,8 +40,6 @@ use crate::pages::Status;
 use crate::session::{Command, WorkspaceTarget};
 use crate::tokens::{Palette, size, type_scale};
 
-pub(super) const PASTE_IMPORT_SHEET_KEY: &str = "matrix-paste-import-sheet";
-
 /// 页内顶部主切换页签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum MatrixPageTab {
@@ -191,7 +189,8 @@ impl MatrixWorkbenchState {
             self.pending_delete_skill = None;
             self.paste_sheet = None;
             self.mcp_sources_open = false;
-            ui.close_dialog(PASTE_IMPORT_SHEET_KEY);
+            self.mcp_directory.guided = None;
+            self.skills_directory.modal = None;
         }
         self.last_capability = Some(props.capability);
 
@@ -300,6 +299,8 @@ impl MatrixWorkbenchState {
     pub(super) fn open_mcp_sources_drawer(&mut self) {
         self.mcp_sources_open = true;
         self.close_inspector();
+        self.paste_sheet = None;
+        self.mcp_directory.guided = None;
         self.bulk_popover_col = None;
     }
 
@@ -307,15 +308,13 @@ impl MatrixWorkbenchState {
         self.mcp_sources_open = false;
     }
 
-    pub(super) fn close_paste_sheet(&mut self, ui: &mut Ui<'_>) {
-        if self.paste_sheet.take().is_some() {
-            ui.close_dialog(PASTE_IMPORT_SHEET_KEY);
-        }
+    pub(super) fn close_paste_sheet(&mut self, _ui: &mut Ui<'_>) {
+        self.paste_sheet = None;
     }
 
     pub(super) fn open_paste_sheet(
         &mut self,
-        ui: &mut Ui<'_>,
+        _ui: &mut Ui<'_>,
         props: &WorkbenchProps,
         prefill: Option<String>,
     ) {
@@ -333,8 +332,10 @@ impl MatrixWorkbenchState {
             prefill,
         ));
         self.bulk_popover_col = None;
+        self.close_inspector();
         self.mcp_sources_open = false;
-        ui.open_dialog(PASTE_IMPORT_SHEET_KEY);
+        self.mcp_directory.guided = None;
+        self.skills_directory.modal = None;
     }
 
     pub(super) fn jump_to_assigned_entry(
@@ -345,7 +346,8 @@ impl MatrixWorkbenchState {
     ) {
         self.set_active_tab(cap, MatrixPageTab::Assigned);
         self.paste_sheet = None;
-        ui.close_dialog(PASTE_IMPORT_SHEET_KEY);
+        self.mcp_directory.guided = None;
+        self.skills_directory.modal = None;
         self.open_inspector(ui, entry_id);
     }
 
@@ -481,9 +483,18 @@ impl MatrixWorkbenchState {
                 });
             });
 
+            if let Some(prefill) = open_paste_req {
+                self.open_paste_sheet(ui, props, prefill);
+            }
+
             // Unified 520px in-page floating drawers (overlay page without squeezing)
             self.render_inspector_sheet(ui, props, &mut effects);
             self.render_mcp_sources_sheet(ui, props, &mut effects);
+            self.render_paste_import_sheet(ui, props, &mut effects);
+            match cap {
+                Capability::Mcp => self.mcp_directory.render_guided_sheet(ui, props),
+                Capability::Skills => self.skills_directory.render_repo_sheet(ui, props),
+            }
         });
 
         if trigger_refresh {
@@ -501,13 +512,6 @@ impl MatrixWorkbenchState {
             self.skills_directory.initialized = true;
             self.skills_directory.start_search(ui, props, false);
         }
-
-        if let Some(prefill) = open_paste_req {
-            self.open_paste_sheet(ui, props, prefill);
-        }
-
-        // 520px Paste-Import / Manual-Add sheet
-        self.render_paste_import_sheet(ui, props, &mut effects);
 
         effects
     }

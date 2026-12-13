@@ -7,7 +7,7 @@ use zenpie_api::{
 };
 
 use super::remote_peers::{PeerFormState, render_peer_sheet};
-use super::sheets_sync::{SyncSheetsState, render_sync_sheets};
+use super::sheets_sync::{SyncDrawerCtx, SyncSheetsState, render_sync_sheets};
 use super::{truncate_preview, truncating_mono_chip};
 use crate::pages::Status;
 use crate::session::Command;
@@ -34,19 +34,49 @@ impl ShellView {
     pub(super) fn live_sync_settings_page(&mut self, ui: &mut Ui<'_>, title: &str, subtitle: &str) {
         let p = self.palette;
         let tx = self.live.as_ref().map(|l| l.tx.clone());
+        let reduce_motion = self.reduce_motion();
+        let allow_escape = !self.palette_open
+            && !self.remote_sheet_open
+            && !self.models_ui.key_sheets.has_open_sheet();
         let mut state: SyncPageState =
             ui.local_mut(SYNC_PAGE_STATE_KEY, SyncPageState::default, std::mem::take);
+        let had_sync_open = state.sheets.any_open();
+        let had_peer_open = state.peer_sheet.open;
 
-        padded_page(ui).gap(16.0).children(|ui| {
-            page_header_bar(ui, &p, title, Some(subtitle), |_| {});
-            scroll_column(ui).gap(16.0).children(|ui| {
-                self.settings_sync_card(ui, &mut state.sheets, &mut state.reveal_generated_key);
-                self.settings_federation_card(ui, &mut state.peer_sheet);
+        ui.column().fill().overflow_hidden().children(|ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
+                page_header_bar(ui, &p, title, Some(subtitle), |_| {});
+                scroll_column(ui).gap(16.0).children(|ui| {
+                    self.settings_sync_card(ui, &mut state.sheets, &mut state.reveal_generated_key);
+                    self.settings_federation_card(ui, &mut state.peer_sheet);
+                });
             });
-        });
 
-        render_sync_sheets(ui, &p, &mut state.sheets, tx.as_ref());
-        render_peer_sheet(ui, &p, &mut state.peer_sheet, tx.as_ref());
+            if !had_sync_open && state.sheets.any_open() {
+                state.peer_sheet.open = false;
+            } else if !had_peer_open && state.peer_sheet.open {
+                state.sheets.close_all();
+            }
+
+            render_sync_sheets(
+                ui,
+                &p,
+                &mut state.sheets,
+                SyncDrawerCtx {
+                    tx: tx.as_ref(),
+                    reduce_motion,
+                    allow_escape,
+                },
+            );
+            render_peer_sheet(
+                ui,
+                &p,
+                &mut state.peer_sheet,
+                tx.as_ref(),
+                reduce_motion,
+                allow_escape,
+            );
+        });
 
         ui.local_mut(SYNC_PAGE_STATE_KEY, SyncPageState::default, |slot| {
             *slot = state;

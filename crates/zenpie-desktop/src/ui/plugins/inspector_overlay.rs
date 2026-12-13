@@ -155,7 +155,12 @@ impl ShellView {
             self.push_toast(msg, is_error);
         }
 
-        if is_open && !self.palette_open && !self.remote_sheet_open && ui.take_key(Key::Escape) {
+        if is_open
+            && !self.palette_open
+            && !self.remote_sheet_open
+            && !self.models_ui.key_sheets.has_open_sheet()
+            && ui.take_key(Key::Escape)
+        {
             close_requested = true;
         }
 

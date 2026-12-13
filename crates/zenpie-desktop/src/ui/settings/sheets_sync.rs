@@ -1,8 +1,8 @@
-//! 多设备同步右侧表单抽屉（仓库配置 / 离线导入导出快照 / 冲突完整对比裁决弹窗）。
+//! 多设备同步右侧页内浮动抽屉（仓库配置 / 离线导入导出快照 / 冲突完整对比裁决）。
 
 use std::time::Duration;
 
-use cpui::{Scrollbar, Ui};
+use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -14,14 +14,14 @@ use zenpie_x::sync::{format_github_owner_repo, parse_github_owner_repo};
 
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{c, hairline_h, label, mono_text};
-
-pub(super) const SYNC_CONFIG_SHEET_KEY: &str = "settings-sync-config-sheet";
-pub(super) const SYNC_SNAPSHOT_SHEET_KEY: &str = "settings-sync-snapshot-sheet";
-pub(super) const SYNC_CONFLICT_SHEET_KEY: &str = "settings-sync-conflict-sheet";
+use crate::ui::components::{
+    c, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_text, scroll_column,
+};
+use crate::ui::motion::motion_for;
 
 #[derive(Debug, Default)]
 pub(super) struct SyncConfigFormState {
+    pub(super) open: bool,
     pub(super) base: SyncConfigDto,
     pub(super) github_owner: String,
     pub(super) github_repo: String,
@@ -42,6 +42,7 @@ pub(super) struct SyncConfigFormState {
 
 #[derive(Debug, Default)]
 pub(super) struct SyncSnapshotFormState {
+    pub(super) open: bool,
     pub(super) include_secrets: bool,
     pub(super) payload: String,
     pub(super) busy: bool,
@@ -65,7 +66,18 @@ pub(super) struct SyncSheetsState {
 }
 
 impl SyncSheetsState {
-    pub(super) fn open_config(&mut self, ui: &mut Ui<'_>, base: SyncConfigDto, focus_key: bool) {
+    pub(super) fn close_all(&mut self) {
+        self.config.open = false;
+        self.snapshot.open = false;
+        self.conflict.item = None;
+    }
+
+    pub(super) fn any_open(&self) -> bool {
+        self.config.open || self.snapshot.open || self.conflict.item.is_some()
+    }
+
+    pub(super) fn open_config(&mut self, _ui: &mut Ui<'_>, base: SyncConfigDto, focus_key: bool) {
+        self.close_all();
         let (github_owner, github_repo) =
             if !base.github_owner.trim().is_empty() || !base.github_repo.trim().is_empty() {
                 (base.github_owner.clone(), base.github_repo.clone())
@@ -82,6 +94,7 @@ impl SyncSheetsState {
         let conflict_policy = base.conflict_policy;
         let device_name = base.device_name.clone();
         self.config = SyncConfigFormState {
+            open: true,
             base,
             github_owner,
             github_repo,
@@ -99,37 +112,54 @@ impl SyncSheetsState {
             pending_test: None,
             error: None,
         };
-        ui.open_dialog(SYNC_CONFIG_SHEET_KEY);
     }
 
-    pub(super) fn open_snapshot(&mut self, ui: &mut Ui<'_>) {
-        self.snapshot = SyncSnapshotFormState::default();
-        ui.open_dialog(SYNC_SNAPSHOT_SHEET_KEY);
+    pub(super) fn open_snapshot(&mut self, _ui: &mut Ui<'_>) {
+        self.close_all();
+        self.snapshot = SyncSnapshotFormState {
+            open: true,
+            ..Default::default()
+        };
     }
 
-    pub(super) fn open_conflict(&mut self, ui: &mut Ui<'_>, item: SyncConflictItem) {
+    pub(super) fn open_conflict(&mut self, _ui: &mut Ui<'_>, item: SyncConflictItem) {
+        self.close_all();
         self.conflict.item = Some(item);
-        ui.open_dialog(SYNC_CONFLICT_SHEET_KEY);
     }
+}
+
+pub(super) struct SyncDrawerCtx<'a> {
+    pub(super) tx: Option<&'a UnboundedSender<Command>>,
+    pub(super) reduce_motion: bool,
+    pub(super) allow_escape: bool,
 }
 
 pub(super) fn render_sync_sheets(
     ui: &mut Ui<'_>,
     p: &Palette,
     sheets: &mut SyncSheetsState,
-    tx: Option<&UnboundedSender<Command>>,
+    ctx: SyncDrawerCtx<'_>,
 ) {
-    render_sync_config_sheet(ui, p, &mut sheets.config, tx);
-    render_sync_snapshot_sheet(ui, p, &mut sheets.snapshot, tx);
-    render_sync_conflict_sheet(ui, p, &mut sheets.conflict, tx);
+    render_sync_config_sheet(ui, p, &mut sheets.config, &ctx);
+    render_sync_snapshot_sheet(ui, p, &mut sheets.snapshot, &ctx);
+    render_sync_conflict_sheet(ui, p, &mut sheets.conflict, &ctx);
 }
 
 fn render_sync_config_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
     state: &mut SyncConfigFormState,
-    tx: Option<&UnboundedSender<Command>>,
+    ctx: &SyncDrawerCtx<'_>,
 ) {
+    let progress = ui.animate_with(
+        "settings-sync-config-drawer",
+        if state.open { 1.0 } else { 0.0 },
+        motion_for(ctx.reduce_motion, 0.18),
+    );
+    if !state.open || progress <= 0.0 {
+        return;
+    }
+
     // 非阻塞轮询连接测试结果
     if let Some(rx) = &mut state.pending_test {
         match rx.try_recv() {
@@ -166,20 +196,20 @@ fn render_sync_config_sheet(
     }
 
     let has_remote = !state.base.remote_url.trim().is_empty();
-
+    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut test_clicked = false;
     let mut submit_cfg: Option<SyncConfigDto> = None;
 
-    ui.sheet(SYNC_CONFIG_SHEET_KEY)
-        .title("配置 GitHub 私有同步仓库")
-        .size(540.0)
-        .children(|ui| {
-            ui.scroll()
-                .fill()
-                .scrollbar(Scrollbar::Never)
-                .children(|ui| {
-                    ui.column().w_fill().gap(14.0).p(4.0).children(|ui| {
+    let _ = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
+        if drawer_header_bar(ui, p, "配置 GitHub 私有同步仓库", None).clicked() {
+            close_now = true;
+        }
+        scroll_column(ui)
+            .px(20.0)
+            .py(16.0)
+            .gap(14.0)
+            .children(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -349,58 +379,67 @@ fn render_sync_config_sheet(
                                 },
                             );
                         });
-                    });
                 });
 
-            ui.row()
-                .w_fill()
-                .pt(8.0)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .children(|ui| {
-                    ui.row().items_center().gap(6.0).children(|ui| {
-                        if ui
-                            .button(if state.testing { "测试中…" } else { "测试连接" })
-                            .outline()
-                            .disabled(state.testing)
-                            .clicked()
-                        {
-                            test_clicked = true;
-                        }
-                        if has_remote && ui.button("断开同步仓库").danger().clicked() {
-                            let mut next = state.base.clone();
-                            next.enabled = false;
-                            next.remote_url.clear();
-                            next.github_owner.clear();
-                            next.github_repo.clear();
-                            next.sync_key_phrase = None;
-                            next.generate_sync_key = false;
-                            next.git_token = None;
-                            next.clear_git_token = false;
-                            submit_cfg = Some(next);
-                            close_now = true;
-                        }
-                    });
+        hairline_h(ui, p);
+        ui.row()
+            .w_fill()
+            .px(20.0)
+            .py(12.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .children(|ui| {
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    if ui
+                        .button(if state.testing {
+                            "测试中…"
+                        } else {
+                            "测试连接"
+                        })
+                        .outline()
+                        .disabled(state.testing)
+                        .clicked()
+                    {
+                        test_clicked = true;
+                    }
+                    if has_remote && ui.button("断开同步仓库").danger().clicked() {
+                        let mut next = state.base.clone();
+                        next.enabled = false;
+                        next.remote_url.clear();
+                        next.github_owner.clear();
+                        next.github_repo.clear();
+                        next.sync_key_phrase = None;
+                        next.generate_sync_key = false;
+                        next.git_token = None;
+                        next.clear_git_token = false;
+                        submit_cfg = Some(next);
+                        close_now = true;
+                    }
+                });
 
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("取消").ghost().clicked() {
-                            close_now = true;
-                        }
-                        if ui.button("保存配置").primary().clicked() {
-                            match build_sync_config(state) {
-                                Ok(next) => {
-                                    submit_cfg = Some(next);
-                                    close_now = true;
-                                }
-                                Err(err) => {
-                                    state.error = Some(err);
-                                }
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    if ui.button("取消").ghost().clicked() {
+                        close_now = true;
+                    }
+                    if ui.button("保存配置").primary().clicked() {
+                        match build_sync_config(state) {
+                            Ok(next) => {
+                                submit_cfg = Some(next);
+                                close_now = true;
+                            }
+                            Err(err) => {
+                                state.error = Some(err);
                             }
                         }
-                    });
+                    }
                 });
-        });
+            });
+    });
+
+    if ctx.allow_escape && ui.take_key(Key::Escape) {
+        close_now = true;
+    }
 
     if test_clicked {
         state.error = None;
@@ -414,7 +453,7 @@ fn render_sync_config_sheet(
         };
         if owner.is_empty() || repo.is_empty() {
             state.error = Some("请先填写 GitHub 用户名和私有仓库名".into());
-        } else if let Some(sender) = tx {
+        } else if let Some(sender) = ctx.tx {
             let token_in = state.git_token.trim().to_string();
             let req = SyncTestRequest {
                 github_owner: owner,
@@ -443,14 +482,12 @@ fn render_sync_config_sheet(
     }
 
     if let Some(cfg) = submit_cfg
-        && let Some(sender) = tx
+        && let Some(sender) = ctx.tx
     {
         let _ = sender.send(Command::SyncUpdateConfig(cfg));
     }
     if close_now {
-        ui.close_dialog(SYNC_CONFIG_SHEET_KEY);
-    }
-    if ui.dialog_dismissed(SYNC_CONFIG_SHEET_KEY) {
+        state.open = false;
         state.error = None;
         state.test_msg = None;
         state.pending_test = None;
@@ -522,8 +559,17 @@ fn render_sync_snapshot_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
     state: &mut SyncSnapshotFormState,
-    tx: Option<&UnboundedSender<Command>>,
+    ctx: &SyncDrawerCtx<'_>,
 ) {
+    let progress = ui.animate_with(
+        "settings-sync-snapshot-drawer",
+        if state.open { 1.0 } else { 0.0 },
+        motion_for(ctx.reduce_motion, 0.18),
+    );
+    if !state.open || progress <= 0.0 {
+        return;
+    }
+
     // 非阻塞轮询异步 oneshot 响应（仅在导出/导入执行中请求短暂重绘，空闲零开销）。
     if let Some(rx) = &mut state.pending_export {
         match rx.try_recv() {
@@ -573,18 +619,23 @@ fn render_sync_snapshot_sheet(
         }
     }
 
+    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut export_clicked = false;
     let mut import_clicked = false;
     let mut copy_clicked = false;
 
-    ui.sheet(SYNC_SNAPSHOT_SHEET_KEY)
-        .title("离线配置导入 / 导出")
-        .size(620.0)
-        .children(|ui| {
-            let has_payload = !state.payload.trim().is_empty();
+    let _ = floating_page_drawer_sized(ui, p, 620.0, slide_offset, progress, |ui| {
+        if drawer_header_bar(ui, p, "离线配置导入 / 导出", None).clicked() {
+            close_now = true;
+        }
+        let has_payload = !state.payload.trim().is_empty();
 
-            ui.column().fill().gap(12.0).p(4.0).children(|ui| {
+        scroll_column(ui)
+            .px(20.0)
+            .py(16.0)
+            .gap(12.0)
+            .children(|ui| {
                 label(
                     ui,
                     type_scale::SUB,
@@ -612,46 +663,60 @@ fn render_sync_snapshot_sheet(
                     .mono()
                     .h(320.0)
                     .w_fill();
-
-                ui.row()
-                    .w_fill()
-                    .pt(4.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row().items_center().gap(6.0).children(|ui| {
-                            if ui
-                                .button(if state.busy { "处理中…" } else { "导出配置" })
-                                .outline()
-                                .disabled(state.busy)
-                                .clicked()
-                            {
-                                export_clicked = true;
-                            }
-                            if has_payload
-                                && ui.button("复制 JSON").icon(IconName::Copy).ghost().clicked()
-                            {
-                                copy_clicked = true;
-                            }
-                        });
-
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            if ui.button("关闭").ghost().clicked() {
-                                close_now = true;
-                            }
-                            if ui
-                                .button("导入配置")
-                                .primary()
-                                .disabled(state.busy || !has_payload)
-                                .clicked()
-                            {
-                                import_clicked = true;
-                            }
-                        });
-                    });
             });
-        });
+
+        hairline_h(ui, p);
+        ui.row()
+            .w_fill()
+            .px(20.0)
+            .py(12.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .children(|ui| {
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    if ui
+                        .button(if state.busy {
+                            "处理中…"
+                        } else {
+                            "导出配置"
+                        })
+                        .outline()
+                        .disabled(state.busy)
+                        .clicked()
+                    {
+                        export_clicked = true;
+                    }
+                    if has_payload
+                        && ui
+                            .button("复制 JSON")
+                            .icon(IconName::Copy)
+                            .ghost()
+                            .clicked()
+                    {
+                        copy_clicked = true;
+                    }
+                });
+
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    if ui.button("关闭").ghost().clicked() {
+                        close_now = true;
+                    }
+                    if ui
+                        .button("导入配置")
+                        .primary()
+                        .disabled(state.busy || !has_payload)
+                        .clicked()
+                    {
+                        import_clicked = true;
+                    }
+                });
+            });
+    });
+
+    if ctx.allow_escape && ui.take_key(Key::Escape) {
+        close_now = true;
+    }
 
     if copy_clicked {
         ui.copy_text(&state.payload);
@@ -660,7 +725,7 @@ fn render_sync_snapshot_sheet(
     if export_clicked {
         state.error = None;
         state.status_msg = None;
-        if let Some(sender) = tx {
+        if let Some(sender) = ctx.tx {
             let (reply, rx) = oneshot::channel();
             if sender
                 .send(Command::SyncExportSnapshot {
@@ -683,7 +748,7 @@ fn render_sync_snapshot_sheet(
         let json = state.payload.trim().to_string();
         if json.is_empty() {
             state.error = Some("请先粘贴配置 JSON 再执行导入".into());
-        } else if let Some(sender) = tx {
+        } else if let Some(sender) = ctx.tx {
             state.error = None;
             state.status_msg = None;
             let (reply, rx) = oneshot::channel();
@@ -702,9 +767,7 @@ fn render_sync_snapshot_sheet(
         }
     }
     if close_now {
-        ui.close_dialog(SYNC_SNAPSHOT_SHEET_KEY);
-    }
-    if ui.dialog_dismissed(SYNC_SNAPSHOT_SHEET_KEY) {
+        state.open = false;
         state.pending_export = None;
         state.pending_import = None;
         state.busy = false;
@@ -715,19 +778,35 @@ fn render_sync_conflict_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
     state: &mut SyncConflictModalState,
-    tx: Option<&UnboundedSender<Command>>,
+    ctx: &SyncDrawerCtx<'_>,
 ) {
+    let progress = ui.animate_with(
+        "settings-sync-conflict-drawer",
+        if state.item.is_some() { 1.0 } else { 0.0 },
+        motion_for(ctx.reduce_motion, 0.18),
+    );
     let Some(item) = state.item.clone() else {
         return;
     };
+    if progress <= 0.0 {
+        return;
+    }
+
+    let slide_offset = 24.0 * (1.0 - progress);
     let mut resolve_choice: Option<SyncResolutionChoice> = None;
     let mut close_now = false;
 
-    ui.sheet(SYNC_CONFLICT_SHEET_KEY)
-        .title("配置冲突完整对比")
-        .size(680.0)
-        .children(|ui| {
-            ui.column().fill().gap(12.0).p(4.0).children(|ui| {
+    let _ = floating_page_drawer_sized(ui, p, 680.0, slide_offset, progress, |ui| {
+        if drawer_header_bar(ui, p, "配置冲突完整对比", None).clicked() {
+            close_now = true;
+        }
+        ui.column()
+            .w_fill()
+            .px(20.0)
+            .pt(14.0)
+            .pb(10.0)
+            .gap(4.0)
+            .children(|ui| {
                 mono_text(ui, p.text_primary, &item.path);
                 label(
                     ui,
@@ -743,81 +822,83 @@ fn render_sync_conflict_sheet(
                             .map_or("—", |h| &h[..h.len().min(8)]),
                     ),
                 );
-                hairline_h(ui, p);
+            });
+        hairline_h(ui, p);
 
-                ui.scroll()
-                    .fill()
-                    .scrollbar(Scrollbar::Never)
+        scroll_column(ui).px(20.0).py(14.0).children(|ui| {
+            ui.row().w_fill().gap(10.0).children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .p(10.0)
+                    .gap(6.0)
+                    .rounded(size::CARD_RADIUS)
+                    .bg(c(p.surface_container_high))
                     .children(|ui| {
-                        ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column()
-                                .w_fill()
-                                .p(10.0)
-                                .gap(6.0)
-                                .rounded(size::CARD_RADIUS)
-                                .bg(c(p.surface_container_high))
-                                .children(|ui| {
-                                    label(ui, type_scale::SUB, p.text_secondary, "本机版本内容");
-                                    mono_text(
-                                        ui,
-                                        p.text_primary,
-                                        if item.local_preview.trim().is_empty() {
-                                            "（本机版本已删除或为空）"
-                                        } else {
-                                            item.local_preview.as_str()
-                                        },
-                                    )
-                                    .selectable();
-                                });
-
-                            ui.column()
-                                .w_fill()
-                                .p(10.0)
-                                .gap(6.0)
-                                .rounded(size::CARD_RADIUS)
-                                .bg(c(p.surface_container_high))
-                                .children(|ui| {
-                                    label(ui, type_scale::SUB, p.text_secondary, "远程版本内容");
-                                    mono_text(
-                                        ui,
-                                        p.text_primary,
-                                        if item.remote_preview.trim().is_empty() {
-                                            "（远程版本已删除或为空）"
-                                        } else {
-                                            item.remote_preview.as_str()
-                                        },
-                                    )
-                                    .selectable();
-                                });
-                        });
+                        label(ui, type_scale::SUB, p.text_secondary, "本机版本内容");
+                        mono_text(
+                            ui,
+                            p.text_primary,
+                            if item.local_preview.trim().is_empty() {
+                                "（本机版本已删除或为空）"
+                            } else {
+                                item.local_preview.as_str()
+                            },
+                        )
+                        .selectable();
                     });
 
-                hairline_h(ui, p);
-                ui.row()
+                ui.column()
                     .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
+                    .p(10.0)
+                    .gap(6.0)
+                    .rounded(size::CARD_RADIUS)
+                    .bg(c(p.surface_container_high))
                     .children(|ui| {
-                        if ui.button("暂不处理").ghost().clicked() {
-                            close_now = true;
-                        }
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            if ui.button("保留本机版本").outline().clicked() {
-                                resolve_choice = Some(SyncResolutionChoice::KeepLocal);
-                                close_now = true;
-                            }
-                            if ui.button("使用远程版本").primary().clicked() {
-                                resolve_choice = Some(SyncResolutionChoice::AcceptRemote);
-                                close_now = true;
-                            }
-                        });
+                        label(ui, type_scale::SUB, p.text_secondary, "远程版本内容");
+                        mono_text(
+                            ui,
+                            p.text_primary,
+                            if item.remote_preview.trim().is_empty() {
+                                "（远程版本已删除或为空）"
+                            } else {
+                                item.remote_preview.as_str()
+                            },
+                        )
+                        .selectable();
                     });
             });
         });
 
+        hairline_h(ui, p);
+        ui.row()
+            .w_fill()
+            .px(20.0)
+            .py(12.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .children(|ui| {
+                if ui.button("暂不处理").ghost().clicked() {
+                    close_now = true;
+                }
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    if ui.button("保留本机版本").outline().clicked() {
+                        resolve_choice = Some(SyncResolutionChoice::KeepLocal);
+                        close_now = true;
+                    }
+                    if ui.button("使用远程版本").primary().clicked() {
+                        resolve_choice = Some(SyncResolutionChoice::AcceptRemote);
+                        close_now = true;
+                    }
+                });
+            });
+    });
+
+    if ctx.allow_escape && ui.take_key(Key::Escape) {
+        close_now = true;
+    }
     if let Some(choice) = resolve_choice
-        && let Some(sender) = tx
+        && let Some(sender) = ctx.tx
     {
         let _ = sender.send(Command::SyncResolve {
             path: item.path,
@@ -825,10 +906,6 @@ fn render_sync_conflict_sheet(
         });
     }
     if close_now {
-        ui.close_dialog(SYNC_CONFLICT_SHEET_KEY);
-        state.item = None;
-    }
-    if ui.dialog_dismissed(SYNC_CONFLICT_SHEET_KEY) {
         state.item = None;
     }
 }

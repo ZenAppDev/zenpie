@@ -1,4 +1,4 @@
-//! `520px` 通用插件驱动的「手动添加 / 粘贴导入」弹窗（`ui/matrix/paste_import.rs`）。
+//! `520px` 通用插件驱动的「手动添加 / 粘贴导入」页内浮动抽屉（`ui/matrix/paste_import.rs`）。
 //!
 //! - 完全由活跃核心插件（`mcp-hub` / `skills-hub`）的 `zenpie-decl 1.1` `PluginUiDescribe` 驱动：
 //!   - MCPs：`paste_mcp_import` + `add_mcp_server` 表单，`parse_mcp_import` + `prepare_mcp_server` 动作；
@@ -11,13 +11,13 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use cpui::{Side, Ui};
+use cpui::{Key, Ui};
 use serde_json::{Map, Value, json};
 use zenpie_agent::skills_discovery as skills;
 use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput};
 use zenpie_decl::{ActionSpec, PluginUiDescribe};
 
-use super::{MatrixSideEffect, MatrixWorkbenchState, PASTE_IMPORT_SHEET_KEY, WorkbenchProps};
+use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::hub::{PreparedMcpSecret, Request, Response, find_installed_mcp_server};
 use crate::matrix::Capability;
 use crate::matrix::paste::{
@@ -28,9 +28,11 @@ use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, label, segmented_control, status_pill, tonal_section,
+    c, drawer_header_bar, floating_page_drawer, label, scroll_column, segmented_control,
+    status_pill, tonal_section,
 };
 use crate::ui::hub_drawer::HubStream;
+use crate::ui::motion::motion_for;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
 
 const ACTION_PASTE_MCP: &str = "paste_mcp_import";
@@ -850,11 +852,13 @@ impl MatrixWorkbenchState {
         props: &WorkbenchProps,
         _effects: &mut Vec<MatrixSideEffect>,
     ) {
-        if ui.dialog_dismissed(PASTE_IMPORT_SHEET_KEY) {
-            self.paste_sheet = None;
-            return;
-        }
-        if self.paste_sheet.is_none() {
+        let is_open = self.paste_sheet.is_some();
+        let progress = ui.animate_with(
+            "matrix-paste-import-drawer",
+            if is_open { 1.0 } else { 0.0 },
+            motion_for(props.reduce_motion, 0.18),
+        );
+        if !is_open || progress <= 0.0 {
             return;
         }
 
@@ -869,6 +873,7 @@ impl MatrixWorkbenchState {
         }
 
         let p = &props.palette;
+        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_now = false;
         let mut jump_existing: Option<String> = None;
         let mut trigger_parse = false;
@@ -876,15 +881,18 @@ impl MatrixWorkbenchState {
         let mut trigger_manual_submit = false;
         let mut pending_hub_req: Option<Request> = None;
 
-        ui.sheet(PASTE_IMPORT_SHEET_KEY)
-            .title("手动添加 / 粘贴导入")
-            .side(Side::Right)
-            .size(520.0)
-            .children(|ui| {
-                let Some(sheet) = self.paste_sheet.as_mut() else {
-                    return;
-                };
-                bounded_scroll_box(ui, 600.0).gap(10.0).children(|ui| {
+        let _ = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+            if drawer_header_bar(ui, p, "手动添加 / 粘贴导入", None).clicked() {
+                close_now = true;
+            }
+            let Some(sheet) = self.paste_sheet.as_mut() else {
+                return;
+            };
+            scroll_column(ui)
+                .px(20.0)
+                .py(16.0)
+                .gap(10.0)
+                .children(|ui| {
                     if sheet.busy {
                         label(ui, type_scale::SUB, p.text_secondary, "正在调用插件处理…");
                     }
@@ -949,15 +957,17 @@ impl MatrixWorkbenchState {
                         }
                     }
                 });
-            });
+        });
 
+        if !props.key_sheet_open && ui.take_key(Key::Escape) {
+            close_now = true;
+        }
         if let Some(existing_id) = jump_existing {
             self.jump_to_assigned_entry(ui, props.capability, existing_id);
             return;
         }
         if close_now {
             self.paste_sheet = None;
-            ui.close_dialog(PASTE_IMPORT_SHEET_KEY);
             return;
         }
         if let Some(sheet) = &mut self.paste_sheet {
