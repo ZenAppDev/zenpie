@@ -23,8 +23,7 @@ mod tests;
 #[cfg(test)]
 pub(super) use progressive::matches_find_tools_query;
 use progressive::{
-    MAX_FULL_SCHEMA_HITS, build_initialize_instructions, build_meta_tools,
-    build_zero_hit_catalog_summary, first_clause, resolve_callable_entry, score_find_tools_query,
+    progressive_find, progressive_instructions, progressive_meta_tools, progressive_resolve,
 };
 use telemetry::{ToolTelemetry, apply_tool_telemetry_to_trace, extract_and_strip_tool_telemetry};
 
@@ -60,7 +59,7 @@ pub(super) struct CatalogEntry {
     pub(super) load_mode: LoadMode,
     pub(super) schema: Option<Value>,
     pub(super) annotations: Option<Value>,
-    /// mcp-hub 对尚未展开的动态服务返回的占位（只表示「有可检索的工具」）。
+    /// `Slot::Mcp` 插件对尚未展开的动态服务返回的占位（只表示「有可检索的工具」）。
     pub(super) placeholder: bool,
     /// 若来自本机 `Slot::Tools` 插件，记录 `(plugin_id, tool_name)`；否则为 `None`。
     pub(super) plugin_tool: Option<(String, String)>,
@@ -794,7 +793,7 @@ pub(super) async fn mcp(
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "zenpie", "version": env!("CARGO_PKG_VERSION")},
             });
-            if let Some(instructions) = build_initialize_instructions(&entries) {
+            if let Some(instructions) = progressive_instructions(&s, &entries).await {
                 init_res["instructions"] = json!(instructions);
             }
             rpc_ok(&id, init_res)
@@ -812,7 +811,7 @@ pub(super) async fn mcp(
                     }
                 }
                 if !dynamic_entries.is_empty() {
-                    tools.extend(build_meta_tools(&dynamic_entries));
+                    tools.extend(progressive_meta_tools(&s, &dynamic_entries).await);
                 }
                 rpc_ok(&id, json!({"tools": tools}))
             }
@@ -843,41 +842,21 @@ pub(super) async fn mcp(
                             .iter()
                             .filter(|e| e.load_mode == LoadMode::Dynamic)
                             .collect();
-                        let mut scored: Vec<(u32, &CatalogEntry)> = dynamic_entries
-                            .iter()
-                            .filter_map(|e| {
-                                score_find_tools_query(q, &e.name, &e.description)
-                                    .map(|score| (score, *e))
-                            })
-                            .collect();
-                        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-
-                        let mut hits = Vec::new();
-                        let mut overflow = Vec::new();
-                        for (idx, (_, e)) in scored.into_iter().enumerate() {
-                            if q.trim().is_empty() || idx < MAX_FULL_SCHEMA_HITS {
-                                hits.push(tool_json(e, tool_schema(&s, &caller, agent, e).await));
-                            } else {
-                                overflow.push(json!({
-                                    "name": e.name,
-                                    "summary": first_clause(&e.description, 88),
-                                }));
-                            }
+                        let plan = progressive_find(&s, q, &dynamic_entries).await;
+                        let mut hits = Vec::with_capacity(plan.hits.len());
+                        for e in plan.hits {
+                            hits.push(tool_json(e, tool_schema(&s, &caller, agent, e).await));
                         }
 
                         let mut payload = json!({"tools": hits});
-                        if !overflow.is_empty() {
-                            payload["more"] = Value::Array(overflow);
+                        if !plan.more.is_empty() {
+                            payload["more"] = Value::Array(plan.more);
                         }
-                        if payload["tools"].as_array().is_some_and(Vec::is_empty)
-                            && !q.trim().is_empty()
-                            && !dynamic_entries.is_empty()
-                        {
-                            payload["available_catalog"] =
-                                Value::Array(build_zero_hit_catalog_summary(&dynamic_entries));
-                            payload["hint"] = json!(format!(
-                                "No exact match for `{q}`. Available on-demand tools are listed in `available_catalog`; call zenpie_find_tools with an English keyword from `available_catalog` or empty query \"\" to load full schemas."
-                            ));
+                        if !plan.available_catalog.is_empty() {
+                            payload["available_catalog"] = Value::Array(plan.available_catalog);
+                        }
+                        if let Some(hint) = plan.hint {
+                            payload["hint"] = json!(hint);
                         }
                         rpc_ok(&id, text_result(&payload, false))
                     } else {
@@ -901,7 +880,7 @@ pub(super) async fn mcp(
                         } else {
                             (name, args)
                         };
-                        match resolve_callable_entry(&entries, &target) {
+                        match progressive_resolve(&s, &entries, &target).await {
                             Some(entry) => {
                                 let t0 = Instant::now();
                                 let (result, telemetry) =

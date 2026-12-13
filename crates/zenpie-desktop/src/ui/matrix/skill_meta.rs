@@ -7,8 +7,6 @@ use std::time::SystemTime;
 
 use zenpie_decl::LoadMode;
 
-const DEFAULT_SKILLS_HUB_ID: &str = "skills-hub";
-
 pub(super) fn friendly_tool_label(raw: &str) -> String {
     let resolved = crate::agent_labels::resolve_agent_label(raw);
     if resolved.is_empty() {
@@ -168,11 +166,9 @@ pub(super) fn parse_skills_metadata_from_json(
         .and_then(serde_json::Value::as_object)
     {
         for (id, entry) in skills_map {
-            let entry_plugin = entry
-                .get("plugin")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(DEFAULT_SKILLS_HUB_ID);
-            if entry_plugin != plugin_id && entry_plugin != DEFAULT_SKILLS_HUB_ID {
+            if let Some(entry_plugin) = entry.get("plugin").and_then(serde_json::Value::as_str)
+                && entry_plugin != plugin_id
+            {
                 continue;
             }
             let raw_path = entry.get("path").and_then(serde_json::Value::as_str);

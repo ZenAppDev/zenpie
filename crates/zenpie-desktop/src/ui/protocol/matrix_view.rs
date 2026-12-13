@@ -3,15 +3,14 @@
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{ProtocolConfig, ProtocolLossyMode, protocol_headers};
+use zenpie_api::{ProtocolCapabilities, ProtocolConfig, ProtocolLossyMode, protocol_headers};
 
 use super::snippets::render_inline_4x4_matrix;
 use super::{
-    GATEWAY_PROTOCOLS, PASSTHROUGH_GATEWAY_PROTOCOLS, ProtocolEngineState, ProtocolMatrixModel,
-    ProtocolSnippetsView, ProtocolSpec, build_gateway_endpoint_url, format_capability_summary,
-    format_protocol_row_badge, format_runtime_stats, installed_protocol_plugins,
-    normalize_gateway_base_url, protocol_spec, resolve_engine_state,
-    summarize_configured_provider_protocols,
+    ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, ProtocolSnippetsView,
+    ProtocolSpec, build_gateway_endpoint_url, format_capability_summary, format_protocol_row_badge,
+    format_runtime_stats, installed_protocol_plugins, normalize_gateway_base_url, protocol_spec,
+    resolve_engine_state, summarize_configured_provider_protocols,
 };
 use crate::pages::Status;
 use crate::plugins::{InstalledPluginRow, PluginHost};
@@ -65,12 +64,57 @@ fn render_endpoint_detail_and_copy(
     }
 }
 
-fn endpoint_list_protocols(matrix: &ProtocolMatrixModel) -> Vec<String> {
+fn endpoint_list_protocols(
+    matrix: &ProtocolMatrixModel,
+    catalog: Option<&ProtocolCatalogMeta>,
+) -> Vec<String> {
     if !matrix.protocols.is_empty() {
-        matrix.protocols.clone()
-    } else {
-        GATEWAY_PROTOCOLS.iter().map(|s| (*s).to_string()).collect()
+        return matrix.protocols.clone();
     }
+    catalog
+        .map(|cat| {
+            cat.protocols
+                .iter()
+                .filter(|p| !p.category.eq_ignore_ascii_case("passthrough"))
+                .map(|p| p.id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn passthrough_list_protocols(
+    catalog: Option<&ProtocolCatalogMeta>,
+    caps: Option<&ProtocolCapabilities>,
+) -> Vec<String> {
+    if let Some(cat) = catalog {
+        let items: Vec<String> = cat
+            .protocols
+            .iter()
+            .filter(|p| p.category.eq_ignore_ascii_case("passthrough"))
+            .map(|p| p.id.clone())
+            .collect();
+        if !items.is_empty() {
+            return items;
+        }
+    }
+    if let Some(caps) = caps {
+        let pair_set: std::collections::BTreeSet<String> = caps
+            .pairs
+            .iter()
+            .flat_map(|p| [p.from.as_str(), p.to.as_str()])
+            .map(super::normalize_protocol_id)
+            .collect();
+        let items: Vec<String> = caps
+            .protocols
+            .iter()
+            .map(|p| super::normalize_protocol_id(p))
+            .filter(|p| !p.is_empty() && !pair_set.contains(p))
+            .collect();
+        if !items.is_empty() {
+            return items;
+        }
+    }
+    Vec::new()
 }
 
 enum ProtocolAction {
@@ -102,7 +146,9 @@ impl ShellView {
             .unwrap_or(&[]);
         let connected = live.overview.is_some() || live.snapshot_loaded;
         let state = resolve_engine_state(&live.protocol, installed, connected);
-        let matrix = ProtocolMatrixModel::from_capabilities(live.protocol.capabilities.as_ref());
+        let catalog = live.protocol_catalog.as_ref();
+        let caps = live.protocol.capabilities.as_ref();
+        let matrix = ProtocolMatrixModel::from_capabilities(caps, catalog);
         let cap_summary = format_capability_summary(&state, &matrix);
         let stats_note = format_runtime_stats(&live.protocol, state.is_active());
 
@@ -125,11 +171,11 @@ impl ShellView {
                     });
                 label(ui, type_scale::SUB, p.text_secondary, &cap_summary);
             });
-            render_inline_4x4_matrix(ui, &p, &state, &matrix);
+            render_inline_4x4_matrix(ui, &p, &state, &matrix, catalog, caps);
         });
     }
 
-    /// Full inline `接口格式兼容 (4×4)` workspace rendered inside `PageId::Routing`.
+    /// Full inline `接口格式兼容` workspace rendered inside `PageId::Routing`.
     pub(in crate::ui) fn protocol_translation_section(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
@@ -142,6 +188,7 @@ impl ShellView {
             .as_ref()
             .map(|ov| normalize_gateway_base_url(&ov.status.inference_addr))
             .unwrap_or_else(|| normalize_gateway_base_url(&live.local_inference_url));
+        live.ensure_protocol_meta_loaded(&base_url);
         let installed = live
             .local_plugins
             .as_ref()
@@ -153,13 +200,18 @@ impl ShellView {
             .collect();
 
         let state = resolve_engine_state(&live.protocol, installed, connected);
-        let matrix = ProtocolMatrixModel::from_capabilities(live.protocol.capabilities.as_ref());
+        let catalog = live.protocol_catalog.as_ref();
+        let snippets = live.protocol_snippets.as_ref();
+        let caps = live.protocol.capabilities.as_ref();
+        let matrix = ProtocolMatrixModel::from_capabilities(caps, catalog);
         let cap_summary = format_capability_summary(&state, &matrix);
         let stats_note = format_runtime_stats(&live.protocol, state.is_active());
         let provider_context = summarize_configured_provider_protocols(
             &live.provider_capabilities,
             &live.keypools,
             &matrix.protocols,
+            catalog,
+            caps,
         );
         let max_instances = if live.protocol.max_instances > 0 {
             live.protocol.max_instances
@@ -258,7 +310,7 @@ impl ShellView {
                                     type_scale::SUB,
                                     p.text_primary,
                                     format!(
-                                        "已安装外部格式转换组件（{}）但当前未启用；启用该组件或卸载后自动恢复内置 4 格式引擎。",
+                                        "已安装外部格式转换组件（{}）但当前未启用；启用该组件后即可恢复跨格式自动互转。",
                                         installed_ids.join("、")
                                     ),
                                 );
@@ -280,22 +332,28 @@ impl ShellView {
                 }
             });
 
-            // 2. Inline 4×4 matrix
-            render_inline_4x4_matrix(ui, &p, &state, &matrix);
+            // 2. Inline format compatibility matrix
+            render_inline_4x4_matrix(ui, &p, &state, &matrix, catalog, caps);
 
             // 3. Copyable local AI endpoint URLs (strictly 164px left column)
             render_endpoints_block(
                 ui,
                 &p,
-                &base_url,
-                &state,
-                &matrix,
-                &provider_context,
+                EndpointsBlockArgs {
+                    base_url: &base_url,
+                    state: &state,
+                    matrix: &matrix,
+                    catalog,
+                    caps,
+                    provider_context: &provider_context,
+                },
                 &mut actions,
             );
 
             // 4. Inline curl / Python SDK snippets
-            if let Some(notice) = ProtocolSnippetsView::render_with_copy_notice(ui, &p, &base_url) {
+            if let Some(notice) =
+                ProtocolSnippetsView::render_with_copy_notice(ui, &p, &base_url, snippets)
+            {
                 actions.push(ProtocolAction::CopyNotice(notice.into()));
             }
 
@@ -303,7 +361,7 @@ impl ShellView {
             render_compat_block(ui, &p, &cfg, &state, &matrix, &mut actions);
 
             // 6. Non-chat direct-forwarding endpoints (strictly 164px left column)
-            render_passthrough_block(ui, &p, &base_url, &mut actions);
+            render_passthrough_block(ui, &p, &base_url, catalog, caps, &mut actions);
 
             // 7. Core format component slot card
             render_slot_block(ui, &p, &state, &ext_plugins, &mut actions);
@@ -369,16 +427,30 @@ fn render_stat_cell(
     });
 }
 
+struct EndpointsBlockArgs<'a> {
+    base_url: &'a str,
+    state: &'a ProtocolEngineState,
+    matrix: &'a ProtocolMatrixModel,
+    catalog: Option<&'a ProtocolCatalogMeta>,
+    caps: Option<&'a ProtocolCapabilities>,
+    provider_context: &'a str,
+}
+
 fn render_endpoints_block(
     ui: &mut Ui<'_>,
     p: &Palette,
-    base_url: &str,
-    state: &ProtocolEngineState,
-    matrix: &ProtocolMatrixModel,
-    provider_context: &str,
+    args: EndpointsBlockArgs<'_>,
     actions: &mut Vec<ProtocolAction>,
 ) {
-    let display_protos = endpoint_list_protocols(matrix);
+    let EndpointsBlockArgs {
+        base_url,
+        state,
+        matrix,
+        catalog,
+        caps,
+        provider_context,
+    } = args;
+    let display_protos = endpoint_list_protocols(matrix, catalog);
     ui.column().w_fill().gap(8.0).children(|ui| {
         section_heading(
             ui,
@@ -405,9 +477,22 @@ fn render_endpoints_block(
         );
 
         tonal_section(ui, p).children(|ui| {
+            if display_protos.is_empty() {
+                ui.row().w_fill().px(14.0).py(12.0).children(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!(
+                            "当前未启用接口格式转换插件，可直接将同格式客户端接入 {base_url}；安装接口格式转换插件后即可显示全格式端点列表。"
+                        ),
+                    )
+                    .w_fill();
+                });
+            }
             for (idx, proto_id) in display_protos.iter().enumerate() {
-                let spec = protocol_spec(proto_id);
-                let full_url = build_gateway_endpoint_url(base_url, proto_id);
+                let spec = protocol_spec(proto_id, catalog, caps);
+                let full_url = build_gateway_endpoint_url(base_url, proto_id, catalog, caps);
                 let row_badge = format_protocol_row_badge(matrix, proto_id, state.is_active());
                 if idx > 0 {
                     hairline_h(ui, p);
@@ -534,21 +619,27 @@ fn render_passthrough_block(
     ui: &mut Ui<'_>,
     p: &Palette,
     base_url: &str,
+    catalog: Option<&ProtocolCatalogMeta>,
+    caps: Option<&ProtocolCapabilities>,
     actions: &mut Vec<ProtocolAction>,
 ) {
+    let passthrough_protos = passthrough_list_protocols(catalog, caps);
+    if passthrough_protos.is_empty() {
+        return;
+    }
     ui.column().w_fill().gap(8.0).children(|ui| {
         section_heading(
             ui,
             p,
             IconName::Share,
-            "向量与重排接口 · 按原格式直接转发（不参与对话格式互转）",
+            "向量、重排与媒体直转接口 · 按原格式直接转发（不参与对话格式互转）",
             |_| {},
         );
 
         tonal_section(ui, p).children(|ui| {
-            for (idx, proto_id) in PASSTHROUGH_GATEWAY_PROTOCOLS.iter().enumerate() {
-                let spec = protocol_spec(proto_id);
-                let full_url = build_gateway_endpoint_url(base_url, proto_id);
+            for (idx, proto_id) in passthrough_protos.iter().enumerate() {
+                let spec = protocol_spec(proto_id, catalog, caps);
+                let full_url = build_gateway_endpoint_url(base_url, proto_id, catalog, caps);
                 if idx > 0 {
                     hairline_h(ui, p);
                 }
@@ -608,7 +699,7 @@ fn render_slot_block(
                 ui,
                 type_scale::SUB,
                 p.text_secondary,
-                "接口格式转换为核心组件（同时仅启用一个）：安装外部转换插件后将自动接管；卸载后即恢复内置转换引擎。",
+                "接口格式转换为核心组件（同时仅启用一个）：安装并启用格式转换插件后即可按不同客户端协议自动互转；未启用时仅支持同格式直接转发。",
             );
 
             if ext_plugins.is_empty() {
@@ -623,11 +714,11 @@ fn render_slot_block(
                             ui,
                             type_scale::BODY,
                             p.text_primary,
-                            "当前使用内置 4 格式转换引擎（开箱即用）",
+                            "当前未安装接口格式转换插件（同格式直连转发）",
                         )
                         .font_weight(weight(500));
                         if ui
-                            .button("去插件市场查看核心组件")
+                            .button("前往插件市场安装")
                             .outline()
                             .clicked()
                         {

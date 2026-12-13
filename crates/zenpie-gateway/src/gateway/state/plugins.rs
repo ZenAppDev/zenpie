@@ -539,7 +539,7 @@ mod tests {
         cfg.router.routes.push(RouteGroupConfig {
             name: "gpt-4o".into(),
             candidates: vec![RouteCandidateConfig {
-                plugin: Some("provider-std".into()),
+                plugin: Some("provider-alpha".into()),
                 provider: Some("openai".into()),
                 model: "gpt-4o-2024-11-20".into(),
                 ..RouteCandidateConfig::default()
@@ -551,7 +551,7 @@ mod tests {
 
         // 不调用 sync_router_legacy_mirror()，仅在 plugin_settings 中存放插件私有键与过期的 default_route
         cfg.plugin_settings.insert(
-            "router-core".into(),
+            "primary-router".into(),
             BTreeMap::from([(
                 "default".into(),
                 json!({
@@ -568,10 +568,17 @@ mod tests {
             bus: Arc::clone(&bus),
         };
 
-        // 1. 未显式在总线上激活其它路由插件时，router-core 直接获得合成后的 cfg.router + 私有键
+        // 1. 总线未激活该路由插件时，不注入路由字段；激活后立即合成 cfg.router + 私有键
+        let unrouted = provider
+            .settings("primary-router", "default", None)
+            .expect("unrouted settings");
+        assert_eq!(unrouted["default_route"], "stale-route");
+
+        bus.activate(Slot::Router, "primary-router", Arc::new(DummyRouter))
+            .expect("activate primary-router");
         let merged = provider
-            .settings("router-core", "default", None)
-            .expect("router-core settings");
+            .settings("primary-router", "default", None)
+            .expect("primary-router settings");
         assert_eq!(merged["affinity_capacity"], 4096);
         assert_eq!(merged["default_route"], "gpt-4o");
         assert_eq!(merged["aliases"]["fast"], "gpt-4o");
@@ -580,7 +587,7 @@ mod tests {
         // 2. 清空 cfg.router.default_route 后，过期的 stale-route 不会残留泄漏
         config.write().expect("write").router.default_route = None;
         let cleared = provider
-            .settings("router-core", "default", None)
+            .settings("primary-router", "default", None)
             .expect("cleared default_route");
         assert!(cleared.get("default_route").is_none());
         assert_eq!(cleared["affinity_capacity"], 4096);

@@ -363,11 +363,9 @@ impl WorkspaceRuntime {
 
                 push_global_rules(&self.config_dir, tx);
                 crate::agent_labels::refresh_from_local_host_async(&self.host).await;
-                let _ = tx.send(Update::Agents(live_agent_rows(
-                    &self.host,
-                    &self.config_dir,
-                    &self.data_dir,
-                )));
+                let _ = tx.send(Update::Agents(
+                    live_agent_rows(&self.host, &self.config_dir, &self.data_dir).await,
+                ));
                 if let Ok(s) = snapshot(&self.admin, Some(&self.host), &self.matrix).await {
                     let _ = tx.send(s);
                 }
@@ -629,11 +627,9 @@ pub(super) async fn run(
     rt.emit_workspace_state(tx);
     push_global_rules(&rt.config_dir, tx);
     crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
-    let _ = tx.send(Update::Agents(live_agent_rows(
-        &rt.host,
-        &rt.config_dir,
-        &rt.data_dir,
-    )));
+    let _ = tx.send(Update::Agents(
+        live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+    ));
     if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
         let _ = tx.send(s);
     }
@@ -812,11 +808,9 @@ pub(super) async fn run(
                         if rt.active_workspace.is_local() {
                             push_global_rules(&rt.config_dir, tx);
                             crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
-                            let _ = tx.send(Update::Agents(live_agent_rows(
-                                &rt.host,
-                                &rt.config_dir,
-                                &rt.data_dir,
-                            )));
+                            let _ = tx.send(Update::Agents(
+                                live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                            ));
                             spawn_external_skills_scan(&rt.host, tx);
                             rt.refresh_local_peers().await;
                             rt.emit_workspace_state(tx);

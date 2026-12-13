@@ -205,9 +205,9 @@ impl ProviderModelsTabState {
                                 ),
                                 _ => (
                                     "未安装",
-                                    "未安装智能路由核心组件（router-core），已锁定模型配置"
+                                    "未安装智能路由组件，已锁定模型配置"
                                         .to_string(),
-                                    "请先在「插件管理 · 插件市场」安装并启用官方智能路由核心组件，之后即可配置可用模型并同步至 AI 工具。",
+                                    "请先在「插件管理 · 插件市场」安装并启用智能路由组件，之后即可配置可用模型并同步至 AI 工具。",
                                     "前往插件市场安装",
                                     ModelsTabAction::OpenRouterMarketplace,
                                     None,

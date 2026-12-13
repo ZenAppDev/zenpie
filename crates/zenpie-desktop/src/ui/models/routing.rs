@@ -69,12 +69,7 @@ pub(in crate::ui) fn resolve_router_engine_availability(
     let installed_router = local_plugins.and_then(|snap| {
         snap.installed
             .iter()
-            .find(|r| r.id == "router-core")
-            .or_else(|| {
-                snap.installed
-                    .iter()
-                    .find(|r| r.slots.iter().any(|s| s == "router"))
-            })
+            .find(|r| r.slots.iter().any(|s| s == "router"))
     });
     if let Some(row) = installed_router {
         if router_status.is_none() && row.active {
@@ -167,7 +162,7 @@ fn resolve_router_engine_banner(
         RouterEngineAvailability::Uninstalled => RouterEngineBanner {
             status: Status::Warn,
             pill: "未安装",
-            title: "未安装智能路由核心组件（router-core）".to_string(),
+            title: "未安装智能路由组件".to_string(),
             detail: "下方已保存的自动备用路线与别名配置已为您只读保留，但当前暂时无法编辑也不会生效；前往插件市场安装「智能路由」组件后即可立即恢复编辑与自动故障转移。"
                 .to_string(),
             primary_action: Some(("前往插件市场安装", RouterBannerAction::OpenMarketplace)),
@@ -357,8 +352,8 @@ impl ShellView {
                 )
             }
             _ => (
-                "未安装核心组件 router-core".to_string(),
-                "在「插件管理 · 插件市场」安装并启用官方智能路由核心组件（router-core）后，即可配置默认模型、自动备用路线与模型别名。".to_string(),
+                "未安装智能路由组件".to_string(),
+                "在「插件管理 · 插件市场」安装并启用智能路由组件后，即可配置默认模型、自动备用路线与模型别名。".to_string(),
                 ("前往插件市场安装", RouterBannerAction::OpenMarketplace),
                 None,
             ),

@@ -1,11 +1,11 @@
-//! Custom OpenAI / Claude / Gemini compatible endpoint editor (`480px` modal dialog,
-//! dynamic `plugin_id`, quick templates, and 2-step delete confirmation).
+//! Custom endpoint editor (`480px` modal dialog, dynamic `plugin_id`, plugin-supplied
+//! quick templates via `list_presets`, and 2-step delete confirmation).
 
 use cpui::Ui;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::AddPoolKeyRequest;
 
-use crate::hub::{ProviderStdInstance, Request};
+use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance, Request};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -15,42 +15,8 @@ use crate::ui::key_sheet::{PendingHubCall, field_label, sheet_error_box, sheet_i
 
 const CUSTOM_STD_DIALOG_KEY: &str = "provider-custom-std-modal";
 
-struct StdInstancePreset {
-    label: &'static str,
-    id: &'static str,
-    protocol_idx: usize,
-    base_url: &'static str,
-}
-
-const STD_PRESETS: [StdInstancePreset; 4] = [
-    StdInstancePreset {
-        label: "DeepSeek",
-        id: "deepseek",
-        protocol_idx: 0,
-        base_url: "https://api.deepseek.com",
-    },
-    StdInstancePreset {
-        label: "OpenRouter",
-        id: "openrouter",
-        protocol_idx: 0,
-        base_url: "https://openrouter.ai/api",
-    },
-    StdInstancePreset {
-        label: "SiliconFlow",
-        id: "siliconflow",
-        protocol_idx: 0,
-        base_url: "https://api.siliconflow.cn",
-    },
-    StdInstancePreset {
-        label: "Ollama (局域网)",
-        id: "ollama-lan",
-        protocol_idx: 0,
-        base_url: "http://192.168.1.50:11434",
-    },
-];
-
-const STD_PROTOCOLS: [&str; 3] = ["openai", "anthropic", "gemini"];
-const STD_PROTOCOL_LABELS: [&str; 3] = ["OpenAI 兼容", "Claude", "Gemini"];
+const FALLBACK_PROTOCOL_IDS: [&str; 3] = ["openai", "anthropic", "gemini"];
+const FALLBACK_PROTOCOL_LABELS: [&str; 3] = ["OpenAI 兼容", "Anthropic", "Gemini"];
 
 fn slugify_ascii_id(input: &str) -> String {
     let mut out = String::new();
@@ -119,14 +85,14 @@ struct PendingAfterSave {
     initial_key: Option<InitialKeyDraft>,
 }
 
-/// Persistent state for the `480px` custom OpenAI/Claude/Gemini endpoint editor dialog.
+/// Persistent state for the `480px` custom endpoint editor dialog.
 #[derive(Debug, Default)]
 pub(super) struct ProviderStdOverlayState {
     is_open: bool,
     opened_in_ui: bool,
     target_plugin_id: String,
     is_new: bool,
-    protocol_idx: usize,
+    protocol: String,
     id_text: String,
     label_text: String,
     base_url_text: String,
@@ -139,17 +105,22 @@ pub(super) struct ProviderStdOverlayState {
 }
 
 impl ProviderStdOverlayState {
+    pub(super) fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    pub(super) fn target_plugin_id(&self) -> &str {
+        &self.target_plugin_id
+    }
+
     pub(super) fn open(&mut self, target_plugin_id: String, existing: Option<ProviderStdInstance>) {
-        self.target_plugin_id = if target_plugin_id.trim().is_empty() {
-            "provider-std".into()
-        } else {
-            target_plugin_id
-        };
+        self.target_plugin_id = target_plugin_id.trim().to_string();
         self.is_new = existing.is_none();
-        self.protocol_idx = existing
+        self.protocol = existing
             .as_ref()
-            .and_then(|e| STD_PROTOCOLS.iter().position(|p| *p == e.protocol))
-            .unwrap_or(0);
+            .map(|e| e.protocol.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "openai".into());
         match existing {
             Some(inst) => {
                 self.id_text = inst.id;
@@ -200,6 +171,7 @@ impl ProviderStdOverlayState {
         ui: &mut Ui<'_>,
         p: &Palette,
         tx: &UnboundedSender<Command>,
+        presets: Option<&CustomProviderPresetsMeta>,
     ) -> Option<CustomStdOutcome> {
         let mut outcome = None;
 
@@ -291,6 +263,26 @@ impl ProviderStdOverlayState {
             format!("接口标识：{derived_id}")
         };
 
+        let templates = presets.map(|m| m.templates.as_slice()).unwrap_or(&[]);
+        let (proto_ids, proto_labels): (Vec<&str>, Vec<&str>) = presets
+            .filter(|m| !m.protocols.is_empty())
+            .map(|m| {
+                (
+                    m.protocols.iter().map(|p| p.id.as_str()).collect(),
+                    m.protocols.iter().map(|p| p.label.as_str()).collect(),
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    FALLBACK_PROTOCOL_IDS.to_vec(),
+                    FALLBACK_PROTOCOL_LABELS.to_vec(),
+                )
+            });
+        let protocol_idx = proto_ids
+            .iter()
+            .position(|id| *id == self.protocol.as_str())
+            .unwrap_or(0);
+
         let mut close_clicked = false;
         let mut save_clicked = false;
         let mut picked_preset: Option<usize> = None;
@@ -305,11 +297,11 @@ impl ProviderStdOverlayState {
                         sheet_error_box(ui, p, err);
                     }
 
-                    if self.is_new {
+                    if self.is_new && !templates.is_empty() {
                         let cur_id = self.id_text.trim().to_ascii_lowercase();
                         field_label(ui, p, "常用接口模板（点击填充）", None);
                         ui.flow().w_fill().gap(6.0).children(|ui| {
-                            for (idx, preset) in STD_PRESETS.iter().enumerate() {
+                            for (idx, preset) in templates.iter().enumerate() {
                                 let active = cur_id == preset.id;
                                 let hover_bg = state_layer_hover(p, active);
                                 let (_, resp) = ui
@@ -333,7 +325,7 @@ impl ProviderStdOverlayState {
                                             } else {
                                                 p.text_primary
                                             },
-                                            preset.label,
+                                            &preset.label,
                                         )
                                         .font_weight(weight(if active { 600 } else { 500 }));
                                     });
@@ -346,15 +338,15 @@ impl ProviderStdOverlayState {
                     }
 
                     field_label(ui, p, "接口格式", None);
-                    if let Some(idx) =
-                        segmented_control(ui, p, &STD_PROTOCOL_LABELS, self.protocol_idx)
+                    if let Some(idx) = segmented_control(ui, p, &proto_labels, protocol_idx)
+                        && let Some(next_proto) = proto_ids.get(idx)
                     {
-                        self.protocol_idx = idx;
+                        self.protocol = (*next_proto).to_string();
                     }
 
                     field_label(ui, p, "展示名称", None);
                     ui.text_input(&mut self.label_text)
-                        .placeholder("展示名称，例如 DeepSeek / 公司内网模型")
+                        .placeholder("展示名称，例如 自定义模型网关 / 公司内网模型")
                         .autofocus()
                         .w_fill();
 
@@ -365,7 +357,7 @@ impl ProviderStdOverlayState {
                         Some("保存时自动授权访问该域名"),
                     );
                     ui.text_input(&mut self.base_url_text)
-                        .placeholder("https://api.deepseek.com")
+                        .placeholder("https://api.example.com/v1")
                         .w_fill();
 
                     field_label(
@@ -411,12 +403,12 @@ impl ProviderStdOverlayState {
             });
 
         if let Some(idx) = picked_preset
-            && let Some(preset) = STD_PRESETS.get(idx)
+            && let Some(preset) = templates.get(idx)
         {
-            self.protocol_idx = preset.protocol_idx;
-            self.label_text = preset.label.to_string();
-            self.id_text = preset.id.to_string();
-            self.base_url_text = preset.base_url.to_string();
+            self.protocol = preset.kind.clone();
+            self.label_text = preset.label.clone();
+            self.id_text = preset.id.clone();
+            self.base_url_text = preset.base_url.clone();
         }
 
         if save_clicked {
@@ -426,7 +418,11 @@ impl ProviderStdOverlayState {
             if id.is_empty() {
                 self.error = Some("请填写展示名称、接口地址或英文标识".into());
             } else {
-                let protocol = STD_PROTOCOLS[self.protocol_idx].to_string();
+                let protocol = proto_ids
+                    .get(protocol_idx)
+                    .copied()
+                    .unwrap_or("openai")
+                    .to_string();
                 let initial_key = self
                     .is_new
                     .then(|| self.secret_text.trim().to_string())

@@ -132,6 +132,12 @@ fn populate_sample_providers(live: &mut LiveMatrix) {
             },
             name: format!("Model {idx:03}"),
             protocols: vec!["openai_chat".into()],
+            reasoning_efforts: if idx % 10 == 0 {
+                vec!["medium".into()]
+            } else {
+                Vec::new()
+            },
+            capabilities: (idx % 10 == 0).then(|| json!({ "reasoning": true })),
             enabled: idx < 80,
             ..ProviderModelItem::default()
         })

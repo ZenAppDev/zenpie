@@ -33,9 +33,13 @@ use zenpie_api::{
 use zenpie_x::ota::UpdateState;
 
 use super::ShellView;
+use super::protocol::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::agent_sync::GlobalRulesSnapshot;
 use crate::federation::TraceRow;
+use crate::hub::CustomProviderPresetsMeta;
 use crate::matrix::MatrixRow;
+use crate::matrix::catalog::McpCuratedCatalogMeta;
+use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
 use crate::pages::Status;
 use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
@@ -154,6 +158,16 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) plugin_action_results: BTreeMap<(String, String), serde_json::Value>,
     pub(in crate::ui) plugin_action_latest: BTreeMap<String, (String, serde_json::Value)>,
     pub(in crate::ui) plugin_action_running: BTreeMap<String, String>,
+    pub(in crate::ui) mcp_curated_meta: McpCuratedCatalogMeta,
+    pub(in crate::ui) mcp_curated_meta_plugin: Option<String>,
+    pub(in crate::ui) skills_curated_meta: SkillsCuratedCatalogMeta,
+    pub(in crate::ui) skills_curated_meta_plugin: Option<String>,
+    pub(in crate::ui) protocol_catalog: Option<ProtocolCatalogMeta>,
+    pub(in crate::ui) protocol_snippets: Option<ProtocolSnippetsMeta>,
+    pub(in crate::ui) protocol_meta_plugin: Option<String>,
+    pub(in crate::ui) custom_provider_presets: Option<CustomProviderPresetsMeta>,
+    pub(in crate::ui) custom_provider_presets_plugin: Option<String>,
+    pub(in crate::ui) meta_requests_sent: std::sync::Mutex<BTreeSet<String>>,
     pub(in crate::ui) install_info: InstallInfo,
     pub(in crate::ui) approval: Option<ApprovalModalState>,
     pub(in crate::ui) approval_request_seq: u64,
@@ -190,6 +204,90 @@ impl LiveMatrix {
             && !self.plugin_ui_errors.contains_key(plugin_id)
         {
             let _ = self.tx.send(Command::LoadPluginUi(plugin_id.to_string()));
+        }
+    }
+
+    pub(in crate::ui) fn ensure_mcp_curated_meta_loaded(&self, plugin_id: &str) {
+        let pid = plugin_id.trim();
+        if pid.is_empty() || self.mcp_curated_meta_plugin.as_deref() == Some(pid) {
+            return;
+        }
+        let key = format!("mcp:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self.tx.send(Command::LoadMcpCuratedMeta(pid.to_string()));
+        }
+    }
+
+    pub(in crate::ui) fn ensure_skills_curated_meta_loaded(&self, plugin_id: &str) {
+        let pid = plugin_id.trim();
+        if pid.is_empty() || self.skills_curated_meta_plugin.as_deref() == Some(pid) {
+            return;
+        }
+        let key = format!("skills:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self
+                .tx
+                .send(Command::LoadSkillsCuratedMeta(pid.to_string()));
+        }
+    }
+
+    pub(in crate::ui) fn ensure_protocol_meta_loaded(&self, base_url: &str) {
+        let active_pid = self
+            .protocol
+            .active_plugin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                self.local_plugins.as_ref().and_then(|lp| {
+                    lp.installed
+                        .iter()
+                        .find(|r| r.active && r.slots.iter().any(|s| s == "protocol"))
+                        .map(|r| r.id.clone())
+                })
+            });
+        let Some(pid) = active_pid.filter(|s| s != "builtin") else {
+            return;
+        };
+        if self.protocol_meta_plugin.as_deref() == Some(pid.as_str()) {
+            return;
+        }
+        let key = format!("protocol:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self.tx.send(Command::LoadProtocolMeta {
+                plugin_id: pid,
+                base_url: base_url.to_string(),
+            });
+        }
+    }
+
+    pub(in crate::ui) fn ensure_custom_provider_presets_loaded(&self, plugin_id: &str) {
+        let pid = plugin_id.trim();
+        if pid.is_empty() || self.custom_provider_presets_plugin.as_deref() == Some(pid) {
+            return;
+        }
+        let key = format!("presets:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self
+                .tx
+                .send(Command::LoadCustomProviderPresets(pid.to_string()));
         }
     }
 }
@@ -367,6 +465,16 @@ impl ShellView {
             plugin_action_results: BTreeMap::new(),
             plugin_action_latest: BTreeMap::new(),
             plugin_action_running: BTreeMap::new(),
+            mcp_curated_meta: McpCuratedCatalogMeta::default(),
+            mcp_curated_meta_plugin: None,
+            skills_curated_meta: SkillsCuratedCatalogMeta::default(),
+            skills_curated_meta_plugin: None,
+            protocol_catalog: None,
+            protocol_snippets: None,
+            protocol_meta_plugin: None,
+            custom_provider_presets: None,
+            custom_provider_presets_plugin: None,
+            meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
             install_info: initial_install_info(),
             approval: None,
             approval_request_seq: 0,
@@ -487,6 +595,18 @@ impl ShellView {
                     live.plugin_action_results.clear();
                     live.plugin_action_latest.clear();
                     live.plugin_action_running.clear();
+                    live.mcp_curated_meta = McpCuratedCatalogMeta::default();
+                    live.mcp_curated_meta_plugin = None;
+                    live.skills_curated_meta = SkillsCuratedCatalogMeta::default();
+                    live.skills_curated_meta_plugin = None;
+                    live.protocol_catalog = None;
+                    live.protocol_snippets = None;
+                    live.protocol_meta_plugin = None;
+                    live.custom_provider_presets = None;
+                    live.custom_provider_presets_plugin = None;
+                    if let Ok(mut sent) = live.meta_requests_sent.lock() {
+                        sent.clear();
+                    }
                     live.approval = None;
                     self.clear_plugin_inspector();
                 }
@@ -617,6 +737,27 @@ impl ShellView {
                     .insert(plugin_id.clone(), (action_id.clone(), result.clone()));
                 live.plugin_action_results
                     .insert((plugin_id, action_id), result);
+            }
+            Update::McpCuratedMeta { plugin_id, meta } => {
+                live.mcp_curated_meta_plugin = plugin_id;
+                live.mcp_curated_meta = meta;
+            }
+            Update::SkillsCuratedMeta { plugin_id, meta } => {
+                live.skills_curated_meta_plugin = plugin_id;
+                live.skills_curated_meta = meta;
+            }
+            Update::ProtocolMeta {
+                plugin_id,
+                catalog,
+                snippets,
+            } => {
+                live.protocol_meta_plugin = plugin_id;
+                live.protocol_catalog = catalog;
+                live.protocol_snippets = snippets;
+            }
+            Update::CustomProviderPresets { plugin_id, meta } => {
+                live.custom_provider_presets_plugin = plugin_id;
+                live.custom_provider_presets = meta;
             }
             Update::InstallInfo(info) => live.install_info = info,
             Update::Peers(peers) => live.peers = peers,

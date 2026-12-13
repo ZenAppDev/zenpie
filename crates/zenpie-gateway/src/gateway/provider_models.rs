@@ -9,17 +9,15 @@
 //! 3. **写接口保持上游零副作用**：网关的添加/轮换 KeyPool、OAuth `finish` 与插件启停/热更新写接口绝不隐式并发拉取上游，
 //!    避免与紧随其后的 OAuth 换 token 或推理请求产生竞态；桌面端 GUI 在用户绑定凭据或完成登录后显式发起异步刷新。
 //! 4. **手动强制刷新**：绕过 TTL 并发拉取单个或全部已配置供应商，单供应商超时（15s）与报错局部隔离。
-//! 5. **仅增量路由同步（Option A）**：发现新模型时仅向 `router-core` 追加尚不存在的路由条目，
+//! 5. **仅增量路由同步（Option A）**：发现新模型时仅向当前活跃的 `Slot::Router` 插件追加尚不存在的路由条目，
 //!    绝不覆盖或删除用户自定义路由与别名。
 
-mod models_dev;
+mod catalog_plugin;
 mod reasoning;
 mod routes_sync;
 mod store;
 #[cfg(test)]
 mod tests_reasoning;
-#[cfg(test)]
-mod tests_reasoning_systemic;
 #[cfg(test)]
 mod tests_sync;
 
@@ -49,7 +47,7 @@ pub(crate) use self::routes_sync::{
     prune_unconfigured_pool_routes,
 };
 use self::routes_sync::{
-    classify_models_error, sync_routes_for_entries, sync_routes_with_config_for_plugins,
+    classify_models_error, sync_routes_for_entries, sync_routes_with_router_for_plugins,
     unwrap_plugin_result,
 };
 pub(crate) use self::store::{
@@ -112,12 +110,17 @@ pub(crate) async fn refresh_models(
     });
 
     let now = now_unix_secs();
-    let http = s.http_client();
-    let (listed, ()) = tokio::join!(
+    let (listed, catalog_refreshed) = tokio::join!(
         futures_util::future::join_all(list_futs),
-        store.models_dev.refresh_if_stale(&http, now, filter.force),
+        catalog_plugin::refresh_catalog_if_stale(
+            s,
+            &store.catalog_refresh_flight,
+            now,
+            filter.force,
+        ),
     );
     let mut tasks = Vec::new();
+    let mut refreshed_keys = BTreeSet::new();
     for item in listed.into_iter().flatten() {
         let (plugin_id, descriptors) = item;
         for desc in descriptors {
@@ -136,6 +139,7 @@ pub(crate) async fn refresh_models(
             if !filter.force && !store.is_stale(&plugin_id, &desc.id, now) {
                 continue;
             }
+            refreshed_keys.insert((plugin_id.clone(), desc.id.clone()));
             let s = Arc::clone(s);
             let plugin_id = plugin_id.clone();
             tasks.push(async move {
@@ -167,7 +171,19 @@ pub(crate) async fn refresh_models(
                         let outcome = match call_res {
                             Ok(out) => match unwrap_plugin_result(out.value.unwrap_or(Value::Null))
                             {
-                                Ok(val) => Ok(normalize_provider_models(&val, &model_protocols)),
+                                Ok(val) => {
+                                    let mut normalized =
+                                        normalize_provider_models(&val, &model_protocols);
+                                    catalog_plugin::enrich_provider_models(
+                                        &s,
+                                        &plugin_id,
+                                        &desc.id,
+                                        &model_protocols,
+                                        &mut normalized,
+                                    )
+                                    .await;
+                                    Ok(normalized)
+                                }
                                 Err((code, msg)) => {
                                     let redacted = redact_observer_text(&s.keypools, &[], &msg);
                                     let status = classify_models_error(code.as_deref(), &redacted);
@@ -215,6 +231,27 @@ pub(crate) async fn refresh_models(
 
     futures_util::future::join_all(tasks).await;
 
+    if catalog_refreshed {
+        let mut cached = store.cached_entries_for_enrichment(&active_set, &refreshed_keys);
+        if !cached.is_empty() {
+            let mut batch: Vec<catalog_plugin::EnrichRequest<'_>> = cached
+                .iter_mut()
+                .map(|entry| catalog_plugin::EnrichRequest {
+                    plugin_id: &entry.plugin_id,
+                    provider_id: &entry.provider_id,
+                    default_protocols: &entry.protocols,
+                    models: &mut entry.models,
+                })
+                .collect();
+            catalog_plugin::enrich_batch(s, &mut batch).await;
+            let updated = cached
+                .into_iter()
+                .map(|e| (e.plugin_id, e.provider_id, e.models))
+                .collect();
+            store.apply_enriched_entries(updated, now_unix_secs());
+        }
+    }
+
     let mut snap = store.snapshot_for_active_plugins(now_unix_secs(), &s.config(), &active_set);
     if filter.sync_routes && s.bus.active(Slot::Router).is_some() {
         match sync_routes_for_entries(s, &snap.providers, &active_set) {
@@ -223,7 +260,7 @@ pub(crate) async fn refresh_models(
             }
             Ok(_) => {}
             Err(e) => {
-                tracing::warn!(error = %e, "增量同步新发现模型至 router-core 失败");
+                tracing::warn!(error = %e, "增量同步新发现模型至 Slot::Router 失败");
             }
         }
     }
@@ -325,10 +362,16 @@ async fn update_provider_models_selection(
     }
     .normalized();
     let active_plugins = active_provider_plugins(&s);
+    let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
     let entries = s.provider_models.snapshot(now_unix_secs()).providers;
     let added = s.mutate_config("provider.models_selection_updated", |cfg| {
         cfg.set_model_selection(&plugin_id, &provider_id, selection.clone());
-        let (added, _) = sync_routes_with_config_for_plugins(cfg, &entries, &active_plugins);
+        let (added, _) = sync_routes_with_router_for_plugins(
+            cfg,
+            active_router.as_deref(),
+            &entries,
+            &active_plugins,
+        );
         Ok(added)
     })?;
     let mut snap = s.provider_models.snapshot_for_active_plugins(

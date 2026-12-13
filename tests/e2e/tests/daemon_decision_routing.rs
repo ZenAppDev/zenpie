@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方 `router-core 1.2.0` + `provider-std` + 本地假上游，
+//! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方 `router-core 1.2.0` + `protocol-bridge` + `provider-std` + 本地假上游，
 //! 完整端到端验收动态选模路由（`crates/zenpie-gateway/src/gateway/routing.rs`）全部场景 `E2E-DECISION-001` ~ `008`
 //! 及 `zenpie-plugin::testing` 合规检查。
 
@@ -98,10 +98,12 @@ impl Env {
         let home = tempfile::tempdir().expect("tempdir");
         let home_path = home.path().to_path_buf();
         install_official(&home_path, "core/router-core");
+        install_official(&home_path, "core/protocol-bridge");
         install_official(&home_path, "providers/std");
         let daemon = Daemon::start(&home_path, &DaemonOptions::default());
         let admin = daemon.admin_client();
         activate(&admin, "router-core").await;
+        activate(&admin, "protocol-bridge").await;
         activate(&admin, "provider-std").await;
         grant_local(&admin, "provider-std").await;
         if grant_router_local {

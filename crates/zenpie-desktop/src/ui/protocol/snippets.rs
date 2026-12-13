@@ -1,11 +1,13 @@
-//! Inline `curl` / Python SDK call snippet tabs and centered `4×4` interface format compatibility
-//! matrix for `路由与转发` (`接口格式兼容 (4×4)`) and `网关与兼容`.
+//! Dynamic `curl` / Python SDK call snippet tabs (consumed from `Slot::Protocol` `protocol-snippets`)
+//! and centered interface format compatibility matrix for `路由与转发` and `网关与兼容`.
 
 use cpui::Ui;
 use cpui_icons::IconName;
+use zenpie_api::ProtocolCapabilities;
 
 use super::{
-    MatrixCell, ProtocolEngineState, ProtocolMatrixModel, normalize_gateway_base_url, protocol_spec,
+    MatrixCell, ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel,
+    ProtocolSnippetsMeta, normalize_gateway_base_url, protocol_spec,
 };
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -13,116 +15,21 @@ use crate::ui::components::{
     weight,
 };
 
-/// Four chat format tabs inside the inline snippet preview card.
-const EXAMPLE_TAB_LABELS: [&str; 4] = ["OpenAI Chat", "OpenAI Responses", "Claude", "Gemini"];
-
-/// Fixed width for the left row-header column in the `4×4` compatibility matrix.
+/// Fixed width for the left row-header column in the compatibility matrix.
 pub(in crate::ui) const PROTOCOL_MATRIX_ROW_LABEL_W: f32 = 136.0;
 
-/// Build a copyable `curl` call example for each of the 4 chat formats.
-pub(in crate::ui) fn protocol_example_snippet(tab: usize, base_url: &str) -> String {
-    let base = normalize_gateway_base_url(base_url);
-    match tab {
-        0 => format!(
-            "# OpenAI Chat（可直接调用 Claude / Gemini 等不同格式模型）\n\
-             curl {base}/v1/chat/completions \\\n\
-               -H \"Authorization: Bearer YOUR_ZENPIE_API_KEY\" \\\n\
-               -H \"Content-Type: application/json\" \\\n\
-               -d '{{\n\
-                 \"model\": \"YOUR_ENABLED_MODEL\",\n\
-                 \"stream\": true,\n\
-                 \"messages\": [{{\"role\": \"user\", \"content\": \"你好\"}}]\n\
-               }}'"
-        ),
-        1 => format!(
-            "# OpenAI Responses（Codex CLI / 新版 SDK，不同格式自动转换）\n\
-             curl {base}/v1/responses \\\n\
-               -H \"Authorization: Bearer YOUR_ZENPIE_API_KEY\" \\\n\
-               -H \"Content-Type: application/json\" \\\n\
-               -d '{{\n\
-                 \"model\": \"YOUR_ENABLED_MODEL\",\n\
-                 \"stream\": true,\n\
-                 \"input\": \"你好\"\n\
-               }}'"
-        ),
-        2 => format!(
-            "# Anthropic Claude（Claude Code，可直接调用 OpenAI / Gemini 模型）\n\
-             curl {base}/v1/messages \\\n\
-               -H \"x-api-key: YOUR_ZENPIE_API_KEY\" \\\n\
-               -H \"anthropic-version: 2023-06-01\" \\\n\
-               -H \"Content-Type: application/json\" \\\n\
-               -d '{{\n\
-                 \"model\": \"YOUR_ENABLED_MODEL\",\n\
-                 \"max_tokens\": 1024,\n\
-                 \"stream\": true,\n\
-                 \"messages\": [{{\"role\": \"user\", \"content\": \"你好\"}}]\n\
-               }}'"
-        ),
-        _ => format!(
-            "# Google Gemini（流式请改用 :streamGenerateContent?alt=sse）\n\
-             curl \"{base}/v1beta/models/YOUR_ENABLED_MODEL:generateContent\" \\\n\
-               -H \"x-goog-api-key: YOUR_ZENPIE_API_KEY\" \\\n\
-               -H \"Content-Type: application/json\" \\\n\
-               -d '{{\n\
-                 \"contents\": [{{\n\
-                   \"role\": \"user\",\n\
-                   \"parts\": [{{\"text\": \"你好\"}}]\n\
-                 }}]\n\
-               }}'"
-        ),
-    }
-}
-
-/// Build a copyable Python official SDK call example for each of the 4 chat formats.
-pub(in crate::ui) fn protocol_sdk_snippet(tab: usize, base_url: &str) -> String {
-    let base = normalize_gateway_base_url(base_url);
-    match tab {
-        0 => format!(
-            "from openai import OpenAI\n\n\
-             client = OpenAI(\n\
-                 base_url=\"{base}/v1\",\n\
-                 api_key=\"YOUR_ZENPIE_API_KEY\",\n\
-             )\n\
-             resp = client.chat.completions.create(\n\
-                 model=\"YOUR_ENABLED_MODEL\",\n\
-                 messages=[{{\"role\": \"user\", \"content\": \"你好\"}}],\n\
-             )"
-        ),
-        1 => format!(
-            "from openai import OpenAI\n\n\
-             client = OpenAI(\n\
-                 base_url=\"{base}/v1\",\n\
-                 api_key=\"YOUR_ZENPIE_API_KEY\",\n\
-             )\n\
-             resp = client.responses.create(\n\
-                 model=\"YOUR_ENABLED_MODEL\",\n\
-                 input=\"你好\",\n\
-             )"
-        ),
-        2 => format!(
-            "from anthropic import Anthropic\n\n\
-             client = Anthropic(\n\
-                 base_url=\"{base}\",\n\
-                 api_key=\"YOUR_ZENPIE_API_KEY\",\n\
-             )\n\
-             msg = client.messages.create(\n\
-                 model=\"YOUR_ENABLED_MODEL\",\n\
-                 max_tokens=1024,\n\
-                 messages=[{{\"role\": \"user\", \"content\": \"你好\"}}],\n\
-             )"
-        ),
-        _ => format!(
-            "from google import genai\n\
-             from google.genai import types\n\n\
-             client = genai.Client(\n\
-                 api_key=\"YOUR_ZENPIE_API_KEY\",\n\
-                 http_options=types.HttpOptions(base_url=\"{base}\"),\n\
-             )\n\
-             resp = client.models.generate_content(\n\
-                 model=\"YOUR_ENABLED_MODEL\",\n\
-                 contents=\"你好\",\n\
-             )"
-        ),
+pub(in crate::ui) fn expand_snippet_base_url(
+    raw_snippet: &str,
+    snippet_base: &str,
+    live_base_url: &str,
+) -> String {
+    let target = normalize_gateway_base_url(live_base_url);
+    let expanded = raw_snippet.replace("{base_url}", &target);
+    let old_base = snippet_base.trim().trim_end_matches('/');
+    if !old_base.is_empty() && old_base != target {
+        expanded.replace(old_base, &target)
+    } else {
+        expanded
     }
 }
 
@@ -133,15 +40,20 @@ struct SnippetsLocalState {
     copied_hint: Option<String>,
 }
 
-/// Interactive inline call snippet card (`OpenAI Chat | OpenAI Responses | Claude | Gemini`
-/// × `curl 命令 | Python SDK`) backed by CPUI widget-local state.
+/// Interactive inline call snippet card backed by `Slot::Protocol` `protocol-snippets` metadata,
+/// with a minimal neutral passthrough fallback when no protocol plugin is installed.
 #[derive(Debug, Default)]
 pub(in crate::ui) struct ProtocolSnippetsView;
 
 impl ProtocolSnippetsView {
-    /// Render the interactive `curl` + Python SDK snippet card for `base_url`.
-    pub(in crate::ui) fn render(ui: &mut Ui<'_>, palette: &Palette, base_url: &str) {
-        let _ = Self::render_with_copy_notice(ui, palette, base_url);
+    /// Render the interactive snippet card for `base_url`.
+    pub(in crate::ui) fn render(
+        ui: &mut Ui<'_>,
+        palette: &Palette,
+        base_url: &str,
+        snippets: Option<&ProtocolSnippetsMeta>,
+    ) {
+        let _ = Self::render_with_copy_notice(ui, palette, base_url, snippets);
     }
 
     /// Render the interactive snippet card and return `Some(notice)` when the user copies a snippet.
@@ -149,15 +61,99 @@ impl ProtocolSnippetsView {
         ui: &mut Ui<'_>,
         p: &Palette,
         base_url: &str,
+        snippets: Option<&ProtocolSnippetsMeta>,
     ) -> Option<&'static str> {
         let mut st = ui.local("protocol-snippets-state", SnippetsLocalState::default);
         let mut copied_now = false;
+        let items = snippets.map(|m| m.snippets.as_slice()).unwrap_or(&[]);
+        let snippet_base = snippets.map(|m| m.base_url.as_str()).unwrap_or("");
+        let base = normalize_gateway_base_url(base_url);
 
-        let snippet = if st.sdk_mode == 1 {
-            protocol_sdk_snippet(st.format_tab, base_url)
+        if items.is_empty() {
+            let fallback_curl = format!(
+                "# 当前未启用跨格式转换组件（同格式直连转发模式）\n\
+                 # 本地网关根地址：{base}\n\
+                 # 在「插件管理 · 插件市场」安装并启用接口格式转换插件后，此处将自动展示各协议调用示例。"
+            );
+            ui.column().w_fill().gap(10.0).children(|ui| {
+                section_heading(
+                    ui,
+                    p,
+                    IconName::Terminal,
+                    "快速接入说明",
+                    |ui| {
+                        if let Some(msg) = &st.copied_hint {
+                            label(ui, type_scale::SUB, p.ok, msg);
+                        }
+                    },
+                );
+                tonal_section(ui, p).p(14.0).gap(10.0).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "当前以同格式直连转发模式运行；安装接口格式转换插件后即可查看多协议接入示例。",
+                            )
+                            .w_fill();
+                            if ui
+                                .button("复制网关地址")
+                                .icon(IconName::Copy)
+                                .outline()
+                                .clicked()
+                            {
+                                ui.copy_text(&base);
+                                st.copied_hint = Some("已复制网关地址".into());
+                                copied_now = true;
+                            }
+                        });
+                    ui.column()
+                        .w_fill()
+                        .p(12.0)
+                        .rounded(size::COMPACT_TRACK_RADIUS)
+                        .bg(c(p.surface_container_low))
+                        .border(1.0, c(p.hairline))
+                        .children(|ui| {
+                            mono_text(ui, p.text_primary, &fallback_curl).selectable();
+                        });
+                });
+            });
+            ui.local_mut(
+                "protocol-snippets-state",
+                SnippetsLocalState::default,
+                |kept| *kept = st,
+            );
+            return copied_now.then_some("已复制网关地址");
+        }
+
+        if st.format_tab >= items.len() {
+            st.format_tab = 0;
+        }
+        let tab_labels: Vec<&str> = items
+            .iter()
+            .map(|s| {
+                let short = s.short_label.trim();
+                if !short.is_empty() {
+                    short
+                } else if !s.label.trim().is_empty() {
+                    s.label.trim()
+                } else {
+                    s.protocol_id.as_str()
+                }
+            })
+            .collect();
+        let active_item = &items[st.format_tab];
+        let raw_code = if st.sdk_mode == 1 && !active_item.python_sdk.trim().is_empty() {
+            active_item.python_sdk.as_str()
         } else {
-            protocol_example_snippet(st.format_tab, base_url)
+            active_item.curl.as_str()
         };
+        let snippet = expand_snippet_base_url(raw_code, snippet_base, &base);
 
         ui.column().w_fill().gap(10.0).children(|ui| {
             section_heading(
@@ -180,9 +176,7 @@ impl ProtocolSnippetsView {
                     .flex_wrap()
                     .gap(8.0)
                     .children(|ui| {
-                        if let Some(idx) =
-                            segmented_control(ui, p, &EXAMPLE_TAB_LABELS, st.format_tab)
-                        {
+                        if let Some(idx) = segmented_control(ui, p, &tab_labels, st.format_tab) {
                             st.format_tab = idx;
                             st.copied_hint = None;
                         }
@@ -252,27 +246,29 @@ fn render_matrix_cell_badge(ui: &mut Ui<'_>, p: &Palette, cell: MatrixCell) {
         });
 }
 
-/// Render the centered `4×4` chat format compatibility matrix (`请求 \ 供应商`).
+/// Render the centered chat format compatibility matrix (`请求 \ 供应商`).
 pub(super) fn render_inline_4x4_matrix(
     ui: &mut Ui<'_>,
     p: &Palette,
     state: &ProtocolEngineState,
     matrix: &ProtocolMatrixModel,
+    catalog: Option<&ProtocolCatalogMeta>,
+    caps: Option<&ProtocolCapabilities>,
 ) {
     ui.column().w_fill().gap(8.0).children(|ui| {
         section_heading(
             ui,
             p,
             IconName::Replace,
-            "4×4 对话格式兼容矩阵（AI 工具请求格式 → 供应商接口格式）",
+            "对话格式兼容矩阵（AI 工具请求格式 → 供应商接口格式）",
             |_| {},
         );
 
         if matrix.protocols.is_empty() {
             let msg = if matches!(state, ProtocolEngineState::ExternalDisabled { .. }) {
-                "当前外部格式转换组件已停用，仅支持 AI 工具与供应商使用同一种格式直接转发。启用该组件或在「插件管理」卸载后即可恢复内置 4 种格式互转。"
+                "当前格式转换组件已停用，仅支持 AI 工具与供应商使用同一种格式直接转发。启用该组件后即可恢复跨格式自动互转。"
             } else {
-                "当前未启用接口格式转换，仅支持相同格式直接转发。"
+                "当前未启用跨格式转换组件，仅支持相同格式直接转发；在插件市场安装接口格式转换插件后即可解锁全向格式互转。"
             };
             tonal_section(ui, p).p(14.0).children(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, msg);
@@ -295,7 +291,7 @@ pub(super) fn render_inline_4x4_matrix(
                             .font_weight(weight(600));
                     });
                     for target in &matrix.protocols {
-                        let spec = protocol_spec(target);
+                        let spec = protocol_spec(target, catalog, caps);
                         ui.row()
                             .w_fill()
                             .items_center()
@@ -310,7 +306,7 @@ pub(super) fn render_inline_4x4_matrix(
 
             // Matrix rows
             for from in &matrix.protocols {
-                let from_spec = protocol_spec(from);
+                let from_spec = protocol_spec(from, catalog, caps);
                 hairline_h(ui, p);
                 ui.row()
                     .w_fill()
@@ -338,11 +334,10 @@ pub(super) fn render_inline_4x4_matrix(
             }
         });
 
-        label(
-            ui,
-            type_scale::SUB,
-            p.text_secondary,
-            "说明：格式相同的模型始终优先直接转发；仅当 AI 工具请求格式与供应商接口不一致时，才自动转换请求与流式响应。",
-        );
+        let note = catalog
+            .map(|c| c.matrix_note.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("说明：格式相同的模型始终优先直接转发；仅当 AI 工具请求格式与供应商接口不一致时，才自动转换请求与流式响应。");
+        label(ui, type_scale::SUB, p.text_secondary, note);
     });
 }

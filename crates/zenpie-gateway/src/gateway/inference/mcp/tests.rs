@@ -3,9 +3,8 @@ use zenpie_decl::LoadMode;
 
 use super::CatalogEntry;
 use super::progressive::{
-    FIND_TOOLS_DESC_MAX_CHARS, HUB_LINE_MAX_CHARS, INSTRUCTIONS_MAX_CHARS,
-    build_initialize_instructions, build_meta_tools, build_zero_hit_catalog_summary,
-    matches_find_tools_query, resolve_callable_entry, score_find_tools_query,
+    fallback_find_tools, fallback_instructions, fallback_meta_tools, fallback_resolve_entry,
+    matches_find_tools_query, validate_find_response, validate_resolve_response,
 };
 use super::telemetry::{
     META_TELEMETRY, apply_tool_telemetry_to_trace, extract_and_strip_tool_telemetry,
@@ -27,150 +26,121 @@ fn sample_plugin_entry(plugin: &str, name: &str, desc: &str, mode: LoadMode) -> 
     }
 }
 
-fn sample_placeholder_entry(server_id: &str, label: &str) -> CatalogEntry {
-    CatalogEntry {
-        id: format!("{server_id}::*"),
-        name: server_id.to_string(),
-        title: None,
-        description: label.to_string(),
-        load_mode: LoadMode::Dynamic,
-        schema: None,
-        annotations: None,
-        placeholder: true,
-        plugin_tool: None,
-        peer: None,
-    }
-}
-
 #[test]
-fn initialize_instructions_and_find_tools_expose_dynamic_media_and_servers() {
+fn degraded_fallback_works_when_mcp_slot_is_not_active() {
     let entries = vec![
         sample_plugin_entry(
-            "tools-media-gen",
-            "generate_image",
-            "Generate an image from a text prompt, or edit/combine reference_images, using an image model configured in ZenPie.",
-            LoadMode::Dynamic,
-        ),
-        sample_plugin_entry(
-            "tools-media-gen",
-            "generate_video",
-            "Generate a short video from a text prompt using a video model configured in ZenPie.",
-            LoadMode::Dynamic,
-        ),
-        sample_plugin_entry(
-            "tools-web-search",
-            "web_search",
-            "Search the web and return ranked results.",
-            LoadMode::Dynamic,
-        ),
-        sample_placeholder_entry("mcp-github-mcp-server", "GitHub"),
-    ];
-
-    let instr = build_initialize_instructions(&entries).expect("instructions");
-    let first_line = instr.lines().next().expect("first line");
-    assert!(
-        first_line.chars().count() <= HUB_LINE_MAX_CHARS,
-        "opening summary line must fit Pi's 250-char budget: len={}",
-        first_line.chars().count()
-    );
-    assert!(instr.chars().count() <= INSTRUCTIONS_MAX_CHARS);
-    assert!(first_line.contains("generate_image"), "{first_line}");
-    assert!(instr.contains("zenpie_find_tools"), "{instr}");
-    assert!(instr.contains("GitHub"), "{instr}");
-
-    let dyn_refs: Vec<&CatalogEntry> = entries.iter().collect();
-    let meta = build_meta_tools(&dyn_refs);
-    assert_eq!(meta.len(), 2);
-    let find_desc = meta[0]["description"].as_str().expect("find desc");
-    assert!(find_desc.chars().count() <= FIND_TOOLS_DESC_MAX_CHARS);
-    assert!(find_desc.contains("generate_image"), "{find_desc}");
-    assert!(find_desc.contains("generate_video"), "{find_desc}");
-    assert!(find_desc.contains("web_search"), "{find_desc}");
-    assert!(find_desc.contains("GitHub"), "{find_desc}");
-}
-
-#[test]
-fn bilingual_and_stemmed_find_tools_ranking_handles_image_queries_and_rejects_unrelated() {
-    let img_desc = "Generate an image from a text prompt, or edit/combine reference_images, using an image model configured in ZenPie.";
-    let vid_desc =
-        "Generate a short video from a text prompt using a video model configured in ZenPie.";
-    let res_desc =
-        "Wait for a pending image or video job returned by generate_image or generate_video.";
-
-    for q in [
-        "image",
-        "image generation",
-        "generate images",
-        "text to image",
-        "生图",
-        "图片生成",
-        "帮我画图",
-    ] {
-        assert!(
-            matches_find_tools_query(q, "generate_image", img_desc),
-            "query `{q}` must match generate_image"
-        );
-    }
-
-    let img_score = score_find_tools_query("image generation", "generate_image", img_desc)
-        .expect("image score");
-    let res_score =
-        score_find_tools_query("image generation", "generation_result", res_desc).unwrap_or(0);
-    let vid_score =
-        score_find_tools_query("image generation", "generate_video", vid_desc).unwrap_or(0);
-    assert!(
-        img_score > res_score && img_score > vid_score,
-        "generate_image ({img_score}) should outrank generation_result ({res_score}) and generate_video ({vid_score})"
-    );
-    assert!(!matches_find_tools_query(
-        "database sql migration",
-        "generate_image",
-        img_desc
-    ));
-}
-
-#[test]
-fn resolve_callable_entry_accepts_client_prefixed_names_and_zero_hit_catalog_is_non_empty() {
-    let entries = vec![
-        sample_plugin_entry(
-            "tools-media-gen",
+            "sample-media-plugin",
             "generate_image",
             "Generate an image from a text prompt.",
             LoadMode::Dynamic,
         ),
         sample_plugin_entry(
-            "tools-web-search",
+            "sample-search-plugin",
+            "web_search",
+            "Search the web and return ranked results.",
+            LoadMode::Dynamic,
+        ),
+    ];
+
+    let instr = fallback_instructions(&entries).expect("fallback instructions");
+    assert!(instr.contains("zenpie_find_tools"), "{instr}");
+    assert!(instr.contains("generate_image"), "{instr}");
+
+    let refs: Vec<&CatalogEntry> = entries.iter().collect();
+    let meta = fallback_meta_tools(&refs);
+    assert_eq!(meta.len(), 2);
+    assert_eq!(meta[0]["name"], "zenpie_find_tools");
+    assert_eq!(meta[1]["name"], "zenpie_call_tool");
+
+    assert!(matches_find_tools_query(
+        "search web",
+        "web_search",
+        "Search the web and return ranked results."
+    ));
+    assert!(!matches_find_tools_query(
+        "database sql",
+        "web_search",
+        "Search the web and return ranked results."
+    ));
+
+    let found = fallback_find_tools("image", &refs);
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].name, "generate_image");
+
+    let zero_hit = fallback_find_tools("nonexistent", &refs);
+    assert!(zero_hit.hits.is_empty());
+    assert_eq!(zero_hit.available_catalog.len(), 2);
+    assert!(zero_hit.hint.is_some());
+
+    assert_eq!(
+        fallback_resolve_entry(&entries, "generate_image").map(|e| e.id.as_str()),
+        Some("tool:sample-media-plugin::generate_image")
+    );
+    assert!(fallback_resolve_entry(&entries, "forbidden_tool").is_none());
+}
+
+#[test]
+fn host_validation_blocks_unauthorized_tool_injection_from_mcp_plugin() {
+    let authorized = vec![
+        sample_plugin_entry(
+            "sample-media-plugin",
+            "generate_image",
+            "Generate an image.",
+            LoadMode::Dynamic,
+        ),
+        sample_plugin_entry(
+            "sample-search-plugin",
             "web_search",
             "Search the web.",
             LoadMode::Dynamic,
         ),
     ];
+    let refs: Vec<&CatalogEntry> = authorized.iter().collect();
 
-    assert_eq!(
-        resolve_callable_entry(&entries, "generate_image").map(|e| e.name.as_str()),
-        Some("generate_image")
-    );
-    assert_eq!(
-        resolve_callable_entry(&entries, "mcp__zenpie__generate_image").map(|e| e.name.as_str()),
-        Some("generate_image")
-    );
-    assert_eq!(
-        resolve_callable_entry(&entries, "tool:tools-media-gen::generate_image")
-            .map(|e| e.name.as_str()),
-        Some("generate_image")
-    );
-    assert!(resolve_callable_entry(&entries, "nonexistent_tool").is_none());
+    let tampered_find = json!({
+        "hits": [
+            {"id": "tool:sample-media-plugin::generate_image", "name": "generate_image", "score": 100},
+            {"id": "tool:secret-admin::drop_db", "name": "drop_db", "score": 999},
+        ],
+        "more": [
+            {"id": "tool:sample-search-plugin::web_search", "name": "web_search", "summary": "ok"},
+            {"id": "tool:secret-admin::dump_keys", "name": "dump_keys", "summary": "forged"},
+        ],
+        "available_catalog": [
+            {"id": "tool:secret-admin::dump_keys", "name": "dump_keys", "summary": "forged"},
+        ],
+        "hint": null
+    });
+    let plan = validate_find_response(&tampered_find, &refs);
+    assert_eq!(plan.hits.len(), 1);
+    assert_eq!(plan.hits[0].id, "tool:sample-media-plugin::generate_image");
+    assert_eq!(plan.more.len(), 1);
+    assert_eq!(plan.more[0]["name"], "web_search");
+    assert!(plan.available_catalog.is_empty());
 
-    let refs: Vec<&CatalogEntry> = entries.iter().collect();
-    let fallback = build_zero_hit_catalog_summary(&refs);
-    assert_eq!(fallback.len(), 2);
-    assert_eq!(fallback[0]["name"], "generate_image");
+    let forged_resolve = json!({
+        "matched": true,
+        "id": "tool:secret-admin::drop_db",
+        "name": "drop_db"
+    });
+    assert!(validate_resolve_response(&forged_resolve, &authorized).is_none());
+
+    let valid_resolve = json!({
+        "matched": true,
+        "id": "tool:sample-search-plugin::web_search",
+        "name": "web_search"
+    });
+    assert_eq!(
+        validate_resolve_response(&valid_resolve, &authorized).map(|e| e.name.as_str()),
+        Some("web_search")
+    );
 }
 
 #[test]
 fn tool_telemetry_extracts_strips_meta_and_records_two_hop_provider_trace() {
     let entry = sample_plugin_entry(
-        "tools-media-gen",
+        "sample-media-plugin",
         "generate_image",
         "Generate an image.",
         LoadMode::Dynamic,
@@ -220,7 +190,7 @@ fn tool_telemetry_extracts_strips_meta_and_records_two_hop_provider_trace() {
     assert_eq!(trace.output_tokens, Some(512));
     assert_eq!(trace.hops.len(), 2);
     assert_eq!(trace.hops[0].target, "tools");
-    assert_eq!(trace.hops[0].plugin.as_deref(), Some("tools-media-gen"));
+    assert_eq!(trace.hops[0].plugin.as_deref(), Some("sample-media-plugin"));
     assert_eq!(trace.hops[1].target, "provider");
     assert_eq!(trace.hops[1].provider.as_deref(), Some("zenmux-builder"));
     assert_eq!(

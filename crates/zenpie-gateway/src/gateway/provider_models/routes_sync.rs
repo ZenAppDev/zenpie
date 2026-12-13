@@ -1,4 +1,4 @@
-//! 插件模型目录归一化与 `router-core` 自动发现路由增量同步/自愈。
+//! 插件模型目录归一化与 `Slot::Router` 自动发现路由增量同步/自愈。
 
 use std::collections::BTreeSet;
 
@@ -9,13 +9,11 @@ use zenpie_api::{
 };
 use zenpie_core::config::GatewayConfig;
 
-use super::models_dev::ensure_capabilities_reasoning;
 use super::reasoning::{
-    OfflineReasoningProfile, capabilities_disables_reasoning, fallback_reasoning_efforts,
+    capabilities_disables_reasoning, clamp_model_limit, fallback_reasoning_efforts,
     is_canonical_effort, is_pure_passthrough_protocols, normalize_effort_list,
-    offline_reasoning_profile, reconcile_model_protocols,
+    reconcile_model_protocols,
 };
-use super::store::ROUTER_CORE_ID;
 use crate::gateway::{GatewayError, Shared};
 
 pub(super) fn diff_model_ids(
@@ -115,14 +113,13 @@ pub(crate) fn normalize_provider_models(
                 default_protocols.to_vec()
             };
         }
-        let limit = obj.get("limit").and_then(Value::as_object).and_then(|l| {
-            let context = l.get("context").and_then(Value::as_u64).filter(|&v| v > 0);
-            let raw_output = l.get("output").and_then(Value::as_u64).filter(|&v| v > 0);
-            let output = raw_output.map(|o| context.map_or(o, |c| o.min(c)));
-            (context.is_some() || output.is_some())
-                .then_some(ProviderModelLimit { context, output })
-        });
-        let mut capabilities = obj.get("capabilities").cloned();
+        let limit = clamp_model_limit(obj.get("limit").and_then(Value::as_object).map(|l| {
+            ProviderModelLimit {
+                context: l.get("context").and_then(Value::as_u64),
+                output: l.get("output").and_then(Value::as_u64),
+            }
+        }));
+        let capabilities = obj.get("capabilities").cloned();
         let preferred_api = obj
             .get("preferred_api")
             .and_then(Value::as_str)
@@ -165,23 +162,9 @@ pub(crate) fn normalize_provider_models(
                     })
                     .unwrap_or_default();
                 let mut reasoning_efforts = normalize_effort_list(&raw_efforts);
-                // Tier 2: maker-aligned offline matrix when plugin omitted reasoning_efforts
-                // (also enriches capabilities.reasoning for known reasoning models lacking capabilities)
+                // 通用降级：未安装目录插件且供应商未明确给出档位时，仅按 capabilities.reasoning 推导默认档位
                 if reasoning_efforts.is_empty() {
-                    if let Some(OfflineReasoningProfile::Reasoning(efforts)) =
-                        offline_reasoning_profile(id)
-                    {
-                        ensure_capabilities_reasoning(&mut capabilities, true);
-                        reasoning_efforts = efforts;
-                    } else {
-                        reasoning_efforts = fallback_reasoning_efforts(
-                            id,
-                            &protocols,
-                            preferred_api.as_deref(),
-                            &supported_apis,
-                            &capabilities,
-                        );
-                    }
+                    reasoning_efforts = fallback_reasoning_efforts(&protocols, &capabilities);
                 }
                 let default_reasoning_effort = if reasoning_efforts.is_empty() {
                     None
@@ -306,7 +289,7 @@ pub(super) fn classify_models_error(code: Option<&str>, message: &str) -> Provid
 }
 
 /// Option A 仅增量路由同步（纯函数）：
-/// 仅把尚未存在于 `routes[].name` 且未与 `aliases` 冲突的新模型追加到 `router-core` 的 `routes` 数组，
+/// 仅把尚未存在于 `routes[].name` 且未与 `aliases` 冲突的新模型追加到 `Slot::Router` 插件的 `routes` 数组，
 /// 绝不修改或删除任何既有路由与用户自定义别名。返回本次新增的路由 ID 列表。
 pub(crate) fn merge_discovered_models_into_router_settings(
     router_settings: &mut Value,
@@ -386,16 +369,24 @@ pub(crate) fn merge_discovered_models_into_router_settings(
     added
 }
 
-fn router_settings_view(cfg: &zenpie_core::config::GatewayConfig) -> Value {
+fn router_settings_view(cfg: &GatewayConfig, router_plugin_id: Option<&str>) -> Value {
     if !cfg.router.is_empty() {
         return cfg.router.to_legacy_value();
     }
-    let legacy = cfg.settings(ROUTER_CORE_ID, "default");
-    if legacy.is_object() {
-        legacy
-    } else {
-        Value::Object(Map::new())
+    if let Some(pid) = router_plugin_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let legacy = cfg.settings(pid, "default");
+        if legacy.is_object() {
+            return legacy;
+        }
     }
+    for modules in cfg.plugin_settings.values() {
+        if let Some(val) = modules.get("default")
+            && val.get("routes").is_some_and(Value::is_array)
+        {
+            return val.clone();
+        }
+    }
+    Value::Object(Map::new())
 }
 
 pub(crate) fn effective_entry_pool(entry: &ProviderModelsEntry) -> &str {
@@ -522,7 +513,7 @@ pub(crate) fn prune_unconfigured_pool_routes(
     plugin_id: &str,
     pool_id: &str,
 ) -> usize {
-    let mut settings = router_settings_view(cfg);
+    let mut settings = router_settings_view(cfg, None);
     let Some(routes) = settings
         .as_object_mut()
         .and_then(|o| o.get_mut("routes"))
@@ -578,7 +569,7 @@ pub(super) fn sync_routes_with_config(
     cfg: &mut GatewayConfig,
     entries: &[ProviderModelsEntry],
 ) -> (Vec<String>, usize) {
-    sync_routes_with_config_for_plugins(cfg, entries, &BTreeSet::new())
+    sync_routes_with_router_for_plugins(cfg, None, entries, &BTreeSet::new())
 }
 
 fn normalized_unique_protocols(raw: &[String]) -> Vec<String> {
@@ -704,12 +695,14 @@ fn heal_auto_discovered_route_protocols(
     updated
 }
 
-pub(super) fn sync_routes_with_config_for_plugins(
+pub(super) fn sync_routes_with_router_for_plugins(
     cfg: &mut GatewayConfig,
+    router_plugin_id: Option<&str>,
     entries: &[ProviderModelsEntry],
     active_plugins: &BTreeSet<String>,
 ) -> (Vec<String>, usize) {
-    let (added, pruned, _) = sync_routes_with_config_detailed(cfg, entries, active_plugins);
+    let (added, pruned, _) =
+        sync_routes_with_router_id(cfg, router_plugin_id, entries, active_plugins);
     (added, pruned)
 }
 
@@ -782,12 +775,13 @@ fn prune_media_only_auto_discovered_routes(
     removed
 }
 
-pub(super) fn sync_routes_with_config_detailed(
+pub(super) fn sync_routes_with_router_id(
     cfg: &mut GatewayConfig,
+    router_plugin_id: Option<&str>,
     entries: &[ProviderModelsEntry],
     active_plugins: &BTreeSet<String>,
 ) -> (Vec<String>, usize, usize) {
-    let mut settings = router_settings_view(cfg);
+    let mut settings = router_settings_view(cfg, router_plugin_id);
     let mut pruned =
         prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_plugins);
     pruned += prune_media_only_auto_discovered_routes(&mut settings, entries);
@@ -836,17 +830,19 @@ pub(super) fn sync_routes_for_entries(
     entries: &[ProviderModelsEntry],
     active_plugins: &BTreeSet<String>,
 ) -> Result<Vec<String>, GatewayError> {
-    if s.bus.active(zenpie_host::Slot::Router).is_none() {
+    let Some(active_router) = s.bus.active(zenpie_host::Slot::Router) else {
         return Ok(Vec::new());
-    }
+    };
+    let router_id = active_router.plugin_id;
     let mut preview_cfg = s.config();
     let (preview_added, preview_pruned, preview_healed) =
-        sync_routes_with_config_detailed(&mut preview_cfg, entries, active_plugins);
+        sync_routes_with_router_id(&mut preview_cfg, Some(&router_id), entries, active_plugins);
     if preview_added.is_empty() && preview_pruned == 0 && preview_healed == 0 {
         return Ok(Vec::new());
     }
     s.mutate_config("router.models_synced", |cfg| {
-        let (added, _, _) = sync_routes_with_config_detailed(cfg, entries, active_plugins);
+        let (added, _, _) =
+            sync_routes_with_router_id(cfg, Some(&router_id), entries, active_plugins);
         Ok(added)
     })
 }

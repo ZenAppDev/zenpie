@@ -18,13 +18,13 @@ use zenpie_api::{
     AgentPoliciesDto, AgentRulesDto, Assignment, InstallRemoteSkillRequest, RemoteSkillSummary,
     RemoteSkillsResponse, UpdateRemoteSkillAssignmentsRequest, paths,
 };
+use zenpie_host::Slot;
 use zenpie_x::sync::{canonical_json_bytes, normalize_lf};
 use zenpie_x::{atomic_write, atomic_write_restricted};
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
 
-const SKILLS_HUB_PLUGIN_ID: &str = "skills-hub";
 const MAX_SKILL_FILES: usize = 128;
 const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKILL_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
@@ -235,10 +235,61 @@ fn dir_stats_bounded(dir: &Path) -> (usize, usize) {
     (files, bytes)
 }
 
+pub(crate) fn resolve_skills_plugin_id(
+    s: &Shared,
+    settings_map: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    if let Some(active) = s.bus.active(Slot::Skills) {
+        return Some(active.plugin_id);
+    }
+    if let Some(installed) = s
+        .plugin_infos()
+        .into_iter()
+        .find(|p| p.slots.iter().any(|slot| slot.slot == "skills"))
+    {
+        return Some(installed.id);
+    }
+    if let Ok(raw) = fs::read_to_string(skills_lock_path(s))
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && let Some(skills_obj) = val.get("skills").and_then(Value::as_object)
+        && let Some(pid) = skills_obj.values().find_map(|entry| {
+            entry
+                .get("plugin")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+        })
+    {
+        return Some(pid);
+    }
+    if let Some(pid) = settings_map.iter().find_map(|(pid, v)| {
+        let def = v.get("default")?.as_object()?;
+        (def.get("skills").is_some_and(Value::is_array)
+            || def.get("assignments").is_some_and(Value::is_array))
+        .then(|| pid.clone())
+    }) {
+        return Some(pid);
+    }
+    let scan = zenpie_host::scan_root(&s.dirs.plugins(), &zenpie_host::HostPolicy::default());
+    scan.plugins
+        .into_iter()
+        .find(|p| p.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
+        .map(|p| p.manifest.id)
+}
+
+/// 读取本机 `agent-settings.json` 并解析当前 `Slot::Skills` 插件 ID（供同步等模块复用）。
+pub(crate) fn resolve_skills_plugin_id_from_disk(s: &Shared) -> Option<String> {
+    let settings_map = read_agent_settings_map(s).unwrap_or_default();
+    resolve_skills_plugin_id(s, &settings_map)
+}
+
 fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminError> {
     let settings_map = read_agent_settings_map(s)?;
-    let hub_default = settings_map
-        .get(SKILLS_HUB_PLUGIN_ID)
+    let resolved_pid = resolve_skills_plugin_id(s, &settings_map);
+    let hub_default = resolved_pid
+        .as_deref()
+        .and_then(|pid| settings_map.get(pid))
         .and_then(|v| v.get("default"))
         .and_then(Value::as_object);
 
@@ -368,9 +419,8 @@ fn write_hub_default(
     mut update: impl FnMut(&mut serde_json::Map<String, Value>),
 ) -> Result<(), AdminError> {
     let mut root = read_agent_settings_map(s)?;
-    let hub_entry = root
-        .entry(SKILLS_HUB_PLUGIN_ID.to_string())
-        .or_insert_with(|| json!({}));
+    let plugin_key = resolve_skills_plugin_id(s, &root).unwrap_or_else(|| "skills".to_string());
+    let hub_entry = root.entry(plugin_key).or_insert_with(|| json!({}));
     if !hub_entry.is_object() {
         *hub_entry = json!({});
     }

@@ -66,26 +66,6 @@ pub(super) fn normalize_http_url(raw: &str) -> String {
     }
 }
 
-pub(super) fn gateway_snippet_code(tab: usize, base_url: &str) -> String {
-    match tab {
-        0 => format!(
-            "from openai import OpenAI\n\nclient = OpenAI(\n    base_url=\"{base_url}/v1\",\n    api_key=\"YOUR_ZENPIE_API_KEY\",\n)\n\nresp = client.chat.completions.create(\n    model=\"claude-sonnet-4-5\",\n    messages=[{{\"role\": \"user\", \"content\": \"你好\"}}],\n)\nprint(resp.choices[0].message.content)"
-        ),
-        1 => format!(
-            "import anthropic\n\nclient = anthropic.Anthropic(\n    base_url=\"{base_url}\",\n    api_key=\"YOUR_ZENPIE_API_KEY\",\n)\n\nmsg = client.messages.create(\n    model=\"claude-sonnet-4-5\",\n    max_tokens=1024,\n    messages=[{{\"role\": \"user\", \"content\": \"你好\"}}],\n)\nprint(msg.content[0].text)"
-        ),
-        2 => format!(
-            "curl {base_url}/v1/chat/completions \\\n  -H \"Authorization: Bearer YOUR_ZENPIE_API_KEY\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\n    \"model\": \"claude-sonnet-4-5\",\n    \"messages\": [{{\"role\": \"user\", \"content\": \"你好\"}}]\n  }}'"
-        ),
-        3 => format!(
-            "from openai import OpenAI\n\nclient = OpenAI(\n    base_url=\"{base_url}/v1\",\n    api_key=\"YOUR_ZENPIE_API_KEY\",\n)\n\nresp = client.responses.create(\n    model=\"claude-sonnet-4-5\",\n    input=\"你好\",\n)\nprint(resp.output_text)"
-        ),
-        _ => format!(
-            "curl \"{base_url}/v1beta/models/claude-sonnet-4-5:generateContent\" \\\n  -H \"x-goog-api-key: YOUR_ZENPIE_API_KEY\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\n    \"contents\": [{{\"role\": \"user\", \"parts\": [{{\"text\": \"你好\"}}]}}]\n  }}'"
-        ),
-    }
-}
-
 pub(super) fn network_mode_to_index(mode: &str) -> usize {
     match mode.trim().to_ascii_lowercase().as_str() {
         "custom" => 1,

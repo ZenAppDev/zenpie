@@ -1,13 +1,13 @@
 # ZenPie 技能库（`skills-hub`）架构规范
 
-> 定位：记录核心组件 `skills` 槽位（官方插件 `core/skills-hub`）与桌面端内嵌 `zenpie-agent` 薄宿主安全原语（只读 `$ZENPIE_SKILLS/**`、固定 40 位 commit SHA 直连审阅、`skills-lock.json` 与 `SyncExecutor`）的职责边界及本地编辑扩展契约（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）。
+> 定位：记录核心组件 `skills` 槽位（官方插件 `core/skills-hub`）与桌面端内嵌 `zenpie-agent` 薄宿主安全原语（只读 `$ZENPIE_SKILLS/**`、固定 40 位 commit SHA 直连审阅、`skills-lock.json` 与 `SyncExecutor`）的职责边界及本地编辑扩展契约（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
 > 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[09-mcp-hub.md](09-mcp-hub.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
 
 ---
 
 ## 1. 宿主安全边界与已落地实现
 
-- **纯插件 `skills-hub` + `zenpie-agent` 固定提交安全审阅**：`core/skills-hub` 负责按 AI 工具过滤的轻索引、静态文件聚合、按需渐进披露，以及精选推荐（`catalogs/skills-curated.json`）、`skills.sh` 搜索与 GitHub 仓库目录树发现。`skills-hub` 不申请 `raw.githubusercontent.com` 权限：发现元数据交回宿主后，由 [`crates/zenpie-agent/src/skills_discovery.rs`](../../crates/zenpie-agent/src/skills_discovery.rs) 按固定 40 位 commit SHA 下载原始文件，完成 frontmatter 解析与静态风险扫描，经用户确认后写入 `~/.zenpie/data/skills/` 与 `skills-lock.json`，再经只读虚拟根 `$ZENPIE_SKILLS/**` 暴露给插件。无头/Docker `zenpie serve` 不运行 `skills` 槽位，不触碰本地文件。
+- **纯插件 `skills-hub` + `zenpie-agent` 固定提交安全审阅**：`core/skills-hub` 负责按 AI 工具过滤的轻索引、静态文件聚合、按需渐进披露，以及精选推荐元数据（`catalogs/skills-curated.json`、`skills-curated-meta`、`skills-capabilities` 主题表）、`skills.sh` 搜索与 GitHub 仓库目录树发现。宿主与桌面端不再硬编码精选技能目录或主题规则，也不硬编码 `"skills-hub"` 插件 ID，统一动态解析活跃或已配置的 `Slot::Skills` 插件。`skills-hub` 不申请 `raw.githubusercontent.com` 权限：发现元数据交回宿主后，由 [`crates/zenpie-agent/src/skills_discovery.rs`](../../crates/zenpie-agent/src/skills_discovery.rs) 按固定 40 位 commit SHA 下载原始文件，完成 frontmatter 解析与静态风险扫描，经用户确认后写入 `~/.zenpie/data/skills/` 与 `skills-lock.json`，再经只读虚拟根 `$ZENPIE_SKILLS/**` 暴露给插件。无头/Docker `zenpie serve` 不运行 `skills` 槽位，不触碰本地文件。
 - **POSIX 相对路径与远端/本地物理隔离**：技能路径统一归一化为 POSIX 相对路径（拒绝绝对路径、反斜杠与 `..` 穿越）并惰性按需读取；远端锁定技能（`origin: "remote"`，目录 `<id>`，登记于 `skills-lock.json`）与本机自建技能（`origin: "local"`，目录 `local/<id>`）物理隔离，远端安装不得覆盖本机技能；`~/.zenpie/data/agent-settings.json` 仅保存分配元数据与相对路径，绝不内联保存技能正文。
 - **页内发现黄页与多技能仓库聚合（对齐 [02-layout.md](02-layout.md)）**：桌面端 `技能库` 页顶栏提供 **`已添加与分配 | 发现黄页`** 切换：
   - `已添加与分配` 采用全宽二维矩阵按已装 AI 编程工具勾选启用状态与「常驻 / 按需」模式，内置「本机全局技能」扫描（聚合多工具目录、清理失效符号链接与无效本机空目录、一键挪入共管或仅复制，见 [`crates/zenpie-agent/src/skills_external.rs`](../../crates/zenpie-agent/src/skills_external.rs)），点击行在右侧详情面板预览渲染后的 `SKILL.md` 与锁定的 commit SHA。

@@ -1,6 +1,6 @@
 # ZenPie 本地优先持久化与多层缓存架构规范
 
-> 状态：已落地（单二进制目录与日志命名对齐 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)，插件隔离黄页缓存与薄宿主边界对齐 [ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）。
+> 状态：已落地（单二进制目录与日志命名对齐 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)，插件隔离黄页/目录/同步缓存与薄宿主边界对齐 [ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
 > 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[04-cicd-ota.md](04-cicd-ota.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[13-cross-device-sync.md](13-cross-device-sync.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)。
 
 ---
@@ -42,10 +42,9 @@ macOS / Linux 默认位于 `~/.zenpie/`（`0700`），Windows 默认位于 `%USE
 │   ├── desktop-agent-keys.json          # 本机 AI 工具专用调用密钥缓存（0600 普通文件，零 OS 钥匙串）
 │   ├── fonts/                           # 按需一键下载的开源界面/等宽字体文件
 │   ├── plugin-state/<id>.json           # 已装插件来源绑定与版本锁定标记
-│   ├── plugins/<id>/ & .rollback/       # 已装插件平铺目录（<id>/data/ 含插件隔离黄页 SWR 缓存）与上一版回退快照
+│   ├── plugins/<id>/ & .rollback/       # 已装插件平铺目录（<id>/data/ 含发现黄页、模型目录与远程同步缓存）与上一版回退快照
 │   ├── skills/<id>/ & skills/local/<id>/ & skills-lock.json # 远端锁定技能与本机自建技能真源
 │   ├── agent-snapshots/<snap-id>/       # 本机 AI 工具原生配置修改前快照备份
-│   ├── sync-repo/                       # 多设备同步私有 Git 工作副本（由 run/sync.lock 独占）
 │   └── update/                          # 单二进制 OTA 暂存（zenpie[.exe].pending、attempts、manifest.json）
 ├── state/                               # [可恢复运行态] 跨重启连续性状态
 │   ├── loading-probe.json               # Stage 7 单插件崩溃探针与 3次/60s 全局安全模式计数
@@ -66,7 +65,7 @@ macOS / Linux 默认位于 `~/.zenpie/`（`0700`），Windows 默认位于 `%USE
 │   └── zenpie-YYYY-MM-DD.jsonl          # 网关脱敏结构化请求与审计 JSONL 日志（按本机日期切分与 7 天清理）
 └── run/                                 # [运行期锁与套接字] 0700，退出清理
     ├── zenpie.sock / lock / pid         # 本机 IPC 套接字、单实例锁与服务进程信息
-    └── sync.lock & empty-hooks/         # 多设备同步独占锁与防 Git 钩子执行的空目录
+    └── sync.lock                        # 多设备同步协调器独占锁
 ```
 
 ### 单写者与分级损坏自愈边界
@@ -74,7 +73,7 @@ macOS / Linux 默认位于 `~/.zenpie/`（`0700`），Windows 默认位于 `%USE
 | 资产分类 | 唯一写者 | 损坏处理策略 |
 | --- | --- | --- |
 | **`data/` 安全真源**（`gateway.json`、`*trust-ledger.toml`、`skills-lock.json`） | `zenpie serve` 写网关账本与配置；`zenpie --gui`（`zenpie-agent`）写本机插件与技能账本 | **严格 Fail-Closed**：拒绝静默重置，明确报告路径与损坏原因，防止绕过权限确认或覆盖密钥 |
-| **`config/` 与 `state/` 偏好及运行态**（`desktop.json`、`discovery-seen.json`、`keypool-health.json`） | 桌面端写界面偏好与已读基线；后台服务写密钥健康度与崩溃探针；持有 `run/sync.lock` 的协调器写 `sync-repo/` | **留证回退**：原子重命名为 `<name>.corrupt.<unix_ts>` 后以安全默认值启动，绝不卡死界面 |
+| **`config/` 与 `state/` 偏好及运行态**（`desktop.json`、`discovery-seen.json`、`keypool-health.json`、`sync-state.json`） | 桌面端写界面偏好与已读基线；后台服务写密钥健康度、同步基线与崩溃探针 | **留证回退**：原子重命名为 `<name>.corrupt.<unix_ts>` 后以安全默认值启动，绝不卡死界面 |
 | **`cache/` 可丢弃缓存** | `zenpie serve` 主写共享 `cache/discovery/`（未启动时由 `zenpie-agent` 兜底），各自宿主写 `scan-index.json` | **静默重建**：直接删除损坏缓存条目并按需重新计算或回源，一键「清理缓存」仅清空 `cache/` |
 
 ---
@@ -84,7 +83,7 @@ macOS / Linux 默认位于 `~/.zenpie/`（`0700`），Windows 默认位于 `%USE
 - **纯本地秒读 vs 显式后台同步**：
   - `GET /api/v1/plugins`、`GET /api/v1/plugins/catalog`、`GET /api/v1/plugins/updates` 为**纯本地只读接口**（`< 1 ms`，`0` 次外网请求）；桌面端收到 `plugin.*` SSE 事件时只调本地只读接口刷新画面，避免 SSE 回流风暴。
   - `POST /api/v1/plugins/sync` 触发过期订阅源的后台刷新（Single-Flight + `ETag`，`304` 时仅更新 `fetched_at`）。
-  - `mcp-hub` 与 `skills-hub` 的发现黄页缓存保存在各自插件隔离存储 `data/plugins/<id>/data/`（搜索 15 分钟、详情 60 分钟 TTL，64 条 LRU）。
+  - `mcp-hub`、`skills-hub` 的发现黄页缓存、`tools-model-catalog` 的 `models.dev` 紧凑目录索引（6 小时 TTL + `ETag`）以及 `tools-git-sync` 的远端树/Blob 缓存，均保存在各自插件隔离存储 `data/plugins/<id>/data/` 中；宿主 [`crates/zenpie-gateway/src/gateway/provider_models/store.rs`](../../crates/zenpie-gateway/src/gateway/provider_models/store.rs) 仅保留供应商模型列表 SWR 缓存（`cache/provider-models.json`）。
 - **核心性能与空间预算**：打开「插件管理」本地视图 p95 `< 16 ms`；桌面冷启动至首帧可见已装资产 p95 `< 150 ms`；`cache/` + `logs/` 默认可丢弃总预算 `<= 512 MiB`（超限自动 LRU 清理）。
 
 ---

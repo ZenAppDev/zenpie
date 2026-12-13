@@ -20,11 +20,11 @@ use zenpie_api::{
     SyncConflictPolicy as ApiSyncConflictPolicy, SyncGatewaySnapshot, SyncPullResult,
     SyncPushResult, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
 };
+use zenpie_x::sync::plan::{format_repo_slug, parse_repo_slug};
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, PathContext, SecretsEnvelope, SyncConfig,
     SyncConflictPolicy as CoreSyncConflictPolicy, SyncError, SyncKey, SyncLock, SyncManifest,
-    SyncState, canonical_json_bytes, compute_three_way, format_github_owner_repo, is_hard_excluded,
-    normalize_lf, parse_github_owner_repo, sha256_hex,
+    SyncState, canonical_json_bytes, is_hard_excluded, normalize_lf, sha256_hex,
 };
 use zenpie_x::{atomic_write_restricted, now_unix_secs, remove_if_exists};
 
@@ -32,7 +32,7 @@ pub(crate) use self::http::admin_routes;
 use self::local::{
     effective_base_hashes, export_local_files, extract_pending_agent_active,
     filter_remote_for_scope, has_local_domain_data, import_local_files, parse_remote_manifest,
-    refresh_local_timestamps, remote_has_enabled_local_domain, resolve_latest_wins,
+    refresh_local_timestamps, remote_has_enabled_local_domain,
 };
 pub(crate) use self::snapshot::{
     export_gateway_snapshot, export_gateway_snapshot_with_pending, import_gateway_snapshot,
@@ -54,7 +54,7 @@ fn core_conflict_policy(p: ApiSyncConflictPolicy) -> CoreSyncConflictPolicy {
 }
 
 fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>, has_git_token: bool) -> SyncConfigDto {
-    let (github_owner, github_repo) = parse_github_owner_repo(&cfg.remote_url).unwrap_or_default();
+    let (github_owner, github_repo) = parse_repo_slug(&cfg.remote_url).unwrap_or_default();
     SyncConfigDto {
         enabled: cfg.enabled,
         remote_url: cfg.remote_url.clone(),
@@ -237,7 +237,20 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
         .unwrap_or_default();
         let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
         let eff_base = effective_base_hashes(&state, &local_files, sync_plugin_id.as_deref());
-        let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
+        let (plan, _) = plugin_transport::plan_merge(
+            s,
+            backend.as_ref(),
+            plugin_transport::MergeInputs {
+                base_hashes: &eff_base,
+                local_files: &local_files,
+                remote_files: &remote_scoped,
+                resolutions: &state.resolutions,
+                policy: CoreSyncConflictPolicy::Manual,
+                local_updated_at: &state.local_file_updated_at,
+                remote_manifest: None,
+            },
+        )
+        .await?;
         let conflicts = plan.conflicts.iter().map(conflict_to_api).collect();
         (
             plan.local_ahead,
@@ -290,11 +303,11 @@ pub(crate) fn update_sync_config(
     let repo_in = req.github_repo.trim();
     let raw_remote = req.remote_url.trim();
     cfg.remote_url = if !owner_in.is_empty() || !repo_in.is_empty() {
-        format_github_owner_repo(owner_in, repo_in)
-            .ok_or_else(|| SyncError::Invalid("请填写合法的 GitHub 用户名与私有仓库名".into()))?
+        format_repo_slug(owner_in, repo_in)
+            .ok_or_else(|| SyncError::Invalid("请填写合法的远程仓库标识（owner/repo）".into()))?
     } else if raw_remote.is_empty() {
         String::new()
-    } else if let Some((po, pr)) = parse_github_owner_repo(raw_remote) {
+    } else if let Some((po, pr)) = parse_repo_slug(raw_remote) {
         format!("{po}/{pr}")
     } else {
         raw_remote.to_string()
@@ -445,7 +458,20 @@ pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
         Some(&backend.plugin_id),
     );
     let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
-    let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
+    let (plan, _) = plugin_transport::plan_merge(
+        s,
+        Some(&backend),
+        plugin_transport::MergeInputs {
+            base_hashes: &eff_base,
+            local_files: &local_files,
+            remote_files: &remote_scoped,
+            resolutions: &state.resolutions,
+            policy: CoreSyncConflictPolicy::Manual,
+            local_updated_at: &state.local_file_updated_at,
+            remote_manifest: None,
+        },
+    )
+    .await?;
     state.pending_conflicts = plan.conflicts;
     state.save(&s.dirs.sync_state_path())?;
 
@@ -499,9 +525,26 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     };
 
     let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
-    let mut plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
-    if cfg.conflict_policy == CoreSyncConflictPolicy::LatestWins {
-        resolve_latest_wins(&mut plan, &mut state, remote_manifest.as_ref(), apply);
+    let (plan, auto_resolutions) = plugin_transport::plan_merge(
+        s,
+        Some(&backend),
+        plugin_transport::MergeInputs {
+            base_hashes: &eff_base,
+            local_files: &local_files,
+            remote_files: &remote_scoped,
+            resolutions: &state.resolutions,
+            policy: cfg.conflict_policy,
+            local_updated_at: &state.local_file_updated_at,
+            remote_manifest: remote_manifest.as_ref(),
+        },
+    )
+    .await?;
+    if apply {
+        for (path, choice) in auto_resolutions {
+            if choice == ConflictResolution::KeepLocal {
+                state.resolutions.insert(path, choice);
+            }
+        }
     }
     if !plan.conflicts.is_empty() {
         state.pending_conflicts = plan.conflicts.clone();
@@ -686,11 +729,20 @@ async fn sync_push_with_cfg(
         let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg);
         refresh_local_timestamps(&mut state, &local_files, now, Some(&backend.plugin_id));
         let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
-        let mut plan =
-            compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
-        if cfg.conflict_policy == CoreSyncConflictPolicy::LatestWins {
-            resolve_latest_wins(&mut plan, &mut state, remote_manifest.as_ref(), false);
-        }
+        let (plan, _) = plugin_transport::plan_merge(
+            s,
+            Some(&backend),
+            plugin_transport::MergeInputs {
+                base_hashes: &eff_base,
+                local_files: &local_files,
+                remote_files: &remote_scoped,
+                resolutions: &state.resolutions,
+                policy: cfg.conflict_policy,
+                local_updated_at: &state.local_file_updated_at,
+                remote_manifest: remote_manifest.as_ref(),
+            },
+        )
+        .await?;
 
         if !plan.conflicts.is_empty() {
             state.pending_conflicts = plan.conflicts.clone();

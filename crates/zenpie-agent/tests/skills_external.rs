@@ -104,8 +104,33 @@ fn make_empty_sandbox() -> (TempDir, PathBuf, PathBuf, PathBuf, LocalHost) {
     (tmp, home, config, data, host)
 }
 
+fn install_skills_plugin(data: &Path, id: &str) {
+    let manifest = format!(
+        r#"schema_version = 1
+id = {id:?}
+name = "Test Skills Hub"
+version = "1.0.0"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/example/{id}"
+description = "test skills plugin"
+
+[[modules]]
+slot = "skills"
+name = "default"
+cardinality = "exclusive"
+"#
+    );
+    write_file(
+        &data.join("plugins").join(id).join("plugin.toml"),
+        manifest.as_bytes(),
+    );
+}
+
 fn make_sandbox() -> (TempDir, PathBuf, PathBuf, PathBuf, LocalHost) {
     let (tmp, home, config, data, host) = make_empty_sandbox();
+    install_skills_plugin(&data, "custom-skills-hub");
     install_agent_plugin(
         &data,
         "agent-pi",
@@ -178,7 +203,7 @@ fn scan_discovers_deduplicates_skips_managed_and_surfaces_invalid_and_broken_lin
     let registered_local = data.join("skills/local/in-library");
     create_skill(&registered_local, "in-library", "Already registered");
     host.set_settings(
-        "skills-hub",
+        "custom-skills-hub",
         "default",
         json!({
             "skills": [{
@@ -327,7 +352,7 @@ fn adopt_copy_only_copies_assets_registers_settings_and_preserves_origin() {
     );
 
     // 验证已写入 LocalSettings 且未内联 files
-    let settings = host.settings("skills-hub", "default");
+    let settings = host.settings("custom-skills-hub", "default");
     let skill_entry = settings["skills"]
         .as_array()
         .expect("skills array")
@@ -492,7 +517,7 @@ fn conflict_policies_reject_rename_overwrite_local_and_protect_remote_locked() {
         "schema_version": 1,
         "skills": {
             "remote-locked": {
-                "plugin": "skills-hub",
+                "plugin": "custom-skills-hub",
                 "initial_assignment": {
                     "id": "remote-locked",
                     "label": "remote-locked",
@@ -783,6 +808,7 @@ async fn brand_new_agent_plugin_scans_adopts_and_cleans_links_with_zero_core_cha
     let (_tmp, home, config, data, host) = make_empty_sandbox();
 
     // 安装全新 Agent 插件（含 ~/$CONFIG_DIR 技能目录、$WORKSPACE 目录与重复全局目录）
+    install_skills_plugin(&data, "alt-skills-hub");
     install_agent_plugin(
         &data,
         "agent-nova",
@@ -883,4 +909,28 @@ async fn brand_new_agent_plugin_scans_adopts_and_cleans_links_with_zero_core_cha
     host.remove_broken_external_link(&broken)
         .expect("remove broken link under dynamic agent root");
     assert!(fs::symlink_metadata(&broken).is_err());
+}
+
+#[test]
+fn adopt_fails_cleanly_without_skills_plugin_while_scan_works() {
+    let (_tmp, home, _config, _data, host) = make_empty_sandbox();
+    let global_skill = home.join(".agents/skills/orphan-global");
+    create_skill(&global_skill, "orphan-global", "Orphan skill");
+
+    let scanned = host.scan_external_skills().expect("scan without plugin");
+    assert!(scanned.iter().any(|s| s.id == "orphan-global"));
+
+    let err = host
+        .adopt_external_skill(AdoptExternalSkillRequest {
+            source_path: global_skill,
+            skill_id: None,
+            desired_id: None,
+            origins_to_migrate: vec![],
+            mode: AdoptMode::CopyOnly,
+            conflict_policy: AdoptConflictPolicy::Reject,
+            targets: Targets::Global,
+            load_mode: LoadMode::Dynamic,
+        })
+        .expect_err("adopt must require an installed or configured skills plugin");
+    assert!(err.to_string().contains("Skills 插件"), "{err}");
 }

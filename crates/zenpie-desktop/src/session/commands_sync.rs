@@ -59,11 +59,9 @@ pub(super) async fn dispatch_sync_and_io_command(
                     rt.emit_workspace_state(tx);
                     if rt.active_workspace.is_local() {
                         push_global_rules(&rt.config_dir, tx);
-                        let _ = tx.send(Update::Agents(live_agent_rows(
-                            &rt.host,
-                            &rt.config_dir,
-                            &rt.data_dir,
-                        )));
+                        let _ = tx.send(Update::Agents(
+                            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                        ));
                     } else {
                         push_remote_global_rules(&rt.admin, tx).await;
                         let _ = tx.send(Update::Agents(
@@ -161,11 +159,9 @@ pub(super) async fn dispatch_sync_and_io_command(
                         rt.emit_workspace_state(tx);
                         if rt.active_workspace.is_local() {
                             push_global_rules(&rt.config_dir, tx);
-                            let _ = tx.send(Update::Agents(live_agent_rows(
-                                &rt.host,
-                                &rt.config_dir,
-                                &rt.data_dir,
-                            )));
+                            let _ = tx.send(Update::Agents(
+                                live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                            ));
                         } else {
                             push_remote_global_rules(&rt.admin, tx).await;
                             let _ = tx.send(Update::Agents(

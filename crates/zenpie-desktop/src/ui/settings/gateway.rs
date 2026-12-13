@@ -1,19 +1,19 @@
 //! 本地服务与密钥页（`PageId::Gateway`）：
-//! 服务状态与监听地址、AI/管理密钥列表、快速接入代码、中间件管线编排、访问范围规则与 4×4 格式兼容详情抽屉。
+//! 服务状态与监听地址、AI/管理密钥列表、快速接入代码、中间件管线编排、访问范围规则与协议兼容详情抽屉。
 
 use cpui::{Scrollbar, Ui};
 use cpui_icons::IconName;
 use zenpie_api::ObserverCircuitState;
 
+use super::normalize_http_url;
 use super::sheets_keys::{KeysZonesSheetsState, render_keys_zones_sheets};
-use super::{gateway_snippet_code, normalize_http_url};
 use crate::pages::Status;
 use crate::session::Command;
-use crate::tokens::{size, type_scale};
+use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mono_chip, mono_text, padded_page, page_header_bar, scroll_column,
-    section_heading, segmented_control, status_pill, subtle_pill, tonal_section, weight,
+    dot, hairline_h, label, mono_chip, padded_page, page_header_bar, scroll_column,
+    section_heading, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::protocol::ProtocolSnippetsView;
 use crate::ui::state::pipeline_status_to_config;
@@ -23,7 +23,6 @@ const PROTOCOL_DETAILS_SHEET_KEY: &str = "gw-protocol-details-sheet";
 
 #[derive(Debug, Default)]
 struct GatewayPageState {
-    snippet_tab: usize,
     sheets: KeysZonesSheetsState,
 }
 
@@ -78,8 +77,14 @@ impl ShellView {
                     .unwrap_or_else(|| "http://127.0.0.1:3625".into())
             });
 
+        let protocol_snippets = self.live.as_ref().and_then(|l| l.protocol_snippets.clone());
+        if let Some(live) = self.live.as_ref() {
+            live.ensure_protocol_meta_loaded(&base_url);
+        }
+
         let mut open_api_key = false;
         let mut open_protocol_sheet = false;
+        let mut copy_notice: Option<&'static str> = None;
 
         padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(
@@ -104,11 +109,25 @@ impl ShellView {
                     open_protocol_sheet = true;
                 }
                 self.settings_access_keys_card(ui, &mut state.sheets);
-                self.gateway_snippets_section(ui, &mut state.snippet_tab, &base_url);
+                if let Some(notice) = ProtocolSnippetsView::render_with_copy_notice(
+                    ui,
+                    &p,
+                    &base_url,
+                    protocol_snippets.as_ref(),
+                ) {
+                    copy_notice = Some(notice);
+                }
                 self.gateway_pipeline_section(ui);
                 self.settings_zone_profiles_card(ui, &mut state.sheets);
             });
         });
+
+        if let Some(notice) = copy_notice {
+            if let Some(live) = &mut self.live {
+                live.message = Some(notice.into());
+            }
+            self.push_toast(notice, false);
+        }
 
         if open_api_key {
             state.sheets.open_api_key(ui);
@@ -117,11 +136,11 @@ impl ShellView {
             ui.open_dialog(PROTOCOL_DETAILS_SHEET_KEY);
         }
 
-        // Inline 4×4 protocol matrix & snippets detail sheet
+        // Inline protocol matrix & snippets detail sheet
         let mut goto_routing = false;
         let mut close_protocol = false;
         ui.sheet(PROTOCOL_DETAILS_SHEET_KEY)
-            .title("接口格式兼容详情（4×4）")
+            .title("接口格式兼容详情")
             .size(720.0)
             .children(|ui| {
                 ui.scroll()
@@ -130,7 +149,12 @@ impl ShellView {
                     .children(|ui| {
                         ui.column().w_fill().gap(14.0).children(|ui| {
                             self.render_protocol_matrix_card(ui);
-                            ProtocolSnippetsView::render(ui, &p, &base_url);
+                            ProtocolSnippetsView::render(
+                                ui,
+                                &p,
+                                &base_url,
+                                protocol_snippets.as_ref(),
+                            );
                         });
                     });
                 ui.row()
@@ -318,71 +342,6 @@ impl ShellView {
         }
 
         open_protocol_details
-    }
-
-    fn gateway_snippets_section(
-        &mut self,
-        ui: &mut Ui<'_>,
-        snippet_tab: &mut usize,
-        base_url: &str,
-    ) {
-        let p = self.palette;
-        let code = gateway_snippet_code(*snippet_tab, base_url);
-        let mut copy_clicked = false;
-
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
-            section_heading(ui, &p, IconName::Terminal, "快速接入代码", |ui| {
-                if ui
-                    .button("复制代码")
-                    .icon(IconName::Copy)
-                    .outline()
-                    .clicked()
-                {
-                    copy_clicked = true;
-                }
-            });
-
-            ui.row().children(|ui| {
-                if let Some(next) = segmented_control(
-                    ui,
-                    &p,
-                    &[
-                        "OpenAI Chat",
-                        "Anthropic",
-                        "curl 示例",
-                        "Responses",
-                        "Gemini",
-                    ],
-                    *snippet_tab,
-                ) {
-                    *snippet_tab = next;
-                }
-            });
-
-            label(
-                ui,
-                type_scale::SUB,
-                p.text_secondary,
-                "以上 4 套接口格式共用同一个 AI 接口地址与 AI 调用密钥：调用方与目标模型供应商格式不同时会自动转换。",
-            );
-
-            ui.column()
-                .w_fill()
-                .p(14.0)
-                .rounded(size::CARD_RADIUS)
-                .bg(c(p.surface_container_high))
-                .children(|ui| {
-                    mono_text(ui, p.text_primary, &code).selectable();
-                });
-        });
-
-        if copy_clicked {
-            ui.copy_text(&code);
-            if let Some(live) = &mut self.live {
-                live.message = Some("已复制接入代码到剪贴板".into());
-            }
-            self.push_toast("已复制接入代码到剪贴板", false);
-        }
     }
 
     /// 中间件管线顺序与启停开关、观察器刷盘控制（有已绑定管线项时展示）。

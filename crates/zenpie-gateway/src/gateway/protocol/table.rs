@@ -5,8 +5,6 @@
 
 use zenpie_api::ProtocolEndpointSpec;
 
-use super::normalize_protocol;
-
 /// 入站错误信封封装风格（与 `ProtocolEndpointSpec::error_style` 对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ErrorStyle {
@@ -46,6 +44,9 @@ pub(crate) struct InboundProtocol {
     pub(crate) supports_native_web_search_with_function_tools: bool,
 }
 
+/// 规范化协议 ID 别名。
+pub(crate) use zenpie_x::protocol::normalize_protocol;
+
 impl InboundProtocol {
     pub(crate) fn from_id(raw: &str) -> Self {
         let id = normalize_protocol(raw);
@@ -75,7 +76,7 @@ impl InboundProtocol {
         &self.id
     }
 
-    /// 兼容旧版 `router-core v0.1.x` 的 `route_ctx.protocol` 标识（新版同时读取 `canonical_protocol`）。
+    /// 兼容旧版路由插件的 `route_ctx.protocol` 标识（新版同时读取 `canonical_protocol`）。
     pub(crate) fn router_compat_str(&self) -> &str {
         if self.id == "openai_chat" {
             "openai"
@@ -88,19 +89,14 @@ impl InboundProtocol {
     pub(crate) fn is_passthrough(&self) -> bool {
         self.is_passthrough
     }
-
-    /// 是否为 Gemini 协议（用于路径动作目标与响应遥测格式识别）。
-    pub(crate) fn is_gemini(&self) -> bool {
-        self.id == "gemini"
-    }
 }
 
-/// 路径携带模型名与动作后缀的入站目标（如 Gemini `/v1beta/models/{model}:(stream)GenerateContent`）。
+/// 路径模板携带模型名与动作后缀的入站目标（如 `/v1beta/models/{model}:{action}` 或自定义模板）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PathModelTarget {
     /// 逻辑模型名（可含 `/`，如 `google/gemini-2.5-pro` 或联邦 `<peer_id>/<model>`）。
     pub(crate) model: String,
-    /// 动作名（如 `generateContent` 或 `streamGenerateContent`）。
+    /// 动作名（如 `generateContent`、`streamGenerateContent` 或自定义动作名）。
     pub(crate) action: String,
     /// 该动作是否代表流式响应。
     pub(crate) is_stream: bool,
@@ -108,6 +104,8 @@ pub(crate) struct PathModelTarget {
     pub(crate) query: Option<String>,
     /// 从 `?key=...` 提取的网关 API Key（仅用于入站鉴权，绝不转发或落日志）。
     pub(crate) query_api_key: Option<String>,
+    /// 规范化上游路径模板（如 `"/v1beta/models/{model}:{action}"`）。
+    pub(crate) canonical_template: String,
 }
 
 impl PathModelTarget {
@@ -117,9 +115,22 @@ impl PathModelTarget {
 
     /// 构造发往 provider 插件、中间件或对等节点的规范路径（不含 `key` 参数）。
     pub(crate) fn canonical_path(&self, model: &str) -> String {
+        let base = if self.canonical_template.is_empty() {
+            format!("/v1beta/models/{model}:{}", self.action)
+        } else if self.canonical_template.contains("{publisher}") {
+            let (pub_seg, bare_model) = model.split_once('/').unwrap_or(("default", model));
+            self.canonical_template
+                .replace("{publisher}", pub_seg)
+                .replace("{model}", bare_model)
+                .replace("{action}", &self.action)
+        } else {
+            self.canonical_template
+                .replace("{model}", model)
+                .replace("{action}", &self.action)
+        };
         match self.query.as_deref() {
-            Some(q) if !q.is_empty() => format!("/v1beta/models/{model}:{}?{q}", self.action),
-            _ => format!("/v1beta/models/{model}:{}", self.action),
+            Some(q) if !q.is_empty() => format!("{base}?{q}"),
+            _ => base,
         }
     }
 }
@@ -233,29 +244,98 @@ pub(crate) fn sanitize_query_api_key(raw_query: Option<&str>) -> (Option<String>
     (sanitized, api_key)
 }
 
-pub(crate) fn parse_action_path_target(
-    publisher: Option<&str>,
-    rest: &str,
-    stream_suffix: Option<&str>,
-    sanitized_query: Option<String>,
-    query_api_key: Option<String>,
-) -> Result<PathModelTarget, String> {
-    let Some((raw_model, raw_action)) = rest.rsplit_once(':') else {
-        return Err(
-            "Gemini 路径缺少动作后缀（需为 :generateContent 或 :streamGenerateContent）".into(),
-        );
-    };
-    let stream_act = stream_suffix
-        .unwrap_or(":streamGenerateContent")
-        .trim_start_matches(':');
-    let is_stream = match raw_action {
-        "generateContent" => false,
-        act if act == stream_act || act == "streamGenerateContent" => true,
-        other => {
-            return Err(format!(
-                "不支持的 Gemini 动作 `{other}`，仅支持 generateContent 与 streamGenerateContent"
-            ));
+/// 从 `ProtocolEndpointSpec` 提取出的通用参数化动作路径模板。
+#[derive(Debug, Clone)]
+pub(crate) struct ActionTemplateInfo {
+    pub(crate) non_stream_action: String,
+    pub(crate) stream_action: String,
+    pub(crate) canonical_template: String,
+}
+
+fn split_template_action(raw: &str) -> Option<(&str, &str)> {
+    let idx = raw.rfind("{model}")?;
+    let after = &raw[idx + "{model}".len()..];
+    let action = after.strip_prefix(':')?;
+    if action.is_empty() || action.contains('/') || action.contains('{') {
+        return None;
+    }
+    Some((&raw[..idx + "{model}".len()], action))
+}
+
+impl ActionTemplateInfo {
+    pub(crate) fn from_spec(spec: &ProtocolEndpointSpec) -> Option<Self> {
+        let (base_tmpl, non_stream_action) = match split_template_action(&spec.path) {
+            Some((base, act)) => (Some(base), act.to_string()),
+            None => (None, String::new()),
+        };
+        let stream_action = spec
+            .stream_path
+            .as_deref()
+            .and_then(split_template_action)
+            .map(|(_, act)| act.to_string())
+            .or_else(|| {
+                spec.stream_action_suffix
+                    .as_deref()
+                    .map(|s| s.trim_start_matches(':').to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
+
+        if non_stream_action.is_empty() && stream_action.is_empty() && spec.path_prefixes.is_empty()
+        {
+            return None;
         }
+        let canonical_template = if let Some(base) = base_tmpl {
+            format!("{base}:{{action}}")
+        } else {
+            let pfx = spec.path_prefixes.first()?;
+            format!("{}{{model}}:{{action}}", pfx.trim_end_matches('/'))
+        };
+        Some(Self {
+            non_stream_action,
+            stream_action,
+            canonical_template,
+        })
+    }
+}
+
+/// 通用动作路径模板解析参数。
+pub(crate) struct ActionParseArgs<'a> {
+    pub(crate) publisher: Option<&'a str>,
+    pub(crate) rest: &'a str,
+    pub(crate) non_stream_action: &'a str,
+    pub(crate) stream_action: &'a str,
+    pub(crate) canonical_template: &'a str,
+    pub(crate) sanitized_query: Option<String>,
+    pub(crate) query_api_key: Option<String>,
+}
+
+/// 按通用 `{model}:{action}` 规则解析路径尾部与可选 `{publisher}` 前缀段。
+pub(crate) fn parse_action_path_target(
+    args: ActionParseArgs<'_>,
+) -> Result<PathModelTarget, String> {
+    let ActionParseArgs {
+        publisher,
+        rest,
+        non_stream_action,
+        stream_action,
+        canonical_template,
+        sanitized_query,
+        query_api_key,
+    } = args;
+    let Some((raw_model, raw_action)) = rest.rsplit_once(':') else {
+        return Err(format!(
+            "路径缺少动作后缀（需为 :{non_stream_action} 或 :{stream_action}）"
+        ));
+    };
+    let is_stream = if !non_stream_action.is_empty() && raw_action == non_stream_action {
+        false
+    } else if !stream_action.is_empty() && raw_action == stream_action {
+        true
+    } else {
+        return Err(format!(
+            "不支持的路径动作 `{raw_action}`，仅支持 {non_stream_action} 与 {stream_action}"
+        ));
     };
     let decoded_model = percent_decode_utf8(raw_model).map_err(str::to_string)?;
     let model = match publisher {
@@ -266,10 +346,14 @@ pub(crate) fn parse_action_path_target(
             format!("{decoded_pub}/{decoded_model}")
         }
         None => {
-            let normalized = decoded_model
-                .strip_prefix("models/")
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&decoded_model);
+            let normalized = if canonical_template.contains("/models/{model}") {
+                decoded_model
+                    .strip_prefix("models/")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&decoded_model)
+            } else {
+                &decoded_model
+            };
             validate_path_model(normalized).map_err(str::to_string)?;
             normalized.to_string()
         }
@@ -280,7 +364,30 @@ pub(crate) fn parse_action_path_target(
         is_stream,
         query: sanitized_query,
         query_api_key,
+        canonical_template: canonical_template.to_string(),
     })
+}
+
+fn match_template_prefix<'a>(template: &str, path: &'a str) -> Option<(Option<&'a str>, &'a str)> {
+    let (before_action, _) = split_template_action(template)?;
+    let model_idx = before_action.find("{model}")?;
+    let tail_after_model = &before_action[model_idx + "{model}".len()..];
+    if !tail_after_model.is_empty() {
+        return None;
+    }
+    let before_model = &before_action[..model_idx];
+    if let Some((pre_pub, infix)) = before_model.split_once("{publisher}") {
+        let rest_after_pre = path.strip_prefix(pre_pub)?;
+        if infix.is_empty() {
+            return None;
+        }
+        let (pub_seg, rest) = rest_after_pre.split_once(infix)?;
+        return Some((Some(pub_seg), rest));
+    }
+    if before_model.contains('{') {
+        return None;
+    }
+    path.strip_prefix(before_model).map(|rest| (None, rest))
 }
 
 /// 标准化单条插件声明端点描述。
@@ -426,22 +533,9 @@ pub(crate) fn merge_endpoint_specs(
 ) -> Vec<ProtocolEndpointSpec> {
     let mut out: Vec<ProtocolEndpointSpec> = Vec::new();
     let mut push_spec = |raw: &ProtocolEndpointSpec| {
-        let mut norm = normalize_endpoint_spec(raw.clone());
+        let norm = normalize_endpoint_spec(raw.clone());
         if norm.id.is_empty() {
             return;
-        }
-        // 为 Gemini 补全默认路径前缀，兼容旧版仅声明 `/v1beta/models/` 的插件
-        if norm.id == "gemini" {
-            for extra in [
-                "/v1beta/models/",
-                "/v1/models/",
-                "/v1beta/publishers/",
-                "/v1/publishers/",
-            ] {
-                if !norm.path_prefixes.iter().any(|p| p == extra) {
-                    norm.path_prefixes.push(extra.to_string());
-                }
-            }
         }
         if let Some(existing) = out
             .iter_mut()
@@ -449,6 +543,9 @@ pub(crate) fn merge_endpoint_specs(
         {
             if existing.stream_path.is_none() {
                 existing.stream_path = norm.stream_path;
+            }
+            if existing.stream_action_suffix.is_none() {
+                existing.stream_action_suffix = norm.stream_action_suffix;
             }
             for pfx in norm.path_prefixes {
                 if !existing.path_prefixes.contains(&pfx) {
@@ -518,7 +615,7 @@ pub(crate) fn lookup_endpoint(
         }
     }
 
-    // 2. 动态前缀动作路径匹配（如 `/v1beta/models/{model}:generateContent`、`/v1/publishers/{pub}/models/{model}:...`）
+    // 2. 通用参数化模板与前缀动作路径匹配（支持 `{model}`、`{publisher}` 与 `:{action}` 声明）
     for spec in specs {
         let spec_method = if spec.method.is_empty() {
             "POST"
@@ -528,48 +625,61 @@ pub(crate) fn lookup_endpoint(
         if !spec_method.eq_ignore_ascii_case(&method_upper) {
             continue;
         }
-        for prefix in &spec.path_prefixes {
-            let Some(tail) = path.strip_prefix(prefix.as_str()) else {
-                continue;
-            };
-            let protocol = spec_to_inbound(spec, translatable_ids);
-            let (sanitized_query, query_api_key) = sanitize_query_api_key(raw_query);
-            let parsed = if prefix.ends_with("/publishers/") {
-                match tail.split_once("/models/") {
-                    Some((pub_name, rest)) => parse_action_path_target(
-                        Some(pub_name),
-                        rest,
-                        spec.stream_action_suffix.as_deref(),
-                        sanitized_query,
-                        query_api_key.clone(),
-                    ),
-                    None => Err("路径缺少 /models/ 段".into()),
-                }
-            } else {
-                parse_action_path_target(
-                    None,
-                    tail,
-                    spec.stream_action_suffix.as_deref(),
-                    sanitized_query,
-                    query_api_key.clone(),
-                )
-            };
-            return match parsed {
-                Ok(target) => {
-                    let canonical = target.canonical_path(&target.model);
-                    EndpointLookup::Matched {
-                        protocol,
-                        canonical_path: canonical,
-                        path_target: Some(target),
+        let Some(tmpl) = ActionTemplateInfo::from_spec(spec) else {
+            continue;
+        };
+        let matched = match_template_prefix(&spec.path, path)
+            .or_else(|| {
+                spec.stream_path
+                    .as_deref()
+                    .and_then(|sp| match_template_prefix(sp, path))
+            })
+            .map(|(pub_opt, rest)| Ok((pub_opt, rest)))
+            .or_else(|| {
+                spec.path_prefixes.iter().find_map(|prefix| {
+                    let tail = path.strip_prefix(prefix.as_str())?;
+                    if prefix.ends_with("/publishers/") {
+                        Some(match tail.split_once("/models/") {
+                            Some((pub_name, rest)) => Ok((Some(pub_name), rest)),
+                            None => Err("路径缺少 /models/ 段".to_string()),
+                        })
+                    } else {
+                        Some(Ok((None, tail)))
                     }
-                }
-                Err(reason) => EndpointLookup::InvalidPath {
+                })
+            });
+        let Some(match_res) = matched else {
+            continue;
+        };
+        let protocol = spec_to_inbound(spec, translatable_ids);
+        let (sanitized_query, query_api_key) = sanitize_query_api_key(raw_query);
+        let parsed = match match_res {
+            Ok((publisher, rest)) => parse_action_path_target(ActionParseArgs {
+                publisher,
+                rest,
+                non_stream_action: &tmpl.non_stream_action,
+                stream_action: &tmpl.stream_action,
+                canonical_template: &tmpl.canonical_template,
+                sanitized_query,
+                query_api_key: query_api_key.clone(),
+            }),
+            Err(reason) => Err(reason),
+        };
+        return match parsed {
+            Ok(target) => {
+                let canonical = target.canonical_path(&target.model);
+                EndpointLookup::Matched {
                     protocol,
-                    query_api_key,
-                    reason,
-                },
-            };
-        }
+                    canonical_path: canonical,
+                    path_target: Some(target),
+                }
+            }
+            Err(reason) => EndpointLookup::InvalidPath {
+                protocol,
+                query_api_key,
+                reason,
+            },
+        };
     }
 
     EndpointLookup::NotFound

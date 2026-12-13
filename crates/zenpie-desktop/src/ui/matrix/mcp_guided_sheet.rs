@@ -107,6 +107,7 @@ impl McpDirectoryState {
 
                             for field in &ep.headers {
                                 let console_url = resolve_header_console_url(
+                                    &props.mcp_curated_meta,
                                     None,
                                     &preview.listing.name,
                                     &ep.host,
@@ -268,12 +269,13 @@ impl McpDirectoryState {
         let record = mcp::PreviewRequest {
             name: guided.preview.listing.name.clone(),
             version: guided.preview.listing.version.clone(),
-            source: guided
-                .preview
-                .listing
-                .source
-                .clone()
-                .or_else(|| self.source.preview_hint()),
+            source: guided.preview.listing.source.clone().or_else(|| {
+                props
+                    .mcp_curated_meta
+                    .find_source(&self.source_id)
+                    .preview_hint
+                    .clone()
+            }),
         };
         let confirm = Request::McpConfirm(mcp::Confirm {
             plugin_id: props.plugin_id.clone(),

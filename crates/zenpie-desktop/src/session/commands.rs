@@ -211,11 +211,9 @@ fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
 
 async fn refresh_after_plugin_mutation(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
     if rt.active_workspace.is_local() {
-        let _ = tx.send(Update::Agents(live_agent_rows(
-            &rt.host,
-            &rt.config_dir,
-            &rt.data_dir,
-        )));
+        let _ = tx.send(Update::Agents(
+            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+        ));
     }
     push_plugins_local(&rt.plugins, false, tx).await;
     if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
@@ -987,6 +985,42 @@ pub(super) async fn dispatch_command(
         },
         Command::LoadPluginUi(plugin_id) => {
             spawn_load_plugin_ui(
+                rt.admin.clone(),
+                rt.active_local_host_arc(),
+                tx.clone(),
+                plugin_id,
+            );
+        }
+        Command::LoadMcpCuratedMeta(plugin_id) => {
+            super::plugin_ui::spawn_load_mcp_curated_meta(
+                rt.admin.clone(),
+                rt.active_local_host_arc(),
+                tx.clone(),
+                plugin_id,
+            );
+        }
+        Command::LoadSkillsCuratedMeta(plugin_id) => {
+            super::plugin_ui::spawn_load_skills_curated_meta(
+                rt.admin.clone(),
+                rt.active_local_host_arc(),
+                tx.clone(),
+                plugin_id,
+            );
+        }
+        Command::LoadProtocolMeta {
+            plugin_id,
+            base_url,
+        } => {
+            super::plugin_ui::spawn_load_protocol_meta(
+                rt.admin.clone(),
+                rt.active_local_host_arc(),
+                tx.clone(),
+                plugin_id,
+                base_url,
+            );
+        }
+        Command::LoadCustomProviderPresets(plugin_id) => {
+            super::plugin_ui::spawn_load_custom_provider_presets(
                 rt.admin.clone(),
                 rt.active_local_host_arc(),
                 tx.clone(),

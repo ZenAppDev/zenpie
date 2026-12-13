@@ -17,8 +17,8 @@ use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::hub::{Request, Response};
 use crate::matrix::Capability;
 use crate::matrix::catalog::{
-    SkillCatalogEntry, SkillDirectoryCard, SkillTopic, default_curated_skill_hits,
-    enrich_skill_hit, filter_and_group_skills,
+    SkillCatalogEntry, SkillDirectoryCard, default_curated_skill_hits, enrich_skill_hit,
+    filter_and_group_skills,
 };
 use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::pages::Status;
@@ -52,6 +52,7 @@ pub(super) enum SkillsHubOp {
     Review { item_key: String },
 }
 
+#[derive(Default)]
 pub(super) struct SkillsDirectoryState {
     pub(super) initialized: bool,
     pub(super) query: String,
@@ -65,25 +66,6 @@ pub(super) struct SkillsDirectoryState {
     pub(super) error: Option<String>,
     pub(super) active_stream: Option<(SkillsHubOp, HubStream)>,
     pub(super) batch_install_rx: Option<mpsc::Receiver<(usize, Option<String>)>>,
-}
-
-impl Default for SkillsDirectoryState {
-    fn default() -> Self {
-        Self {
-            initialized: false,
-            query: String::new(),
-            debounce_deadline: None,
-            raw_hits: default_curated_skill_hits(),
-            fetched_at: None,
-            offline: false,
-            loading: false,
-            modal: None,
-            notice: None,
-            error: None,
-            active_stream: None,
-            batch_install_rx: None,
-        }
-    }
 }
 
 impl SkillsDirectoryState {
@@ -108,7 +90,7 @@ impl SkillsDirectoryState {
             Err(err) => {
                 self.loading = false;
                 if query_is_empty && self.raw_hits.is_empty() {
-                    self.raw_hits = default_curated_skill_hits();
+                    self.raw_hits = default_curated_skill_hits(&props.skills_curated_meta);
                 }
                 self.error = Some(err);
             }
@@ -116,6 +98,12 @@ impl SkillsDirectoryState {
     }
 
     pub(super) fn poll_async(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
+        if self.raw_hits.is_empty()
+            && self.query.trim().is_empty()
+            && !props.skills_curated_meta.entries.is_empty()
+        {
+            self.raw_hits = default_curated_skill_hits(&props.skills_curated_meta);
+        }
         if !self.initialized {
             self.initialized = true;
             self.start_search(ui, props, false);
@@ -174,7 +162,7 @@ impl SkillsDirectoryState {
                     match res {
                         Ok(Response::SkillsPage(Some(page))) => {
                             self.raw_hits = if *query_is_empty && page.data.is_empty() {
-                                default_curated_skill_hits()
+                                default_curated_skill_hits(&props.skills_curated_meta)
                             } else {
                                 page.data
                             };
@@ -183,7 +171,8 @@ impl SkillsDirectoryState {
                         }
                         Ok(Response::SkillsPage(None)) if done => {
                             if *query_is_empty {
-                                self.raw_hits = default_curated_skill_hits();
+                                self.raw_hits =
+                                    default_curated_skill_hits(&props.skills_curated_meta);
                             } else {
                                 self.raw_hits.clear();
                             }
@@ -191,7 +180,8 @@ impl SkillsDirectoryState {
                         Ok(_) => {}
                         Err(err) => {
                             if *query_is_empty && self.raw_hits.is_empty() {
-                                self.raw_hits = default_curated_skill_hits();
+                                self.raw_hits =
+                                    default_curated_skill_hits(&props.skills_curated_meta);
                             }
                             self.error = Some(err);
                         }
@@ -450,7 +440,7 @@ impl MatrixWorkbenchState {
             .skills_directory
             .raw_hits
             .iter()
-            .map(|h| enrich_skill_hit(h, None, None, &installed))
+            .map(|h| enrich_skill_hit(&props.skills_curated_meta, h, None, None, &installed))
             .collect();
         let local_q = if !repo_shortcut
             && (query_val.chars().count() == 1
@@ -460,7 +450,7 @@ impl MatrixWorkbenchState {
         } else {
             String::new()
         };
-        let grouped_cards = filter_and_group_skills(&enriched, SkillTopic::All, &local_q);
+        let grouped_cards = filter_and_group_skills(&enriched, "all", &local_q);
 
         #[cfg(test)]
         {
@@ -521,7 +511,7 @@ impl MatrixWorkbenchState {
                                                         if entry.is_curated {
                                                             info_pill(ui, &p, "官方精选");
                                                         }
-                                                        subtle_pill(ui, &p, entry.topic.label());
+                                                        subtle_pill(ui, &p, &entry.topic_label);
                                                         let (_, lk_resp) = ui
                                                             .row()
                                                             .children_with_response(|ui| {

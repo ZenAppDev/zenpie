@@ -387,10 +387,12 @@ async fn proxy_inner(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
     let _ = dmeta.stream;
+    let telemetry_spec = s.protocol.telemetry_spec(&s, protocol.as_str()).await;
     let final_resp = wrap_telemetry_body(
         Arc::clone(&s),
         fed.request_id.clone(),
         protocol.clone(),
+        telemetry_spec,
         hint_sse,
         req_t0,
         final_resp,
@@ -672,21 +674,31 @@ pub(super) async fn proxy_dispatch(
                 .unwrap_or(false),
         }
     };
+    let has_router_plugin = s.bus.active(Slot::Router).is_some();
+    let need_routing_inspect = !is_passthrough
+        && has_router_plugin
+        && s.bus.active(Slot::Protocol).is_some()
+        && router_needs_message_features(&cfg_snapshot.router, &model);
+    let need_param_inspect = !is_passthrough
+        && (body_mentions_reasoning(body) || web_search::body_mentions_web_search(body));
     let inspect_ctx = CallContext::host().with_budget(fed.budget);
-    let inspection = if !is_passthrough
-        && (body_mentions_reasoning(body) || web_search::body_mentions_web_search(body))
-    {
-        inspect_inbound(&s, &inspect_ctx, protocol, path, body).await
+    let inspection = if need_param_inspect || need_routing_inspect {
+        inspect_inbound(&s, &inspect_ctx, protocol, path, headers, body).await
     } else {
         super::reasoning::InboundInspection::default()
     };
     let inbound_effort = inspection.reasoning_effort;
     let inbound_web_search = inspection.web_search;
+    let telemetry_spec = if is_passthrough {
+        None
+    } else {
+        s.protocol.telemetry_spec(&s, protocol.as_str()).await
+    };
     tb.trace.reasoning_effort = inbound_effort.clone();
     tb.trace.tools_offered = if is_passthrough {
         None
     } else {
-        super::telemetry::count_offered_tools(protocol, &request)
+        super::telemetry::count_offered_tools(protocol, telemetry_spec.as_deref(), &request)
     };
     let protocol_str = protocol.as_str();
     let translatable_protocols = if is_passthrough {
@@ -701,12 +713,17 @@ pub(super) async fn proxy_dispatch(
     // 2. Discovered enabled provider-qualified `{provider_id}/{model_id}` direct passthrough
     // 3. Direct peer-qualified `{peer_id}/{remote_model}` passthrough
     // 4. Active `Slot::Router` plugin `default_route` fallback (only if model wasn't a known disabled/incompatible model)
-    let has_router_plugin = s.bus.active(Slot::Router).is_some();
     let route_now_ms = s.now_ms();
     let features = if is_passthrough {
         passthrough_route_features(headers, &caller.key_id, &model)
     } else {
-        extract_route_features(&request, headers, protocol_str, &caller.key_id, &model)
+        extract_route_features(
+            inspection.routing_features.as_ref(),
+            &request,
+            headers,
+            &caller.key_id,
+            &model,
+        )
     };
     let (mut candidates, mut decision_trace) = if has_router_plugin {
         resolve_route_candidates(
@@ -801,14 +818,21 @@ pub(super) async fn proxy_dispatch(
         if !has_router_plugin {
             let has_router_rules = cfg_snapshot.router.resolve_route(&model).is_some()
                 || !cfg_snapshot.router.is_empty();
+            let installed_router_id = s.has_installed_slot(Slot::Router).then(|| {
+                s.plugin_infos()
+                    .into_iter()
+                    .find(|info| info.slots.iter().any(|sl| sl.slot == "router"))
+                    .map(|info| info.id)
+                    .unwrap_or_else(|| "router".into())
+            });
             if has_router_rules {
-                let msg = if s.has_installed_slot(Slot::Router) {
+                let msg = if let Some(pid) = installed_router_id {
                     format!(
-                        "模型路由（{model}）需要启用路由插件：检测到已安装但未启用，请在「插件管理」中启用 router-core，或使用「供应商/模型」直连名称"
+                        "模型路由（{model}）需要启用路由插件：检测到已安装但未启用，请在「插件管理」中启用 {pid}，或使用「供应商/模型」直连名称"
                     )
                 } else {
                     format!(
-                        "模型路由（{model}）需要路由插件（如 router-core）：请在「插件管理」中安装并启用 router-core，或使用「供应商/模型」直连名称"
+                        "模型路由（{model}）需要模型路由插件（router 槽位）：请在「插件管理」中安装并启用路由插件，或使用「供应商/模型」直连名称"
                     )
                 };
                 tb.trace.error_summary = Some(msg.clone());
@@ -822,9 +846,14 @@ pub(super) async fn proxy_dispatch(
                     default_meta,
                 );
             }
-            let msg = format!(
-                "没有可用路由：{model}（当前未启用路由插件，可使用「供应商/模型」直连，或在「插件管理」中安装并启用 router-core）"
-            );
+            let msg = match installed_router_id {
+                Some(pid) => format!(
+                    "没有可用路由：{model}（当前未启用路由插件，可使用「供应商/模型」直连，或在「插件管理」中启用 {pid}）"
+                ),
+                None => format!(
+                    "没有可用路由：{model}（当前未启用路由插件，可使用「供应商/模型」直连，或在「插件管理」中安装并启用 router 槽位插件）"
+                ),
+            };
             tb.trace.error_summary = Some(msg.clone());
             return (
                 pipeline_error_for(protocol, StatusCode::NOT_FOUND, "model_not_found", msg),
@@ -930,4 +959,13 @@ pub(super) async fn proxy_dispatch(
         )
     });
     (attach_pipeline_exhausted(failed), default_meta)
+}
+
+fn router_needs_message_features(router: &zenpie_core::router::RouterConfig, model: &str) -> bool {
+    if router.is_empty() {
+        return true;
+    }
+    router.resolve_route(model).is_some_and(|r| {
+        r.decision.is_some() || r.candidates.iter().any(|c| c.supports_images == Some(true))
+    })
 }

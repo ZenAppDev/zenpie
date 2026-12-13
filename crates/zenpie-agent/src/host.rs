@@ -36,8 +36,8 @@ use zenpie_x::dirs::Dirs;
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
 use crate::skills_external::{
-    self, AdoptExternalSkillRequest, AdoptExternalSkillResult, AgentSkillRoot,
-    DEFAULT_SKILLS_PLUGIN_ID, ExternalSkill, ExternalSkillDirs,
+    self, AdoptExternalSkillRequest, AdoptExternalSkillResult, AgentSkillRoot, ExternalSkill,
+    ExternalSkillDirs,
 };
 use crate::skills_library::LocalSettings;
 use crate::sync::{SyncError, SyncExecutor};
@@ -544,9 +544,71 @@ impl LocalHost {
         Ok((home, config_dir))
     }
 
-    fn effective_skills_plugin_id(&self) -> String {
-        self.skills_hub()
-            .unwrap_or_else(|| DEFAULT_SKILLS_PLUGIN_ID.to_string())
+    fn installed_skills_plugin(&self) -> Option<String> {
+        if let Some(active) = self.active_skills_plugin() {
+            return Some(active);
+        }
+        {
+            let records = lock(&self.records);
+            if let Some(id) = records.iter().find_map(|(id, r)| {
+                r.candidate
+                    .as_ref()
+                    .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
+                    .then(|| id.clone())
+            }) {
+                return Some(id);
+            }
+        }
+        let scan = zenpie_host::scan_root(&self.plugins_dir(), &self.host_policy);
+        scan.plugins
+            .into_iter()
+            .find(|p| p.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
+            .map(|p| p.manifest.id)
+    }
+
+    fn existing_skills_settings_plugins(&self) -> Vec<String> {
+        let saved = lock(&self.saved_settings);
+        saved
+            .iter()
+            .filter_map(|(pid, mods)| {
+                let def = mods.get("default")?;
+                (def.get("skills").is_some_and(Value::is_array)
+                    || def.get("assignments").is_some_and(Value::is_array))
+                .then(|| pid.clone())
+            })
+            .collect()
+    }
+
+    fn registered_external_skill_ids(&self) -> Result<BTreeSet<String>, HostError> {
+        let mut candidates = Vec::new();
+        if let Some(pid) = self.installed_skills_plugin() {
+            candidates.push(pid);
+        }
+        for pid in self.existing_skills_settings_plugins() {
+            if !candidates.contains(&pid) {
+                candidates.push(pid);
+            }
+        }
+        if candidates.is_empty() {
+            return self.settings.registered_ids("_");
+        }
+        let mut merged = BTreeSet::new();
+        for pid in candidates {
+            merged.extend(self.settings.registered_ids(&pid)?);
+        }
+        Ok(merged)
+    }
+
+    fn resolve_skills_plugin_for_adopt(&self) -> Result<String, HostError> {
+        if let Some(pid) = self.installed_skills_plugin() {
+            return Ok(pid);
+        }
+        if let Some(pid) = self.existing_skills_settings_plugins().into_iter().next() {
+            return Ok(pid);
+        }
+        Err(HostError::Skill(
+            "未安装或未启用 Skills 插件，请先安装后再纳管外部技能".into(),
+        ))
     }
 
     fn derive_agent_skill_roots(
@@ -595,8 +657,7 @@ impl LocalHost {
     pub fn scan_external_skills(&self) -> Result<Vec<ExternalSkill>, HostError> {
         let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
         let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
-        let plugin_id = self.effective_skills_plugin_id();
-        let registered = self.settings.registered_ids(&plugin_id)?;
+        let registered = self.registered_external_skill_ids()?;
         skills_external::scan_external_skills_with_roots(
             &home_dir,
             &self.data_dir,
@@ -612,8 +673,8 @@ impl LocalHost {
     ) -> Result<AdoptExternalSkillResult, HostError> {
         let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
         let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
-        let plugin_id = self.effective_skills_plugin_id();
-        let registered = self.settings.registered_ids(&plugin_id)?;
+        let plugin_id = self.resolve_skills_plugin_for_adopt()?;
+        let registered = self.registered_external_skill_ids()?;
         let dirs = ExternalSkillDirs {
             home_dir: &home_dir,
             config_dir: config_dir.as_deref(),
@@ -656,8 +717,7 @@ impl LocalHost {
 
     /// 安全删除 `<data>/skills/local` 下未登记且缺少有效 `SKILL.md` 的无效目录。
     pub fn remove_invalid_local_skill(&self, path: &Path) -> Result<(), HostError> {
-        let plugin_id = self.effective_skills_plugin_id();
-        let registered = self.settings.registered_ids(&plugin_id)?;
+        let registered = self.registered_external_skill_ids()?;
         skills_external::remove_invalid_local_skill_under(&self.data_dir, &registered, path)
     }
 
@@ -701,7 +761,12 @@ impl LocalHost {
             .map_err(|e| HostError::Plugin(e.to_string()))?;
         let bytes = serde_json::to_vec(&args).map_err(io)?;
         plugin
-            .call(&CallContext::host(), "skills-hub", function, bytes)
+            .call(
+                &CallContext::host(),
+                Slot::Skills.wit_interface(),
+                function,
+                bytes,
+            )
             .await
             .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
             .into_result()

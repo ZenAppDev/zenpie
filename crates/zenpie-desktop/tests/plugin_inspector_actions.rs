@@ -506,7 +506,7 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
 }
 
 #[core::prelude::v1::test]
-fn plugin_inspector_renders_redact_before_after_diff_preview_below_actions() {
+fn plugin_inspector_renders_generic_decl_action_result_below_actions() {
     let (mut h, mut tap) = TestHarness::new();
     let redact_row = sample_installed("middleware-redact", "脱敏与还原中间件", "middleware");
     h.shell.seed_plugin_test_state(
@@ -551,9 +551,9 @@ fn plugin_inspector_renders_redact_before_after_diff_preview_below_actions() {
     );
     assert!(
         h.shell
-            .plugin_debug_bounds("inspector-redact-diff-panel")
+            .plugin_debug_bounds("inspector-action-result-panel")
             .is_none(),
-        "diff preview must stay hidden until test_redact runs"
+        "action result panel must stay hidden until action runs"
     );
 
     h.shell.set_plugin_action_result(
@@ -562,24 +562,30 @@ fn plugin_inspector_renders_redact_before_after_diff_preview_below_actions() {
         json!({
             "ok": true,
             "message": "命中 2 处敏感信息，还原校验通过",
-            "original_text": "Bearer sk-demo1234567890, email alice@example.com",
-            "redacted_text": "Bearer {{API_KEY_11112222}}, email {{EMAIL_33334444}}",
-            "restored_text": "Bearer sk-demo1234567890, email alice@example.com",
-            "placeholder_count": 2,
-            "unrestored_count": 0,
-            "replaced_counts": { "API 密钥": 1, "邮箱": 1 },
-            "replacements": [
-                {
-                    "placeholder": "{{API_KEY_11112222}}",
-                    "kind": "API 密钥",
-                    "original": "sk-demo1234567890"
-                },
-                {
-                    "placeholder": "{{EMAIL_33334444}}",
-                    "kind": "邮箱",
-                    "original": "alice@example.com"
-                }
-            ]
+            "decl": {
+                "type": "section",
+                "title": "脱敏对照预览",
+                "children": [
+                    {
+                        "type": "key_value",
+                        "label": "脱敏前",
+                        "value": "Bearer sk-demo1234567890, email alice@example.com"
+                    },
+                    {
+                        "type": "key_value",
+                        "label": "脱敏后",
+                        "value": "Bearer {{API_KEY_11112222}}, email {{EMAIL_33334444}}"
+                    },
+                    {
+                        "type": "table",
+                        "columns": ["占位符", "类别", "原始值"],
+                        "rows": [
+                            ["{{API_KEY_11112222}}", "API 密钥", "sk-demo1234567890"],
+                            ["{{EMAIL_33334444}}", "邮箱", "alice@example.com"]
+                        ]
+                    }
+                ]
+            }
         }),
     );
     h.draw();
@@ -588,36 +594,36 @@ fn plugin_inspector_renders_redact_before_after_diff_preview_below_actions() {
         .shell
         .plugin_debug_bounds("decl-action-btn-test_redact")
         .expect("test_redact action button");
-    let diff_panel = h
+    let result_panel = h
         .shell
-        .plugin_debug_bounds("inspector-redact-diff-panel")
-        .expect("redact diff panel must render");
+        .plugin_debug_bounds("inspector-action-result-panel")
+        .expect("generic action result panel must render");
     assert!(
-        diff_panel.y >= action_btn.bottom(),
-        "redact diff panel ({diff_panel:?}) must render below action button ({action_btn:?})"
+        result_panel.y >= action_btn.bottom(),
+        "action result panel ({result_panel:?}) must render below action button ({action_btn:?})"
     );
     assert!(
         h.shell
-            .plugin_debug_bounds("inspector-redact-diff-table")
-            .is_some()
+            .plugin_debug_bounds("inspector-decl-kv-row")
+            .is_some(),
+        "generic DeclNode key_value inside action result must render"
     );
-    let hdr_ph = h
-        .shell
-        .plugin_debug_bounds("redact-diff-hdr-placeholder")
-        .expect("placeholder header");
-    let row0_ph = h
-        .shell
-        .plugin_debug_bounds("redact-diff-row-0-placeholder")
-        .expect("row 0 placeholder cell");
+
+    // Graceful fallback when an action returns plain message/JSON without `"decl"`.
+    h.shell.set_plugin_action_result(
+        "middleware-redact",
+        "test_redact",
+        json!({
+            "ok": true,
+            "message": "已执行诊断完成",
+            "checked": 2
+        }),
+    );
+    h.draw();
     assert!(
-        (hdr_ph.w - 180.0).abs() <= 1.0,
-        "placeholder column must be 180px wide, got {}",
-        hdr_ph.w
+        h.shell
+            .plugin_debug_bounds("inspector-action-result-panel")
+            .is_some(),
+        "plain JSON fallback result must still render"
     );
-    assert!(
-        (hdr_ph.x - row0_ph.x).abs() <= 1.0 && (hdr_ph.w - row0_ph.w).abs() <= 1.0,
-        "header ({hdr_ph:?}) and row cell ({row0_ph:?}) must stay strictly aligned"
-    );
-    assert!(h.shell.plugin_debug_bounds("redact-diff-row-0").is_some());
-    assert!(h.shell.plugin_debug_bounds("redact-diff-row-1").is_some());
 }

@@ -11,7 +11,6 @@ const AGENT_SYNC_POLICIES_PATH: &str = "local/agent-sync-policies.json";
 const DESKTOP_NODES_PATH: &str = "local/desktop-nodes.json";
 const LOCAL_SKILLS_PREFIX: &str = "local/skills/";
 const SKILL_MANAGED_MARKER: &str = ".zenpie-managed.json";
-const SKILLS_HUB_PLUGIN_ID: &str = "skills-hub";
 const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKILLS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const DESKTOP_PREFS_WHITELIST: &[&str] = &[
@@ -31,13 +30,16 @@ const DESKTOP_PREFS_WHITELIST: &[&str] = &[
     "preferred_scope",
 ];
 use zenpie_x::sync::{
-    ConflictResolution, FileStatus, PathContext, SyncConfig, SyncError, SyncManifest, SyncState,
-    ThreeWayPlan, canonical_json_bytes, is_hard_excluded, normalize_lf, resolve_value_paths,
-    sanitize_value_paths, sha256_hex,
+    PathContext, SyncConfig, SyncError, SyncManifest, SyncState, canonical_json_bytes,
+    is_hard_excluded, normalize_lf, resolve_value_paths, sanitize_value_paths, sha256_hex,
 };
 use zenpie_x::{atomic_write, atomic_write_restricted};
 
 use crate::gateway::Shared;
+
+fn skills_plugin_id(s: &Shared) -> Option<String> {
+    crate::gateway::remote_agent::resolve_skills_plugin_id_from_disk(s)
+}
 
 /// 导出本机 `local/profiles/*`、`local/skills-manifest.json`、`local/skills/<id>/**`、
 /// `local/agents-md/*` 与跨设备 `local/desktop-prefs.json`（硬排除窗口坐标）。
@@ -457,10 +459,13 @@ fn is_valid_skill_rel_path(rel: &str) -> bool {
 }
 
 fn has_skills_hub_settings(s: &Shared) -> bool {
+    let Some(pid) = skills_plugin_id(s) else {
+        return false;
+    };
     fs::read_to_string(agent_settings_path(s))
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get(SKILLS_HUB_PLUGIN_ID).cloned())
+        .and_then(|v| v.get(&pid).cloned())
         .is_some_and(|v| v.as_object().is_some_and(|m| !m.is_empty()))
 }
 
@@ -480,13 +485,16 @@ fn export_skills_files(
         None
     };
 
-    let hub_val = if agent_settings_path(s).is_file() {
+    let resolved_skills_pid = skills_plugin_id(s);
+    let hub_val = if let Some(pid) = resolved_skills_pid.as_deref()
+        && agent_settings_path(s).is_file()
+    {
         let raw =
             fs::read_to_string(agent_settings_path(s)).map_err(|e| SyncError::Io(e.to_string()))?;
         let parsed = serde_json::from_str::<Value>(&raw)
             .map_err(|e| SyncError::Invalid(format!("agent-settings.json 格式错误：{e}")))?;
         parsed
-            .get(SKILLS_HUB_PLUGIN_ID)
+            .get(pid)
             .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
             .cloned()
     } else {
@@ -498,6 +506,9 @@ fn export_skills_files(
         manifest.insert("schema_version".into(), json!(1));
         if let Some(lock) = lock_val {
             manifest.insert("skills_lock".into(), lock);
+        }
+        if let Some(pid) = resolved_skills_pid {
+            manifest.insert("skills_plugin_id".into(), json!(pid));
         }
         if let Some(hub) = hub_val {
             manifest.insert("skills_hub".into(), hub);
@@ -637,14 +648,22 @@ fn import_skills_manifest(
             .map_err(|e| SyncError::Io(e.to_string()))?;
     }
 
-    if let Some(hub_val) = resolved.get("skills_hub").filter(|v| v.is_object()) {
+    if let Some(hub_val) = resolved.get("skills_hub").filter(|v| v.is_object())
+        && let Some(target_pid) = resolved
+            .get("skills_plugin_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| skills_plugin_id(s))
+    {
         let settings_path = agent_settings_path(s);
         let mut current = fs::read_to_string(&settings_path)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
-        current.insert(SKILLS_HUB_PLUGIN_ID.to_string(), hub_val.clone());
+        current.insert(target_pid, hub_val.clone());
         atomic_write(
             &settings_path,
             &canonical_json_bytes(&Value::Object(current)),
@@ -963,49 +982,6 @@ pub(super) fn refresh_local_timestamps(
         state.local_file_hashes.remove(&path);
         state.local_file_updated_at.insert(path, now);
     }
-}
-
-pub(super) fn resolve_latest_wins(
-    plan: &mut ThreeWayPlan,
-    state: &mut SyncState,
-    remote_manifest: Option<&SyncManifest>,
-    persist_keep_local: bool,
-) {
-    if plan.conflicts.is_empty() {
-        return;
-    }
-    let conflicts = std::mem::take(&mut plan.conflicts);
-    for c in conflicts {
-        let local_ts = state
-            .local_file_updated_at
-            .get(&c.path)
-            .copied()
-            .unwrap_or(0);
-        let remote_ts = remote_manifest
-            .and_then(|m| m.file_updated_at.get(&c.path).copied())
-            .or_else(|| remote_manifest.map(|m| m.updated_at))
-            .unwrap_or(0);
-        let accept_remote = if remote_ts != local_ts {
-            remote_ts > local_ts
-        } else {
-            c.remote_hash.as_deref().unwrap_or("") >= c.local_hash.as_deref().unwrap_or("")
-        };
-        if accept_remote {
-            plan.statuses
-                .insert(c.path.clone(), FileStatus::RemoteAhead);
-            plan.remote_ahead.push(c.path);
-        } else {
-            plan.statuses.insert(c.path.clone(), FileStatus::LocalAhead);
-            if persist_keep_local {
-                state
-                    .resolutions
-                    .insert(c.path.clone(), ConflictResolution::KeepLocal);
-            }
-            plan.local_ahead.push(c.path);
-        }
-    }
-    plan.remote_ahead.sort();
-    plan.local_ahead.sort();
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # ZenPie 总体架构：纯 Rust 插件加载器与多 AI 工具接入工作台
 
-> 核心决策：[ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)（单二进制）、[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)（网关全插件化）、[ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)（零 C）、[ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)（`0600` 文件密钥）。其余规范见 [docs/INDEX.md](../INDEX.md)。
+> 核心决策：[ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)（单二进制）、[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)（路由与协议插件化）、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)（目录/遥测/MCP/同步规划全插件化与零硬编码边界）、[ADR-0021](../adr/0021-Use-CPUI-with-zero-C-guard.md)（零 C）、[ADR-0022](../adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md)（`0600` 文件密钥）。其余规范见 [docs/INDEX.md](../INDEX.md)。
 
 ---
 
@@ -8,7 +8,7 @@
 
 | # | 决策 |
 | --- | --- |
-| D1 | **薄宿主安全原语 + 独立插件（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）**：宿主仅保留动态协议路由表、同协议零拷贝透传、`{provider}/{model}` 直连、沙箱加载器、能力总线、多密钥轮换、加密存储、保格式落盘执行器（`zenpie-agent::edit` / `SyncExecutor`）、`<data>/skills/` 安全审阅与 `zenpie-decl 1.1` 声明骨架；宿主不保留内置路由引擎、协议编解码器、MCP/Skills 运行时或黄页抓取器，官方与社区插件共用同一公开接口 |
+| D1 | **薄宿主安全原语 + 独立插件（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）**：宿主仅保留动态协议路由表、同协议零拷贝透传、`{provider}/{model}` 直连、沙箱加载器、能力总线、多密钥轮换、加密存储、保格式落盘执行器（`zenpie-agent::edit` / `SyncExecutor`）、`<data>/skills/` 安全审阅与 `zenpie-decl 1.1` 声明骨架；宿主不保留内置路由引擎、协议编解码器、遥测/模型目录解析、MCP/Skills 规整或硬编码官方插件 ID，官方与社区插件共用同一公开接口 |
 | D2 | **9 类插件槽位（4 个核心独占 + 5 个多例扩展）**：`router`、`mcp`、`protocol`、`skills` 为核心独占槽位（全局最多激活 1 个）；`provider`、`agent`、`tools`、`middleware`、`observer` 为多例扩展槽位（可同时激活 `0..N` 个）（§1.1） |
 | D3 | **全界面闭环与二维分配矩阵**：`MCP 服务` 与 `技能库` 将「页内发现黄页一键添加 + 已添加与分配二维矩阵（行 = 服务/技能，列 = 已装 AI 工具）+ 常驻直出（`static`）与按需披露（`dynamic`）」统一在桌面端闭环呈现，零手调管理接口 |
 | D4 | **多密钥调度原语**：模型 `provider` 与 `mcp` 联网搜索工具共用宿主两层调度（跨源备用 + 单源多密钥轮换），支持 `random`、`round_robin`、`failover` 与 `429`/`5xx` 自动冷却（[03-plugin-abi.md §2.3](03-plugin-abi.md)） |
@@ -35,13 +35,13 @@
 | 槽位 | 基数 | 运行宿主 | 宿主原语与默认行为 | 官方参考插件（`ZenAppDev/zenpie-plugins`） |
 | --- | --- | --- | --- | --- |
 | `router` | `exclusive` | `zenpie serve` | 薄宿主原语（[`crates/zenpie-core/src/router.rs`](../../crates/zenpie-core/src/router.rs)）：`cfg.router` 配置与 `{provider}/{model}`、`{peer}/{model}` 直连转发；无内置路由引擎，未安装时走路线返回 `503 router_plugin_required` | `router-core`（模型路线、别名、多候选备用、智能选路与限流冷却） |
-| `mcp` | `exclusive` | `zenpie serve` | 薄宿主原语：`/mcp` 端点、按 AI 工具隔离、多密钥池、`HttpPolicy` 二次复核与有界模拟搜索循环（无内置回退） | `mcp-hub`（远程 MCP、4 源发现黄页与远程服务器工具，[09-mcp-hub.md](09-mcp-hub.md)） |
-| `protocol` | `exclusive` | `zenpie serve` | 薄宿主原语（[`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs)）：动态协议路由表、同协议 `BodyHandle` 零拷贝透传与基线非对话直通；无内置编解码器，跨协议缺插件返回 `503 protocol_plugin_required` | `protocol-bridge`（4×4 协议互转与控制面委派，[14-protocol-translation.md](14-protocol-translation.md)） |
-| `skills` | `exclusive` | `zenpie-agent` | 薄宿主原语：`<data>/skills/` 受管库、`skills-lock.json`、固定 40 位 commit SHA 直连下载与安全审阅、`SyncExecutor`、只读 `$ZENPIE_SKILLS/**`（无内置回退） | `skills-hub`（精选推荐、`skills.sh`/GitHub 发现与按需披露，[10-skills-hub.md](10-skills-hub.md)） |
-| `provider` | `multi` | `zenpie serve` | 多密钥轮换、自动冷却、模型目录与按需配额汇总 | `provider-std` 及各家供应商插件 |
-| `agent` | `multi` | `zenpie-agent` | 受限只读探测 + 四维 `SyncPlan` 生成 | `agent-{opencode,claude,codex,pi,dsh,zed}` |
-| `tools` | `multi` | `zenpie serve` | 实用工具扩展与 `/mcp` 动态反射（含受控临时媒体缓存与零拷贝视频流代理），按需渲染 `ui-decl` | `tools-web-search`、`tools-media-gen` 及社区实用工具插件 |
-| `middleware` | `multi` | `zenpie serve` | 请求/响应有序洋葱拦截链，`fail_open` / `fail_closed` 故障隔离 | `middleware-redact`（[12-middleware-and-observer.md](12-middleware-and-observer.md)） |
+| `mcp` | `exclusive` | `zenpie serve` | 薄宿主原语：`/mcp` 端点、按 AI 工具隔离、多密钥池、`HttpPolicy` 二次复核与有界模拟搜索循环（无内置回退） | `mcp-hub`（远程/stdio MCP、渐进式披露、工具组与配置规整、4 源黄页，[09-mcp-hub.md](09-mcp-hub.md)） |
+| `protocol` | `exclusive` | `zenpie serve` | 薄宿主原语（[`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs)）：动态协议路由表、同协议 `BodyHandle` 零拷贝透传、声明式遥测解释器与基线非对话直通；跨协议缺插件返回 `503 protocol_plugin_required` | `protocol-bridge`（4×4 协议互转、`telemetry_specs`、`inspect-inbound`、协议目录与示例，[14-protocol-translation.md](14-protocol-translation.md)） |
+| `skills` | `exclusive` | `zenpie-agent` | 薄宿主原语：`<data>/skills/` 受管库、`skills-lock.json`、固定 40 位 commit SHA 直连下载与安全审阅、`SyncExecutor`、只读 `$ZENPIE_SKILLS/**`（无内置回退） | `skills-hub`（精选目录与主题元数据、`skills.sh`/GitHub 发现与按需披露，[10-skills-hub.md](10-skills-hub.md)） |
+| `provider` | `multi` | `zenpie serve` | 多密钥轮换、自动冷却、模型目录与按需归一化配额汇总 | `provider-std`（含 `list_presets` 预设模板）及各家供应商插件 |
+| `agent` | `multi` | `zenpie-agent` | 受限只读探测 + 四维 `SyncPlan` 生成与 `private_mcp_servers` 汇总 | `agent-{opencode,claude,codex,pi,dsh,zed,omp}` |
+| `tools` | `multi` | `zenpie serve` | 实用工具扩展与 `/mcp` 动态反射（含受控临时媒体缓存与零拷贝视频流代理），按需调度 `ui-decl` 动作（支持暴露 0 个 `/mcp` 工具的后台能力插件） | `tools-web-search`、`tools-media-gen`、`tools-git-sync`（远程同步与合并规划）、`tools-model-catalog`（`models.dev` 目录与推理矩阵） |
+| `middleware` | `multi` | `zenpie serve` | 请求/响应有序洋葱拦截链，`fail_open` / `fail_closed` 故障隔离，通用 `"decl": DeclNode` 试跑渲染 | `middleware-redact`（[12-middleware-and-observer.md](12-middleware-and-observer.md)） |
 | `observer` | `multi` | `zenpie serve` | 独立有界异步队列只读订阅脱敏事件，支持停机 `flush()` | `observer-ledger`、`observer-budget`、`observer-otel` |
 
 ### 1.2 二维分配矩阵（给哪些 AI 工具 · 常驻还是按需）
@@ -109,7 +109,7 @@
 
 仓库 1（`ZenAppDev/zenpie`）含微内核、公开契约与桌面端；仓库 2（`ZenAppDev/zenpie-plugins`）只依赖公开的 `zenpie-plugin` / `zenpie-decl`。crate 清单以根目录 `Cargo.toml` 为准，插件目录以插件仓根 `Cargo.toml` 为准，本节不另抄目录树。
 
-[`tests/deps`](../../tests/deps) 在 CI 常驻验证三条硬边界：① `zenpie-core`、`zenpie-host`、`zenpie-gateway` 零 C 编译零豁免；② 无头 `zenpie --no-default-features` 不引入任何图形框架且仅允许入口审计白名单；③ `zenpie-desktop` 不直接依赖 `zenpie-core`、`zenpie-gateway`、`zenpie-host`、`zenpie-plugin` 或 `zenpie`，`zenpie-gateway` 不依赖图形库与 `zenpie-agent`。
+[`tests/deps`](../../tests/deps) 在 CI 常驻验证四条硬边界：① `zenpie-core`、`zenpie-host`、`zenpie-gateway` 零 C 编译零豁免；② 无头 `zenpie --no-default-features` 不引入任何图形框架且仅允许入口审计白名单；③ `zenpie-desktop` 不直接依赖 `zenpie-core`、`zenpie-gateway`、`zenpie-host`、`zenpie-plugin` 或 `zenpie`，`zenpie-gateway` 不依赖图形库与 `zenpie-agent`；④ 插件边界守门（[`tests/deps/src/plugin_boundary.rs`](../../tests/deps/src/plugin_boundary.rs)）：冻结 `wit/zenpie-plugin.wit` `1.1.0` 接口、网关顶层模块白名单，并由 Rule A4 禁止 10 个核心非 UI crate 生产代码硬编码任何官方插件 ID 或 `"models.dev"`。
 
 ---
 

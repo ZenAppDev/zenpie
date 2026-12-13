@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-有效 13 条，共 13 条。
+有效 14 条，共 14 条。
 
 - [ADR-0002](0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · `Cargo.toml` +4 · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/architecture/03-plugin-abi.md` +4 · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -19,5 +19,6 @@
 - [ADR-0021](0021-Use-CPUI-with-zero-C-guard.md) Use CPUI with zero-C guard · 别名 ADR-0012、ADR-0001、ADR-0004 · `crates/**` +5 · 重查：mimalloc or vc-ltl changes build requirements, cpui adds new desktop C sources, or core/host requires a C dependency
 - [ADR-0022](0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md) Store all secrets as 0600 files under .zenpie/data without OS keyring · 别名 ADR-0005 · `crates/zenpie-desktop/src/federation.rs` +3 · 重查：hardware-backed non-exportable credential storage or enterprise policy requires OS keyring
 - [ADR-0023](0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) Pluginize gateway routing and protocol codecs with dynamic table · 别名 ADR-0019、ADR-0014、ADR-0018 · `PRODUCT.md` +23 · 重查：local stdio MCP subprocess pool requires new host RPC primitives, ABI 2.0 splits protocol control ops into dedicated WIT exports, or Windows adopts MSI/MSIX signing
+- [ADR-0024](0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md) Pluginize gateway catalog, telemetry, mcp, and sync planning · `tests/deps/src/plugin_boundary.rs` +24 · 重查：ABI 2.0 moves catalog, telemetry, or sync merge into dedicated WIT exports, or models.dev / upstream provider schemas require host-side native parsing
 
 <!-- docstrata:end -->

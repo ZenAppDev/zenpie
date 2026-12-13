@@ -16,8 +16,8 @@ use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::hub::{Request, Response, find_installed_mcp_server};
 use crate::matrix::Capability;
 use crate::matrix::catalog::{
-    McpAuthBadge, McpCategory, McpRegistrySource, attribution_display_and_url, filter_mcp_listings,
-    mcp_source_badge, resolve_mcp_auth_badge, resolve_mcp_category,
+    McpAuthBadge, attribution_display_and_url, filter_mcp_listings, mcp_source_badge,
+    resolve_mcp_auth_badge, resolve_mcp_category,
 };
 use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::pages::Status;
@@ -89,8 +89,8 @@ pub(super) struct McpDirectoryState {
     pub(super) initialized: bool,
     pub(super) query: String,
     pub(super) debounce_deadline: Option<Instant>,
-    pub(super) source: McpRegistrySource,
-    pub(super) category: McpCategory,
+    pub(super) source_id: String,
+    pub(super) category_code: String,
     pub(super) page: mcp::SearchPage,
     pub(super) loading: bool,
     pub(super) action_busy_name: Option<String>,
@@ -112,9 +112,14 @@ impl McpDirectoryState {
         self.debounce_deadline = None;
         let query = self.query.trim().to_string();
         let append = cursor.is_some();
+        let source_val = props
+            .mcp_curated_meta
+            .find_source(&self.source_id)
+            .id
+            .clone();
         let req = Request::McpSearch(mcp::Search {
             query,
-            source: Some(self.source.api_value().to_string()),
+            source: Some(source_val),
             cursor,
             cache_only: false,
             force,
@@ -139,10 +144,15 @@ impl McpDirectoryState {
         hit: &mcp::Listing,
         prefer_quick_one_click: bool,
     ) {
+        let preview_hint = props
+            .mcp_curated_meta
+            .find_source(&self.source_id)
+            .preview_hint
+            .clone();
         let preview_req = mcp::PreviewRequest {
             name: hit.name.clone(),
             version: hit.version.clone(),
-            source: hit.source.clone().or_else(|| self.source.preview_hint()),
+            source: hit.source.clone().or(preview_hint),
         };
         self.action_busy_name = Some(hit.name.clone());
         self.quick_add_target = prefer_quick_one_click.then(|| preview_req.clone());
@@ -316,9 +326,20 @@ impl MatrixWorkbenchState {
         let mut jump_paste_prefill: Option<String> = None;
         let mut jump_manage_id: Option<String> = None;
         let mut trigger_refresh = false;
-        let mut switch_source: Option<McpRegistrySource> = None;
+        let mut switch_source: Option<String> = None;
         let mut load_more_cursor: Option<String> = None;
         let mut add_listing: Option<(mcp::Listing, bool)> = None;
+        let meta = &props.mcp_curated_meta;
+        if self.mcp_directory.source_id.is_empty() {
+            self.mcp_directory.source_id = "all".into();
+        }
+        if self.mcp_directory.category_code.is_empty()
+            || !meta.has_category(&self.mcp_directory.category_code)
+        {
+            self.mcp_directory.category_code = "all".into();
+        }
+        let active_source = meta.find_source(&self.mcp_directory.source_id);
+        let active_source_id = active_source.id.as_str();
 
         let thumb_spec = p.shadow_thumb_spec()[0];
         let thumb_shadow = cpui::Color::hex(0x000000).alpha(thumb_spec.alpha);
@@ -395,8 +416,8 @@ impl MatrixWorkbenchState {
                     .children(|ui| {
                         ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                             ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
-                                for src in McpRegistrySource::ALL {
-                                    let active = self.mcp_directory.source == src;
+                                for src in meta.sources_or_default() {
+                                    let active = active_source_id.eq_ignore_ascii_case(&src.id);
                                     let hover_bg = state_layer_hover(&p, false);
                                     let (_, resp) = ui
                                         .row()
@@ -430,20 +451,29 @@ impl MatrixWorkbenchState {
                                                 } else {
                                                     p.text_secondary
                                                 },
-                                                src.label(),
+                                                &src.label,
                                             )
                                             .font_weight(weight(if active { 600 } else { 500 }));
                                         });
                                     pointer_on_hover(ui, &resp);
-                                    if resp.clicked() && self.mcp_directory.source != src {
-                                        switch_source = Some(src);
+                                    if resp.clicked() && !active {
+                                        switch_source = Some(src.id.clone());
                                     }
                                 }
                             });
 
-                            if let Some((pool, title)) =
-                                self.mcp_directory.source.optional_registry_key_pool()
+                            if let Some(pool) = active_source
+                                .optional_key_pool
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
                             {
+                                let title = active_source
+                                    .optional_key_label
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("目录搜索密钥");
                                 let has_key = props.keypools.iter().any(|kp| {
                                     kp.plugin == props.plugin_id
                                         && kp.pool == pool
@@ -472,20 +502,23 @@ impl MatrixWorkbenchState {
                         }
                     });
 
-                // Row 3: 7 category chips
+                // Row 3: dynamic category chips
                 ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
                     .children(|ui| {
-                        for cat in McpCategory::ALL {
+                        for cat in meta.categories_or_default() {
                             #[cfg(test)]
                             self.test_probes
                                 .mcp_dir_categories_rendered
-                                .push(cat.code().to_string());
+                                .push(cat.code.clone());
 
-                            let active = self.mcp_directory.category == cat;
+                            let active = self
+                                .mcp_directory
+                                .category_code
+                                .eq_ignore_ascii_case(&cat.code);
                             let hover_bg = state_layer_hover(&p, active);
                             let (_, resp) = ui
                                 .row()
@@ -508,13 +541,13 @@ impl MatrixWorkbenchState {
                                         } else {
                                             p.text_secondary
                                         },
-                                        cat.label(),
+                                        &cat.label,
                                     )
                                     .font_weight(weight(if active { 600 } else { 500 }));
                                 });
                             pointer_on_hover(ui, &resp);
                             if resp.clicked() {
-                                self.mcp_directory.category = cat;
+                                self.mcp_directory.category_code = cat.code.clone();
                             }
                         }
                     });
@@ -525,8 +558,9 @@ impl MatrixWorkbenchState {
         let (cols, card_w) = directory_grid_metrics(ui);
 
         let filtered = filter_mcp_listings(
+            meta,
             &self.mcp_directory.page.items,
-            self.mcp_directory.category,
+            &self.mcp_directory.category_code,
             "",
         );
 
@@ -571,9 +605,9 @@ impl MatrixWorkbenchState {
                                 Some(&item.name),
                                 Some(&item.title),
                             );
-                            let auth_badge = resolve_mcp_auth_badge(None, item);
-                            let cat = resolve_mcp_category(None, item);
-                            let src_badge = mcp_source_badge(item.source.as_deref());
+                            let auth_badge = resolve_mcp_auth_badge(meta, None, item);
+                            let cat_code = resolve_mcp_category(meta, None, item);
+                            let src_badge = mcp_source_badge(meta, item.source.as_deref());
                             let attribution = item
                                 .attribution
                                 .as_deref()
@@ -598,12 +632,16 @@ impl MatrixWorkbenchState {
                                                     )
                                                     .w_fill()
                                                     .truncate();
+                                                    let pill_txt =
+                                                        auth_badge.pill_label(&meta.auth_badge_rules);
                                                     match auth_badge {
                                                         McpAuthBadge::Keyless { .. } => {
-                                                            status_pill(ui, &p, Status::Ok, "免密钥");
+                                                            status_pill(ui, &p, Status::Ok, pill_txt);
                                                         }
                                                         McpAuthBadge::RequiredKey => {
-                                                            status_pill(ui, &p, Status::Warn, "需密钥");
+                                                            status_pill(
+                                                                ui, &p, Status::Warn, pill_txt,
+                                                            );
                                                         }
                                                     }
                                                 });
@@ -615,7 +653,13 @@ impl MatrixWorkbenchState {
                                                 .gap(6.0)
                                                 .children(|ui| {
                                                     if let Some(b) = src_badge {
-                                                        if b == "官方精选" {
+                                                        if item
+                                                            .source
+                                                            .as_deref()
+                                                            .is_some_and(|s| {
+                                                                s.eq_ignore_ascii_case("curated")
+                                                            })
+                                                        {
                                                             info_pill(ui, &p, b);
                                                         } else {
                                                             subtle_pill(ui, &p, b);
@@ -624,7 +668,13 @@ impl MatrixWorkbenchState {
                                                     if item.streamable_http {
                                                         subtle_pill(ui, &p, "HTTP");
                                                     }
-                                                    subtle_pill(ui, &p, cat.label());
+                                                    if !cat_code.eq_ignore_ascii_case("all") {
+                                                        subtle_pill(
+                                                            ui,
+                                                            &p,
+                                                            meta.category_label(&cat_code),
+                                                        );
+                                                    }
                                                     if let Some((lbl, url_opt)) = attribution {
                                                         if let Some(href) = url_opt {
                                                             let (_, lk_resp) = ui
@@ -752,8 +802,8 @@ impl MatrixWorkbenchState {
             });
 
         // Apply directory interactions
-        if let Some(src) = switch_source {
-            self.mcp_directory.source = src;
+        if let Some(src_id) = switch_source {
+            self.mcp_directory.source_id = src_id;
             self.mcp_directory.page = mcp::SearchPage::default();
             self.mcp_directory.start_search(ui, props, false, None);
         } else if trigger_refresh {

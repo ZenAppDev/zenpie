@@ -85,6 +85,40 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
             annotations: None,
         },
     ];
+    live.mcp_curated_meta_plugin = Some("mcp-hub".into());
+    live.mcp_curated_meta = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "sources": [
+            {"id": "all", "label": "全部"},
+            {"id": "curated", "label": "官方精选", "badge_label": "官方精选", "preview_hint": "curated"}
+        ],
+        "categories": [
+            {"code": "all", "label": "全部"},
+            {"code": "dev", "label": "代码与 Git"},
+            {"code": "docs", "label": "文档检索"},
+            {"code": "data", "label": "数据库与云"},
+            {"code": "design", "label": "设计与协作"},
+            {"code": "search", "label": "搜索与网页"},
+            {"code": "ops", "label": "运维监控"}
+        ]
+    }))
+    .expect("sample mcp meta");
+    live.skills_curated_meta_plugin = Some("skills-hub".into());
+    live.skills_curated_meta = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "topics": [
+            {"code": "all", "label": "全部"},
+            {"code": "rust", "label": "Rust 与系统"}
+        ],
+        "entries": [{
+            "repository": "leonardomso/rust-skills",
+            "skill_id": "rust-skills",
+            "name": "Rust Best Practices",
+            "topic": "rust",
+            "summary_zh": "编写地道、安全、高性能的 Rust 代码"
+        }]
+    }))
+    .expect("sample skills meta");
     live.rows = vec![
         MatrixRow {
             capability: Capability::Mcp,
@@ -440,10 +474,12 @@ fn detached_generation_result_row_heals_title_and_renders_offscreen() {
         current_entry_id: None,
         live_status: live.status,
         live_message: None,
+        mcp_curated_meta: Default::default(),
+        skills_curated_meta: Default::default(),
     };
     let rows = super::app_grid::compute_display_rows(&props, &[]);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].title, "图像与视频生成");
+    assert_eq!(rows[0].title, "media-gen");
     assert_eq!(rows[0].health_label, "插件未启用");
     assert!(rows[0].summary_line.contains("未启用"));
 }
@@ -794,6 +830,8 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
         current_entry_id: None,
         live_status: live.status,
         live_message: None,
+        mcp_curated_meta: Default::default(),
+        skills_curated_meta: Default::default(),
     };
     let rows = super::app_grid::compute_display_rows(&props, &[]);
     let local_http = rows

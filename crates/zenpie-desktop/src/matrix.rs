@@ -16,8 +16,9 @@ pub mod tool_groups;
 
 pub use tool_groups::{
     ActiveMcpCapability, DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
-    active_mcp_capabilities, friendly_tool_plugin_label, merge_tool_assignments,
-    reflected_tool_plugin_id, reflected_tool_summary, strip_detached_plugin_suffix, tool_plugin_id,
+    active_mcp_capabilities, build_tool_groups_normalize_call, friendly_tool_plugin_label,
+    merge_tool_assignments, parse_tool_groups_normalize_response, reflected_tool_plugin_id,
+    reflected_tool_summary, strip_detached_plugin_suffix, tool_plugin_id,
     unified_tool_assignment_id,
 };
 
@@ -371,7 +372,7 @@ pub fn rows_with_peers_and_tools(
                 &canonical_id,
                 &display_label,
                 &matching,
-                plugin_tools.len() > 1 || t_pid == "tools-web-search" || t_pid == "tools-media-gen",
+                plugin_tools.len() > 1 || matching.iter().any(|a| a.id.contains("::")),
             );
             unified_tool_rows.push(MatrixRow {
                 capability,
@@ -493,6 +494,16 @@ pub fn rows_with_peers_and_tools(
 /// 清理 `tool:<plugin_id>`（或 `tool:<plugin_id>::<tool>`）时同步移除同一插件下全部 `tool:<plugin_id>*`
 /// 及对应的历史裸工具名条目，避免重新刷新时再次浮现残留行。
 pub fn remove_assignment(settings: &Value, entry_id: &str) -> Value {
+    remove_assignment_with_tools(settings, entry_id, &[], &[])
+}
+
+/// 结合当前反射工具集及插件返回的旧 ID 列表清理指定分配条目。
+pub fn remove_assignment_with_tools(
+    settings: &Value,
+    entry_id: &str,
+    reflected_tools: &[ReflectedToolInfo],
+    extra_legacy_ids: &[String],
+) -> Value {
     let mut out = if settings.is_object() {
         settings.clone()
     } else {
@@ -511,11 +522,12 @@ pub fn remove_assignment(settings: &Value, entry_id: &str) -> Value {
         .collect();
     let mut list = assignments_of(settings);
     if let Some(t_pid) = tool_plugin_id(target) {
-        let bare_aliases = tool_groups::legacy_bare_tool_names(t_pid);
+        let bare_aliases = tool_groups::legacy_bare_names_for_plugin_tools(t_pid, reflected_tools);
         list.retain(|a| {
             a.id != target
                 && tool_plugin_id(&a.id) != Some(t_pid)
-                && !(bare_aliases.contains(&a.id.as_str()) && !server_ids.contains(&a.id))
+                && !(bare_aliases.contains(&a.id) && !server_ids.contains(&a.id))
+                && !(extra_legacy_ids.contains(&a.id) && !server_ids.contains(&a.id))
         });
     } else {
         list.retain(|a| a.id != target);
@@ -525,10 +537,17 @@ pub fn remove_assignment(settings: &Value, entry_id: &str) -> Value {
 }
 
 /// 写入（覆盖同 id）一条分配，其余设置字段原样保留（纯函数）。
-///
-/// 当写入整插件级 `tool:<plugin_id>` 分配时，同时清理该插件遗留的单工具 `tool:<plugin_id>::*` 与裸工具名条目，
-/// 并剥离临时的「（插件未启用）」后缀，确保 `mcp-hub` 不会因旧单工具记录而覆盖整插件统一开关。
 pub fn upsert(settings: &Value, assignment: &Assignment) -> Value {
+    upsert_with_tools(settings, assignment, &[], &[])
+}
+
+/// 写入一条分配，结合反射工具集与插件归并结果清理遗留单工具及裸工具名条目。
+pub fn upsert_with_tools(
+    settings: &Value,
+    assignment: &Assignment,
+    reflected_tools: &[ReflectedToolInfo],
+    extra_legacy_ids: &[String],
+) -> Value {
     let mut out = if settings.is_object() {
         settings.clone()
     } else {
@@ -550,10 +569,11 @@ pub fn upsert(settings: &Value, assignment: &Assignment) -> Value {
         && clean_assignment.id == unified_tool_assignment_id(t_pid)
     {
         let per_tool_prefix = format!("{TOOL_PREFIX}{t_pid}::");
-        let bare_aliases = tool_groups::legacy_bare_tool_names(t_pid);
+        let bare_aliases = tool_groups::legacy_bare_names_for_plugin_tools(t_pid, reflected_tools);
         list.retain(|a| {
             !a.id.starts_with(&per_tool_prefix)
-                && !(bare_aliases.contains(&a.id.as_str()) && !server_ids.contains(&a.id))
+                && !(bare_aliases.contains(&a.id) && !server_ids.contains(&a.id))
+                && !(extra_legacy_ids.contains(&a.id) && !server_ids.contains(&a.id))
         });
     }
     match list.iter_mut().find(|a| a.id == clean_assignment.id) {
@@ -700,13 +720,35 @@ impl Matrix {
         if let Some(plugin) = self.hub(Capability::Mcp).await? {
             let settings = self.settings(Capability::Mcp, &plugin).await?;
             let (peers, reflected) = tokio::join!(self.peers(), self.reflected_tools());
-            out.extend(rows_with_peers_and_tools(
-                Capability::Mcp,
-                &plugin,
-                &settings,
-                &peers,
-                &reflected,
-            ));
+            let mut mcp_rows =
+                rows_with_peers_and_tools(Capability::Mcp, &plugin, &settings, &peers, &reflected);
+            let norm_call = build_tool_groups_normalize_call(&settings, &reflected, None, &[]);
+            if let Ok(raw) = self
+                .admin
+                .plugin_ui_invoke_action(&plugin, MODULE, &norm_call)
+                .await
+                && let Some(reply) = parse_tool_groups_normalize_response(&raw)
+            {
+                for grp in reply.groups {
+                    let mut normalized_assignment = grp.assignment;
+                    if !grp.label.trim().is_empty() {
+                        normalized_assignment.label = grp.label;
+                    }
+                    if let Some(existing) = mcp_rows
+                        .iter_mut()
+                        .find(|r| tool_plugin_id(&r.assignment.id) == Some(grp.plugin_id.as_str()))
+                    {
+                        existing.assignment = normalized_assignment;
+                    } else {
+                        mcp_rows.push(MatrixRow {
+                            capability: Capability::Mcp,
+                            plugin_id: plugin.clone(),
+                            assignment: normalized_assignment,
+                        });
+                    }
+                }
+            }
+            out.extend(mcp_rows);
             tools = reflected;
         }
         if self.agent.is_some() {
@@ -715,7 +757,13 @@ impl Matrix {
                 out.extend(self.rows_for(Capability::Skills, &plugin, &settings).await);
             }
         } else if let Ok(remote) = self.admin.remote_skills().await {
-            out.extend(rows_from_remote_skills("skills-hub", &remote));
+            let skills_pid = self
+                .gateway_hub(Capability::Skills.slot())
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Capability::Skills.slot().to_string());
+            out.extend(rows_from_remote_skills(&skills_pid, &remote));
         }
         Ok((out, tools))
     }
@@ -729,7 +777,25 @@ impl Matrix {
     pub async fn remove(&self, c: Capability, entry_id: &str) -> Result<Value, MatrixError> {
         let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
         let current = self.settings(c, &plugin).await?;
-        let next = remove_assignment(&current, entry_id);
+        let next = if c == Capability::Mcp
+            && let Some(t_pid) = tool_plugin_id(entry_id)
+        {
+            let reflected = self.reflected_tools().await;
+            let mut extra_legacy = Vec::new();
+            let norm_call = build_tool_groups_normalize_call(&current, &reflected, None, &[]);
+            if let Ok(raw) = self
+                .admin
+                .plugin_ui_invoke_action(&plugin, MODULE, &norm_call)
+                .await
+                && let Some(reply) = parse_tool_groups_normalize_response(&raw)
+                && let Some(grp) = reply.groups.into_iter().find(|g| g.plugin_id == t_pid)
+            {
+                extra_legacy = grp.legacy_ids;
+            }
+            remove_assignment_with_tools(&current, entry_id, &reflected, &extra_legacy)
+        } else {
+            remove_assignment(&current, entry_id)
+        };
         match (c, &self.agent) {
             (Capability::Skills, Some(a)) => a
                 .set_settings(&plugin, MODULE, next.clone())
@@ -776,7 +842,16 @@ impl Matrix {
         }
         let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
         let current = self.settings(c, &plugin).await?;
-        let known = self.rows_for(c, &plugin, &current).await;
+        let (known, reflected) = match c {
+            Capability::Mcp => {
+                let (peers, tools) = tokio::join!(self.peers(), self.reflected_tools());
+                (
+                    rows_with_peers_and_tools(c, &plugin, &current, &peers, &tools),
+                    tools,
+                )
+            }
+            Capability::Skills => (rows_of(c, &plugin, &current), Vec::new()),
+        };
         let mut next = current;
         for assignment in assignments {
             let entry_known = known.iter().any(|r| {
@@ -787,7 +862,28 @@ impl Matrix {
             if !entry_known {
                 return Err(MatrixError::UnknownEntry(assignment.id.clone()));
             }
-            next = upsert(&next, assignment);
+            if c == Capability::Mcp {
+                let call =
+                    build_tool_groups_normalize_call(&next, &reflected, Some(assignment), &[]);
+                if let Ok(raw) = self
+                    .admin
+                    .plugin_ui_invoke_action(&plugin, MODULE, &call)
+                    .await
+                    && let Some(reply) = parse_tool_groups_normalize_response(&raw)
+                {
+                    if let Some(obj) = next.as_object_mut() {
+                        obj.insert(
+                            "assignments".into(),
+                            serde_json::to_value(&reply.normalized_assignments)
+                                .unwrap_or(Value::Null),
+                        );
+                    }
+                    continue;
+                }
+                next = upsert_with_tools(&next, assignment, &reflected, &[]);
+            } else {
+                next = upsert(&next, assignment);
+            }
         }
         match (c, &self.agent) {
             (Capability::Skills, Some(a)) => a

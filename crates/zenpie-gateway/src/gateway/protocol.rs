@@ -9,12 +9,13 @@
 //! - 维护成功/失败计数器与 `GET/PUT /api/v1/protocol` 运行态视图。
 
 pub(crate) mod table;
+pub(crate) mod telemetry_spec;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -34,6 +35,11 @@ pub(crate) use self::table::{
     EndpointLookup, ErrorStyle, InboundProtocol, PathModelTarget, advertised_endpoints,
     lookup_endpoint, merge_endpoint_specs, normalize_endpoint_spec, sanitize_query_api_key,
     validate_path_model,
+};
+use self::telemetry_spec::parse_telemetry_specs;
+pub(crate) use self::telemetry_spec::{
+    InputNormalization, JsonMatchRule, MergeMode, TelemetrySpec, TokenExpr, ToolCallRule,
+    WebSearchRule,
 };
 use super::{Shared, lock};
 
@@ -61,6 +67,7 @@ struct CachedCapabilities {
     plugin_id: String,
     generation: u64,
     caps: ProtocolCapabilities,
+    telemetry_specs: BTreeMap<String, Arc<TelemetrySpec>>,
 }
 
 /// 独占 `protocol` 槽位管理器（纯插件化：无内置 `protocol_codec` 兜底）。
@@ -245,12 +252,18 @@ fn normalize_capabilities(mut caps: ProtocolCapabilities) -> ProtocolCapabilitie
 /// 生成未激活 `Slot::Protocol` 插件时的可操作中文错误文案。
 pub(crate) fn missing_protocol_plugin_message(s: &Shared, from: &str, to: &str) -> String {
     if s.has_installed_slot(Slot::Protocol) {
+        let pid = s
+            .plugin_infos()
+            .into_iter()
+            .find(|info| info.slots.iter().any(|sl| sl.slot == "protocol"))
+            .map(|info| info.id)
+            .unwrap_or_else(|| "protocol".into());
         format!(
-            "跨协议转换（{from} → {to}）需要启用协议转换插件：检测到已安装但未启用，请在「插件管理」中启用 protocol-bridge，或改用同协议模型"
+            "跨协议转换（{from} → {to}）需要启用协议转换插件：检测到已安装但未启用，请在「插件管理」中启用 {pid}，或改用同协议模型"
         )
     } else {
         format!(
-            "跨协议转换（{from} → {to}）需要协议转换插件（如 protocol-bridge）：请在「插件管理」中安装并启用 protocol-bridge，或改用同协议模型"
+            "跨协议转换（{from} → {to}）需要协议转换插件（protocol 槽位）：请在「插件管理」中安装并启用协议转换插件，或改用同协议模型"
         )
     }
 }
@@ -392,21 +405,14 @@ impl ProtocolManager {
         advertised_endpoints(&specs)
     }
 
-    /// 读取（必要时按当前代刷新）已激活独占 `protocol` 插件的转换能力矩阵。
-    pub(crate) async fn capabilities(
-        &self,
-        s: &Shared,
-    ) -> Option<(String, u64, ProtocolCapabilities)> {
+    /// 读取（必要时按当前代刷新）已激活独占 `protocol` 插件的缓存能力项。
+    async fn capabilities_entry(&self, s: &Shared) -> Option<CachedCapabilities> {
         let active = s.bus.active(Slot::Protocol)?;
         if let Some(cached) = lock(&self.cache).as_ref()
             && cached.plugin_id == active.plugin_id
             && cached.generation == active.generation
         {
-            return Some((
-                cached.plugin_id.clone(),
-                cached.generation,
-                cached.caps.clone(),
-            ));
+            return Some(cached.clone());
         }
 
         let lease = match s.bus.acquire_exclusive(Slot::Protocol).await {
@@ -456,6 +462,7 @@ impl ProtocolManager {
             };
             serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null)
         };
+        let telemetry_specs = parse_telemetry_specs(&value);
         let caps = match serde_json::from_value::<ProtocolCapabilities>(value) {
             Ok(c) => normalize_capabilities(c),
             Err(e) => {
@@ -466,10 +473,32 @@ impl ProtocolManager {
         let entry = CachedCapabilities {
             plugin_id: lease.plugin_id().to_string(),
             generation: lease.generation(),
-            caps: caps.clone(),
+            caps,
+            telemetry_specs,
         };
-        *lock(&self.cache) = Some(entry);
-        Some((lease.plugin_id().to_string(), lease.generation(), caps))
+        *lock(&self.cache) = Some(entry.clone());
+        Some(entry)
+    }
+
+    /// 读取（必要时按当前代刷新）已激活独占 `protocol` 插件的转换能力矩阵。
+    pub(crate) async fn capabilities(
+        &self,
+        s: &Shared,
+    ) -> Option<(String, u64, ProtocolCapabilities)> {
+        self.capabilities_entry(s)
+            .await
+            .map(|e| (e.plugin_id, e.generation, e.caps))
+    }
+
+    /// 按激活插件缓存读取指定协议的声明式遥测规格（流式热路径零 Wasm 调用）。
+    pub(crate) async fn telemetry_spec(
+        &self,
+        s: &Shared,
+        protocol_id: &str,
+    ) -> Option<Arc<TelemetrySpec>> {
+        let norm = normalize_protocol(protocol_id);
+        let entry = self.capabilities_entry(s).await?;
+        entry.telemetry_specs.get(&norm).cloned()
     }
 
     /// 返回当前激活插件可从入站 `from` 协议转换到达的全部目标协议（保持插件声明顺序）。

@@ -90,6 +90,35 @@ pub const FORBIDDEN_AGENT_TOOL_LITERALS: &[&str] = &[
     "\"dsh\"",
 ];
 
+/// Non-UI core crate source prefixes subject to Rule A4 (`plugin-boundary-official-id-hardcoding`).
+pub const CORE_NON_UI_CRATE_PREFIXES: &[&str] = &[
+    "crates/zenpie-gateway/src/",
+    "crates/zenpie-host/src/",
+    "crates/zenpie-core/src/",
+    "crates/zenpie-agent/src/",
+    "crates/zenpie-x/src/",
+    "crates/zenpie/src/",
+    "crates/zenpie-abi/src/",
+    "crates/zenpie-decl/src/",
+    "crates/zenpie-plugin/src/",
+    "crates/zenpie-api/src/",
+];
+
+/// Hardcoded official plugin IDs and vendor catalog markers forbidden in core non-UI production code.
+pub const FORBIDDEN_OFFICIAL_PLUGIN_MARKERS: &[&str] = &[
+    "\"router-core\"",
+    "\"protocol-bridge\"",
+    "\"mcp-hub\"",
+    "\"skills-hub\"",
+    "\"provider-std\"",
+    "\"tools-media-gen\"",
+    "\"tools-web-search\"",
+    "\"tools-git-sync\"",
+    "\"tools-model-catalog\"",
+    "\"middleware-redact\"",
+    "\"models.dev\"",
+];
+
 /// Returns `true` when `rel_path` is a production Rust source file under `crates/*/src/`.
 pub fn is_core_production_rust(rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/");
@@ -107,14 +136,11 @@ pub fn is_core_production_rust(rel_path: &str) -> bool {
 }
 
 /// Blank out Rust `//` and `/* ... */` comments while preserving string literals and `\n`
-/// line numbers, and truncate at the first top-level `#[cfg(test)]` block.
+/// line numbers, and blank out `#[cfg(test)]`-annotated items (both `mod tests;` declarations
+/// and `mod tests { ... }` / helper items) while keeping production code after `mod tests;` intact.
 pub fn production_rust_code(src: &str) -> String {
     let no_comments = strip_rust_comments_keep_strings(src);
-    if let Some(pos) = find_top_level_cfg_test(&no_comments) {
-        no_comments[..pos].to_string()
-    } else {
-        no_comments
-    }
+    strip_cfg_test_items(&no_comments)
 }
 
 /// Rule A1: Forbid single-plugin / browser-extension coupling markers in core production code.
@@ -203,6 +229,42 @@ pub fn check_agent_hardcoding(rel_path: &str, src: &str) -> Vec<Violation> {
                         ),
                     });
                 }
+            }
+        }
+    }
+    out
+}
+
+/// Rule A4: Forbid hardcoded official plugin IDs and `"models.dev"` in core non-UI production Rust files.
+///
+/// Exempts `crates/zenpie-abi/src/core.rs` for the frozen WIT export interface identifiers `"mcp-hub"`
+/// and `"skills-hub"` declared in `wit/zenpie-plugin.wit`.
+pub fn check_official_id_hardcoding(rel_path: &str, src: &str) -> Vec<Violation> {
+    let norm = rel_path.replace('\\', "/");
+    if !is_core_production_rust(&norm)
+        || !CORE_NON_UI_CRATE_PREFIXES
+            .iter()
+            .any(|prefix| norm.starts_with(prefix))
+    {
+        return Vec::new();
+    }
+    let prod = production_rust_code(src);
+    let mut out = Vec::new();
+    for marker in FORBIDDEN_OFFICIAL_PLUGIN_MARKERS {
+        if norm == "crates/zenpie-abi/src/core.rs"
+            && (*marker == "\"mcp-hub\"" || *marker == "\"skills-hub\"")
+        {
+            continue;
+        }
+        for (idx, line) in prod.lines().enumerate() {
+            if line.contains(marker) {
+                out.push(Violation {
+                    rule: "plugin-boundary-official-id-hardcoding",
+                    detail: format!(
+                        "`{norm}:{}` hardcodes official plugin/catalog marker {marker}; resolve plugins dynamically via `Slot` or capability metadata instead of hardcoding official IDs",
+                        idx + 1
+                    ),
+                });
             }
         }
     }
@@ -390,6 +452,12 @@ fn strip_rust_comments_keep_strings(src: &str) -> String {
             continue;
         }
 
+        if let Some(lit_len) = detect_char_literal(bytes, i) {
+            out.extend_from_slice(&bytes[i..i + lit_len]);
+            i += lit_len;
+            continue;
+        }
+
         if b == b'"' {
             out.push(b'"');
             i += 1;
@@ -416,42 +484,149 @@ fn strip_rust_comments_keep_strings(src: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-fn find_top_level_cfg_test(no_comments: &str) -> Option<usize> {
+fn strip_cfg_test_items(no_comments: &str) -> String {
+    let bytes = no_comments.as_bytes();
+    let len = bytes.len();
+    let mut out = bytes.to_vec();
+    let mut i = 0usize;
     let mut brace_depth = 0usize;
-    let mut offset = 0usize;
-    for line in no_comments.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if brace_depth == 0
-            && (trimmed == "#[cfg(test)]"
-                || (trimmed.starts_with("#[cfg(test)]") && trimmed.contains("mod ")))
-        {
-            return Some(offset);
+
+    while i < len {
+        if let Some(skip) = skip_literal_bytes(bytes, i) {
+            i += skip;
+            continue;
         }
-        // Only count braces outside string literals on this line.
-        let mut in_str = false;
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\\' if in_str => i += 2,
-                b'"' => {
-                    in_str = !in_str;
-                    i += 1;
+        if bytes[i..].starts_with(b"#[cfg(test)]")
+            && (i == 0 || bytes[i - 1] == b'\n' || bytes[i - 1].is_ascii_whitespace())
+        {
+            let item_start = i;
+            let mut j = i + b"#[cfg(test)]".len();
+            let mut rel_depth = 0usize;
+            while j < len {
+                if let Some(skip) = skip_literal_bytes(bytes, j) {
+                    j += skip;
+                    continue;
                 }
-                b'{' if !in_str => {
-                    brace_depth += 1;
-                    i += 1;
+                match bytes[j] {
+                    b'{' => {
+                        rel_depth += 1;
+                        j += 1;
+                    }
+                    b'}' => {
+                        rel_depth = rel_depth.saturating_sub(1);
+                        j += 1;
+                        if rel_depth == 0 {
+                            break;
+                        }
+                    }
+                    b';' if rel_depth == 0 => {
+                        j += 1;
+                        break;
+                    }
+                    _ => j += 1,
                 }
-                b'}' if !in_str => {
-                    brace_depth = brace_depth.saturating_sub(1);
-                    i += 1;
+            }
+            for slot in &mut out[item_start..j] {
+                if *slot != b'\n' {
+                    *slot = b' ';
                 }
-                _ => i += 1,
+            }
+            i = j;
+            continue;
+        }
+        match bytes[i] {
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            _ => {}
+        }
+        let _ = brace_depth;
+        i += 1;
+    }
+
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn skip_literal_bytes(bytes: &[u8], i: usize) -> Option<usize> {
+    if let Some((prefix_len, hashes)) = detect_raw_string_start(bytes, i) {
+        let mut j = i + prefix_len;
+        while j < bytes.len() {
+            if bytes[j] == b'"' && has_n_hashes(bytes, j + 1, hashes) {
+                return Some(j + 1 + hashes - i);
+            }
+            j += 1;
+        }
+        return Some(bytes.len() - i);
+    }
+    if let Some(lit_len) = detect_char_literal(bytes, i) {
+        return Some(lit_len);
+    }
+    if bytes[i] == b'"' {
+        let mut j = i + 1;
+        while j < bytes.len() {
+            let c = bytes[j];
+            j += 1;
+            if c == b'\\' && j < bytes.len() {
+                j += 1;
+                continue;
+            }
+            if c == b'"' {
+                break;
             }
         }
-        offset += line.len();
+        return Some(j - i);
     }
     None
+}
+
+fn detect_char_literal(bytes: &[u8], start: usize) -> Option<usize> {
+    let len = bytes.len();
+    let quote_pos = if bytes[start] == b'\'' {
+        start
+    } else if bytes[start] == b'b' && start + 1 < len && bytes[start + 1] == b'\'' {
+        if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+            return None;
+        }
+        start + 1
+    } else {
+        return None;
+    };
+    let k = quote_pos + 1;
+    if k >= len {
+        return None;
+    }
+    if bytes[k] == b'\\' {
+        let mut j = k + 1;
+        if j < len {
+            j += 1;
+        }
+        let limit = len.min(quote_pos + 12);
+        while j < limit && bytes[j] != b'\n' {
+            if bytes[j] == b'\'' {
+                return Some(j + 1 - start);
+            }
+            j += 1;
+        }
+        return None;
+    }
+    if bytes[k] == b'\'' || bytes[k] == b'\n' {
+        return None;
+    }
+    let ch_len = if bytes[k] < 0x80 {
+        1
+    } else if bytes[k] & 0xE0 == 0xC0 {
+        2
+    } else if bytes[k] & 0xF0 == 0xE0 {
+        3
+    } else if bytes[k] & 0xF8 == 0xF0 {
+        4
+    } else {
+        return None;
+    };
+    if k + ch_len < len && bytes[k + ch_len] == b'\'' {
+        Some(k + ch_len + 1 - start)
+    } else {
+        None
+    }
 }
 
 fn detect_raw_string_start(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
@@ -624,5 +799,103 @@ const ROUTE: &str = "/api/v1/browser";
                 .iter()
                 .all(|x| x.rule == "plugin-boundary-core-coupling")
         );
+    }
+
+    #[test]
+    fn rule_a4_flags_official_plugin_ids_and_models_dev_in_non_ui_core_production_code() {
+        let gw_bad = r#"
+const FALLBACK_ROUTER: &str = "router-core";
+const CATALOG_SOURCE: &str = "models.dev";
+"#;
+        let v1 = check_official_id_hardcoding(
+            "crates/zenpie-gateway/src/gateway/provider_models/catalog_plugin.rs",
+            gw_bad,
+        );
+        assert_eq!(v1.len(), 2, "{v1:?}");
+        assert!(
+            v1.iter()
+                .all(|x| x.rule == "plugin-boundary-official-id-hardcoding")
+        );
+        assert!(v1[0].detail.contains("\"router-core\""));
+        assert!(v1[1].detail.contains("\"models.dev\""));
+
+        let multi_bad = r#"
+const IDS: &[&str] = &[
+    "protocol-bridge",
+    "mcp-hub",
+    "skills-hub",
+    "provider-std",
+    "tools-media-gen",
+    "tools-web-search",
+    "tools-git-sync",
+    "tools-model-catalog",
+    "middleware-redact",
+];
+"#;
+        for path in [
+            "crates/zenpie-host/src/loader.rs",
+            "crates/zenpie-core/src/router.rs",
+            "crates/zenpie-agent/src/host.rs",
+            "crates/zenpie-x/src/sync.rs",
+            "crates/zenpie/src/cli.rs",
+            "crates/zenpie-decl/src/schema.rs",
+            "crates/zenpie-plugin/src/lib.rs",
+            "crates/zenpie-api/src/models.rs",
+        ] {
+            let v = check_official_id_hardcoding(path, multi_bad);
+            assert_eq!(v.len(), 9, "expected 9 hits for {path}: {v:?}");
+        }
+
+        // `zenpie-abi/src/core.rs` permits WIT interface names `"mcp-hub"` / `"skills-hub"` but still rejects plugin IDs.
+        let abi_src = r#"
+pub const MCP_NAME: &str = "mcp-hub";
+pub const SKILLS_NAME: &str = "skills-hub";
+pub const BAD_ID: &str = "tools-model-catalog";
+"#;
+        let v_abi = check_official_id_hardcoding("crates/zenpie-abi/src/core.rs", abi_src);
+        assert_eq!(v_abi.len(), 1, "{v_abi:?}");
+        assert!(v_abi[0].detail.contains("\"tools-model-catalog\""));
+
+        // UI crate (`zenpie-desktop`), test files, comments, and #[cfg(test)] blocks are excluded.
+        assert!(
+            check_official_id_hardcoding("crates/zenpie-desktop/src/app.rs", gw_bad).is_empty()
+        );
+        assert!(
+            check_official_id_hardcoding("crates/zenpie-gateway/src/gateway/tests_api.rs", gw_bad)
+                .is_empty()
+        );
+        let clean = r#"
+// Formerly defaulted to "router-core" and "models.dev".
+pub fn slot_name() -> &'static str { "router" }
+
+#[cfg(test)]
+mod tests {
+    const FIXTURE: &str = "provider-std";
+}
+"#;
+        assert!(
+            check_official_id_hardcoding("crates/zenpie-gateway/src/gateway/state.rs", clean)
+                .is_empty()
+        );
+
+        // Out-of-line `#[cfg(test)] mod tests;` at the top must not hide production code below it.
+        let out_of_line_mod = r#"
+#[cfg(test)]
+mod tests;
+
+pub fn real_code<'a>(ch: char) -> &'a str {
+    let _q = '"';
+    if ch == '"' { "router-core" } else { "ok" }
+}
+
+#[cfg(test)]
+fn test_helper() -> &'static str { "models.dev" }
+"#;
+        let v_out_of_line = check_official_id_hardcoding(
+            "crates/zenpie-gateway/src/gateway/state.rs",
+            out_of_line_mod,
+        );
+        assert_eq!(v_out_of_line.len(), 1, "{v_out_of_line:?}");
+        assert!(v_out_of_line[0].detail.contains("\"router-core\""));
     }
 }

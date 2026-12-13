@@ -225,11 +225,7 @@ impl MatrixWorkbenchState {
                 &canonical_id,
                 &friendly,
                 &candidates,
-                plugin_tools.len() > 1
-                    || raw_target_rows.len() > 1
-                    || t_pid == "tools-web-search"
-                    || t_pid == "tools-media-gen"
-                    || t_pid == "tools-media",
+                plugin_tools.len() > 1 || raw_target_rows.len() > 1 || plugin_tools.is_empty(),
             );
             let mut primary = first_row;
             primary.assignment = merged.clone();
@@ -240,7 +236,7 @@ impl MatrixWorkbenchState {
             let has_video = plugin_tools.iter().any(|t| t.name == "generate_video");
             let sub_label = if plugin_tools.is_empty() {
                 format!("扩展工具插件未启用 · {t_pid}")
-            } else if t_pid == "tools-web-search" || (has_search && has_fetch) {
+            } else if has_search && has_fetch {
                 "包含网页搜索与网页正文抓取".to_string()
             } else if has_image && has_video {
                 "包含 AI 图像生成、AI 视频生成与结果查询".to_string()

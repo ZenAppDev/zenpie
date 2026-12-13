@@ -402,7 +402,23 @@ pub(super) async fn dispatch_ops_command(
             }
         },
         Command::SaveRouterSettings(next) => {
-            match rt.admin.put_settings("router-core", "default", &next).await {
+            let active_router = rt
+                .admin
+                .plugins()
+                .await
+                .ok()
+                .and_then(|list| {
+                    list.into_iter().find(|p| {
+                        matches!(p.state, zenpie_api::PluginState::Active { .. })
+                            && p.slots.iter().any(|s| s.slot == "router")
+                    })
+                })
+                .map(|p| p.id);
+            let Some(router_pid) = active_router else {
+                let _ = tx.send(Update::Error("未安装或未启用路由组件".into()));
+                return CommandFlow::Continue;
+            };
+            match rt.admin.put_settings(&router_pid, "default", &next).await {
                 Ok(_) => {
                     push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
                     if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
@@ -460,11 +476,9 @@ pub(super) async fn dispatch_ops_command(
                 match crate::agent_sync::save_global_rules(&rt.config_dir, &content) {
                     Ok(snap) => {
                         let _ = tx.send(Update::GlobalRules(snap));
-                        let _ = tx.send(Update::Agents(live_agent_rows(
-                            &rt.host,
-                            &rt.config_dir,
-                            &rt.data_dir,
-                        )));
+                        let _ = tx.send(Update::Agents(
+                            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                        ));
                         if let Ok(st) = rt.admin.sync_status().await {
                             let _ = tx.send(Update::Sync(st));
                         }
@@ -508,11 +522,9 @@ pub(super) async fn dispatch_ops_command(
                             )
                             .await;
                         }
-                        let _ = tx.send(Update::Agents(live_agent_rows(
-                            &rt.host,
-                            &rt.config_dir,
-                            &rt.data_dir,
-                        )));
+                        let _ = tx.send(Update::Agents(
+                            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                        ));
                         let _ =
                             tx.send(Update::Notice(format!("已保存 {plugin_id} 同步方式与范围")));
                     }
@@ -639,11 +651,9 @@ pub(super) async fn dispatch_ops_command(
                         plugin_id: plugin_id.clone(),
                         snapshot: snap_id,
                     });
-                    let _ = tx.send(Update::Agents(live_agent_rows(
-                        &rt.host,
-                        &rt.config_dir,
-                        &rt.data_dir,
-                    )));
+                    let _ = tx.send(Update::Agents(
+                        live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                    ));
                     let _ = tx.send(Update::Notice(notice));
                 }
                 Err(e) => {
@@ -660,11 +670,9 @@ pub(super) async fn dispatch_ops_command(
             }
             match rt.host.rollback(&snap_id) {
                 Ok(()) => {
-                    let _ = tx.send(Update::Agents(live_agent_rows(
-                        &rt.host,
-                        &rt.config_dir,
-                        &rt.data_dir,
-                    )));
+                    let _ = tx.send(Update::Agents(
+                        live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                    ));
                     let _ = tx.send(Update::Notice(format!(
                         "{plugin_id} 已回退至备份快照 {snap_id}"
                     )));
@@ -676,7 +684,7 @@ pub(super) async fn dispatch_ops_command(
         }
         Command::RedetectAgents => {
             let detections = rt.host.redetect_agents();
-            let rows = live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir);
+            let rows = live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await;
             let detected_active = rows.iter().filter(|r| r.active && r.detected).count();
             let detected_total = detections.values().filter(|(d, _)| *d).count();
             let _ = tx.send(Update::Agents(rows));

@@ -1,6 +1,6 @@
 # ZenPie 接口格式兼容与协议转换架构规范（核心组件 `protocol` 槽位）
 
-> 状态：已落地 ABI `1.1`、纯插件化 `protocol-bridge`、动态协议路由表与基线零拷贝透传（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）。
+> 状态：已落地 ABI `1.1`、纯插件化 `protocol-bridge`、动态协议路由表、声明式遥测规格与基线零拷贝透传（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
 > 配套文档：[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[07-websearch.md](07-websearch.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[12-middleware-and-observer.md](12-middleware-and-observer.md)。
 
 ---
@@ -11,9 +11,9 @@
 
 1. **同格式零拷贝转发、异格式纯插件转换**：入站协议与命中候选一致时，宿主走 `BodyHandle` 零拷贝直通；命中异格式候选时经 `Slot::Protocol` 转换。
 2. **动态协议路由表 + 零内置编解码器**：宿主已退役原内置编解码器与固定 `InferenceProtocol` 枚举，改由 [`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs) 合并基线透传端点、`Slot::Protocol` 端点与 `Slot::Provider` 声明端点。所有跨协议转换由独立 `1.1` 插件（如 `core/protocol-bridge`，`http_allow_hosts = []` 零网络权限）提供；未安装时同协议透传仍可用，跨协议请求返回 `503 protocol_plugin_required` 中文引导。
-3. **协议级控制面委派**：入站探测、同协议思考强度改写与拒绝识别、联网搜索模拟轮次解析与事件合成均通过 `Slot::Protocol` 控制操作（`inspect-inbound`、`prepare-same-protocol`、`parse-effort-refusal`、`ws-parse-emit-round`、`ws-emit-searches`、`ws-append-round`、`ws-finish`）委派给插件，不在宿主硬编码具体协议格式或模型特判；插件未安装时平滑降级。
+3. **协议级控制面与声明式遥测委派**：入站探测、思考强度提取与改写/拒绝识别、路由入站特征提取（`inspect-inbound` 返回的 `routing_features`：`raw_session_id`、`first_user_hash`、`has_images`、`is_compact`）、联网搜索模拟轮次解析与事件合成均通过 `Slot::Protocol` 控制操作（`inspect-inbound`、`prepare-same-protocol`、`parse-effort-refusal`、`ws-parse-emit-round`、`ws-emit-searches`、`ws-append-round`、`ws-finish`）委派给插件；响应遥测（TTFT、模型名、思考观测、终止原因、Token 用量、工具调用与联网搜索次数）由 `Slot::Protocol::capabilities()` 下发声明式 `telemetry_specs`，经 [`crates/zenpie-gateway/src/gateway/protocol/telemetry_spec.rs`](../../crates/zenpie-gateway/src/gateway/protocol/telemetry_spec.rs) 与 [`crates/zenpie-gateway/src/gateway/inference/telemetry.rs`](../../crates/zenpie-gateway/src/gateway/inference/telemetry.rs) 在宿主侧零 Wasm 热路径解释执行（插件未安装时平滑降级为通用 `usage` 提取与最小头检查）。
 4. **候选级调度与异格式备用切换**：转换位于网关候选循环内部，宿主以 `O(1)` 引用计数 `Bytes` 持有经过请求处理链后的原始入站请求；主候选遇到 `401/403/429/5xx` 回退到另一格式的备用候选时，始终从原始入站请求重新转换，不做二次链式互转。
-5. **ABI `1.1` 黑盒契约**：[`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit) 仅暴露 `capabilities`、`translate-request` 与 `translate-response`，中间表示（Canonical IR）封装在插件内部不锁死 ABI；宿主 `GENERATIONS` 同时保留 `1.1` 与 `1.0`，旧 `1.0` 插件免重编加载（[03-plugin-abi.md §8.1](03-plugin-abi.md)）。
+5. **ABI `1.1` 黑盒契约与动态 UI 目录**：[`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit) 仅暴露 `capabilities`、`translate-request` 与 `translate-response`，中间表示（Canonical IR）封装在插件内部不锁死 ABI；桌面端通过 `Slot::Protocol` 的 `protocol-catalog` 与 `protocol-snippets` 动作动态获取协议说明矩阵与代码示例，不再硬编码静态 `4×4` 文案或代码片段；宿主 `GENERATIONS` 同时保留 `1.1` 与 `1.0`，旧 `1.0` 插件免重编加载（[03-plugin-abi.md §8.1](03-plugin-abi.md)）。
 
 ---
 

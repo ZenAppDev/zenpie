@@ -1,8 +1,93 @@
-//! `provider-std` custom endpoints and `router-core` route/alias draft transforms.
+//! Custom endpoint and `Slot::Router` route/alias draft transforms.
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+
+/// Protocol wire-format selector advertised by a custom-instance provider via `list_presets`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct CustomProviderProtocolOption {
+    #[serde(default)]
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) label: String,
+}
+
+/// Built-in or quick-fill template endpoint returned dynamically by a custom-instance provider's
+/// `list_presets` action.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct CustomProviderPreset {
+    #[serde(default)]
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) label: String,
+    #[serde(default)]
+    pub(crate) kind: String,
+    #[serde(default)]
+    pub(crate) protocols: Vec<String>,
+    #[serde(default)]
+    pub(crate) base_url: String,
+    #[serde(default)]
+    pub(crate) builtin: bool,
+}
+
+/// Dynamic preset catalog fetched from the active custom-instance provider's `list_presets` action.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct CustomProviderPresetsMeta {
+    #[serde(default)]
+    pub(crate) builtins: Vec<CustomProviderPreset>,
+    #[serde(default)]
+    pub(crate) templates: Vec<CustomProviderPreset>,
+    #[serde(default)]
+    pub(crate) presets: Vec<CustomProviderPreset>,
+    #[serde(default)]
+    pub(crate) protocols: Vec<CustomProviderProtocolOption>,
+}
+
+/// Parse the JSON reply of a custom-instance provider plugin's `list_presets` action.
+pub(crate) fn parse_custom_provider_presets(value: &Value) -> CustomProviderPresetsMeta {
+    let root = value.get("data").unwrap_or(value);
+    let mut meta: CustomProviderPresetsMeta =
+        serde_json::from_value(root.clone()).unwrap_or_default();
+    let clean_list = |items: &mut Vec<CustomProviderPreset>| {
+        items.retain(|p| !p.id.trim().is_empty());
+        for p in items {
+            p.id = p.id.trim().to_string();
+            p.label = if p.label.trim().is_empty() {
+                p.id.clone()
+            } else {
+                p.label.trim().to_string()
+            };
+            p.kind = normalize_std_protocol(&p.kind);
+            p.base_url = p.base_url.trim().to_string();
+        }
+    };
+    clean_list(&mut meta.builtins);
+    clean_list(&mut meta.templates);
+    clean_list(&mut meta.presets);
+    if meta.builtins.is_empty() && !meta.presets.is_empty() {
+        meta.builtins = meta.presets.iter().filter(|p| p.builtin).cloned().collect();
+    }
+    if meta.templates.is_empty() && !meta.presets.is_empty() {
+        meta.templates = meta
+            .presets
+            .iter()
+            .filter(|p| !p.builtin)
+            .cloned()
+            .collect();
+    }
+    meta.protocols.retain(|opt| !opt.id.trim().is_empty());
+    for opt in &mut meta.protocols {
+        opt.id = opt.id.trim().to_ascii_lowercase();
+        if opt.label.trim().is_empty() {
+            opt.label = opt.id.clone();
+        } else {
+            opt.label = opt.label.trim().to_string();
+        }
+    }
+    meta
+}
 
 /// Extract lowercase hostname from an `http(s)://` URL for `granted_hosts` permission sync.
 pub(crate) fn host_from_url(raw: &str) -> Option<String> {
@@ -21,45 +106,32 @@ pub(crate) fn host_from_url(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Built-in endpoints seeded when `provider-std` writes its first custom `instances` object.
-///
-/// Once `instances` is non-empty, `provider-std` reads exclusively from `instances`; seeding
-/// these built-in entries on initial write ensures official endpoints stay active alongside
-/// user-defined custom endpoints.
-pub(super) const PROVIDER_STD_BUILTINS: [(&str, &str, &str); 3] = [
-    ("openai", "openai", "https://api.openai.com"),
-    ("anthropic", "anthropic", "https://api.anthropic.com"),
-    (
-        "gemini",
-        "gemini",
-        "https://generativelanguage.googleapis.com/v1beta/openai",
-    ),
-];
-
-/// Display and edit model for a `provider-std` endpoint entry in `default` settings.
+/// Display and edit model for a custom-instance provider endpoint entry in `default` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProviderStdInstance {
     pub(crate) id: String,
     pub(crate) label: String,
-    /// Protocol `kind` in plugin settings: `openai` / `anthropic` / `gemini`.
+    /// Protocol `kind` in plugin settings (e.g. `openai` / `anthropic` / `gemini`).
     pub(crate) protocol: String,
     pub(crate) base_url: String,
 }
 
 impl ProviderStdInstance {
-    /// Whether this entry matches one of the seeded built-in defaults (excluded from custom endpoint lists).
-    pub(crate) fn is_builtin_default(&self) -> bool {
-        PROVIDER_STD_BUILTINS.iter().any(|(id, kind, base)| {
-            self.id == *id && self.protocol == *kind && self.base_url == *base
-        })
+    /// Whether this entry matches one of the plugin-declared built-in defaults
+    /// (excluded from custom endpoint lists).
+    pub(crate) fn is_builtin_default(&self, builtins: &[CustomProviderPreset]) -> bool {
+        builtins
+            .iter()
+            .any(|b| self.id == b.id && self.protocol == b.kind && self.base_url == b.base_url)
     }
 }
 
-fn normalize_std_protocol(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "anthropic" => "anthropic",
-        "gemini" => "gemini",
-        _ => "openai",
+fn normalize_std_protocol(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        "openai".into()
+    } else {
+        lower
     }
 }
 
@@ -67,7 +139,7 @@ fn std_instance_entry(label: &str, protocol: &str, base_url: &str) -> Value {
     json!({"kind": protocol, "base_url": base_url, "label": label})
 }
 
-/// Read configured `provider-std` endpoints from its `instances` object (or array fixture).
+/// Read configured custom-instance endpoints from `instances` object (or array fixture).
 pub(crate) fn provider_std_instances(settings: &Value) -> Vec<ProviderStdInstance> {
     let text = |v: &Value, key: &str| {
         v.get(key)
@@ -89,7 +161,7 @@ pub(crate) fn provider_std_instances(settings: &Value) -> Vec<ProviderStdInstanc
             } else {
                 label
             },
-            protocol: normalize_std_protocol(&text(v, proto_key)).to_string(),
+            protocol: normalize_std_protocol(&text(v, proto_key)),
             base_url: text(v, "base_url"),
         })
     };
@@ -113,14 +185,23 @@ pub(crate) fn provider_std_instances(settings: &Value) -> Vec<ProviderStdInstanc
     }
 }
 
-fn seed_provider_std_builtins(map: &mut Map<String, Value>) {
-    for (id, kind, base) in PROVIDER_STD_BUILTINS {
-        map.insert(id.to_string(), std_instance_entry(id, kind, base));
+fn seed_provider_std_builtins(map: &mut Map<String, Value>, builtins: &[CustomProviderPreset]) {
+    for b in builtins {
+        if !b.id.trim().is_empty() {
+            map.insert(
+                b.id.clone(),
+                std_instance_entry(&b.label, &b.kind, &b.base_url),
+            );
+        }
     }
 }
 
-/// Extract the `instances` object map; seeds built-in defaults when `instances` is absent or empty.
-fn provider_std_instance_map(settings: &Value) -> (Value, Map<String, Value>) {
+/// Extract the `instances` object map; seeds built-in defaults (when provided by plugin metadata)
+/// if `instances` is absent or empty.
+fn provider_std_instance_map(
+    settings: &Value,
+    builtins: &[CustomProviderPreset],
+) -> (Value, Map<String, Value>) {
     let mut next = if settings.is_object() {
         settings.clone()
     } else {
@@ -130,15 +211,16 @@ fn provider_std_instance_map(settings: &Value) -> (Value, Map<String, Value>) {
         Some(Value::Object(map)) => map,
         _ => Map::new(),
     };
-    if map.is_empty() {
-        seed_provider_std_builtins(&mut map);
+    if map.is_empty() && !builtins.is_empty() {
+        seed_provider_std_builtins(&mut map, builtins);
     }
     (next, map)
 }
 
-/// Insert or update a custom endpoint in `provider-std` settings, returning `(next_settings, host_to_grant)`.
+/// Insert or update a custom endpoint in custom-instance provider settings, returning `(next_settings, host_to_grant)`.
 pub(crate) fn upsert_provider_std_instance(
     settings: &Value,
+    builtins: &[CustomProviderPreset],
     id: &str,
     label: &str,
     protocol: &str,
@@ -162,15 +244,19 @@ pub(crate) fn upsert_provider_std_instance(
     };
     let protocol = normalize_std_protocol(protocol);
 
-    let (mut next, mut map) = provider_std_instance_map(settings);
-    map.insert(id, std_instance_entry(&label, protocol, base_url));
+    let (mut next, mut map) = provider_std_instance_map(settings, builtins);
+    map.insert(id, std_instance_entry(&label, &protocol, base_url));
     next["instances"] = Value::Object(map);
     Ok((next, Some(host)))
 }
 
-/// Remove a custom endpoint from `provider-std` settings.
-pub(crate) fn remove_provider_std_instance(settings: &Value, id: &str) -> Value {
-    let (mut next, mut map) = provider_std_instance_map(settings);
+/// Remove a custom endpoint from custom-instance provider settings.
+pub(crate) fn remove_provider_std_instance(
+    settings: &Value,
+    builtins: &[CustomProviderPreset],
+    id: &str,
+) -> Value {
+    let (mut next, mut map) = provider_std_instance_map(settings, builtins);
     map.remove(id);
     next["instances"] = Value::Object(map);
     next

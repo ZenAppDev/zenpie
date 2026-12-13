@@ -612,13 +612,16 @@ pub(super) fn build_plugin_tab_snapshot(
     let supports_custom_instances = group
         .variants
         .iter()
-        .any(|v| v.cap.supports_custom_instances)
-        || group.plugin_id == "provider-std";
+        .any(|v| v.cap.supports_custom_instances);
     PluginTabSnapshot {
         plugin_id: group.plugin_id.clone(),
         supports_custom_instances,
         custom_instances: if supports_custom_instances {
-            custom_std_instances(&live.provider_std_settings)
+            custom_std_instances(
+                &live.provider_std_settings,
+                &live.provider_capabilities,
+                live.custom_provider_presets.as_ref(),
+            )
         } else {
             Vec::new()
         },

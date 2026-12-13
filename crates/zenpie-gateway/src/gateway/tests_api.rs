@@ -196,8 +196,8 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
         err_json["error"]["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("router-core"),
-        "expected router-core guidance: {err_json}"
+            .contains("router"),
+        "expected router slot guidance: {err_json}"
     );
 
     // 4. Web search policy API roundtrips global and per-provider overrides and updates Status.

@@ -120,13 +120,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         &cfg,
         &active_plugins,
     );
-    let router_cfg = if !cfg.router.is_empty() {
-        cfg.router.clone()
-    } else {
-        zenpie_core::router::RouterConfig::from_legacy_value(
-            &cfg.settings("router-core", "default"),
-        )
-    };
+    let router_cfg = crate::gateway::state::effective_router_config(s);
 
     let mut provider_labels: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut provider_only_labels: BTreeMap<String, String> = BTreeMap::new();

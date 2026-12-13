@@ -83,6 +83,13 @@ impl Slot {
             Slot::Tools => "tools",
         }
     }
+
+    /// 该槽位在冻结 WIT 契约中对应的主导出接口名（来自 `zenpie-abi` 单源表）。
+    pub fn wit_interface(self) -> &'static str {
+        zenpie_abi::core::slot_interface(self.as_str())
+            .map(|iface| iface.name)
+            .unwrap_or_else(|| self.as_str())
+    }
 }
 
 /// 槽位基数。

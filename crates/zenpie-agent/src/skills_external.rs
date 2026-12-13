@@ -26,8 +26,6 @@ use crate::sync::SKILL_MANIFEST;
 const PREVIEW_MAX_BYTES: usize = 8 * 1024;
 /// 纳管返回的静态安全告警最大条数。
 const MAX_RETURNED_WARNINGS: usize = 64;
-/// 默认 Skills 总控插件 ID（当尚无激活插件时的兜底持久化键）。
-pub(crate) const DEFAULT_SKILLS_PLUGIN_ID: &str = "skills-hub";
 
 /// 外部技能的单个磁盘来源位置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

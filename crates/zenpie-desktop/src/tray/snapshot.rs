@@ -294,13 +294,6 @@ fn count_skills_from_agent_settings_file(data_dir: &Path) -> Option<usize> {
         String,
         std::collections::BTreeMap<String, serde_json::Value>,
     > = serde_json::from_slice(&raw).ok()?;
-    if let Some(count) = saved
-        .get("skills-hub")
-        .and_then(|mods| mods.get("default"))
-        .and_then(count_skills_in_settings_value)
-    {
-        return Some(count);
-    }
     for mods in saved.values() {
         if let Some(count) = mods.get("default").and_then(count_skills_in_settings_value) {
             return Some(count);
@@ -514,7 +507,7 @@ pub(super) async fn pull_live_snapshot(
         );
         let hub_id = match plugins_res {
             Ok(plugins) => active_mcp_hub_id(&plugins),
-            Err(_) => Some("mcp-hub".to_string()),
+            Err(_) => None,
         };
         if let Some(hub_id) = hub_id {
             let mcp_settings = admin

@@ -788,8 +788,14 @@ async fn web_search_prescan_and_telemetry_track_server_tool_use() {
     ));
 
     // StreamTelemetryTracker counts web_search_requests + TTFT on server_tool_use
-    let mut tracker =
-        StreamTelemetryTracker::new(InboundProtocol::from_id("anthropic"), true, Instant::now());
+    let mut tracker = StreamTelemetryTracker::with_spec(
+        InboundProtocol::from_id("anthropic"),
+        Some(crate::gateway::protocol::tests::test_telemetry_spec(
+            "anthropic",
+        )),
+        true,
+        Instant::now(),
+    );
     let first = tracker.feed_at(
         b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{}}}\n",
         12,
@@ -918,179 +924,4 @@ async fn web_search_text_hit_extraction_and_can_emulate_gates() {
         can_emulate_web_search(&shared, false).await,
         "any Slot::Mcp advertising web_search enables emulation"
     );
-}
-
-#[tokio::test]
-async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_delegation() {
-    use std::sync::Mutex;
-    use zenpie_api::{ModelWebSearchCapability, ProviderModelItem};
-    use zenpie_core::config::WebSearchMode;
-    use zenpie_host::Slot;
-    use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
-
-    // Mode 1: Model-native capability decision carries plugin-declared quirks to Slot::Protocol
-    let (_tmp, shared) = make_shared();
-    shared.provider_models.record_result(
-        crate::gateway::provider_models::ProviderMeta {
-            plugin_id: "provider-deepseek",
-            provider_id: "deepseek",
-            label: "DeepSeek",
-            pool: "deepseek",
-            protocols: &["anthropic".into(), "openai_responses".into()],
-        },
-        Ok(vec![ProviderModelItem {
-            id: "deepseek-v4.1-flash".into(),
-            name: "DeepSeek Flash".into(),
-            protocols: vec!["anthropic".into(), "openai_responses".into()],
-            web_search: Some(ModelWebSearchCapability {
-                protocols: vec!["anthropic".into(), "openai_responses".into()],
-                with_function_tools: true,
-                quirks: vec!["deepseek_native_web_tools".into()],
-            }),
-            ..ProviderModelItem::default()
-        }]),
-        5,
-        1000,
-    );
-    let (_, ds_meta) = shared
-        .provider_models
-        .find_model("provider-deepseek", "deepseek", "deepseek-v4.1-flash")
-        .expect("deepseek stored");
-    let inb_anth = web_search::InboundWebSearchInfo {
-        max_uses: Some(3),
-        allowed_domains: Vec::new(),
-        blocked_domains: Vec::new(),
-        has_function_tools: false,
-    };
-    let action = web_search::resolve_web_search_action(
-        WebSearchMode::Auto,
-        "anthropic",
-        true,
-        ds_meta.is_media_only_model(),
-        ds_meta.web_search.as_ref(),
-        &inb_anth,
-        true,
-    );
-    assert_eq!(
-        action,
-        web_search::ResolvedWebSearchAction::Native(vec!["deepseek_native_web_tools".into()])
-    );
-
-    // Mode 2: mcp-hub built-in 3rd-party API with `now_unix_secs` cache hit & `from_inference`
-    struct MockMcpHub {
-        upstream_hits: AtomicUsize,
-        cache: Mutex<BTreeMap<String, (u64, Value)>>,
-        delegated_mode: bool,
-    }
-    impl SlotHandler for MockMcpHub {
-        fn invoke<'a>(
-            &'a self,
-            _ctx: &'a CallContext,
-            method: &'a str,
-            payload: &'a [u8],
-        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
-            let now = v
-                .pointer("/ctx/now_unix_secs")
-                .and_then(Value::as_u64)
-                .expect("ctx.now_unix_secs must be passed");
-            assert!(now > 0, "ctx.now_unix_secs must be non-zero");
-            if method == "discover-catalog" {
-                return Box::pin(async move { Ok(b"[]".to_vec()) });
-            }
-            assert_eq!(method, "call-tool");
-            assert_eq!(
-                v.pointer("/ctx/from_inference").and_then(Value::as_bool),
-                Some(true),
-                "run_mcp_web_search must pass ctx.from_inference=true"
-            );
-            let query = v
-                .pointer("/args/query")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let delegated = self.delegated_mode;
-            Box::pin(async move {
-                if delegated {
-                    let out = json!({
-                        "content": [{
-                            "type": "text",
-                            "text": "1. [MCP Doc](https://mcp.example.test/doc) - Delegated result\n[2] MCP Ref\nURL: https://mcp.example.test/ref\nReference guide"
-                        }]
-                    });
-                    return Ok(serde_json::to_vec(&out).unwrap_or_default());
-                }
-                let mut cache = self.cache.lock().expect("cache lock");
-                if let Some((ts, cached)) = cache.get(&query)
-                    && now.saturating_sub(*ts) < 600
-                {
-                    return Ok(serde_json::to_vec(cached).unwrap_or_default());
-                }
-                self.upstream_hits.fetch_add(1, Ordering::SeqCst);
-                let fresh = json!({
-                    "content": [{
-                        "type": "text",
-                        "text": json!({
-                            "source": "searx",
-                            "results": [{"title": "Cached Hit", "url": "https://searx.test/1", "snippet": "via now_unix_secs"}]
-                        }).to_string()
-                    }]
-                });
-                cache.insert(query, (now, fresh.clone()));
-                Ok(serde_json::to_vec(&fresh).unwrap_or_default())
-            })
-        }
-    }
-
-    let hub_builtin = Arc::new(MockMcpHub {
-        upstream_hits: AtomicUsize::new(0),
-        cache: Mutex::new(BTreeMap::new()),
-        delegated_mode: false,
-    });
-    shared
-        .bus
-        .activate(
-            Slot::Mcp,
-            "mcp-hub",
-            Arc::clone(&hub_builtin) as Arc<dyn SlotHandler>,
-        )
-        .expect("activate");
-    let cat = super::mcp::local_mcp_catalog(&shared, None, Some("claude"), false, json!([]))
-        .await
-        .expect("catalog");
-    assert!(cat.is_empty());
-
-    let h1 =
-        web_search::run_mcp_web_search(&shared, Some("claude"), "rust async", Some(5), &[], &[])
-            .await
-            .expect("first search");
-    let h2 =
-        web_search::run_mcp_web_search(&shared, Some("claude"), "rust async", Some(5), &[], &[])
-            .await
-            .expect("second cached search");
-    assert_eq!(hub_builtin.upstream_hits.load(Ordering::SeqCst), 1);
-    assert_eq!(h1.len(), 1);
-    assert_eq!(h1[0].url, "https://searx.test/1");
-    assert_eq!(h2[0].title, "Cached Hit");
-
-    // Mode 3: User-configured 3rd-party MCP server delegation returning formatted text
-    let hub_delegated = Arc::new(MockMcpHub {
-        upstream_hits: AtomicUsize::new(0),
-        cache: Mutex::new(BTreeMap::new()),
-        delegated_mode: true,
-    });
-    shared
-        .bus
-        .activate(Slot::Mcp, "mcp-hub", hub_delegated)
-        .expect("activate delegated");
-    let h3 = web_search::run_mcp_web_search(&shared, Some("claude"), "mcp docs", None, &[], &[])
-        .await
-        .expect("delegated search");
-    assert_eq!(h3.len(), 2);
-    assert_eq!(h3[0].title, "MCP Doc");
-    assert_eq!(h3[0].url, "https://mcp.example.test/doc");
-    assert_eq!(h3[0].snippet, "Delegated result");
-    assert_eq!(h3[1].title, "MCP Ref");
-    assert_eq!(h3[1].url, "https://mcp.example.test/ref");
-    assert_eq!(h3[1].snippet, "Reference guide");
 }

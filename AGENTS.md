@@ -58,7 +58,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 
 `docs/` 下的文档放进这些子目录：`adr/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。文档使用英文/ASCII 文件名，例外文件可在 `.docstrata/config.json` 的 `keepOriginalNames` 中配置。提交前运行 `docstrata check`。
 
-### ADR 清单（13 条）
+### ADR 清单（14 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
@@ -75,5 +75,6 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0021 Use CPUI with zero-C guard · `crates/**` +5
 - ADR-0022 Store all secrets as 0600 files under .zenpie/data without OS keyring · `crates/zenpie-desktop/src/federation.rs` +3
 - ADR-0023 Pluginize gateway routing and protocol codecs with dynamic table · `PRODUCT.md` +23
+- ADR-0024 Pluginize gateway catalog, telemetry, mcp, and sync planning · `tests/deps/src/plugin_boundary.rs` +24
 
 <!-- docstrata:end -->

@@ -36,7 +36,7 @@ pub mod motion;
 mod overlays;
 mod overview;
 mod plugins;
-mod protocol;
+pub(crate) mod protocol;
 mod remote_sheet;
 mod router;
 mod settings;

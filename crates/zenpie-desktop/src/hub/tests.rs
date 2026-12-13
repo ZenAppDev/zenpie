@@ -1,8 +1,37 @@
 use serde_json::{Value, json};
 use zenpie_api::McpServerInfo;
 
-use super::provider_router::PROVIDER_STD_BUILTINS;
+use super::provider_router::{CustomProviderPreset, parse_custom_provider_presets};
 use super::*;
+
+fn sample_builtins() -> Vec<CustomProviderPreset> {
+    vec![
+        CustomProviderPreset {
+            id: "openai".into(),
+            label: "OpenAI".into(),
+            kind: "openai".into(),
+            protocols: vec!["openai_chat".into()],
+            base_url: "https://api.openai.com".into(),
+            builtin: true,
+        },
+        CustomProviderPreset {
+            id: "anthropic".into(),
+            label: "Anthropic".into(),
+            kind: "anthropic".into(),
+            protocols: vec!["anthropic_messages".into()],
+            base_url: "https://api.anthropic.com".into(),
+            builtin: true,
+        },
+        CustomProviderPreset {
+            id: "gemini".into(),
+            label: "Gemini".into(),
+            kind: "gemini".into(),
+            protocols: vec!["gemini".into()],
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+            builtin: true,
+        },
+    ]
+}
 
 #[test]
 fn prepare_mcp_call_never_leaks_plaintext_secrets_and_builds_gateway_requests() {
@@ -156,7 +185,10 @@ fn router_settings_roundtrip() {
 }
 
 /// Mirrors `provider-std` `instances()` object resolution in `zenpie-plugins`.
-fn plugin_instances(settings: &Value) -> Vec<(String, String, String)> {
+fn plugin_instances(
+    settings: &Value,
+    builtins: &[CustomProviderPreset],
+) -> Vec<(String, String, String)> {
     match settings.get("instances").and_then(Value::as_object) {
         Some(map) if !map.is_empty() => map
             .iter()
@@ -169,9 +201,9 @@ fn plugin_instances(settings: &Value) -> Vec<(String, String, String)> {
                 )
             })
             .collect(),
-        _ => PROVIDER_STD_BUILTINS
+        _ => builtins
             .iter()
-            .map(|(id, kind, base)| (id.to_string(), kind.to_string(), base.to_string()))
+            .map(|b| (b.id.clone(), b.kind.clone(), b.base_url.clone()))
             .collect(),
     }
 }
@@ -182,9 +214,27 @@ fn has(list: &[(String, String, String)], id: &str, kind: &str, base: &str) -> b
 }
 
 #[test]
+fn parse_custom_provider_presets_extracts_builtins_templates_and_protocols() {
+    let raw = json!({
+        "ok": true,
+        "builtins": [{"id": "openai", "label": "OpenAI", "kind": "openai", "protocols": ["openai_chat"], "base_url": "https://api.openai.com", "builtin": true}],
+        "templates": [{"id": "deepseek", "label": "DeepSeek", "kind": "openai", "protocols": ["openai_chat"], "base_url": "https://api.deepseek.com", "builtin": false}],
+        "protocols": [{"id": "openai", "label": "OpenAI 兼容"}, {"id": "anthropic", "label": "Claude"}]
+    });
+    let parsed = parse_custom_provider_presets(&raw);
+    assert_eq!(parsed.builtins.len(), 1);
+    assert_eq!(parsed.builtins[0].id, "openai");
+    assert_eq!(parsed.templates.len(), 1);
+    assert_eq!(parsed.templates[0].id, "deepseek");
+    assert_eq!(parsed.protocols.len(), 2);
+}
+
+#[test]
 fn upsert_provider_std_instance_validates_and_extracts_host() {
+    let builtins = sample_builtins();
     let (next, host) = upsert_provider_std_instance(
         &json!({}),
+        &builtins,
         "deepseek",
         "DeepSeek",
         "openai",
@@ -194,22 +244,26 @@ fn upsert_provider_std_instance_validates_and_extracts_host() {
     assert_eq!(host.as_deref(), Some("api.deepseek.com"));
     assert_eq!(next["instances"]["deepseek"]["kind"], "openai");
     assert_eq!(next["instances"]["deepseek"]["label"], "DeepSeek");
-    let after = remove_provider_std_instance(&next, "deepseek");
+    let after = remove_provider_std_instance(&next, &builtins, "deepseek");
     assert!(after["instances"].get("deepseek").is_none());
-    assert!(upsert_provider_std_instance(&json!({}), "Bad Id", "", "openai", "x").is_err());
+    assert!(
+        upsert_provider_std_instance(&json!({}), &builtins, "Bad Id", "", "openai", "x").is_err()
+    );
 }
 
 #[test]
 fn provider_std_instance_added_from_ui_is_seen_by_plugin_and_keeps_builtins() {
+    let builtins = sample_builtins();
     let (next, _) = upsert_provider_std_instance(
         &json!({}),
+        &builtins,
         "relay",
         "Relay",
         "anthropic",
         "https://relay.example.com/api",
     )
     .expect("upsert");
-    let seen = plugin_instances(&next);
+    let seen = plugin_instances(&next, &builtins);
     assert!(has(
         &seen,
         "relay",
@@ -226,7 +280,7 @@ fn provider_std_instance_added_from_ui_is_seen_by_plugin_and_keeps_builtins() {
     assert_eq!(seen.len(), 4);
     let custom: Vec<_> = provider_std_instances(&next)
         .into_iter()
-        .filter(|i| !i.is_builtin_default())
+        .filter(|i| !i.is_builtin_default(&builtins))
         .map(|i| i.id)
         .collect();
     assert_eq!(custom, ["relay"]);
@@ -234,18 +288,20 @@ fn provider_std_instance_added_from_ui_is_seen_by_plugin_and_keeps_builtins() {
 
 #[test]
 fn provider_std_upsert_keeps_instances_configured_elsewhere() {
+    let builtins = sample_builtins();
     let current = json!({"instances": {
         "relay-openai": {"kind": "openai", "base_url": "https://relay.example.com/api"}
     }});
     let (next, _) = upsert_provider_std_instance(
         &current,
+        &builtins,
         "relay-anthropic",
         "",
         "anthropic",
         "https://relay.example.com/api",
     )
     .expect("upsert");
-    let seen = plugin_instances(&next);
+    let seen = plugin_instances(&next, &builtins);
     assert!(has(
         &seen,
         "relay-openai",
