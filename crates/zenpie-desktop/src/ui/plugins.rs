@@ -391,8 +391,6 @@ impl ShellView {
         };
         let marketplace_tab_label = if new_count > 0 {
             format!("插件市场 ({catalog_total} · {new_count} 新)")
-        } else if update_count > 0 {
-            format!("插件市场 ({catalog_total} · {update_count} 可更新)")
         } else {
             format!("插件市场 ({catalog_total})")
         };
