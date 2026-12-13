@@ -26,7 +26,7 @@ use crate::ui::components::{
     tonal_section, weight,
 };
 
-pub(super) const AGENT_COL_W: f32 = 82.0;
+pub(super) const AGENT_COL_W: f32 = 96.0;
 pub(super) const RIGHT_ACTIONS_W: f32 = 178.0;
 pub(super) const MCP_LOAD_MODE_COL_W: f32 = 96.0;
 pub(super) const MCP_SWITCH_COL_W: f32 = 96.0;

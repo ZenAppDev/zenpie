@@ -251,11 +251,10 @@ impl MatrixWorkbenchState {
                             .any(|r| is_agent_enabled_on_assignment(&r.assignment, &col.id))
                     })
                     .count();
-                let total_in_col = filtered_rows.len();
                 let hover_bg = state_layer_hover(p, is_popover_open);
 
                 let (_, hdr_resp) = ui
-                    .column()
+                    .row()
                     .w(AGENT_COL_W)
                     .py(4.0)
                     .px(4.0)
@@ -265,7 +264,8 @@ impl MatrixWorkbenchState {
                     })
                     .hover(|s| s.bg(hover_bg))
                     .items_center()
-                    .gap(2.0)
+                    .justify_center()
+                    .gap(3.0)
                     .children_with_response(|ui| {
                         label(
                             ui,
@@ -283,7 +283,7 @@ impl MatrixWorkbenchState {
                             ui,
                             type_scale::CAPTION,
                             p.text_tertiary,
-                            format!("{enabled_in_col}/{total_in_col}"),
+                            format!("({enabled_in_col})"),
                         );
                     });
                 #[cfg(test)]
@@ -565,7 +565,7 @@ impl MatrixWorkbenchState {
                     inspect_clicked = true;
                 }
 
-                // Middle Agent columns: each `AGENT_COL_W` (`82px`) with centered `28×28` hitbox
+                // Middle Agent columns: each `AGENT_COL_W` (`96px`) with centered `28×28` hitbox
                 self.render_agent_cells(
                     ui,
                     p,
