@@ -74,10 +74,22 @@ fn format_refresh_models_outcome(
             ProviderModelFetchStatus::Unconfigured => {
                 Err(format!("{label} 尚未配置 API 密钥，无法刷新模型列表"))
             }
-            _ => Ok(format!(
-                "已刷新 {label} 模型列表（共 {} 个模型{suffix}）",
-                entry.models.len()
-            )),
+            _ => {
+                if entry.models.len() > 10
+                    && entry.enabled_count == 0
+                    && entry.selection_mode.eq_ignore_ascii_case("allowlist")
+                {
+                    Ok(format!(
+                        "已刷新 {label} 模型列表（共 {} 个模型，超过 10 个未自动启用，请在「可用模型」按需开启）",
+                        entry.models.len()
+                    ))
+                } else {
+                    Ok(format!(
+                        "已刷新 {label} 模型列表（共 {} 个模型{suffix}）",
+                        entry.models.len()
+                    ))
+                }
+            }
         };
     }
 

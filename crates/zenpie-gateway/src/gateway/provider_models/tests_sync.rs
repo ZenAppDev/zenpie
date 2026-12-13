@@ -15,6 +15,7 @@ use zenpie_x::SingleFlight;
 
 use super::reasoning::{clamp_effort, sanitize_item_schema};
 use super::routes_sync::{
+    AUTO_ENABLE_MODEL_LIMIT, apply_initial_large_catalog_policy,
     merge_discovered_models_into_router_settings, normalize_provider_models,
     prune_unconfigured_pool_routes, sync_routes_with_config, sync_routes_with_router_for_plugins,
 };
@@ -777,4 +778,127 @@ fn plugin_declared_web_search_and_media_only_models_drive_catalog_without_hardco
     sanitize_item_schema(&mut m, &["openai".into()]);
     assert_eq!(m.limit.as_ref().and_then(|l| l.context), Some(262_144));
     assert_eq!(m.limit.as_ref().and_then(|l| l.output), Some(262_144));
+}
+
+#[test]
+fn initial_discovery_auto_enables_up_to_ten_models_and_disables_over_ten() {
+    assert_eq!(AUTO_ENABLE_MODEL_LIMIT, 10);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
+    let protocols = vec!["openai".to_string()];
+
+    let small_models: Vec<ProviderModelItem> = (1..=10)
+        .map(|i| item(&format!("small-model-{i}"), &["openai"]))
+        .collect();
+    let large_models: Vec<ProviderModelItem> = (1..=11)
+        .map(|i| item(&format!("large-model-{i}"), &["openai"]))
+        .collect();
+
+    assert!(!store.has_cached_models("provider-small", "small"));
+    assert!(!store.has_cached_models("provider-large", "large"));
+
+    store.record_result(
+        ProviderMeta {
+            plugin_id: "provider-small",
+            provider_id: "small",
+            label: "Small Provider",
+            pool: "small",
+            protocols: &protocols,
+        },
+        Ok(small_models),
+        50,
+        1_000,
+    );
+    store.record_result(
+        ProviderMeta {
+            plugin_id: "provider-large",
+            provider_id: "large",
+            label: "Large Provider",
+            pool: "large",
+            protocols: &protocols,
+        },
+        Ok(large_models),
+        50,
+        1_000,
+    );
+
+    assert!(store.has_cached_models("provider-small", "small"));
+    assert!(store.has_cached_models("provider-large", "large"));
+
+    let mut cfg = GatewayConfig::default();
+    let newly = vec![
+        ("provider-small".into(), "small".into(), 10),
+        ("provider-large".into(), "large".into(), 11),
+    ];
+    let updated = apply_initial_large_catalog_policy(&mut cfg, None, &newly);
+    assert_eq!(updated, 1);
+
+    assert_eq!(
+        cfg.model_selection("provider-small", "small"),
+        ProviderModelSelection {
+            mode: ModelSelectionMode::All,
+            enabled: Vec::new(),
+            disabled: Vec::new(),
+        }
+    );
+    assert_eq!(
+        cfg.model_selection("provider-large", "large"),
+        ProviderModelSelection {
+            mode: ModelSelectionMode::Allowlist,
+            enabled: Vec::new(),
+            disabled: Vec::new(),
+        }
+    );
+
+    let active_plugins = BTreeSet::new();
+    let snap = store.snapshot_for_active_plugins(1_000, &cfg, &active_plugins);
+    let small_entry = snap
+        .providers
+        .iter()
+        .find(|e| e.provider_id == "small")
+        .expect("small entry");
+    let large_entry = snap
+        .providers
+        .iter()
+        .find(|e| e.provider_id == "large")
+        .expect("large entry");
+
+    assert_eq!(small_entry.selection_mode, "all");
+    assert_eq!(small_entry.enabled_count, 10);
+    assert!(small_entry.models.iter().all(|m| m.enabled));
+
+    assert_eq!(large_entry.selection_mode, "allowlist");
+    assert_eq!(large_entry.enabled_count, 0);
+    assert!(large_entry.models.iter().all(|m| !m.enabled));
+
+    let (added, _) =
+        sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active_plugins);
+    assert_eq!(added.len(), 10);
+    assert!(added.iter().all(|id| id.starts_with("small-model-")));
+
+    // Existing routes for a provider without explicit `model_visibility` must NOT be overridden.
+    let mut legacy_cfg = GatewayConfig {
+        router: zenpie_core::router::RouterConfig::from_legacy_value(&json!({
+            "routes": [{
+                "name": "existing-model",
+                "strategy": "failover",
+                "candidates": [{
+                    "target": "provider",
+                    "plugin": "provider-legacy",
+                    "provider": "legacy",
+                    "pool": "legacy",
+                    "model": "existing-model"
+                }]
+            }]
+        })),
+        ..GatewayConfig::default()
+    };
+    let updated_legacy = apply_initial_large_catalog_policy(
+        &mut legacy_cfg,
+        None,
+        &[("provider-legacy".into(), "legacy".into(), 25)],
+    );
+    assert_eq!(updated_legacy, 0);
+    assert!(!legacy_cfg.has_model_selection("provider-legacy", "legacy"));
 }

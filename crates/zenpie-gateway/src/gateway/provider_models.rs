@@ -42,13 +42,13 @@ use zenpie_x::now_unix_secs;
 pub(crate) use self::reasoning::{
     EFFORT_ORDER, clamp_effort, is_canonical_effort, normalize_effort_list,
 };
+use self::routes_sync::{
+    AUTO_ENABLE_MODEL_LIMIT, apply_initial_large_catalog_policy, classify_models_error,
+    sync_routes_for_entries, sync_routes_with_router_for_plugins, unwrap_plugin_result,
+};
 pub(crate) use self::routes_sync::{
     active_provider_plugins, effective_entry_pool, has_configured_key, normalize_provider_models,
     prune_unconfigured_pool_routes,
-};
-use self::routes_sync::{
-    classify_models_error, sync_routes_for_entries, sync_routes_with_router_for_plugins,
-    unwrap_plugin_result,
 };
 pub(crate) use self::store::{
     AUTO_REFRESH_POLL_INTERVAL, ProviderMeta, ProviderModelsStore, RefreshFilter,
@@ -140,12 +140,13 @@ pub(crate) async fn refresh_models(
                 continue;
             }
             refreshed_keys.insert((plugin_id.clone(), desc.id.clone()));
+            let had_prior_models = store.has_cached_models(&plugin_id, &desc.id);
             let s = Arc::clone(s);
             let plugin_id = plugin_id.clone();
             tasks.push(async move {
                 let model_protocols = desc.model_protocols();
                 let flight_key = format!("{plugin_id}/{}", desc.id);
-                let _ = store
+                let run_res = store
                     .flights
                     .run_str(&flight_key, async {
                         let args = serde_json::to_vec(&json!({
@@ -225,11 +226,44 @@ pub(crate) async fn refresh_models(
                         Ok(entry)
                     })
                     .await;
+                if !had_prior_models
+                    && let Ok(entry) = run_res
+                    && entry.status == ProviderModelFetchStatus::Ok
+                    && entry.models.len() > AUTO_ENABLE_MODEL_LIMIT
+                {
+                    return Some((plugin_id, desc.id, entry.models.len()));
+                }
+                None
             });
         }
     }
 
-    futures_util::future::join_all(tasks).await;
+    let newly_discovered: Vec<(String, String, usize)> = futures_util::future::join_all(tasks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+
+    if !newly_discovered.is_empty() {
+        let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
+        let mut preview_cfg = s.config();
+        if apply_initial_large_catalog_policy(
+            &mut preview_cfg,
+            active_router.as_deref(),
+            &newly_discovered,
+        ) > 0
+            && let Err(e) = s.mutate_config("provider.models_initial_allowlist", |cfg| {
+                apply_initial_large_catalog_policy(
+                    cfg,
+                    active_router.as_deref(),
+                    &newly_discovered,
+                );
+                Ok(())
+            })
+        {
+            tracing::warn!(error = %e, "写入首次大目录供应商默认 allowlist 失败");
+        }
+    }
 
     if catalog_refreshed && !explicit_target {
         let mut cached = store.cached_entries_for_enrichment(&active_set, &refreshed_keys);

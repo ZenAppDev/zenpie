@@ -7,7 +7,7 @@ use zenpie_api::{
     ModelWebSearchCapability, PluginState, ProviderModelFetchStatus, ProviderModelItem,
     ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse,
 };
-use zenpie_core::config::GatewayConfig;
+use zenpie_core::config::{GatewayConfig, ModelSelectionMode, ProviderModelSelection};
 
 use super::reasoning::{
     capabilities_disables_reasoning, clamp_model_limit, fallback_reasoning_efforts,
@@ -407,6 +407,71 @@ pub(crate) fn active_provider_plugins(s: &Shared) -> BTreeSet<String> {
         })
         .map(|info| info.id)
         .collect()
+}
+
+/// 首次获取到供应商模型列表时自动全部启用的数量上限：
+/// - `<= 10` 个模型：保持默认 `all`（全部自动启用）；
+/// - `> 10` 个模型：写入空 `allowlist`，不自动启用任何模型，由用户按需开启。
+pub(crate) const AUTO_ENABLE_MODEL_LIMIT: usize = 10;
+
+fn has_existing_routes_for_provider(
+    cfg: &GatewayConfig,
+    router_plugin_id: Option<&str>,
+    plugin_id: &str,
+    provider_id: &str,
+) -> bool {
+    let settings = router_settings_view(cfg, router_plugin_id);
+    settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .is_some_and(|routes| {
+            routes.iter().any(|route| {
+                route
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .is_some_and(|cands| {
+                        cands.iter().any(|cand| {
+                            cand.get("plugin").and_then(Value::as_str) == Some(plugin_id)
+                                && cand.get("provider").and_then(Value::as_str) == Some(provider_id)
+                        })
+                    })
+            })
+        })
+}
+
+/// 针对首次获取到模型列表的供应商执行默认启用策略：
+/// - 模型数量 `<= AUTO_ENABLE_MODEL_LIMIT`（10）：保持默认 `all`（全部自动启用）；
+/// - 模型数量 `> AUTO_ENABLE_MODEL_LIMIT`（10）：写入空 `allowlist`，不做自动启用。
+///
+/// 已有显式 `model_visibility` 规则或已有路由候选项的存量供应商不受影响。
+pub(crate) fn apply_initial_large_catalog_policy(
+    cfg: &mut GatewayConfig,
+    router_plugin_id: Option<&str>,
+    newly_discovered: &[(String, String, usize)],
+) -> usize {
+    let mut updated = 0usize;
+    for (plugin_id, provider_id, model_count) in newly_discovered {
+        if *model_count <= AUTO_ENABLE_MODEL_LIMIT {
+            continue;
+        }
+        if cfg.has_model_selection(plugin_id, provider_id) {
+            continue;
+        }
+        if has_existing_routes_for_provider(cfg, router_plugin_id, plugin_id, provider_id) {
+            continue;
+        }
+        cfg.set_model_selection(
+            plugin_id,
+            provider_id,
+            ProviderModelSelection {
+                mode: ModelSelectionMode::Allowlist,
+                enabled: Vec::new(),
+                disabled: Vec::new(),
+            },
+        );
+        updated += 1;
+    }
+    updated
 }
 
 pub(super) fn apply_visibility_and_configured_state(

@@ -158,6 +158,14 @@ impl ProviderModelsStore {
         resp
     }
 
+    /// 判断指定 `(plugin_id, provider_id)` 在缓存中是否已存在非空模型目录。
+    pub(super) fn has_cached_models(&self, plugin_id: &str, provider_id: &str) -> bool {
+        let entries = self.lock_entries();
+        entries
+            .get(&(plugin_id.to_string(), provider_id.to_string()))
+            .is_some_and(|e| !e.models.is_empty())
+    }
+
     /// 提取需重新通过目录插件富化的活跃缓存条目（排除本次刚重新拉取的键）。
     pub(super) fn cached_entries_for_enrichment(
         &self,
