@@ -98,41 +98,11 @@ zenpie key add --api --label laptop
 
 ## Development guide
 
-Install Rust via `rustup` (uses the pinned `nightly` channel and `wasm32-unknown-unknown` target in [`rust-toolchain.toml`](rust-toolchain.toml)). See [Development environment](docs/guides/dev-environment.md) for platform setup and test commands.
+Install Rust via `rustup` (the pinned `nightly` channel and the `wasm32-unknown-unknown` target come from [`rust-toolchain.toml`](rust-toolchain.toml)). Run commands, platform setup, E2E fixtures and doc checks: [Development environment](docs/guides/dev-environment.md) · [Contributing](CONTRIBUTING.md).
 
-```bash
-git clone https://github.com/ZenAppDev/zenpie.git
-cd zenpie
-cargo run --locked -p zenpie -- --gui
-```
+The PR gate runs only `fmt`, `deps`, `gateway-zero-c`, `publishable` and `check-release`. `clippy` and the full workspace test suite are **local suggestions, not PR requirements** — that job runs only on manual `workflow_dispatch` with `release_mode=none`.
 
-For headless gateway development without GUI dependencies (writes data to `target/dev-gateway`, health check at `http://127.0.0.1:3625/healthz`):
-
-```bash
-cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve
-```
-
-<details>
-<summary><strong>Contributor checks and repository map</strong></summary>
-
-```bash
-npm install
-npm run context:check
-
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace --exclude zenpie-e2e
-```
-
-| Area | Entry point |
-| --- | --- |
-| Unified `zenpie` binary (CLI default, `--gui` desktop) | [`crates/zenpie`](crates/zenpie) |
-| Desktop workspace UI and local AI tool sync | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) |
-| Zero-C gateway, routing, and Wasm plugin host | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) · [`crates/zenpie-x`](crates/zenpie-x) |
-| Public contracts and SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
-| E2E verification and architecture guards | [`tests/e2e`](tests/e2e) · [`tests/deps`](tests/deps) · [Contributing](CONTRIBUTING.md) · [Docs index](docs/INDEX.md) |
-
-</details>
+Local build: `cargo run --locked -p zenpie -- --gui`, or headless with `--no-default-features -- --home target/dev-gateway serve`.
 
 ## License
 

@@ -37,7 +37,7 @@ ADR-0012 守住了 `zenpie-gateway` / `zenpie-host` / `zenpie-core` 真·零 C �
 
 ## 附录
 
-实测条件：2026-12-11，Windows 11 x64（Visual Studio 2026 Insiders / MSVC），rustc nightly。依赖版本为 `cpui` `0.2.1`（`DEEIX-AI/cpui` `dev` 分支）、`mimalloc` `0.1.52`、`vc-ltl` `5.3.1`、`wasmi` `2.0.5`、`reqwest` `0.13` + `rustls-graviola` `0.4`。
+实测条件：2026-12-11，Windows 11 x64（Visual Studio 2026 Insiders / MSVC），rustc nightly。依赖版本以根 `Cargo.toml` 为准，本附录不写死版本号，避免升级后在文档里留下过期数字。
 
 | crate | 作用域 | 平台 | 说明 |
 | --- | --- | --- | --- |

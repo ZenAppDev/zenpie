@@ -99,41 +99,11 @@ zenpie key add --api --label laptop
 
 ## 开发指引
 
-通过 `rustup` 安装 Rust（仓库通过 [`rust-toolchain.toml`](rust-toolchain.toml) 固定 `nightly` 渠道与 `wasm32-unknown-unknown` 目标）。各平台开发配置与测试命令见[开发环境搭建](docs/guides/dev-environment.md)。
+通过 `rustup` 安装 Rust（仓库通过 [`rust-toolchain.toml`](rust-toolchain.toml) 固定 `nightly` 渠道与 `wasm32-unknown-unknown` 目标）。运行命令、各平台开发配置、端到端测试夹具与文档检查见[开发环境搭建](docs/guides/dev-environment.md)与[协作指南](CONTRIBUTING.md)。
 
-```bash
-git clone https://github.com/ZenAppDev/zenpie.git
-cd zenpie
-cargo run --locked -p zenpie -- --gui
-```
+PR 门禁只跑 `fmt`、`deps`、`gateway-zero-c`、`publishable` 与 `check-release`。`clippy` 与工作区全量测试是**本地建议、非 PR 门禁**——那个作业只在手动 `workflow_dispatch` 且 `release_mode=none` 时运行。
 
-仅调试后台服务（或使用 `--no-default-features` 跳过图形依赖编译，开发数据写入 `target/dev-gateway`，打开 `http://127.0.0.1:3625/healthz` 返回 `{"ok":true}`）：
-
-```bash
-cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve
-```
-
-<details>
-<summary><strong>贡献者检查命令与代码目录</strong></summary>
-
-```bash
-npm install
-npm run context:check
-
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace --exclude zenpie-e2e
-```
-
-| 模块方向 | 代码位置 |
-| --- | --- |
-| 统一 `zenpie` 入口（默认 CLI，`--gui` 桌面） | [`crates/zenpie`](crates/zenpie) |
-| 桌面工作台界面与本机 AI 工具配置同步 | [`crates/zenpie-desktop`](crates/zenpie-desktop) · [`crates/zenpie-agent`](crates/zenpie-agent) |
-| 零 C 网关、路由原语与 Wasm 插件加载器 | [`crates/zenpie-gateway`](crates/zenpie-gateway) · [`crates/zenpie-core`](crates/zenpie-core) · [`crates/zenpie-host`](crates/zenpie-host) · [`crates/zenpie-x`](crates/zenpie-x) |
-| 公开契约与插件 SDK | [`crates/zenpie-abi`](crates/zenpie-abi) · [`crates/zenpie-decl`](crates/zenpie-decl) · [`crates/zenpie-api`](crates/zenpie-api) · [`crates/zenpie-plugin`](crates/zenpie-plugin) |
-| 端到端测试与依赖架构守门 | [`tests/e2e`](tests/e2e) · [`tests/deps`](tests/deps) · [贡献指南](CONTRIBUTING.md) · [文档索引](docs/INDEX.md) |
-
-</details>
+本地构建：`cargo run --locked -p zenpie -- --gui`；只调试后台服务用 `--no-default-features -- --home target/dev-gateway serve`。
 
 ## 许可证
 

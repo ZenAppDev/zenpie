@@ -14,17 +14,11 @@
   - `发现黄页`（[`crates/zenpie-desktop/src/ui/matrix/skills_directory.rs`](../../crates/zenpie-desktop/src/ui/matrix/skills_directory.rs)）合并本地精选目录浏览、关键词检索与 `owner/repo` / GitHub 仓库地址直查，同一仓库下的多技能折叠为单张仓库卡片（`选择技能 (N)…`），批量勾选并审阅安全扫描结果后入库；可管理的远程服务器技能同步通过 `/api/v1/skills*` 直管。
 - **零自动执行与手改优先**：ZenPie 永不自动运行技能包内的 `scripts/`；同步落盘检测到外部手改导致 SHA-256 漂移时立即暂停交由用户决定保留或覆盖；解绑或卸载仅清理由锁文件登记的受管项，不误删用户手写同名技能。
 
-| 已落地能力 | 源码与测试真源 |
-| --- | --- |
-| `LocalHost` 插件生命周期、可热替换 HTTP 传输与 `ui-decl` 动作委派 | [`crates/zenpie-agent/src/host.rs`](../../crates/zenpie-agent/src/host.rs) |
-| 40 位 commit SHA 固定原始文件直连拉取、纯 Rust frontmatter 解析与静态安全扫描 | [`crates/zenpie-agent/src/skills_discovery.rs`](../../crates/zenpie-agent/src/skills_discovery.rs) |
-| `~/.zenpie/data/skills/` 远端/本地分目录存储与 `skills-lock.json` 原子锁 | [`crates/zenpie-agent/src/skills_library.rs`](../../crates/zenpie-agent/src/skills_library.rs) |
-| `SyncSkill` 落盘、`.zenpie-managed.json` 漂移检测与快照一键回滚 | [`crates/zenpie-agent/src/sync.rs`](../../crates/zenpie-agent/src/sync.rs)、[`crates/zenpie-agent/tests/sync_executor.rs`](../../crates/zenpie-agent/tests/sync_executor.rs) |
-| 桌面端 `技能库` 二维矩阵、发现黄页与端到端同步测试 | [`crates/zenpie-desktop/src/ui/matrix.rs`](../../crates/zenpie-desktop/src/ui/matrix.rs)、[`tests/e2e/tests/inproc_agent.rs`](../../tests/e2e/tests/inproc_agent.rs)、[`tests/e2e/tests/desktop_agent_sync.rs`](../../tests/e2e/tests/desktop_agent_sync.rs) |
-
 ---
 
-## 2. 待落地扩展契约：自定义目录纳管、链接物化与单技能更新
+## 2. 未落地路线图（规划中）
+
+下面三件事都还没实现，代码里没有对应入口；它们与 §1 的现行契约分开，不要当成已有能力引用。
 
 1. **自定义目录选择与可视化新建**：在已落地的多工具全局技能自动扫描与一键挪入共管（`skills_external.rs`）之外，后续支持通过系统文件夹选择器纳管任意自定义 `SKILL.md` 目录（`link` / `copy`），以及在表单中直接新建/编辑 `local/<id>` 技能。
 2. **放置范围冲突保护与跨平台链接**：
@@ -34,9 +28,3 @@
 
 ---
 
-## 3. 待补齐端到端验收锚点
-
-纳入 [06-e2e-testing.md](06-e2e-testing.md) 无外网本地 Fake 验收体系：
-
-- **`E2E-SKILLSHUB-001..003`**：Fake `skills.sh` 检索与安全审阅入库、多技能单仓勾选导入写入 `skills-lock.json`、含危险脚本或路径穿越的恶意包拦截且确认前磁盘零改动。
-- **`E2E-SKILLSHUB-004..006`**：`global_agents` / `per_agent` 冲突保护与 `link`（含 Junction 降级）/`copy` 切换、手改漂移暂停与卸载零误删、桌面端新建/纳管/更新回滚闭环。

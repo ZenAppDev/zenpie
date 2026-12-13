@@ -1,6 +1,6 @@
 # ZenPie 多设备同步架构规范（插件化私有仓库方案）
 
-> 状态：已落地（原系统 Git CLI 方案见 [ADR-0007](../adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md)，现已将远端传输、目标规约与三方合并规划解耦至 `Slot::Tools` 纯 Rust Wasm 插件，见 [ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
+> 状态：已落地。远端传输、目标规约与三方合并规划解耦到 `Slot::Tools` 纯 Rust Wasm 插件（传输决策见 [ADR-0025](../adr/0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md)，插件化上位决策见 [ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
 > 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 职责区分：**「多设备同步」**通过同步插件对接用户自己的私有 GitHub 仓库在个人多台电脑（macOS / Windows）之间同步配置、技能编排与可选端到端加密密钥；运行期连接或管理 Linux Docker 等其他机器上的服务见 [08-multi-instance-federation.md](08-multi-instance-federation.md)（**「远程服务器」**）。
 
@@ -20,23 +20,8 @@
 
 所有导出 JSON 按键名升序、2 空格缩进与统一 LF 换行序列化，消除跨平台 CRLF 伪差异（实现见 [`crates/zenpie-gateway/src/gateway/sync.rs`](../../crates/zenpie-gateway/src/gateway/sync.rs)）：
 
-```text
-<private-sync-repo>/
-├── manifest.json                     # schema_version = 1, sync_key_fingerprint, last_device, updated_at, file_updated_at
-├── gateway/                          # plugin-sources.toml, plugins-desired.json（含 agent_active）,
-│                                     # router.json（含 zone_profiles）, policy.json（model_policy / web_search_mode）,
-│                                     # providers.json（含 model_visibility，无密钥）, mcp.json, pipeline.json,
-│                                     # protocol.json, 可选 peers-template.json
-├── local/                            # profiles/{global.json, projects/<slug>.json}, skills-manifest.json,
-│                                     # local/skills/<id>/**, agents-md/{AGENTS.md, *.md},
-│                                     # agent-sync-policies.json, 可选 desktop-nodes.json, desktop-prefs.json
-└── secrets/secrets.enc.json          # 仅 sync_secrets = true 时生成（enc:sync:v1: 逐条 AEAD 密文）
-```
+### 硬排除清单
 
-### 业务域与硬排除清单
-
-- **`gateway/` 网关配置域**：覆盖订阅源、期望插件清单与本机工具激活清单（`data/agent-active.json`，导入时按 `data/agent-trust-ledger.toml` 过滤，未授权项进入 `pending_install_plugins`）、路由规则与安全域（`router`、`zone_profiles`）、模型上下文/思考策略与联网搜索策略（`gateway/policy.json`：`model_policy`、`web_search_mode`、`provider_web_search_modes`）、供应商与模型可见性（`providers.json`：`settings`、`keypools` 拓扑、`granted_hosts`、`model_visibility`）、`mcp.json`、`pipeline.json`、`protocol.json` 及可选 `peers-template.json`（`sync_peers_template` 开启时导出非敏感拓扑，不含明文 `api_key`）。
-- **`local/` 桌面与编排域**：覆盖四维 Profile、受管技能清单与自建技能树（`local/skills-manifest.json` 保留 POSIX `/` 路径，`local/skills/<id>/**` 单文件 `<= 2 MiB`、总计 `<= 16 MiB`）、`AGENTS.md` 全局与模板规则（`sync_agents_md` 默认开；导入仅将受影响工具标为 `pending_sync_agents`）、Agent 同步策略（`config/agent-sync-policies.json`）、可选远程服务器清单 `local/desktop-nodes.json`（剥离明文 `admin_key`）及非窗口 `DesktopPrefs`（`local/desktop-prefs.json` 仅白名单同步主题、字体、缩放、托盘、`reduce_motion`、`hide_accounts`、`sidebar_collapsed`、`last_page`、`last_scope`、`preferred_scope`，硬排除窗口像素坐标）。
 - **硬排除资产（严禁导出至 Git 仓库，由 [`crates/zenpie-x/src/sync/paths.rs`](../../crates/zenpie-x/src/sync/paths.rs) 守门）**：`config/network.toml`、`data/instance.json`、`data/master.key`、`data/sync.key`、`data/sync-git.token`、`data/desktop-nodes.json`（含明文 `admin_key` 的本地原文件）、`data/desktop-agent-keys.json`、`data/trust-ledger.toml` 与 `data/agent-trust-ledger.toml`、`data/plugins/` 二进制包、`data/update/`、`data/models/`、`data/agent-snapshots/`、`state/`、`cache/`、`logs/`、`run/`、窗口像素坐标，以及 `~/.claude` / `~/.codex` 等外部 AI 工具原生配置文件。
 
 ---
@@ -61,4 +46,4 @@
 由 [`tests/e2e/tests/daemon_sync.rs`](../../tests/e2e/tests/daemon_sync.rs) 完整覆盖（使用本地内存 Mock HTTP 远端仓 + 真实 `Slot::Tools` Wasm 同步插件夹具模拟双设备，100% 离线且零外部 `git` 依赖）：
 
 - **`E2E-SYNC-001..003`**：双设备配置往返与硬排除资产断言（新设备插件进入待确认态）、`enc:sync:v1:` 密钥加解密/AAD 防置换/未变 0 字节差异、Windows 与 POSIX 逻辑路径互转及裸绝对路径拦截。
-- **`E2E-SYNC-004..009`**：同文件并发修改 `Conflict` 暂停与逐项裁决（不同文件自动合并）、沙箱无外部钩子执行与外部 AI 工具原生配置文件零静默改写、全局 `AGENTS.md` 往返同步、`local/skills-manifest.json` 与受管技能树完整往返，以及全量恢复与 `LatestWins` 零变更幂等验证。
+- **`E2E-SYNC-004..009`**：同文件并发修改 `Conflict` 暂停与逐项裁决（不同文件自动合并）、沙箱无子进程权限（Git 钩子无法执行）与外部 AI 工具原生配置文件零静默改写、全局 `AGENTS.md` 往返同步、`local/skills-manifest.json` 与受管技能树完整往返，以及全量恢复与 `LatestWins` 零变更幂等验证。

@@ -244,7 +244,8 @@ function checkSkills(snap) {
   const out = [];
   for (const file of snap.files) {
     if (!SKILL_FILE.test(file)) continue;
-    const fm = snap.read(file).match(/^---\n([\s\S]*?)\n---/);
+    // Windows 检出可能是 CRLF：先把行尾归一成 \n，否则 `---\r\n` 让 frontmatter 边界匹配失败，整篇被误报成缺字段。
+    const fm = snap.read(file).replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---/);
     const body = fm ? fm[1] : "";
     const required = [
       ["name", /^name:\s*\S/m],

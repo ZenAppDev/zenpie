@@ -9,7 +9,6 @@
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
 - [ADR-0006](adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) Defer Track B rust-dylib out of 1.0 ABI scope · 重查：a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
-- [ADR-0007](adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
 - [ADR-0008](adr/0008-Generate-brand-assets-from-code-with-graphite-li.md) Generate brand assets from code with graphite-light default · 重查：rebranding or adopting a dedicated design tool pipeline or switching the default desktop accent/icon theme
 - [ADR-0010](adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md) Add exclusive protocol slot with ABI 1.1 for MxN translation · 重查：wasmi streaming SSE translation hits a throughput ceiling on new workloads, or the host ships ABI 2.0
 - [ADR-0011](adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 重查：wasmi gains native Component Model support, or contract crates split out into an independent repository
@@ -20,6 +19,7 @@
 - [ADR-0022](adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md) Store all secrets as 0600 files under .zenpie/data without OS keyring · 重查：hardware-backed non-exportable credential storage or enterprise policy requires OS keyring
 - [ADR-0023](adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) Pluginize gateway routing and protocol codecs with dynamic table · 重查：local stdio MCP subprocess pool requires new host RPC primitives, ABI 2.0 splits protocol control ops into dedicated WIT exports, or Windows adopts MSI/MSIX signing
 - [ADR-0024](adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md) Pluginize gateway catalog, telemetry, mcp, and sync planning · 重查：ABI 2.0 moves catalog, telemetry, or sync merge into dedicated WIT exports, or models.dev / upstream provider schemas require host-side native parsing
+- [ADR-0025](adr/0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md) Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · 重查：GitHub Git Data API cannot carry the needed sync semantics, or the plugin sandbox gains unrestricted outbound network access
 
 ## 按代码位置
 
@@ -39,7 +39,6 @@
   - `skills_discovery.rs`：ADR-0023
   - `skills_external.rs`：ADR-0024
   - `skills_library.rs`：ADR-0023
-- `crates/zenpie-core/**`：ADR-0007
 - `crates/zenpie-core/src/`
   - `config.rs`：ADR-0023
   - `router.rs`：ADR-0023
@@ -73,6 +72,7 @@
   - `telemetry_spec.rs`：ADR-0024
 - `crates/zenpie-gateway/src/gateway/provider_models/catalog_plugin.rs`：ADR-0024
 - `crates/zenpie-gateway/src/gateway/sync/`
+  - `**`：ADR-0025
   - `local.rs`：ADR-0024
   - `plugin_transport.rs`：ADR-0024
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
@@ -85,19 +85,19 @@
   - `**`：ADR-0011
   - `services.rs`：ADR-0023
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
-- `crates/zenpie-x/**`：ADR-0007
 - `crates/zenpie-x/src/ota/**`：ADR-0020
-- `crates/zenpie-x/src/sync/plan.rs`：ADR-0024
+- `crates/zenpie-x/src/sync/`
+  - `**`：ADR-0025
+  - `plan.rs`：ADR-0024
 - `crates/zenpie/src/main.rs`：ADR-0020
 - `docs/architecture/`
   - `01-architecture.md`：ADR-0023、ADR-0024
   - `03-plugin-abi.md`：ADR-0002、ADR-0003、ADR-0006、ADR-0011、ADR-0017、ADR-0023
-  - `07-websearch.md`：ADR-0023
   - `09-mcp-hub.md`：ADR-0023、ADR-0024
   - `10-skills-hub.md`：ADR-0023、ADR-0024
-  - `11-persistence-and-caching.md`：ADR-0007、ADR-0023、ADR-0024
+  - `11-persistence-and-caching.md`：ADR-0023、ADR-0024、ADR-0025
   - `12-middleware-and-observer.md`：ADR-0017、ADR-0024
-  - `13-cross-device-sync.md`：ADR-0007、ADR-0022、ADR-0024
+  - `13-cross-device-sync.md`：ADR-0022、ADR-0024、ADR-0025
   - `14-protocol-translation.md`：ADR-0010、ADR-0023、ADR-0024
 - `scripts/release/`
   - `make_dmg.sh`：ADR-0008、ADR-0020
@@ -120,7 +120,6 @@
 - [architecture/03-plugin-abi.md](architecture/03-plugin-abi.md)
 - [architecture/04-cicd-ota.md](architecture/04-cicd-ota.md)
 - [architecture/06-e2e-testing.md](architecture/06-e2e-testing.md)
-- [architecture/07-websearch.md](architecture/07-websearch.md)
 - [architecture/08-multi-instance-federation.md](architecture/08-multi-instance-federation.md)
 - [architecture/09-mcp-hub.md](architecture/09-mcp-hub.md)
 - [architecture/10-skills-hub.md](architecture/10-skills-hub.md)

@@ -15,7 +15,7 @@ ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发�
 1. **首启一键配对与零黑盒直管**：Linux Docker 或无头 `zenpie serve` 首次启动时（若未设 `ZENPIE_MASTER_KEY` 且无主密钥文件则自动生成 `<data-dir>/master.key` `0600`），自动签发初始管理密钥与 AI 调用密钥，并在日志中**仅首次打印一次**包含 `zenpie://connect?url=...&key=...&api_key=...&name=...` 配对码的连接信息框（后续可随时用 `zenpie key list|add|pair|remove|rotate` 管理）。在 Windows / macOS 桌面端粘贴该配对串即可一键完成连接，既可在顶栏切到该远程服务器直接管理全部配置，也可勾选允许本机直接转发调用其 AI 模型与 MCP 工具。
 2. **对称角色与单跳止步（不支持多级跳转）**：每台 `zenpie` 服务角色完全对等，支持任意互联（含 `A ↔ B` 双向关联）；**每台服务器只对外导出自身直接托管的模型与 MCP 工具，绝不把从其他服务器引来的能力再次转手**，从根源上消除环路与多级重试风暴。
 3. **网络范围隔离防外泄**：按 `local`（本机）、`intranet`（局域网，如家里/公司）与 `external`（公网）划分网络范围，**默认禁止局域网服务器离线时静默切换到公网服务器**。
-4. **坚守本地落盘边界**：`skills-hub` 与 6 款 `agent.*` 插件始终只运行在用户本地桌面端的 `zenpie-agent` 中，远程服务器绝不触碰本地电脑上的 AI 工具配置文件；私网穿透交由 Tailscale / WireGuard / SSH 隧道等底层网络完成，ZenPie 不内置中继或 SaaS 账号体系。
+4. **坚守本地落盘边界**：`skills-hub` 与 7 款 `agent.*` 插件（含外仓 `agent-omp`）始终只运行在用户本地桌面端的 `zenpie-agent` 中，远程服务器绝不触碰本地电脑上的 AI 工具配置文件；私网穿透交由 Tailscale / WireGuard / SSH 隧道等底层网络完成，ZenPie 不内置中继或 SaaS 账号体系。
 
 ---
 
@@ -66,28 +66,7 @@ ZenPie 采用 **「桌面端一键配对直管 + 网关间非传递单跳转发�
 
 ---
 
-## 5. 桌面端工作区交互与管理接口
-
-### 5.1 顶栏工作区切换与一键配对（对齐 [02-layout.md §2.1](02-layout.md)）
-
-- **常驻顶栏 `本机 ▾ / 🌐 远程服务器 ▾` 与配对自动推导**：点击展开服务器列表及 `+ 连接远程服务器…` 入口；[`crates/zenpie-desktop/src/federation/uri.rs`](../../crates/zenpie-desktop/src/federation/uri.rs) 支持从日志框或剪贴板自动提取 `zenpie://connect?...`（或 `zenpie://pair?...`）配对串，也支持手输 `http(s)://host[:port]` 或裸 IP / Tailscale / 局域网主机名，自动推导 `:3626` 管理端口、`:3625` 推理端口（HTTPS 反代保留无端口 URL）与 `NetworkZone`。勾选「允许本机直接转发」且配对串未附带 `api_key` 时，桌面端经已验证的管理接口自动在对端签发本机专用转发密钥 `desktop-local-forwarding`（[`crates/zenpie-desktop/src/session/remote.rs`](../../crates/zenpie-desktop/src/session/remote.rs)）。
-- **远程工作区直管（供应商 / 模型 / 技能 / Agent 规则与策略）**：切入可管理远程服务器后，桌面端工作台管理客户端与 SSE 流直接指向对端，支持透明管理对端的 **模型供应商与密钥池**、**模型开关与策略**（`model_visibility`、`model_policy`）、**路由与转发**、**插件与 MCP 服务**，以及通过 [`crates/zenpie-gateway/src/gateway/remote_agent.rs`](../../crates/zenpie-gateway/src/gateway/remote_agent.rs) 直管远程受管技能（`/api/v1/skills*`）、全局 `AGENTS.md` 规则（`/api/v1/agent-rules`）与 Agent 同步策略（`/api/v1/agent-policies`）；切回本机或高风险确认弹窗显式标明目标服务器名称、地址与 `instance_id`。
-- **本机原生文件硬锁与只读降级**：管理远程服务器期间，严格锁定本机电脑 `~/.claude` / `~/.codex` 等 AI 工具原生配置文件写入（仅编辑远程受管规则与策略），并清晰区分本机专属落盘操作；仅配置调用密钥而无管理密钥的服务器自动降级为只读模式。
-
-### 5.2 管理接口与模块职责
-
-管理接口（`:3626`，定义见 [`crates/zenpie-api/src/lib.rs`](../../crates/zenpie-api/src/lib.rs)）提供 `GET/POST /api/v1/peers`、`PUT/DELETE /api/v1/peers/{id}`、`POST /api/v1/peers/{id}/probe`、`/api/v1/zone-profiles*`、`/api/v1/skills*`、`GET/PUT /api/v1/agent-rules`、`GET/PUT /api/v1/agent-policies`、`GET /api/v1/requests` 及 SSE `peer.state_changed` / `peer.catalog_changed`：
-
-| 模块 | 职责边界 |
-| --- | --- |
-| `zenpie-api` / `zenpie-core` | 远程服务器契约、追踪头常量、`instance_id` / `zone` / `peers` 配置与 `enc:v1:` 调用密钥加密 |
-| `zenpie-gateway` / `zenpie` | 首启配对码生成、`zenpie key` CLI、`/v1/federation/catalog`、健康探活、单跳零拷贝流式转发与防环门禁 |
-| `zenpie-desktop`（含 `client`） | 多服务器 `AdminClient` 与 SSE 连接管理（[`crates/zenpie-desktop/src/client.rs`](../../crates/zenpie-desktop/src/client.rs)）、`desktop-nodes.json`（`0600`）远程管理密钥存取（[`crates/zenpie-desktop/src/federation.rs`](../../crates/zenpie-desktop/src/federation.rs)）、顶栏工作区切换与一键配对面板 |
-| `router-core` / `mcp-hub` | `target = "peer"` 路线编排、模型别名、跨范围备用开关与远程服务器 MCP 工具矩阵 |
-
----
-
-## 6. 端到端验收锚点
+## 5. 端到端验收锚点
 
 由 [`tests/e2e/tests/daemon_federation.rs`](../../tests/e2e/tests/daemon_federation.rs) 完整覆盖（单机随机端口拉起多个平等 `zenpie serve` 实例，零公网依赖）：
 

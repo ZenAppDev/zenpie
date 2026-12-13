@@ -15,7 +15,7 @@ created: 2026-12-07
 **Wasm 默认插件运行时（Track A）定案采用 100% 纯 Rust 的 `wasmi` 解释器**，配合以下约束落地：
 
 1. **网关与宿主库真·零 C 编译**：`wasmi` 零 C 源码、零 `cc`/`cmake`、零 JIT，三平台 `zenpie-gateway` + `zenpie-core` + `zenpie-host` 可无条件通过 `CC=/bin/false CXX=/bin/false` 构建断言；macOS Hardened Runtime 公证无需 `allow-jit`。
-2. **Core Wasm 承载 + WIT 接口真源**：`wit/zenpie-plugin.wit` 继续作为语言无关的接口契约真源；插件经 `zenpie-plugin::export_plugin!` 编译为标准 Core Wasm（`wasm32-unknown-unknown`），控制面走线性内存 UTF-8 JSON 载荷、数据面走宿主 `BodyHandle (u32)` 零拷贝直通（流式 LLM 字节帧不进入解释器内存）。
+2. **Core Wasm 承载 + WIT 接口真源**：`wit/zenpie-plugin.wit` 继续作为语言无关的接口契约真源；插件经 `zenpie-plugin` 的按代宏编译为标准 Core Wasm（`wasm32-unknown-unknown`）——ABI `1.1` 用 `abi_section_1_1!` / `export_1_1!`，ABI `1.0` 用 `abi_section!` / `export!`（见 [`crates/zenpie-plugin/src/lib.rs`](../../crates/zenpie-plugin/src/lib.rs)）；控制面走线性内存 UTF-8 JSON 载荷、数据面走宿主 `BodyHandle (u32)` 零拷贝直通（流式 LLM 字节帧不进入解释器内存）。
 3. **沙箱与异步桥接**：启用 `Config::consume_fuel(true)` 指令计费与 `ResourceLimiter` 线性内存上限，经 `Func::call_resumable` 在插件调用宿主 IO 时挂起 Wasm 栈并交由 `tokio` 异步完成后恢复；`Arc<wasmi::Module>` 驻留内存共享，省去磁盘 `.cwasm` 跨版本序列化。
 4. **高性能逃生舱保留**：确需原生吞吐或深度系统调用的插件仍可通过同一份 `zenpie-plugin` 源码编译为 Track B（`rust-dylib` / `abi_stable` + `async_ffi`）。
 

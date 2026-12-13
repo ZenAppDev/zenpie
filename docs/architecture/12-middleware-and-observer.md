@@ -47,11 +47,8 @@
 
 ---
 
-## 3. 参考插件、管理接口与界面归位
+## 3. 管理接口与界面归位
 
-- **官方参考插件（`ZenAppDev/zenpie-plugins`，零内核特权）**：
-  - `middleware-redact`（推荐 `fail_closed`）：`on-request` 将敏感值替换为稳定占位符，将加密映射放入 `ctx.middleware_meta`，`on-response` 还原真实值使本地 AI 工具正常读写文件与执行命令；已发往上游的历史文本保持首次替换一致，避免破坏智能选路连续对话保持与上游提示词缓存（决策与宿主本机识别规划见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)）；插件 `test_redact` 动作返回标准 JSON 统计字段与通用 `"decl": DeclNode` 视图，由桌面端通用声明式动作结果渲染器直接展示原文/脱敏/还原对比与占位符明细表，桌面端不保留 `middleware-redact` 专属视图代码。
-  - `observer-ledger` / `observer-budget` / `observer-otel`：异步聚合按日用量账本、预算提醒或导出脱敏遥测。
 - **管理接口与桌面端归位（对齐 [02-layout.md](02-layout.md)）**：
   - 管理接口（`:3626`）提供 `GET/PUT /api/v1/pipeline`、`POST /api/v1/observers/{id}/flush` 及 SSE `pipeline.updated` / `observer.health_changed`（实现见 [`crates/zenpie-gateway/src/gateway/pipeline.rs`](../../crates/zenpie-gateway/src/gateway/pipeline.rs)）。
   - 桌面端不增加一级侧栏项：请求处理顺序与故障策略内嵌于 `路由与转发 -> 请求处理顺序` 标签页；两类插件的安装、分类筛选与声明式设置在 `插件管理` 的 `请求处理` 与 `用量统计` 分类下统一管理。
