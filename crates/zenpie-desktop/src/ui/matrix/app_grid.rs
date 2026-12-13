@@ -15,10 +15,9 @@ use super::skill_meta::cached_skill_meta;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::matrix::{
-    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, apply_column_bulk_toggle,
-    assignment_is_unassigned, friendly_tool_plugin_label, is_agent_enabled_on_assignment,
-    merge_tool_assignments, reflected_tool_plugin_id, reflected_tool_summary, tool_plugin_id,
-    unified_tool_assignment_id,
+    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, assignment_is_unassigned,
+    friendly_tool_plugin_label, merge_tool_assignments, reflected_tool_plugin_id,
+    reflected_tool_summary, tool_plugin_id, unified_tool_assignment_id,
 };
 use crate::pages::Status;
 use crate::tokens::{size, type_scale};
@@ -26,10 +25,12 @@ use crate::ui::components::{
     c, empty_state_card, hairline_h, label, pointer_on_hover, scroll_column, state_layer_hover,
     tonal_section, weight,
 };
-use crate::ui::motion::overlay_shadow;
 
 pub(super) const AGENT_COL_W: f32 = 82.0;
 pub(super) const RIGHT_ACTIONS_W: f32 = 178.0;
+pub(super) const MCP_LOAD_SWITCH_COL_W: f32 = 128.0;
+pub(super) const MCP_OPS_COL_W: f32 = 84.0;
+pub(super) const MCP_TABLE_PX: f32 = 20.0;
 pub(super) const GRID_PAGE_PX: f32 = 24.0;
 pub(super) const GRID_ROW_CARD_PX: f32 = 14.0;
 pub(super) const GRID_ROW_CARD_BORDER_PX: f32 = 1.0;
@@ -628,210 +629,83 @@ impl MatrixWorkbenchState {
             .collect();
         let all_col_ids: Vec<String> = props.agent_columns.iter().map(|c| c.id.clone()).collect();
 
-        // Strictly aligned 2D grid header: horizontal indent = 24 + 14 + 1 = 39px (`GRID_HEADER_PX`)
-        let mut next_hovered_col: Option<String> = None;
-        let mut toggled_bulk_col: Option<String> = None;
+        if cap == Capability::Mcp {
+            self.render_mcp_unified_table(
+                ui,
+                p,
+                props,
+                &filtered_rows,
+                &filtered_underlying,
+                &all_col_ids,
+                filter,
+                effects,
+                &mut inspect_entry_id,
+                &mut switch_to_directory,
+            );
+        } else {
+            // Strictly aligned 2D grid header: horizontal indent = 24 + 14 + 1 = 39px (`GRID_HEADER_PX`)
+            let mut next_hovered_col: Option<String> = None;
+            let mut toggled_bulk_col: Option<String> = None;
 
-        if !render_toolbar {
-            hairline_h(ui, p);
-        }
-
-        ui.row()
-            .w_fill()
-            .px(GRID_HEADER_PX)
-            .py(8.0)
-            .bg(c(p.surface_container))
-            .items_center()
-            .gap(12.0)
-            .children(|ui| {
-                ui.row().w_fill().min_w(220.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        if cap == Capability::Skills {
-                            "技能名称与来源路径"
-                        } else {
-                            "服务名称与接口地址"
-                        },
-                    );
-                });
-
-                if props.agent_columns.is_empty() {
-                    ui.row().px(12.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_tertiary,
-                            "本机暂未检测到 AI 工具（默认全局可用）",
-                        );
-                    });
-                } else {
-                    ui.row().items_center().children(|ui| {
-                        for col in &props.agent_columns {
-                            let is_hovered = self.hovered_col.as_deref() == Some(col.id.as_str());
-                            let is_popover_open =
-                                self.bulk_popover_col.as_deref() == Some(col.id.as_str());
-                            let enabled_in_col = filtered_rows
-                                .iter()
-                                .filter(|dr| {
-                                    dr.underlying_rows.iter().any(|r| {
-                                        is_agent_enabled_on_assignment(&r.assignment, &col.id)
-                                    })
-                                })
-                                .count();
-                            let total_in_col = filtered_rows.len();
-                            let hover_bg = state_layer_hover(p, is_popover_open);
-
-                            let (_, hdr_resp) = ui
-                                .column()
-                                .w(AGENT_COL_W)
-                                .py(6.0)
-                                .px(4.0)
-                                .rounded(size::COMPACT_CONTROL_RADIUS)
-                                .when(is_hovered || is_popover_open, |d| {
-                                    d.bg(c(p.surface_container_high))
-                                })
-                                .hover(|s| s.bg(hover_bg))
-                                .items_center()
-                                .gap(2.0)
-                                .children_with_response(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        if col.stale_uninstalled {
-                                            p.warn
-                                        } else {
-                                            p.text_primary
-                                        },
-                                        &col.short_label,
-                                    )
-                                    .font_weight(weight(600))
-                                    .truncate();
-                                    label(
-                                        ui,
-                                        type_scale::CAPTION,
-                                        p.text_tertiary,
-                                        format!("{enabled_in_col}/{total_in_col}"),
-                                    );
-                                });
-                            #[cfg(test)]
-                            {
-                                let r = hdr_resp.rect();
-                                self.test_probes
-                                    .header_col_centers
-                                    .insert(col.id.clone(), r.x + r.w * 0.5);
-                            }
-                            pointer_on_hover(ui, &hdr_resp);
-                            if hdr_resp.hovered() {
-                                next_hovered_col = Some(col.id.clone());
-                            }
-                            if hdr_resp.clicked() {
-                                toggled_bulk_col = Some(col.id.clone());
-                            }
-                        }
-                    });
-                }
-
-                ui.row()
-                    .w(RIGHT_ACTIONS_W)
-                    .justify_end()
-                    .items_center()
-                    .children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "加载 · 开关 · 详情");
-                    });
-            });
-        hairline_h(ui, p);
-
-        self.hovered_col = next_hovered_col;
-        if let Some(col_id) = toggled_bulk_col {
-            if self.bulk_popover_col.as_deref() == Some(col_id.as_str()) {
-                self.bulk_popover_col = None;
-            } else {
-                self.bulk_popover_col = Some(col_id);
-            }
-        }
-
-        // Column bulk action bar when a column header is selected
-        if let Some(active_col_id) = self.bulk_popover_col.clone()
-            && let Some(col_spec) = props.agent_columns.iter().find(|c| c.id == active_col_id)
-        {
-            let col_label = col_spec.label.clone();
-            let (blur, oy, col) = overlay_shadow(p);
             ui.row()
                 .w_fill()
-                .mx(GRID_PAGE_PX)
-                .mt(8.0)
-                .px(14.0)
+                .px(GRID_HEADER_PX)
                 .py(8.0)
-                .rounded(size::COMPACT_TRACK_RADIUS)
-                .bg(c(p.elevated))
-                .border(1.0, c(p.border_strong))
-                .shadow(blur, oy, col)
+                .bg(c(p.surface_container))
                 .items_center()
-                .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    label(
+                    ui.row().w_fill().min_w(220.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "技能名称与来源路径");
+                    });
+
+                    self.render_agent_column_headers(
                         ui,
-                        type_scale::SUB,
-                        p.text_primary,
-                        format!(
-                            "批量分配「{col_label}」（作用于当前筛选的 {} 项）",
-                            filtered_rows.len()
-                        ),
+                        p,
+                        &props.agent_columns,
+                        &filtered_rows,
+                        &mut next_hovered_col,
+                        &mut toggled_bulk_col,
                     );
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("全部开启").primary().clicked() {
-                            let batch = apply_column_bulk_toggle(
-                                &filtered_underlying,
-                                &active_col_id,
-                                &all_col_ids,
-                                true,
-                            );
-                            self.bulk_popover_col = None;
-                            effects.push(MatrixSideEffect::MutateRows {
-                                cell_key: None,
-                                batch,
-                            });
-                        }
-                        if ui.button("全部关闭").outline().clicked() {
-                            let batch = apply_column_bulk_toggle(
-                                &filtered_underlying,
-                                &active_col_id,
-                                &all_col_ids,
-                                false,
-                            );
-                            self.bulk_popover_col = None;
-                            effects.push(MatrixSideEffect::MutateRows {
-                                cell_key: None,
-                                batch,
-                            });
-                        }
-                        if ui.button("收起").ghost().clicked() {
-                            self.bulk_popover_col = None;
-                        }
-                    });
-                });
-        }
 
-        // Scrollable matrix rows
-        scroll_column(ui)
-            .px(GRID_PAGE_PX)
-            .pt(10.0)
-            .gap(6.0)
-            .children(|ui| {
-                if show_external_skills {
-                    ui.column().w_fill().pb(6.0).children(|ui| {
-                        self.render_external_skills_section(ui, p, props);
-                    });
-                }
-
-                if filtered_rows.is_empty() {
-                    tonal_section(ui, p)
-                        .p(24.0)
+                    ui.row()
+                        .w(RIGHT_ACTIONS_W)
+                        .justify_end()
                         .items_center()
                         .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, "加载 · 开关 · 详情");
+                        });
+                });
+            hairline_h(ui, p);
+
+            self.apply_header_col_interaction(next_hovered_col, toggled_bulk_col);
+
+            // Column bulk action bar when a column header is selected
+            self.render_bulk_action_bar(
+                ui,
+                p,
+                &props.agent_columns,
+                &filtered_rows,
+                &filtered_underlying,
+                &all_col_ids,
+                true,
+                effects,
+            );
+
+            // Scrollable matrix rows
+            scroll_column(ui)
+                .px(GRID_PAGE_PX)
+                .pt(10.0)
+                .gap(6.0)
+                .children(|ui| {
+                    if show_external_skills {
+                        ui.column().w_fill().pb(6.0).children(|ui| {
+                            self.render_external_skills_section(ui, p, props);
+                        });
+                    }
+
+                    if filtered_rows.is_empty() {
+                        tonal_section(ui, p).p(24.0).items_center().children(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -839,63 +713,27 @@ impl MatrixWorkbenchState {
                                 "当前筛选条件下没有匹配项，可切换上方筛选胶囊或清空搜索词。",
                             );
                         });
-                } else {
-                    for dr in &filtered_rows {
-                        #[cfg(test)]
-                        self.test_probes.row_ids_rendered.push(dr.row_id.clone());
+                    } else {
+                        for dr in &filtered_rows {
+                            #[cfg(test)]
+                            self.test_probes.row_ids_rendered.push(dr.row_id.clone());
 
-                        ui.key(("matrix-row", dr.row_id.as_str()), |ui| {
-                            if let Some(id) = self.render_single_grid_row(
-                                ui,
-                                p,
-                                dr,
-                                &props.agent_columns,
-                                &all_col_ids,
-                                effects,
-                            ) {
-                                inspect_entry_id = Some(id);
-                            }
-                        });
+                            ui.key(("matrix-row", dr.row_id.as_str()), |ui| {
+                                if let Some(id) = self.render_single_grid_row(
+                                    ui,
+                                    p,
+                                    dr,
+                                    &props.agent_columns,
+                                    &all_col_ids,
+                                    effects,
+                                ) {
+                                    inspect_entry_id = Some(id);
+                                }
+                            });
+                        }
                     }
-                }
-
-                if cap == Capability::Mcp
-                    && props.mcp_servers.is_empty()
-                    && filter == MatrixFilter::All
-                {
-                    tonal_section(ui, p)
-                        .mt(8.0)
-                        .p(16.0)
-                        .border(1.0, c(p.hairline))
-                        .children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(12.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().gap(2.0).children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::BODY,
-                                            p.text_primary,
-                                            "还没有添加外部 MCPs",
-                                        )
-                                        .font_weight(weight(600));
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            "可在「MCP市场」一键接入 GitHub、Context7、Supabase、Figma 等 20+ 精选官方服务，或直接粘贴 mcpServers 配置导入。",
-                                        );
-                                    });
-                                    if ui.button("去市场浏览").primary().clicked() {
-                                        switch_to_directory = true;
-                                    }
-                                });
-                        });
-                }
-            });
+                });
+        }
 
         if switch_to_directory {
             self.set_active_tab(cap, MatrixPageTab::Directory);
