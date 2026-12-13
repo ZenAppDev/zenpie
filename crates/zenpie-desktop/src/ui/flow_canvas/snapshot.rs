@@ -29,8 +29,8 @@ pub(crate) fn trace_activity_at_ms(tr: &TraceRow) -> u64 {
     tr.started_at_ms.saturating_add(tr.total_ms)
 }
 
-/// Resolve the display provider key for a trace (routing model-backed MCP tools like
-/// `tools-media-gen` to their real upstream model provider when reported).
+/// Resolve the display provider key for a trace (routing model-backed MCP tools
+/// to their real upstream model provider when reported).
 pub(crate) fn resolve_trace_provider_key(tr: &TraceRow) -> String {
     if tr.kind == "mcp" {
         let p = tr.provider.trim();
@@ -39,7 +39,7 @@ pub(crate) fn resolve_trace_provider_key(tr: &TraceRow) -> String {
             && p != "—"
             && p != "-"
             && lower != "mcp"
-            && lower != "mcp-hub"
+            && !lower.starts_with("mcp-")
             && !lower.starts_with("tools-")
             && !lower.starts_with("mcp:")
         {
@@ -159,7 +159,7 @@ pub(crate) fn canonical_provider_key(raw: &str) -> String {
         .strip_prefix("provider-")
         .unwrap_or(trimmed)
         .to_ascii_lowercase();
-    if lower == "mcp" || lower.starts_with("mcp:") || lower.contains("mcp-hub") {
+    if lower == "mcp" || lower.starts_with("mcp:") || lower.starts_with("mcp-") {
         return "mcp".into();
     }
     if lower.starts_with("zenmux") {

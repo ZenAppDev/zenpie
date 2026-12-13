@@ -142,7 +142,6 @@ pub(super) struct InspectorSyncInput {
     pub(super) ui_error: Option<String>,
     pub(super) keypools: Vec<PoolStatus>,
     pub(super) diagnostic: Option<PluginUpdateDiagnostic>,
-    pub(super) test_redact_result: Option<Value>,
     pub(super) running_action_id: Option<String>,
     pub(super) latest_action_result: Option<(String, Value)>,
     pub(super) can_report_source_unavailable: bool,
@@ -160,7 +159,6 @@ pub(super) struct PluginInspectorState {
     pub(super) ui_loading: bool,
     pub(super) ui_error: Option<String>,
     pub(super) keypools: Vec<PoolStatus>,
-    pub(super) test_redact_result: Option<Value>,
     pub(super) running_action_id: Option<String>,
     pub(super) local_running_action: Option<(String, String)>,
     pub(super) latest_action_result: Option<(String, Value)>,
@@ -219,7 +217,6 @@ impl PluginInspectorState {
             ui_loading: false,
             ui_error: None,
             keypools: Vec::new(),
-            test_redact_result: None,
             running_action_id: None,
             local_running_action: None,
             latest_action_result: None,
@@ -274,7 +271,6 @@ impl PluginInspectorState {
         self.ui_error = input.ui_error;
         self.keypools = input.keypools;
         self.diagnostic = input.diagnostic;
-        self.test_redact_result = input.test_redact_result;
         self.running_action_id = input.running_action_id;
         self.latest_action_result = input.latest_action_result;
         self.can_report_source_unavailable = input.can_report_source_unavailable;

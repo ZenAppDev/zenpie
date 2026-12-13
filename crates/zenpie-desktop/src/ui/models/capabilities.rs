@@ -89,20 +89,7 @@ pub(super) fn model_has_reasoning(m: &ProviderModelItem) -> bool {
     if !m.reasoning_efforts.is_empty() {
         return true;
     }
-    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["reasoning", "thinking"]) {
-        return v;
-    }
-    let id = m.id.to_ascii_lowercase();
-    id.contains("reasoner")
-        || id.contains("thinking")
-        || id.contains("-r1")
-        || id.starts_with("o1")
-        || id.starts_with("o3")
-        || id.starts_with("o4")
-        || id.contains("/o1")
-        || id.contains("/o3")
-        || id.contains("/o4")
-        || id.contains("qwq")
+    cap_bool(m.capabilities.as_ref(), &["reasoning", "thinking"]).unwrap_or(false)
 }
 
 pub(super) fn model_has_image_gen(m: &ProviderModelItem) -> bool {
@@ -132,22 +119,7 @@ pub(super) fn model_has_vision(m: &ProviderModelItem) -> bool {
     if let Some(v) = cap_bool(m.capabilities.as_ref(), &["images", "image", "multimodal"]) {
         return v;
     }
-    if cap_array_contains(m.capabilities.as_ref(), &["modalities"], "image") {
-        return true;
-    }
-    let id = m.id.to_ascii_lowercase();
-    id.contains("vision")
-        || id.contains("-vl")
-        || id.contains("4v")
-        || id.contains("gpt-4o")
-        || id.contains("gpt-4.1")
-        || id.contains("gpt-5")
-        || id.contains("claude-3")
-        || id.contains("claude-sonnet-4")
-        || id.contains("claude-opus-4")
-        || id.contains("gemini-")
-        || id.contains("pixtral")
-        || id.contains("qvq")
+    cap_array_contains(m.capabilities.as_ref(), &["modalities"], "image")
 }
 
 pub(super) fn model_has_web_search(m: &ProviderModelItem) -> bool {
@@ -157,19 +129,26 @@ pub(super) fn model_has_web_search(m: &ProviderModelItem) -> bool {
     ) {
         return v;
     }
-    let id = m.id.to_ascii_lowercase();
-    id.contains("search") || id.contains("sonar") || id.contains("perplexity")
+    m.web_search
+        .as_ref()
+        .is_some_and(|ws| !ws.protocols.is_empty())
 }
 
-/// Pick recommended flagship / non-snapshot models when user clicks `仅推荐`.
+/// Pick recommended flagship / non-snapshot models when user clicks `仅推荐`,
+/// preferring `capabilities.recommended` / `capabilities.dated_snapshot` populated by `model-catalog`.
 pub(super) fn recommended_model_ids(models: &[ProviderModelItem]) -> BTreeSet<String> {
+    let flagged: Vec<String> = models
+        .iter()
+        .filter(|m| cap_bool(m.capabilities.as_ref(), &["recommended"]) == Some(true))
+        .take(24)
+        .map(|m| m.id.clone())
+        .collect();
+    if !flagged.is_empty() {
+        return flagged.into_iter().collect();
+    }
+
     let is_non_chat = |m: &ProviderModelItem| {
-        let id = m.id.to_ascii_lowercase();
-        id.contains("embed")
-            || id.contains("rerank")
-            || id.contains("whisper")
-            || id.contains("tts")
-            || id.contains("moderation")
+        m.is_media_only_model()
             || (!m.protocols.is_empty()
                 && m.protocols.iter().all(|p| {
                     matches!(
@@ -178,21 +157,15 @@ pub(super) fn recommended_model_ids(models: &[ProviderModelItem]) -> BTreeSet<St
                     )
                 }))
     };
-    let is_dated_snapshot = |id: &str| {
-        let lower = id.to_ascii_lowercase();
-        lower.contains("-2023")
-            || lower.contains("-2024")
-            || lower.contains("-0314")
-            || lower.contains("-0613")
-            || lower.contains("-1106")
-            || lower.contains("-0125")
+    let is_dated_snapshot = |m: &ProviderModelItem| {
+        cap_bool(m.capabilities.as_ref(), &["dated_snapshot"]) == Some(true)
     };
 
     let chat_candidates: Vec<&ProviderModelItem> =
         models.iter().filter(|m| !is_non_chat(m)).collect();
     let clean: Vec<String> = chat_candidates
         .iter()
-        .filter(|m| !is_dated_snapshot(&m.id))
+        .filter(|m| !is_dated_snapshot(m))
         .take(24)
         .map(|m| m.id.clone())
         .collect();
@@ -274,5 +247,45 @@ mod tests {
 
         assert!(ModelCapabilityFilter::ALL.contains(&ModelCapabilityFilter::ImageGen));
         assert!(ModelCapabilityFilter::ALL.contains(&ModelCapabilityFilter::VideoGen));
+    }
+
+    #[core::prelude::v1::test]
+    fn classifiers_rely_on_capabilities_not_hardcoded_vendor_id_regexes() {
+        use super::{model_has_reasoning, model_has_web_search, recommended_model_ids};
+        use zenpie_api::ModelWebSearchCapability;
+
+        let unenriched_vendor = ProviderModelItem {
+            id: "gpt-4o".into(),
+            ..ProviderModelItem::default()
+        };
+        assert!(!model_has_vision(&unenriched_vendor));
+        assert!(!model_has_reasoning(&unenriched_vendor));
+        assert!(!model_has_web_search(&unenriched_vendor));
+
+        let enriched = ProviderModelItem {
+            id: "custom-flagship".into(),
+            capabilities: Some(json!({
+                "reasoning": true,
+                "vision": true,
+                "recommended": true
+            })),
+            web_search: Some(ModelWebSearchCapability {
+                protocols: vec!["openai_chat".into()],
+                ..ModelWebSearchCapability::default()
+            }),
+            ..ProviderModelItem::default()
+        };
+        assert!(model_has_reasoning(&enriched));
+        assert!(model_has_vision(&enriched));
+        assert!(model_has_web_search(&enriched));
+
+        let snapshot = ProviderModelItem {
+            id: "custom-old".into(),
+            capabilities: Some(json!({ "dated_snapshot": true })),
+            ..ProviderModelItem::default()
+        };
+        let rec = recommended_model_ids(&[unenriched_vendor, enriched, snapshot]);
+        assert_eq!(rec.len(), 1);
+        assert!(rec.contains("custom-flagship"));
     }
 }

@@ -93,9 +93,19 @@ async fn inspect_inbound_and_effort_refusal_delegate_to_protocol_plugin_and_degr
     ));
 
     // Without Slot::Protocol active, both control ops degrade gracefully to empty / None.
-    let empty = inspect_inbound(&shared, &ctx, &oai, "/v1/chat/completions", &raw_req).await;
+    let headers = axum::http::HeaderMap::new();
+    let empty = inspect_inbound(
+        &shared,
+        &ctx,
+        &oai,
+        "/v1/chat/completions",
+        &headers,
+        &raw_req,
+    )
+    .await;
     assert_eq!(empty.reasoning_effort, None);
     assert_eq!(empty.web_search, None);
+    assert_eq!(empty.routing_features, None);
     let refusal = br#"{"error":{"message":"Invalid reasoning_effort 'xhigh'. Supported: low, medium, high"}}"#;
     assert_eq!(
         parse_effort_refusal_accepted(&shared, &ctx, refusal, "xhigh").await,
@@ -111,7 +121,15 @@ async fn inspect_inbound_and_effort_refusal_delegate_to_protocol_plugin_and_degr
             Arc::new(MockControlProtocol),
         )
         .expect("activate");
-    let info = inspect_inbound(&shared, &ctx, &oai, "/v1/chat/completions", &raw_req).await;
+    let info = inspect_inbound(
+        &shared,
+        &ctx,
+        &oai,
+        "/v1/chat/completions",
+        &headers,
+        &raw_req,
+    )
+    .await;
     assert_eq!(info.reasoning_effort.as_deref(), Some("xhigh"));
     let ws = info.web_search.expect("ws metadata");
     assert_eq!(ws.max_uses, Some(3));

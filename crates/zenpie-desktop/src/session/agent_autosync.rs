@@ -277,11 +277,9 @@ pub(super) async fn auto_resync_local_agents(
     }
 
     if !report.synced_names.is_empty() {
-        let _ = ctx.tx.send(Update::Agents(live_agent_rows(
-            &ctx.host,
-            &ctx.config_dir,
-            &ctx.data_dir,
-        )));
+        let _ = ctx.tx.send(Update::Agents(
+            live_agent_rows(&ctx.host, &ctx.config_dir, &ctx.data_dir).await,
+        ));
     }
     report
 }

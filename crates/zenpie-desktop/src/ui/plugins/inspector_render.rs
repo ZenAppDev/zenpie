@@ -12,7 +12,6 @@ use super::inspector::{
     INSPECTOR_SECTION_ORDER, InspectorSection, PluginInspectorState, SAVE_BLOCKED_NOT_LOADED,
     native_settings_page,
 };
-use super::redact_diff::{parse_redact_diff_model, render_redact_diff_section};
 use super::search::record_debug_bounds;
 use super::{friendly_plugin_status, plugin_inspector_scroll_id};
 use crate::pages::Status;
@@ -468,19 +467,12 @@ impl PluginInspectorState {
             .map(|d| d.nodes.clone())
             .unwrap_or_default();
         let status_view = self.status_view.clone();
-        let redact_model = self
-            .test_redact_result
-            .as_ref()
-            .and_then(parse_redact_diff_model);
 
         let mut host_action: Option<InspectorHostAction> = None;
         let mut reload_ui_clicked = false;
         let mut save_schema_clicked = false;
         let has_unsaved_schema = has_schema_fields && self.has_unsaved_schema_changes();
-        let show_generic_action_result = self
-            .latest_action_result
-            .as_ref()
-            .is_some_and(|(aid, _)| !(aid == "test_redact" && redact_model.is_some()));
+        let show_generic_action_result = self.latest_action_result.is_some();
 
         ui.column().fill().overflow_hidden().children(|ui| {
             // Header
@@ -619,9 +611,6 @@ impl PluginInspectorState {
                                                 &all_actions,
                                                 clock_offset,
                                             );
-                                            if let Some(model) = &redact_model {
-                                                render_redact_diff_section(shell, ui, &p, model);
-                                            }
                                             if show_generic_action_result {
                                                 self.render_generic_action_result_section(
                                                     shell,

@@ -36,13 +36,17 @@ use crate::agent_sync::{
     AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
 use crate::federation::TraceRow;
+use crate::hub::CustomProviderPresetsMeta;
 use crate::matrix::MatrixRow;
+use crate::matrix::catalog::McpCuratedCatalogMeta;
+use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
 use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, PluginDrawerRequest, PluginDrawerResponse,
     PluginHost, RemoteCatalogSnapshot,
 };
 use crate::prefs::DesktopPrefs;
 use crate::shell::CapabilityPlugin;
+use crate::ui::protocol::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::updater::UpdatePreferences;
 use crate::win_install::InstallInfo;
 
@@ -415,6 +419,13 @@ pub(crate) enum Command {
     },
     OpenLogsDir,
     LoadPluginUi(String),
+    LoadMcpCuratedMeta(String),
+    LoadSkillsCuratedMeta(String),
+    LoadProtocolMeta {
+        plugin_id: String,
+        base_url: String,
+    },
+    LoadCustomProviderPresets(String),
     InvokePluginAction {
         plugin_id: String,
         action_id: String,
@@ -490,6 +501,23 @@ pub(crate) enum Update {
         plugin_id: String,
         action_id: String,
         result: serde_json::Value,
+    },
+    McpCuratedMeta {
+        plugin_id: Option<String>,
+        meta: McpCuratedCatalogMeta,
+    },
+    SkillsCuratedMeta {
+        plugin_id: Option<String>,
+        meta: SkillsCuratedCatalogMeta,
+    },
+    ProtocolMeta {
+        plugin_id: Option<String>,
+        catalog: Option<ProtocolCatalogMeta>,
+        snippets: Option<ProtocolSnippetsMeta>,
+    },
+    CustomProviderPresets {
+        plugin_id: Option<String>,
+        meta: Option<CustomProviderPresetsMeta>,
     },
     InstallInfo(InstallInfo),
     Peers(Vec<PeerInfo>),

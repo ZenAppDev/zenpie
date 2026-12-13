@@ -240,7 +240,7 @@ pub(in crate::ui) fn primary_pools_for_plugin(
     plugin_id: &str,
 ) -> BTreeSet<String> {
     let mut pools = BTreeSet::new();
-    let mut has_custom = plugin_id == "provider-std";
+    let mut has_custom = false;
     for cap in caps {
         if cap.plugin_id == plugin_id {
             pools.insert(cap.provider_id.clone());

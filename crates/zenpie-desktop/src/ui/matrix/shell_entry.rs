@@ -199,9 +199,9 @@ impl ShellView {
                             "尚未启用 MCPs 核心组件"
                         },
                         if is_skills {
-                            "在「插件管理 · 插件市场」一键安装官方「技能库（skills-hub）」核心组件后，即可浏览精选技能市场并按需分配给各款 AI 工具。"
+                            "在「插件管理 · 插件市场」一键安装官方「技能库」核心组件后，即可浏览精选技能市场并按需分配给各款 AI 工具。"
                         } else {
-                            "在「插件管理 · 插件市场」一键安装官方「MCPs（mcp-hub）」核心组件后，即可浏览市场、接入远程或本机 MCPs，并按 AI 工具统一分配联网搜索等扩展工具。"
+                            "在「插件管理 · 插件市场」一键安装官方「MCPs」核心组件后，即可浏览市场、接入远程或本机 MCPs，并按 AI 工具统一分配扩展工具。"
                         },
                         |ui| {
                             if ui
@@ -229,6 +229,10 @@ impl ShellView {
         }
 
         live.ensure_plugin_ui_loaded(&plugin_id);
+        match cap {
+            Capability::Mcp => live.ensure_mcp_curated_meta_loaded(&plugin_id),
+            Capability::Skills => live.ensure_skills_curated_meta_loaded(&plugin_id),
+        }
         let plugin_ui = live.plugin_describe(&plugin_id).cloned();
         let plugin_ui_loading = live.plugin_ui_loading.contains(&plugin_id);
         let plugin_ui_error = live.plugin_ui_errors.get(&plugin_id).cloned();
@@ -274,6 +278,8 @@ impl ShellView {
             current_entry_id,
             live_status: live.status,
             live_message: live.message.clone(),
+            mcp_curated_meta: live.mcp_curated_meta.clone(),
+            skills_curated_meta: live.skills_curated_meta.clone(),
         };
 
         let effects = self.matrix_search.workbench.render(ui, &props);

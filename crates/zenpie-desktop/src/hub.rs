@@ -21,9 +21,10 @@ use zenpie_api::{
 };
 
 pub(crate) use provider_router::{
-    ProviderStdInstance, RouterCandidateDraft, RouterRouteDraft, apply_router_settings,
-    provider_std_instances, remove_provider_std_instance, router_aliases_from_settings,
-    router_routes_from_settings, upsert_provider_std_instance,
+    CustomProviderPreset, CustomProviderPresetsMeta, ProviderStdInstance, RouterCandidateDraft,
+    RouterRouteDraft, apply_router_settings, parse_custom_provider_presets, provider_std_instances,
+    remove_provider_std_instance, router_aliases_from_settings, router_routes_from_settings,
+    upsert_provider_std_instance,
 };
 
 /// Plaintext secret input kept strictly local between desktop and gateway KeyPool storage;
@@ -140,7 +141,7 @@ pub(crate) enum Request {
         plugin_id: String,
         id: String,
     },
-    /// Validate route or alias via `router-core`'s `ui-decl#invoke-action`, then persist settings.
+    /// Validate route or alias via active `Slot::Router`'s `ui-decl#invoke-action`, then persist settings.
     ValidateAndSaveRouterSettings {
         plugin_id: String,
         validate_call: Value,
@@ -716,67 +717,83 @@ pub(crate) async fn run(
             label,
             protocol,
             base_url,
-        } => {
-            let target_pid = if plugin_id.trim().is_empty() {
-                "provider-std"
-            } else {
-                plugin_id.trim()
-            };
-            let current = admin
-                .settings(target_pid, "default")
-                .await
-                .unwrap_or_else(|_| json!({}));
-            match upsert_provider_std_instance(&current, &id, &label, &protocol, &base_url) {
-                Ok((next, host_grant)) => {
-                    let hosts: Vec<String> = host_grant.into_iter().collect();
-                    match ensure_hosts_granted(admin, target_pid, &hosts).await {
-                        Ok(()) => admin
-                            .put_settings(target_pid, "default", &next)
-                            .await
-                            .map(|_| Response::Added(format!("已保存自定义接口「{id}」")))
-                            .map_err(|e| e.to_string()),
-                        Err(e) => Err(e),
+        } => match resolve_custom_instances_plugin_id(admin, &plugin_id).await {
+            Ok(target_pid) => {
+                let current = admin
+                    .settings(&target_pid, "default")
+                    .await
+                    .unwrap_or_else(|_| json!({}));
+                let builtins = if current
+                    .get("instances")
+                    .and_then(Value::as_object)
+                    .is_none_or(|m| m.is_empty())
+                {
+                    fetch_custom_provider_builtins(admin, host, &target_pid).await
+                } else {
+                    Vec::new()
+                };
+                match upsert_provider_std_instance(
+                    &current, &builtins, &id, &label, &protocol, &base_url,
+                ) {
+                    Ok((next, host_grant)) => {
+                        let hosts: Vec<String> = host_grant.into_iter().collect();
+                        match ensure_hosts_granted(admin, &target_pid, &hosts).await {
+                            Ok(()) => admin
+                                .put_settings(&target_pid, "default", &next)
+                                .await
+                                .map(|_| Response::Added(format!("已保存自定义接口「{id}」")))
+                                .map_err(|e| e.to_string()),
+                            Err(e) => Err(e),
+                        }
                     }
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        },
+        Request::DeleteProviderStdInstance { plugin_id, id } => {
+            match resolve_custom_instances_plugin_id(admin, &plugin_id).await {
+                Ok(target_pid) => {
+                    let current = admin
+                        .settings(&target_pid, "default")
+                        .await
+                        .unwrap_or_else(|_| json!({}));
+                    let builtins = if current
+                        .get("instances")
+                        .and_then(Value::as_object)
+                        .is_none_or(|m| m.is_empty())
+                    {
+                        fetch_custom_provider_builtins(admin, host, &target_pid).await
+                    } else {
+                        Vec::new()
+                    };
+                    let next = remove_provider_std_instance(&current, &builtins, &id);
+                    admin
+                        .put_settings(&target_pid, "default", &next)
+                        .await
+                        .map(|_| Response::Added(format!("已删除自定义接口「{id}」")))
+                        .map_err(|e| e.to_string())
                 }
                 Err(e) => Err(e),
             }
-        }
-        Request::DeleteProviderStdInstance { plugin_id, id } => {
-            let target_pid = if plugin_id.trim().is_empty() {
-                "provider-std"
-            } else {
-                plugin_id.trim()
-            };
-            let current = admin
-                .settings(target_pid, "default")
-                .await
-                .unwrap_or_else(|_| json!({}));
-            let next = remove_provider_std_instance(&current, &id);
-            admin
-                .put_settings(target_pid, "default", &next)
-                .await
-                .map(|_| Response::Added(format!("已删除自定义接口「{id}」")))
-                .map_err(|e| e.to_string())
         }
         Request::ValidateAndSaveRouterSettings {
             plugin_id,
             validate_call,
             next,
-        } => {
-            let pid = if plugin_id.trim().is_empty() {
-                "router-core"
-            } else {
-                plugin_id.trim()
-            };
-            match invoke_plugin_ui_action(admin, host, pid, "default", &validate_call).await {
-                Ok(_) => admin
-                    .put_settings(pid, "default", &next)
-                    .await
-                    .map(|_| Response::Added("模型路线与默认模型已保存".into()))
-                    .map_err(|e| e.to_string()),
-                Err(e) => Err(e),
+        } => match resolve_router_plugin_id(admin, &plugin_id).await {
+            Ok(pid) => {
+                match invoke_plugin_ui_action(admin, host, &pid, "default", &validate_call).await {
+                    Ok(_) => admin
+                        .put_settings(&pid, "default", &next)
+                        .await
+                        .map(|_| Response::Added("模型路线与默认模型已保存".into()))
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                }
             }
-        }
+            Err(e) => Err(e),
+        },
         Request::SkillsSearch { query, force } => {
             if let Ok(page) = host.cached_skill_search(&query).await
                 && reply.send((false, Ok(Response::SkillsPage(page)))).is_err()
@@ -820,4 +837,59 @@ pub(crate) async fn run(
     };
     let _ = reply.send((true, result));
     added
+}
+
+async fn resolve_custom_instances_plugin_id(
+    admin: &AdminClient,
+    requested: &str,
+) -> Result<String, String> {
+    let trimmed = requested.trim();
+    if !trimmed.is_empty() {
+        return Ok(trimmed.to_string());
+    }
+    if let Ok(caps) = admin.provider_capabilities().await
+        && let Some(cap) = caps.into_iter().find(|c| c.supports_custom_instances)
+    {
+        return Ok(cap.plugin_id);
+    }
+    if let Ok(plugins) = admin.plugins().await
+        && let Some(pl) = plugins.into_iter().find(|p| {
+            matches!(p.state, zenpie_api::PluginState::Active { .. })
+                && p.capabilities
+                    .get("supports_custom_instances")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        })
+    {
+        return Ok(pl.id);
+    }
+    Err("未安装支持自定义接口的模型供应商插件".into())
+}
+
+async fn resolve_router_plugin_id(admin: &AdminClient, requested: &str) -> Result<String, String> {
+    let trimmed = requested.trim();
+    if !trimmed.is_empty() {
+        return Ok(trimmed.to_string());
+    }
+    if let Ok(plugins) = admin.plugins().await
+        && let Some(pl) = plugins.into_iter().find(|p| {
+            matches!(p.state, zenpie_api::PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "router")
+        })
+    {
+        return Ok(pl.id);
+    }
+    Err("未安装或未启用路由组件".into())
+}
+
+async fn fetch_custom_provider_builtins(
+    admin: &AdminClient,
+    host: &LocalHost,
+    plugin_id: &str,
+) -> Vec<CustomProviderPreset> {
+    let call = json!({ "action": "list_presets", "input": {} });
+    match invoke_plugin_ui_action(admin, host, plugin_id, "default", &call).await {
+        Ok(val) => parse_custom_provider_presets(&val).builtins,
+        Err(_) => Vec::new(),
+    }
 }

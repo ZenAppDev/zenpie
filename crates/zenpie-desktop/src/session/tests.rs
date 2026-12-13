@@ -852,7 +852,7 @@ probe_binaries = ["{binary}"]
         host.set_enabled(id, true).await.expect("enable");
     }
 
-    let rows = live_agent_rows(&host, &dirs.config, &dirs.data);
+    let rows = live_agent_rows(&host, &dirs.config, &dirs.data).await;
     let present = rows
         .iter()
         .find(|r| r.plugin_id == "agent-present")

@@ -205,6 +205,7 @@ impl ShellView {
             plugin_ui_cache: &live.plugin_ui_cache,
             provider_quotas: live.provider_quotas.as_ref(),
             provider_std_settings: &live.provider_std_settings,
+            custom_provider_presets: live.custom_provider_presets.as_ref(),
             search_query: &search_query,
         });
 
@@ -487,7 +488,29 @@ impl ShellView {
         if let Some(login_done) = self.models_ui.login_overlay.render(ui, &p, &tx) {
             self.push_toast(login_done, false);
         }
-        if let Some(std_outcome) = self.models_ui.custom_std_overlay.render(ui, &p, &tx) {
+        let custom_presets = if self.models_ui.custom_std_overlay.is_open() {
+            let pid = self
+                .models_ui
+                .custom_std_overlay
+                .target_plugin_id()
+                .to_string();
+            let eff = (!pid.is_empty())
+                .then_some(pid)
+                .or_else(|| custom_plugin_id.clone());
+            if let (Some(live), Some(p_id)) = (self.live.as_ref(), eff.as_deref()) {
+                live.ensure_custom_provider_presets_loaded(p_id);
+            }
+            self.live
+                .as_ref()
+                .and_then(|l| l.custom_provider_presets.clone())
+        } else {
+            None
+        };
+        if let Some(std_outcome) =
+            self.models_ui
+                .custom_std_overlay
+                .render(ui, &p, &tx, custom_presets.as_ref())
+        {
             match std_outcome {
                 CustomStdOutcome::SelectGroup(group_key) => {
                     self.models_ui.selected_group = Some(group_key);
@@ -729,6 +752,7 @@ mod tests {
             plugin_ui_cache: &Default::default(),
             provider_quotas: None,
             provider_std_settings: &json!({}),
+            custom_provider_presets: None,
             search_query: "",
         });
         assert_eq!(groups.len(), 1);
@@ -743,12 +767,14 @@ mod tests {
         assert_eq!(parse_context_tokens_input("不限制"), Ok(None));
 
         let m_reason = ProviderModelItem {
-            id: "deepseek-r1".into(),
+            id: "reasoning-model".into(),
+            reasoning_efforts: vec!["high".into()],
             enabled: true,
             ..ProviderModelItem::default()
         };
         let m_vis = ProviderModelItem {
-            id: "claude-sonnet-4".into(),
+            id: "vision-model".into(),
+            capabilities: Some(json!({ "vision": true })),
             enabled: true,
             ..ProviderModelItem::default()
         };
@@ -799,6 +825,7 @@ mod tests {
             plugin_ui_cache: &Default::default(),
             provider_quotas: None,
             provider_std_settings: &json!({}),
+            custom_provider_presets: None,
             search_query: "",
         });
         let group = &groups[0];

@@ -7,7 +7,6 @@ use zenpie_agent::skills_discovery as skills;
 
 use super::paste_import::{PasteImportState, SheetStep};
 use crate::hub::Request;
-use crate::matrix::Capability;
 use crate::pages::Status;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
@@ -154,11 +153,7 @@ impl PasteImportState {
             }
 
             hairline_h(ui, p);
-            let skills_plugin = if self.capability == Capability::Skills {
-                self.plugin.clone()
-            } else {
-                "skills-hub".to_string()
-            };
+            let skills_plugin = self.plugin.clone();
             ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
                 if ui.button("返回").ghost().clicked() {
                     go_back = true;

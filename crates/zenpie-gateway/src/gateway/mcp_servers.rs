@@ -1,8 +1,11 @@
 //! 远程 MCP 服务管理面：列出、手动新增、修改连接/鉴权头、删除与连通性测试。
 //!
-//! 凭据明文严禁落入 `plugin_settings`（只存 `pool` 引用名），一律经 `GatewayConfig`
-//! 以 `enc:v1:` 加密存入目标 MCP 总控插件（通常为 `mcp-hub`）的 KeyPool，并在变更 URL 时
-//! 同步授权目标主机至 `granted_hosts`。
+//! 本模块仅保留宿主安全边界与薄 HTTP/配置提交逻辑：
+//! - 传输 Schema 归一化、URL/Slug 去重及配置列表增删构型全部委托给活跃 `Slot::Mcp` 插件的
+//!   `ui-decl#invoke-action`（`mcp-server-list-normalized` / `mcp-server-prepare-upsert` /
+//!   `mcp-server-prepare-delete` / `mcp-server-check-duplicate`）；
+//! - 凭据明文**严禁**传入插件或落入 `plugin_settings`，一律经 `GatewayConfig` + `MasterKey`
+//!   在核内验证后以 `enc:v1:` 加密存入 KeyPool，`HttpPolicy` 与 `granted_hosts` 由宿主强控。
 
 mod config;
 
@@ -21,18 +24,18 @@ use zenpie_api::{
     paths,
 };
 use zenpie_core::config::GatewayConfig;
-use zenpie_host::bus::CallContext;
+use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::{HttpPolicy, unwrap_result};
-use zenpie_host::{Capabilities, bus::ErrorCode};
+use zenpie_host::{Capabilities, Slot};
 
 use self::config::{
-    add_server_to_config, delete_server_from_config, list_servers_for, server_record_to_info,
-    update_server_in_config,
+    PreparedUpsertCommit, commit_prepared_delete, commit_prepared_upsert,
+    extract_env_secrets_and_meta, extract_header_secrets_and_meta, normalized_record_to_info,
 };
 use super::admin::{AdminError, AdminResult, redact_quota_message};
 use super::{GatewayError, Shared};
 
-const MODULE: &str = "default";
+pub(super) const MODULE: &str = "default";
 const MAX_HEADERS: usize = 16;
 const TEST_SERVER_BUDGET: Duration = Duration::from_secs(15);
 
@@ -67,139 +70,6 @@ impl From<GatewayError> for McpMutateError {
     }
 }
 
-/// 将 MCP 远程端点 URL 规范化用于去重比对（小写协议与主机、去掉默认端口与末尾 `/`、忽略 `#fragment`）。
-pub(super) fn normalize_mcp_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if let Ok(u) = Url::parse(trimmed) {
-        let scheme = u.scheme().to_ascii_lowercase();
-        let host = u.host_str().unwrap_or_default().to_ascii_lowercase();
-        let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
-        let path = u.path().trim_end_matches('/');
-        let query = u.query().map(|q| format!("?{q}")).unwrap_or_default();
-        format!("{scheme}://{host}{port}{path}{query}")
-    } else {
-        trimmed
-            .split('#')
-            .next()
-            .unwrap_or(trimmed)
-            .trim_end_matches('/')
-            .to_ascii_lowercase()
-    }
-}
-
-pub(super) use zenpie_api::mcp_registry::{canonical_mcp_slug, is_generic_mcp_slug};
-
-/// 在 `mcp-hub` 设置的 `servers[]` 中检测是否存在重复服务（按规范 ID、规范 URL 或 Registry 名称/核心 slug）。
-pub(super) fn find_duplicate_server(
-    settings: &Value,
-    candidate_id: Option<&str>,
-    candidate_url: Option<&str>,
-    candidate_registry_name: Option<&str>,
-    skip_server_id: Option<&str>,
-) -> Option<(String, String)> {
-    let cand_id = candidate_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-    let cand_id_slug = cand_id
-        .as_deref()
-        .map(canonical_mcp_slug)
-        .filter(|s| s.len() >= 3 && !is_generic_mcp_slug(s));
-    let cand_url = candidate_url
-        .map(normalize_mcp_url)
-        .filter(|s| !s.is_empty());
-    let cand_reg = candidate_registry_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let cand_reg_slug = cand_reg
-        .map(canonical_mcp_slug)
-        .filter(|s| s.len() >= 3 && !is_generic_mcp_slug(s));
-
-    for rec in settings
-        .get("servers")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(rec_id) = rec
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if skip_server_id.is_some_and(|skip| skip.eq_ignore_ascii_case(rec_id)) {
-            continue;
-        }
-        let rec_label = rec
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(rec_id);
-        let rec_id_slug = canonical_mcp_slug(rec_id);
-
-        if let Some(cid) = cand_id.as_deref()
-            && (rec_id.eq_ignore_ascii_case(cid)
-                || cand_id_slug
-                    .as_deref()
-                    .is_some_and(|cs| !rec_id_slug.is_empty() && cs == rec_id_slug))
-        {
-            return Some((
-                rec_id.to_string(),
-                format!("MCP 服务「{rec_label}」（ID: {rec_id}）已存在，请在列表中直接编辑"),
-            ));
-        }
-
-        if let Some(curl) = cand_url.as_deref() {
-            let rec_url = rec
-                .get("url")
-                .and_then(Value::as_str)
-                .map(normalize_mcp_url)
-                .unwrap_or_default();
-            if !rec_url.is_empty() && rec_url == curl {
-                return Some((
-                    rec_id.to_string(),
-                    format!(
-                        "相同地址的 MCP 服务「{rec_label}」（{rec_id}）已存在，请在列表中直接编辑"
-                    ),
-                ));
-            }
-        }
-
-        if let Some(reg) = cand_reg {
-            let rec_reg = rec
-                .get("source")
-                .and_then(|s| s.get("registry_name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if rec_reg.is_some_and(|existing| existing.eq_ignore_ascii_case(reg)) {
-                return Some((
-                    rec_id.to_string(),
-                    format!(
-                        "MCP 服务「{rec_label}」（{rec_id}）已从 Registry 添加，请在列表中直接编辑"
-                    ),
-                ));
-            }
-            if cand_reg_slug
-                .as_deref()
-                .is_some_and(|rs| !rec_id_slug.is_empty() && rs == rec_id_slug)
-            {
-                return Some((
-                    rec_id.to_string(),
-                    format!("MCP 服务「{rec_label}」（{rec_id}）已存在，请在列表中直接编辑"),
-                ));
-            }
-        }
-    }
-    None
-}
-
 pub(super) fn safe_header_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
@@ -223,17 +93,11 @@ pub(super) fn safe_header_name(name: &str) -> bool {
         )
 }
 
-fn valid_server_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id != "."
-        && id != ".."
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
-fn validate_mcp_url(raw: &str, dev_network: bool) -> Result<(String, String), AdminError> {
+/// 宿主侧 `HttpPolicy` + `dev_network` 端点 URL 安全校验。
+pub(super) fn validate_mcp_url(
+    raw: &str,
+    dev_network: bool,
+) -> Result<(String, String), AdminError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 {
         return Err(invalid("MCP 端点 URL 不能为空且长度不超过 2048"));
@@ -280,7 +144,11 @@ fn validate_mcp_url(raw: &str, dev_network: bool) -> Result<(String, String), Ad
     Ok((url.to_string(), host))
 }
 
-fn resolve_mcp_plugin_id(s: &Shared, requested: Option<&str>) -> Result<String, AdminError> {
+/// 动态解析当前激活的 `Slot::Mcp` 插件 ID（绝不硬编码特定插件 ID）。
+pub(super) fn resolve_mcp_plugin_id(
+    s: &Shared,
+    requested: Option<&str>,
+) -> Result<String, AdminError> {
     let plugins = s.plugin_infos();
     if let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) {
         let active = plugins.iter().any(|p| {
@@ -300,79 +168,163 @@ fn resolve_mcp_plugin_id(s: &Shared, requested: Option<&str>) -> Result<String, 
         return Ok(p.id);
     }
     Err(invalid(
-        "尚未启用 MCP 工具核心组件（mcp-hub），请先在插件市场安装并启用",
+        "尚未启用 MCP 工具核心组件，请先在插件市场安装并启用",
     ))
 }
 
-fn find_mcp_plugin_id_readonly(s: &Shared, cfg: &GatewayConfig) -> Option<String> {
-    s.plugin_infos()
+pub(super) fn find_mcp_plugin_id_readonly(s: &Shared, cfg: &GatewayConfig) -> Option<String> {
+    if let Some(active) = s
+        .plugin_infos()
         .into_iter()
         .find(|p| {
             matches!(p.state, PluginState::Active { .. })
                 && p.slots.iter().any(|slot| slot.slot == "mcp")
         })
         .map(|p| p.id)
+    {
+        return Some(active);
+    }
+    let has_servers_setting = |pid: &str| -> bool {
+        cfg.plugin_settings
+            .get(pid)
+            .and_then(|mods| mods.get(MODULE))
+            .and_then(|v| v.get("servers"))
+            .is_some_and(Value::is_array)
+    };
+    cfg.active_plugins
+        .iter()
+        .find(|pid| has_servers_setting(pid))
+        .cloned()
         .or_else(|| {
             cfg.plugin_settings
-                .contains_key("mcp-hub")
-                .then(|| "mcp-hub".to_string())
+                .keys()
+                .find(|pid| has_servers_setting(pid))
+                .cloned()
         })
 }
 
-fn clean_label(raw: &str) -> String {
-    raw.trim()
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-                )
-        })
-        .take(120)
-        .collect()
+/// 调用指定 `Slot::Mcp` 插件的 `ui-decl#invoke-action`（优先真实 Wasm loader，测试时兼容总线 mock）。
+pub(super) async fn invoke_mcp_ui_action(
+    s: &Shared,
+    plugin_id: &str,
+    call: Value,
+    budget: Duration,
+) -> Result<Value, PluginError> {
+    let call_ctx = CallContext::host().with_budget(budget);
+    let payload = serde_json::to_vec(&json!({
+        "module": MODULE,
+        "call": call,
+    }))
+    .unwrap_or_default();
+
+    if let Ok(plugin) = s.loader.plugin(plugin_id).await {
+        let out = plugin
+            .call(&call_ctx, "ui-decl", "invoke-action", payload)
+            .await
+            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
+        return unwrap_result(out.value.unwrap_or(Value::Null));
+    }
+
+    if s.bus
+        .active(Slot::Mcp)
+        .is_some_and(|active| active.plugin_id == plugin_id)
+    {
+        let raw = s
+            .bus
+            .invoke(&call_ctx, Slot::Mcp, "ui-decl#invoke-action", &payload)
+            .await
+            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
+        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        return unwrap_result(val);
+    }
+
+    Err(PluginError::new(
+        ErrorCode::DeviceUnavailable,
+        "MCP 工具核心组件当前不可用",
+    ))
 }
 
-fn generate_server_id(label: &str, host: &str, used: impl Fn(&str) -> bool) -> String {
-    let seed = if label.chars().any(|c| c.is_ascii_alphanumeric()) {
-        label
-    } else {
-        host
-    };
-    let slug: String = seed
-        .chars()
-        .take(32)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
+fn map_plan_rejection(plan: &Value) -> Result<(), AdminError> {
+    if plan.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let msg = plan
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("MCP 服务配置请求被拒绝");
+    if plan.get("conflict").and_then(Value::as_bool) == Some(true) {
+        return Err(conflict_error(msg));
+    }
+    if plan.get("not_found").and_then(Value::as_bool) == Some(true) {
+        return Err(AdminError::from(GatewayError::NotFound(msg.to_string())));
+    }
+    Err(invalid(msg))
+}
+
+fn map_action_err(e: PluginError) -> AdminError {
+    if e.code == ErrorCode::Unsupported {
+        return invalid("当前 MCP 工具核心组件版本暂不支持此操作，请更新插件");
+    }
+    match e.code {
+        ErrorCode::InvalidInput => invalid(e.message),
+        ErrorCode::DeviceUnavailable => AdminError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "plugin_unavailable",
+            e.message,
+        ),
+        _ => AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.message),
+    }
+}
+
+fn pool_snapshot_lists(cfg: &GatewayConfig, plugin_id: &str) -> (Vec<String>, Vec<String>) {
+    let existing_pools: Vec<String> = cfg
+        .keypools
+        .get(plugin_id)
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let pools_with_keys: Vec<String> = existing_pools
+        .iter()
+        .filter(|pool| cfg.has_pool_keys(plugin_id, pool))
+        .cloned()
         .collect();
-    let trimmed = slug.trim_matches('-');
-    let base = if trimmed.is_empty() {
-        "mcp-server".to_string()
-    } else if trimmed.starts_with("mcp-") {
-        trimmed.to_string()
-    } else {
-        format!("mcp-{trimmed}")
-    };
-    if !used(&base) {
-        return base;
-    }
-    for n in 2.. {
-        let candidate = format!("{base}-{n}");
-        if !used(&candidate) {
-            return candidate;
-        }
-    }
-    unreachable!("无限递增序号必有可用 id")
+    (existing_pools, pools_with_keys)
 }
 
 async fn list_servers(State(s): State<Arc<Shared>>) -> AdminResult<Vec<McpServerInfo>> {
     let cfg = s.config();
-    Ok(Json(list_servers_for(&s, &cfg)?))
+    let Some(plugin_id) = find_mcp_plugin_id_readonly(&s, &cfg) else {
+        return Ok(Json(Vec::new()));
+    };
+    let settings = cfg.settings(&plugin_id, MODULE);
+    let raw_items = if let Ok(val) = invoke_mcp_ui_action(
+        &s,
+        &plugin_id,
+        json!({
+            "action": "mcp-server-list-normalized",
+            "settings": settings,
+            "plugin_id": plugin_id,
+        }),
+        TEST_SERVER_BUDGET,
+    )
+    .await
+        && let Some(arr) = val.get("servers").and_then(Value::as_array)
+    {
+        arr.clone()
+    } else {
+        settings
+            .get("servers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    let mut out = Vec::new();
+    for rec in &raw_items {
+        if let Some(info) = normalized_record_to_info(&s, &cfg, &plugin_id, rec)? {
+            out.push(info);
+        }
+    }
+    Ok(Json(out))
 }
 
 async fn add_server(
@@ -394,31 +346,64 @@ async fn add_server(
     } else {
         Some(validate_mcp_url(&req.url, s.dev_network)?)
     };
+
+    let (header_slots, header_meta) = extract_header_secrets_and_meta(&req.auth_headers)?;
+    let (env_slots, env_meta) = extract_env_secrets_and_meta(&req.env)?;
+
+    let cfg0 = s.config();
+    let settings0 = cfg0.settings(&plugin_id, MODULE);
+    let (existing_pools, pools_with_keys) = pool_snapshot_lists(&cfg0, &plugin_id);
+
+    let plan = invoke_mcp_ui_action(
+        &s,
+        &plugin_id,
+        json!({
+            "action": "mcp-server-prepare-upsert",
+            "mode": "add",
+            "settings": settings0,
+            "existing_pools": existing_pools,
+            "pools_with_keys": pools_with_keys,
+            "allow_local": s.dev_network,
+            "id": req.id,
+            "label": req.label,
+            "url": validated_url.as_ref().map(|(u, _)| u.as_str()).unwrap_or(req.url.as_str()),
+            "command": req.command,
+            "args": if req.args.is_empty() { Value::Null } else { json!(req.args) },
+            "auth_headers": header_meta,
+            "env": env_meta,
+            "agents": req.agents,
+        }),
+        TEST_SERVER_BUDGET,
+    )
+    .await
+    .map_err(map_action_err)?;
+    map_plan_rejection(&plan)?;
+
+    if !s.allow_stdio_mcp && plan.get("transport").and_then(Value::as_str) != Some("http") {
+        return Err(invalid("未开启 --allow-stdio-mcp 时禁止写入 stdio MCP"));
+    }
+    if let Some(u) = plan.get("url").and_then(Value::as_str) {
+        let _ = validate_mcp_url(u, s.dev_network)?;
+    }
+
     let master_key = s.key.clone();
-    let mut conflict: Option<String> = None;
-    let id = s
-        .mutate_config("mcp.server_added", |cfg| {
-            add_server_to_config(
-                cfg,
-                &master_key,
-                &plugin_id,
-                &req,
-                validated_url
-                    .as_ref()
-                    .map(|(url, host)| (url.as_str(), host.as_str())),
-            )
-            .map_err(|e| match e {
-                McpMutateError::Conflict(msg) => {
-                    conflict = Some(msg.clone());
-                    GatewayError::Invalid(msg)
-                }
-                McpMutateError::Other(err) => err,
-            })
-        })
-        .map_err(|e| match conflict {
-            Some(msg) => conflict_error(msg),
-            None => AdminError::from(e),
-        })?;
+    let host_from_req = validated_url.as_ref().map(|(_, h)| h.as_str());
+    let res = s.mutate_config("mcp.server_added", |cfg| {
+        commit_prepared_upsert(
+            cfg,
+            &PreparedUpsertCommit {
+                master_key: &master_key,
+                plugin_id: &plugin_id,
+                expected_settings: &settings0,
+                plan: &plan,
+                header_slots: &header_slots,
+                env_slots: &env_slots,
+                validated_host: host_from_req,
+            },
+        )
+    })?;
+    let id = res.id;
+
     s.rebuild_keypools()?;
     s.emit(
         "plugin.settings_changed",
@@ -435,7 +420,7 @@ async fn add_server(
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(&id))
         })
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
-    let info = server_record_to_info(&s, &cfg, &plugin_id, record)?
+    let info = normalized_record_to_info(&s, &cfg, &plugin_id, record)?
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
     Ok(Json(info))
 }
@@ -458,33 +443,74 @@ async fn update_server(
         Some(raw) => Some(validate_mcp_url(raw, s.dev_network)?),
         None => None,
     };
+
+    let (header_slots, header_meta) = match req.auth_headers.as_deref() {
+        Some(items) => {
+            let (slots, meta) = extract_header_secrets_and_meta(items)?;
+            (slots, Value::Array(meta))
+        }
+        None => (Vec::new(), Value::Null),
+    };
+    let (env_slots, env_meta) = match req.env.as_deref() {
+        Some(items) => {
+            let (slots, meta) = extract_env_secrets_and_meta(items)?;
+            (slots, Value::Array(meta))
+        }
+        None => (Vec::new(), Value::Null),
+    };
+
+    let cfg0 = s.config();
+    let settings0 = cfg0.settings(&plugin_id, MODULE);
+    let (existing_pools, pools_with_keys) = pool_snapshot_lists(&cfg0, &plugin_id);
+
+    let plan = invoke_mcp_ui_action(
+        &s,
+        &plugin_id,
+        json!({
+            "action": "mcp-server-prepare-upsert",
+            "mode": "update",
+            "settings": settings0,
+            "existing_pools": existing_pools,
+            "pools_with_keys": pools_with_keys,
+            "allow_local": s.dev_network,
+            "id": id,
+            "label": req.label,
+            "url": validated_url.as_ref().map(|(u, _)| u.as_str()),
+            "command": req.command,
+            "args": req.args,
+            "auth_headers": header_meta,
+            "env": env_meta,
+        }),
+        TEST_SERVER_BUDGET,
+    )
+    .await
+    .map_err(map_action_err)?;
+    map_plan_rejection(&plan)?;
+
+    if !s.allow_stdio_mcp && plan.get("transport").and_then(Value::as_str) != Some("http") {
+        return Err(invalid("未开启 --allow-stdio-mcp 时禁止写入 stdio MCP"));
+    }
+    if let Some(u) = plan.get("url").and_then(Value::as_str) {
+        let _ = validate_mcp_url(u, s.dev_network)?;
+    }
+
     let master_key = s.key.clone();
-    let mut conflict: Option<String> = None;
-    let rotated = s
-        .mutate_config("mcp.server_updated", |cfg| {
-            update_server_in_config(
-                cfg,
-                &master_key,
-                &plugin_id,
-                &id,
-                &req,
-                validated_url
-                    .as_ref()
-                    .map(|(u, h)| (u.as_str(), h.as_str())),
-            )
-            .map_err(|e| match e {
-                McpMutateError::Conflict(msg) => {
-                    conflict = Some(msg.clone());
-                    GatewayError::Invalid(msg)
-                }
-                McpMutateError::Other(err) => err,
-            })
-        })
-        .map_err(|e| match conflict {
-            Some(msg) => conflict_error(msg),
-            None => AdminError::from(e),
-        })?;
-    s.rebuild_keypools_resetting_many(&rotated)?;
+    let host_from_req = validated_url.as_ref().map(|(_, h)| h.as_str());
+    let res = s.mutate_config("mcp.server_updated", |cfg| {
+        commit_prepared_upsert(
+            cfg,
+            &PreparedUpsertCommit {
+                master_key: &master_key,
+                plugin_id: &plugin_id,
+                expected_settings: &settings0,
+                plan: &plan,
+                header_slots: &header_slots,
+                env_slots: &env_slots,
+                validated_host: host_from_req,
+            },
+        )
+    })?;
+    s.rebuild_keypools_resetting_many(&res.rotated)?;
     s.emit(
         "plugin.settings_changed",
         json!({"id": plugin_id, "module": MODULE}),
@@ -502,15 +528,30 @@ async fn update_server(
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(&id))
         })
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
-    let info = server_record_to_info(&s, &cfg, &plugin_id, record)?
+    let info = normalized_record_to_info(&s, &cfg, &plugin_id, record)?
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
     Ok(Json(info))
 }
 
 async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
+    let settings0 = s.config().settings(&plugin_id, MODULE);
+    let plan = invoke_mcp_ui_action(
+        &s,
+        &plugin_id,
+        json!({
+            "action": "mcp-server-prepare-delete",
+            "settings": settings0,
+            "id": id,
+        }),
+        TEST_SERVER_BUDGET,
+    )
+    .await
+    .map_err(map_action_err)?;
+    map_plan_rejection(&plan)?;
+
     s.mutate_config("mcp.server_deleted", |cfg| {
-        delete_server_from_config(cfg, &plugin_id, &id)
+        commit_prepared_delete(cfg, &plugin_id, &settings0, &plan)
     })?;
     s.rebuild_keypools()?;
     s.emit(
@@ -547,59 +588,42 @@ async fn test_server(
             ),
         }));
     }
-    let plugin = s.loader.plugin(&plugin_id).await.map_err(|e| {
-        AdminError::new(StatusCode::BAD_REQUEST, "plugin_unavailable", e.to_string())
-    })?;
     let t0 = Instant::now();
-    let out = plugin
-        .call(
-            &CallContext::host().with_budget(TEST_SERVER_BUDGET),
-            "ui-decl",
-            "invoke-action",
-            json!({"action": "test-server", "server_id": id})
-                .to_string()
-                .into_bytes(),
-        )
-        .await;
+    let out = invoke_mcp_ui_action(
+        &s,
+        &plugin_id,
+        json!({"action": "test-server", "server_id": id}),
+        TEST_SERVER_BUDGET,
+    )
+    .await;
     let latency_ms = t0.elapsed().as_millis() as u64;
     let result = match out {
-        Ok(call_out) => match unwrap_result(call_out.value.unwrap_or(Value::Null)) {
-            Ok(val) => {
-                let tool_count = val
-                    .get("tool_count")
-                    .and_then(Value::as_u64)
-                    .and_then(|n| usize::try_from(n).ok());
-                McpServerTestResult {
-                    id,
-                    ok: true,
-                    tool_count,
-                    latency_ms,
-                    message: None,
-                }
+        Ok(val) => {
+            let tool_count = val
+                .get("tool_count")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok());
+            McpServerTestResult {
+                id,
+                ok: true,
+                tool_count,
+                latency_ms,
+                message: None,
             }
-            Err(e) if e.code == ErrorCode::Unsupported => McpServerTestResult {
-                id,
-                ok: false,
-                tool_count: None,
-                latency_ms,
-                message: Some(
-                    "当前 MCP 工具核心组件（mcp-hub）版本暂不支持在线测试，请更新插件".into(),
-                ),
-            },
-            Err(e) => McpServerTestResult {
-                id,
-                ok: false,
-                tool_count: None,
-                latency_ms,
-                message: Some(redact_quota_message(&s, &e.message)),
-            },
+        }
+        Err(e) if e.code == ErrorCode::Unsupported => McpServerTestResult {
+            id,
+            ok: false,
+            tool_count: None,
+            latency_ms,
+            message: Some("当前 MCP 工具核心组件版本暂不支持在线测试，请更新插件".into()),
         },
         Err(e) => McpServerTestResult {
             id,
             ok: false,
             tool_count: None,
             latency_ms,
-            message: Some(redact_quota_message(&s, &e.to_string())),
+            message: Some(redact_quota_message(&s, &e.message)),
         },
     };
     Ok(Json(result))

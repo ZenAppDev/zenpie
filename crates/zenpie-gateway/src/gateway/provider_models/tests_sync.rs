@@ -13,16 +13,12 @@ use zenpie_core::config::{GatewayConfig, ModelSelectionMode, ProviderModelSelect
 
 use zenpie_x::SingleFlight;
 
-use super::models_dev::{
-    enrich_item_limit, enrich_item_reasoning, ensure_item_reasoning_efforts,
-    parse_models_dev_catalog,
-};
-use super::reasoning::clamp_effort;
+use super::reasoning::{clamp_effort, sanitize_item_schema};
 use super::routes_sync::{
     merge_discovered_models_into_router_settings, normalize_provider_models,
-    prune_unconfigured_pool_routes, sync_routes_with_config, sync_routes_with_config_for_plugins,
+    prune_unconfigured_pool_routes, sync_routes_with_config, sync_routes_with_router_for_plugins,
 };
-use super::store::{CACHE_FILENAME, ProviderMeta, ProviderModelsStore, ROUTER_CORE_ID};
+use super::store::{CACHE_FILENAME, ProviderMeta, ProviderModelsStore};
 
 pub(super) fn item(id: &str, protocols: &[&str]) -> ProviderModelItem {
     ProviderModelItem {
@@ -204,11 +200,11 @@ async fn single_flight_deduplicates_concurrent_refreshes() {
 }
 
 #[test]
-fn four_tier_reasoning_effort_tier1_plugin_truth_tier2_fallback_and_clamping() {
+fn generic_reasoning_effort_normalization_fallback_and_clamping_work_without_catalog_plugin() {
     let raw = json!([
         // Tier 1: plugin explicitly reports reasoning_efforts (unordered + default_effort)
         {
-            "id": "glm-5.4",
+            "id": "model-a",
             "reasoning_efforts": ["max", "low", "high", "low"],
             "default_reasoning_effort": "high",
             "capabilities": {"reasoning": true}
@@ -218,37 +214,19 @@ fn four_tier_reasoning_effort_tier1_plugin_truth_tier2_fallback_and_clamping() {
             "id": "custom-think",
             "capabilities": {"reasoning": true, "reasoning_efforts": ["xhigh", "medium"]}
         },
-        // Tier 2: Claude 3.7 / 4.0..4.5 -> ["high", "max"]
-        {"id": "claude-3-7-sonnet-20250219", "capabilities": {"reasoning": true}},
-        {"id": "claude-sonnet-4-20250514", "capabilities": {"reasoning": true}},
-        {"id": "claude-opus-4-5", "capabilities": {"reasoning": true}},
-        // Tier 2: Claude 4.6 -> ["low", "medium", "high", "max"]
-        {"id": "anthropic/claude-sonnet-4-6", "capabilities": {"reasoning": true}},
-        // Tier 2: Claude 4.7+ / 5+ -> ["low", "medium", "high", "xhigh", "max"]
-        {"id": "claude-opus-4-7", "capabilities": {"reasoning": true}},
-        {"id": "claude-5-sonnet", "capabilities": {"reasoning": true}},
-        // Tier 2: OpenAI Responses gpt-5* / o* -> ["low", "medium", "high", "xhigh"]
+        // Generic fallback when plugin only sets capabilities.reasoning = true -> ["low", "medium", "high"]
         {
-            "id": "gpt-5",
-            "protocols": ["openai", "openai_responses"],
+            "id": "generic-think",
             "capabilities": {"reasoning": true}
         },
-        {
-            "id": "o3-mini",
-            "supported_apis": ["responses"],
-            "capabilities": {"reasoning": true}
-        },
-        // Tier 2: Generic reasoning model -> ["low", "medium", "high"]
-        {"id": "deepseek-r1", "capabilities": {"reasoning": true}},
         // Non-reasoning model ALWAYS stays []
-        {"id": "gpt-4o", "capabilities": {"reasoning": false}},
+        {"id": "plain-chat-off", "capabilities": {"reasoning": false}},
         {
-            "id": "gpt-4o-contradictory",
+            "id": "contradictory-chat",
             "capabilities": {"reasoning": false},
             "reasoning_efforts": ["low", "high"],
             "default_reasoning_effort": "high"
         },
-        {"id": "claude-3-5-sonnet"},
         {"id": "plain-chat"}
     ]);
 
@@ -257,11 +235,11 @@ fn four_tier_reasoning_effort_tier1_plugin_truth_tier2_fallback_and_clamping() {
         list.iter().map(|m| (m.id.as_str(), m)).collect();
 
     assert_eq!(
-        by_id["glm-5.4"].reasoning_efforts,
+        by_id["model-a"].reasoning_efforts,
         vec!["low", "high", "max"]
     );
     assert_eq!(
-        by_id["glm-5.4"].default_reasoning_effort.as_deref(),
+        by_id["model-a"].default_reasoning_effort.as_deref(),
         Some("high")
     );
     assert_eq!(
@@ -269,43 +247,12 @@ fn four_tier_reasoning_effort_tier1_plugin_truth_tier2_fallback_and_clamping() {
         vec!["medium", "xhigh"]
     );
     assert_eq!(
-        by_id["claude-3-7-sonnet-20250219"].reasoning_efforts,
-        vec!["low", "medium", "high", "max"]
-    );
-    assert_eq!(
-        by_id["claude-sonnet-4-20250514"].reasoning_efforts,
-        vec!["low", "medium", "high", "max"]
-    );
-    assert_eq!(
-        by_id["claude-opus-4-5"].reasoning_efforts,
+        by_id["generic-think"].reasoning_efforts,
         vec!["low", "medium", "high"]
     );
-    assert_eq!(
-        by_id["anthropic/claude-sonnet-4-6"].reasoning_efforts,
-        vec!["low", "medium", "high", "max"]
-    );
-    assert_eq!(
-        by_id["claude-opus-4-7"].reasoning_efforts,
-        vec!["low", "medium", "high", "xhigh", "max"]
-    );
-    assert_eq!(
-        by_id["claude-5-sonnet"].reasoning_efforts,
-        vec!["low", "medium", "high", "xhigh", "max"]
-    );
-    assert_eq!(
-        by_id["gpt-5"].reasoning_efforts,
-        vec!["minimal", "low", "medium", "high"]
-    );
-    assert_eq!(
-        by_id["o3-mini"].reasoning_efforts,
-        vec!["low", "medium", "high"]
-    );
-    // DeepSeek R1 is fixed always-on reasoning without discrete effort levels.
-    assert!(by_id["deepseek-r1"].reasoning_efforts.is_empty());
-    assert!(by_id["gpt-4o"].reasoning_efforts.is_empty());
-    assert!(by_id["gpt-4o-contradictory"].reasoning_efforts.is_empty());
-    assert_eq!(by_id["gpt-4o-contradictory"].default_reasoning_effort, None);
-    assert!(by_id["claude-3-5-sonnet"].reasoning_efforts.is_empty());
+    assert!(by_id["plain-chat-off"].reasoning_efforts.is_empty());
+    assert!(by_id["contradictory-chat"].reasoning_efforts.is_empty());
+    assert_eq!(by_id["contradictory-chat"].default_reasoning_effort, None);
     assert!(by_id["plain-chat"].reasoning_efforts.is_empty());
 
     // Cached legacy item with explicit `capabilities.reasoning = false` is also sanitized on read.
@@ -316,15 +263,15 @@ fn four_tier_reasoning_effort_tier1_plugin_truth_tier2_fallback_and_clamping() {
         default_reasoning_effort: Some("high".into()),
         ..ProviderModelItem::default()
     };
-    ensure_item_reasoning_efforts(&mut stale_item, &["openai".into()]);
+    sanitize_item_schema(&mut stale_item, &["openai".into()]);
     assert!(stale_item.reasoning_efforts.is_empty());
     assert_eq!(stale_item.default_reasoning_effort, None);
 
     // Clamping checks
-    let glm = &by_id["glm-5.4"].reasoning_efforts;
-    assert_eq!(clamp_effort("medium", glm).as_deref(), Some("low"));
-    assert_eq!(clamp_effort("xhigh", glm).as_deref(), Some("high"));
-    assert_eq!(clamp_effort("max", glm).as_deref(), Some("max"));
+    let custom = &by_id["model-a"].reasoning_efforts;
+    assert_eq!(clamp_effort("medium", custom).as_deref(), Some("low"));
+    assert_eq!(clamp_effort("xhigh", custom).as_deref(), Some("high"));
+    assert_eq!(clamp_effort("max", custom).as_deref(), Some("max"));
     assert_eq!(
         clamp_effort("off", &["none".into(), "high".into()]).as_deref(),
         Some("none")
@@ -463,9 +410,9 @@ fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
     assert_eq!(auto_gpt5.candidates[0].id, None);
     assert_eq!(auto_gpt5.candidates[0].description, None);
 
-    // Task 3: route sync MUST NOT write orphaned `plugin_settings["router-core"]` mirrors,
+    // Task 3: route sync MUST NOT write orphaned legacy `plugin_settings` mirrors,
     // while `cfg.router.to_legacy_value()` preserves all fields for live `Slot::Router` views.
-    assert!(!cfg.plugin_settings.contains_key(ROUTER_CORE_ID));
+    assert!(cfg.plugin_settings.is_empty());
     let legacy = cfg.router.to_legacy_value();
     let legacy_routes = legacy["routes"].as_array().expect("routes array");
     let legacy_smart = legacy_routes
@@ -630,7 +577,7 @@ fn active_plugin_snapshot_and_pool_removal_exclude_unconfigured_providers() {
 
     // Route sync only adds enabled models for configured providers, and pool removal prunes auto routes.
     let (added, _) =
-        sync_routes_with_config_for_plugins(&mut cfg, &snap.providers, &active_plugins);
+        sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active_plugins);
     assert_eq!(added, vec!["glm-5.4"]);
     assert_eq!(cfg.router.routes.len(), 1);
     assert_eq!(
@@ -816,26 +763,18 @@ fn plugin_declared_web_search_and_media_only_models_drive_catalog_without_hardco
         "media-only models must be excluded from auto-discovered chat routes"
     );
 
-    // 3. models.dev fills missing limits and clamps output <= context without inflating smaller caps
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = ProviderModelsStore::open(dir.path());
-    store.models_dev.save_catalog(
-        parse_models_dev_catalog(&json!({
-            "meta": {
-                "models": {
-                    "muse-ember-1.1": {
-                        "id": "muse-ember-1.1",
-                        "reasoning": true,
-                        "limit": {"context": 262144, "output": 524288}
-                    }
-                }
-            }
-        })),
-        1_000,
-    );
-    let mut m = item("meta/muse-ember-1.1", &["openai"]);
-    enrich_item_limit(&mut m, "zenmux", Some(&store.models_dev));
+    // 3. Generic schema sanitization clamps output <= context without inflating smaller caps
+    let mut m = ProviderModelItem {
+        id: "meta/muse-ember-1.1".into(),
+        name: "Muse Ember 1.1".into(),
+        protocols: vec!["openai".into()],
+        limit: Some(ProviderModelLimit {
+            context: Some(262_144),
+            output: Some(524_288),
+        }),
+        ..ProviderModelItem::default()
+    };
+    sanitize_item_schema(&mut m, &["openai".into()]);
     assert_eq!(m.limit.as_ref().and_then(|l| l.context), Some(262_144));
     assert_eq!(m.limit.as_ref().and_then(|l| l.output), Some(262_144));
-    let _ = enrich_item_reasoning;
 }

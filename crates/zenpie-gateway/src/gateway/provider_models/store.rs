@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use zenpie_api::{
 use zenpie_core::config::GatewayConfig;
 use zenpie_x::{SingleFlight, now_unix_secs};
 
-use super::models_dev::{ModelsDevCache, enrich_item_limit, enrich_item_reasoning};
+use super::reasoning::sanitize_item_schema;
 use super::routes_sync::{
     apply_visibility_and_configured_state, diff_model_ids, effective_entry_pool, has_configured_key,
 };
@@ -27,7 +27,6 @@ pub(super) const PROVIDER_LIST_BUDGET: Duration = Duration::from_secs(10);
 pub(super) const PROVIDER_MODELS_BUDGET: Duration = Duration::from_secs(15);
 const CACHE_SCHEMA_VERSION: u32 = 1;
 pub(super) const CACHE_FILENAME: &str = "provider-models.json";
-pub(super) const ROUTER_CORE_ID: &str = "router-core";
 
 /// 手动或自动刷新的筛选与行为参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +35,7 @@ pub(crate) struct RefreshFilter {
     pub(crate) plugin_id: Option<String>,
     /// 限定只刷新某个 provider；为空时覆盖匹配插件下的全部已配置 provider。
     pub(crate) provider_id: Option<String>,
-    /// 是否将新发现模型增量同步到 `router-core` 路由（仅追加缺失项，默认 `true`）。
+    /// 是否将新发现模型增量同步到 `Slot::Router` 路由（仅追加缺失项，默认 `true`）。
     pub(crate) sync_routes: bool,
     /// 为 `true` 时绕过 Fresh TTL 强制向上游拉取；自动刷新设为 `false`。
     pub(crate) force: bool,
@@ -70,7 +69,7 @@ pub(crate) struct ProviderModelsStore {
     ttl_secs: u64,
     entries: Mutex<BTreeMap<(String, String), ProviderModelsEntry>>,
     pub(super) flights: SingleFlight<ProviderModelsEntry>,
-    pub(super) models_dev: Arc<ModelsDevCache>,
+    pub(super) catalog_refresh_flight: SingleFlight<()>,
 }
 
 /// 记录单次模型目录拉取结果时的供应商元信息。
@@ -108,7 +107,7 @@ impl ProviderModelsStore {
             ttl_secs,
             entries: Mutex::new(entries),
             flights: SingleFlight::default(),
-            models_dev: Arc::new(ModelsDevCache::open(cache_dir)),
+            catalog_refresh_flight: SingleFlight::default(),
         }
     }
 
@@ -118,7 +117,7 @@ impl ProviderModelsStore {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 零阻塞读取当前磁盘/内存缓存快照，实时计算 `stale` 标记，并应用 Tier 2 推理档位兜底。
+    /// 零阻塞读取当前磁盘/内存缓存快照，实时计算 `stale` 标记，并应用通用协议/上限规范化。
     pub(crate) fn snapshot(&self, now: u64) -> ProviderModelsResponse {
         let entries = self.lock_entries();
         let mut updated_at = 0u64;
@@ -130,18 +129,9 @@ impl ProviderModelsStore {
                 e.stale = e.status == ProviderModelFetchStatus::Error
                     || e.fetched_at == 0
                     || now.saturating_sub(e.fetched_at) >= self.ttl_secs;
-                let entry_plugin_id = e.plugin_id.clone();
-                let entry_provider_id = e.provider_id.clone();
                 let entry_protocols = e.protocols.clone();
                 for m in &mut e.models {
-                    enrich_item_reasoning(
-                        m,
-                        &entry_plugin_id,
-                        &entry_provider_id,
-                        &entry_protocols,
-                        Some(&self.models_dev),
-                    );
-                    enrich_item_limit(m, &entry_provider_id, Some(&self.models_dev));
+                    sanitize_item_schema(m, &entry_protocols);
                 }
                 e.enabled_count = e.models.iter().filter(|m| m.enabled).count();
                 e
@@ -166,6 +156,52 @@ impl ProviderModelsStore {
         let mut resp = self.snapshot(now);
         apply_visibility_and_configured_state(&mut resp, cfg, active_plugins);
         resp
+    }
+
+    /// 提取需重新通过目录插件富化的活跃缓存条目（排除本次刚重新拉取的键）。
+    pub(super) fn cached_entries_for_enrichment(
+        &self,
+        active_plugins: &BTreeSet<String>,
+        skip_keys: &BTreeSet<(String, String)>,
+    ) -> Vec<ProviderModelsEntry> {
+        let entries = self.lock_entries();
+        entries
+            .values()
+            .filter(|e| {
+                active_plugins.contains(&e.plugin_id)
+                    && !e.models.is_empty()
+                    && !skip_keys.contains(&(e.plugin_id.clone(), e.provider_id.clone()))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// 将经目录插件批量富化后的模型列表回写缓存并落盘。
+    pub(super) fn apply_enriched_entries(
+        &self,
+        updated: Vec<(String, String, Vec<ProviderModelItem>)>,
+        now: u64,
+    ) {
+        if updated.is_empty() {
+            return;
+        }
+        let changed = {
+            let mut entries = self.lock_entries();
+            let mut any_changed = false;
+            for (plugin_id, provider_id, models) in updated {
+                if let Some(entry) = entries.get_mut(&(plugin_id, provider_id))
+                    && entry.models != models
+                {
+                    entry.enabled_count = models.iter().filter(|m| m.enabled).count();
+                    entry.models = models;
+                    any_changed = true;
+                }
+            }
+            any_changed
+        };
+        if changed {
+            self.persist(now);
+        }
     }
 
     /// 按 `provider_id` 反查所属 `plugin_id`（用于兼容缺省 `plugin` 字段的旧路由候选）。
@@ -198,14 +234,7 @@ impl ProviderModelsStore {
                 })
             })?;
         let mut item = entry.models.iter().find(|m| m.id == model_id)?.clone();
-        enrich_item_reasoning(
-            &mut item,
-            &entry.plugin_id,
-            &entry.provider_id,
-            &entry.protocols,
-            Some(&self.models_dev),
-        );
-        enrich_item_limit(&mut item, &entry.provider_id, Some(&self.models_dev));
+        sanitize_item_schema(&mut item, &entry.protocols);
         let label = if entry.label.trim().is_empty() {
             entry.provider_id.clone()
         } else {
@@ -242,7 +271,6 @@ impl ProviderModelsStore {
                 && !(active_plugins.contains(&entry.plugin_id)
                     && !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry)))
         };
-        // 1. Primary unambiguous match: `{provider_id}/{model_id}` (works even when `model_id` contains `/`)
         for entry in entries.values() {
             if !is_entry_active(entry) {
                 continue;
@@ -252,18 +280,10 @@ impl ProviderModelsStore {
                 && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
             {
                 let mut m = model.clone();
-                enrich_item_reasoning(
-                    &mut m,
-                    &entry.plugin_id,
-                    &entry.provider_id,
-                    &entry.protocols,
-                    Some(&self.models_dev),
-                );
-                enrich_item_limit(&mut m, &entry.provider_id, Some(&self.models_dev));
+                sanitize_item_schema(&mut m, &entry.protocols);
                 return Some((entry.clone(), m));
             }
         }
-        // 2. Secondary explicit match: `{plugin_id}/{provider_id}/{model_id}`
         if let Some((provider_id, model_id)) = rest.split_once('/')
             && !provider_id.is_empty()
             && !model_id.is_empty()
@@ -273,14 +293,7 @@ impl ProviderModelsStore {
             && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
         {
             let mut m = model.clone();
-            enrich_item_reasoning(
-                &mut m,
-                &entry.plugin_id,
-                &entry.provider_id,
-                &entry.protocols,
-                Some(&self.models_dev),
-            );
-            enrich_item_limit(&mut m, &entry.provider_id, Some(&self.models_dev));
+            sanitize_item_schema(&mut m, &entry.protocols);
             return Some((entry.clone(), m));
         }
         None

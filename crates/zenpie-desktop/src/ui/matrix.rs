@@ -32,6 +32,7 @@ use zenpie_api::{
 use zenpie_decl::PluginUiDescribe;
 
 use super::components::{c, hairline_h, label, segmented_control};
+use crate::matrix::catalog::{McpCuratedCatalogMeta, SkillsCuratedCatalogMeta};
 use crate::matrix::{Capability, MatrixFilter, MatrixRow};
 use crate::pages::Status;
 use crate::session::{Command, WorkspaceTarget};
@@ -90,6 +91,8 @@ pub(super) struct WorkbenchProps {
     pub(super) current_entry_id: Option<String>,
     pub(super) live_status: Status,
     pub(super) live_message: Option<String>,
+    pub(super) mcp_curated_meta: McpCuratedCatalogMeta,
+    pub(super) skills_curated_meta: SkillsCuratedCatalogMeta,
 }
 
 #[derive(Clone)]

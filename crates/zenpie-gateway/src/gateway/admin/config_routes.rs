@@ -589,12 +589,7 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
 }
 
 pub(super) async fn get_router(State(s): State<Arc<Shared>>) -> Json<RouterConfigDto> {
-    let cfg = s.config();
-    let effective = if !cfg.router.is_empty() {
-        cfg.router
-    } else {
-        RouterConfig::from_legacy_value(&cfg.settings("router-core", "default"))
-    };
+    let effective = crate::gateway::state::effective_router_config(&s);
     Json(router_to_dto(&effective))
 }
 

@@ -212,7 +212,7 @@ async fn two_step_router_reentry_stops_at_max_two_calls() {
         .expect("activate");
     let req = json!({"model": "smart", "messages": [{"role": "user", "content": "hello"}]});
     let headers = HeaderMap::new();
-    let features = extract_route_features(&req, &headers, "openai", "k1", "smart");
+    let features = extract_route_features(None, &req, &headers, "k1", "smart");
     let oai = InboundProtocol::openai_chat();
     let (cands, decision) = resolve_route_candidates(
         &shared,
@@ -782,8 +782,8 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
         err1["error"]["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("router-core"),
-        "expected router-core guidance: {err1}"
+            .contains("router"),
+        "expected router slot guidance: {err1}"
     );
 
     // 2. With Slot::Router returning an anthropic candidate but Slot::Protocol inactive -> 503 protocol_plugin_required.
@@ -842,7 +842,7 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
         err2["error"]["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("protocol-bridge"),
-        "expected protocol-bridge guidance: {err2}"
+            .contains("protocol"),
+        "expected protocol slot guidance: {err2}"
     );
 }

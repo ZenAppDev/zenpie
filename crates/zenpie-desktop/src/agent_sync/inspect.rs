@@ -195,13 +195,43 @@ fn inspect_private_mcp_from_toml(raw: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// 从 `Slot::Agent#detect()` 返回 JSON 中提取 `private_mcp_servers`（缺省字段返回 `None` 以触发兼容回退）。
+pub fn parse_detect_private_mcp_servers(detect_result: &Value) -> Option<Vec<String>> {
+    let arr = detect_result.get("private_mcp_servers")?.as_array()?;
+    let mut names: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    names.sort();
+    names.dedup();
+    Some(names)
+}
+
 /// 探测当前用户主目录下指定 Agent 的私有配置状态（规则、MCP、Skills）。
 pub fn inspect_agent_private_state(plugins_dir: &Path, plugin_id: &str) -> AgentPrivateState {
+    inspect_agent_private_state_with_detect(plugins_dir, plugin_id, None)
+}
+
+/// 探测当前用户主目录下指定 Agent 的私有配置状态，优先使用 `detect()` 返回的 `private_mcp_servers`。
+pub fn inspect_agent_private_state_with_detect(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    detect_private_mcp: Option<&[String]>,
+) -> AgentPrivateState {
     let Some(home) = zenpie_x::dirs::home_dir() else {
         return AgentPrivateState::default();
     };
     let os_config = default_os_config_dir(&home);
-    inspect_agent_private_state_in_dirs(plugins_dir, plugin_id, &home, &os_config)
+    inspect_agent_private_state_in_dirs_with_detect(
+        plugins_dir,
+        plugin_id,
+        &home,
+        &os_config,
+        detect_private_mcp,
+    )
 }
 
 /// 在指定沙箱 `home` / `os_config_dir` 中只读探测 Agent 私有与受管配置（单测与 E2E 共用）。
@@ -211,9 +241,27 @@ pub fn inspect_agent_private_state_in_dirs(
     home: &Path,
     os_config_dir: &Path,
 ) -> AgentPrivateState {
+    inspect_agent_private_state_in_dirs_with_detect(
+        plugins_dir,
+        plugin_id,
+        home,
+        os_config_dir,
+        None,
+    )
+}
+
+/// 在指定沙箱目录中只读探测 Agent 私有配置，若 `detect_private_mcp` 为 `Some` 则直接使用插件自报 MCP 列表。
+pub fn inspect_agent_private_state_in_dirs_with_detect(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    home: &Path,
+    os_config_dir: &Path,
+    detect_private_mcp: Option<&[String]>,
+) -> AgentPrivateState {
     let paths = parse_manifest_agent_paths(plugins_dir, plugin_id);
     let mut state = AgentPrivateState::default();
     let mut private_mcps = BTreeSet::new();
+    let skip_mcp_guessing = detect_private_mcp.is_some();
 
     for virt in &paths {
         if virt.starts_with("$WORKSPACE/") {
@@ -271,12 +319,14 @@ pub fn inspect_agent_private_state_in_dirs(
             }
             continue;
         }
-        if (virt.ends_with(".json") || virt.ends_with(".jsonc"))
+        if !skip_mcp_guessing
+            && (virt.ends_with(".json") || virt.ends_with(".jsonc"))
             && let Some(real) = resolve_global_virtual_path(virt, home, os_config_dir)
             && let Ok(raw) = std::fs::read_to_string(&real)
         {
             inspect_private_mcp_from_jsonc(&raw, &mut private_mcps);
-        } else if virt.ends_with(".toml")
+        } else if !skip_mcp_guessing
+            && virt.ends_with(".toml")
             && let Some(real) = resolve_global_virtual_path(virt, home, os_config_dir)
             && let Ok(raw) = std::fs::read_to_string(&real)
         {
@@ -284,7 +334,17 @@ pub fn inspect_agent_private_state_in_dirs(
         }
     }
 
-    state.private_mcp_names = private_mcps.into_iter().collect();
+    state.private_mcp_names = if let Some(servers) = detect_private_mcp {
+        let dedup: BTreeSet<String> = servers
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        dedup.into_iter().collect()
+    } else {
+        private_mcps.into_iter().collect()
+    };
     state.private_skill_names.sort();
     state.managed_skill_names.sort();
     state

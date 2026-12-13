@@ -9,6 +9,209 @@ use zenpie_agent::LocalHost;
 use super::Update;
 use super::views::{build_plugin_action_call, fetch_plugin_ui, push_runtime_views};
 use crate::client::AdminClient;
+use crate::hub::{CustomProviderPresetsMeta, parse_custom_provider_presets};
+use crate::matrix::catalog::McpCuratedCatalogMeta;
+use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
+use crate::ui::protocol::{
+    ProtocolCatalogMeta, ProtocolSnippetsMeta, parse_protocol_catalog_meta,
+    parse_protocol_snippets_meta,
+};
+
+fn parse_action_meta<T: serde::de::DeserializeOwned + Default>(value: &serde_json::Value) -> T {
+    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+        return T::default();
+    }
+    let root = value.get("data").unwrap_or(value);
+    serde_json::from_value(root.clone()).unwrap_or_default()
+}
+
+pub(super) async fn invoke_plugin_action_any(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    plugin_id: &str,
+    action_id: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let call = build_plugin_action_call(action_id, payload);
+    let is_local = local_host.is_some_and(|h| h.plugins().iter().any(|p| p.id == plugin_id));
+    if is_local {
+        let host = local_host.expect("checked is_local");
+        match host
+            .ui_call(
+                plugin_id,
+                "invoke-action",
+                serde_json::json!({ "module": "default", "call": call }),
+            )
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(local_err) => admin
+                .plugin_ui_invoke_action(plugin_id, "default", &call)
+                .await
+                .map_err(|_| local_err.to_string()),
+        }
+    } else {
+        match admin
+            .plugin_ui_invoke_action(plugin_id, "default", &call)
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(gw_err) => {
+                if let Some(host) = local_host {
+                    host.ui_call(
+                        plugin_id,
+                        "invoke-action",
+                        serde_json::json!({ "module": "default", "call": call }),
+                    )
+                    .await
+                    .map_err(|_| gw_err.to_string())
+                } else {
+                    Err(gw_err.to_string())
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn fetch_mcp_curated_meta(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    plugin_id: &str,
+) -> McpCuratedCatalogMeta {
+    match invoke_plugin_action_any(
+        admin,
+        local_host,
+        plugin_id,
+        "mcp-curated-meta",
+        serde_json::json!({}),
+    )
+    .await
+    {
+        Ok(val) => parse_action_meta(&val),
+        Err(_) => McpCuratedCatalogMeta::default(),
+    }
+}
+
+pub(super) async fn fetch_skills_curated_meta(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    plugin_id: &str,
+) -> SkillsCuratedCatalogMeta {
+    match invoke_plugin_action_any(
+        admin,
+        local_host,
+        plugin_id,
+        "skills-curated-meta",
+        serde_json::json!({}),
+    )
+    .await
+    {
+        Ok(val) => parse_action_meta(&val),
+        Err(_) => SkillsCuratedCatalogMeta::default(),
+    }
+}
+
+pub(super) async fn fetch_protocol_meta(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    plugin_id: &str,
+    base_url: &str,
+) -> (Option<ProtocolCatalogMeta>, Option<ProtocolSnippetsMeta>) {
+    let payload = serde_json::json!({ "base_url": base_url });
+    let (cat_res, snip_res) = tokio::join!(
+        invoke_plugin_action_any(
+            admin,
+            local_host,
+            plugin_id,
+            "protocol-catalog",
+            payload.clone(),
+        ),
+        invoke_plugin_action_any(admin, local_host, plugin_id, "protocol-snippets", payload),
+    );
+    let catalog = cat_res.ok().and_then(|v| parse_protocol_catalog_meta(&v));
+    let snippets = snip_res.ok().and_then(|v| parse_protocol_snippets_meta(&v));
+    (catalog, snippets)
+}
+
+pub(super) async fn fetch_custom_provider_presets(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    plugin_id: &str,
+) -> Option<CustomProviderPresetsMeta> {
+    let val = invoke_plugin_action_any(
+        admin,
+        local_host,
+        plugin_id,
+        "list_presets",
+        serde_json::json!({}),
+    )
+    .await
+    .ok()?;
+    Some(parse_custom_provider_presets(&val))
+}
+
+pub(super) fn spawn_load_mcp_curated_meta(
+    admin: AdminClient,
+    local_host: Option<Arc<LocalHost>>,
+    tx: UnboundedSender<Update>,
+    plugin_id: String,
+) {
+    tokio::spawn(async move {
+        let meta = fetch_mcp_curated_meta(&admin, local_host.as_deref(), &plugin_id).await;
+        let _ = tx.send(Update::McpCuratedMeta {
+            plugin_id: Some(plugin_id),
+            meta,
+        });
+    });
+}
+
+pub(super) fn spawn_load_skills_curated_meta(
+    admin: AdminClient,
+    local_host: Option<Arc<LocalHost>>,
+    tx: UnboundedSender<Update>,
+    plugin_id: String,
+) {
+    tokio::spawn(async move {
+        let meta = fetch_skills_curated_meta(&admin, local_host.as_deref(), &plugin_id).await;
+        let _ = tx.send(Update::SkillsCuratedMeta {
+            plugin_id: Some(plugin_id),
+            meta,
+        });
+    });
+}
+
+pub(super) fn spawn_load_protocol_meta(
+    admin: AdminClient,
+    local_host: Option<Arc<LocalHost>>,
+    tx: UnboundedSender<Update>,
+    plugin_id: String,
+    base_url: String,
+) {
+    tokio::spawn(async move {
+        let (catalog, snippets) =
+            fetch_protocol_meta(&admin, local_host.as_deref(), &plugin_id, &base_url).await;
+        let _ = tx.send(Update::ProtocolMeta {
+            plugin_id: Some(plugin_id),
+            catalog,
+            snippets,
+        });
+    });
+}
+
+pub(super) fn spawn_load_custom_provider_presets(
+    admin: AdminClient,
+    local_host: Option<Arc<LocalHost>>,
+    tx: UnboundedSender<Update>,
+    plugin_id: String,
+) {
+    tokio::spawn(async move {
+        let meta = fetch_custom_provider_presets(&admin, local_host.as_deref(), &plugin_id).await;
+        let _ = tx.send(Update::CustomProviderPresets {
+            plugin_id: Some(plugin_id),
+            meta,
+        });
+    });
+}
 
 /// 并发拉取插件的 `PluginUiDescribe`、`StatusView` 与最新 `keypools`（确保打开任意插件抽屉时密钥与表单即时同步）。
 pub(super) fn spawn_load_plugin_ui(
@@ -57,47 +260,14 @@ pub(super) fn spawn_invoke_plugin_action(
         action_id: Some(action_id.clone()),
     });
     tokio::spawn(async move {
-        let call = build_plugin_action_call(&action_id, payload);
-        let is_local = local_host
-            .as_deref()
-            .is_some_and(|h| h.plugins().iter().any(|p| p.id == plugin_id));
-        let invoke_res: Result<serde_json::Value, String> = if is_local {
-            let host = local_host.as_deref().expect("checked is_local");
-            match host
-                .ui_call(
-                    &plugin_id,
-                    "invoke-action",
-                    serde_json::json!({ "module": "default", "call": call }),
-                )
-                .await
-            {
-                Ok(v) => Ok(v),
-                Err(local_err) => admin
-                    .plugin_ui_invoke_action(&plugin_id, "default", &call)
-                    .await
-                    .map_err(|_| local_err.to_string()),
-            }
-        } else {
-            match admin
-                .plugin_ui_invoke_action(&plugin_id, "default", &call)
-                .await
-            {
-                Ok(v) => Ok(v),
-                Err(gw_err) => {
-                    if let Some(host) = local_host.as_deref() {
-                        host.ui_call(
-                            &plugin_id,
-                            "invoke-action",
-                            serde_json::json!({ "module": "default", "call": call }),
-                        )
-                        .await
-                        .map_err(|_| gw_err.to_string())
-                    } else {
-                        Err(gw_err.to_string())
-                    }
-                }
-            }
-        };
+        let invoke_res = invoke_plugin_action_any(
+            &admin,
+            local_host.as_deref(),
+            &plugin_id,
+            &action_id,
+            payload,
+        )
+        .await;
         match invoke_res {
             Ok(res) => {
                 let msg = res

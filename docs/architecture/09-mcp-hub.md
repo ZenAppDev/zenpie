@@ -1,6 +1,6 @@
 # ZenPie MCP 服务中枢（`mcp-hub`）与 `Slot::Tools` 动态反射架构规范
 
-> 定位：记录核心组件 `mcp` 槽位（官方插件 `core/mcp-hub`）、通用工具槽位 `Slot::Tools` 动态反射、受控临时媒体缓存/零拷贝视频流代理，以及 `zenpie serve` 薄宿主安全原语的职责边界（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)）。
+> 定位：记录核心组件 `mcp` 槽位（官方插件 `core/mcp-hub`）、通用工具槽位 `Slot::Tools` 动态反射、受控临时媒体缓存/零拷贝视频流代理，以及 `zenpie serve` 薄宿主安全原语的职责边界（[ADR-0023](../adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](../adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。
 > 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[07-websearch.md](07-websearch.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[10-skills-hub.md](10-skills-hub.md)。
 
 ---
@@ -9,9 +9,9 @@
 
 - **零预装 MCP 服务**：无论是 `zenpie-core` 默认配置、`zenpie-gateway` 运行态还是 `mcp-hub` / 桌面端首次启动，均保持 **0 个预安装 MCP 服务**（不预置 `context7` 或任何第三方服务）；发现黄页仅为只读浏览目录，只有用户显式确认添加或粘贴导入后才会写入受管配置。
 - **纯插件 `mcp-hub` + `Slot::Tools` 动态反射 + 薄宿主原语**：
-  - 远程 Streamable HTTP、回环 IP 明文 HTTP 与本机 stdio MCP 协议握手（`initialize` / `notifications/initialized` / 目标调用）、远程服务器工具汇聚、4 源只读发现黄页、粘贴导入解析（`parse_mcp_import`）与 `ui-decl 1.1` 表单定义（`add_mcp_server` / `edit_mcp_server` / `paste_mcp_import` / `prepare_mcp_server`）全部由 `core/mcp-hub` 承载；宿主与桌面端不内置 MCP 协议逻辑、粘贴格式解析或硬编码 MCP 表单（未安装 `mcp-hub` 时仅提示安装插件）。联网搜索、网页抓取、图像/视频生成等实用工具由独立的 `Slot::Tools` 插件承载，经多实例槽位总线 `bus-invoke("provider:<plugin_id>", ...)`（受 `[capabilities].use_slots = ["provider"]` 门禁）按需调用已启用的模型供应商插件。
+  - 远程 Streamable HTTP、回环 IP 明文 HTTP 与本机 stdio MCP 协议握手（`initialize` / `notifications/initialized` / 目标调用）、远程服务器工具汇聚、4 源只读发现黄页与精选目录元数据（`mcp-curated-meta`）、粘贴导入解析（`parse_mcp_import`）、服务查重/归一化与旧版工具组迁移（`mcp-server-check-duplicate` / `mcp-server-list-normalized` / `mcp-server-prepare-upsert` / `mcp-server-prepare-delete` / `mcp-tool-groups-normalize`）、渐进式披露排序检索（`mcp-progressive-meta` / `mcp-progressive-find` / `mcp-progressive-resolve`）与 `ui-decl 1.1` 表单定义全部由 `core/mcp-hub` 承载；宿主负责 `MasterKey` 加密、KeyPool 密钥读写、`HttpPolicy` / `granted_hosts` 复核及已下发工具白名单校验（明文凭据绝不跨 Wasm 边界），未安装 `mcp-hub` 时提供只读直通反射或提示安装插件。联网搜索、网页抓取、图像/视频生成等实用工具由独立的 `Slot::Tools` 插件承载，经多实例槽位总线 `bus-invoke("provider:<plugin_id>", ...)`（受 `[capabilities].use_slots = ["provider"]` 门禁）按需调用已启用的模型供应商插件。
   - `zenpie-gateway` 收集全部活跃 `Slot::Tools` 插件的工具（规范化 ID `tool:<plugin_id>::<name>`），调用 `Slot::Mcp::discover-catalog` 时通过 `ctx.plugin_tools` 注入；未装 `mcp-hub` 时也能在 `/mcp` 独立反射。对外暴露 `GET /api/v1/mcp/tools` 供桌面端渲染。
-  - `/mcp` `tools/list` 与 `tools/call` 支持动态 `load-tool-schema`（按调用方 API Key 权限注入 `available_media_models`，使生图/生视频的 `model` 枚举自动收窄到当前 Key 可用模型），并将 `tool:<plugin_id>::<name>` 直派至所属 `Slot::Tools` 插件（完整经过 API Key 鉴权、Middleware 与 `RequestTrace`）。
+  - `/mcp` `tools/list` 与 `tools/call` 支持动态 `load-tool-schema`（按调用方 API Key 权限注入 `available_media_models`，使生图/生视频的 `model` 枚举自动收窄到当前 Key 可用模型），并将 `tool:<plugin_id>::<name>` 直派至所属 `Slot::Tools` 插件（完整经过 API Key 鉴权、Middleware 与 `RequestTrace`），同时解析并剥离工具返回的 `_meta["zenpie/telemetry"]` 以记录 2 跳供应商用量。
 - **受控临时媒体缓存与零拷贝视频流代理**：
   - 宿主维护 `<cache>/media/` 临时磁盘 LRU（`1h` TTL、`256 MiB` 上限、每次启动清空），暴露 `GET /v1/media/{id}?t=<exp>.<HMAC-SHA256>`（绑定调用方 API Key 并在 Key 吊销后立即返回 `403`、支持 `Range` 分片、强制 `X-Content-Type-Options: nosniff` 与严格 SVG 沙箱 CSP）。
   - 拦截 `Slot::Tools` 返回的 `_meta["zenpie/media_blobs"]`：落盘写入 `<cache>/media/`、剥离原始字节、填充 `_meta["zenpie/files"] = [{url, mime_type, inline}]`，仅在非 SVG 且体积 `<= 5 MiB` 时附带内联 MCP `image` 块。
@@ -23,7 +23,7 @@
 | 已落地能力 | 源码真源 |
 | --- | --- |
 | `Slot::Tools` 运行器（`60s` 超时）与多实例 `provider:<id>` 总线 | [`crates/zenpie-host/src/slot.rs`](../../crates/zenpie-host/src/slot.rs)、[`crates/zenpie-host/src/bus.rs`](../../crates/zenpie-host/src/bus.rs) |
-| `/mcp` 端点、`Slot::Tools` 动态反射、`load-tool-schema`、远程服务器转发与模拟搜索循环 | [`crates/zenpie-gateway/src/gateway/tools_reflect.rs`](../../crates/zenpie-gateway/src/gateway/tools_reflect.rs)、[`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs) |
+| `/mcp` 端点、`Slot::Tools` 动态反射、渐进披露与 2 跳工具遥测 | [`crates/zenpie-gateway/src/gateway/tools_reflect.rs`](../../crates/zenpie-gateway/src/gateway/tools_reflect.rs)、[`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs) |
 | 受控临时媒体缓存（`/v1/media/{id}`）与零拷贝视频流代理（`/v1/videos/{id}/content`） | [`crates/zenpie-gateway/src/gateway/media.rs`](../../crates/zenpie-gateway/src/gateway/media.rs) |
 | HTTP / stdio 服务增删改查、请求头与环境变量 KeyPool 加密、连通性测试委派 | [`crates/zenpie-gateway/src/gateway/mcp_servers.rs`](../../crates/zenpie-gateway/src/gateway/mcp_servers.rs) |
 | 4 源发现黄页插件委派、`HttpPolicy` 二次复核与 `sha256` 确认提交 | [`crates/zenpie-gateway/src/gateway/mcp_registry.rs`](../../crates/zenpie-gateway/src/gateway/mcp_registry.rs)、[`crates/zenpie-api/src/lib.rs`](../../crates/zenpie-api/src/lib.rs) |

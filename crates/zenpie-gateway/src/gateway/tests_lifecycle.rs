@@ -369,6 +369,25 @@ async fn router_core_supports_images_survives_settings_read_and_router_save() {
     opts.ipc = false;
 
     let gw = start(opts).await.expect("start gw");
+    struct NoopRouter;
+    impl zenpie_host::bus::SlotHandler for NoopRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a zenpie_host::bus::CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
+            Box::pin(async move { Ok(b"[]".to_vec()) })
+        }
+    }
+    gw.shared
+        .bus
+        .activate(
+            zenpie_host::Slot::Router,
+            "router-core",
+            std::sync::Arc::new(NoopRouter),
+        )
+        .expect("activate mock router");
     let admin_base = format!("http://{}", gw.admin_addr);
     let settings_url = format!("{admin_base}{}", paths::settings("router-core", "default"));
     let router_url = format!("{admin_base}{}", paths::ROUTER);

@@ -38,14 +38,6 @@ fn network_mode_roundtrip_and_snippets() {
 
     let url = normalize_http_url("127.0.0.1:3625");
     assert_eq!(url, "http://127.0.0.1:3625");
-    assert!(gateway_snippet_code(0, &url).contains("http://127.0.0.1:3625/v1"));
-    assert!(gateway_snippet_code(1, &url).contains("anthropic.Anthropic"));
-    assert!(gateway_snippet_code(2, &url).contains("curl http://127.0.0.1:3625/v1"));
-    assert!(gateway_snippet_code(3, &url).contains("client.responses.create"));
-    assert!(
-        gateway_snippet_code(4, &url)
-            .contains("http://127.0.0.1:3625/v1beta/models/claude-sonnet-4-5:generateContent")
-    );
 }
 
 #[core::prelude::v1::test]

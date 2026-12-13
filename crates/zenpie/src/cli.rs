@@ -106,14 +106,24 @@ pub(crate) enum Command {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum SyncCommand {
-    /// 绑定私有 GitHub 仓库并初始化多设备同步。
+    /// 绑定私有远程仓库并初始化多设备同步（适配任意 `remote-sync` 后端插件）。
     Init {
-        /// 目标私有仓库（推荐 `用户名/仓库名`，也兼容完整 GitHub URL）。
-        remote_url: String,
+        /// 目标私有仓库（如 `用户名/仓库名` 或完整仓库 URL；也可改用 `--url` 或 `--owner` + `--repo`）。
+        #[arg(value_name = "TARGET")]
+        remote_url: Option<String>,
+        /// 远程仓库 URL 或短标识（等价于位置参数 TARGET）。
+        #[arg(long = "url", value_name = "URL")]
+        url: Option<String>,
+        /// 远程仓库所属者 / 命名空间（配合 `--repo` 使用）。
+        #[arg(long)]
+        owner: Option<String>,
+        /// 远程仓库名称（配合 `--owner` 使用）。
+        #[arg(long)]
+        repo: Option<String>,
         /// 同步分支（默认 `main`）。
         #[arg(long, default_value = "main")]
         branch: String,
-        /// GitHub 上传 Token（PAT，保存于 `.zenpie/data/sync-git.token`，0600 文件）。
+        /// 远程仓库访问令牌 / PAT（保存于 `.zenpie/data/sync-git.token`，0600 文件）。
         #[arg(long, env = "ZENPIE_SYNC_GIT_TOKEN")]
         token: Option<String>,
         /// 端到端加密同步已保存的密钥。
@@ -126,7 +136,7 @@ pub(crate) enum SyncCommand {
         #[arg(long)]
         device_name: Option<String>,
     },
-    /// 测试当前配置的私有仓库与上传 Token 连通性。
+    /// 测试当前配置的私有仓库与访问令牌连通性。
     Test,
     /// 查看同步状态、配置差异与配置冲突。
     Status {
@@ -142,9 +152,9 @@ pub(crate) enum SyncCommand {
         #[arg(long)]
         apply: bool,
     },
-    /// 导出本地配置并推送到远程 Git 仓库。
+    /// 导出本地配置并推送到远程仓库。
     Push {
-        /// 自定义 Git 提交说明。
+        /// 自定义同步提交说明。
         #[arg(short = 'm', long)]
         message: Option<String>,
     },
@@ -805,16 +815,27 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
     match command {
         SyncCommand::Init {
             remote_url,
+            url,
+            owner,
+            repo,
             branch,
             token,
             enable_secrets,
             sync_key,
             device_name,
         } => {
+            let eff_url = url.or(remote_url).unwrap_or_default().trim().to_string();
+            let eff_owner = owner.unwrap_or_default().trim().to_string();
+            let eff_repo = repo.unwrap_or_default().trim().to_string();
+            if eff_url.is_empty() && (eff_owner.is_empty() || eff_repo.is_empty()) {
+                return fail("请提供目标仓库（位置参数 / --url，或同时传入 --owner 与 --repo）");
+            }
             let generate = enable_secrets && sync_key.is_none();
             let cfg = zenpie_api::SyncConfigDto {
                 enabled: true,
-                remote_url,
+                remote_url: eff_url,
+                github_owner: eff_owner,
+                github_repo: eff_repo,
                 branch,
                 device_name: device_name.unwrap_or_default(),
                 sync_secrets: enable_secrets,
@@ -883,5 +904,59 @@ mod tests {
         let rt = runtime();
         let sum = rt.block_on(async { 2usize + 2 });
         assert_eq!(sum, 4);
+    }
+
+    #[test]
+    fn sync_init_accepts_positional_url_and_owner_repo_flags() {
+        use clap::Parser;
+
+        use crate::Cli;
+
+        let c1 = Cli::try_parse_from(["zenpie", "sync", "init", "alice/cfg", "--token", "t1"])
+            .expect("positional target");
+        assert!(matches!(
+            c1.command,
+            Some(Command::Sync {
+                command: SyncCommand::Init {
+                    remote_url: Some(ref r),
+                    url: None,
+                    ..
+                }
+            }) if r == "alice/cfg"
+        ));
+
+        let c2 = Cli::try_parse_from([
+            "zenpie", "sync", "init", "--owner", "alice", "--repo", "cfg", "--branch", "dev",
+            "--token", "t2",
+        ])
+        .expect("owner+repo flags");
+        assert!(matches!(
+            c2.command,
+            Some(Command::Sync {
+                command: SyncCommand::Init {
+                    owner: Some(ref o),
+                    repo: Some(ref r),
+                    ..
+                }
+            }) if o == "alice" && r == "cfg"
+        ));
+
+        let c3 = Cli::try_parse_from([
+            "zenpie",
+            "sync",
+            "init",
+            "--url",
+            "https://git.example.com/alice/cfg.git",
+        ])
+        .expect("--url flag");
+        assert!(matches!(
+            c3.command,
+            Some(Command::Sync {
+                command: SyncCommand::Init {
+                    url: Some(ref u),
+                    ..
+                }
+            }) if u == "https://git.example.com/alice/cfg.git"
+        ));
     }
 }

@@ -351,11 +351,13 @@ async fn put_settings(
             "设置必须是 JSON 对象",
         ));
     }
-    let is_active_router = s
-        .bus
-        .active(zenpie_host::Slot::Router)
-        .is_some_and(|r| r.plugin_id == id)
-        || id == "router-core";
+    let is_active_router = match s.bus.active(zenpie_host::Slot::Router) {
+        Some(r) => r.plugin_id == id,
+        None => s
+            .plugin_infos()
+            .into_iter()
+            .any(|info| info.id == id && info.slots.iter().any(|sl| sl.slot == "router")),
+    };
     s.mutate_config("plugin.settings", |cfg| {
         if module == "default"
             && is_active_router

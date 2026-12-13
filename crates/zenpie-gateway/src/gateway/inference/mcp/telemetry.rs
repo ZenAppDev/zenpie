@@ -1,4 +1,4 @@
-//! Structured execution telemetry extraction for `Slot::Tools` MCP tool calls (e.g. `tools-media-gen`).
+//! Structured execution telemetry extraction for `Slot::Tools` MCP tool calls.
 //!
 //! `Slot::Tools` plugins may attach an internal `_meta["zenpie/telemetry"]` object reporting which
 //! upstream provider plugin, model, API protocol, HTTP status, finish reason, and optional token

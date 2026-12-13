@@ -136,11 +136,9 @@ pub(super) async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: boo
         Ok(outcome) => {
             if !outcome.applied.is_empty() {
                 if let Some(host) = ctx.local_host.as_deref() {
-                    let _ = ctx.tx.send(Update::Agents(live_agent_rows(
-                        host,
-                        &ctx.config_dir,
-                        &ctx.data_dir,
-                    )));
+                    let _ = ctx.tx.send(Update::Agents(
+                        live_agent_rows(host, &ctx.config_dir, &ctx.data_dir).await,
+                    ));
                 }
                 push_plugins_local(&ctx.plugins, false, &ctx.tx).await;
                 if let Ok(s) = snapshot(&ctx.admin, ctx.local_host.as_deref(), &ctx.matrix).await {

@@ -1,202 +1,134 @@
-//! 技能库「市场」6 大主题分类、精选中文简介富化与多技能同仓库（`owner/repo`）聚合模型。
+//! 技能库「市场」动态主题分类、精选中文简介富化（消费 `skills-curated-meta`）与多技能同仓库聚合模型。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
+use serde::Deserialize;
 use zenpie_agent::skills_discovery as skills;
 
-/// 技能黄页 6 个主题分类标签（与 `#65` `catalogs/skills-curated.json` 对齐）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SkillTopic {
-    /// 全部主题。
-    #[default]
-    All,
-    /// Rust 与系统（`"rust"`）。
-    Rust,
-    /// 前端与界面（`"frontend"`）。
-    Frontend,
-    /// 代码审查（`"review"`）。
-    Review,
-    /// 测试自动化（`"testing"`）。
-    Testing,
-    /// 文档写作（`"writing"`）。
-    Writing,
+const DEFAULT_FALLBACK_SUMMARY_TEMPLATE: &str =
+    "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 AI 工具）";
+
+/// 单个技能主题标签描述（由 `Slot::Skills` 插件 `skills-curated-meta` 下发）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SkillTopicMeta {
+    pub code: String,
+    pub label: String,
 }
 
-impl SkillTopic {
-    /// 全部 6 个主题标签。
-    pub const ALL: [Self; 6] = [
-        Self::All,
-        Self::Rust,
-        Self::Frontend,
-        Self::Review,
-        Self::Testing,
-        Self::Writing,
-    ];
+/// 主题关键词推断规则条目。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct SkillTopicRule {
+    pub topic: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+}
 
-    /// 界面展示名称。
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::Rust => "Rust 与系统",
-            Self::Frontend => "前端与界面",
-            Self::Review => "代码审查",
-            Self::Testing => "测试自动化",
-            Self::Writing => "文档写作",
+/// 主题推断规则集合。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct SkillTopicRules {
+    #[serde(default)]
+    pub default_topic: String,
+    #[serde(default)]
+    pub rules: Vec<SkillTopicRule>,
+}
+
+/// 精选技能条目元数据（由 `skills-curated-meta` 下发）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct CuratedSkillMeta {
+    pub repository: String,
+    pub skill_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub summary_zh: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+}
+
+/// 活跃 `Slot::Skills` 插件返回的精选技能目录元数据缓存（无插件时降级为最小中性空列表）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SkillsCuratedCatalogMeta {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub topics: Vec<SkillTopicMeta>,
+    #[serde(default)]
+    pub topic_rules: SkillTopicRules,
+    #[serde(default = "default_fallback_summary_template")]
+    pub fallback_summary_template: String,
+    #[serde(default)]
+    pub entries: Vec<CuratedSkillMeta>,
+}
+
+fn default_fallback_summary_template() -> String {
+    DEFAULT_FALLBACK_SUMMARY_TEMPLATE.to_string()
+}
+
+static NEUTRAL_SKILL_TOPICS: LazyLock<Vec<SkillTopicMeta>> = LazyLock::new(|| {
+    vec![SkillTopicMeta {
+        code: "all".to_string(),
+        label: "全部".to_string(),
+    }]
+});
+
+impl Default for SkillsCuratedCatalogMeta {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            topics: NEUTRAL_SKILL_TOPICS.clone(),
+            topic_rules: SkillTopicRules::default(),
+            fallback_summary_template: default_fallback_summary_template(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl SkillsCuratedCatalogMeta {
+    /// 可用主题标签列表（缺省回退至最小「全部」）。
+    pub fn topics_or_default(&self) -> &[SkillTopicMeta] {
+        if self.topics.is_empty() {
+            NEUTRAL_SKILL_TOPICS.as_slice()
+        } else {
+            &self.topics
         }
     }
 
-    /// 主题代码。
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Rust => "rust",
-            Self::Frontend => "frontend",
-            Self::Review => "review",
-            Self::Testing => "testing",
-            Self::Writing => "writing",
+    /// 解析主题展示名（未命中时回退至原代码或「通用技能」）。
+    pub fn topic_label(&self, code: &str) -> String {
+        let trimmed = code.trim();
+        if let Some(found) = self
+            .topics_or_default()
+            .iter()
+            .find(|t| t.code.eq_ignore_ascii_case(trimmed))
+        {
+            return found.label.clone();
         }
-    }
-
-    /// 解析主题代码字符串。
-    pub fn parse_code(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "all" => Some(Self::All),
-            "rust" => Some(Self::Rust),
-            "frontend" => Some(Self::Frontend),
-            "review" => Some(Self::Review),
-            "testing" => Some(Self::Testing),
-            "writing" => Some(Self::Writing),
-            _ => None,
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+            "通用技能".to_string()
+        } else {
+            trimmed.to_string()
         }
     }
 }
 
-struct KnownCuratedSkillMeta {
-    repo: &'static str,
-    skill_id: &'static str,
-    topic: SkillTopic,
-    summary_zh: &'static str,
-}
-
-const KNOWN_CURATED_SKILLS: &[KnownCuratedSkillMeta] = &[
-    KnownCuratedSkillMeta {
-        repo: "leonardomso/rust-skills",
-        skill_id: "rust-skills",
-        topic: SkillTopic::Rust,
-        summary_zh: "编写地道、安全、高性能的 Rust 代码，避开多余 clone 与 unwrap 陷阱",
-    },
-    KnownCuratedSkillMeta {
-        repo: "actionbook/rust-skills",
-        skill_id: "m01-ownership",
-        topic: SkillTopic::Rust,
-        summary_zh: "系统化排查借用检查报错，从数据流设计根治所有权与生命周期问题",
-    },
-    KnownCuratedSkillMeta {
-        repo: "actionbook/rust-skills",
-        skill_id: "m06-error-handling",
-        topic: SkillTopic::Rust,
-        summary_zh: "规范库与应用的错误类型设计、上下文传播与可恢复错误处理",
-    },
-    KnownCuratedSkillMeta {
-        repo: "actionbook/rust-skills",
-        skill_id: "m07-concurrency",
-        topic: SkillTopic::Rust,
-        summary_zh: "安全设计 Rust 多线程与异步任务，避免死锁、竞态与跨 await 持锁",
-    },
-    KnownCuratedSkillMeta {
-        repo: "anthropics/skills",
-        skill_id: "frontend-design",
-        topic: SkillTopic::Frontend,
-        summary_zh: "打造高完成度的网页与界面设计，注重排版层次、色彩克制与动效细节",
-    },
-    KnownCuratedSkillMeta {
-        repo: "vercel-labs/agent-skills",
-        skill_id: "react-best-practices",
-        topic: SkillTopic::Frontend,
-        summary_zh: "遵循现代 React 与 Next.js 性能规范，消除冗余渲染与数据瀑布",
-    },
-    KnownCuratedSkillMeta {
-        repo: "vercel-labs/agent-skills",
-        skill_id: "web-design-guidelines",
-        topic: SkillTopic::Frontend,
-        summary_zh: "全面巡检页面交互细节、键盘可访问性、表单体验与响应式布局",
-    },
-    KnownCuratedSkillMeta {
-        repo: "vercel-labs/agent-skills",
-        skill_id: "composition-patterns",
-        topic: SkillTopic::Frontend,
-        summary_zh: "用组合式组件取代膨胀的布尔属性，保持复杂界面结构清晰易维护",
-    },
-    KnownCuratedSkillMeta {
-        repo: "obra/superpowers",
-        skill_id: "requesting-code-review",
-        topic: SkillTopic::Review,
-        summary_zh: "合并前系统自查改动范围、风险点与边界条件，提炼清晰的评审上下文",
-    },
-    KnownCuratedSkillMeta {
-        repo: "obra/superpowers",
-        skill_id: "receiving-code-review",
-        topic: SkillTopic::Review,
-        summary_zh: "理性核实评审意见并逐项验证技术依据，避免盲改或遗漏根因",
-    },
-    KnownCuratedSkillMeta {
-        repo: "obra/superpowers",
-        skill_id: "systematic-debugging",
-        topic: SkillTopic::Review,
-        summary_zh: "先定位根因再动手修改，用最小复现与假设验证终结反复试错",
-    },
-    KnownCuratedSkillMeta {
-        repo: "actionbook/rust-skills",
-        skill_id: "coding-guidelines",
-        topic: SkillTopic::Review,
-        summary_zh: "按 Rust 社区工程规范审视模块边界、可见性、命名与 API 契约",
-    },
-    KnownCuratedSkillMeta {
-        repo: "anthropics/skills",
-        skill_id: "webapp-testing",
-        topic: SkillTopic::Testing,
-        summary_zh: "用 Playwright 自动启动本地页面、驱动交互并截图验证前端行为",
-    },
-    KnownCuratedSkillMeta {
-        repo: "obra/superpowers",
-        skill_id: "test-driven-development",
-        topic: SkillTopic::Testing,
-        summary_zh: "严格按先写失败测试、再实现功能、最后重构的节奏保证回归覆盖",
-    },
-    KnownCuratedSkillMeta {
-        repo: "obra/superpowers",
-        skill_id: "verification-before-completion",
-        topic: SkillTopic::Testing,
-        summary_zh: "交付前用真实命令输出核验每项结论，杜绝未经实测的乐观假设",
-    },
-    KnownCuratedSkillMeta {
-        repo: "anthropics/skills",
-        skill_id: "doc-coauthoring",
-        topic: SkillTopic::Writing,
-        summary_zh: "分阶段梳理背景、起草方案并反复打磨技术文档、PRD 与决策记录",
-    },
-    KnownCuratedSkillMeta {
-        repo: "vercel-labs/agent-skills",
-        skill_id: "writing-guidelines",
-        topic: SkillTopic::Writing,
-        summary_zh: "用直白简洁的句式写说明文档与界面文案，去掉空话与晦涩黑话",
-    },
-    KnownCuratedSkillMeta {
-        repo: "obra/superpowers",
-        skill_id: "writing-plans",
-        topic: SkillTopic::Writing,
-        summary_zh: "将复杂需求拆成可执行的小步骤、清晰文件边界与可验证验收标准",
-    },
-];
-
-/// 导出内置官方精选技能列表（供技能市场首屏零空白直接渲染，及空查询回退兜底）。
-pub fn default_curated_skill_hits() -> Vec<skills::SearchHit> {
-    KNOWN_CURATED_SKILLS
+/// 从 `skills-curated-meta` 导出的精选条目列表生成默认命中项（无插件元数据时返回空列表）。
+pub fn default_curated_skill_hits(meta: &SkillsCuratedCatalogMeta) -> Vec<skills::SearchHit> {
+    meta.entries
         .iter()
         .map(|k| skills::SearchHit {
-            name: k.skill_id.to_string(),
-            repository: k.repo.to_string(),
-            skill_id: k.skill_id.to_string(),
+            name: if k.name.trim().is_empty() {
+                k.skill_id.clone()
+            } else {
+                k.name.clone()
+            },
+            repository: k.repository.clone(),
+            skill_id: k.skill_id.clone(),
         })
         .collect()
 }
@@ -210,8 +142,10 @@ pub struct SkillCatalogEntry {
     pub skill_id: String,
     /// 展示名称。
     pub name: String,
-    /// 所属主题。
-    pub topic: SkillTopic,
+    /// 所属主题代码。
+    pub topic_code: String,
+    /// 所属主题中文展示名。
+    pub topic_label: String,
     /// 平实中文简介。
     pub summary_zh: String,
     /// 是否属于官方精选推荐。
@@ -234,58 +168,38 @@ pub enum SkillDirectoryCard {
     },
 }
 
-fn infer_skill_topic(repo: &str, skill_id: &str, name: &str) -> SkillTopic {
+fn infer_skill_topic(
+    meta: &SkillsCuratedCatalogMeta,
+    repo: &str,
+    skill_id: &str,
+    name: &str,
+) -> String {
     let hay = format!(
         "{} {} {}",
         repo.to_lowercase(),
         skill_id.to_lowercase(),
         name.to_lowercase()
     );
-    if ["rust", "cargo", "tokio", "ownership", "system", "cpp", "go"]
-        .iter()
-        .any(|k| hay.contains(k))
-    {
-        SkillTopic::Rust
-    } else if [
-        "react",
-        "next",
-        "vue",
-        "frontend",
-        "css",
-        "tailwind",
-        "ui",
-        "design",
-        "web-design",
-    ]
-    .iter()
-    .any(|k| hay.contains(k))
-    {
-        SkillTopic::Frontend
-    } else if [
-        "test",
-        "tdd",
-        "playwright",
-        "vitest",
-        "jest",
-        "qa",
-        "verification",
-    ]
-    .iter()
-    .any(|k| hay.contains(k))
-    {
-        SkillTopic::Testing
-    } else if ["doc", "writ", "plan", "readme", "rfc", "spec", "markdown"]
-        .iter()
-        .any(|k| hay.contains(k))
-    {
-        SkillTopic::Writing
+    for rule in &meta.topic_rules.rules {
+        if rule
+            .keywords
+            .iter()
+            .any(|k| !k.is_empty() && hay.contains(&k.to_ascii_lowercase()))
+        {
+            return rule.topic.clone();
+        }
+    }
+    let fallback = meta.topic_rules.default_topic.trim();
+    if fallback.is_empty() {
+        "all".to_string()
     } else {
-        SkillTopic::Review
+        fallback.to_string()
     }
 }
 
-/// 将 `skills-hub` 返回的 [`skills::SearchHit`] 富化为带主题分类与平实中文简介的目录项。
+/// 将 `Slot::Skills` 返回的 [`skills::SearchHit`] 富化为带主题分类与平实中文简介的目录项。
 pub fn enrich_skill_hit(
+    meta: &SkillsCuratedCatalogMeta,
     hit: &skills::SearchHit,
     explicit_topic: Option<&str>,
     explicit_summary: Option<&str>,
@@ -293,23 +207,44 @@ pub fn enrich_skill_hit(
 ) -> SkillCatalogEntry {
     let repo_trim = hit.repository.trim();
     let id_trim = hit.skill_id.trim();
-    let known = KNOWN_CURATED_SKILLS.iter().find(|k| {
-        k.repo.eq_ignore_ascii_case(repo_trim) && k.skill_id.eq_ignore_ascii_case(id_trim)
+    let known = meta.entries.iter().find(|k| {
+        k.repository.eq_ignore_ascii_case(repo_trim) && k.skill_id.eq_ignore_ascii_case(id_trim)
     });
 
-    let topic = explicit_topic
-        .and_then(SkillTopic::parse_code)
-        .filter(|t| *t != SkillTopic::All)
-        .or_else(|| known.map(|k| k.topic))
-        .unwrap_or_else(|| infer_skill_topic(repo_trim, id_trim, &hit.name));
+    let known_topic = known.and_then(|k| {
+        let t = if k.topic.trim().is_empty() {
+            k.category.trim()
+        } else {
+            k.topic.trim()
+        };
+        (!t.is_empty() && !t.eq_ignore_ascii_case("all")).then(|| t.to_ascii_lowercase())
+    });
+
+    let topic_code = explicit_topic
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all")
+        .or(known_topic)
+        .unwrap_or_else(|| infer_skill_topic(meta, repo_trim, id_trim, &hit.name));
+
+    let topic_label = meta.topic_label(&topic_code);
 
     let summary_zh = explicit_summary
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| known.map(|k| k.summary_zh.to_string()))
+        .or_else(|| {
+            known
+                .map(|k| k.summary_zh.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| {
-            format!("来自 {repo_trim} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 AI 工具）")
+            let tpl = if meta.fallback_summary_template.trim().is_empty() {
+                DEFAULT_FALLBACK_SUMMARY_TEMPLATE
+            } else {
+                meta.fallback_summary_template.as_str()
+            };
+            tpl.replace("{repository}", repo_trim)
         });
 
     let installed = installed_ids
@@ -320,7 +255,8 @@ pub fn enrich_skill_hit(
         repository: repo_trim.to_string(),
         skill_id: id_trim.to_string(),
         name: skills::review_text(hit.name.trim()),
-        topic,
+        topic_code,
+        topic_label,
         summary_zh,
         is_curated: known.is_some(),
         installed,
@@ -330,9 +266,11 @@ pub fn enrich_skill_hit(
 /// 按主题与搜索词过滤技能目录，并将同一 `owner/repo` 下的多个技能折叠为 [`SkillDirectoryCard::RepoGroup`]。
 pub fn filter_and_group_skills(
     entries: &[SkillCatalogEntry],
-    topic: SkillTopic,
+    topic_code: &str,
     query: &str,
 ) -> Vec<SkillDirectoryCard> {
+    let topic_norm = topic_code.trim().to_ascii_lowercase();
+    let filter_by_topic = !topic_norm.is_empty() && topic_norm != "all";
     let tokens: Vec<String> = query
         .split_whitespace()
         .map(str::to_lowercase)
@@ -343,7 +281,7 @@ pub fn filter_and_group_skills(
     let mut by_repo: BTreeMap<String, Vec<SkillCatalogEntry>> = BTreeMap::new();
 
     for entry in entries {
-        if topic != SkillTopic::All && entry.topic != topic {
+        if filter_by_topic && !entry.topic_code.eq_ignore_ascii_case(&topic_norm) {
             continue;
         }
         if !tokens.is_empty() {
@@ -352,7 +290,7 @@ pub fn filter_and_group_skills(
                 entry.name.to_lowercase(),
                 entry.skill_id.to_lowercase(),
                 entry.repository.to_lowercase(),
-                entry.topic.label().to_lowercase(),
+                entry.topic_label.to_lowercase(),
                 entry.summary_zh.to_lowercase()
             );
             if !tokens.iter().all(|t| hay.contains(t)) {
@@ -385,10 +323,54 @@ pub fn filter_and_group_skills(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    fn sample_skills_meta() -> SkillsCuratedCatalogMeta {
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "topics": [
+                {"code": "all", "label": "全部"},
+                {"code": "rust", "label": "Rust 与系统"},
+                {"code": "frontend", "label": "前端与界面"}
+            ],
+            "topic_rules": {
+                "default_topic": "review",
+                "rules": [
+                    {"topic": "rust", "keywords": ["rust", "ownership"]},
+                    {"topic": "frontend", "keywords": ["frontend", "react"]}
+                ]
+            },
+            "fallback_summary_template": "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 AI 工具）",
+            "entries": [
+                {
+                    "repository": "leonardomso/rust-skills",
+                    "skill_id": "rust-skills",
+                    "name": "Rust Best Practices",
+                    "topic": "rust",
+                    "summary_zh": "编写地道、安全、高性能的 Rust 代码"
+                },
+                {
+                    "repository": "actionbook/rust-skills",
+                    "skill_id": "m01-ownership",
+                    "name": "Rust Ownership & Borrowing",
+                    "topic": "rust",
+                    "summary_zh": "系统化排查借用检查报错"
+                }
+            ]
+        }))
+        .expect("sample skills meta")
+    }
 
     #[test]
     fn multi_skill_repo_grouping_collapses_same_owner_repo_and_filters_topics() {
+        let neutral = SkillsCuratedCatalogMeta::default();
+        assert!(default_curated_skill_hits(&neutral).is_empty());
+
+        let meta = sample_skills_meta();
+        assert_eq!(default_curated_skill_hits(&meta).len(), 2);
+
         let installed = BTreeSet::from(["m01-ownership".to_string()]);
         let raw_hits = [
             skills::SearchHit {
@@ -414,10 +396,16 @@ mod tests {
         ];
         let enriched: Vec<SkillCatalogEntry> = raw_hits
             .iter()
-            .map(|h| enrich_skill_hit(h, None, None, &installed))
+            .map(|h| enrich_skill_hit(&meta, h, None, None, &installed))
             .collect();
 
-        let rust_cards = filter_and_group_skills(&enriched, SkillTopic::Rust, "");
+        assert!(enriched[0].is_curated);
+        assert_eq!(enriched[0].summary_zh, "编写地道、安全、高性能的 Rust 代码");
+        assert!(!enriched[3].is_curated);
+        assert_eq!(enriched[3].topic_code, "frontend");
+        assert_eq!(enriched[3].topic_label, "前端与界面");
+
+        let rust_cards = filter_and_group_skills(&enriched, "rust", "");
         assert_eq!(rust_cards.len(), 2);
         assert!(
             matches!(&rust_cards[0], SkillDirectoryCard::Single(s) if s.skill_id == "rust-skills")

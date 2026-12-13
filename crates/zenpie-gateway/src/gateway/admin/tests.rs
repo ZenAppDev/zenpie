@@ -8,9 +8,9 @@ use zenpie_host::wasm::HostKeyPools;
 
 use super::config_routes::{router_from_dto, router_to_dto};
 use super::providers::{
-    ConfiguredQuotaAction, ProviderDescriptor, classify_quota_error, extract_hinted_quota_pool,
-    interpret_quota_value, parse_provider_descriptors, plan_configured_quota_check,
-    provider_quota_pool_configured, redact_quota_json, retain_configured_quota_entry,
+    ConfiguredQuotaAction, ProviderDescriptor, classify_quota_error, interpret_quota_value,
+    parse_provider_descriptors, plan_configured_quota_check, provider_quota_pool_configured,
+    redact_quota_json, retain_configured_quota_entry,
 };
 
 #[test]
@@ -39,7 +39,7 @@ fn quota_error_classification_covers_all_plugin_conventions() {
         ProviderQuotaStatus::Unconfigured
     );
     assert_eq!(
-        classify_quota_error(Some("unauthorized"), "尚未配置 API Key"),
+        classify_quota_error(Some("unconfigured"), "尚未配置 API Key"),
         ProviderQuotaStatus::Unconfigured
     );
     assert_eq!(
@@ -279,7 +279,7 @@ fn router_dto_conversion_preserves_decision_and_candidate_metadata() {
                         "id": "sonnet-default",
                         "description": "Routine development",
                         "supports_images": false,
-                        "plugin": "provider-std",
+                        "plugin": "provider-alpha",
                         "provider": "anthropic",
                         "model": "claude-sonnet-4-5",
                         "protocol": "anthropic"
@@ -291,7 +291,7 @@ fn router_dto_conversion_preserves_decision_and_candidate_metadata() {
                 "strategy": "failover",
                 "candidates": [
                     {
-                        "plugin": "provider-std",
+                        "plugin": "provider-alpha",
                         "provider": "openai",
                         "model": "gpt-4o",
                         "protocol": "openai"
@@ -430,7 +430,7 @@ fn configured_quota_plan_and_retain_surface_dedicated_management_pool_v1_0_2() {
 }
 
 #[test]
-fn legacy_v0_1_0_quota_unconfigured_extracts_dedicated_pool_and_retains_prompt() {
+fn canonical_quota_schema_parses_statuses_quota_pool_and_summary_fields() {
     let key = zenpie_core::crypto::MasterKey::generate().expect("key");
     let mut cfg = GatewayConfig::default();
     cfg.add_pool_key(
@@ -446,8 +446,7 @@ fn legacy_v0_1_0_quota_unconfigured_extracts_dedicated_pool_and_retains_prompt()
     )
     .expect("add builder key");
 
-    // v0.1.0 descriptor has `quota_pool: None`.
-    let legacy_desc = ProviderDescriptor {
+    let desc = ProviderDescriptor {
         id: "zenmux-builder".into(),
         name: "ZenMux Builder Plan".into(),
         pool: "zenmux-builder".into(),
@@ -455,72 +454,87 @@ fn legacy_v0_1_0_quota_unconfigured_extracts_dedicated_pool_and_retains_prompt()
         quota_supported: Some(true),
         quota_pool: None,
         protocols: Vec::new(),
-        supports_custom_instances: None,
+        supports_custom_instances: Some(true),
         default_base_url: None,
         extra_pools: Vec::new(),
     };
-    assert_eq!(
-        plan_configured_quota_check(&cfg, "provider-zenmux", &legacy_desc),
-        ConfiguredQuotaAction::Query
-    );
+    assert_eq!(desc.supports_custom_instances, Some(true));
 
     let pools = HostKeyPools::default();
 
-    // Format 1: backtick-quoted KeyPool name.
-    let entry1 = interpret_quota_value(
+    // 1. Canonical status: "unconfigured" with explicit quota_pool + secret redaction
+    let unconf = interpret_quota_value(
         &pools,
         "provider-zenmux",
-        &legacy_desc,
+        &desc,
         json!({
-            "err": {
-                "code": "invalid-input",
-                "message": "查看额度需要管理 Key（sk-mgmt- 开头），请在 KeyPool `zenmux-management` 中配置"
+            "ok": {
+                "status": "unconfigured",
+                "plan": "zenmux-builder",
+                "quota_pool": "zenmux-management",
+                "message": "请前往管理池 zenmux-management 配置密钥（勿传 sk-raw-secret-1234）"
             }
         }),
-        15,
+        8,
     );
-    assert_eq!(entry1.status, ProviderQuotaStatus::Unconfigured);
-    assert_eq!(entry1.quota_pool.as_deref(), Some("zenmux-management"));
-    assert!(retain_configured_quota_entry(&cfg, &entry1));
+    assert_eq!(unconf.status, ProviderQuotaStatus::Unconfigured);
+    assert_eq!(unconf.quota_pool.as_deref(), Some("zenmux-management"));
+    let unconf_msg = unconf.message.as_deref().unwrap_or("");
+    assert!(!unconf_msg.contains("sk-raw-secret-1234"), "{unconf_msg}");
+    assert!(retain_configured_quota_entry(&cfg, &unconf));
 
-    // Format 2: `<plugin_id>/<pool_name>` notation.
-    let entry2 = interpret_quota_value(
+    // 2. Canonical status: "unsupported" & "error"
+    let unsup = interpret_quota_value(
+        &pools,
+        "provider-minimax",
+        &desc,
+        json!({"ok": {"status": "unsupported", "message": "PAYG Key 不支持套餐窗口"}}),
+        4,
+    );
+    assert_eq!(unsup.status, ProviderQuotaStatus::Unsupported);
+
+    let err_entry = interpret_quota_value(
         &pools,
         "provider-zenmux",
-        &legacy_desc,
+        &desc,
+        json!({"ok": {"status": "error", "message": "上游 502 Bearer tok_err_9988"}}),
+        9,
+    );
+    assert_eq!(err_entry.status, ProviderQuotaStatus::Error);
+    assert!(
+        !err_entry
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("tok_err_9988")
+    );
+
+    // 3. Canonical status: "ok" synthesizing summary window when top-level used/limit/remaining given
+    let ok_entry = interpret_quota_value(
+        &pools,
+        "provider-acme",
+        &desc,
         json!({
-            "err": {
-                "code": "needs-reauth",
-                "message": "sk-mgmt- 开头，加进 KeyPool provider-zenmux/zenmux-management；只用于查额度"
+            "ok": {
+                "status": "ok",
+                "plan": "acme-pro",
+                "label": "Acme Pro",
+                "currency": "USD",
+                "used": 25.0,
+                "limit": 100.0,
+                "remaining": 75.0,
+                "reset_at": "2026-10-18T00:00:00Z"
             }
         }),
-        12,
+        11,
     );
-    assert_eq!(entry2.status, ProviderQuotaStatus::Unconfigured);
-    assert_eq!(entry2.quota_pool.as_deref(), Some("zenmux-management"));
-    assert!(retain_configured_quota_entry(&cfg, &entry2));
-
-    // Generic parser must not mistake key prefixes or stopwords for pool names.
+    assert_eq!(ok_entry.status, ProviderQuotaStatus::Ok);
+    let snap = ok_entry.quota.expect("quota snapshot");
+    assert_eq!(snap.balance, Some(75.0));
+    assert_eq!(snap.windows.len(), 1);
+    assert_eq!(snap.windows[0].usage_percent, Some(25.0));
     assert_eq!(
-        extract_hinted_quota_pool(
-            "provider-acme",
-            "acme-main",
-            "KeyPool is empty; requires sk-mgmt- key"
-        ),
-        None
-    );
-    assert_eq!(
-        extract_hinted_quota_pool(
-            "provider-acme",
-            "acme-main",
-            "请在凭据池「acme-billing」添加查询密钥"
-        )
-        .as_deref(),
-        Some("acme-billing")
-    );
-    // Primary pool itself must not be misidentified as a dedicated extra pool.
-    assert_eq!(
-        extract_hinted_quota_pool("provider-acme", "acme-main", "KeyPool `acme-main` is empty"),
-        None
+        snap.windows[0].resets_at.as_deref(),
+        Some("2026-10-18T00:00:00Z")
     );
 }

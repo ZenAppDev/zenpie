@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
     KeyPoolSpec, PluginState, ProviderCapabilityInfo, ProviderQuotaEntry, ProviderQuotaResponse,
-    ProviderQuotaSnapshot, ProviderQuotaStatus,
+    ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
 };
 use zenpie_core::config::GatewayConfig;
 use zenpie_host::bus::CallContext;
@@ -48,78 +48,66 @@ impl ProviderDescriptor {
         }
     }
 }
-fn parse_extra_pools(raw: Option<&Value>) -> Vec<KeyPoolSpec> {
-    let Some(arr) = raw.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in arr {
-        let Some(pool) = entry
-            .get("pool")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if out
-            .iter()
-            .any(|existing: &KeyPoolSpec| existing.pool == pool)
-        {
-            continue;
-        }
-        let label = entry
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(pool)
-            .to_string();
-        let description = entry
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let purpose = entry
-            .get("purpose")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let optional = entry
-            .get("optional")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let prefixes = entry
-            .get("prefixes")
-            .and_then(Value::as_array)
-            .map(|vals| {
-                vals.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let console_url = entry
-            .get("console_url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        out.push(KeyPoolSpec {
-            pool: pool.to_string(),
-            label,
-            description,
-            purpose,
-            optional,
-            prefixes,
-            console_url,
-        });
-    }
-    out
+
+fn non_empty_trimmed(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn clean_str_vec(raw: Vec<String>) -> Vec<String> {
+    raw.into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn opt_str_field(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+#[derive(Deserialize)]
+struct RawKeyPoolSpec {
+    #[serde(default)]
+    pool: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    purpose: Option<String>,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    prefixes: Vec<String>,
+    #[serde(default)]
+    console_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawProviderDescriptor {
+    #[serde(default)]
+    id: String,
+    #[serde(default, alias = "label")]
+    name: String,
+    #[serde(default)]
+    pool: String,
+    #[serde(default)]
+    auth: Vec<String>,
+    #[serde(default)]
+    quota_supported: Option<bool>,
+    #[serde(default)]
+    quota_pool: Option<String>,
+    #[serde(default)]
+    protocols: Vec<String>,
+    #[serde(default)]
+    supports_custom_instances: Option<bool>,
+    #[serde(default)]
+    default_base_url: Option<String>,
+    #[serde(default)]
+    extra_pools: Vec<RawKeyPoolSpec>,
 }
 
 pub(crate) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
@@ -128,106 +116,52 @@ pub(crate) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor>
     };
     arr.iter()
         .filter_map(|item| {
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            let name = item
-                .get("name")
-                .or_else(|| item.get("label"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&id)
-                .to_string();
-            let pool = item
-                .get("pool")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&id)
-                .to_string();
-            let auth = item
-                .get("auth")
-                .and_then(Value::as_array)
-                .map(|vals| {
-                    vals.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let quota_supported = item.get("quota_supported").and_then(Value::as_bool);
-            let quota_pool = item
-                .get("quota_pool")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let protocols = item
-                .get("protocols")
-                .and_then(Value::as_array)
-                .map(|vals| {
-                    vals.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let supports_custom_instances = item
-                .get("supports_custom_instances")
-                .and_then(Value::as_bool);
-            let default_base_url = item
-                .get("default_base_url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let extra_pools = parse_extra_pools(item.get("extra_pools"));
+            let d: RawProviderDescriptor = serde_json::from_value(item.clone()).ok()?;
+            let id = non_empty_trimmed(Some(d.id))?;
+            let name = non_empty_trimmed(Some(d.name)).unwrap_or_else(|| id.clone());
+            let pool = non_empty_trimmed(Some(d.pool)).unwrap_or_else(|| id.clone());
+            let mut extra_pools = Vec::new();
+            for ep in d.extra_pools {
+                let Some(ep_pool) = non_empty_trimmed(Some(ep.pool)) else {
+                    continue;
+                };
+                if extra_pools
+                    .iter()
+                    .any(|existing: &KeyPoolSpec| existing.pool == ep_pool)
+                {
+                    continue;
+                }
+                let ep_label = non_empty_trimmed(Some(ep.label)).unwrap_or_else(|| ep_pool.clone());
+                extra_pools.push(KeyPoolSpec {
+                    pool: ep_pool,
+                    label: ep_label,
+                    description: non_empty_trimmed(ep.description),
+                    purpose: non_empty_trimmed(ep.purpose),
+                    optional: ep.optional,
+                    prefixes: clean_str_vec(ep.prefixes),
+                    console_url: non_empty_trimmed(ep.console_url),
+                });
+            }
             Some(ProviderDescriptor {
                 id,
                 name,
-                auth,
                 pool,
-                quota_supported,
-                quota_pool,
-                protocols,
-                supports_custom_instances,
-                default_base_url,
+                auth: clean_str_vec(d.auth),
+                quota_supported: d.quota_supported,
+                quota_pool: non_empty_trimmed(d.quota_pool),
+                protocols: clean_str_vec(d.protocols),
+                supports_custom_instances: d.supports_custom_instances,
+                default_base_url: non_empty_trimmed(d.default_base_url),
                 extra_pools,
             })
         })
         .collect()
 }
 
-fn looks_unconfigured_hint(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    msg.contains("未配置")
-        || msg.contains("尚未配置")
-        || msg.contains("尚未添加")
-        || msg.contains("没有可用密钥")
-        || msg.contains("未登录")
-        || msg.contains("尚未登录")
-        || msg.contains("缺少")
-        || lower.contains("not configured")
-        || lower.contains("missing")
-        || lower.contains("no key")
-        || lower.contains("empty pool")
-}
-
-pub(super) fn classify_quota_error(raw_code: Option<&str>, message: &str) -> ProviderQuotaStatus {
+pub(super) fn classify_quota_error(raw_code: Option<&str>, _message: &str) -> ProviderQuotaStatus {
     match raw_code.map(str::trim) {
         Some("unsupported") => ProviderQuotaStatus::Unsupported,
         Some("invalid-input" | "needs-reauth" | "auth-expired" | "not-found" | "unconfigured") => {
-            ProviderQuotaStatus::Unconfigured
-        }
-        Some("unauthorized") if looks_unconfigured_hint(message) => {
             ProviderQuotaStatus::Unconfigured
         }
         _ => ProviderQuotaStatus::Error,
@@ -257,153 +191,36 @@ pub(super) fn redact_quota_json(keypools: &HostKeyPools, value: &mut Value) {
     }
 }
 
-fn is_valid_hinted_pool_name(candidate: &str, plugin_id: &str, provider_id: &str) -> bool {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
-        return false;
+fn synthesize_summary_window(
+    ok_val: &Value,
+    snap: &ProviderQuotaSnapshot,
+) -> Option<ProviderQuotaWindow> {
+    let used = ok_val.get("used").and_then(Value::as_f64);
+    let limit = ok_val.get("limit").and_then(Value::as_f64);
+    let remaining = ok_val.get("remaining").and_then(Value::as_f64);
+    let resets_at =
+        opt_str_field(ok_val, "reset_at").or_else(|| opt_str_field(ok_val, "resets_at"));
+    if used.is_none() && limit.is_none() && remaining.is_none() && resets_at.is_none() {
+        return None;
     }
-    if trimmed == plugin_id || trimmed == provider_id {
-        return false;
-    }
-    let bytes = trimmed.as_bytes();
-    if !bytes[0].is_ascii_alphanumeric() {
-        return false;
-    }
-    if !bytes
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return false;
-    }
-    // Reject API key prefixes (e.g. `sk-mgmt-`) or trailing separators.
-    if trimmed.ends_with('-')
-        || trimmed.ends_with('_')
-        || trimmed.ends_with('.')
-        || trimmed.to_ascii_lowercase().starts_with("sk-")
-    {
-        return false;
-    }
-    true
-}
-
-fn take_pool_ident(s: &str) -> &str {
-    let end = s
-        .bytes()
-        .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
-        .unwrap_or(s.len());
-    &s[..end]
-}
-
-/// Extract a dedicated management/quota KeyPool name mentioned in an `Unconfigured` quota error
-/// message (e.g. `provider-zenmux/zenmux-management` or `` KeyPool `zenmux-management` ``).
-/// Generic across all plugins without hardcoding any plugin IDs.
-pub(super) fn extract_hinted_quota_pool(
-    plugin_id: &str,
-    provider_id: &str,
-    message: &str,
-) -> Option<String> {
-    if !plugin_id.is_empty() {
-        let prefix = format!("{plugin_id}/");
-        let mut search = message;
-        while let Some(pos) = search.find(&prefix) {
-            let after = &search[pos + prefix.len()..];
-            let cand = take_pool_ident(after);
-            if is_valid_hinted_pool_name(cand, plugin_id, provider_id) {
-                return Some(cand.to_string());
-            }
-            search = after;
-        }
-    }
-
-    const KEYWORDS: &[&str] = &[
-        "keypool",
-        "key_pool",
-        "pool",
-        "凭据池",
-        "密钥池",
-        "密钥标识",
-    ];
-    const STOPWORDS: &[&str] = &[
-        "is",
-        "are",
-        "was",
-        "be",
-        "empty",
-        "missing",
-        "not",
-        "no",
-        "for",
-        "of",
-        "in",
-        "to",
-        "with",
-        "has",
-        "have",
-        "need",
-        "needs",
-        "required",
-        "configured",
-        "unconfigured",
-        "key",
-        "keys",
-    ];
-    let lower = message.to_ascii_lowercase();
-    let plugin_prefix = format!("{plugin_id}/");
-    for kw in KEYWORDS {
-        let mut offset = 0;
-        while let Some(rel) = lower[offset..].find(kw) {
-            let start = offset + rel;
-            let end = start + kw.len();
-            offset = end;
-            if kw.is_ascii() {
-                let prev_ident = start > 0 && message.as_bytes()[start - 1].is_ascii_alphanumeric();
-                let next_ident =
-                    end < message.len() && message.as_bytes()[end].is_ascii_alphanumeric();
-                if prev_ident || next_ident {
-                    continue;
-                }
-            }
-            let rest = message[end..].trim_start_matches(|c: char| {
-                c.is_whitespace() || matches!(c, ':' | '：' | '=' | '(' | '（')
-            });
-            let delimited = rest
-                .strip_prefix('`')
-                .and_then(|s| s.split_once('`').map(|(inner, _)| inner))
-                .or_else(|| {
-                    rest.strip_prefix('"')
-                        .and_then(|s| s.split_once('"').map(|(inner, _)| inner))
-                })
-                .or_else(|| {
-                    rest.strip_prefix('\'')
-                        .and_then(|s| s.split_once('\'').map(|(inner, _)| inner))
-                })
-                .or_else(|| {
-                    rest.strip_prefix('「')
-                        .and_then(|s| s.split_once('」').map(|(inner, _)| inner))
-                });
-            if let Some(inner) = delimited {
-                let cand = inner.strip_prefix(&plugin_prefix).unwrap_or(inner).trim();
-                if is_valid_hinted_pool_name(cand, plugin_id, provider_id)
-                    && !STOPWORDS.contains(&cand.to_ascii_lowercase().as_str())
-                {
-                    return Some(cand.to_string());
-                }
-                continue;
-            }
-            let tok = if let Some(after_slash) = rest.strip_prefix(&plugin_prefix) {
-                take_pool_ident(after_slash)
-            } else {
-                take_pool_ident(rest)
-            };
-            if is_valid_hinted_pool_name(tok, plugin_id, provider_id)
-                && !STOPWORDS.contains(&tok.to_ascii_lowercase().as_str())
-            {
-                return Some(tok.to_string());
-            }
-        }
-    }
-
-    None
+    let eff_used = used.or_else(|| match (limit, remaining) {
+        (Some(l), Some(r)) => Some((l - r).max(0.0)),
+        _ => None,
+    });
+    let usage_percent = match (eff_used, limit) {
+        (Some(u), Some(l)) if l > 0.0 => Some(((u / l) * 1000.0).round() / 10.0),
+        _ => None,
+    };
+    Some(ProviderQuotaWindow {
+        name: "配额".into(),
+        used: eff_used,
+        limit,
+        usage_percent,
+        resets_at,
+        remaining_resets: None,
+        unit: snap.unit.clone(),
+        aside: false,
+    })
 }
 
 pub(super) fn interpret_quota_value(
@@ -415,42 +232,113 @@ pub(super) fn interpret_quota_value(
 ) -> ProviderQuotaEntry {
     if let Some(mut ok_val) = value.get("ok").cloned() {
         redact_quota_json(keypools, &mut ok_val);
-        return match serde_json::from_value::<ProviderQuotaSnapshot>(ok_val.clone()) {
-            Ok(mut snap) => {
-                snap.raw = Some(ok_val);
-                let label = snap
-                    .label
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .unwrap_or(&desc.name)
-                    .to_string();
-                ProviderQuotaEntry {
+        let canonical_pool =
+            opt_str_field(&ok_val, "quota_pool").or_else(|| desc.quota_pool.clone());
+        let canonical_msg = opt_str_field(&ok_val, "message");
+        match ok_val.get("status").and_then(Value::as_str).map(str::trim) {
+            Some("unconfigured") => {
+                return ProviderQuotaEntry {
                     plugin_id: plugin_id.to_string(),
                     provider_id: desc.id.clone(),
-                    label,
-                    quota_pool: desc.quota_pool.clone(),
-                    status: ProviderQuotaStatus::Ok,
-                    quota: Some(snap),
-                    message: None,
+                    label: opt_str_field(&ok_val, "label").unwrap_or_else(|| desc.name.clone()),
+                    quota_pool: canonical_pool,
+                    status: ProviderQuotaStatus::Unconfigured,
+                    quota: None,
+                    message: canonical_msg.or_else(|| Some("尚未配置密钥".into())),
                     latency_ms,
-                }
+                };
             }
-            Err(e) => ProviderQuotaEntry {
-                plugin_id: plugin_id.to_string(),
-                provider_id: desc.id.clone(),
-                label: desc.name.clone(),
-                quota_pool: desc.quota_pool.clone(),
-                status: ProviderQuotaStatus::Error,
-                quota: None,
-                message: Some(pipeline::redact_observer_text(
-                    keypools,
-                    &[],
-                    &format!("配额响应格式不合法：{e}"),
-                )),
-                latency_ms,
-            },
-        };
+            Some("unsupported") => {
+                return ProviderQuotaEntry {
+                    plugin_id: plugin_id.to_string(),
+                    provider_id: desc.id.clone(),
+                    label: opt_str_field(&ok_val, "label").unwrap_or_else(|| desc.name.clone()),
+                    quota_pool: canonical_pool,
+                    status: ProviderQuotaStatus::Unsupported,
+                    quota: None,
+                    message: canonical_msg.or_else(|| Some("该供应商不支持配额查询".into())),
+                    latency_ms,
+                };
+            }
+            Some("error") => {
+                return ProviderQuotaEntry {
+                    plugin_id: plugin_id.to_string(),
+                    provider_id: desc.id.clone(),
+                    label: opt_str_field(&ok_val, "label").unwrap_or_else(|| desc.name.clone()),
+                    quota_pool: canonical_pool,
+                    status: ProviderQuotaStatus::Error,
+                    quota: None,
+                    message: canonical_msg.or_else(|| Some("配额查询失败".into())),
+                    latency_ms,
+                };
+            }
+            // Canonical `"ok"` or safe fallback for third-party plugins omitting `"status"`.
+            Some("ok") | None => {
+                return match serde_json::from_value::<ProviderQuotaSnapshot>(ok_val.clone()) {
+                    Ok(mut snap) => {
+                        if snap.windows.is_empty()
+                            && let Some(win) = synthesize_summary_window(&ok_val, &snap)
+                        {
+                            snap.windows.push(win);
+                        }
+                        if snap.balance.is_none()
+                            && snap.currency.is_some()
+                            && let Some(rem) = ok_val.get("remaining").and_then(Value::as_f64)
+                        {
+                            snap.balance = Some(rem);
+                        }
+                        snap.raw = Some(ok_val);
+                        let label = snap
+                            .label
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .unwrap_or(&desc.name)
+                            .to_string();
+                        ProviderQuotaEntry {
+                            plugin_id: plugin_id.to_string(),
+                            provider_id: desc.id.clone(),
+                            label,
+                            quota_pool: canonical_pool,
+                            status: ProviderQuotaStatus::Ok,
+                            quota: Some(snap),
+                            message: canonical_msg,
+                            latency_ms,
+                        }
+                    }
+                    Err(e) => ProviderQuotaEntry {
+                        plugin_id: plugin_id.to_string(),
+                        provider_id: desc.id.clone(),
+                        label: desc.name.clone(),
+                        quota_pool: canonical_pool,
+                        status: ProviderQuotaStatus::Error,
+                        quota: None,
+                        message: Some(pipeline::redact_observer_text(
+                            keypools,
+                            &[],
+                            &format!("配额响应格式不合法：{e}"),
+                        )),
+                        latency_ms,
+                    },
+                };
+            }
+            Some(other) => {
+                return ProviderQuotaEntry {
+                    plugin_id: plugin_id.to_string(),
+                    provider_id: desc.id.clone(),
+                    label: desc.name.clone(),
+                    quota_pool: canonical_pool,
+                    status: ProviderQuotaStatus::Error,
+                    quota: None,
+                    message: Some(pipeline::redact_observer_text(
+                        keypools,
+                        &[],
+                        &format!("未知的配额状态 `{other}`"),
+                    )),
+                    latency_ms,
+                };
+            }
+        }
     }
     if let Some(err_val) = value.get("err") {
         let raw_code = err_val.get("code").and_then(Value::as_str);
@@ -461,16 +349,11 @@ pub(super) fn interpret_quota_value(
             .unwrap_or("配额查询失败");
         let redacted = pipeline::redact_observer_text(keypools, &[], raw_msg);
         let status = classify_quota_error(raw_code, &redacted);
-        let quota_pool = desc.quota_pool.clone().or_else(|| {
-            matches!(status, ProviderQuotaStatus::Unconfigured)
-                .then(|| extract_hinted_quota_pool(plugin_id, &desc.id, &redacted))
-                .flatten()
-        });
         return ProviderQuotaEntry {
             plugin_id: plugin_id.to_string(),
             provider_id: desc.id.clone(),
             label: desc.name.clone(),
-            quota_pool,
+            quota_pool: desc.quota_pool.clone(),
             status,
             quota: None,
             message: Some(redacted),
@@ -493,11 +376,8 @@ pub(super) fn interpret_quota_value(
     }
 }
 
-/// `GET /api/v1/providers`：轻量枚举全部已激活 `provider` 插件声明的供应商与能力提示（零上游网络请求）。
-pub(super) async fn list_providers(
-    State(s): State<Arc<Shared>>,
-) -> Json<Vec<ProviderCapabilityInfo>> {
-    let mut provider_plugins: Vec<(String, String)> = s
+fn active_provider_plugins(s: &Shared) -> Vec<(String, String)> {
+    let mut list: Vec<(String, String)> = s
         .plugin_infos()
         .into_iter()
         .filter(|info| {
@@ -506,9 +386,15 @@ pub(super) async fn list_providers(
         })
         .map(|info| (info.id, info.name))
         .collect();
-    provider_plugins.sort_by(|a, b| a.0.cmp(&b.0));
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    list
+}
 
-    let futs = provider_plugins
+/// `GET /api/v1/providers`：轻量枚举全部已激活 `provider` 插件声明的供应商与能力提示（零上游网络请求）。
+pub(super) async fn list_providers(
+    State(s): State<Arc<Shared>>,
+) -> Json<Vec<ProviderCapabilityInfo>> {
+    let futs = active_provider_plugins(&s)
         .into_iter()
         .map(|(plugin_id, plugin_name)| {
             let s = Arc::clone(&s);
@@ -529,9 +415,7 @@ pub(super) async fn list_providers(
                 parse_provider_descriptors(&raw)
                     .into_iter()
                     .map(|desc| ProviderCapabilityInfo {
-                        supports_custom_instances: desc
-                            .supports_custom_instances
-                            .unwrap_or(plugin_id == "provider-std"),
+                        supports_custom_instances: desc.supports_custom_instances.unwrap_or(false),
                         plugin_id: plugin_id.clone(),
                         plugin_name: plugin_name.clone(),
                         provider_id: desc.id,
@@ -648,7 +532,7 @@ pub(super) fn retain_configured_quota_entry(
 /// `GET /api/v1/providers/quota`：服务端 60 秒 TTL 缓存 + Single-Flight 并发查询全部已激活 `provider` 插件的配额与余额（03-plugin-abi.md §3.3）。
 ///
 /// 单个插件或 provider 的超时、未配置、不支持或报错均局部隔离，绝不拖垮其它条目，且全部提示文本经宿主强制脱敏。
-/// 传入 `?configured_only=true` 时，自动跳过未配置 KeyPool 的供应商与不支持配额的供应商（例如仅绑定 `minimax-cn` 时隐藏 `minimax-global`）；
+/// 传入 `?configured_only=true` 时，自动跳过未配置 KeyPool 的供应商与不支持配额的供应商；
 /// 传入 `?force=true` 时绕过 60 秒缓存立即刷新。
 pub(super) async fn providers_quota(
     State(s): State<Arc<Shared>>,
@@ -670,19 +554,9 @@ pub(super) async fn fetch_providers_quota(
     configured_only: bool,
 ) -> ProviderQuotaResponse {
     let cfg = s.config();
-    let mut provider_plugins: Vec<(String, String)> = s
-        .plugin_infos()
-        .into_iter()
-        .filter(|info| {
-            matches!(info.state, PluginState::Active { .. })
-                && info.slots.iter().any(|sl| sl.slot == "provider")
-        })
-        .map(|info| (info.id, info.name))
-        .collect();
-    provider_plugins.sort_by(|a, b| a.0.cmp(&b.0));
 
     // 1. 并发枚举各活跃 provider 插件导出的 provider 列表
-    let list_futs = provider_plugins
+    let list_futs = active_provider_plugins(s)
         .into_iter()
         .map(|(plugin_id, plugin_name)| {
             let s = Arc::clone(s);

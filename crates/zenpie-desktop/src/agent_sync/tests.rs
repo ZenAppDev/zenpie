@@ -289,6 +289,36 @@ fn agent_sync_policy_persists_and_inspects_private_configs() {
     assert_eq!(inspected.managed_skill_names, vec!["zen-skill"]);
     assert!(inspected.has_any_private());
 
+    // When `detect()` reports `private_mcp_servers`, desktop uses it directly instead of JSONC guessing.
+    let parsed_detect = parse_detect_private_mcp_servers(&json!({
+        "agent": "opencode",
+        "installed": true,
+        "private_mcp_servers": ["github", "context7", "github"]
+    }))
+    .expect("detect private_mcp_servers");
+    assert_eq!(parsed_detect, vec!["context7", "github"]);
+    assert_eq!(
+        parse_detect_private_mcp_servers(&json!({"agent": "opencode", "installed": true})),
+        None
+    );
+
+    let from_detect = inspect_agent_private_state_in_dirs_with_detect(
+        &plugins_dir,
+        "agent-opencode",
+        &home,
+        &home.join(".config"),
+        Some(&parsed_detect),
+    );
+    assert_eq!(from_detect.private_mcp_names, vec!["context7", "github"]);
+    let empty_detect = inspect_agent_private_state_in_dirs_with_detect(
+        &plugins_dir,
+        "agent-opencode",
+        &home,
+        &home.join(".config"),
+        Some(&[]),
+    );
+    assert!(empty_detect.private_mcp_names.is_empty());
+
     let prune = collect_private_skill_prune_files(
         &plugins_dir,
         "agent-opencode",

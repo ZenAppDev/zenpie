@@ -137,7 +137,7 @@ pub(super) fn render_agent_router_missing_banner(
                                 ui,
                                 type_scale::BODY,
                                 p.text_primary,
-                                "未安装智能路由核心组件（router-core）",
+                                "未安装智能路由组件",
                             )
                             .font_weight(weight(600));
                             let clicked = ui

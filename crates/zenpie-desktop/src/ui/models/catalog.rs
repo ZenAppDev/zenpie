@@ -9,7 +9,7 @@ use zenpie_api::{
     ProviderDescriptorInfo, ProviderModelsEntry, ProviderQuotaResponse,
 };
 
-use crate::hub::{ProviderStdInstance, provider_std_instances};
+use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance, provider_std_instances};
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::ui::key_sheet::{primary_pools_for_plugin, resolve_extra_pools};
@@ -33,8 +33,19 @@ pub(super) fn live_installed_plugins(live: &LiveMatrix) -> &[InstalledPluginRow]
 }
 
 /// Resolve unified `ProviderCapabilityInfo` list including user-defined custom endpoints from
-/// `provider-std` (or whichever active plugin declares `supports_custom_instances`).
+/// whichever active plugin declares `supports_custom_instances`.
 pub(super) fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<ProviderCapabilityInfo> {
+    let installed = live_installed_plugins(live);
+    let supports_custom_for = |pid: &str| {
+        installed.iter().any(|pl| {
+            pl.id == pid
+                && pl
+                    .capabilities
+                    .get("supports_custom_instances")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        })
+    };
     let mut base: Vec<ProviderCapabilityInfo> = if !live.provider_capabilities.is_empty() {
         live.provider_capabilities.clone()
     } else {
@@ -49,17 +60,19 @@ pub(super) fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<Provider
                 quota_supported: d.quota_supported,
                 quota_pool: d.quota_pool.clone(),
                 protocols: Vec::new(),
-                supports_custom_instances: d.plugin_id == "provider-std",
+                supports_custom_instances: supports_custom_for(&d.plugin_id),
                 default_base_url: None,
                 extra_pools: Vec::new(),
             })
             .collect()
     };
 
-    if let Some(custom_pid) =
-        custom_instances_plugin_id(&base, &live.providers, live_installed_plugins(live))
-    {
-        for inst in custom_std_instances(&live.provider_std_settings) {
+    if let Some(custom_pid) = custom_instances_plugin_id(&base, &live.providers, installed) {
+        for inst in custom_std_instances(
+            &live.provider_std_settings,
+            &base,
+            live.custom_provider_presets.as_ref(),
+        ) {
             let already_listed = base
                 .iter()
                 .any(|c| c.plugin_id == custom_pid && c.provider_id == inst.id);
@@ -81,32 +94,46 @@ pub(super) fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<Provider
     base
 }
 
-/// Return non-builtin user-defined custom endpoints from `provider-std` settings.
-pub(super) fn custom_std_instances(settings: &Value) -> Vec<ProviderStdInstance> {
+/// Return non-builtin user-defined custom endpoints from custom-instance provider settings.
+pub(super) fn custom_std_instances(
+    settings: &Value,
+    caps: &[ProviderCapabilityInfo],
+    presets: Option<&CustomProviderPresetsMeta>,
+) -> Vec<ProviderStdInstance> {
+    let builtins = presets.map(|m| m.builtins.as_slice()).unwrap_or(&[]);
     provider_std_instances(settings)
         .into_iter()
-        .filter(|inst| !inst.is_builtin_default())
+        .filter(|inst| {
+            let is_cap_builtin = caps.iter().any(|c| {
+                c.supports_custom_instances
+                    && c.provider_id == inst.id
+                    && c.default_base_url.as_deref().map(str::trim) == Some(inst.base_url.trim())
+            });
+            !is_cap_builtin && !inst.is_builtin_default(builtins)
+        })
         .collect()
 }
 
 /// Resolve the plugin ID supporting user-defined custom endpoints via `supports_custom_instances`.
 pub(super) fn custom_instances_plugin_id(
     caps: &[ProviderCapabilityInfo],
-    providers: &[ProviderDescriptorInfo],
+    _providers: &[ProviderDescriptorInfo],
     installed: &[InstalledPluginRow],
 ) -> Option<String> {
     if let Some(cap) = caps.iter().find(|c| c.supports_custom_instances) {
         return Some(cap.plugin_id.clone());
     }
-    if caps.is_empty()
-        && (providers.iter().any(|pr| pr.plugin_id == "provider-std")
-            || installed
-                .iter()
-                .any(|pl| pl.id == "provider-std" && (pl.active || pl.enabled)))
-    {
-        return Some("provider-std".to_string());
-    }
-    None
+    installed
+        .iter()
+        .find(|pl| {
+            (pl.active || pl.enabled)
+                && pl
+                    .capabilities
+                    .get("supports_custom_instances")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        })
+        .map(|pl| pl.id.clone())
 }
 
 pub(super) fn is_model_provider_plugin(
@@ -191,7 +218,7 @@ pub(super) struct ProviderBrandGroup {
 }
 
 pub(super) fn provider_group_key(cap: &ProviderCapabilityInfo) -> String {
-    if cap.supports_custom_instances || cap.plugin_id == "provider-std" {
+    if cap.supports_custom_instances {
         format!("{}::{}", cap.plugin_id, cap.provider_id)
     } else {
         cap.plugin_id.clone()
@@ -498,6 +525,7 @@ pub(super) struct ProviderGroupContext<'a> {
     pub(super) plugin_ui_cache: &'a BTreeMap<String, PluginUiDescribe>,
     pub(super) provider_quotas: Option<&'a ProviderQuotaResponse>,
     pub(super) provider_std_settings: &'a Value,
+    pub(super) custom_provider_presets: Option<&'a CustomProviderPresetsMeta>,
     pub(super) search_query: &'a str,
 }
 
@@ -505,11 +533,14 @@ pub(super) struct ProviderGroupContext<'a> {
 /// model catalogs, `zenpie-decl` schemas, and custom endpoints.
 pub(super) fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<ProviderBrandGroup> {
     let q = ctx.search_query.trim().to_ascii_lowercase();
-    let custom_map: BTreeMap<String, ProviderStdInstance> =
-        custom_std_instances(ctx.provider_std_settings)
-            .into_iter()
-            .map(|inst| (inst.id.clone(), inst))
-            .collect();
+    let custom_map: BTreeMap<String, ProviderStdInstance> = custom_std_instances(
+        ctx.provider_std_settings,
+        ctx.caps,
+        ctx.custom_provider_presets,
+    )
+    .into_iter()
+    .map(|inst| (inst.id.clone(), inst))
+    .collect();
 
     let mut bucket_order: Vec<String> = Vec::new();
     let mut buckets: BTreeMap<String, Vec<&ProviderCapabilityInfo>> = BTreeMap::new();
@@ -530,8 +561,7 @@ pub(super) fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<Provi
             continue;
         };
         let plugin_id = first_cap.plugin_id.clone();
-        let custom_instance = if first_cap.supports_custom_instances || plugin_id == "provider-std"
-        {
+        let custom_instance = if first_cap.supports_custom_instances {
             custom_map.get(&first_cap.provider_id).cloned()
         } else {
             None

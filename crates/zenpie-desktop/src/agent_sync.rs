@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 use self::inspect::parse_manifest_agent_paths;
 pub use self::inspect::{
     AgentPrivateState, collect_private_skill_prune_files, inspect_agent_private_state,
-    inspect_agent_private_state_in_dirs,
+    inspect_agent_private_state_in_dirs, inspect_agent_private_state_in_dirs_with_detect,
+    inspect_agent_private_state_with_detect, parse_detect_private_mcp_servers,
 };
 pub use self::keys::{AgentKeyStore, ensure_agent_api_key};
 pub(crate) use self::models::available_agent_models_with_keypools;

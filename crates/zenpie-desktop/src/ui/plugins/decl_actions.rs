@@ -6,7 +6,7 @@ use std::time::Duration;
 use cpui::Ui;
 use cpui_icons::IconName;
 use serde_json::{Map, Value};
-use zenpie_decl::{ActionSpec, ActionStyle, FieldKind, FieldSpec};
+use zenpie_decl::{ActionSpec, ActionStyle, DeclNode, FieldKind, FieldSpec};
 
 use super::decl_merge::{is_field_visible, parse_string_list};
 use super::decl_nodes::render_decl_key_value_row;
@@ -226,6 +226,19 @@ pub(super) fn build_typed_action_payload(
         }
     }
     Ok(Value::Object(map))
+}
+
+fn parse_action_decl_nodes(value: &Value) -> Vec<DeclNode> {
+    let Some(decl) = value.get("decl") else {
+        return Vec::new();
+    };
+    if decl.is_null() {
+        return Vec::new();
+    }
+    if let Ok(single) = serde_json::from_value::<DeclNode>(decl.clone()) {
+        return vec![single];
+    }
+    serde_json::from_value::<Vec<DeclNode>>(decl.clone()).unwrap_or_default()
 }
 
 fn action_result_is_ok(value: &Value) -> bool {
@@ -570,6 +583,7 @@ impl PluginInspectorState {
         let p = self.palette;
         let is_ok = action_result_is_ok(&value);
         let headline = action_result_headline(&value, is_ok);
+        let decl_nodes = parse_action_decl_nodes(&value);
         let action_label = all_actions
             .iter()
             .find(|a| a.id == action_id)
@@ -630,7 +644,9 @@ impl PluginInspectorState {
                         });
                 }
 
-                if let Some(obj) = value.as_object() {
+                if !decl_nodes.is_empty() {
+                    self.render_decl_nodes_inline(shell, ui, &decl_nodes, "act-decl-node");
+                } else if let Some(obj) = value.as_object() {
                     let mut scalar_rows: Vec<(&str, String)> = Vec::new();
                     let mut array_sections: Vec<(&str, &Vec<Value>)> = Vec::new();
                     let mut nested_objects: Vec<(&str, &Value)> = Vec::new();
@@ -805,5 +821,41 @@ mod tests {
         let err = build_typed_action_payload(&inputs, &text, &bools, &BTreeMap::new())
             .expect_err("visible required field must fail when empty");
         assert!(err.contains("限定域名"));
+    }
+
+    #[core::prelude::v1::test]
+    fn parses_optional_decl_node_from_action_result_and_ignores_plain_json() {
+        use serde_json::json;
+        use zenpie_decl::DeclNode;
+
+        use super::parse_action_decl_nodes;
+
+        assert!(parse_action_decl_nodes(&json!({ "ok": true, "message": "ok" })).is_empty());
+
+        let with_decl = json!({
+            "ok": true,
+            "message": "命中 2 处敏感信息",
+            "decl": {
+                "type": "section",
+                "title": "脱敏试跑结果",
+                "children": [
+                    { "type": "key_value", "label": "原文", "value": "sk-123" },
+                    { "type": "table", "columns": ["类型", "原文", "占位符"], "rows": [["密钥", "sk-123", "{{K_1}}"]] }
+                ]
+            }
+        });
+        let nodes = parse_action_decl_nodes(&with_decl);
+        assert_eq!(nodes.len(), 1);
+        assert!(
+            matches!(nodes[0], DeclNode::Section { ref title, ref children } if title == "脱敏试跑结果" && children.len() == 2)
+        );
+
+        let with_arr = json!({
+            "ok": true,
+            "decl": [
+                { "type": "key_value", "label": "状态", "value": "正常" }
+            ]
+        });
+        assert_eq!(parse_action_decl_nodes(&with_arr).len(), 1);
     }
 }

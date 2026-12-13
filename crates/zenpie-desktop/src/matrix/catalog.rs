@@ -1,144 +1,230 @@
-//! MCPs「市场」纯数据分类、来源署名与密钥官网引导链接解析。
+//! MCPs「市场」动态目录元数据（消费 `mcp-curated-meta`）、来源署名与安全链接解析。
 
+use std::sync::LazyLock;
+
+use serde::Deserialize;
 use zenpie_api::mcp_registry as mcp;
 
 pub use super::skills_catalog::{
-    SkillCatalogEntry, SkillDirectoryCard, SkillTopic, default_curated_skill_hits,
-    enrich_skill_hit, filter_and_group_skills,
+    CuratedSkillMeta, SkillCatalogEntry, SkillDirectoryCard, SkillTopicMeta, SkillTopicRule,
+    SkillTopicRules, SkillsCuratedCatalogMeta, default_curated_skill_hits, enrich_skill_hit,
+    filter_and_group_skills,
 };
 
-/// MCP 在线目录来源筛选项。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum McpRegistrySource {
-    /// 全部来源合并去重。
-    #[default]
-    All,
-    /// 官方精选目录（`catalogs/mcp-curated.json`）。
-    Curated,
-    /// Official MCP Registry。
-    Official,
-    /// Glama MCP 目录。
-    Glama,
-    /// Smithery 目录。
-    Smithery,
+/// 单个 MCP 在线目录来源筛选项描述（由 `Slot::Mcp` 插件 `mcp-curated-meta` 下发）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct McpSourceMeta {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub badge_label: Option<String>,
+    #[serde(default)]
+    pub preview_hint: Option<String>,
+    #[serde(default)]
+    pub optional_key_pool: Option<String>,
+    #[serde(default)]
+    pub optional_key_label: Option<String>,
+    #[serde(default)]
+    pub attribution: Option<String>,
 }
 
-impl McpRegistrySource {
-    /// 全部 5 个来源筛选项。
-    pub const ALL: [Self; 5] = [
-        Self::All,
-        Self::Curated,
-        Self::Official,
-        Self::Glama,
-        Self::Smithery,
-    ];
+/// 单个 MCP 目录分类标签描述（由 `mcp-curated-meta` 下发）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct McpCategoryMeta {
+    pub code: String,
+    pub label: String,
+}
 
-    /// 平实中文按钮名称。
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::Curated => "官方精选",
-            Self::Official => "Official Registry",
-            Self::Glama => "Glama",
-            Self::Smithery => "Smithery",
-        }
-    }
+/// 分类关键词推断规则条目。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct McpCategoryRule {
+    pub category: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+}
 
-    /// 传给 `mcp-hub` 的 `source` 参数值。
-    pub const fn api_value(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Curated => "curated",
-            Self::Official => "official",
-            Self::Glama => "glama",
-            Self::Smithery => "smithery",
-        }
-    }
+/// 分类推断规则集合。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct McpCategoryRules {
+    #[serde(default)]
+    pub default_category: String,
+    #[serde(default)]
+    pub rules: Vec<McpCategoryRule>,
+}
 
-    /// 预览请求的来源提示。
-    pub fn preview_hint(self) -> Option<String> {
-        (!matches!(self, Self::All)).then(|| self.api_value().to_string())
-    }
+/// 鉴权胶囊文案与兜底推断规则。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct McpAuthBadgeRules {
+    #[serde(default = "default_keyless_label")]
+    pub keyless_label: String,
+    #[serde(default = "default_required_label")]
+    pub required_label: String,
+    #[serde(default)]
+    pub keyless_hints: Vec<String>,
+    #[serde(default)]
+    pub required_hints: Vec<String>,
+}
 
-    /// 如为需要可选目录 API 密钥的第三方目录，返回 `(密钥标识, 展示名)`。
-    pub const fn optional_registry_key_pool(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Self::Glama => Some(("registry-glama", "Glama 目录搜索密钥")),
-            Self::Smithery => Some(("registry-smithery", "Smithery 目录搜索密钥")),
-            _ => None,
+fn default_keyless_label() -> String {
+    "免密钥".to_string()
+}
+
+fn default_required_label() -> String {
+    "需密钥".to_string()
+}
+
+impl Default for McpAuthBadgeRules {
+    fn default() -> Self {
+        Self {
+            keyless_label: default_keyless_label(),
+            required_label: default_required_label(),
+            keyless_hints: Vec::new(),
+            required_hints: Vec::new(),
         }
     }
 }
 
-/// MCP 黄页 7 个分类标签（消费 `#65` `"category"` 字段并为外部目录提供智能归类）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum McpCategory {
-    /// 全部分类。
-    #[default]
-    All,
-    /// 代码与 Git（`"dev"`）。
-    Dev,
-    /// 文档检索（`"docs"`）。
-    Docs,
-    /// 数据库与云（`"data"`）。
-    Data,
-    /// 设计与协作（`"design"`）。
-    Design,
-    /// 搜索与网页（`"search"`）。
-    Search,
-    /// 运维监控（`"ops"`）。
-    Ops,
+/// 精选条目的请求头引导链接元信息。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct McpCuratedHeaderMeta {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub bearer: bool,
+    #[serde(default)]
+    pub console_url: Option<String>,
 }
 
-impl McpCategory {
-    /// 固定顺序的全部 7 个分类。
-    pub const ALL: [Self; 7] = [
-        Self::All,
-        Self::Dev,
-        Self::Docs,
-        Self::Data,
-        Self::Design,
-        Self::Search,
-        Self::Ops,
-    ];
+/// 精选 MCP 条目元数据（由 `mcp-curated-meta` 下发）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct McpCuratedEntryMeta {
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub required_key: bool,
+    #[serde(default)]
+    pub optional_key_available: bool,
+    #[serde(default)]
+    pub auth_badge: String,
+    #[serde(default)]
+    pub auth_pill_label: String,
+    #[serde(default)]
+    pub console_url: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<McpCuratedHeaderMeta>,
+}
 
-    /// 界面展示名称。
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::Dev => "代码与 Git",
-            Self::Docs => "文档检索",
-            Self::Data => "数据库与云",
-            Self::Design => "设计与协作",
-            Self::Search => "搜索与网页",
-            Self::Ops => "运维监控",
+/// 活跃 `Slot::Mcp` 插件返回的目录元数据缓存（无插件时降级为最小中性「全部」筛选）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct McpCuratedCatalogMeta {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub sources: Vec<McpSourceMeta>,
+    #[serde(default)]
+    pub categories: Vec<McpCategoryMeta>,
+    #[serde(default)]
+    pub category_rules: McpCategoryRules,
+    #[serde(default)]
+    pub auth_badge_rules: McpAuthBadgeRules,
+    #[serde(default)]
+    pub entries: Vec<McpCuratedEntryMeta>,
+}
+
+static NEUTRAL_MCP_SOURCES: LazyLock<Vec<McpSourceMeta>> = LazyLock::new(|| {
+    vec![McpSourceMeta {
+        id: "all".to_string(),
+        label: "全部".to_string(),
+        badge_label: None,
+        preview_hint: None,
+        optional_key_pool: None,
+        optional_key_label: None,
+        attribution: None,
+    }]
+});
+
+static NEUTRAL_MCP_CATEGORIES: LazyLock<Vec<McpCategoryMeta>> = LazyLock::new(|| {
+    vec![McpCategoryMeta {
+        code: "all".to_string(),
+        label: "全部".to_string(),
+    }]
+});
+
+impl Default for McpCuratedCatalogMeta {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            sources: NEUTRAL_MCP_SOURCES.clone(),
+            categories: NEUTRAL_MCP_CATEGORIES.clone(),
+            category_rules: McpCategoryRules::default(),
+            auth_badge_rules: McpAuthBadgeRules::default(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl McpCuratedCatalogMeta {
+    /// 可用来源筛选项列表（缺省回退至最小「全部」）。
+    pub fn sources_or_default(&self) -> &[McpSourceMeta] {
+        if self.sources.is_empty() {
+            NEUTRAL_MCP_SOURCES.as_slice()
+        } else {
+            &self.sources
         }
     }
 
-    /// 与 `#65` `catalogs/mcp-curated.json` 对齐的分类代码。
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Dev => "dev",
-            Self::Docs => "docs",
-            Self::Data => "data",
-            Self::Design => "design",
-            Self::Search => "search",
-            Self::Ops => "ops",
+    /// 可用分类胶囊列表（缺省回退至最小「全部」）。
+    pub fn categories_or_default(&self) -> &[McpCategoryMeta] {
+        if self.categories.is_empty() {
+            NEUTRAL_MCP_CATEGORIES.as_slice()
+        } else {
+            &self.categories
         }
     }
 
-    /// 解析分类代码字符串（如 `"dev"`、`"docs"`）。
-    pub fn parse_code(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "all" => Some(Self::All),
-            "dev" => Some(Self::Dev),
-            "docs" => Some(Self::Docs),
-            "data" => Some(Self::Data),
-            "design" => Some(Self::Design),
-            "search" => Some(Self::Search),
-            "ops" => Some(Self::Ops),
-            _ => None,
+    /// 按来源 ID 查找元信息，找不到时回退到首项。
+    pub fn find_source(&self, id: &str) -> &McpSourceMeta {
+        let list = self.sources_or_default();
+        list.iter()
+            .find(|s| s.id.eq_ignore_ascii_case(id.trim()))
+            .unwrap_or(&list[0])
+    }
+
+    /// 判断分类代码是否在当前元数据中有效。
+    pub fn has_category(&self, code: &str) -> bool {
+        self.categories_or_default()
+            .iter()
+            .any(|c| c.code.eq_ignore_ascii_case(code.trim()))
+    }
+
+    /// 解析分类展示文案（未命中时直接返回原代码或「通用」）。
+    pub fn category_label<'a>(&'a self, code: &'a str) -> &'a str {
+        let trimmed = code.trim();
+        if let Some(found) = self
+            .categories_or_default()
+            .iter()
+            .find(|c| c.code.eq_ignore_ascii_case(trimmed))
+        {
+            return &found.label;
+        }
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+            "通用"
+        } else {
+            trimmed
         }
     }
 }
@@ -156,11 +242,17 @@ pub enum McpAuthBadge {
 }
 
 impl McpAuthBadge {
-    /// 卡片右上角胶囊文案。
-    pub const fn pill_label(self) -> &'static str {
+    /// 卡片右上角胶囊文案（优先使用插件下发标签，缺省回退通用文案）。
+    pub fn pill_label(self, rules: &McpAuthBadgeRules) -> &str {
         match self {
-            Self::Keyless { .. } => "免密钥",
-            Self::RequiredKey => "需密钥",
+            Self::Keyless { .. } => {
+                let s = rules.keyless_label.trim();
+                if s.is_empty() { "免密钥" } else { s }
+            }
+            Self::RequiredKey => {
+                let s = rules.required_label.trim();
+                if s.is_empty() { "需密钥" } else { s }
+            }
         }
     }
 
@@ -170,199 +262,42 @@ impl McpAuthBadge {
     }
 }
 
-struct KnownCuratedMcpMeta {
-    name_key: &'static str,
-    host: &'static str,
-    category: McpCategory,
-    required_key: bool,
-    optional_key: bool,
-    console_url: Option<&'static str>,
-}
-
-const KNOWN_CURATED_MCP: &[KnownCuratedMcpMeta] = &[
-    KnownCuratedMcpMeta {
-        name_key: "github-mcp-server",
-        host: "api.githubcopilot.com",
-        category: McpCategory::Dev,
-        required_key: true,
-        optional_key: false,
-        console_url: Some("https://github.com/settings/personal-access-tokens"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "context7",
-        host: "mcp.context7.com",
-        category: McpCategory::Docs,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://context7.com/dashboard"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "linear",
-        host: "mcp.linear.app",
-        category: McpCategory::Dev,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://linear.app/settings/api"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "com.notion/mcp",
-        host: "mcp.notion.com",
-        category: McpCategory::Docs,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://www.notion.so/profile/integrations"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "com.figma.mcp",
-        host: "mcp.figma.com",
-        category: McpCategory::Design,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://www.figma.com/developers/api#access-tokens"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "com.cloudflare.mcp",
-        host: "docs.mcp.cloudflare.com",
-        category: McpCategory::Docs,
-        required_key: false,
-        optional_key: false,
-        console_url: None,
-    },
-    KnownCuratedMcpMeta {
-        name_key: "supabase",
-        host: "mcp.supabase.com",
-        category: McpCategory::Data,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://supabase.com/dashboard/account/tokens"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "stripe",
-        host: "mcp.stripe.com",
-        category: McpCategory::Data,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://dashboard.stripe.com/apikeys"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "vercel",
-        host: "mcp.vercel.com",
-        category: McpCategory::Ops,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://vercel.com/account/tokens"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "exa",
-        host: "mcp.exa.ai",
-        category: McpCategory::Search,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://dashboard.exa.ai/api-keys"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "sentry",
-        host: "mcp.sentry.dev",
-        category: McpCategory::Ops,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://sentry.io/settings/account/api/auth-tokens/"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "deepwiki",
-        host: "mcp.deepwiki.com",
-        category: McpCategory::Docs,
-        required_key: false,
-        optional_key: false,
-        console_url: None,
-    },
-    KnownCuratedMcpMeta {
-        name_key: "atlassian",
-        host: "mcp.atlassian.com",
-        category: McpCategory::Dev,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://id.atlassian.com/manage-profile/security/api-tokens"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "neon",
-        host: "mcp.neon.tech",
-        category: McpCategory::Data,
-        required_key: true,
-        optional_key: false,
-        console_url: Some("https://console.neon.tech/app/settings/api-keys"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "tavily",
-        host: "mcp.tavily.com",
-        category: McpCategory::Search,
-        required_key: true,
-        optional_key: false,
-        console_url: Some("https://app.tavily.com/home"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "firecrawl",
-        host: "mcp.firecrawl.dev",
-        category: McpCategory::Search,
-        required_key: true,
-        optional_key: false,
-        console_url: Some("https://www.firecrawl.dev/app/api-keys"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "posthog",
-        host: "mcp.posthog.com",
-        category: McpCategory::Data,
-        required_key: true,
-        optional_key: false,
-        console_url: Some("https://app.posthog.com/settings/user-api-keys"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "netlify",
-        host: "netlify-mcp.netlify.app",
-        category: McpCategory::Ops,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://app.netlify.com/user/applications"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "canva",
-        host: "mcp.canva.com",
-        category: McpCategory::Design,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://www.canva.com/developers/"),
-    },
-    KnownCuratedMcpMeta {
-        name_key: "huggingface",
-        host: "huggingface.co",
-        category: McpCategory::Search,
-        required_key: false,
-        optional_key: true,
-        console_url: Some("https://huggingface.co/settings/tokens"),
-    },
-];
-
-fn lookup_known_mcp(name: &str, host_or_title: &str) -> Option<&'static KnownCuratedMcpMeta> {
+fn lookup_curated_entry<'a>(
+    meta: &'a McpCuratedCatalogMeta,
+    name: &str,
+    host_or_title: &str,
+) -> Option<&'a McpCuratedEntryMeta> {
     let n = name.trim().to_ascii_lowercase();
     let h = host_or_title.trim().to_ascii_lowercase();
-    KNOWN_CURATED_MCP.iter().find(|m| {
-        n.contains(m.name_key)
-            || (!h.is_empty() && (h.eq_ignore_ascii_case(m.host) || h.contains(m.name_key)))
+    meta.entries.iter().find(|e| {
+        e.name.eq_ignore_ascii_case(&n)
+            || (!e.host.is_empty() && !n.is_empty() && n.contains(&e.host.to_ascii_lowercase()))
+            || (!h.is_empty()
+                && (e.host.eq_ignore_ascii_case(&h) || e.title.eq_ignore_ascii_case(&h)))
     })
 }
 
-/// 解析一条 MCP 目录记录的分类（优先使用 `#65` 显式 `"category"` 字段，其次匹配精选映射与关键词）。
+/// 解析一条 MCP 目录记录的分类代码（优先消费显式分类，其次匹配插件下发精选条目与关键词规则）。
 pub fn resolve_mcp_category(
+    meta: &McpCuratedCatalogMeta,
     explicit_category: Option<&str>,
     listing: &mcp::Listing,
-) -> McpCategory {
-    if let Some(code) = explicit_category.and_then(McpCategory::parse_code)
-        && code != McpCategory::All
+) -> String {
+    if let Some(code) = explicit_category
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all")
+        && meta.has_category(&code)
     {
         return code;
     }
-    if let Some(known) = lookup_known_mcp(&listing.name, &listing.title) {
-        return known.category;
+    if let Some(known) = lookup_curated_entry(meta, &listing.name, &listing.title)
+        && let Some(cat) = known
+            .category
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "all")
+    {
+        return cat;
     }
     let hay = format!(
         "{} {} {}",
@@ -370,72 +305,26 @@ pub fn resolve_mcp_category(
         listing.title.to_lowercase(),
         listing.description.to_lowercase()
     );
-    if ["figma", "canva", "sketch", "design", "设计", "画板", "图层"]
-        .iter()
-        .any(|k| hay.contains(k))
-    {
-        McpCategory::Design
-    } else if [
-        "search",
-        "exa",
-        "tavily",
-        "firecrawl",
-        "brave",
-        "scrape",
-        "crawl",
-        "搜索",
-        "抓取",
-    ]
-    .iter()
-    .any(|k| hay.contains(k))
-    {
-        McpCategory::Search
-    } else if [
-        "postgres",
-        "supabase",
-        "neon",
-        "mysql",
-        "redis",
-        "stripe",
-        "posthog",
-        "sql",
-        "database",
-        "数据库",
-        "账单",
-        "埋点",
-    ]
-    .iter()
-    .any(|k| hay.contains(k))
-    {
-        McpCategory::Data
-    } else if [
-        "vercel", "sentry", "netlify", "grafana", "datadog", "docker", "k8s", "deploy", "部署",
-        "监控", "告警", "运维",
-    ]
-    .iter()
-    .any(|k| hay.contains(k))
-    {
-        McpCategory::Ops
-    } else if [
-        "context7",
-        "notion",
-        "deepwiki",
-        "wiki",
-        "docs",
-        "文档",
-        "知识库",
-    ]
-    .iter()
-    .any(|k| hay.contains(k))
-    {
-        McpCategory::Docs
+    for rule in &meta.category_rules.rules {
+        if rule
+            .keywords
+            .iter()
+            .any(|k| !k.is_empty() && hay.contains(&k.to_ascii_lowercase()))
+        {
+            return rule.category.clone();
+        }
+    }
+    let fallback = meta.category_rules.default_category.trim();
+    if fallback.is_empty() {
+        "all".to_string()
     } else {
-        McpCategory::Dev
+        fallback.to_string()
     }
 }
 
 /// 判断一条 MCP 目录记录属于 `免密钥` 还是 `需密钥`。
 pub fn resolve_mcp_auth_badge(
+    meta: &McpCuratedCatalogMeta,
     explicit_headers: Option<&[mcp::HeaderField]>,
     listing: &mcp::Listing,
 ) -> McpAuthBadge {
@@ -447,24 +336,30 @@ pub fn resolve_mcp_auth_badge(
             optional_key_available: !headers.is_empty(),
         };
     }
-    if let Some(known) = lookup_known_mcp(&listing.name, &listing.title) {
-        return if known.required_key {
+    if let Some(known) = lookup_curated_entry(meta, &listing.name, &listing.title) {
+        return if known.required_key || known.auth_badge == "required_key" {
             McpAuthBadge::RequiredKey
         } else {
             McpAuthBadge::Keyless {
-                optional_key_available: known.optional_key,
+                optional_key_available: known.optional_key_available,
             }
         };
     }
     let desc = listing.description.to_lowercase();
-    if desc.contains("免密钥") || desc.contains("免鉴权") || desc.contains("keyless") {
+    if meta
+        .auth_badge_rules
+        .keyless_hints
+        .iter()
+        .any(|k| !k.is_empty() && desc.contains(&k.to_ascii_lowercase()))
+    {
         McpAuthBadge::Keyless {
             optional_key_available: false,
         }
-    } else if desc.contains("必填")
-        || desc.contains("api key")
-        || desc.contains("token")
-        || desc.contains("密钥")
+    } else if meta
+        .auth_badge_rules
+        .required_hints
+        .iter()
+        .any(|k| !k.is_empty() && desc.contains(&k.to_ascii_lowercase()))
     {
         McpAuthBadge::RequiredKey
     } else {
@@ -474,8 +369,9 @@ pub fn resolve_mcp_auth_badge(
     }
 }
 
-/// 解析请求头对应的「去官网获取密钥 ↗」安全 HTTPS 地址（优先消费 `#65` `"console_url"`）。
+/// 解析请求头对应的「去官网获取密钥 ↗」安全 HTTPS 地址（优先消费显式 URL 与 `mcp-curated-meta` 条目）。
 pub fn resolve_header_console_url(
+    meta: &McpCuratedCatalogMeta,
     explicit_console_url: Option<&str>,
     server_name: &str,
     endpoint_host: &str,
@@ -486,10 +382,25 @@ pub fn resolve_header_console_url(
     {
         return Some(raw.to_string());
     }
-    if let Some(known) = lookup_known_mcp(server_name, endpoint_host)
-        && let Some(url) = known.console_url
-    {
-        return Some(url.to_string());
+    if let Some(known) = lookup_curated_entry(meta, server_name, endpoint_host) {
+        if let Some(hdr_url) = known
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(&field.name))
+            .and_then(|h| h.console_url.as_deref())
+            .map(str::trim)
+            .filter(|u| is_safe_https_url(u))
+        {
+            return Some(hdr_url.to_string());
+        }
+        if let Some(entry_url) = known
+            .console_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| is_safe_https_url(u))
+        {
+            return Some(entry_url.to_string());
+        }
     }
     for token in field.description.split_whitespace() {
         let trimmed = token.trim_matches(['(', ')', '（', '）', ',', '，', ';', '。']);
@@ -506,15 +417,23 @@ fn is_safe_https_url(raw: &str) -> bool {
         && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// 格式化 MCP 黄页来源徽标。
-pub fn mcp_source_badge(source: Option<&str>) -> Option<&'static str> {
-    match source.map(str::trim)?.to_ascii_lowercase().as_str() {
-        "curated" => Some("官方精选"),
-        "official" => Some("Official Registry"),
-        "glama" => Some("Glama"),
-        "smithery" => Some("Smithery"),
-        _ => None,
+/// 格式化 MCP 黄页来源徽标（消费 `mcp-curated-meta` 的 `sources[].badge_label`）。
+pub fn mcp_source_badge<'a>(
+    meta: &'a McpCuratedCatalogMeta,
+    source: Option<&'a str>,
+) -> Option<&'a str> {
+    let key = source?.trim();
+    if key.is_empty() {
+        return None;
     }
+    if let Some(found) = meta
+        .sources_or_default()
+        .iter()
+        .find(|s| s.id.eq_ignore_ascii_case(key))
+    {
+        return found.badge_label.as_deref();
+    }
+    Some(key)
 }
 
 /// 规范化署名信息为 `(展示文本, 可选安全链接)`。
@@ -547,10 +466,13 @@ pub fn attribution_display_and_url(raw: &str) -> Option<(String, Option<String>)
 
 /// 按分类与关键词过滤 MCP 黄页结果列表。
 pub fn filter_mcp_listings(
+    meta: &McpCuratedCatalogMeta,
     items: &[mcp::Listing],
-    category: McpCategory,
+    category_code: &str,
     local_filter_query: &str,
 ) -> Vec<mcp::Listing> {
+    let cat_norm = category_code.trim().to_ascii_lowercase();
+    let filter_by_cat = !cat_norm.is_empty() && cat_norm != "all";
     let tokens: Vec<String> = local_filter_query
         .split_whitespace()
         .map(str::to_lowercase)
@@ -559,7 +481,7 @@ pub fn filter_mcp_listings(
     items
         .iter()
         .filter(|item| {
-            if category != McpCategory::All && resolve_mcp_category(None, item) != category {
+            if filter_by_cat && resolve_mcp_category(meta, None, item) != cat_norm {
                 return false;
             }
             if tokens.is_empty() {
@@ -579,37 +501,99 @@ pub fn filter_mcp_listings(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
+    fn sample_mcp_meta() -> McpCuratedCatalogMeta {
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "sources": [
+                {"id": "all", "label": "全部", "badge_label": null, "preview_hint": null},
+                {"id": "curated", "label": "官方精选", "badge_label": "官方精选", "preview_hint": "curated"},
+                {"id": "glama", "label": "Glama", "badge_label": "Glama", "preview_hint": "glama", "optional_key_pool": "registry-glama", "optional_key_label": "Glama 目录搜索密钥"}
+            ],
+            "categories": [
+                {"code": "all", "label": "全部"},
+                {"code": "dev", "label": "代码与 Git"},
+                {"code": "docs", "label": "文档检索"}
+            ],
+            "category_rules": {
+                "default_category": "dev",
+                "rules": [{"category": "docs", "keywords": ["docs", "cloudflare"]}]
+            },
+            "auth_badge_rules": {
+                "keyless_label": "免密钥",
+                "required_label": "需密钥",
+                "keyless_hints": ["免密钥"],
+                "required_hints": ["必填", "api key"]
+            },
+            "entries": [{
+                "name": "io.github.github/github-mcp-server",
+                "title": "GitHub",
+                "category": "dev",
+                "host": "api.githubcopilot.com",
+                "required_key": true,
+                "optional_key_available": false,
+                "auth_badge": "required_key",
+                "auth_pill_label": "需密钥",
+                "console_url": "https://github.com/settings/personal-access-tokens",
+                "headers": [{
+                    "name": "authorization",
+                    "required": true,
+                    "bearer": true,
+                    "console_url": "https://github.com/settings/personal-access-tokens"
+                }]
+            }]
+        }))
+        .expect("sample mcp meta")
+    }
+
     #[test]
-    fn mcp_category_and_console_url_consume_curated_metadata() {
+    fn mcp_category_and_console_url_consume_dynamic_curated_metadata() {
+        let neutral = McpCuratedCatalogMeta::default();
+        assert_eq!(neutral.sources_or_default().len(), 1);
+        assert_eq!(neutral.categories_or_default().len(), 1);
+        assert!(neutral.entries.is_empty());
+
+        let meta = sample_mcp_meta();
         let gh = mcp::Listing {
             name: "io.github.github/github-mcp-server".into(),
             version: "curated".into(),
             title: "GitHub".into(),
-            description: "GitHub 官方远程 MCP".into(),
+            description: "GitHub 远程 MCP".into(),
             streamable_http: true,
             source: Some("curated".into()),
             attribution: None,
         };
-        assert_eq!(resolve_mcp_category(Some("dev"), &gh), McpCategory::Dev);
-        assert_eq!(resolve_mcp_category(None, &gh), McpCategory::Dev);
-        assert_eq!(resolve_mcp_auth_badge(None, &gh), McpAuthBadge::RequiredKey);
-        assert_eq!(McpAuthBadge::RequiredKey.pill_label(), "需密钥");
+        assert_eq!(resolve_mcp_category(&meta, Some("dev"), &gh), "dev");
+        assert_eq!(resolve_mcp_category(&meta, None, &gh), "dev");
+        assert_eq!(
+            resolve_mcp_auth_badge(&meta, None, &gh),
+            McpAuthBadge::RequiredKey
+        );
+        assert_eq!(
+            McpAuthBadge::RequiredKey.pill_label(&meta.auth_badge_rules),
+            "需密钥"
+        );
+        assert_eq!(
+            mcp_source_badge(&meta, gh.source.as_deref()),
+            Some("官方精选")
+        );
 
         let cf = mcp::Listing {
             name: "com.cloudflare.mcp/mcp".into(),
             version: "curated".into(),
             title: "Cloudflare Docs".into(),
-            description: "Cloudflare 官方文档远程 MCP（免密钥）".into(),
+            description: "文档远程 MCP（免密钥）".into(),
             streamable_http: true,
             source: Some("curated".into()),
             attribution: None,
         };
-        assert_eq!(resolve_mcp_category(None, &cf), McpCategory::Docs);
-        let cf_badge = resolve_mcp_auth_badge(None, &cf);
+        assert_eq!(resolve_mcp_category(&meta, None, &cf), "docs");
+        let cf_badge = resolve_mcp_auth_badge(&meta, None, &cf);
         assert!(!cf_badge.requires_secret());
-        assert_eq!(cf_badge.pill_label(), "免密钥");
+        assert_eq!(cf_badge.pill_label(&meta.auth_badge_rules), "免密钥");
 
         let hdr = mcp::HeaderField {
             name: "authorization".into(),
@@ -619,6 +603,7 @@ mod tests {
         };
         assert_eq!(
             resolve_header_console_url(
+                &meta,
                 Some("https://custom.example.com/tokens"),
                 &gh.name,
                 "api.githubcopilot.com",
@@ -628,11 +613,12 @@ mod tests {
             Some("https://custom.example.com/tokens")
         );
         assert_eq!(
-            resolve_header_console_url(None, &gh.name, "api.githubcopilot.com", &hdr).as_deref(),
+            resolve_header_console_url(&meta, None, &gh.name, "api.githubcopilot.com", &hdr)
+                .as_deref(),
             Some("https://github.com/settings/personal-access-tokens")
         );
 
-        let docs_only = filter_mcp_listings(&[gh, cf], McpCategory::Docs, "");
+        let docs_only = filter_mcp_listings(&meta, &[gh, cf], "docs", "");
         assert_eq!(docs_only.len(), 1);
         assert_eq!(docs_only[0].title, "Cloudflare Docs");
     }

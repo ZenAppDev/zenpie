@@ -4,14 +4,17 @@
 //! （`core/protocol-bridge`），宿主仅保留零分配预筛、内存钳制缓存与安全降级警告判定。
 
 use axum::body::Bytes;
+use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use zenpie_host::bus::CallContext;
 
 use super::contains_subslice;
+use super::route_resolve::collect_forward_headers;
 use super::web_search::InboundWebSearchInfo;
 use crate::gateway::Shared;
 use crate::gateway::protocol::InboundProtocol;
 use crate::gateway::provider_models::normalize_effort_list;
+use crate::gateway::routing::InboundRoutingFeatures;
 
 /// Zero-allocation fast pre-scan on raw inbound bytes to avoid control-op round-trips when
 /// the request mentions neither reasoning/thinking nor output_config.
@@ -27,16 +30,18 @@ pub(super) fn body_mentions_reasoning(raw: &[u8]) -> bool {
 pub(super) struct InboundInspection {
     pub(super) reasoning_effort: Option<String>,
     pub(super) web_search: Option<InboundWebSearchInfo>,
+    pub(super) routing_features: Option<InboundRoutingFeatures>,
 }
 
-/// Delegate inbound reasoning effort & native `web_search` inspection to the active `Slot::Protocol`
-/// plugin. Gracefully returns default (empty) when no protocol plugin is active or the active
-/// plugin does not implement `inspect-inbound`.
+/// Delegate inbound reasoning effort, native `web_search`, and routing feature inspection to the
+/// active `Slot::Protocol` plugin. Gracefully returns default when no protocol plugin is active or
+/// the active plugin does not implement `inspect-inbound`.
 pub(super) async fn inspect_inbound(
     s: &Shared,
     ctx: &CallContext,
     protocol: &InboundProtocol,
     url: &str,
+    headers: &HeaderMap,
     body: &Bytes,
 ) -> InboundInspection {
     let req_ctx = json!({
@@ -53,7 +58,7 @@ pub(super) async fn inspect_inbound(
                 op: "inspect-inbound",
                 req_ctx,
                 url,
-                headers: Vec::new(),
+                headers: collect_forward_headers(headers),
                 body: body.clone(),
             },
         )
@@ -71,9 +76,14 @@ pub(super) async fn inspect_inbound(
         .meta
         .get("web_search")
         .and_then(InboundWebSearchInfo::from_json);
+    let routing_features = out
+        .meta
+        .get("routing_features")
+        .and_then(|v| serde_json::from_value::<InboundRoutingFeatures>(v.clone()).ok());
     InboundInspection {
         reasoning_effort,
         web_search,
+        routing_features,
     }
 }
 

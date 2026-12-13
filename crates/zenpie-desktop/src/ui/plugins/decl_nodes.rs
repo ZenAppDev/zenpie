@@ -52,45 +52,59 @@ impl PluginInspectorState {
             return;
         }
         let p = self.palette;
+        tonal_section(ui, &p).p(14.0).gap(10.0).children(|ui| {
+            self.render_decl_nodes_inline(shell, ui, decl_nodes, "decl-node-root");
+        });
+    }
+
+    pub(super) fn render_decl_nodes_inline(
+        &mut self,
+        shell: &ShellView,
+        ui: &mut Ui<'_>,
+        decl_nodes: &[DeclNode],
+        key_prefix: &str,
+    ) {
+        if decl_nodes.is_empty() {
+            return;
+        }
+        let p = self.palette;
         let mut next_pending_link: Option<(String, String)> = None;
         let mut close_link = false;
         let mut copy_link_url: Option<String> = None;
 
-        tonal_section(ui, &p).p(14.0).gap(10.0).children(|ui| {
-            for (idx, node) in decl_nodes.iter().enumerate() {
-                ui.key(format!("decl-node-root-{idx}"), |ui| {
-                    if let Some(link) = self.render_decl_node(shell, ui, node) {
-                        next_pending_link = Some(link);
-                    }
-                });
-            }
+        for (idx, node) in decl_nodes.iter().enumerate() {
+            ui.key(format!("{key_prefix}-{idx}"), |ui| {
+                if let Some(link) = self.render_decl_node(shell, ui, node) {
+                    next_pending_link = Some(link);
+                }
+            });
+        }
 
-            if let Some((lbl, url)) = &self.pending_link {
-                ui.column()
-                    .w_fill()
-                    .p(10.0)
-                    .rounded(8.0)
-                    .bg(c(p.surface_container_high))
-                    .gap(6.0)
-                    .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            format!("外部链接核对（{lbl}）"),
-                        );
-                        mono_text(ui, p.text_secondary, url).w_fill();
-                        ui.row().w_fill().justify_end().gap(6.0).children(|ui| {
-                            if ui.button("关闭").ghost().clicked() {
-                                close_link = true;
-                            }
-                            if ui.button("复制链接").outline().clicked() {
-                                copy_link_url = Some(url.clone());
-                            }
-                        });
+        if let Some((lbl, url)) = &self.pending_link {
+            ui.column()
+                .w_fill()
+                .p(10.0)
+                .rounded(8.0)
+                .bg(c(p.surface_container_high))
+                .gap(6.0)
+                .children(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_primary,
+                        format!("外部链接核对（{lbl}）"),
+                    );
+                    mono_text(ui, p.text_secondary, url).w_fill();
+                    ui.row().w_fill().justify_end().gap(6.0).children(|ui| {
+                        if ui.button("关闭").ghost().clicked() {
+                            close_link = true;
+                        }
+                        if ui.button("复制链接").outline().clicked() {
+                            copy_link_url = Some(url.clone());
+                        }
                     });
-            }
-        });
+                });
+        }
 
         if let Some(link) = next_pending_link {
             self.pending_link = Some(link);

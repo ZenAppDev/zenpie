@@ -215,7 +215,7 @@ mod tests {
             fetched_at: ts,
             entries: (0..count)
                 .map(|i| zenpie_api::ProviderQuotaEntry {
-                    plugin_id: "provider-std".into(),
+                    plugin_id: "provider-alpha".into(),
                     provider_id: format!("p{i}"),
                     label: format!("Provider {i}"),
                     quota_pool: None,

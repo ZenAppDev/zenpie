@@ -31,10 +31,34 @@ use super::logs::PersistentLogSink;
 
 /// 设置提供者：直接读网关配置；对当前活跃 `Slot::Router` 插件的 `"default"` 模块，
 /// 直接从一等 `cfg.router` 合成路由/别名/默认路由并与 `cfg.plugin_settings[id]["default"]` 中的插件私有键合并，
-/// 使 `router-core` 及社区路由插件不再依赖 `sync_router_legacy_mirror()` 镜像副本。
+/// 使任意 `Slot::Router` 路由插件不再依赖 `sync_router_legacy_mirror()` 镜像副本。
 pub(crate) struct ConfigSettings {
     pub(crate) config: Arc<RwLock<GatewayConfig>>,
     pub(crate) bus: Arc<SlotBus>,
+}
+
+/// 读取生效路由配置（优先一等 `cfg.router`，否则回退当前活跃或已声明 `Slot::Router` 插件的遗留 `default` 设置）。
+pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::RouterConfig {
+    let cfg = s.config();
+    if !cfg.router.is_empty() {
+        return cfg.router;
+    }
+    if let Some(active) = s.bus.active(Slot::Router) {
+        return zenpie_core::router::RouterConfig::from_legacy_value(
+            &cfg.settings(&active.plugin_id, "default"),
+        );
+    }
+    if let Some(pid) = s
+        .plugin_infos()
+        .into_iter()
+        .find(|info| info.slots.iter().any(|sl| sl.slot == "router"))
+        .map(|info| info.id)
+    {
+        return zenpie_core::router::RouterConfig::from_legacy_value(
+            &cfg.settings(&pid, "default"),
+        );
+    }
+    zenpie_core::router::RouterConfig::default()
 }
 
 pub(crate) fn synthesize_router_settings(
@@ -47,10 +71,9 @@ pub(crate) fn synthesize_router_settings(
     if module_id != "default" || cfg.router.is_empty() {
         return base;
     }
-    let is_active_router = match bus.active(Slot::Router) {
-        Some(route) => route.plugin_id == plugin_id,
-        None => plugin_id == "router-core",
-    };
+    let is_active_router = bus
+        .active(Slot::Router)
+        .is_some_and(|route| route.plugin_id == plugin_id);
     if !is_active_router {
         return base;
     }

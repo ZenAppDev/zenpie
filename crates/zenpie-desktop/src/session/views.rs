@@ -91,8 +91,17 @@ pub(super) async fn snapshot(
     let active_mcp_id = active_mcp_plugin_id(&gw_plugins);
     let active_skills_id = if let Some(host) = local_host {
         host.active_skills_plugin()
+    } else if let Some(active) = gw_plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "skills")
+        })
+        .map(|p| p.id.clone())
+    {
+        Some(active)
     } else if admin.remote_skills().await.is_ok() {
-        Some("skills-hub".to_string())
+        Some("skills".to_string())
     } else {
         None
     };
@@ -378,7 +387,30 @@ pub(super) async fn fetch_plugin_ui(
     (describe, status_view, error)
 }
 
-pub(super) fn live_agent_rows(
+async fn join_boxed<'a, T>(
+    mut futures: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>>,
+) -> Vec<T> {
+    let mut results: Vec<Option<T>> = (0..futures.len()).map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut all_ready = true;
+        for (idx, fut) in futures.iter_mut().enumerate() {
+            if results[idx].is_none() {
+                match fut.as_mut().poll(cx) {
+                    std::task::Poll::Ready(val) => results[idx] = Some(val),
+                    std::task::Poll::Pending => all_ready = false,
+                }
+            }
+        }
+        if all_ready {
+            std::task::Poll::Ready(std::mem::take(&mut results).into_iter().flatten().collect())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+pub(super) async fn live_agent_rows(
     host: &LocalHost,
     config_dir: &Path,
     data_dir: &Path,
@@ -388,15 +420,47 @@ pub(super) fn live_agent_rows(
     let detections = host.detect_agents();
     let policies = crate::agent_sync::load_agent_sync_policies(config_dir);
     let plugins_dir = data_dir.join("plugins");
-    let rows: Vec<LiveAgentRow> = host
+    let agent_plugins: Vec<_> = host
         .plugins()
         .into_iter()
         .filter(|p| p.slots.iter().any(|s| s == "agent"))
+        .collect();
+    let detect_futures: Vec<_> = agent_plugins
+        .iter()
+        .filter(|p| p.state == LocalState::Active)
+        .map(|p| {
+            let pid = p.id.clone();
+            Box::pin(async move {
+                let res = host.call_agent(&pid, "detect", serde_json::json!({})).await;
+                let mcps = res
+                    .ok()
+                    .and_then(|v| crate::agent_sync::parse_detect_private_mcp_servers(&v));
+                (pid, mcps)
+            })
+                as std::pin::Pin<
+                    Box<
+                        dyn std::future::Future<Output = (String, Option<Vec<String>>)> + Send + '_,
+                    >,
+                >
+        })
+        .collect();
+    let detect_mcps: BTreeMap<String, Vec<String>> = join_boxed(detect_futures)
+        .await
+        .into_iter()
+        .filter_map(|(pid, mcps)| mcps.map(|list| (pid, list)))
+        .collect();
+
+    let rows: Vec<LiveAgentRow> = agent_plugins
+        .into_iter()
         .map(|p| {
             let (detected, binary_path) = detections.get(&p.id).cloned().unwrap_or((false, None));
             let last_snapshot = states.get(&p.id).map(|s| s.last_snapshot_id.clone());
             let rules_support = crate::agent_sync::rules_support_from_manifest(&plugins_dir, &p.id);
-            let private_state = crate::agent_sync::inspect_agent_private_state(&plugins_dir, &p.id);
+            let private_state = crate::agent_sync::inspect_agent_private_state_with_detect(
+                &plugins_dir,
+                &p.id,
+                detect_mcps.get(&p.id).map(Vec::as_slice),
+            );
             let policy = policies.get(&p.id).cloned().unwrap_or_default();
             LiveAgentRow {
                 plugin_id: p.id,
@@ -724,13 +788,25 @@ pub(super) async fn push_runtime_views(
     if let Ok(reflected) = admin.mcp_tools().await {
         let _ = tx.send(Update::ReflectedTools(reflected.tools));
     }
-    if let Some(active_mcp) = active_mcp_plugin_id(&plugins) {
-        if let Ok(mcp_settings) = admin.settings(&active_mcp, "default").await {
+    let active_mcp = active_mcp_plugin_id(&plugins);
+    if let Some(mcp_id) = active_mcp.as_deref() {
+        if let Ok(mcp_settings) = admin.settings(mcp_id, "default").await {
             let _ = tx.send(Update::McpSettings(mcp_settings));
         }
     } else {
         let _ = tx.send(Update::McpSettings(serde_json::Value::Null));
     }
+    let active_skills = local_host
+        .and_then(|h| h.active_skills_plugin())
+        .or_else(|| {
+            plugins
+                .iter()
+                .find(|p| {
+                    matches!(p.state, PluginState::Active { .. })
+                        && p.slots.iter().any(|s| s.slot == "skills")
+                })
+                .map(|p| p.id.clone())
+        });
     let router_cfg_opt = admin.router_config().await.ok();
     if let Some(router_cfg) = &router_cfg_opt {
         let _ = tx.send(Update::RouterConfig(router_cfg.clone()));
@@ -770,8 +846,19 @@ pub(super) async fn push_runtime_views(
         serde_json::Value::Null
     };
     let _ = tx.send(Update::RouterSettings(router_settings.clone()));
-    let std_plugin_id = custom_instances_pid.as_deref().unwrap_or("provider-std");
-    if plugins.iter().any(|p| p.id == std_plugin_id)
+    let custom_pid = custom_instances_pid.or_else(|| {
+        plugins
+            .iter()
+            .find(|p| {
+                matches!(p.state, PluginState::Active { .. })
+                    && p.capabilities
+                        .get("supports_custom_instances")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+            })
+            .map(|p| p.id.clone())
+    });
+    if let Some(std_plugin_id) = custom_pid.as_deref()
         && let Ok(std_settings) = admin.settings(std_plugin_id, "default").await
     {
         let _ = tx.send(Update::ProviderStdSettings(std_settings));
@@ -826,9 +913,69 @@ pub(super) async fn push_runtime_views(
     if let Ok(pipeline) = admin.pipeline().await {
         let _ = tx.send(Update::Pipeline(pipeline));
     }
-    if let Ok(protocol) = admin.protocol().await {
-        let _ = tx.send(Update::Protocol(protocol));
+    let protocol_opt = admin.protocol().await.ok();
+    if let Some(protocol) = &protocol_opt {
+        let _ = tx.send(Update::Protocol(protocol.clone()));
     }
+    let active_proto_pid = protocol_opt
+        .as_ref()
+        .and_then(|p| p.active_plugin.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "builtin")
+        .map(str::to_string);
+    let base_url_for_meta = inference_url.as_deref().unwrap_or("http://127.0.0.1:3625");
+
+    let (mcp_meta, skills_meta, proto_meta, custom_presets) = tokio::join!(
+        async {
+            match active_mcp.as_deref() {
+                Some(pid) => super::plugin_ui::fetch_mcp_curated_meta(admin, local_host, pid).await,
+                None => Default::default(),
+            }
+        },
+        async {
+            match active_skills.as_deref() {
+                Some(pid) => {
+                    super::plugin_ui::fetch_skills_curated_meta(admin, local_host, pid).await
+                }
+                None => Default::default(),
+            }
+        },
+        async {
+            match active_proto_pid.as_deref() {
+                Some(pid) => {
+                    super::plugin_ui::fetch_protocol_meta(admin, local_host, pid, base_url_for_meta)
+                        .await
+                }
+                None => (None, None),
+            }
+        },
+        async {
+            match custom_pid.as_deref() {
+                Some(pid) => {
+                    super::plugin_ui::fetch_custom_provider_presets(admin, local_host, pid).await
+                }
+                None => None,
+            }
+        }
+    );
+    let _ = tx.send(Update::McpCuratedMeta {
+        plugin_id: active_mcp,
+        meta: mcp_meta,
+    });
+    let _ = tx.send(Update::SkillsCuratedMeta {
+        plugin_id: active_skills,
+        meta: skills_meta,
+    });
+    let _ = tx.send(Update::ProtocolMeta {
+        plugin_id: active_proto_pid,
+        catalog: proto_meta.0,
+        snippets: proto_meta.1,
+    });
+    let _ = tx.send(Update::CustomProviderPresets {
+        plugin_id: custom_pid,
+        meta: custom_presets,
+    });
+
     if let Ok(stats) = admin.storage_stats().await {
         let _ = tx.send(Update::Storage(stats));
     }

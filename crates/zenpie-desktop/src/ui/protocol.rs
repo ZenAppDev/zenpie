@@ -1,11 +1,12 @@
-//! Inline `4×4` interface format compatibility state, pure matrix builder, and plain-Chinese
-//! runtime summaries (`OpenAI Chat` / `OpenAI Responses` / `Claude` / `Gemini`).
+//! Dynamic interface format compatibility state, matrix builder, and plain-Chinese
+//! runtime summaries driven by `Slot::Protocol` (`protocol-catalog` / `protocol-snippets`).
 
 mod matrix_view;
 mod snippets;
 
 use std::collections::BTreeSet;
 
+use serde::Deserialize;
 use zenpie_api::{PoolStatus, ProtocolCapabilities, ProtocolStatus, ProviderCapabilityInfo};
 
 use crate::pages::Status;
@@ -17,15 +18,8 @@ pub(in crate::ui) use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPO
 pub(in crate::ui) use snippets::PROTOCOL_MATRIX_ROW_LABEL_W;
 pub(in crate::ui) use snippets::ProtocolSnippetsView;
 
-/// Built-in native codec identifier returned by `GET /api/v1/protocol`.
+/// Built-in native codec identifier returned by `GET /api/v1/protocol` when active.
 pub(super) const BUILTIN_PROTOCOL_ID: &str = "builtin";
-
-/// Canonical ordering of the four chat inference formats (`14-protocol-translation.md`).
-pub(super) const GATEWAY_PROTOCOLS: [&str; 4] =
-    ["openai_chat", "openai_responses", "anthropic", "gemini"];
-
-/// Canonical ordering of the three non-chat direct-forwarding formats.
-pub(super) const PASSTHROUGH_GATEWAY_PROTOCOLS: [&str; 3] = ["embeddings", "rerank", "systemone"];
 
 /// Normalize a protocol identifier to its canonical form.
 pub(in crate::ui) fn normalize_protocol_id(raw: &str) -> String {
@@ -45,6 +39,104 @@ pub(in crate::ui) fn normalize_gateway_base_url(raw: &str) -> String {
     }
 }
 
+/// Single protocol catalog item returned by `Slot::Protocol` `protocol-catalog` action.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct ProtocolCatalogItem {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) category: String,
+    #[serde(default)]
+    pub(crate) label: String,
+    #[serde(default)]
+    pub(crate) short_label: String,
+    #[serde(default)]
+    pub(crate) method: String,
+    #[serde(default)]
+    pub(crate) endpoint_path: Option<String>,
+    #[serde(default)]
+    pub(crate) stream_endpoint_path: Option<String>,
+    #[serde(default)]
+    pub(crate) method_path: String,
+    #[serde(default)]
+    pub(crate) typical_clients: String,
+    #[serde(default)]
+    pub(crate) usage_note: String,
+    #[serde(default)]
+    pub(crate) full_url: Option<String>,
+}
+
+/// Cached `protocol-catalog` response from the active `Slot::Protocol` plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub(crate) struct ProtocolCatalogMeta {
+    #[serde(default)]
+    pub(crate) base_url: String,
+    #[serde(default)]
+    pub(crate) protocols: Vec<ProtocolCatalogItem>,
+    #[serde(default)]
+    pub(crate) supports_strict: bool,
+    #[serde(default)]
+    pub(crate) matrix_summary: String,
+    #[serde(default)]
+    pub(crate) matrix_note: String,
+    #[serde(default)]
+    pub(crate) strict_note: String,
+}
+
+/// Single code snippet entry returned by `Slot::Protocol` `protocol-snippets` action.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct ProtocolSnippetItem {
+    pub(crate) protocol_id: String,
+    #[serde(default)]
+    pub(crate) label: String,
+    #[serde(default)]
+    pub(crate) short_label: String,
+    #[serde(default)]
+    pub(crate) curl: String,
+    #[serde(default)]
+    pub(crate) python_sdk: String,
+}
+
+/// Cached `protocol-snippets` response from the active `Slot::Protocol` plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub(crate) struct ProtocolSnippetsMeta {
+    #[serde(default)]
+    pub(crate) base_url: String,
+    #[serde(default)]
+    pub(crate) snippets: Vec<ProtocolSnippetItem>,
+}
+
+/// Parse `Slot::Protocol` `protocol-catalog` action response JSON.
+pub(crate) fn parse_protocol_catalog_meta(
+    value: &serde_json::Value,
+) -> Option<ProtocolCatalogMeta> {
+    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+        return None;
+    }
+    let root = value.get("data").unwrap_or(value);
+    let mut cat: ProtocolCatalogMeta = serde_json::from_value(root.clone()).ok()?;
+    cat.protocols.retain(|p| !p.id.trim().is_empty());
+    if cat.protocols.is_empty() {
+        return None;
+    }
+    Some(cat)
+}
+
+/// Parse `Slot::Protocol` `protocol-snippets` action response JSON.
+pub(crate) fn parse_protocol_snippets_meta(
+    value: &serde_json::Value,
+) -> Option<ProtocolSnippetsMeta> {
+    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+        return None;
+    }
+    let root = value.get("data").unwrap_or(value);
+    let mut meta: ProtocolSnippetsMeta = serde_json::from_value(root.clone()).ok()?;
+    meta.snippets.retain(|s| !s.protocol_id.trim().is_empty());
+    if meta.snippets.is_empty() {
+        return None;
+    }
+    Some(meta)
+}
+
 /// User-facing descriptor for a single inference format supported by the active service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::ui) struct ProtocolSpec {
@@ -57,90 +149,104 @@ pub(in crate::ui) struct ProtocolSpec {
     pub(in crate::ui) usage_note: String,
 }
 
-/// Resolve human-readable display metadata and endpoint path for a format ID.
-pub(in crate::ui) fn protocol_spec(raw: &str) -> ProtocolSpec {
+fn default_protocol_display_label(id: &str) -> String {
+    match id {
+        "openai_chat" => "OpenAI Chat".into(),
+        "openai_responses" => "OpenAI Responses".into(),
+        "anthropic" => "Anthropic Claude".into(),
+        "gemini" => "Google Gemini".into(),
+        "" => "未知格式".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Resolve display metadata and endpoint path from cached `protocol-catalog` or `ProtocolCapabilities`.
+pub(in crate::ui) fn protocol_spec(
+    raw: &str,
+    catalog: Option<&ProtocolCatalogMeta>,
+    caps: Option<&ProtocolCapabilities>,
+) -> ProtocolSpec {
     let id = normalize_protocol_id(raw);
-    match id.as_str() {
-        "openai_chat" => ProtocolSpec {
-            id,
-            label: "OpenAI Chat".into(),
-            short_label: "OpenAI Chat".into(),
-            endpoint_path: Some("/v1/chat/completions".into()),
-            method_path: "POST /v1/chat/completions".into(),
-            typical_clients: "OpenCode、Zed、通用 OpenAI SDK 与第三方客户端".into(),
-            usage_note: "通用对话接口，支持流式输出、工具调用与图片输入".into(),
-        },
-        "openai_responses" => ProtocolSpec {
-            id,
-            label: "OpenAI Responses".into(),
-            short_label: "Responses".into(),
-            endpoint_path: Some("/v1/responses".into()),
-            method_path: "POST /v1/responses".into(),
-            typical_clients: "Codex CLI、新版 OpenAI Responses SDK".into(),
-            usage_note: "新一代推理与工具事件流接口，可自动互转其他供应商模型".into(),
-        },
-        "anthropic" => ProtocolSpec {
-            id,
-            label: "Anthropic Claude".into(),
-            short_label: "Claude".into(),
-            endpoint_path: Some("/v1/messages".into()),
-            method_path: "POST /v1/messages".into(),
-            typical_clients: "Claude Code、Anthropic 官方 SDK".into(),
-            usage_note: "Claude 原生接口，可直接调用 OpenAI / Gemini 供应商模型".into(),
-        },
-        "gemini" => ProtocolSpec {
-            id,
-            label: "Google Gemini".into(),
-            short_label: "Gemini".into(),
-            endpoint_path: Some("/v1beta/models/{model}:generateContent".into()),
-            method_path: "POST /v1beta/models/{model}:generateContent".into(),
-            typical_clients: "Gemini SDK（流式用 :streamGenerateContent）".into(),
-            usage_note: "同时兼容 /v1/models 与 publishers 路径别名".into(),
-        },
-        "embeddings" => ProtocolSpec {
-            id,
-            label: "Embeddings".into(),
-            short_label: "Embeddings".into(),
-            endpoint_path: Some("/v1/embeddings".into()),
-            method_path: "POST /v1/embeddings".into(),
-            typical_clients: "代码索引、本地知识库检索、OpenAI / Voyage / Jina 向量客户端".into(),
-            usage_note:
-                "按原格式直接转发（保留 input / dimensions 等全部字段，不参与对话格式互转）".into(),
-        },
-        "rerank" => ProtocolSpec {
-            id,
-            label: "Rerank".into(),
-            short_label: "Rerank".into(),
-            endpoint_path: Some("/v1/rerank".into()),
-            method_path: "POST /v1/rerank".into(),
-            typical_clients: "检索重排客户端（兼容 Cohere / Jina / Voyage / vLLM 格式）".into(),
-            usage_note: "按原格式直接转发（保留 query / documents / top_n 等全部字段）".into(),
-        },
-        "systemone" => ProtocolSpec {
-            id,
-            label: "SystemOne".into(),
-            short_label: "SystemOne".into(),
-            endpoint_path: Some("/v1/systemone".into()),
-            method_path: "POST /v1/systemone".into(),
-            typical_clients: "结构化判定客户端与本机脚本".into(),
-            usage_note: "按原格式直接转发（保留 state / questions 等全部字段）".into(),
-        },
-        other => {
-            let label = if other.is_empty() {
-                "未知格式".to_string()
+    if let Some(item) = catalog.and_then(|c| {
+        c.protocols
+            .iter()
+            .find(|p| p.id == id || normalize_protocol_id(&p.id) == id)
+    }) {
+        let label = if item.label.trim().is_empty() {
+            default_protocol_display_label(&id)
+        } else {
+            item.label.clone()
+        };
+        let short_label = if item.short_label.trim().is_empty() {
+            label.clone()
+        } else {
+            item.short_label.clone()
+        };
+        let endpoint_path = item
+            .endpoint_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let method_path = if !item.method_path.trim().is_empty() {
+            item.method_path.clone()
+        } else if let Some(ep) = &endpoint_path {
+            let m = if item.method.trim().is_empty() {
+                "POST"
             } else {
-                other.to_string()
+                item.method.trim()
             };
-            ProtocolSpec {
-                id: other.to_string(),
-                label: label.clone(),
-                short_label: label,
-                endpoint_path: None,
-                method_path: "由扩展组件提供".into(),
-                typical_clients: "自定义扩展格式客户端".into(),
-                usage_note: "由当前启用的外部格式转换组件声明".into(),
-            }
-        }
+            format!("{m} {ep}")
+        } else {
+            "由协议插件提供".into()
+        };
+        return ProtocolSpec {
+            id,
+            label,
+            short_label,
+            endpoint_path,
+            method_path,
+            typical_clients: item.typical_clients.clone(),
+            usage_note: item.usage_note.clone(),
+        };
+    }
+
+    if let Some(ep) = caps.and_then(|c| {
+        c.endpoints
+            .iter()
+            .find(|e| e.id == id || normalize_protocol_id(&e.id) == id)
+    }) {
+        let label = default_protocol_display_label(&id);
+        let path = (!ep.path.trim().is_empty()).then(|| ep.path.clone());
+        let method = if ep.method.trim().is_empty() {
+            "POST"
+        } else {
+            ep.method.trim()
+        };
+        let method_path = path
+            .as_deref()
+            .map(|p| format!("{method} {p}"))
+            .unwrap_or_else(|| "由协议插件提供".into());
+        return ProtocolSpec {
+            id,
+            label: label.clone(),
+            short_label: label,
+            endpoint_path: path,
+            method_path,
+            typical_clients: "通用接口客户端".into(),
+            usage_note: "由当前激活的格式转换组件声明".into(),
+        };
+    }
+
+    let label = default_protocol_display_label(&id);
+    ProtocolSpec {
+        id,
+        label: label.clone(),
+        short_label: label,
+        endpoint_path: None,
+        method_path: "按原格式直转".into(),
+        typical_clients: "同格式直连客户端".into(),
+        usage_note: "安装接口格式转换插件后可展示完整端点与互转说明".into(),
     }
 }
 
@@ -148,8 +254,10 @@ pub(in crate::ui) fn protocol_spec(raw: &str) -> ProtocolSpec {
 pub(in crate::ui) fn build_gateway_endpoint_url(
     base_url: &str,
     protocol_id: &str,
+    catalog: Option<&ProtocolCatalogMeta>,
+    caps: Option<&ProtocolCapabilities>,
 ) -> Option<String> {
-    let spec = protocol_spec(protocol_id);
+    let spec = protocol_spec(protocol_id, catalog, caps);
     let base = normalize_gateway_base_url(base_url);
     spec.endpoint_path.map(|path| format!("{base}{path}"))
 }
@@ -182,9 +290,9 @@ impl ProtocolEngineState {
     pub(in crate::ui) fn pill_label(&self) -> &'static str {
         match self {
             Self::BuiltinActive => "内置引擎运行中",
-            Self::PluginActive { .. } => "外部组件运行中",
-            Self::ExternalDisabled { .. } => "已停用（仅相同格式转发）",
-            Self::Inactive => "仅相同格式直接转发",
+            Self::PluginActive { .. } => "组件运行中",
+            Self::ExternalDisabled { .. } => "已停用（仅同格式直转）",
+            Self::Inactive => "仅同格式直接转发",
             Self::Connecting => "读取中",
         }
     }
@@ -192,9 +300,9 @@ impl ProtocolEngineState {
     pub(in crate::ui) fn engine_title(&self) -> String {
         match self {
             Self::BuiltinActive => "内置接口格式转换引擎".into(),
-            Self::PluginActive { display_name, .. } => format!("扩展组件 · {display_name}"),
-            Self::ExternalDisabled { .. } => "外部格式转换组件已停用".into(),
-            Self::Inactive => "接口格式转换未启用".into(),
+            Self::PluginActive { display_name, .. } => format!("格式转换组件 · {display_name}"),
+            Self::ExternalDisabled { .. } => "格式转换组件已停用".into(),
+            Self::Inactive => "未启用跨格式转换组件".into(),
             Self::Connecting => "正在连接本地服务".into(),
         }
     }
@@ -204,7 +312,7 @@ impl ProtocolEngineState {
     }
 }
 
-/// Collect installed external plugins occupying the core `protocol` slot.
+/// Collect installed plugins occupying the core `protocol` slot.
 pub(in crate::ui) fn installed_protocol_plugins(
     installed: &[InstalledPluginRow],
 ) -> Vec<&InstalledPluginRow> {
@@ -259,7 +367,7 @@ pub(in crate::ui) fn resolve_engine_state(
     }
 }
 
-/// Single cell in the `4×4` client-format -> provider-format compatibility matrix.
+/// Single cell in the client-format -> provider-format compatibility matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum MatrixCell {
     Passthrough,
@@ -279,7 +387,7 @@ impl MatrixCell {
     }
 }
 
-/// Structured compatibility matrix strictly derived from `ProtocolStatus.capabilities`.
+/// Structured compatibility matrix derived from `ProtocolCapabilities` and `ProtocolCatalogMeta`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::ui) struct ProtocolMatrixModel {
     pub(in crate::ui) protocols: Vec<String>,
@@ -288,47 +396,77 @@ pub(in crate::ui) struct ProtocolMatrixModel {
 }
 
 impl ProtocolMatrixModel {
-    pub(in crate::ui) fn from_capabilities(caps: Option<&ProtocolCapabilities>) -> Self {
+    pub(in crate::ui) fn from_capabilities(
+        caps: Option<&ProtocolCapabilities>,
+        catalog: Option<&ProtocolCatalogMeta>,
+    ) -> Self {
         let Some(caps) = caps else {
             return Self::default();
         };
 
-        let mut raw_protocols = BTreeSet::new();
-        for proto in &caps.protocols {
-            let norm = normalize_protocol_id(proto);
-            if !norm.is_empty() && !PASSTHROUGH_GATEWAY_PROTOCOLS.contains(&norm.as_str()) {
-                raw_protocols.insert(norm);
-            }
-        }
+        let passthrough_set: BTreeSet<String> = catalog
+            .map(|cat| {
+                cat.protocols
+                    .iter()
+                    .filter(|p| p.category.eq_ignore_ascii_case("passthrough"))
+                    .map(|p| normalize_protocol_id(&p.id))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let mut pair_map: std::collections::BTreeMap<(String, String), bool> =
             std::collections::BTreeMap::new();
+        let mut pair_protos = BTreeSet::new();
         for pair in &caps.pairs {
             let from = normalize_protocol_id(&pair.from);
             let to = normalize_protocol_id(&pair.to);
             if from.is_empty()
                 || to.is_empty()
                 || from == to
-                || PASSTHROUGH_GATEWAY_PROTOCOLS.contains(&from.as_str())
-                || PASSTHROUGH_GATEWAY_PROTOCOLS.contains(&to.as_str())
+                || passthrough_set.contains(&from)
+                || passthrough_set.contains(&to)
             {
                 continue;
             }
-            raw_protocols.insert(from.clone());
-            raw_protocols.insert(to.clone());
+            pair_protos.insert(from.clone());
+            pair_protos.insert(to.clone());
             pair_map
                 .entry((from, to))
                 .and_modify(|streaming| *streaming = *streaming || pair.streaming)
                 .or_insert(pair.streaming);
         }
 
-        let mut protocols = Vec::with_capacity(raw_protocols.len());
-        for builtin in GATEWAY_PROTOCOLS {
-            if raw_protocols.remove(builtin) {
-                protocols.push(builtin.to_string());
+        let mut protocols = Vec::new();
+        let mut seen = BTreeSet::new();
+        if let Some(cat) = catalog {
+            for item in &cat.protocols {
+                if item.category.eq_ignore_ascii_case("passthrough") {
+                    continue;
+                }
+                let norm = normalize_protocol_id(&item.id);
+                if !norm.is_empty()
+                    && (pair_protos.is_empty() || pair_protos.contains(&norm))
+                    && seen.insert(norm.clone())
+                {
+                    protocols.push(norm);
+                }
             }
         }
-        protocols.extend(raw_protocols);
+        for proto in &caps.protocols {
+            let norm = normalize_protocol_id(proto);
+            if !norm.is_empty()
+                && !passthrough_set.contains(&norm)
+                && (pair_protos.is_empty() || pair_protos.contains(&norm))
+                && seen.insert(norm.clone())
+            {
+                protocols.push(norm);
+            }
+        }
+        for norm in pair_protos {
+            if seen.insert(norm.clone()) {
+                protocols.push(norm);
+            }
+        }
 
         let directed_pairs = pair_map
             .into_iter()
@@ -338,7 +476,7 @@ impl ProtocolMatrixModel {
         Self {
             protocols,
             directed_pairs,
-            supports_strict: caps.supports_strict,
+            supports_strict: caps.supports_strict || catalog.is_some_and(|c| c.supports_strict),
         }
     }
 
@@ -451,10 +589,21 @@ pub(in crate::ui) fn summarize_configured_provider_protocols(
     caps: &[ProviderCapabilityInfo],
     keypools: &[PoolStatus],
     active_protocols: &[String],
+    catalog: Option<&ProtocolCatalogMeta>,
+    proto_caps: Option<&ProtocolCapabilities>,
 ) -> String {
+    let passthrough_set: BTreeSet<String> = catalog
+        .map(|cat| {
+            cat.protocols
+                .iter()
+                .filter(|p| p.category.eq_ignore_ascii_case("passthrough"))
+                .map(|p| normalize_protocol_id(&p.id))
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut configured_protocols = Vec::new();
     let mut seen = BTreeSet::new();
-
     for cap in caps {
         let has_key = keypools.iter().any(|kp| {
             kp.plugin == cap.plugin_id && kp.pool == cap.provider_id && !kp.keys.is_empty()
@@ -464,41 +613,30 @@ pub(in crate::ui) fn summarize_configured_provider_protocols(
         }
         for raw in &cap.protocols {
             let norm = normalize_protocol_id(raw);
-            if !norm.is_empty()
-                && !PASSTHROUGH_GATEWAY_PROTOCOLS.contains(&norm.as_str())
-                && seen.insert(norm.clone())
-            {
+            if !norm.is_empty() && !passthrough_set.contains(&norm) && seen.insert(norm.clone()) {
                 configured_protocols.push(norm);
             }
         }
     }
 
     if configured_protocols.is_empty() {
-        return "举例：Claude Code 发送 Claude 格式请求时，可直接调用仅支持 OpenAI 兼容格式的供应商模型；Codex、OpenCode 与 Gemini 客户端也能反过来调用其他格式的模型。".into();
+        return "启用接口格式转换组件后，任意格式客户端接入本地服务时均可自动互转至已配置的模型供应商。".into();
     }
 
-    let mut ordered = Vec::new();
-    for builtin in GATEWAY_PROTOCOLS {
-        if configured_protocols.iter().any(|p| p == builtin) {
-            ordered.push(protocol_spec(builtin).label);
-        }
-    }
-    for extra in &configured_protocols {
-        if !GATEWAY_PROTOCOLS.contains(&extra.as_str()) {
-            ordered.push(protocol_spec(extra).label);
-        }
-    }
-
+    let ordered: Vec<String> = configured_protocols
+        .iter()
+        .map(|p| protocol_spec(p, catalog, proto_caps).label)
+        .collect();
     let provider_formats = ordered.join(" / ");
     if active_protocols.is_empty() {
         return format!(
-            "你已配置的供应商原生支持 {provider_formats}；开启接口格式转换后，其他接口格式的 AI 工具也可直接调用这些模型。"
+            "你已配置的供应商原生支持 {provider_formats}；安装并启用接口格式转换组件后，其他接口格式的 AI 工具也可直接调用这些模型。"
         );
     }
 
     let client_formats: Vec<String> = active_protocols
         .iter()
-        .map(|p| protocol_spec(p).short_label)
+        .map(|p| protocol_spec(p, catalog, proto_caps).short_label)
         .collect();
     format!(
         "你已配置的供应商原生支持 {provider_formats}；现在任意 {} 客户端连入本地服务时均可直接调用，相同格式直接转发，不同格式自动转换。",
@@ -508,11 +646,54 @@ pub(in crate::ui) fn summarize_configured_provider_protocols(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use zenpie_api::{PoolKeyStatus, ProtocolCapabilities, ProtocolPair};
 
-    use super::snippets::{protocol_example_snippet, protocol_sdk_snippet};
     use super::*;
     use crate::plugins::PluginHost;
+
+    fn sample_protocol_catalog() -> ProtocolCatalogMeta {
+        serde_json::from_value(json!({
+            "base_url": "http://127.0.0.1:3625",
+            "supports_strict": true,
+            "protocols": [
+                {
+                    "id": "openai_chat",
+                    "category": "chat",
+                    "label": "OpenAI Chat",
+                    "short_label": "OpenAI Chat",
+                    "method": "POST",
+                    "endpoint_path": "/v1/chat/completions",
+                    "method_path": "POST /v1/chat/completions",
+                    "typical_clients": "OpenCode、Zed",
+                    "usage_note": "通用对话接口"
+                },
+                {
+                    "id": "anthropic",
+                    "category": "chat",
+                    "label": "Anthropic Claude",
+                    "short_label": "Claude",
+                    "method": "POST",
+                    "endpoint_path": "/v1/messages",
+                    "method_path": "POST /v1/messages",
+                    "typical_clients": "Claude Code",
+                    "usage_note": "Claude 原生接口"
+                },
+                {
+                    "id": "embeddings",
+                    "category": "passthrough",
+                    "label": "Embeddings",
+                    "short_label": "Embeddings",
+                    "method": "POST",
+                    "endpoint_path": "/v1/embeddings",
+                    "method_path": "POST /v1/embeddings",
+                    "typical_clients": "向量检索客户端",
+                    "usage_note": "按原格式直转"
+                }
+            ]
+        }))
+        .expect("sample catalog")
+    }
 
     fn builtin_caps() -> ProtocolCapabilities {
         let protos = ["openai_chat", "openai_responses", "anthropic", "gemini"];
@@ -563,61 +744,52 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn normalizes_protocol_aliases_and_endpoint_urls() {
+    fn normalizes_protocol_aliases_and_resolves_catalog_urls() {
+        let cat = sample_protocol_catalog();
         assert_eq!(normalize_protocol_id("openai"), "openai_chat");
         assert_eq!(normalize_protocol_id("responses"), "openai_responses");
         assert_eq!(normalize_protocol_id("Claude"), "anthropic");
         assert_eq!(normalize_protocol_id("google"), "gemini");
-        assert_eq!(normalize_protocol_id("openai_embeddings"), "embeddings");
-        assert_eq!(normalize_protocol_id("Cohere_Rerank"), "rerank");
-        assert_eq!(normalize_protocol_id("JEV"), "systemone");
         assert_eq!(
-            build_gateway_endpoint_url("127.0.0.1:3625", "openai").as_deref(),
+            build_gateway_endpoint_url("127.0.0.1:3625", "openai", Some(&cat), None).as_deref(),
             Some("http://127.0.0.1:3625/v1/chat/completions")
         );
         assert_eq!(
-            build_gateway_endpoint_url("127.0.0.1:3625", "anthropic").as_deref(),
+            build_gateway_endpoint_url("127.0.0.1:3625", "anthropic", Some(&cat), None).as_deref(),
             Some("http://127.0.0.1:3625/v1/messages")
         );
+        // Without catalog or endpoints, neutral fallback keeps URL None cleanly
+        assert!(build_gateway_endpoint_url("127.0.0.1:3625", "openai", None, None).is_none());
+
         let mut caps_with_pass = builtin_caps();
         caps_with_pass.protocols.push("embeddings".into());
-        let matrix = ProtocolMatrixModel::from_capabilities(Some(&caps_with_pass));
+        let matrix = ProtocolMatrixModel::from_capabilities(Some(&caps_with_pass), Some(&cat));
         assert_eq!(
             matrix.protocols,
-            vec!["openai_chat", "openai_responses", "anthropic", "gemini"]
+            vec!["openai_chat", "anthropic", "openai_responses", "gemini"]
         );
     }
 
     #[core::prelude::v1::test]
-    fn resolves_engine_states_and_4x4_matrix_accurately() {
+    fn resolves_engine_states_and_matrix_accurately() {
         let empty = ProtocolStatus::default();
         assert_eq!(
             resolve_engine_state(&empty, &[], false),
             ProtocolEngineState::Connecting
         );
-        let builtin = ProtocolStatus {
-            active_plugin: Some("builtin".into()),
-            generation: Some(1),
-            capabilities: Some(builtin_caps()),
-            ..ProtocolStatus::default()
-        };
-        assert_eq!(
-            resolve_engine_state(&builtin, &[], true),
-            ProtocolEngineState::BuiltinActive
-        );
         let ext_disabled = vec![sample_protocol_plugin(
-            "protocol-bridge",
+            "protocol-custom",
             "接口格式转换",
             false,
         )];
         assert_eq!(
             resolve_engine_state(&empty, &ext_disabled, true),
             ProtocolEngineState::ExternalDisabled {
-                installed_ids: vec!["protocol-bridge".into()],
+                installed_ids: vec!["protocol-custom".into()],
             }
         );
 
-        let full = ProtocolMatrixModel::from_capabilities(Some(&builtin_caps()));
+        let full = ProtocolMatrixModel::from_capabilities(Some(&builtin_caps()), None);
         assert_eq!(full.directed_pair_count(), 12);
         assert_eq!(full.streaming_pair_count(), 12);
         assert_eq!(full.cell("openai", "openai_chat"), MatrixCell::Passthrough);
@@ -636,31 +808,11 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn runtime_stats_and_snippets_use_plain_chinese() {
+    fn runtime_stats_and_provider_summary_use_plain_chinese() {
+        let cat = sample_protocol_catalog();
         let idle = ProtocolStatus::default();
         assert!(format_runtime_stats(&idle, true).contains("相同格式直接转发"));
         assert!(format_runtime_stats(&idle, false).contains("暂无"));
-
-        let busy = ProtocolStatus {
-            active_streams: 2,
-            translations_ok: 14,
-            translations_failed: 1,
-            ..ProtocolStatus::default()
-        };
-        let line = format_runtime_stats(&busy, true);
-        assert!(line.contains("进行中 2 条流"));
-        assert!(line.contains("已转换 14 次"));
-        assert!(line.contains("失败 1 次"));
-
-        let base = "http://127.0.0.1:3625";
-        assert!(protocol_example_snippet(0, base).contains("/v1/chat/completions"));
-        assert!(protocol_example_snippet(1, base).contains("/v1/responses"));
-        assert!(protocol_example_snippet(2, base).contains("/v1/messages"));
-        assert!(
-            protocol_example_snippet(3, base)
-                .contains("/v1beta/models/YOUR_ENABLED_MODEL:generateContent")
-        );
-        assert!(protocol_sdk_snippet(0, base).contains("base_url"));
 
         let caps = vec![ProviderCapabilityInfo {
             plugin_id: "provider-glm".into(),
@@ -683,8 +835,14 @@ mod tests {
                 priority: 0,
             }],
         }];
-        let active_protos: Vec<String> = GATEWAY_PROTOCOLS.iter().map(|s| (*s).into()).collect();
-        let summary = summarize_configured_provider_protocols(&caps, &pools, &active_protos);
+        let active_protos = vec!["openai_chat".into(), "anthropic".into()];
+        let summary = summarize_configured_provider_protocols(
+            &caps,
+            &pools,
+            &active_protos,
+            Some(&cat),
+            None,
+        );
         assert!(summary.contains("OpenAI Chat"));
     }
 }

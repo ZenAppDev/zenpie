@@ -63,10 +63,6 @@ impl ShellView {
                 .as_ref()
                 .and_then(|snap| snap.diagnostic(&plugin_id))
                 .cloned();
-            let test_redact_result = live
-                .plugin_action_results
-                .get(&(plugin_id.clone(), "test_redact".to_string()))
-                .cloned();
             let running_action_id = live.plugin_action_running.get(&plugin_id).cloned();
             let latest_action_result = live.plugin_action_latest.get(&plugin_id).cloned();
             let can_report_source_unavailable = should_report_source_unavailable(
@@ -100,7 +96,6 @@ impl ShellView {
                     ui_error,
                     keypools,
                     diagnostic,
-                    test_redact_result,
                     running_action_id,
                     latest_action_result,
                     can_report_source_unavailable,

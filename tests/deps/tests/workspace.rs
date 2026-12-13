@@ -297,6 +297,7 @@ fn workspace_enforces_plugin_boundary_frozen_abi_and_gateway_modules() {
             .chain(zenpie_deps_guard::plugin_boundary::check_agent_hardcoding(
                 rel, &src,
             ))
+            .chain(zenpie_deps_guard::plugin_boundary::check_official_id_hardcoding(rel, &src))
         {
             violations.push(format!("[{}] {}", v.rule, v.detail));
         }

@@ -15,8 +15,8 @@ use zenpie_api::{
 use zenpie_x::sync::{SyncConfig, SyncError};
 
 use super::{
-    export_gateway_snapshot, import_gateway_snapshot, sync_fetch, sync_pull, sync_push,
-    sync_resolve, sync_status, sync_test, update_sync_config,
+    export_gateway_snapshot, import_gateway_snapshot, plugin_transport, sync_fetch, sync_pull,
+    sync_push, sync_resolve, sync_status, sync_test, update_sync_config,
 };
 use crate::gateway::Shared;
 use crate::gateway::admin::AdminError;
@@ -84,8 +84,30 @@ async fn api_status(State(s): State<Arc<Shared>>) -> Result<Json<SyncStatus>, Ad
 
 async fn api_put_config(
     State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncConfigDto>,
+    Json(mut req): Json<SyncConfigDto>,
 ) -> Result<Json<SyncConfigUpdateResponse>, AdminError> {
+    let has_target = !req.remote_url.trim().is_empty()
+        || !req.github_owner.trim().is_empty()
+        || !req.github_repo.trim().is_empty();
+    if has_target
+        && let Some(backend) = plugin_transport::discover_sync_backend(&s).await
+        && backend.normalize_target
+    {
+        let normalized = plugin_transport::normalize_target(
+            &s,
+            &backend,
+            &req.github_owner,
+            &req.github_repo,
+            &req.remote_url,
+            &req.branch,
+        )
+        .await
+        .map_err(sync_err_to_admin)?;
+        req.remote_url = normalized.slug;
+        req.github_owner = normalized.owner;
+        req.github_repo = normalized.repo;
+        req.branch = normalized.branch;
+    }
     update_sync_config(&s, req)
         .map(Json)
         .map_err(sync_err_to_admin)

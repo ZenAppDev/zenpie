@@ -199,7 +199,7 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
     }
     let Some(plugin_id) = active_mcp_plugin_id(s) else {
         return Err(plugin_unavailable(
-            "未安装或未启用 MCP 工具核心组件（mcp-hub），请先在插件市场安装",
+            "未安装或未启用 MCP 工具核心组件，请先在插件市场安装",
         ));
     };
     let payload = json!({
@@ -218,7 +218,7 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
                 AdminError::new(
                     StatusCode::NOT_IMPLEMENTED,
                     "unsupported",
-                    "当前 MCP 工具核心组件（mcp-hub）版本暂不支持在线目录搜索，请更新插件",
+                    "当前 MCP 工具核心组件版本暂不支持在线目录搜索，请更新插件",
                 )
             } else {
                 registry_error(e.message)
@@ -400,7 +400,7 @@ async fn preview(
     }
     let Some(plugin_id) = active_mcp_plugin_id(&s) else {
         return Err(plugin_unavailable(
-            "未安装或未启用 MCP 工具核心组件（mcp-hub），请先在插件市场安装",
+            "未安装或未启用 MCP 工具核心组件，请先在插件市场安装",
         ));
     };
     let payload = json!({
@@ -417,7 +417,7 @@ async fn preview(
                 AdminError::new(
                     StatusCode::NOT_IMPLEMENTED,
                     "unsupported",
-                    "当前 MCP 工具核心组件（mcp-hub）版本暂不支持在线目录详情审阅，请更新插件",
+                    "当前 MCP 工具核心组件版本暂不支持在线目录详情审阅，请更新插件",
                 )
             } else {
                 registry_error(e.message)
@@ -489,21 +489,18 @@ async fn confirm(
     {
         return Err(invalid(format!("请填写 {}", field.name)));
     }
-    let active_id = active_mcp_plugin_id(&s).ok_or_else(|| {
-        plugin_unavailable("未安装或未启用 MCP 工具核心组件（mcp-hub），请先在插件市场安装")
-    })?;
+    let active_id = active_mcp_plugin_id(&s)
+        .ok_or_else(|| plugin_unavailable("未安装或未启用 MCP 工具核心组件，请先在插件市场安装"))?;
     if req.plugin_id.trim().is_empty() {
         req.plugin_id = active_id;
     } else if req.plugin_id != active_id {
-        return Err(invalid(
-            "MCP 工具核心组件（mcp-hub）已切换，请重新打开在线目录",
-        ));
+        return Err(invalid("MCP 工具核心组件已切换，请重新打开在线目录"));
     }
     let plugin = s
         .loader
         .plugin(&req.plugin_id)
         .await
-        .map_err(|_| invalid("MCP 工具核心组件（mcp-hub）当前不可用"))?;
+        .map_err(|_| invalid("MCP 工具核心组件当前不可用"))?;
     let capabilities = plugin
         .call(
             &CallContext::host().with_budget(Duration::from_secs(5)),
@@ -519,8 +516,33 @@ async fn confirm(
         .is_some_and(|value| value["registry_http"] == true);
     if !supports_registry && !req.headers.is_empty() {
         return Err(invalid(
-            "请更新 MCP 工具核心组件（mcp-hub），以使用在线目录声明的请求头",
+            "请更新 MCP 工具核心组件，以使用在线目录声明的请求头",
         ));
+    }
+    let settings_snapshot = s.config().settings(&req.plugin_id, MODULE);
+    if let Ok(dup_out) = plugin
+        .call(
+            &CallContext::host().with_budget(Duration::from_secs(5)),
+            "ui-decl",
+            "invoke-action",
+            json!({
+                "action": "mcp-server-check-duplicate",
+                "settings": settings_snapshot,
+                "candidate_url": endpoint.url,
+                "candidate_registry_name": req.record.name,
+            })
+            .to_string()
+            .into_bytes(),
+        )
+        .await
+        && let Ok(dup_val) = unwrap_result(dup_out.value.unwrap_or(Value::Null))
+        && dup_val.get("duplicate").and_then(Value::as_bool) == Some(true)
+    {
+        let msg = dup_val
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("相同的 MCP 服务已存在，请在列表中直接编辑");
+        return Err(super::mcp_servers::conflict_error(msg));
     }
     let mut conflict: Option<String> = None;
     let id = s
@@ -582,7 +604,7 @@ fn add_server(
     endpoint: &api::Endpoint,
 ) -> Result<String, super::mcp_servers::McpMutateError> {
     if !cfg.active_plugins.contains(&req.plugin_id) {
-        return Err(GatewayError::Invalid("MCP 工具核心组件（mcp-hub）已切换".into()).into());
+        return Err(GatewayError::Invalid("MCP 工具核心组件已切换".into()).into());
     }
     let mut settings = cfg.settings(&req.plugin_id, MODULE);
     if !settings.is_object() {
@@ -596,14 +618,26 @@ fn add_server(
             return Err(GatewayError::Invalid(format!("MCP 设置 {key} 格式无效")).into());
         }
     }
-    if let Some((_, msg)) = super::mcp_servers::find_duplicate_server(
-        &settings,
-        None,
-        Some(&endpoint.url),
-        Some(&req.record.name),
-        None,
-    ) {
-        return Err(super::mcp_servers::McpMutateError::Conflict(msg));
+    if let Some(existing) = settings["servers"].as_array().and_then(|arr| {
+        arr.iter().find(|rec| {
+            let rec_url = rec
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let rec_reg = rec
+                .get("source")
+                .and_then(|s| s.get("registry_name"))
+                .and_then(Value::as_str)
+                .map(str::trim);
+            (!rec_url.is_empty() && rec_url.eq_ignore_ascii_case(endpoint.url.trim()))
+                || rec_reg.is_some_and(|r| r.eq_ignore_ascii_case(req.record.name.trim()))
+        })
+    }) {
+        let rec_id = existing.get("id").and_then(Value::as_str).unwrap_or("");
+        return Err(super::mcp_servers::McpMutateError::Conflict(format!(
+            "相同的 MCP 服务（{rec_id}）已存在，请在列表中直接编辑"
+        )));
     }
     let servers = settings["servers"].as_array().expect("已验证数组");
     let id = service_id(&req.record.name, |candidate| {
@@ -785,10 +819,11 @@ mod tests {
         let reviewed = validate_and_seal_preview(&record, raw).expect("preview");
         let endpoint = &reviewed.endpoints[0];
         let mut cfg = GatewayConfig::default();
-        cfg.active_plugins.push("mcp-hub".into());
+        let pid = "sample-mcp-plugin";
+        cfg.active_plugins.push(pid.into());
         let key = MasterKey::from_bytes([7; 32]);
         let req = api::Confirm {
-            plugin_id: "mcp-hub".into(),
+            plugin_id: pid.into(),
             record,
             sha256: reviewed.sha256.clone(),
             url: endpoint.url.clone(),
@@ -796,8 +831,8 @@ mod tests {
             headers: [("x-docs-key".into(), "fixture-secret-value".into())].into(),
         };
         let id = add_server(&mut cfg, &key, &req, &reviewed, endpoint).expect("confirm");
-        assert_eq!(cfg.granted_hosts["mcp-hub"], ["example.com"]);
-        let settings = cfg.settings("mcp-hub", "default");
+        assert_eq!(cfg.granted_hosts[pid], ["example.com"]);
+        let settings = cfg.settings(pid, "default");
         assert_eq!(settings["servers"][0]["id"], id);
         assert_eq!(settings["servers"][0]["source"]["registry"], "official");
         assert_eq!(settings["servers"][0]["source"]["version"], "1.2.3");
@@ -809,12 +844,12 @@ mod tests {
             .as_str()
             .expect("pool reference");
         assert!(
-            cfg.keypools["mcp-hub"][pool].keys[0]
+            cfg.keypools[pid][pool].keys[0]
                 .secret
                 .starts_with("enc:v1:")
         );
         assert_eq!(
-            cfg.pool_keys(&key, "mcp-hub", pool).expect("decrypt")[0].secret,
+            cfg.pool_keys(&key, pid, pool).expect("decrypt")[0].secret,
             "fixture-secret-value"
         );
         assert!(

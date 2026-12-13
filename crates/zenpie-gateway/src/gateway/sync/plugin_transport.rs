@@ -4,16 +4,19 @@
 //! - 通过 `ui-decl#invoke-action` 与活跃同步插件交换纯 JSON / Base64 快照；
 //! - 零系统 `git` CLI、零 Windows MSYS2 / DLL 依赖，自动复用宿主 `http-send` 与全局代理。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_api::SyncTestResult;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::unwrap_result;
-use zenpie_x::sync::{SyncConfig, SyncError, is_hard_excluded, parse_github_owner_repo};
+use zenpie_x::sync::{
+    ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncConflictPolicy, SyncError,
+    SyncManifest, ThreeWayPlan, compute_three_way, is_hard_excluded, sha256_hex,
+};
 
 use crate::gateway::Shared;
 use crate::gateway::tools_reflect::active_tools_plugins;
@@ -29,6 +32,20 @@ pub(super) struct SyncBackendPlugin {
     pub(super) plugin_id: String,
     /// 面向用户的后端名称（来自插件声明或清单名）。
     pub(super) label: String,
+    /// 是否实现 `sync-normalize-target` 动作。
+    pub(super) normalize_target: bool,
+    /// 是否实现 `sync-plan-merge` 动作。
+    pub(super) plan_merge: bool,
+}
+
+/// 经 `remote-sync` 插件（或通用回退）规范化后的同步目标。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NormalizedSyncTarget {
+    pub(super) owner: String,
+    pub(super) repo: String,
+    pub(super) slug: String,
+    pub(super) remote_url: String,
+    pub(super) branch: String,
 }
 
 async fn invoke_sync_action(
@@ -96,7 +113,20 @@ pub(super) async fn discover_sync_backend(s: &Shared) -> Option<SyncBackendPlugi
             .filter(|t| !t.is_empty())
             .map(str::to_string)
             .unwrap_or(manifest_name);
-        return Some(SyncBackendPlugin { plugin_id, label });
+        let normalize_target = val
+            .get("normalize_target")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let plan_merge = val
+            .get("plan_merge")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return Some(SyncBackendPlugin {
+            plugin_id,
+            label,
+            normalize_target,
+            plan_merge,
+        });
     }
     None
 }
@@ -108,15 +138,83 @@ pub(super) async fn require_sync_backend(s: &Shared) -> Result<SyncBackendPlugin
         .ok_or(SyncError::PluginNotInstalled)
 }
 
-fn target_fields(remote_url: &str, branch: &str) -> (String, String, String, String) {
-    let trimmed = remote_url.trim();
-    let (owner, repo) = parse_github_owner_repo(trimmed).unwrap_or_default();
-    let eff_branch = if branch.trim().is_empty() {
+fn default_branch_or(branch: &str) -> String {
+    let trimmed = branch.trim();
+    if trimmed.is_empty() {
         "main".to_string()
     } else {
-        branch.trim().to_string()
-    };
-    (owner, repo, trimmed.to_string(), eff_branch)
+        trimmed.to_string()
+    }
+}
+
+/// 通过 `remote-sync` 插件的 `sync-normalize-target` 解析目标标识与分支（非支持的旧插件走无假设透传）。
+pub(super) async fn normalize_target(
+    s: &Shared,
+    backend: &SyncBackendPlugin,
+    owner: &str,
+    repo: &str,
+    remote_url: &str,
+    branch: &str,
+) -> Result<NormalizedSyncTarget, SyncError> {
+    let eff_owner = owner.trim();
+    let eff_repo = repo.trim();
+    let eff_url = remote_url.trim();
+    let eff_branch = default_branch_or(branch);
+    if !backend.normalize_target {
+        let slug = if !eff_owner.is_empty() && !eff_repo.is_empty() {
+            format!("{eff_owner}/{eff_repo}")
+        } else {
+            eff_url.to_string()
+        };
+        return Ok(NormalizedSyncTarget {
+            owner: eff_owner.to_string(),
+            repo: eff_repo.to_string(),
+            slug,
+            remote_url: eff_url.to_string(),
+            branch: eff_branch,
+        });
+    }
+    let val = invoke_sync_action(
+        s,
+        &backend.plugin_id,
+        json!({
+            "action": "sync-normalize-target",
+            "owner": eff_owner,
+            "repo": eff_repo,
+            "remote_url": eff_url,
+            "branch": eff_branch,
+        }),
+        PROBE_BUDGET,
+    )
+    .await
+    .map_err(map_plugin_err)?;
+    Ok(NormalizedSyncTarget {
+        owner: val
+            .get("owner")
+            .and_then(Value::as_str)
+            .unwrap_or(eff_owner)
+            .to_string(),
+        repo: val
+            .get("repo")
+            .and_then(Value::as_str)
+            .unwrap_or(eff_repo)
+            .to_string(),
+        slug: val
+            .get("slug")
+            .and_then(Value::as_str)
+            .unwrap_or(eff_url)
+            .to_string(),
+        remote_url: val
+            .get("remote_url")
+            .and_then(Value::as_str)
+            .unwrap_or(eff_url)
+            .to_string(),
+        branch: val
+            .get("branch")
+            .and_then(Value::as_str)
+            .unwrap_or(&eff_branch)
+            .to_string(),
+    })
 }
 
 /// 测试目标私有仓库与上传 Token 连通性。
@@ -129,23 +227,13 @@ pub(super) async fn test_connection(
     branch: &str,
     token: Option<&str>,
 ) -> Result<SyncTestResult, SyncError> {
-    let (parsed_owner, parsed_repo, url, eff_branch) = target_fields(remote_url, branch);
-    let eff_owner = if owner.trim().is_empty() {
-        parsed_owner
-    } else {
-        owner.trim().to_string()
-    };
-    let eff_repo = if repo.trim().is_empty() {
-        parsed_repo
-    } else {
-        repo.trim().to_string()
-    };
+    let target = normalize_target(s, backend, owner, repo, remote_url, branch).await?;
     let mut call = json!({
         "action": "sync-remote-check",
-        "owner": eff_owner,
-        "repo": eff_repo,
-        "remote_url": url,
-        "branch": eff_branch,
+        "owner": target.owner,
+        "repo": target.repo,
+        "remote_url": target.remote_url,
+        "branch": target.branch,
     });
     if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
         call["token"] = json!(tok.trim());
@@ -159,12 +247,12 @@ pub(super) async fn test_connection(
         slug: val
             .get("slug")
             .and_then(Value::as_str)
-            .unwrap_or_default()
+            .unwrap_or(&target.slug)
             .to_string(),
         branch: val
             .get("branch")
             .and_then(Value::as_str)
-            .unwrap_or(&eff_branch)
+            .unwrap_or(&target.branch)
             .to_string(),
         private: val.get("private").and_then(Value::as_bool).unwrap_or(true),
         head_commit: val
@@ -186,13 +274,10 @@ pub(super) async fn fetch_head(
     cfg: &SyncConfig,
     token: Option<&str>,
 ) -> Result<Option<String>, SyncError> {
-    let (owner, repo, url, branch) = target_fields(&cfg.remote_url, &cfg.branch);
     let mut call = json!({
         "action": "sync-remote-fetch",
-        "owner": owner,
-        "repo": repo,
-        "remote_url": url,
-        "branch": branch,
+        "remote_url": cfg.remote_url.trim(),
+        "branch": default_branch_or(&cfg.branch),
     });
     if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
         call["token"] = json!(tok.trim());
@@ -217,13 +302,10 @@ pub(super) async fn read_tree(
     commit_hash: &str,
     cache_only: bool,
 ) -> Result<BTreeMap<String, Vec<u8>>, SyncError> {
-    let (owner, repo, url, branch) = target_fields(&cfg.remote_url, &cfg.branch);
     let mut call = json!({
         "action": "sync-remote-read-tree",
-        "owner": owner,
-        "repo": repo,
-        "remote_url": url,
-        "branch": branch,
+        "remote_url": cfg.remote_url.trim(),
+        "branch": default_branch_or(&cfg.branch),
         "commit": commit_hash,
         "cache_only": cache_only,
     });
@@ -274,13 +356,10 @@ pub(super) async fn commit_and_push(
         }
         encoded.insert(rel.clone(), Value::String(BASE64.encode(bytes)));
     }
-    let (owner, repo, url, branch) = target_fields(&cfg.remote_url, &cfg.branch);
     let mut call = json!({
         "action": "sync-remote-commit-push",
-        "owner": owner,
-        "repo": repo,
-        "remote_url": url,
-        "branch": branch,
+        "remote_url": cfg.remote_url.trim(),
+        "branch": default_branch_or(&cfg.branch),
         "base_commit": base_commit,
         "files": Value::Object(encoded),
         "message": commit_message,
@@ -304,4 +383,224 @@ pub(super) async fn commit_and_push(
         .filter(|c| !c.is_empty())
         .map(str::to_string)
         .ok_or_else(|| SyncError::RemoteTransport("同步插件未返回提交后的 commit SHA".into()))
+}
+
+fn preview_bytes_redacted(path: &str, bytes: Option<&Vec<u8>>) -> String {
+    if path.starts_with("secrets/") {
+        return "<已加密凭据信封（不展示明文）>".into();
+    }
+    let Some(b) = bytes else {
+        return "<已删除 / 不存在>".into();
+    };
+    let text = String::from_utf8_lossy(b);
+    if text.len() <= 512 {
+        text.into_owned()
+    } else {
+        let mut end = 512;
+        while !text.is_char_boundary(end) && end > 0 {
+            end -= 1;
+        }
+        format!("{}…（共 {} 字节）", &text[..end], b.len())
+    }
+}
+
+/// 三方合并规划输入（所有路径与哈希由内核生成，绝不向插件透传明文或密文）。
+pub(super) struct MergeInputs<'a> {
+    pub(super) base_hashes: &'a BTreeMap<String, String>,
+    pub(super) local_files: &'a BTreeMap<String, Vec<u8>>,
+    pub(super) remote_files: &'a BTreeMap<String, Vec<u8>>,
+    pub(super) resolutions: &'a BTreeMap<String, ConflictResolution>,
+    pub(super) policy: SyncConflictPolicy,
+    pub(super) local_updated_at: &'a BTreeMap<String, u64>,
+    pub(super) remote_manifest: Option<&'a SyncManifest>,
+}
+
+fn fallback_plan_merge(
+    input: &MergeInputs<'_>,
+) -> (ThreeWayPlan, BTreeMap<String, ConflictResolution>) {
+    let mut plan = compute_three_way(
+        input.base_hashes,
+        input.local_files,
+        input.remote_files,
+        input.resolutions,
+    );
+    let mut auto = BTreeMap::new();
+    if input.policy == SyncConflictPolicy::LatestWins && !plan.conflicts.is_empty() {
+        let conflicts = std::mem::take(&mut plan.conflicts);
+        let default_r_ts = input.remote_manifest.map(|m| m.updated_at).unwrap_or(0);
+        for c in conflicts {
+            let l_ts = input.local_updated_at.get(&c.path).copied().unwrap_or(0);
+            let r_ts = input
+                .remote_manifest
+                .and_then(|m| m.file_updated_at.get(&c.path).copied())
+                .unwrap_or(default_r_ts);
+            let accept_remote = if r_ts != l_ts {
+                r_ts > l_ts
+            } else {
+                c.remote_hash.as_deref().unwrap_or("") >= c.local_hash.as_deref().unwrap_or("")
+            };
+            if accept_remote {
+                plan.statuses
+                    .insert(c.path.clone(), FileStatus::RemoteAhead);
+                auto.insert(c.path.clone(), ConflictResolution::AcceptRemote);
+                plan.remote_ahead.push(c.path);
+            } else {
+                plan.statuses.insert(c.path.clone(), FileStatus::LocalAhead);
+                auto.insert(c.path.clone(), ConflictResolution::KeepLocal);
+                plan.local_ahead.push(c.path);
+            }
+        }
+        plan.remote_ahead.sort();
+        plan.local_ahead.sort();
+    }
+    (plan, auto)
+}
+
+/// 委托 `remote-sync` 插件的 `sync-plan-merge` 计算纯哈希三方合并与 `latest_wins` 裁决；
+/// 仅传递内容 SHA-256 哈希与时间戳（绝不向插件透传明文或密文）；无规划后端时走内核泛型回退。
+pub(super) async fn plan_merge(
+    s: &Shared,
+    backend: Option<&SyncBackendPlugin>,
+    input: MergeInputs<'_>,
+) -> Result<(ThreeWayPlan, BTreeMap<String, ConflictResolution>), SyncError> {
+    let Some(b) = backend.filter(|b| b.plan_merge) else {
+        return Ok(fallback_plan_merge(&input));
+    };
+
+    let mut all_keys: BTreeSet<String> = input.base_hashes.keys().cloned().collect();
+    all_keys.extend(input.local_files.keys().cloned());
+    all_keys.extend(input.remote_files.keys().cloned());
+    let local_hashes: BTreeMap<String, String> = input
+        .local_files
+        .iter()
+        .map(|(k, v)| (k.clone(), sha256_hex(v)))
+        .collect();
+    let remote_hashes: BTreeMap<String, String> = input
+        .remote_files
+        .iter()
+        .map(|(k, v)| (k.clone(), sha256_hex(v)))
+        .collect();
+    let local_ts: Map<String, Value> = all_keys
+        .iter()
+        .filter_map(|k| {
+            input
+                .local_updated_at
+                .get(k)
+                .map(|ts| (k.clone(), json!(ts)))
+        })
+        .collect();
+    let remote_ts: Map<String, Value> = input
+        .remote_manifest
+        .map(|m| {
+            m.file_updated_at
+                .iter()
+                .map(|(k, ts)| (k.clone(), json!(ts)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let res_json: Map<String, Value> = input
+        .resolutions
+        .iter()
+        .map(|(k, r)| {
+            let s = match r {
+                ConflictResolution::KeepLocal => "keep_local",
+                ConflictResolution::AcceptRemote => "accept_remote",
+            };
+            (k.clone(), Value::String(s.to_string()))
+        })
+        .collect();
+    let policy_str = match input.policy {
+        SyncConflictPolicy::LatestWins => "latest_wins",
+        SyncConflictPolicy::Manual => "manual",
+    };
+
+    let val = invoke_sync_action(
+        s,
+        &b.plugin_id,
+        json!({
+            "action": "sync-plan-merge",
+            "base_hashes": input.base_hashes,
+            "local_hashes": local_hashes,
+            "remote_hashes": remote_hashes,
+            "local_updated_at": local_ts,
+            "remote_updated_at": remote_ts,
+            "remote_default_updated_at": input.remote_manifest.map(|m| m.updated_at).unwrap_or(0),
+            "policy": policy_str,
+            "resolutions": res_json,
+        }),
+        CACHE_BUDGET,
+    )
+    .await
+    .map_err(map_plugin_err)?;
+
+    let mut plan = ThreeWayPlan::default();
+    if let Some(map) = val.get("statuses").and_then(Value::as_object) {
+        for (k, v) in map {
+            let st = match v.as_str() {
+                Some("clean") => FileStatus::Clean,
+                Some("remote_ahead") => FileStatus::RemoteAhead,
+                Some("local_ahead") => FileStatus::LocalAhead,
+                Some("converged") => FileStatus::Converged,
+                Some("conflict") => FileStatus::Conflict,
+                _ => continue,
+            };
+            plan.statuses.insert(k.clone(), st);
+        }
+    }
+    let read_list = |key: &str| -> Vec<String> {
+        val.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    plan.remote_ahead = read_list("remote_ahead");
+    plan.local_ahead = read_list("local_ahead");
+    plan.converged = read_list("converged");
+
+    if let Some(arr) = val.get("conflicts").and_then(Value::as_array) {
+        for item in arr {
+            let Some(path) = item.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            plan.conflicts.push(ConflictEntry {
+                path: path.to_string(),
+                base_hash: item
+                    .get("base_hash")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                local_hash: item
+                    .get("local_hash")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                remote_hash: item
+                    .get("remote_hash")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                local_preview: preview_bytes_redacted(path, input.local_files.get(path)),
+                remote_preview: preview_bytes_redacted(path, input.remote_files.get(path)),
+            });
+        }
+    }
+
+    let mut auto = BTreeMap::new();
+    if let Some(obj) = val.get("auto_resolutions").and_then(Value::as_object) {
+        for (k, v) in obj {
+            match v.as_str() {
+                Some("keep_local") => {
+                    auto.insert(k.clone(), ConflictResolution::KeepLocal);
+                }
+                Some("accept_remote") => {
+                    auto.insert(k.clone(), ConflictResolution::AcceptRemote);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok((plan, auto))
 }

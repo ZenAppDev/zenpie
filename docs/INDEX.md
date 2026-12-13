@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（13 条）
+## ADR（14 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -19,6 +19,7 @@
 - [ADR-0021](adr/0021-Use-CPUI-with-zero-C-guard.md) Use CPUI with zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, cpui adds new desktop C sources, or core/host requires a C dependency
 - [ADR-0022](adr/0022-Store-all-secrets-as-0600-files-under-zenpie-dat.md) Store all secrets as 0600 files under .zenpie/data without OS keyring · 重查：hardware-backed non-exportable credential storage or enterprise policy requires OS keyring
 - [ADR-0023](adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) Pluginize gateway routing and protocol codecs with dynamic table · 重查：local stdio MCP subprocess pool requires new host RPC primitives, ABI 2.0 splits protocol control ops into dedicated WIT exports, or Windows adopts MSI/MSIX signing
+- [ADR-0024](adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md) Pluginize gateway catalog, telemetry, mcp, and sync planning · 重查：ABI 2.0 moves catalog, telemetry, or sync merge into dedicated WIT exports, or models.dev / upstream provider schemas require host-side native parsing
 
 ## 按代码位置
 
@@ -34,8 +35,9 @@
 - `crates/**`：ADR-0021
 - `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0010、ADR-0011
 - `crates/zenpie-agent/src/`
-  - `host.rs`：ADR-0023
+  - `host.rs`：ADR-0023、ADR-0024
   - `skills_discovery.rs`：ADR-0023
+  - `skills_external.rs`：ADR-0024
   - `skills_library.rs`：ADR-0023
 - `crates/zenpie-core/**`：ADR-0007
 - `crates/zenpie-core/src/`
@@ -52,42 +54,59 @@
   - `discovery.rs`：ADR-0013
   - `inference.rs`：ADR-0010、ADR-0023
   - `mcp_registry.rs`：ADR-0023
+  - `mcp_servers.rs`：ADR-0024
   - `protocol.rs`：ADR-0023
+  - `provider_models.rs`：ADR-0024
+  - `remote_agent.rs`：ADR-0024
+  - `routing.rs`：ADR-0024
+  - `state.rs`：ADR-0024
   - `sync.rs`：ADR-0022
+- `crates/zenpie-gateway/src/gateway/admin/providers.rs`：ADR-0024
 - `crates/zenpie-gateway/src/gateway/discovery/stage.rs`：ADR-0023
 - `crates/zenpie-gateway/src/gateway/inference/`
+  - `mcp.rs`：ADR-0024
   - `reasoning.rs`：ADR-0023
+  - `telemetry.rs`：ADR-0024
   - `web_search.rs`：ADR-0023
-- `crates/zenpie-gateway/src/gateway/protocol/table.rs`：ADR-0023
+- `crates/zenpie-gateway/src/gateway/protocol/`
+  - `table.rs`：ADR-0023
+  - `telemetry_spec.rs`：ADR-0024
+- `crates/zenpie-gateway/src/gateway/provider_models/catalog_plugin.rs`：ADR-0024
+- `crates/zenpie-gateway/src/gateway/sync/`
+  - `local.rs`：ADR-0024
+  - `plugin_transport.rs`：ADR-0024
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-host/src/`
   - `discovery.rs`：ADR-0013
   - `manifest.rs`：ADR-0011、ADR-0023
   - `package.rs`：ADR-0013
-  - `slot.rs`：ADR-0010
+  - `slot.rs`：ADR-0010、ADR-0024
 - `crates/zenpie-host/src/wasm/`
   - `**`：ADR-0011
   - `services.rs`：ADR-0023
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
 - `crates/zenpie-x/src/ota/**`：ADR-0020
+- `crates/zenpie-x/src/sync/plan.rs`：ADR-0024
 - `crates/zenpie/src/main.rs`：ADR-0020
 - `docs/architecture/`
-  - `01-architecture.md`：ADR-0023
+  - `01-architecture.md`：ADR-0023、ADR-0024
   - `03-plugin-abi.md`：ADR-0002、ADR-0003、ADR-0006、ADR-0011、ADR-0017、ADR-0023
   - `07-websearch.md`：ADR-0023
-  - `09-mcp-hub.md`：ADR-0023
-  - `10-skills-hub.md`：ADR-0023
-  - `11-persistence-and-caching.md`：ADR-0007、ADR-0023
-  - `12-middleware-and-observer.md`：ADR-0017
-  - `13-cross-device-sync.md`：ADR-0007、ADR-0022
-  - `14-protocol-translation.md`：ADR-0010、ADR-0023
+  - `09-mcp-hub.md`：ADR-0023、ADR-0024
+  - `10-skills-hub.md`：ADR-0023、ADR-0024
+  - `11-persistence-and-caching.md`：ADR-0007、ADR-0023、ADR-0024
+  - `12-middleware-and-observer.md`：ADR-0017、ADR-0024
+  - `13-cross-device-sync.md`：ADR-0007、ADR-0022、ADR-0024
+  - `14-protocol-translation.md`：ADR-0010、ADR-0023、ADR-0024
 - `scripts/release/`
   - `make_dmg.sh`：ADR-0008、ADR-0020
   - `package.py`：ADR-0008、ADR-0020
   - `releaselib.py`：ADR-0011
 - `tests/deps/**`：ADR-0021
 - `tests/deps/src/layers.rs`：ADR-0020
+- `tests/deps/src/plugin_boundary.rs`：ADR-0024
+- `tests/deps/tests/workspace.rs`：ADR-0024
 - `wit/`
   - `**`：ADR-0003、ADR-0010
   - `zenpie-plugin.wit`：ADR-0017
