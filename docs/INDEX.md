@@ -50,6 +50,7 @@
   - `federation.rs`：ADR-0022
   - `win_install.rs`：ADR-0023
 - `crates/zenpie-gateway/Cargo.toml`：ADR-0020
+- `crates/zenpie-gateway/src/gateway/admin/providers.rs`：ADR-0024
 - `crates/zenpie-gateway/src/gateway/`
   - `discovery.rs`：ADR-0013
   - `inference.rs`：ADR-0010、ADR-0023
@@ -61,7 +62,6 @@
   - `routing.rs`：ADR-0024
   - `state.rs`：ADR-0024
   - `sync.rs`：ADR-0022
-- `crates/zenpie-gateway/src/gateway/admin/providers.rs`：ADR-0024
 - `crates/zenpie-gateway/src/gateway/discovery/stage.rs`：ADR-0023
 - `crates/zenpie-gateway/src/gateway/inference/`
   - `mcp.rs`：ADR-0024
@@ -104,8 +104,9 @@
   - `package.py`：ADR-0008、ADR-0020
   - `releaselib.py`：ADR-0011
 - `tests/deps/**`：ADR-0021
-- `tests/deps/src/layers.rs`：ADR-0020
-- `tests/deps/src/plugin_boundary.rs`：ADR-0024
+- `tests/deps/src/`
+  - `layers.rs`：ADR-0020
+  - `plugin_boundary.rs`：ADR-0024
 - `tests/deps/tests/workspace.rs`：ADR-0024
 - `wit/`
   - `**`：ADR-0003、ADR-0010
