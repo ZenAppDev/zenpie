@@ -636,6 +636,11 @@ impl WasmPlugin {
             handles.push(table.insert(body).map_err(|e| CallError::Trap(e.message))?);
         }
         let args = build_args(&handles);
+        let args = if interface == "provider" {
+            inject_provider_now(args)
+        } else {
+            args
+        };
         let bodies = Arc::new(Mutex::new(table));
         inst.store.data_mut().scope = Some(CallScope {
             ctx: inner_ctx,
@@ -865,10 +870,31 @@ async fn invoke_provider_call_over_bus(
     Ok(serde_json::to_vec(&value).unwrap_or_default())
 }
 
+fn inject_provider_now(args: Vec<u8>) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<Value>(&args) else {
+        return args;
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return args;
+    };
+    obj.insert(
+        "now-unix-secs".into(),
+        Value::from(zenpie_x::now_unix_secs()),
+    );
+    serde_json::to_vec(&value).unwrap_or(args)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RuntimeConfig, call_timeout};
+    use super::{RuntimeConfig, call_timeout, inject_provider_now};
     use std::time::Duration;
+
+    #[test]
+    fn provider_clock_is_injected_by_the_host() {
+        let args = inject_provider_now(br#"{"provider-id":"demo"}"#.to_vec());
+        let value: serde_json::Value = serde_json::from_slice(&args).expect("json");
+        assert!(value["now-unix-secs"].as_i64().is_some_and(|now| now > 0));
+    }
 
     #[test]
     fn provider_and_tools_calls_default_to_their_slot_budgets() {

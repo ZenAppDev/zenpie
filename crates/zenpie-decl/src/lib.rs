@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod auth;
 mod error;
 mod layout;
 mod node;
@@ -19,6 +20,10 @@ mod setting;
 mod sync;
 pub mod validate;
 
+pub use auth::{
+    HostPkceSpec, LocalImportCompanion, LocalImportSource, LocalImportSpec, LocalImportSqliteKv,
+    ProviderAuthorizeExtensions,
+};
 pub use error::UiDeclError;
 pub use layout::PageLayout;
 pub use node::{DeclNode, MAX_DEPTH, MAX_NODES};

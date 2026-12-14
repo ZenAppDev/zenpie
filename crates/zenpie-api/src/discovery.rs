@@ -348,6 +348,9 @@ pub struct CapabilityDiff {
     /// 新增本地只读探测路径。
     #[serde(default)]
     pub agent_paths: Vec<String>,
+    /// 新增允许 provider 在用户确认后导入的本机凭据路径。
+    #[serde(default)]
+    pub local_import_paths: Vec<String>,
     /// 新增本地探测二进制名。
     #[serde(default)]
     pub probe_binaries: Vec<String>,
@@ -363,6 +366,7 @@ impl CapabilityDiff {
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()
+            && self.local_import_paths.is_empty()
             && self.probe_binaries.is_empty()
     }
 }

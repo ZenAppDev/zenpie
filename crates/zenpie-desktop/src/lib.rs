@@ -18,6 +18,7 @@ pub mod client;
 pub mod daemonctl;
 pub mod federation;
 mod hub;
+mod local_import;
 pub mod matrix;
 pub mod pages;
 pub mod plugins;

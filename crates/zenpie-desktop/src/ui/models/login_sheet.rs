@@ -2,19 +2,20 @@
 //! (`0.0%` idle CPU when closed or settled).
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::ProviderFinishRequest;
 
+mod callback;
+mod local_view;
+
+use self::callback::{LocalCallbackListener, extract_localhost_callback_target};
 use crate::hub::{Request, Response};
+use crate::local_import::{ProbedLocalImport, probe_local_import};
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
@@ -26,214 +27,6 @@ use crate::ui::key_sheet::{
 
 const LOGIN_DIALOG_KEY: &str = "provider-oauth-login-modal";
 const MAX_POLL_ATTEMPTS: u32 = 60;
-
-const CALLBACK_SUCCESS_HTML: &str = concat!(
-    "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
-    "<title>ZenPie 登录成功</title>",
-    "<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;",
-    "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;",
-    "background:#0f172a;color:#f8fafc}.card{padding:28px 36px;border-radius:14px;",
-    "background:#1e293b;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}",
-    "h1{margin:0 0 8px;font-size:20px}p{margin:0;color:#94a3b8;font-size:14px}</style></head>",
-    "<body><div class=\"card\"><h1>登录成功，请返回 ZenPie</h1>",
-    "<p>授权回调已自动提交，现在可以关闭此浏览器标签页。</p></div></body></html>"
-);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LocalCallbackTarget {
-    port: u16,
-    path: String,
-    origin: String,
-}
-
-fn percent_decode_query_value(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hex = |b: u8| -> Option<u8> {
-                    match b {
-                        b'0'..=b'9' => Some(b - b'0'),
-                        b'a'..=b'f' => Some(b - b'a' + 10),
-                        b'A'..=b'F' => Some(b - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    out.push((hi << 4) | lo);
-                    i += 3;
-                } else {
-                    out.push(b'%');
-                    i += 1;
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn parse_localhost_redirect_uri(raw: &str) -> Option<LocalCallbackTarget> {
-    let trimmed = raw.trim();
-    let rest = trimmed.strip_prefix("http://")?;
-    let (authority, path_part) = match rest.find(['/', '?', '#']) {
-        Some(idx) => {
-            let p = rest[idx..].split(['?', '#']).next().unwrap_or("/");
-            (&rest[..idx], if p.is_empty() { "/" } else { p })
-        }
-        None => (rest, "/"),
-    };
-    let (host, port_str) = authority.rsplit_once(':')?;
-    let host_low = host.to_ascii_lowercase();
-    if host_low != "localhost" && host_low != "127.0.0.1" {
-        return None;
-    }
-    let port = port_str.parse::<u16>().ok()?;
-    if port == 0 {
-        return None;
-    }
-    Some(LocalCallbackTarget {
-        port,
-        path: path_part.to_string(),
-        origin: format!("http://{host}:{port}"),
-    })
-}
-
-fn extract_localhost_callback_target(
-    val: &Value,
-    verification_uri: Option<&str>,
-) -> Option<LocalCallbackTarget> {
-    if let Some(explicit) = val.get("redirect_uri").and_then(Value::as_str)
-        && let Some(target) = parse_localhost_redirect_uri(explicit)
-    {
-        return Some(target);
-    }
-    let uri = verification_uri?;
-    let (_, query) = uri.split_once('?')?;
-    let query = query.split('#').next().unwrap_or(query);
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k.eq_ignore_ascii_case("redirect_uri")
-        {
-            let decoded = percent_decode_query_value(v);
-            if let Some(target) = parse_localhost_redirect_uri(&decoded) {
-                return Some(target);
-            }
-        }
-    }
-    None
-}
-
-const CALLBACK_TIMEOUT: Duration = Duration::from_secs(600);
-
-#[derive(Debug)]
-struct LocalCallbackListener {
-    port: u16,
-    stop: Arc<AtomicBool>,
-    rx: Receiver<String>,
-}
-
-impl LocalCallbackListener {
-    fn start(target: &LocalCallbackTarget) -> Result<Self, String> {
-        Self::start_with_timeout(target, CALLBACK_TIMEOUT)
-    }
-
-    fn start_with_timeout(target: &LocalCallbackTarget, timeout: Duration) -> Result<Self, String> {
-        let bind_addr = SocketAddr::from(([127, 0, 0, 1], target.port));
-        let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
-        let bound_port = listener
-            .local_addr()
-            .map(|a| a.port())
-            .unwrap_or(target.port);
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("配置回调监听失败：{e}"))?;
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
-        let (tx, rx) = mpsc::channel();
-        let expected_path = target.path.clone();
-        let origin = if target.port == 0 {
-            format!("http://127.0.0.1:{bound_port}")
-        } else {
-            target.origin.clone()
-        };
-
-        std::thread::Builder::new()
-            .name("zenpie-oauth-cb".into())
-            .spawn(move || {
-                let started = Instant::now();
-                while !stop_bg.load(Ordering::Relaxed) && started.elapsed() < timeout {
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                            let mut buf = [0u8; 4096];
-                            let n = stream.read(&mut buf).unwrap_or(0);
-                            if n == 0 {
-                                continue;
-                            }
-                            let req_text = String::from_utf8_lossy(&buf[..n]);
-                            let request_target = req_text
-                                .lines()
-                                .next()
-                                .and_then(|line| line.split_whitespace().nth(1))
-                                .unwrap_or_default();
-                            let req_path = request_target.split('?').next().unwrap_or("");
-                            if req_path != expected_path {
-                                let _ = stream.write_all(
-                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                                );
-                                continue;
-                            }
-                            let body = CALLBACK_SUCCESS_HTML.as_bytes();
-                            let header = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                body.len()
-                            );
-                            let _ = stream.write_all(header.as_bytes());
-                            let _ = stream.write_all(body);
-                            let _ = stream.flush();
-                            let full_url = format!("{origin}{request_target}");
-                            let _ = tx.send(full_url);
-                            break;
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                        Err(_) => break,
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-
-        Ok(Self {
-            port: bound_port,
-            stop,
-            rx,
-        })
-    }
-
-    fn try_recv(&self) -> Result<String, TryRecvError> {
-        self.rx.try_recv()
-    }
-}
-
-impl Drop for LocalCallbackListener {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LoginTargetSpec {
@@ -251,6 +44,9 @@ struct AuthChallenge {
     user_code: Option<String>,
     instructions: Option<String>,
     interval_secs: u64,
+    local_import: Option<ProbedLocalImport>,
+    host_code_verifier: Option<String>,
+    redirect_origin: Option<String>,
 }
 
 fn login_method_label(method: &str, labels: &BTreeMap<String, String>) -> String {
@@ -262,6 +58,7 @@ fn login_method_label(method: &str, labels: &BTreeMap<String, String>) -> String
         return lbl.to_string();
     }
     match method {
+        "local_import" => "本机客户端导入".into(),
         "device_code" => "设备码登录".into(),
         "oauth" => "浏览器账号登录".into(),
         "team" => "团队版登录".into(),
@@ -269,8 +66,16 @@ fn login_method_label(method: &str, labels: &BTreeMap<String, String>) -> String
     }
 }
 
-/// Persistent state for the `460px` OAuth / Device-Code login dialog.
 #[derive(Debug)]
+pub(super) struct PendingProviderHostGrant {
+    plugin: String,
+    provider: String,
+    req: ProviderFinishRequest,
+    host: String,
+}
+
+/// Persistent state for the `460px` OAuth / Device-Code login dialog.
+#[derive(Debug, Default)]
 pub(super) struct ProviderLoginOverlayState {
     is_open: bool,
     opened_in_ui: bool,
@@ -280,41 +85,18 @@ pub(super) struct ProviderLoginOverlayState {
     label_text: String,
     manual_text: String,
     challenge: Option<AuthChallenge>,
+    selected_import_source: usize,
     polling: bool,
     poll_attempt: u32,
     next_poll_at: Option<Instant>,
     pending_authorize: Option<PendingHubCall>,
     pending_finish: Option<PendingHubCall>,
     pending_poll_finish: Option<PendingHubCall>,
+    pending_host_grant: Option<PendingProviderHostGrant>,
     callback_listener: Option<LocalCallbackListener>,
     status_text: Option<String>,
     error: Option<String>,
     done: Option<String>,
-}
-
-impl Default for ProviderLoginOverlayState {
-    fn default() -> Self {
-        Self {
-            is_open: false,
-            opened_in_ui: false,
-            target: None,
-            pending_auto_start: false,
-            selected_method: 0,
-            label_text: "subscription".into(),
-            manual_text: String::new(),
-            challenge: None,
-            polling: false,
-            poll_attempt: 0,
-            next_poll_at: None,
-            pending_authorize: None,
-            pending_finish: None,
-            pending_poll_finish: None,
-            callback_listener: None,
-            status_text: None,
-            error: None,
-            done: None,
-        }
-    }
 }
 
 impl ProviderLoginOverlayState {
@@ -327,15 +109,17 @@ impl ProviderLoginOverlayState {
         self.is_open = true;
         self.opened_in_ui = false;
         self.selected_method = 0;
-        self.label_text = "subscription".into();
+        self.label_text.clear();
         self.manual_text.clear();
         self.challenge = None;
+        self.selected_import_source = 0;
         self.polling = false;
         self.poll_attempt = 0;
         self.next_poll_at = None;
         self.pending_authorize = None;
         self.pending_finish = None;
         self.pending_poll_finish = None;
+        self.pending_host_grant = None;
         self.callback_listener = None;
         self.status_text = None;
         self.error = None;
@@ -351,6 +135,7 @@ impl ProviderLoginOverlayState {
         self.pending_authorize = None;
         self.pending_finish = None;
         self.pending_poll_finish = None;
+        self.pending_host_grant = None;
         self.callback_listener = None;
     }
 
@@ -371,6 +156,7 @@ impl ProviderLoginOverlayState {
         self.poll_attempt = 0;
         self.next_poll_at = None;
         self.pending_poll_finish = None;
+        self.pending_host_grant = None;
         self.callback_listener = None;
         self.error = None;
         self.status_text = Some("正在向服务商申请登录授权…".into());
@@ -384,31 +170,82 @@ impl ProviderLoginOverlayState {
         ));
     }
 
-    fn build_finish_request(&self) -> Option<Request> {
+    fn build_finish_request(&self, input_override: Option<String>) -> Option<Request> {
         let ch = self.challenge.as_ref()?;
         let target = self.target.as_ref()?;
         let lbl = self.label_text.trim();
+        let input = if let Some(verifier) = ch.host_code_verifier.as_deref() {
+            let callback_url =
+                input_override.unwrap_or_else(|| self.manual_text.trim().to_string());
+            json!({
+                "callback_url": callback_url,
+                "code_verifier": verifier,
+                "redirect_origin": ch.redirect_origin.as_deref().unwrap_or(""),
+            })
+            .to_string()
+        } else {
+            input_override.unwrap_or_else(|| self.manual_text.trim().to_string())
+        };
         Some(Request::ProviderFinish {
             plugin: target.plugin_id.clone(),
             provider: target.provider_id.clone(),
             req: ProviderFinishRequest {
                 auth_id: ch.auth_id.clone(),
-                input: self.manual_text.trim().to_string(),
-                label: if lbl.is_empty() {
-                    "subscription".into()
-                } else {
-                    lbl.to_string()
-                },
+                input,
+                label: lbl.to_string(),
             },
         })
     }
 
-    fn finish_now(&mut self, tx: &UnboundedSender<Command>) {
-        let Some(req) = self.build_finish_request() else {
+    fn finish_with_input(&mut self, tx: &UnboundedSender<Command>, input_override: Option<String>) {
+        if let Some(grant) = self.pending_host_grant.take() {
+            self.error = None;
+            self.status_text = Some(format!("正在授权 {} 并完成导入…", grant.host));
+            self.pending_finish = Some(PendingHubCall::start(
+                tx,
+                Request::GrantProviderHostAndFinish {
+                    plugin: grant.plugin,
+                    provider: grant.provider,
+                    req: grant.req,
+                    host: grant.host,
+                },
+            ));
+            return;
+        }
+        if input_override.is_none()
+            && self.manual_text.trim().is_empty()
+            && let Some(ch) = &self.challenge
+            && let Some(local) = &ch.local_import
+            && let Some(source) = local.sources.get(self.selected_import_source).cloned()
+            && let Some(target) = &self.target
+        {
+            self.error = None;
+            self.status_text = Some("正在后台读取所选本机凭据…".into());
+            let req = ProviderFinishRequest {
+                auth_id: ch.auth_id.clone(),
+                input: String::new(),
+                label: self.label_text.trim().to_string(),
+            };
+            self.pending_finish = Some(PendingHubCall::start(
+                tx,
+                Request::ProviderFinishLocalImport {
+                    plugin: target.plugin_id.clone(),
+                    provider: target.provider_id.clone(),
+                    req,
+                    source,
+                },
+            ));
+            return;
+        }
+        let Some(req) = self.build_finish_request(input_override) else {
             return;
         };
         self.error = None;
         self.pending_finish = Some(PendingHubCall::start(tx, req));
+    }
+
+    fn finish_now(&mut self, tx: &UnboundedSender<Command>) {
+        self.finish_with_input(tx, None);
     }
 
     fn poll_async(&mut self, ui: &mut Ui<'_>, tx: &UnboundedSender<Command>) -> Option<String> {
@@ -428,6 +265,10 @@ impl ProviderLoginOverlayState {
                     if auth_id.is_empty() {
                         self.error = Some(format!("服务商未返回登录会话标识：{val}"));
                     } else {
+                        let host_code_verifier = val
+                            .get("host_code_verifier")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
                         let verification_uri = val
                             .get("verification_uri_complete")
                             .or_else(|| val.get("verification_uri"))
@@ -451,42 +292,85 @@ impl ProviderLoginOverlayState {
                             .and_then(Value::as_u64)
                             .unwrap_or(5)
                             .clamp(2, 15);
-                        let cb_target =
-                            extract_localhost_callback_target(&val, verification_uri.as_deref());
-                        self.challenge = Some(AuthChallenge {
-                            auth_id,
-                            verification_uri,
-                            user_code,
-                            instructions,
-                            interval_secs,
-                        });
-                        if let Some(target) = cb_target {
+                        let probed_local = match probe_local_import(&val) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                self.challenge = None;
+                                self.error = Some(e);
+                                self.status_text = None;
+                                return None;
+                            }
+                        };
+                        if let Some(local) = probed_local {
                             self.polling = false;
                             self.next_poll_at = None;
-                            match LocalCallbackListener::start(&target) {
-                                Ok(listener) => {
-                                    let port = listener.port;
-                                    self.callback_listener = Some(listener);
-                                    self.status_text = Some(format!(
-                                        "已在本机端口 {port} 启动自动回调监听，请在浏览器完成登录授权…"
-                                    ));
-                                }
-                                Err(_) => {
-                                    self.callback_listener = None;
-                                    self.status_text = Some(format!(
-                                        "本机回调端口 {} 被占用，完成网页登录后请复制地址栏回调链接粘贴到下方",
-                                        target.port
-                                    ));
-                                }
-                            }
-                        } else {
                             self.callback_listener = None;
-                            self.status_text =
-                                Some("请在浏览器完成登录授权，完成后这里会自动保存密钥…".into());
-                            self.polling = true;
-                            self.poll_attempt = 0;
-                            self.next_poll_at =
-                                Some(Instant::now() + Duration::from_secs(interval_secs));
+                            self.selected_import_source = local.first_detected_index().unwrap_or(0);
+                            let detected_cnt =
+                                local.sources.iter().filter(|s| s.is_detected()).count();
+                            self.status_text = Some(if detected_cnt > 0 {
+                                format!(
+                                    "已检测到 {detected_cnt} 个本机客户端凭据来源，请核对路径并确认导入"
+                                )
+                            } else {
+                                "未在本机默认路径检测到已登录客户端，请先在对应客户端登录，或在下方粘贴凭据 JSON".into()
+                            });
+                            self.challenge = Some(AuthChallenge {
+                                auth_id,
+                                verification_uri: None,
+                                user_code: None,
+                                instructions,
+                                interval_secs,
+                                local_import: Some(local),
+                                host_code_verifier: None,
+                                redirect_origin: None,
+                            });
+                        } else {
+                            let cb_target = extract_localhost_callback_target(
+                                &val,
+                                verification_uri.as_deref(),
+                            );
+                            let redirect_origin =
+                                cb_target.as_ref().map(|target| target.origin.clone());
+                            self.challenge = Some(AuthChallenge {
+                                auth_id,
+                                verification_uri,
+                                user_code,
+                                instructions,
+                                interval_secs,
+                                local_import: None,
+                                host_code_verifier,
+                                redirect_origin,
+                            });
+                            if let Some(target) = cb_target {
+                                self.polling = false;
+                                self.next_poll_at = None;
+                                match LocalCallbackListener::start(&target) {
+                                    Ok(listener) => {
+                                        let port = listener.port;
+                                        self.callback_listener = Some(listener);
+                                        self.status_text = Some(format!(
+                                            "已在本机端口 {port} 启动自动回调监听，请在浏览器完成登录授权…"
+                                        ));
+                                    }
+                                    Err(_) => {
+                                        self.callback_listener = None;
+                                        self.status_text = Some(format!(
+                                            "本机回调端口 {} 被占用，完成网页登录后请复制地址栏回调链接粘贴到下方",
+                                            target.port
+                                        ));
+                                    }
+                                }
+                            } else {
+                                self.callback_listener = None;
+                                self.status_text = Some(
+                                    "请在浏览器完成登录授权，完成后这里会自动保存密钥…".into(),
+                                );
+                                self.polling = true;
+                                self.poll_attempt = 0;
+                                self.next_poll_at =
+                                    Some(Instant::now() + Duration::from_secs(interval_secs));
+                            }
                         }
                     }
                 }
@@ -505,6 +389,23 @@ impl ProviderLoginOverlayState {
                     self.done = Some(msg.clone());
                     self.close(ui);
                     return Some(msg);
+                }
+                Ok(Response::ProviderHostGrantRequired {
+                    plugin,
+                    provider,
+                    req,
+                    host,
+                }) => {
+                    self.status_text = Some(format!(
+                        "企业 External IdP 需要联网刷新令牌。请确认只允许 Kiro 插件访问 {host}，随后继续导入。"
+                    ));
+                    self.error = None;
+                    self.pending_host_grant = Some(PendingProviderHostGrant {
+                        plugin,
+                        provider,
+                        req,
+                        host,
+                    });
                 }
                 Ok(_) => {
                     self.close(ui);
@@ -589,7 +490,7 @@ impl ProviderLoginOverlayState {
             if now >= deadline {
                 self.next_poll_at = None;
                 self.poll_attempt += 1;
-                if let Some(req) = self.build_finish_request() {
+                if let Some(req) = self.build_finish_request(None) {
                     self.pending_poll_finish = Some(PendingHubCall::start(tx, req));
                 }
             } else {
@@ -637,8 +538,8 @@ impl ProviderLoginOverlayState {
         let mut close_clicked = false;
         let mut start_clicked = false;
         let mut finish_clicked = false;
+        let mut local_import_confirm = false;
         let mut switched_method: Option<usize> = None;
-
         ui.dialog(LOGIN_DIALOG_KEY)
             .title(format!("账号登录 · {provider_title}"))
             .children(|ui| {
@@ -673,74 +574,116 @@ impl ProviderLoginOverlayState {
                     }
 
                     if let Some(ch) = self.challenge.clone() {
-                        if let Some(code) = &ch.user_code {
-                            tonal_section(ui, p).p(12.0).children(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(10.0)
-                                    .children(|ui| {
-                                        ui.column().gap(2.0).children(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                p.text_secondary,
-                                                "一次性设备验证码",
-                                            );
-                                            mono_text(ui, p.text_primary, code)
-                                                .font_weight(weight(700))
-                                                .selectable();
+                        if let Some(local) = &ch.local_import {
+                            local_view::render_local_import_section(
+                                ui,
+                                p,
+                                ch.instructions.as_deref(),
+                                local,
+                                local_view::LocalImportViewMut {
+                                    selected_source: &mut self.selected_import_source,
+                                    label_text: &mut self.label_text,
+                                    manual_text: &mut self.manual_text,
+                                    error: &mut self.error,
+                                },
+                            );
+                        } else {
+                            if let Some(code) = &ch.user_code {
+                                tonal_section(ui, p).p(12.0).children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(10.0)
+                                        .children(|ui| {
+                                            ui.column().gap(2.0).children(|ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::CAPTION,
+                                                    p.text_secondary,
+                                                    "一次性设备验证码",
+                                                );
+                                                mono_text(ui, p.text_primary, code)
+                                                    .font_weight(weight(700))
+                                                    .selectable();
+                                            });
+                                            if ui.button("复制验证码").outline().clicked() {
+                                                ui.copy_text(code);
+                                                self.status_text =
+                                                    Some("已复制验证码到剪贴板".into());
+                                            }
                                         });
-                                        if ui.button("复制验证码").outline().clicked() {
-                                            ui.copy_text(code);
-                                            self.status_text = Some("已复制验证码到剪贴板".into());
+                                });
+                            }
+
+                            if let Some(uri) = &ch.verification_uri {
+                                tonal_section(ui, p).p(12.0).gap(8.0).children(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        "授权登录页面地址",
+                                    );
+                                    mono_text(ui, p.text_primary, uri).selectable();
+                                    ui.row().gap(8.0).children(|ui| {
+                                        if ui.button("在浏览器打开登录页").primary().clicked()
+                                        {
+                                            open_external_url(uri);
+                                        }
+                                        if ui.button("复制链接").outline().clicked() {
+                                            ui.copy_text(uri);
+                                            self.status_text = Some("已复制登录链接".into());
                                         }
                                     });
-                            });
-                        }
-
-                        if let Some(uri) = &ch.verification_uri {
-                            tonal_section(ui, p).p(12.0).gap(8.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    p.text_secondary,
-                                    "授权登录页面地址",
-                                );
-                                mono_text(ui, p.text_primary, uri).selectable();
-                                ui.row().gap(8.0).children(|ui| {
-                                    if ui.button("在浏览器打开登录页").primary().clicked()
-                                    {
-                                        open_external_url(uri);
-                                    }
-                                    if ui.button("复制链接").outline().clicked() {
-                                        ui.copy_text(uri);
-                                        self.status_text = Some("已复制登录链接".into());
-                                    }
                                 });
-                            });
+                            }
+
+                            if let Some(inst) = &ch.instructions {
+                                label(ui, type_scale::SUB, p.text_secondary, inst);
+                            }
+
+                            field_label(ui, p, "账号备注", Some("留空自动使用账号邮箱"));
+                            ui.text_input(&mut self.label_text)
+                                .placeholder("账号备注（留空自动使用账号邮箱）")
+                                .w_fill();
+
+                            field_label(
+                                ui,
+                                p,
+                                "回填授权码（选填）",
+                                Some("仅网页要求手动粘贴时填写"),
+                            );
+                            ui.text_input(&mut self.manual_text)
+                                .placeholder("仅当网页要求粘贴授权码时填写")
+                                .w_fill();
                         }
-
-                        if let Some(inst) = &ch.instructions {
-                            label(ui, type_scale::SUB, p.text_secondary, inst);
-                        }
-
-                        field_label(ui, p, "账号备注", Some("便于区分多个账号"));
-                        ui.text_input(&mut self.label_text)
-                            .placeholder("账号备注（例如：个人订阅 / 团队账号）")
-                            .w_fill();
-
-                        field_label(
-                            ui,
-                            p,
-                            "回填授权码（选填）",
-                            Some("仅网页要求手动粘贴时填写"),
-                        );
-                        ui.text_input(&mut self.manual_text)
-                            .placeholder("仅当网页要求粘贴授权码时填写")
-                            .w_fill();
                     }
+
+                    if let Some(grant) = &self.pending_host_grant {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            format!("将授权此插件访问企业身份提供商域名：{}", grant.host),
+                        );
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_tertiary,
+                            "该域名会加入此插件的运行时主机白名单，用于以后自动刷新 External IdP 令牌。",
+                        );
+                    }
+
+                    let local_mode = self
+                        .challenge
+                        .as_ref()
+                        .and_then(|c| c.local_import.as_ref());
+                    let has_manual_paste = !self.manual_text.trim().is_empty();
+                    let selected_source_ready = local_mode.is_some_and(|l| {
+                        l.sources
+                            .get(self.selected_import_source)
+                            .is_some_and(|s| s.is_detected())
+                    });
 
                     ui.row()
                         .w_fill()
@@ -754,6 +697,38 @@ impl ProviderLoginOverlayState {
                             if self.challenge.is_none() {
                                 if ui.button("开始登录").primary().loading(busy).clicked() {
                                     start_clicked = true;
+                                }
+                            } else if local_mode.is_some() {
+                                if ui
+                                    .button("重新检测")
+                                    .outline()
+                                    .disabled(busy)
+                                    .clicked()
+                                {
+                                    start_clicked = true;
+                                }
+                                let btn_label = if self.pending_host_grant.is_some() {
+                                    "授权该域名并继续导入"
+                                } else if has_manual_paste {
+                                    "导入粘贴内容"
+                                } else {
+                                    "确认读取并导入"
+                                };
+                                let can_submit = self.pending_host_grant.is_some()
+                                    || has_manual_paste
+                                    || selected_source_ready;
+                                if ui
+                                    .button(btn_label)
+                                    .primary()
+                                    .disabled(busy || !can_submit)
+                                    .loading(busy)
+                                    .clicked()
+                                {
+                                    if self.pending_host_grant.is_some() || has_manual_paste {
+                                        finish_clicked = true;
+                                    } else {
+                                        local_import_confirm = true;
+                                    }
                                 }
                             } else {
                                 if ui
@@ -776,10 +751,15 @@ impl ProviderLoginOverlayState {
         if let Some(idx) = switched_method {
             self.selected_method = idx;
             self.challenge = None;
+            self.manual_text.clear();
+            self.selected_import_source = 0;
             self.start_authorize(tx);
         }
         if start_clicked {
             self.start_authorize(tx);
+        }
+        if local_import_confirm {
+            self.finish_with_input(tx, None);
         }
         if finish_clicked {
             self.finish_now(tx);
@@ -792,108 +772,4 @@ impl ProviderLoginOverlayState {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn extracts_localhost_callback_target_from_explicit_or_query_redirect_uri() {
-        let from_query = extract_localhost_callback_target(
-            &json!({ "auth_id": "s1" }),
-            Some(
-                "https://auth.openai.com/oauth/authorize?client_id=abc&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=s1",
-            ),
-        )
-        .expect("query redirect_uri");
-        assert_eq!(from_query.port, 1455);
-        assert_eq!(from_query.path, "/auth/callback");
-        assert_eq!(from_query.origin, "http://localhost:1455");
-
-        let from_field = extract_localhost_callback_target(
-            &json!({ "redirect_uri": "http://127.0.0.1:8765/cb" }),
-            None,
-        )
-        .expect("explicit redirect_uri");
-        assert_eq!(from_field.port, 8765);
-        assert_eq!(from_field.path, "/cb");
-
-        assert!(
-            extract_localhost_callback_target(
-                &json!({ "redirect_uri": "https://example.com/callback" }),
-                None,
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn localhost_callback_listener_ignores_favicon_and_captures_oauth_code() {
-        let target = LocalCallbackTarget {
-            port: 0,
-            path: "/auth/callback".into(),
-            origin: "http://127.0.0.1:0".into(),
-        };
-        let listener = LocalCallbackListener::start(&target).expect("bind ephemeral port");
-        let port = listener.port;
-        assert!(port > 0);
-
-        // Non-matching path gets 404 and keeps listener alive
-        let mut fav = TcpStream::connect(("127.0.0.1", port)).expect("connect favicon");
-        fav.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .expect("write favicon");
-        let mut fav_resp = String::new();
-        let _ = fav.read_to_string(&mut fav_resp);
-        assert!(fav_resp.starts_with("HTTP/1.1 404"));
-
-        // Real callback returns 200 Chinese success HTML and delivers full URL
-        let mut cb = TcpStream::connect(("127.0.0.1", port)).expect("connect callback");
-        cb.write_all(
-            b"GET /auth/callback?code=code_123&state=st_456 HTTP/1.1\r\nHost: localhost\r\n\r\n",
-        )
-        .expect("write callback");
-        let mut resp = String::new();
-        let _ = cb.read_to_string(&mut resp);
-        assert!(resp.starts_with("HTTP/1.1 200 OK"));
-        assert!(resp.contains("登录成功，请返回 ZenPie"));
-
-        let captured = listener
-            .rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("captured url");
-        assert_eq!(
-            captured,
-            format!("http://127.0.0.1:{port}/auth/callback?code=code_123&state=st_456")
-        );
-    }
-
-    #[test]
-    fn localhost_callback_listener_expires_and_releases_port() {
-        let target = LocalCallbackTarget {
-            port: 0,
-            path: "/auth/callback".into(),
-            origin: "http://127.0.0.1:0".into(),
-        };
-        let listener =
-            LocalCallbackListener::start_with_timeout(&target, Duration::from_millis(80))
-                .expect("bind ephemeral port");
-        let port = listener.port;
-        assert!(port > 0);
-
-        let wait_res = listener.rx.recv_timeout(Duration::from_secs(2));
-        assert!(matches!(
-            wait_res,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-        ));
-
-        // Once the background listener thread exits on timeout, the port is cleanly released.
-        let rebound = TcpListener::bind(("127.0.0.1", port));
-        assert!(
-            rebound.is_ok(),
-            "timed-out callback listener must release port {port}: {rebound:?}"
-        );
-    }
-}
+mod tests;

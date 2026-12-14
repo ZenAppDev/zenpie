@@ -128,6 +128,18 @@ pub(crate) enum Request {
         provider: String,
         req: ProviderFinishRequest,
     },
+    ProviderFinishLocalImport {
+        plugin: String,
+        provider: String,
+        req: ProviderFinishRequest,
+        source: crate::local_import::ProbedLocalSource,
+    },
+    GrantProviderHostAndFinish {
+        plugin: String,
+        provider: String,
+        req: ProviderFinishRequest,
+        host: String,
+    },
     /// Add or update a custom OpenAI/Anthropic/Gemini-compatible endpoint (auto-granting allowed host).
     SaveProviderStdInstance {
         plugin_id: String,
@@ -173,6 +185,12 @@ pub(crate) enum Response {
     McpServerSaved(McpServerInfo),
     PluginUiAction(Value),
     ProviderAuthorized(Value),
+    ProviderHostGrantRequired {
+        plugin: String,
+        provider: String,
+        req: ProviderFinishRequest,
+        host: String,
+    },
     SkillsPage(Option<skills::SearchPage>),
     SkillsCandidates(Arc<skills::RepositorySkills>),
     SkillsReview(Arc<skills::Review>),
@@ -529,6 +547,85 @@ pub(crate) async fn ensure_hosts_granted(
     Ok(())
 }
 
+fn external_idp_host(input: &str) -> Option<String> {
+    fn visit(value: &Value, depth: usize) -> Option<String> {
+        if depth > 5 {
+            return None;
+        }
+        match value {
+            Value::Object(map) => {
+                for key in ["token_endpoint", "tokenEndpoint", "issuer_url", "issuerUrl"] {
+                    if let Some(raw) = map.get(key).and_then(Value::as_str) {
+                        if key.starts_with("issuer")
+                            && (map.contains_key("client_secret")
+                                || map.contains_key("clientSecret"))
+                        {
+                            continue;
+                        }
+                        let endpoint = if key.starts_with("issuer") {
+                            format!("{}/v1/token", raw.trim_end_matches('/'))
+                        } else {
+                            raw.to_string()
+                        };
+                        let url = reqwest::Url::parse(&endpoint).ok()?;
+                        if url.scheme() != "https"
+                            || !url.username().is_empty()
+                            || url.password().is_some()
+                        {
+                            return None;
+                        }
+                        return url.host_str().map(|host| host.to_ascii_lowercase());
+                    }
+                }
+                map.values().find_map(|value| visit(value, depth + 1))
+            }
+            Value::Array(items) => items.iter().find_map(|value| visit(value, depth + 1)),
+            Value::String(raw)
+                if raw
+                    .trim_start()
+                    .chars()
+                    .next()
+                    .is_some_and(|c| matches!(c, '{' | '[')) =>
+            {
+                serde_json::from_str::<Value>(raw)
+                    .ok()
+                    .and_then(|value| visit(&value, depth + 1))
+            }
+            _ => None,
+        }
+    }
+    serde_json::from_str::<Value>(input)
+        .ok()
+        .and_then(|value| visit(&value, 0))
+}
+
+async fn provider_finish_with_consent(
+    admin: &AdminClient,
+    plugin: &str,
+    provider: &str,
+    req: ProviderFinishRequest,
+) -> Result<Response, String> {
+    if let Some(host) = external_idp_host(&req.input) {
+        let granted = admin.granted_hosts(plugin).await.unwrap_or_default();
+        if !granted
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&host))
+        {
+            return Ok(Response::ProviderHostGrantRequired {
+                plugin: plugin.to_string(),
+                provider: provider.to_string(),
+                req,
+                host,
+            });
+        }
+    }
+    admin
+        .provider_finish(plugin, provider, &req)
+        .await
+        .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
+        .map_err(|e| e.to_string())
+}
+
 pub(crate) async fn run(
     request: Request,
     admin: &AdminClient,
@@ -694,11 +791,32 @@ pub(crate) async fn run(
             plugin,
             provider,
             req,
-        } => admin
-            .provider_finish(&plugin, &provider, &req)
-            .await
-            .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
-            .map_err(|e| e.to_string()),
+        } => provider_finish_with_consent(admin, &plugin, &provider, req).await,
+        Request::ProviderFinishLocalImport {
+            plugin,
+            provider,
+            mut req,
+            source,
+        } => match crate::local_import::read_local_import_source(&source) {
+            Ok(input) => {
+                req.input = input;
+                provider_finish_with_consent(admin, &plugin, &provider, req).await
+            }
+            Err(e) => Err(e),
+        },
+        Request::GrantProviderHostAndFinish {
+            plugin,
+            provider,
+            req,
+            host,
+        } => match ensure_hosts_granted(admin, &plugin, &[host]).await {
+            Ok(()) => admin
+                .provider_finish(&plugin, &provider, &req)
+                .await
+                .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        },
         Request::SaveProviderStdInstance {
             plugin_id,
             id,

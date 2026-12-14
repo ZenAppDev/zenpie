@@ -197,6 +197,8 @@ pub struct CapabilityDelta {
     pub storage: bool,
     /// 新增的只读探测路径。
     pub agent_paths: Vec<String>,
+    /// 新增的 provider 本机凭据导入路径。
+    pub local_import_paths: Vec<String>,
     /// 新增的可探测二进制。
     pub probe_binaries: Vec<String>,
 }
@@ -217,6 +219,7 @@ impl CapabilityDelta {
             use_slots: new_items(&trusted.use_slots, &actual.use_slots),
             storage: actual.storage && !trusted.storage,
             agent_paths: new_items(&trusted.agent_paths, &actual.agent_paths),
+            local_import_paths: new_items(&trusted.local_import_paths, &actual.local_import_paths),
             probe_binaries: new_items(&trusted.probe_binaries, &actual.probe_binaries),
         }
     }
@@ -230,6 +233,7 @@ impl CapabilityDelta {
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()
+            && self.local_import_paths.is_empty()
             && self.probe_binaries.is_empty()
     }
 }
