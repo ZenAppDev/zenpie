@@ -46,16 +46,6 @@ struct SnippetsLocalState {
 pub(in crate::ui) struct ProtocolSnippetsView;
 
 impl ProtocolSnippetsView {
-    /// Render the interactive snippet card for `base_url`.
-    pub(in crate::ui) fn render(
-        ui: &mut Ui<'_>,
-        palette: &Palette,
-        base_url: &str,
-        snippets: Option<&ProtocolSnippetsMeta>,
-    ) {
-        let _ = Self::render_with_copy_notice(ui, palette, base_url, snippets);
-    }
-
     /// Render the interactive snippet card and return `Some(notice)` when the user copies a snippet.
     pub(in crate::ui) fn render_with_copy_notice(
         ui: &mut Ui<'_>,

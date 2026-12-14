@@ -10,10 +10,39 @@ use crate::shell::{PageId, SettingsSection};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    bounded_scroll_box, c, dot, hairline_h, info_pill, label, mono_text, pointer_on_hover,
+    bounded_scroll_box, c, c_alpha, dot, hairline_h, info_pill, label, mono_text, pointer_on_hover,
     state_layer_hover, status_pill, weight,
 };
 use crate::ui::state::compact_host_port;
+
+/// 规范化实例版本显示（统一带 `v` 前缀，空串返回 `None`）。
+pub(super) fn format_instance_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.starts_with(['v', 'V']) {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("v{trimmed}"))
+    }
+}
+
+/// 组装远程服务器副标题（版本 · 安全域 · 延迟）。
+pub(super) fn format_remote_server_meta(
+    version: Option<&str>,
+    zone: zenpie_api::NetworkZone,
+    latency_ms: Option<u64>,
+) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    if let Some(ver) = version.and_then(format_instance_version) {
+        parts.push(ver);
+    }
+    parts.push(zone_label(zone).to_string());
+    if let Some(ms) = latency_ms {
+        parts.push(format!("{ms} ms"));
+    }
+    parts.join(" · ")
+}
 
 impl ShellView {
     /// 顶栏 `280px` 工作区切换浮层（锚定于工作区胶囊按钮）。
@@ -29,6 +58,15 @@ impl ShellView {
             .as_ref()
             .map(|l| compact_host_port(&l.local_inference_url))
             .unwrap_or_else(|| "127.0.0.1:3625".into());
+        let local_version = if is_local_active {
+            self.live
+                .as_ref()
+                .and_then(|l| l.overview.as_ref())
+                .and_then(|ov| format_instance_version(&ov.status.version))
+                .or_else(|| format_instance_version(env!("CARGO_PKG_VERSION")))
+        } else {
+            format_instance_version(env!("CARGO_PKG_VERSION"))
+        };
         let servers = self
             .live
             .as_ref()
@@ -73,18 +111,46 @@ impl ShellView {
                         .children_with_response(|ui| {
                             ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                                 dot(ui, &p, Status::Ok);
-                                ui.column().w_fill().gap(1.0).children(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::BODY,
-                                        if is_local_active {
-                                            p.on_primary_container
-                                        } else {
-                                            p.text_primary
-                                        },
-                                        "本机",
-                                    )
-                                    .font_semibold();
+                                ui.column().w_fill().gap(2.0).children(|ui| {
+                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::BODY,
+                                            if is_local_active {
+                                                p.on_primary_container
+                                            } else {
+                                                p.text_primary
+                                            },
+                                            "本机",
+                                        )
+                                        .font_semibold();
+                                        if let Some(ver) = &local_version {
+                                            ui.row()
+                                                .px(6.0)
+                                                .py(1.0)
+                                                .rounded(size::COMPACT_CONTROL_RADIUS)
+                                                .bg(if is_local_active {
+                                                    c_alpha(
+                                                        p.on_primary_container,
+                                                        if p.is_dark() { 0.16 } else { 0.10 },
+                                                    )
+                                                } else {
+                                                    c(p.surface_container_high)
+                                                })
+                                                .items_center()
+                                                .children(|ui| {
+                                                    mono_text(
+                                                        ui,
+                                                        if is_local_active {
+                                                            p.on_primary_container
+                                                        } else {
+                                                            p.text_secondary
+                                                        },
+                                                        ver,
+                                                    );
+                                                });
+                                        }
+                                    });
                                     mono_text(
                                         ui,
                                         if is_local_active {
@@ -135,10 +201,11 @@ impl ShellView {
                                     Some(false) => Status::Error,
                                     None => Status::Idle,
                                 };
-                                let meta = match srv.latency_ms {
-                                    Some(ms) => format!("{} · {} ms", zone_label(srv.zone), ms),
-                                    None => zone_label(srv.zone).to_string(),
-                                };
+                                let meta = format_remote_server_meta(
+                                    srv.version.as_deref(),
+                                    srv.zone,
+                                    srv.latency_ms,
+                                );
                                 let row_hover = state_layer_hover(&p, is_sel);
                                 let mut removed = false;
 
@@ -297,5 +364,32 @@ impl ShellView {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenpie_api::NetworkZone;
+
+    use super::{format_instance_version, format_remote_server_meta};
+
+    #[test]
+    fn workspace_popover_formats_instance_version_and_remote_meta() {
+        assert_eq!(format_instance_version("0.0.8").as_deref(), Some("v0.0.8"));
+        assert_eq!(format_instance_version("v0.0.9").as_deref(), Some("v0.0.9"));
+        assert_eq!(format_instance_version("   "), None);
+
+        assert_eq!(
+            format_remote_server_meta(Some("0.0.8"), NetworkZone::Intranet, Some(14)),
+            "v0.0.8 · 局域网 · 14 ms"
+        );
+        assert_eq!(
+            format_remote_server_meta(Some("v0.1.0"), NetworkZone::External, None),
+            "v0.1.0 · 公网"
+        );
+        assert_eq!(
+            format_remote_server_meta(None, NetworkZone::Intranet, Some(9)),
+            "局域网 · 9 ms"
+        );
     }
 }

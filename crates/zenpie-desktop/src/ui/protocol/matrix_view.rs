@@ -136,48 +136,6 @@ impl ShellView {
         self.goto(PageId::Routing);
     }
 
-    /// Compact `4×4` format compatibility summary card reused on `PageId::Gateway` (`ui/settings.rs`).
-    pub(in crate::ui) fn render_protocol_matrix_card(&self, ui: &mut Ui<'_>) {
-        let p = self.palette;
-        let Some(live) = self.live.as_ref() else {
-            return;
-        };
-        let installed = live
-            .local_plugins
-            .as_ref()
-            .map(|s| s.installed.as_slice())
-            .unwrap_or(&[]);
-        let connected = live.overview.is_some() || live.snapshot_loaded;
-        let state = resolve_engine_state(&live.protocol, installed, connected);
-        let catalog = live.protocol_catalog.as_ref();
-        let caps = live.protocol.capabilities.as_ref();
-        let matrix = ProtocolMatrixModel::from_capabilities(caps, catalog);
-        let cap_summary = format_capability_summary(&state, &matrix);
-        let stats_note = format_runtime_stats(&live.protocol, state.is_active());
-
-        ui.column().w_fill().gap(12.0).children(|ui| {
-            tonal_section(ui, &p).p(14.0).gap(8.0).children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                            dot(ui, &p, state.status());
-                            label(ui, type_scale::BODY, p.text_primary, state.engine_title())
-                                .font_weight(weight(600));
-                            status_pill(ui, &p, state.status(), state.pill_label());
-                        });
-                        label(ui, type_scale::SUB, p.text_secondary, &stats_note);
-                    });
-                label(ui, type_scale::SUB, p.text_secondary, &cap_summary);
-            });
-            render_inline_4x4_matrix(ui, &p, &state, &matrix, catalog, caps);
-        });
-    }
-
     /// Full inline `接口协议兼容` workspace rendered inside `PageId::Routing`.
     pub(in crate::ui) fn protocol_translation_section(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
