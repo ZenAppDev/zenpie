@@ -33,7 +33,7 @@ pub(in crate::ui) struct LiveUsageState {
     pub(in crate::ui) detail: Option<TraceDetailDto>,
     /// 详情是否正在异步加载。
     pub(in crate::ui) detail_loading: bool,
-    /// `yetone/magpie` 风格上下文窗口分析卡片交互状态。
+    /// 上下文窗口分析卡片交互状态。
     pub(in crate::ui) context_card: ContextCardState,
 }
 

@@ -1,7 +1,7 @@
 //! 上下文窗口可视化算法与 CPUI 原生 `Painter` 绘制原语（供 `context_card.rs` 复用）。
 //!
 //! - 8 分区浅/深色语义色板与健康档位判定；
-//! - `yetone/magpie` 同款 `share^0.35` 缓动 + Bruls-Huizing-van Wijk Squarified Treemap 布局；
+//! - `share^0.35` 幂次缓动 + Bruls-Huizing-van Wijk Squarified Treemap 布局；
 //! - 数学裁剪 45° 斜线空闲窗口绘制；
 //! - 20×20（400 格）Hamilton 最大余数华夫格分配与指针命中测试。
 
@@ -65,7 +65,7 @@ pub(crate) struct TreemapTile {
     pub(crate) is_free: bool,
 }
 
-/// 按 `yetone/magpie` 的 `share^0.35` 缓动 + Bruls-Huizing-van Wijk 算法计算 Squarified Treemap。
+/// 按 `share^0.35` 幂次缓动 + Bruls-Huizing-van Wijk 算法计算 Squarified Treemap。
 pub(crate) fn layout_squarified_treemap(
     bounds: Rect,
     parts: &[ContextPartDto],

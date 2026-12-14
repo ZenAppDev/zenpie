@@ -356,7 +356,7 @@ pub struct Shared {
     pub(crate) plugin_private_transport: Arc<LazyPrivateTransport>,
     /// Outbound HTTP policy (retained for rebuilding clients during live proxy hot-reload).
     pub(crate) http_policy: HttpPolicy,
-    /// Per-`(provider_id, model)` HTTP 400 effort-refusal clamp cache (Magpie Tier 4 pattern).
+    /// Per-`(provider_id, model)` HTTP 400 effort-refusal clamp cache.
     pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
     /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（09-persistence-and-caching.md 的「缓存怎么刷新」一节 / ）。
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,

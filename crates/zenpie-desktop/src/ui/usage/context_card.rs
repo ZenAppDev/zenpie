@@ -1,4 +1,4 @@
-//! `yetone/magpie` 风格上下文窗口构成分析卡片（纯 CPUI 原生绘制，零外部图表库）。
+//! 上下文窗口构成分析卡片（纯 CPUI 原生绘制，零外部图表库）。
 //!
 //! 嵌入 `ui/usage/trace_drawer.rs` 请求详情抽屉，展示：
 //! - **上下文占用** 标题、已用/窗口上限与四档健康状态胶囊；
@@ -283,7 +283,7 @@ fn render_expanded_preview(
         });
 }
 
-/// 渲染 `yetone/magpie` 风格上下文窗口分析卡片（嵌入 `trace_drawer.rs`）。
+/// 渲染上下文窗口分析卡片（嵌入 `trace_drawer.rs`）。
 pub(crate) fn render_context_card(
     ui: &mut Ui<'_>,
     p: &Palette,

@@ -17,7 +17,7 @@ created: 2026-12-14
 
 **宿主彻底移除 500 条历史请求环形缓冲，只保留纯瞬态内存的在途阶段注册表（`InFlightRegistry`）；历史追踪、用量聚合与 8 分区上下文构成分析全部下沉到 `Slot::Observer` 插件（按 `capability == "usage-recorder"` 动态发现）。**
 
-1. **宿主只管瞬态在途阶段**：`crates/zenpie-gateway/src/gateway/trace.rs` 仅维护当前活跃请求（`routing` → `thinking` / `tool_calling` / `answering` → `completed` / `failed`），通过 RAII `InFlightGuard` 在流结束或客户端断开（499）时立刻清理并经 `request.phase` SSE 广播（阶段/工具/TTFT 变化立即推送，同阶段增量按 150ms 节流）；冷启动通过 `GET /api/v1/requests/inflight` 水合。
+1. **宿主只管瞬态在途阶段**：`crates/zenpie-gateway/src/gateway/trace.rs` 仅维护活跃请求（`routing` → `thinking` / `tool_calling` / `answering` → `completed` / `failed`）。通过 RAII `InFlightGuard` 在流结束或断连（499）时清理，经 `request.phase` SSE 广播（同阶段按 150ms 节流），冷启动由 `GET /api/v1/requests/inflight` 水合。
 2. **声明式流式阶段规则**：`TelemetrySpec` 新增 `phase_rules`（`tool_calling_rules` > `thinking_rules` > `answering_rules`）与 `JsonMatchRule.any_bool_not_true` 守卫（例如区分 Gemini `thought: true` 思考块与正文块），继续由 `Slot::Protocol::capabilities()` 下发，流式热路径零 Wasm 调用。
 3. **流真实结束时统一派发观察者事件**：`inference/telemetry/stream.rs` 在响应流真正结束（EOF / 错误 / 取消）时才补齐完整 `usage`、`tool_calls`、`served_model`、`stop_reason`、`pricing`、`context_window` 以及来自 `protocol#inspect-inbound` 的 8 分区 `context_breakdown` 与受控脱敏 `preview_sections`，统一发出 `request.completed` / `request.failed`。
 4. **按能力动态代理查询面**：`crates/zenpie-gateway/src/gateway/pipeline/usage_plugin.rs` 动态扫描活跃 `Slot::Observer`（优先走 `Loader::call_cached_metadata`，不唤醒休眠实例，绝不硬编码插件 ID），代理 `/api/v1/usage/{status, summary, traces, traces/{id}, traces/{id}/preview, flow-metrics, clear}` 与 `/api/v1/requests`。未启用任何 `usage-recorder` 插件时，管理面返回 `{ "available": false, "reason": "usage_plugin_required" }`（`/api/v1/requests` 返回 `[]`）平滑降级。

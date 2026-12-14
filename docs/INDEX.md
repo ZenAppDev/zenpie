@@ -28,10 +28,11 @@
 
 - `.github/workflows/ci.yml`：ADR-0020、ADR-0021
 - `assets/brand/**`：ADR-0008
-- `Cargo.toml`：ADR-0002、ADR-0011、ADR-0020、ADR-0021
-- `deny.toml`：ADR-0021
-- `Dockerfile`：ADR-0020、ADR-0021
-- `PRODUCT.md`：ADR-0023
+- ``
+  - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0020、ADR-0021
+  - `deny.toml`：ADR-0021
+  - `Dockerfile`：ADR-0020、ADR-0021
+  - `PRODUCT.md`：ADR-0023
 - `crates/**`：ADR-0021
 - `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0010、ADR-0011
 - `crates/zenpie-agent/src/`
@@ -39,6 +40,7 @@
   - `skills_discovery.rs`：ADR-0023
   - `skills_external.rs`：ADR-0024
   - `skills_library.rs`：ADR-0023
+- `crates/zenpie-api/src/usage.rs`：ADR-0026
 - `crates/zenpie-core/src/`
   - `config.rs`：ADR-0023
   - `router.rs`：ADR-0023
@@ -61,15 +63,18 @@
   - `routing.rs`：ADR-0024
   - `state.rs`：ADR-0024
   - `sync.rs`：ADR-0022
+  - `trace.rs`：ADR-0026
 - `crates/zenpie-gateway/src/gateway/discovery/stage.rs`：ADR-0023
 - `crates/zenpie-gateway/src/gateway/inference/`
   - `mcp.rs`：ADR-0024
   - `reasoning.rs`：ADR-0023
   - `telemetry.rs`：ADR-0024
   - `web_search.rs`：ADR-0023
+- `crates/zenpie-gateway/src/gateway/inference/telemetry/stream.rs`：ADR-0026
+- `crates/zenpie-gateway/src/gateway/pipeline/usage_plugin.rs`：ADR-0026
 - `crates/zenpie-gateway/src/gateway/protocol/`
   - `table.rs`：ADR-0023
-  - `telemetry_spec.rs`：ADR-0024
+  - `telemetry_spec.rs`：ADR-0024、ADR-0026
 - `crates/zenpie-gateway/src/gateway/provider_models/catalog_plugin.rs`：ADR-0024
 - `crates/zenpie-gateway/src/gateway/sync/`
   - `**`：ADR-0025
@@ -96,7 +101,7 @@
   - `07-mcp-hub.md`：ADR-0023、ADR-0024
   - `08-skills-hub.md`：ADR-0023、ADR-0024
   - `09-persistence-and-caching.md`：ADR-0023、ADR-0024、ADR-0025
-  - `10-middleware-and-observer.md`：ADR-0017、ADR-0024
+  - `10-middleware-and-observer.md`：ADR-0017、ADR-0024、ADR-0026
   - `11-cross-device-sync.md`：ADR-0022、ADR-0024、ADR-0025
   - `12-protocol-translation.md`：ADR-0010、ADR-0023、ADR-0024
 - `scripts/release/`
