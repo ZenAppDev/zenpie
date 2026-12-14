@@ -124,8 +124,17 @@ impl ShellView {
             return;
         };
         match &self.page {
-            PageId::Providers => live.models_tab = 0,
-            PageId::Routing => live.models_tab = 1,
+            PageId::Providers => {
+                live.models_tab = 0;
+                let _ = live.tx.send(Command::EnsureProviderModelsFresh);
+            }
+            PageId::Routing => {
+                live.models_tab = 1;
+                let _ = live.tx.send(Command::EnsureProviderModelsFresh);
+            }
+            PageId::Agents => {
+                let _ = live.tx.send(Command::EnsureProviderModelsFresh);
+            }
             PageId::Plugins if live.remote_catalog.is_none() && !live.catalog_syncing => {
                 let _ = live.tx.send(Command::SyncPlugins {
                     force: false,
@@ -148,11 +157,18 @@ impl ShellView {
             PageId::Settings(SettingsSection::Network) => {
                 let _ = live.tx.send(Command::LoadNetworkConfig);
             }
-            PageId::Capability(pid)
-                if !live.plugin_ui_cache.contains_key(pid)
-                    && !live.plugin_ui_loading.contains(pid) =>
-            {
-                let _ = live.tx.send(Command::LoadPluginUi(pid.clone()));
+            PageId::Capability(pid) => {
+                if !live.plugin_ui_cache.contains_key(pid) && !live.plugin_ui_loading.contains(pid)
+                {
+                    let _ = live.tx.send(Command::LoadPluginUi(pid.clone()));
+                }
+                if self
+                    .capabilities
+                    .iter()
+                    .any(|c| c.plugin_id == *pid && matches!(c.slot.as_str(), "tools" | "provider"))
+                {
+                    let _ = live.tx.send(Command::EnsureProviderModelsFresh);
+                }
             }
             _ => {}
         }

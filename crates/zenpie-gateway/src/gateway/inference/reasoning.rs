@@ -51,41 +51,112 @@ pub(super) fn extract_fallback_inbound_effort(req: &Value) -> Option<String> {
         }
     };
 
-    if let Some(e) = clean(req.get("reasoning_effort"))
-        .or_else(|| clean(req.pointer("/reasoning/effort")))
-        .or_else(|| clean(req.pointer("/output_config/effort")))
-    {
-        return Some(e);
+    for ptr in [
+        "/reasoning_effort",
+        "/reasoning/effort",
+        "/output_config/effort",
+        "/extra_body/reasoning_effort",
+        "/extra_body/reasoning/effort",
+        "/extra_body/output_config/effort",
+    ] {
+        if let Some(e) = clean(req.pointer(ptr)) {
+            return Some(e);
+        }
     }
-    if let Some(thinking) = req.get("thinking") {
-        match thinking.get("type").and_then(Value::as_str) {
-            Some("disabled") => return Some("off".to_string()),
-            Some("adaptive") => return Some("auto".to_string()),
-            Some("enabled") => {
-                return thinking
-                    .get("budget_tokens")
-                    .and_then(Value::as_i64)
-                    .and_then(format_budget)
-                    .or_else(|| Some("auto".to_string()));
+
+    for ptr in ["/thinking", "/extra_body/thinking"] {
+        if let Some(thinking) = req.pointer(ptr).and_then(Value::as_object) {
+            match thinking.get("type").and_then(Value::as_str).map(str::trim) {
+                Some(ty) if ty.eq_ignore_ascii_case("disabled") => return Some("off".to_string()),
+                Some(ty) if ty.eq_ignore_ascii_case("adaptive") => {
+                    return clean(thinking.get("effort")).or_else(|| Some("auto".to_string()));
+                }
+                Some(ty) if ty.eq_ignore_ascii_case("enabled") => {
+                    return clean(thinking.get("effort"))
+                        .or_else(|| {
+                            thinking
+                                .get("budget_tokens")
+                                .and_then(Value::as_i64)
+                                .and_then(format_budget)
+                        })
+                        .or_else(|| Some("auto".to_string()));
+                }
+                None => {
+                    if let Some(e) = clean(thinking.get("effort")).or_else(|| {
+                        thinking
+                            .get("budget_tokens")
+                            .and_then(Value::as_i64)
+                            .and_then(format_budget)
+                    }) {
+                        return Some(e);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
-    if let Some(tc) = req
-        .pointer("/generationConfig/thinkingConfig")
-        .or_else(|| req.pointer("/generationConfig/thinking_config"))
-        .or_else(|| req.pointer("/generation_config/thinking_config"))
-    {
-        if let Some(lvl) = clean(tc.get("thinkingLevel").or_else(|| tc.get("thinking_level"))) {
-            return Some(lvl);
+
+    let enable_thinking = [
+        "/enable_thinking",
+        "/extra_body/enable_thinking",
+        "/chat_template_kwargs/enable_thinking",
+        "/extra_body/chat_template_kwargs/enable_thinking",
+    ]
+    .iter()
+    .find_map(|ptr| req.pointer(ptr).and_then(Value::as_bool));
+    let thinking_budget = [
+        "/thinking_budget",
+        "/extra_body/thinking_budget",
+        "/chat_template_kwargs/thinking_budget",
+        "/extra_body/chat_template_kwargs/thinking_budget",
+    ]
+    .iter()
+    .find_map(|ptr| req.pointer(ptr).and_then(Value::as_i64));
+    if let Some(enabled) = enable_thinking {
+        if !enabled {
+            return Some("off".to_string());
         }
-        if let Some(b) = tc
-            .get("thinkingBudget")
-            .or_else(|| tc.get("thinking_budget"))
-            .and_then(Value::as_i64)
+        return thinking_budget
+            .filter(|&b| b > 0)
             .and_then(format_budget)
-        {
-            return Some(b);
+            .or_else(|| Some("auto".to_string()));
+    }
+    if let Some(b) = thinking_budget {
+        return format_budget(b);
+    }
+
+    for ptr in [
+        "/generationConfig/thinkingConfig",
+        "/generationConfig/thinking_config",
+        "/generation_config/thinking_config",
+        "/generation_config/thinkingConfig",
+        "/extra_body/google/thinking_config",
+        "/extra_body/google/thinkingConfig",
+        "/google/thinking_config",
+        "/google/thinkingConfig",
+    ] {
+        if let Some(tc) = req.pointer(ptr).and_then(Value::as_object) {
+            let include = tc
+                .get("includeThoughts")
+                .or_else(|| tc.get("include_thoughts"))
+                .and_then(Value::as_bool);
+            if include == Some(false) {
+                return Some("off".to_string());
+            }
+            if let Some(lvl) = clean(tc.get("thinkingLevel").or_else(|| tc.get("thinking_level"))) {
+                return Some(lvl);
+            }
+            if let Some(b) = tc
+                .get("thinkingBudget")
+                .or_else(|| tc.get("thinking_budget"))
+                .and_then(Value::as_i64)
+                .and_then(format_budget)
+            {
+                return Some(b);
+            }
+            if include == Some(true) {
+                return Some("auto".to_string());
+            }
         }
     }
     None
@@ -410,6 +481,121 @@ mod tests {
         assert_eq!(
             extract_fallback_inbound_effort(&json!({"model": "m", "reasoning_effort": "default"})),
             None
+        );
+
+        // Extended OpenAI-compat / vendor extension shapes (`thinking.effort`, `enable_thinking`,
+        // `extra_body.*`, `chat_template_kwargs`, `extra_body.google.thinking_config`).
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "thinking": {"type": "enabled", "effort": "MAX"}})
+            ),
+            Some("max".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "extra_body": {"reasoning_effort": "xhigh"}})
+            ),
+            Some("xhigh".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "extra_body": {"reasoning": {"effort": "low"}}})
+            ),
+            Some("low".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "extra_body": {"thinking": {"type": "enabled", "budget_tokens": 8000}}})
+            ),
+            Some("budget:8k".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "extra_body": {"thinking": {"type": "disabled"}}})
+            ),
+            Some("off".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "enable_thinking": true, "thinking_budget": 12000})
+            ),
+            Some("budget:12k".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(&json!({"model": "m", "enable_thinking": true})),
+            Some("auto".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(&json!({"model": "m", "enable_thinking": false})),
+            Some("off".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "extra_body": {"enable_thinking": true, "thinking_budget": 4096}})
+            ),
+            Some("budget:4k".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "chat_template_kwargs": {"enable_thinking": false}})
+            ),
+            Some("off".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}})
+            ),
+            Some("auto".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(&json!({"model": "m", "thinking_budget": 0})),
+            Some("off".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(&json!({
+                "model": "m",
+                "extra_body": {"google": {"thinking_config": {"thinking_level": "HIGH"}}}
+            })),
+            Some("high".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(&json!({
+                "model": "m",
+                "extra_body": {"google": {"thinking_config": {"include_thoughts": false, "thinking_level": "minimal"}}}
+            })),
+            Some("off".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(&json!({
+                "model": "m",
+                "google": {"thinking_config": {"include_thoughts": true}}
+            })),
+            Some("auto".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "enable_thinking": true, "thinking_budget": 0})
+            ),
+            Some("auto".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(&json!({
+                "model": "m",
+                "extra_body": {"chat_template_kwargs": {"enable_thinking": true, "thinking_budget": 6000}}
+            })),
+            Some("budget:6k".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "thinking": {"type": "ENABLED", "effort": "high"}})
+            ),
+            Some("high".into())
+        );
+        assert_eq!(
+            extract_fallback_inbound_effort(
+                &json!({"model": "m", "thinking": {"budget_tokens": 8000}})
+            ),
+            Some("budget:8k".into())
         );
     }
 

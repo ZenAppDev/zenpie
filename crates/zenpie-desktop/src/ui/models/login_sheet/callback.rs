@@ -1,4 +1,5 @@
-//! Localhost HTTP loopback callback listener for PKCE browser OAuth flows.
+//! Localhost HTTP loopback callback listener for PKCE browser OAuth flows
+//! (shared by model provider OAuth and remote MCP OAuth 2.1).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -11,7 +12,7 @@ use serde_json::Value;
 
 const CALLBACK_SUCCESS_HTML: &str = concat!(
     "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
-    "<title>ZenPie 登录成功</title>",
+    "<title>ZenPie 授权成功</title>",
     "<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;",
     "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;",
     "background:#0f172a;color:#f8fafc}.card{padding:28px 36px;border-radius:14px;",
@@ -21,14 +22,53 @@ const CALLBACK_SUCCESS_HTML: &str = concat!(
     "<p>授权回调已自动提交，现在可以关闭此浏览器标签页。</p></div></body></html>"
 );
 
+const CALLBACK_ERROR_HTML: &str = concat!(
+    "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
+    "<title>ZenPie 授权未完成</title>",
+    "<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;",
+    "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;",
+    "background:#0f172a;color:#f8fafc}.card{padding:28px 36px;border-radius:14px;",
+    "background:#1e293b;border:1px solid #ef4444;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}",
+    "h1{margin:0 0 8px;font-size:20px;color:#fca5a5}p{margin:0;color:#cbd5e1;font-size:14px}</style></head>",
+    "<body><div class=\"card\"><h1>授权未完成，请返回 ZenPie</h1>",
+    "<p>服务端返回了授权拒绝或错误，详情已在 ZenPie 窗口中展示，可关闭此标签页。</p></div></body></html>"
+);
+
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LocalCallbackTarget {
-    pub(super) port: u16,
-    pub(super) path: String,
-    pub(super) paths: Vec<String>,
-    pub(super) origin: String,
+pub(in crate::ui) struct LocalCallbackTarget {
+    pub(in crate::ui) port: u16,
+    pub(in crate::ui) path: String,
+    pub(in crate::ui) paths: Vec<String>,
+    pub(in crate::ui) origin: String,
+}
+
+impl LocalCallbackTarget {
+    /// Builds a loopback callback target for MCP OAuth 2.1 (`port == 0` binds an ephemeral free port).
+    pub(in crate::ui) fn for_loopback(use_localhost: bool, port: u16, path: &str) -> Self {
+        let host = if use_localhost {
+            "localhost"
+        } else {
+            "127.0.0.1"
+        };
+        let norm_path = if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/{path}")
+        };
+        let origin = if port == 0 {
+            format!("http://{host}")
+        } else {
+            format!("http://{host}:{port}")
+        };
+        Self {
+            port,
+            path: norm_path.clone(),
+            paths: vec![norm_path],
+            origin,
+        }
+    }
 }
 
 fn percent_decode_query_value(raw: &str) -> String {
@@ -133,24 +173,63 @@ pub(super) fn extract_localhost_callback_target(
     Some(target)
 }
 
+fn target_has_oauth_error(request_target: &str) -> bool {
+    let Some((_, query)) = request_target.split_once('?') else {
+        return false;
+    };
+    let query = query.split('#').next().unwrap_or(query);
+    query.split('&').any(|pair| {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        k.eq_ignore_ascii_case("error") && !v.trim().is_empty()
+    })
+}
+
+fn resolved_origin(target: &LocalCallbackTarget, bound_port: u16) -> String {
+    if target.port != 0 {
+        return target.origin.clone();
+    }
+    let host = target
+        .origin
+        .trim()
+        .strip_prefix("http://")
+        .map(|rest| {
+            rest.split([':', '/', '?', '#'])
+                .next()
+                .unwrap_or("127.0.0.1")
+        })
+        .filter(|h| h.eq_ignore_ascii_case("localhost") || *h == "127.0.0.1")
+        .unwrap_or("127.0.0.1");
+    format!("http://{host}:{bound_port}")
+}
+
 #[derive(Debug)]
-pub(super) struct LocalCallbackListener {
-    pub(super) port: u16,
+pub(in crate::ui) struct LocalCallbackListener {
+    pub(in crate::ui) port: u16,
+    pub(in crate::ui) redirect_uri: String,
     stop: Arc<AtomicBool>,
     pub(super) rx: Receiver<String>,
 }
 
 impl LocalCallbackListener {
-    pub(super) fn start(target: &LocalCallbackTarget) -> Result<Self, String> {
+    pub(in crate::ui) fn start(target: &LocalCallbackTarget) -> Result<Self, String> {
         Self::start_with_timeout(target, CALLBACK_TIMEOUT)
     }
 
-    pub(super) fn start_with_timeout(
+    pub(in crate::ui) fn start_with_timeout(
         target: &LocalCallbackTarget,
         timeout: Duration,
     ) -> Result<Self, String> {
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], target.port));
-        let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
+        let listener = TcpListener::bind(bind_addr).map_err(|e| {
+            if target.port != 0 {
+                format!(
+                    "无法绑定本机回调端口 {}（可能已被占用或被系统保留端口区间排除）：{e}。请更换固定端口，或留空自动分配临时端口。",
+                    target.port
+                )
+            } else {
+                format!("无法启动本机回环回调监听：{e}")
+            }
+        })?;
         let bound_port = listener
             .local_addr()
             .map(|a| a.port())
@@ -167,11 +246,13 @@ impl LocalCallbackListener {
         } else {
             target.paths.clone()
         };
-        let origin = if target.port == 0 {
-            format!("http://127.0.0.1:{bound_port}")
+        let origin = resolved_origin(target, bound_port);
+        let primary_path = if target.path.starts_with('/') {
+            target.path.as_str()
         } else {
-            target.origin.clone()
+            "/callback"
         };
+        let redirect_uri = format!("{origin}{primary_path}");
 
         std::thread::Builder::new()
             .name("zenpie-oauth-cb".into())
@@ -201,9 +282,19 @@ impl LocalCallbackListener {
                                 );
                                 continue;
                             }
-                            let body = CALLBACK_SUCCESS_HTML.as_bytes();
+                            let is_err = target_has_oauth_error(request_target);
+                            let body = if is_err {
+                                CALLBACK_ERROR_HTML.as_bytes()
+                            } else {
+                                CALLBACK_SUCCESS_HTML.as_bytes()
+                            };
+                            let status_line = if is_err {
+                                "HTTP/1.1 400 Bad Request"
+                            } else {
+                                "HTTP/1.1 200 OK"
+                            };
                             let header = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 body.len()
                             );
                             let _ = stream.write_all(header.as_bytes());
@@ -224,12 +315,13 @@ impl LocalCallbackListener {
 
         Ok(Self {
             port: bound_port,
+            redirect_uri,
             stop,
             rx,
         })
     }
 
-    pub(super) fn try_recv(&self) -> Result<String, TryRecvError> {
+    pub(in crate::ui) fn try_recv(&self) -> Result<String, TryRecvError> {
         self.rx.try_recv()
     }
 }
@@ -237,5 +329,73 @@ impl LocalCallbackListener {
 impl Drop for LocalCallbackListener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    use super::*;
+
+    #[test]
+    fn ephemeral_port_binds_and_captures_success_and_error_callbacks() {
+        let target = LocalCallbackTarget::for_loopback(false, 0, "/callback");
+        let listener = LocalCallbackListener::start_with_timeout(&target, Duration::from_secs(5))
+            .expect("start ephemeral");
+        assert!(listener.port > 0);
+        assert_eq!(
+            listener.redirect_uri,
+            format!("http://127.0.0.1:{}/callback", listener.port)
+        );
+
+        let mut stream = TcpStream::connect(("127.0.0.1", listener.port)).expect("connect");
+        stream
+            .write_all(b"GET /callback?code=abc123&state=st_42 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .expect("write");
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(resp.contains("登录成功"), "{resp}");
+        let captured = listener
+            .rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("captured url");
+        assert_eq!(
+            captured,
+            format!(
+                "http://127.0.0.1:{}/callback?code=abc123&state=st_42",
+                listener.port
+            )
+        );
+
+        let err_target = LocalCallbackTarget::for_loopback(true, 0, "/callback");
+        let err_listener =
+            LocalCallbackListener::start_with_timeout(&err_target, Duration::from_secs(5))
+                .expect("start localhost ephemeral");
+        assert_eq!(
+            err_listener.redirect_uri,
+            format!("http://localhost:{}/callback", err_listener.port)
+        );
+        let mut stream2 =
+            TcpStream::connect(("127.0.0.1", err_listener.port)).expect("connect err");
+        stream2
+            .write_all(
+                b"GET /callback?error=access_denied&state=st_99 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            )
+            .expect("write err");
+        let mut resp2 = String::new();
+        let _ = stream2.read_to_string(&mut resp2);
+        assert!(resp2.starts_with("HTTP/1.1 400 Bad Request"), "{resp2}");
+        assert!(resp2.contains("授权未完成"), "{resp2}");
+        let captured_err = err_listener
+            .rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("captured err url");
+        assert!(captured_err.starts_with(&format!(
+            "http://localhost:{}/callback?error=access_denied",
+            err_listener.port
+        )));
     }
 }

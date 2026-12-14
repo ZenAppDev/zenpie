@@ -589,11 +589,64 @@ pub struct ModelPolicyDto {
     pub per_agent_reasoning_effort: BTreeMap<String, String>,
 }
 
+/// 归一化 Agent 策略键（去空白、ASCII 小写、将空白与下划线折叠为 `-`，并在保留非空主体前提下剥离首尾 `agent-` / `-agent` 词缀）。
+pub fn canonical_agent_policy_key(raw: &str) -> String {
+    let mut slug = String::with_capacity(raw.len());
+    let mut prev_hyphen = true;
+    for ch in raw.trim().chars() {
+        if ch.is_whitespace() || ch == '_' || ch == '-' {
+            if !prev_hyphen {
+                slug.push('-');
+                prev_hyphen = true;
+            }
+        } else {
+            slug.push(ch.to_ascii_lowercase());
+            prev_hyphen = false;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    let mut stem = slug.as_str();
+    loop {
+        if let Some(rest) = stem.strip_prefix("agent-")
+            && !rest.is_empty()
+        {
+            stem = rest;
+            continue;
+        }
+        if let Some(rest) = stem.strip_suffix("-agent")
+            && !rest.is_empty()
+        {
+            stem = rest;
+            continue;
+        }
+        break;
+    }
+    stem.to_string()
+}
+
+fn lookup_by_agent<'a, V>(map: &'a BTreeMap<String, V>, agent: Option<&str>) -> Option<&'a V> {
+    let raw = agent.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some(v) = map.get(raw) {
+        return Some(v);
+    }
+    let target = canonical_agent_policy_key(raw);
+    if target.is_empty() {
+        return None;
+    }
+    if let Some(v) = map.get(&target) {
+        return Some(v);
+    }
+    map.iter()
+        .find(|(k, _)| canonical_agent_policy_key(k) == target)
+        .map(|(_, v)| v)
+}
+
 impl ModelPolicyDto {
     /// 解析针对指定 Agent 的有效上下文窗口上限（Agent 级覆盖优先于全局上限）。
     pub fn effective_context_cap(&self, agent: Option<&str>) -> Option<u64> {
-        if let Some(a) = agent.map(str::trim).filter(|s| !s.is_empty())
-            && let Some(&cap) = self.per_agent_max_context_tokens.get(a)
+        if let Some(&cap) = lookup_by_agent(&self.per_agent_max_context_tokens, agent)
             && cap > 0
         {
             return Some(cap);
@@ -612,9 +665,7 @@ impl ModelPolicyDto {
 
     /// 查询指定 Agent 配置的默认思考强度。
     pub fn reasoning_effort_for_agent(&self, agent: Option<&str>) -> Option<&str> {
-        let a = agent.map(str::trim).filter(|s| !s.is_empty())?;
-        self.per_agent_reasoning_effort
-            .get(a)
+        lookup_by_agent(&self.per_agent_reasoning_effort, agent)
             .map(String::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())

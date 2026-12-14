@@ -8,8 +8,9 @@
 //!   彻底消除实时流转图的僵尸请求与硬编码 10s 滞留。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 pub(crate) use zenpie_api::{InFlightRequest, RequestPhase};
@@ -19,10 +20,22 @@ use zenpie_api::{RequestTrace, TraceHop, TraceToolCall};
 pub(crate) const PHASE_THROTTLE_MS: u64 = 150;
 /// 在途表安全容量上限，防止极端异常导致内存无限增长。
 const MAX_INFLIGHT_ENTRIES: usize = 4_096;
+/// 防御性在途超时上限（15 分钟）：即使底层异步任务出现未知挂死，snapshot 读取时也自动清理并广播终态。
+const MAX_INFLIGHT_AGE_MS: u64 = 15 * 60 * 1000;
 
 struct InFlightEntry {
+    seq: u64,
     req: InFlightRequest,
+    registered_at: Instant,
     last_emit_ms: u64,
+}
+
+struct PhaseUpdate<'a> {
+    phase: RequestPhase,
+    active_tool: Option<&'a str>,
+    ttft_ms: Option<u64>,
+    output_tokens_est: Option<u64>,
+    now_ms: u64,
 }
 
 type PhaseEmitSink = Arc<dyn Fn(Value) + Send + Sync>;
@@ -30,6 +43,7 @@ type PhaseEmitSink = Arc<dyn Fn(Value) + Send + Sync>;
 /// 线程安全瞬态在途请求注册表。
 #[derive(Default)]
 pub(crate) struct InFlightRegistry {
+    next_seq: AtomicU64,
     entries: Mutex<BTreeMap<String, InFlightEntry>>,
     emit_sink: Mutex<Option<PhaseEmitSink>>,
 }
@@ -65,6 +79,15 @@ impl InFlightRegistry {
         if req.phase_since_ms == 0 {
             req.phase_since_ms = now_ms;
         }
+        req.provider = req.provider.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
+        req.model = req.model.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = req.request_id.clone();
         let payload = build_phase_payload(&req, None, None, now_ms);
         {
@@ -80,7 +103,9 @@ impl InFlightRegistry {
             map.insert(
                 request_id.clone(),
                 InFlightEntry {
+                    seq,
                     req,
+                    registered_at: Instant::now(),
                     last_emit_ms: now_ms,
                 },
             );
@@ -89,21 +114,28 @@ impl InFlightRegistry {
         InFlightGuard {
             registry: Arc::clone(self),
             request_id,
+            seq,
             finished: false,
         }
     }
 
     /// 更新路由目标（在选定 provider / model 后立刻回填，供流转图精准连线）。
-    pub(crate) fn set_target(
+    fn set_target(
         &self,
         request_id: &str,
+        seq: u64,
         provider: Option<&str>,
         model: Option<&str>,
         now_ms: u64,
     ) -> Option<Value> {
+        let provider = provider.map(str::trim).filter(|s| !s.is_empty());
+        let model = model.map(str::trim).filter(|s| !s.is_empty());
         let payload = {
             let mut map = lock_unpoison(&self.entries);
             let entry = map.get_mut(request_id)?;
+            if entry.seq != seq {
+                return None;
+            }
             let mut changed = false;
             if let Some(p) = provider
                 && entry.req.provider.as_deref() != Some(p)
@@ -128,18 +160,20 @@ impl InFlightRegistry {
     }
 
     /// 推进在途请求的流式阶段；阶段切换、工具名变化或首次观测 TTFT 立即发送，同阶段更新按 150ms 节流。
-    pub(crate) fn update_phase(
-        &self,
-        request_id: &str,
-        phase: RequestPhase,
-        active_tool: Option<&str>,
-        ttft_ms: Option<u64>,
-        output_tokens_est: Option<u64>,
-        now_ms: u64,
-    ) -> Option<Value> {
+    fn update_phase(&self, request_id: &str, seq: u64, update: PhaseUpdate<'_>) -> Option<Value> {
+        let PhaseUpdate {
+            phase,
+            active_tool,
+            ttft_ms,
+            output_tokens_est,
+            now_ms,
+        } = update;
         let payload = {
             let mut map = lock_unpoison(&self.entries);
             let entry = map.get_mut(request_id)?;
+            if entry.seq != seq {
+                return None;
+            }
 
             let phase_changed = entry.req.phase != phase;
             let tool_changed =
@@ -184,15 +218,22 @@ impl InFlightRegistry {
     }
 
     /// 结束一条在途请求：立刻从表移除并广播终态（`completed` / `failed`），绝不滞留。
-    pub(crate) fn finish(
+    fn finish(
         &self,
         request_id: &str,
+        seq: u64,
         ok: bool,
         status: u16,
         total_ms: u64,
         now_ms: u64,
     ) -> Option<Value> {
-        let mut entry = lock_unpoison(&self.entries).remove(request_id)?;
+        let mut entry = {
+            let mut map = lock_unpoison(&self.entries);
+            if map.get(request_id).is_none_or(|e| e.seq != seq) {
+                return None;
+            }
+            map.remove(request_id)?
+        };
         entry.req.phase = if ok {
             RequestPhase::Completed
         } else {
@@ -205,13 +246,43 @@ impl InFlightRegistry {
         Some(payload)
     }
 
-    /// 返回当前全部在途请求快照（按开始时间升序，供 `GET /api/v1/requests/inflight`）。
+    /// 返回当前全部在途请求快照（按开始时间升序，供 `GET /api/v1/requests/inflight`），
+    /// 同时防御性清理超过 [`MAX_INFLIGHT_AGE_MS`] 的僵尸条目并广播终态。
     pub(crate) fn snapshot(&self) -> Vec<InFlightRequest> {
-        let mut list: Vec<InFlightRequest> = lock_unpoison(&self.entries)
-            .values()
-            .map(|e| e.req.clone())
-            .collect();
-        list.sort_by_key(|r| r.started_at_ms);
+        self.snapshot_at(Instant::now(), zenpie_x::now_unix_ms())
+    }
+
+    fn snapshot_at(&self, now: Instant, now_ms: u64) -> Vec<InFlightRequest> {
+        let max_age = Duration::from_millis(MAX_INFLIGHT_AGE_MS);
+        let (list, swept_payloads) = {
+            let mut map = lock_unpoison(&self.entries);
+            let stale_keys: Vec<String> = map
+                .iter()
+                .filter(|(_, e)| now.saturating_duration_since(e.registered_at) > max_age)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut swept = Vec::with_capacity(stale_keys.len());
+            for key in stale_keys {
+                if let Some(mut entry) = map.remove(&key) {
+                    let total_ms = now_ms.saturating_sub(entry.req.started_at_ms);
+                    entry.req.phase = RequestPhase::Failed;
+                    entry.req.phase_since_ms = now_ms;
+                    entry.req.active_tool = None;
+                    swept.push(build_phase_payload(
+                        &entry.req,
+                        Some(504),
+                        Some(total_ms),
+                        now_ms,
+                    ));
+                }
+            }
+            let mut list: Vec<InFlightRequest> = map.values().map(|e| e.req.clone()).collect();
+            list.sort_by_key(|r| r.started_at_ms);
+            (list, swept)
+        };
+        for payload in swept_payloads {
+            self.emit(payload);
+        }
         list
     }
 
@@ -225,6 +296,7 @@ impl InFlightRegistry {
 pub(crate) struct InFlightGuard {
     registry: Arc<InFlightRegistry>,
     request_id: String,
+    seq: u64,
     finished: bool,
 }
 
@@ -236,7 +308,7 @@ impl InFlightGuard {
 
     pub(crate) fn set_target(&self, provider: Option<&str>, model: Option<&str>, now_ms: u64) {
         self.registry
-            .set_target(&self.request_id, provider, model, now_ms);
+            .set_target(&self.request_id, self.seq, provider, model, now_ms);
     }
 
     pub(crate) fn update_phase(
@@ -249,11 +321,14 @@ impl InFlightGuard {
     ) {
         self.registry.update_phase(
             &self.request_id,
-            phase,
-            active_tool,
-            ttft_ms,
-            output_tokens_est,
-            now_ms,
+            self.seq,
+            PhaseUpdate {
+                phase,
+                active_tool,
+                ttft_ms,
+                output_tokens_est,
+                now_ms,
+            },
         );
     }
 
@@ -261,7 +336,7 @@ impl InFlightGuard {
     pub(crate) fn complete(mut self, ok: bool, status: u16, total_ms: u64, now_ms: u64) {
         self.finished = true;
         self.registry
-            .finish(&self.request_id, ok, status, total_ms, now_ms);
+            .finish(&self.request_id, self.seq, ok, status, total_ms, now_ms);
     }
 }
 
@@ -271,9 +346,10 @@ impl Drop for InFlightGuard {
             let now_ms = zenpie_x::now_unix_ms();
             let total_ms = lock_unpoison(&self.registry.entries)
                 .get(&self.request_id)
+                .filter(|e| e.seq == self.seq)
                 .map_or(0, |e| now_ms.saturating_sub(e.req.started_at_ms));
             self.registry
-                .finish(&self.request_id, false, 499, total_ms, now_ms);
+                .finish(&self.request_id, self.seq, false, 499, total_ms, now_ms);
         }
     }
 }
@@ -545,5 +621,86 @@ mod tests {
         assert_eq!(events[1]["request_id"], "req_abort");
         assert_eq!(events[1]["phase"], "failed");
         assert_eq!(events[1]["status"], 499);
+    }
+
+    #[test]
+    fn set_target_trims_and_ignores_blank_values() {
+        let reg = Arc::new(InFlightRegistry::default());
+        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink_buf = Arc::clone(&emitted);
+        reg.set_emit_sink(Arc::new(move |val| {
+            lock_unpoison(&sink_buf).push(val);
+        }));
+
+        let guard = reg.register(sample_req("req_trim", 1_000));
+        // Empty or whitespace provider/model must not pollute inflight or emit noise
+        guard.set_target(Some("   "), Some(""), 1_010);
+        assert_eq!(lock_unpoison(&emitted).len(), 1);
+        assert_eq!(reg.snapshot()[0].provider, None);
+
+        guard.set_target(Some("  provider-a  "), Some("  model-x  "), 1_020);
+        assert_eq!(lock_unpoison(&emitted).len(), 2);
+        let snap = reg.snapshot();
+        assert_eq!(snap[0].provider.as_deref(), Some("provider-a"));
+        assert_eq!(snap[0].model.as_deref(), Some("model-x"));
+
+        // Subsequent empty values must never overwrite a valid provider/model
+        guard.set_target(Some(""), Some("  "), 1_030);
+        assert_eq!(lock_unpoison(&emitted).len(), 2);
+        assert_eq!(reg.snapshot()[0].provider.as_deref(), Some("provider-a"));
+        guard.complete(true, 200, 100, 1_100);
+    }
+
+    #[test]
+    fn duplicate_request_id_seq_guard_prevents_old_drop_clobbering_newer_flight() {
+        let reg = Arc::new(InFlightRegistry::default());
+        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink_buf = Arc::clone(&emitted);
+        reg.set_emit_sink(Arc::new(move |val| {
+            lock_unpoison(&sink_buf).push(val);
+        }));
+
+        let old_guard = reg.register(sample_req("dup_req", 1_000));
+        let new_guard = reg.register(sample_req("dup_req", 2_000));
+        new_guard.set_target(Some("provider-new"), Some("model-new"), 2_010);
+
+        // Old guard's mutations and drop must NOT touch or delete the newer flight
+        old_guard.set_target(Some("provider-old"), Some("model-old"), 2_020);
+        old_guard.update_phase(RequestPhase::Answering, None, Some(50), None, 2_030);
+        drop(old_guard);
+
+        assert_eq!(reg.active_count(), 1);
+        let snap = reg.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].provider.as_deref(), Some("provider-new"));
+        assert_eq!(snap[0].model.as_deref(), Some("model-new"));
+        assert_eq!(snap[0].phase, RequestPhase::Routing);
+
+        new_guard.complete(true, 200, 300, 2_300);
+        assert_eq!(reg.active_count(), 0);
+    }
+
+    #[test]
+    fn snapshot_sweeps_stale_entries_and_emits_terminal_failed() {
+        let reg = Arc::new(InFlightRegistry::default());
+        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink_buf = Arc::clone(&emitted);
+        reg.set_emit_sink(Arc::new(move |val| {
+            lock_unpoison(&sink_buf).push(val);
+        }));
+
+        let _stale_guard = reg.register(sample_req("req_stale", 10_000));
+        assert_eq!(reg.active_count(), 1);
+
+        let future_instant = Instant::now() + Duration::from_millis(MAX_INFLIGHT_AGE_MS + 1);
+        let live = reg.snapshot_at(future_instant, 10_000 + MAX_INFLIGHT_AGE_MS + 1);
+        assert!(live.is_empty());
+        assert_eq!(reg.active_count(), 0);
+
+        let events = lock_unpoison(&emitted);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["request_id"], "req_stale");
+        assert_eq!(events[1]["phase"], "failed");
+        assert_eq!(events[1]["status"], 504);
     }
 }

@@ -298,6 +298,21 @@ pub mod paths {
     pub fn mcp_server_test(id: &str) -> String {
         format!("/api/v1/mcp/servers/{id}/test")
     }
+
+    /// `/api/v1/mcp/servers/{id}/oauth/authorize`。
+    pub fn mcp_server_oauth_authorize(id: &str) -> String {
+        format!("/api/v1/mcp/servers/{id}/oauth/authorize")
+    }
+
+    /// `/api/v1/mcp/servers/{id}/oauth/finish`。
+    pub fn mcp_server_oauth_finish(id: &str) -> String {
+        format!("/api/v1/mcp/servers/{id}/oauth/finish")
+    }
+
+    /// `/api/v1/mcp/servers/{id}/oauth/logout`。
+    pub fn mcp_server_oauth_logout(id: &str) -> String {
+        format!("/api/v1/mcp/servers/{id}/oauth/logout")
+    }
 }
 
 /// 错误响应体。

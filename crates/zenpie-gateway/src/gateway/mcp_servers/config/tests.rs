@@ -84,6 +84,7 @@ fn commit_prepared_upsert_and_delete_encrypt_rotate_check_freshness_and_clean_po
             plan: &add_plan,
             header_slots: &slots,
             env_slots: &[],
+            oauth_secret_slot: None,
             validated_host: Some("mcp.context7.com"),
         },
     )
@@ -117,6 +118,7 @@ fn commit_prepared_upsert_and_delete_encrypt_rotate_check_freshness_and_clean_po
                 plan: &add_plan,
                 header_slots: &slots,
                 env_slots: &[],
+                oauth_secret_slot: None,
                 validated_host: None,
             },
         )
@@ -162,6 +164,7 @@ fn commit_prepared_upsert_and_delete_encrypt_rotate_check_freshness_and_clean_po
             plan: &rotate_plan,
             header_slots: &bearer_slot,
             env_slots: &[],
+            oauth_secret_slot: None,
             validated_host: None,
         },
     )
@@ -224,4 +227,170 @@ fn mcp_url_policy_allows_http_intranet_localhost_and_rejects_dangerous_targets()
             "危险不可路由地址、内联凭据、占位符与非法协议必须拒绝：{bad}"
         );
     }
+}
+
+#[test]
+fn static_oauth_app_edit_without_retyping_secret_preserves_encrypted_pool() {
+    let key = MasterKey::generate().expect("key");
+    let mut cfg = GatewayConfig::default();
+    let plugin_id = "sample-mcp";
+
+    // 1. Add static OAuth App with client_secret
+    let (slot1, meta1) = extract_oauth_secret_and_meta(Some(&zenpie_api::McpOAuthAppInput {
+        enabled: true,
+        client_id: Some("gh-cid".into()),
+        client_secret: Some("gh-secret-1".into()),
+        clear_client_secret: false,
+        callback_port: Some(33418),
+        scopes: Some("repo".into()),
+    }))
+    .expect("extract initial oauth");
+    assert_eq!(meta1["has_client_secret"], json!(true));
+    let s0 = cfg.settings(plugin_id, MODULE);
+    let add_plan = json!({
+        "ok": true,
+        "id": "github",
+        "host": "api.githubcopilot.com",
+        "settings": {
+            "servers": [{
+                "id": "github",
+                "label": "GitHub MCP",
+                "url": "https://api.githubcopilot.com/mcp/",
+                "oauth": {
+                    "enabled": true,
+                    "client_id": "gh-cid",
+                    "client_secret_pool": "mcp-github-oauth-client",
+                    "callback_port": 33418,
+                    "custom_scopes": "repo"
+                }
+            }],
+            "assignments": []
+        },
+        "secret_ops": [{
+            "kind": "oauth_client_secret",
+            "index": 0,
+            "pool": "mcp-github-oauth-client",
+            "existed_on_server": false,
+            "has_value": true
+        }],
+        "orphan_pools": []
+    });
+    commit_prepared_upsert(
+        &mut cfg,
+        &PreparedUpsertCommit {
+            master_key: &key,
+            plugin_id,
+            expected_settings: &s0,
+            plan: &add_plan,
+            header_slots: &[],
+            env_slots: &[],
+            oauth_secret_slot: slot1.as_ref(),
+            validated_host: Some("api.githubcopilot.com"),
+        },
+    )
+    .expect("add static oauth server");
+    assert_eq!(
+        cfg.pool_keys(&key, plugin_id, "mcp-github-oauth-client")
+            .expect("read secret")[0]
+            .secret,
+        "gh-secret-1"
+    );
+
+    // 2. Edit label/scopes WITHOUT re-typing client_secret -> must keep existing encrypted secret
+    let (slot2, meta2) = extract_oauth_secret_and_meta(Some(&zenpie_api::McpOAuthAppInput {
+        enabled: true,
+        client_id: Some("gh-cid".into()),
+        client_secret: None,
+        clear_client_secret: false,
+        callback_port: Some(33418),
+        scopes: Some("repo read:user".into()),
+    }))
+    .expect("extract edit without secret");
+    assert_eq!(meta2["has_client_secret"], json!(false));
+    assert!(
+        slot2.is_some(),
+        "enabled OAuth must keep an empty SecretSlot so existed_on_server preserve op succeeds"
+    );
+    let s1 = cfg.settings(plugin_id, MODULE);
+    let edit_keep_plan = json!({
+        "ok": true,
+        "id": "github",
+        "settings": {
+            "servers": [{
+                "id": "github",
+                "label": "GitHub MCP v2",
+                "url": "https://api.githubcopilot.com/mcp/",
+                "oauth": {
+                    "enabled": true,
+                    "client_id": "gh-cid",
+                    "client_secret_pool": "mcp-github-oauth-client",
+                    "callback_port": 33418,
+                    "custom_scopes": "repo read:user"
+                }
+            }],
+            "assignments": []
+        },
+        "secret_ops": [{
+            "kind": "oauth_client_secret",
+            "index": 0,
+            "pool": "mcp-github-oauth-client",
+            "existed_on_server": true,
+            "has_value": false
+        }],
+        "orphan_pools": []
+    });
+    let committed_keep = commit_prepared_upsert(
+        &mut cfg,
+        &PreparedUpsertCommit {
+            master_key: &key,
+            plugin_id,
+            expected_settings: &s1,
+            plan: &edit_keep_plan,
+            header_slots: &[],
+            env_slots: &[],
+            oauth_secret_slot: slot2.as_ref(),
+            validated_host: None,
+        },
+    )
+    .expect("edit static oauth without re-typing secret must succeed");
+    assert!(committed_keep.rotated.is_empty());
+    assert_eq!(
+        cfg.pool_keys(&key, plugin_id, "mcp-github-oauth-client")
+            .expect("secret preserved")[0]
+            .secret,
+        "gh-secret-1"
+    );
+
+    // 3. Rotate client_secret -> updates pool in-place and marks key rotated
+    let (slot3, _) = extract_oauth_secret_and_meta(Some(&zenpie_api::McpOAuthAppInput {
+        enabled: true,
+        client_id: Some("gh-cid".into()),
+        client_secret: Some("gh-secret-2".into()),
+        clear_client_secret: false,
+        callback_port: Some(33418),
+        scopes: Some("repo read:user".into()),
+    }))
+    .expect("extract rotated secret");
+    let s2 = cfg.settings(plugin_id, MODULE);
+    let committed_rot = commit_prepared_upsert(
+        &mut cfg,
+        &PreparedUpsertCommit {
+            master_key: &key,
+            plugin_id,
+            expected_settings: &s2,
+            plan: &edit_keep_plan,
+            header_slots: &[],
+            env_slots: &[],
+            oauth_secret_slot: slot3.as_ref(),
+            validated_host: None,
+        },
+    )
+    .expect("rotate static oauth secret");
+    assert_eq!(committed_rot.rotated.len(), 1);
+    assert_eq!(
+        cfg.pool_keys(&key, plugin_id, "mcp-github-oauth-client")
+            .expect("rotated secret")[0]
+            .secret,
+        "gh-secret-2"
+    );
 }

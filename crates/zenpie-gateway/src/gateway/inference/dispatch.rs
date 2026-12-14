@@ -25,7 +25,7 @@ use super::route_resolve::{
     report_clear_affinity, resolve_provider_qualified_candidates, resolve_route_candidates,
 };
 use super::telemetry::{
-    StreamCompletionContext, build_inference_observer_event, summarize_error_text,
+    ServedModelSlot, StreamCompletionContext, build_inference_observer_event, summarize_error_text,
     wrap_telemetry_body,
 };
 use super::{InboundProtocol, PathModelTarget, web_search};
@@ -37,7 +37,7 @@ use crate::gateway::pipeline::{
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
 use crate::gateway::provider_models::active_provider_plugins;
 use crate::gateway::routing::{extract_route_features, passthrough_route_features};
-use crate::gateway::trace::TraceBuilder;
+use crate::gateway::trace::{InFlightGuard, TraceBuilder};
 
 /// 模型代理入口：管理在途实时阶段并将完成/失败的完整遥测事件扇出至观察者管线（06-multi-instance-federation.md）。
 pub(super) async fn proxy(
@@ -83,6 +83,7 @@ pub(super) struct DispatchMeta {
     pub(super) context_window: Option<u64>,
     pub(super) context_breakdown: Option<Value>,
     pub(super) preview_sections: Option<Value>,
+    pub(super) upstream_served_model: Option<ServedModelSlot>,
 }
 
 impl Default for DispatchMeta {
@@ -100,6 +101,7 @@ impl Default for DispatchMeta {
             context_window: None,
             context_breakdown: None,
             preview_sections: None,
+            upstream_served_model: None,
         }
     }
 }
@@ -353,7 +355,7 @@ async fn proxy_inner(
         }
     }
 
-    let (p_resp, dmeta) = proxy_dispatch(
+    let (p_resp, dmeta) = proxy_dispatch_with_guard(
         Arc::clone(&s),
         ProxyDispatchArgs {
             caller: &caller,
@@ -368,6 +370,7 @@ async fn proxy_inner(
             orig_model: orig_model.as_deref(),
             tb,
         },
+        Some(&guard),
     )
     .await;
 
@@ -429,14 +432,13 @@ async fn proxy_inner(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-    let _ = dmeta.stream;
+    let expect_stream = dmeta.stream;
     let telemetry_spec = s.protocol.telemetry_spec(&s, protocol.as_str()).await;
     let extra_secrets_owned: Vec<String> = presented_key.into_iter().collect();
     let final_resp = wrap_telemetry_body(
         Arc::clone(&s),
         protocol.clone(),
         telemetry_spec,
-        hint_sse,
         req_t0,
         StreamCompletionContext {
             guard,
@@ -445,6 +447,8 @@ async fn proxy_inner(
             middleware_trace: mw_ctx.trace_ids,
             extra_secrets: extra_secrets_owned,
             inbound_protocol: protocol.as_str().to_string(),
+            hint_sse,
+            expect_stream,
         },
         final_resp,
     );
@@ -603,9 +607,18 @@ pub(super) struct DispatchState<'a> {
     pub(super) tb: &'a mut TraceBuilder,
 }
 
+#[cfg(test)]
 pub(super) async fn proxy_dispatch(
     s: Arc<Shared>,
     args: ProxyDispatchArgs<'_>,
+) -> (PipelineResponse, DispatchMeta) {
+    proxy_dispatch_with_guard(s, args, None).await
+}
+
+async fn proxy_dispatch_with_guard(
+    s: Arc<Shared>,
+    args: ProxyDispatchArgs<'_>,
+    guard: Option<&InFlightGuard>,
 ) -> (PipelineResponse, DispatchMeta) {
     let ProxyDispatchArgs {
         caller,
@@ -1019,9 +1032,9 @@ pub(super) async fn proxy_dispatch(
             i + 1 < total
         };
         let step = if candidate.is_peer() {
-            dispatch_peer_candidate(&mut state, candidate, has_next).await
+            dispatch_peer_candidate(&mut state, candidate, has_next, guard).await
         } else {
-            dispatch_provider_candidate(&mut state, candidate, has_next).await
+            dispatch_provider_candidate(&mut state, candidate, has_next, guard).await
         };
         match step {
             CandidateStep::Next => continue,

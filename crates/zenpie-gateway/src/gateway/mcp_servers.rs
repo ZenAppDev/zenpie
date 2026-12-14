@@ -8,6 +8,7 @@
 //!   在核内验证后以 `enc:v1:` 加密存入 KeyPool，`HttpPolicy` 与 `granted_hosts` 由宿主强控。
 
 mod config;
+pub(super) mod oauth;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,12 +31,14 @@ use zenpie_host::{Capabilities, Slot};
 
 use self::config::{
     PreparedUpsertCommit, commit_prepared_delete, commit_prepared_upsert,
-    extract_env_secrets_and_meta, extract_header_secrets_and_meta, normalized_record_to_info,
+    extract_env_secrets_and_meta, extract_header_secrets_and_meta, extract_oauth_secret_and_meta,
+    normalized_record_to_info,
 };
 pub(super) use self::config::{
     PreparedUpsertCommit as RegistryUpsertCommit, commit_prepared_upsert as commit_registry_upsert,
     extract_header_secrets_and_meta as extract_registry_header_secrets_and_meta,
 };
+pub(super) use self::oauth::PendingMcpOAuthFlows;
 use super::admin::{AdminError, AdminResult, redact_quota_message};
 use super::{GatewayError, Shared};
 
@@ -51,6 +54,7 @@ pub(super) fn routes() -> Router<Arc<Shared>> {
             put(update_server).delete(delete_server),
         )
         .route("/api/v1/mcp/servers/{id}/test", post(test_server))
+        .merge(oauth::routes())
 }
 
 pub(super) fn invalid(msg: impl Into<String>) -> AdminError {
@@ -131,6 +135,7 @@ pub(super) fn active_mcp_plugin_id(s: &Shared) -> Option<String> {
                 && p.slots.iter().any(|slot| slot.slot == "mcp")
         })
         .map(|p| p.id)
+        .or_else(|| s.bus.active(Slot::Mcp).map(|r| r.plugin_id))
 }
 
 /// 动态解析当前激活的 `Slot::Mcp` 插件 ID（绝不硬编码特定插件 ID）。
@@ -143,7 +148,7 @@ pub(super) fn resolve_mcp_plugin_id(
             p.id == id
                 && matches!(p.state, PluginState::Active { .. })
                 && p.slots.iter().any(|slot| slot.slot == "mcp")
-        });
+        }) || s.bus.active(Slot::Mcp).is_some_and(|r| r.plugin_id == id);
         if active {
             return Ok(id.to_string());
         }
@@ -252,7 +257,10 @@ pub(super) fn map_action_err(e: PluginError) -> AdminError {
         return invalid("当前 MCP 工具核心组件版本暂不支持此操作，请更新插件");
     }
     match e.code {
-        ErrorCode::InvalidInput => invalid(e.message),
+        ErrorCode::InvalidInput | ErrorCode::StateMismatch => invalid(e.message),
+        ErrorCode::NeedsReauth => {
+            AdminError::new(StatusCode::BAD_GATEWAY, "needs_reauth", e.message)
+        }
         ErrorCode::DeviceUnavailable => AdminError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "plugin_unavailable",
@@ -330,6 +338,9 @@ async fn add_server(
     if req.command.is_some() && !req.url.trim().is_empty() {
         return Err(invalid("command 与 url 互斥，请只选择一种 MCP 传输"));
     }
+    if req.command.is_some() && req.oauth.as_ref().is_some_and(|o| o.enabled) {
+        return Err(invalid("本机 stdio MCP 服务不支持 OAuth 2.1 授权"));
+    }
     let validated_url = if req.command.is_some() {
         None
     } else {
@@ -338,6 +349,7 @@ async fn add_server(
 
     let (header_slots, header_meta) = extract_header_secrets_and_meta(&req.auth_headers)?;
     let (env_slots, env_meta) = extract_env_secrets_and_meta(&req.env)?;
+    let (oauth_slot, oauth_meta) = extract_oauth_secret_and_meta(req.oauth.as_ref())?;
 
     let cfg0 = s.config();
     let settings0 = cfg0.settings(&plugin_id, MODULE);
@@ -360,6 +372,7 @@ async fn add_server(
             "args": if req.args.is_empty() { Value::Null } else { json!(req.args) },
             "auth_headers": header_meta,
             "env": env_meta,
+            "oauth": oauth_meta,
             "agents": req.agents,
         }),
         TEST_SERVER_BUDGET,
@@ -387,6 +400,7 @@ async fn add_server(
                 plan: &plan,
                 header_slots: &header_slots,
                 env_slots: &env_slots,
+                oauth_secret_slot: oauth_slot.as_ref(),
                 validated_host: host_from_req,
             },
         )
@@ -428,6 +442,9 @@ async fn update_server(
     if req.command.is_some() && req.url.is_some() {
         return Err(invalid("command 与 url 不能在同一次更新中同时设置"));
     }
+    if req.command.is_some() && req.oauth.as_ref().is_some_and(|o| o.enabled) {
+        return Err(invalid("本机 stdio MCP 服务不支持 OAuth 2.1 授权"));
+    }
     let validated_url = match req.url.as_deref() {
         Some(raw) => Some(validate_mcp_url(raw, s.dev_network)?),
         None => None,
@@ -447,9 +464,14 @@ async fn update_server(
         }
         None => (Vec::new(), Value::Null),
     };
+    let (oauth_slot, oauth_meta) = extract_oauth_secret_and_meta(req.oauth.as_ref())?;
+
+    let lock_arc = oauth::server_refresh_lock(&s, &plugin_id, &id);
+    let _oauth_guard = lock_arc.lock().await;
 
     let cfg0 = s.config();
     let settings0 = cfg0.settings(&plugin_id, MODULE);
+    let old_record = oauth::find_server_record(&settings0, &id).cloned();
     let (existing_pools, pools_with_keys) = pool_snapshot_lists(&cfg0, &plugin_id);
 
     let plan = invoke_mcp_ui_action(
@@ -469,6 +491,7 @@ async fn update_server(
             "args": req.args,
             "auth_headers": header_meta,
             "env": env_meta,
+            "oauth": oauth_meta,
         }),
         TEST_SERVER_BUDGET,
     )
@@ -495,6 +518,7 @@ async fn update_server(
                 plan: &plan,
                 header_slots: &header_slots,
                 env_slots: &env_slots,
+                oauth_secret_slot: oauth_slot.as_ref(),
                 validated_host: host_from_req,
             },
         )
@@ -504,7 +528,7 @@ async fn update_server(
         "plugin.settings_changed",
         json!({"id": plugin_id, "module": MODULE}),
     );
-    if req.auth_headers.is_some() || req.env.is_some() {
+    if req.auth_headers.is_some() || req.env.is_some() || req.oauth.is_some() {
         s.emit("keypool.changed", json!({"plugin": plugin_id}));
     }
 
@@ -517,6 +541,38 @@ async fn update_server(
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(&id))
         })
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
+    let old_url = old_record
+        .as_ref()
+        .and_then(|r| r.get("url").and_then(Value::as_str))
+        .map(oauth::normalize_server_url);
+    let new_url = record
+        .get("url")
+        .and_then(Value::as_str)
+        .map(oauth::normalize_server_url);
+    let new_oauth_enabled = record
+        .get("oauth")
+        .and_then(|o| o.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let old_client_id = old_record
+        .as_ref()
+        .and_then(|r| r.get("oauth"))
+        .and_then(|o| o.get("client_id"))
+        .and_then(Value::as_str);
+    let new_client_id = record
+        .get("oauth")
+        .and_then(|o| o.get("client_id"))
+        .and_then(Value::as_str);
+    if old_url != new_url
+        || !new_oauth_enabled
+        || old_client_id != new_client_id
+        || req
+            .oauth
+            .as_ref()
+            .is_some_and(|o| !o.enabled || o.clear_client_secret)
+    {
+        oauth::purge_pending_oauth_flows(&s, &plugin_id, &id);
+    }
     let info = normalized_record_to_info(&s, &cfg, &plugin_id, record)?
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
     Ok(Json(info))
@@ -524,6 +580,10 @@ async fn update_server(
 
 async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
+    let lock_arc = oauth::server_refresh_lock(&s, &plugin_id, &id);
+    let _oauth_guard = lock_arc.lock().await;
+    oauth::purge_pending_oauth_flows(&s, &plugin_id, &id);
+
     let settings0 = s.config().settings(&plugin_id, MODULE);
     let plan = invoke_mcp_ui_action(
         &s,
@@ -542,6 +602,7 @@ async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> 
     s.mutate_config("mcp.server_deleted", |cfg| {
         commit_prepared_delete(cfg, &plugin_id, &settings0, &plan)
     })?;
+    oauth::remove_server_refresh_lock(&s, &plugin_id, &id);
     s.rebuild_keypools()?;
     s.emit(
         "plugin.settings_changed",
@@ -707,13 +768,39 @@ async fn test_server(
         }));
     }
     let t0 = Instant::now();
-    let out = invoke_mcp_ui_action(
+    oauth::ensure_oauth_ready(&s, Some(&id)).await;
+    let mut out = invoke_mcp_ui_action(
         &s,
         &plugin_id,
-        json!({"action": "test-server", "server_id": id}),
+        json!({
+            "action": "test-server",
+            "server_id": id,
+            "now_unix_secs": oauth::now_unix_secs(&s),
+        }),
         TEST_SERVER_BUDGET,
     )
     .await;
+    if let Err(ref err) = out
+        && let Some((sid, stale_hash)) = oauth::parse_oauth_401_signal(err)
+        && oauth::try_refresh_after_401(&s, &sid, stale_hash.as_deref()).await
+    {
+        out = invoke_mcp_ui_action(
+            &s,
+            &plugin_id,
+            json!({
+                "action": "test-server",
+                "server_id": id,
+                "now_unix_secs": oauth::now_unix_secs(&s),
+            }),
+            TEST_SERVER_BUDGET,
+        )
+        .await;
+        if let Err(ref retry_err) = out
+            && let Some((sid2, _)) = oauth::parse_oauth_401_signal(retry_err)
+        {
+            oauth::mark_oauth_rejected_dead(&s, &sid2).await;
+        }
+    }
     let latency_ms = t0.elapsed().as_millis() as u64;
     let result = match out {
         Ok(val) => {

@@ -14,8 +14,9 @@ use super::{
     run_mcp_web_search,
 };
 use crate::gateway::Shared;
+use crate::gateway::inference::telemetry::{ServedModelSlot, extract_served_model_from_bytes};
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
-use crate::gateway::protocol::InboundProtocol;
+use crate::gateway::protocol::{InboundProtocol, TelemetrySpec};
 
 pub(in crate::gateway::inference) enum EmulateDispatchError {
     RetryStatus(u16),
@@ -40,6 +41,8 @@ pub(in crate::gateway::inference) struct EmulateParams {
     pub(in crate::gateway::inference) standin_tool_name: String,
     pub(in crate::gateway::inference) inbound_ws: InboundWebSearchInfo,
     pub(in crate::gateway::inference) round0_req_json: Value,
+    pub(in crate::gateway::inference) target_telemetry_spec: Option<Arc<TelemetrySpec>>,
+    pub(in crate::gateway::inference) upstream_served_model: ServedModelSlot,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -503,6 +506,14 @@ async fn run_emulated_rounds(
 
     for round in 0..=max_rounds {
         let raw = cur_body.collect().await.unwrap_or_default();
+        if let Some(m) =
+            extract_served_model_from_bytes(&raw, params.target_telemetry_spec.as_deref())
+        {
+            *params
+                .upstream_served_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(m);
+        }
         let Some(step) =
             plugin_parse_emit_round(params, outcome.emitter_state.as_ref(), &raw).await
         else {

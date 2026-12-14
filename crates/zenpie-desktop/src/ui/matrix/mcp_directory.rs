@@ -72,6 +72,8 @@ pub(super) fn directory_card(
 pub(super) struct GuidedSetupState {
     pub(super) preview: mcp::Preview,
     pub(super) endpoint_idx: usize,
+    pub(super) use_oauth: bool,
+    pub(super) oauth_recommended: bool,
     pub(super) secret_values: BTreeMap<String, String>,
     pub(super) selected_agents: BTreeSet<String>,
 }
@@ -94,6 +96,7 @@ pub(super) struct McpDirectoryState {
     pub(super) action_busy_name: Option<String>,
     pub(super) quick_add_target: Option<mcp::PreviewRequest>,
     pub(super) guided: Option<GuidedSetupState>,
+    pub(super) oauth_launch_server: Option<zenpie_api::McpServerInfo>,
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
     pub(super) active_stream: Option<(McpHubOp, HubStream)>,
@@ -244,6 +247,18 @@ impl McpDirectoryState {
                             self.guided = None;
                             self.notice = Some(msg);
                         }
+                        Ok(Response::McpServerSaved(info)) => {
+                            self.guided = None;
+                            if info
+                                .oauth
+                                .as_ref()
+                                .is_some_and(|o| o.enabled && !o.signed_in)
+                            {
+                                self.oauth_launch_server = Some(info);
+                            } else {
+                                self.notice = Some(format!("已添加 MCPs「{}」", info.label));
+                            }
+                        }
                         Ok(_) => {}
                         Err(err) => self.error = Some(err),
                     }
@@ -296,9 +311,16 @@ impl McpDirectoryState {
                 secret_values.insert(field.name.clone(), String::new());
             }
         }
+        let oauth_recommended = props
+            .mcp_curated_meta
+            .entries
+            .iter()
+            .any(|e| e.oauth_supported && e.name.eq_ignore_ascii_case(&preview.listing.name));
         self.guided = Some(GuidedSetupState {
             preview,
             endpoint_idx: 0,
+            use_oauth: oauth_recommended,
+            oauth_recommended,
             secret_values,
             selected_agents: BTreeSet::new(),
         });

@@ -19,18 +19,20 @@ use super::dispatch::{
 use super::route_resolve::{
     OutcomeArgs, RouteCandidate, ms_since, peer_hop, report_outcome, resolve_peer_forward_headers,
 };
+use super::telemetry::tap_upstream_served_model;
 use super::validate_path_model;
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
 use crate::gateway::protocol::{
     TranslationError, attach_warning_header, normalize_protocol, same_protocol,
 };
 use crate::gateway::routing::should_break_affinity;
-use crate::gateway::trace::hop;
+use crate::gateway::trace::{InFlightGuard, hop};
 
 pub(super) async fn dispatch_peer_candidate(
     state: &mut DispatchState<'_>,
     candidate: &RouteCandidate,
     has_next: bool,
+    guard: Option<&InFlightGuard>,
 ) -> CandidateStep {
     let DispatchState {
         ref s,
@@ -271,6 +273,9 @@ pub(super) async fn dispatch_peer_candidate(
         }
     }
     *attempted_any_candidate = true;
+    if let Some(g) = guard {
+        g.set_target(Some(peer_id), Some(eff_model), s.now_ms());
+    }
     let peer_target_protocol = if is_passthrough {
         protocol_str.to_string()
     } else {
@@ -639,7 +644,15 @@ pub(super) async fn dispatch_peer_candidate(
             let cand_stream = candidate.clone();
             let sess_stream = outcome_session.clone();
             tokio::spawn(async move {
-                while let Some(item) = resp.chunk().await.transpose() {
+                loop {
+                    let item = tokio::select! {
+                        biased;
+                        () = tx.closed() => return,
+                        chunk = resp.chunk() => match chunk.transpose() {
+                            Some(item) => item,
+                            None => return,
+                        },
+                    };
                     match item {
                         Ok(chunk) => {
                             if tx.send(Ok(chunk)).await.is_err() {
@@ -683,6 +696,10 @@ pub(super) async fn dispatch_peer_candidate(
                     "is_error": !status.is_success(),
                     "request_meta": req_meta,
                 });
+                let target_telemetry_spec =
+                    s.protocol.telemetry_spec(s, &peer_target_protocol).await;
+                let (body_stream, upstream_served_model) =
+                    tap_upstream_served_model(body_stream, target_telemetry_spec);
                 match s
                     .protocol
                     .translate_response(
@@ -741,6 +758,7 @@ pub(super) async fn dispatch_peer_candidate(
                                 upstream_protocol: Some(peer_target_protocol),
                                 translated: true,
                                 stream,
+                                upstream_served_model: Some(upstream_served_model),
                                 ..DispatchMeta::default()
                             },
                         );

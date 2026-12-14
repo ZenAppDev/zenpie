@@ -311,6 +311,7 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
         auth_headers: Vec::new(),
         source: None,
         canonical_slug: None,
+        oauth: None,
     });
     let sheet_pixels = render_offscreen(&mut shell, false);
     assert!(!sheet_pixels.is_empty());

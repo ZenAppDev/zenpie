@@ -21,6 +21,7 @@ impl Shared {
     /// 只管网关槽位插件；`skills` / `agent` 插件由桌面端的 `zenpie-agent` 加载（见 ADR-0020）。
     pub async fn refresh_plugins(self: &Arc<Self>) -> Result<(), GatewayError> {
         let _serial = self.refresh_lock.lock().await;
+        let prev_active_providers = crate::gateway::provider_models::active_provider_plugins(self);
         let scan = scan_root(&self.dirs.plugins(), &self.host_policy);
         let scan_index_path = self.dirs.scan_index_path();
         let mut scan_index = ScanIndex::load(&scan_index_path);
@@ -320,12 +321,103 @@ impl Shared {
         if !lifecycle_events.is_empty() {
             self.quota_cache.invalidate();
         }
+        self.reconcile_inactive_provider_plugins(&BTreeSet::new(), &prev_active_providers);
 
         for ev in lifecycle_events {
             self.pipeline.emit_event(self, "plugin.lifecycle", ev, &[]);
         }
         self.emit("plugin.state_changed", Value::Array(changed));
         Ok(())
+    }
+
+    /// 插件生命周期变更（停用、卸载或启动对账）后立即驱逐已停用/已卸载 provider 插件的
+    /// 模型缓存并清理指向它们的陈旧路由候选，同步推送 `provider.models_updated` 与 `router.changed`。
+    ///
+    /// 安全模式下完全跳过；仍位于 `cfg.active_plugins` 或已启用但暂处于 `PendingConfirmation` /
+    /// `Failed` / `Quarantined` / 热更新自动回滚中的插件受保护，不误删其磁盘路由与缓存。
+    pub(crate) fn reconcile_inactive_provider_plugins(
+        &self,
+        extra_removed: &BTreeSet<String>,
+        prev_active_providers: &BTreeSet<String>,
+    ) {
+        if self.safe_mode {
+            return;
+        }
+        let cfg_now = self.config();
+        let next_active_providers = crate::gateway::provider_models::active_provider_plugins(self);
+        let protected_plugins = crate::gateway::provider_models::protected_provider_plugins(
+            self,
+            &cfg_now,
+            extra_removed,
+        );
+        let evicted = self.provider_models.retain_plugins(&protected_plugins);
+        let deactivated_providers: BTreeSet<String> = prev_active_providers
+            .iter()
+            .filter(|id| !protected_plugins.contains(*id))
+            .cloned()
+            .collect();
+        let mut explicitly_removed = extra_removed.clone();
+        explicitly_removed.extend(deactivated_providers.iter().cloned());
+        explicitly_removed.extend(evicted.iter().map(|(pid, _)| pid.clone()));
+        for info in self.plugin_infos() {
+            if !info.enabled && info.slots.iter().any(|sl| sl.slot == "provider") {
+                explicitly_removed.insert(info.id);
+            }
+        }
+        let prune_unlisted = !next_active_providers.is_empty();
+        let router_id = self.bus.active(Slot::Router).map(|a| a.plugin_id);
+        let mut preview_cfg = cfg_now;
+        let preview_pruned = crate::gateway::provider_models::prune_inactive_plugin_routes(
+            &mut preview_cfg,
+            router_id.as_deref(),
+            &protected_plugins,
+            &explicitly_removed,
+            prune_unlisted,
+        );
+        let pruned = if preview_pruned > 0 {
+            self.mutate_config("router.plugin_pruned", |cfg| {
+                Ok(
+                    crate::gateway::provider_models::prune_inactive_plugin_routes(
+                        cfg,
+                        router_id.as_deref(),
+                        &protected_plugins,
+                        &explicitly_removed,
+                        prune_unlisted,
+                    ),
+                )
+            })
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        if pruned > 0 {
+            self.emit(
+                "router.changed",
+                json!({"source": "plugin_lifecycle", "pruned": pruned}),
+            );
+        }
+        if !evicted.is_empty() {
+            for (plugin_id, provider_id) in &evicted {
+                self.emit(
+                    "provider.models_updated",
+                    json!({
+                        "plugin_id": plugin_id,
+                        "provider_id": provider_id,
+                        "count": 0,
+                        "removed": true,
+                    }),
+                );
+            }
+        } else if pruned > 0 || !deactivated_providers.is_empty() {
+            self.emit(
+                "provider.models_updated",
+                json!({
+                    "source": "plugin_lifecycle",
+                    "removed": true,
+                    "pruned_routes": pruned,
+                }),
+            );
+        }
     }
 
     /// 插件概览。
@@ -783,5 +875,116 @@ cardinality = "multi"
             .expect("disabled tool-migrator");
         assert!(!disabled_info.enabled);
         assert_eq!(disabled_info.state, PluginState::Inactive);
+    }
+
+    #[tokio::test]
+    async fn enabled_failed_provider_plugin_preserves_routes_and_model_cache() {
+        use zenpie_api::ProviderModelItem;
+        use zenpie_core::router::RouterConfig;
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("dirs");
+
+        // Install a broken Wasm provider plugin (enabled + confirmed -> enters PluginState::Failed
+        // during refresh_plugins, simulating a failed hot-update right before auto-rollback).
+        let pdir = dirs.plugins().join("provider-broken");
+        std::fs::create_dir_all(&pdir).expect("mkdir");
+        std::fs::write(
+            pdir.join("plugin.toml"),
+            "schema_version = 1\nid = \"provider-broken\"\nname = \"Broken\"\nversion = \"1.0.0\"\n\
+             abi_version = \"1.0\"\nkind = \"wasm\"\nactivation = \"eager\"\n\
+             repository = \"https://github.com/example/provider-broken\"\ndescription = \"broken\"\n\
+             [[modules]]\nslot = \"provider\"\nname = \"default\"\ncardinality = \"multi\"\n\
+             wasm = \"plugin.wasm\"\n",
+        )
+        .expect("manifest");
+        std::fs::write(pdir.join("plugin.wasm"), b"not-a-valid-wasm").expect("bad wasm");
+
+        let crash_guard = Arc::new(CrashGuard::open(&dirs.state).expect("crash guard"));
+        let shared = Shared::new(SharedInit {
+            dirs,
+            instance_id: "inst_failed_protect".into(),
+            key: MasterKey::from_bytes([11u8; 32]),
+            config: GatewayConfig {
+                active_plugins: vec!["provider-broken".into()],
+                router: RouterConfig::from_legacy_value(&json!({
+                    "default_route": "broken-pro",
+                    "routes": [{
+                        "name": "broken-pro",
+                        "candidates": [{"plugin": "provider-broken", "provider": "broken", "model": "broken-pro"}]
+                    }],
+                    "aliases": {"fast": "broken-pro"}
+                })),
+                ..Default::default()
+            },
+            host_policy: HostPolicy::default(),
+            http_policy: HttpPolicy::default(),
+            allow_stdio_mcp: true,
+            guard: crash_guard,
+            safe_mode: false,
+        })
+        .expect("shared");
+        shared.provider_models.record_result(
+            crate::gateway::provider_models::ProviderMeta {
+                plugin_id: "provider-broken",
+                provider_id: "broken",
+                label: "Broken",
+                pool: "broken",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![ProviderModelItem {
+                id: "broken-pro".into(),
+                name: "Broken Pro".into(),
+                protocols: vec!["openai".into()],
+                ..Default::default()
+            }]),
+            5,
+            1_700_000_000,
+        );
+
+        shared.refresh_plugins().await.expect("initial scan");
+        let sha = shared
+            .plugin_infos()
+            .into_iter()
+            .find(|p| p.id == "provider-broken")
+            .and_then(|p| p.sha256)
+            .expect("sha");
+        // Enable & confirm -> fails Wasm load (PluginState::Failed) while remaining enabled.
+        shared
+            .confirm_plugin("provider-broken", &sha)
+            .await
+            .expect("confirm");
+        shared
+            .set_enabled("provider-broken", true)
+            .await
+            .expect("enable");
+        let info = shared
+            .plugin_infos()
+            .into_iter()
+            .find(|p| p.id == "provider-broken")
+            .expect("info");
+        assert!(info.enabled);
+        assert!(
+            matches!(info.state, PluginState::Failed { .. }),
+            "expected Failed, got {:?}",
+            info.state
+        );
+        let cfg = shared.config();
+        assert_eq!(cfg.router.default_route.as_deref(), Some("broken-pro"));
+        assert_eq!(cfg.router.routes.len(), 1);
+        assert_eq!(
+            cfg.router.aliases.get("fast").map(String::as_str),
+            Some("broken-pro")
+        );
+        assert!(
+            shared
+                .provider_models
+                .snapshot(1_700_000_001)
+                .providers
+                .iter()
+                .any(|p| p.plugin_id == "provider-broken"),
+            "enabled Failed provider must keep its cached models on disk for rollback recovery"
+        );
     }
 }

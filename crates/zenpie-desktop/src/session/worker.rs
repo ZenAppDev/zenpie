@@ -14,7 +14,10 @@ use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
 use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
 use super::commands::{CommandFlow, dispatch_command};
-use super::plugin_sync::{PluginSyncContext, push_plugins_local, spawn_catalog_sync};
+use super::plugin_sync::{
+    ModelsFreshStamp, PluginSyncContext, invalidate_models_fresh_stamp, push_plugins_local,
+    spawn_catalog_sync, spawn_ensure_provider_models_fresh,
+};
 use super::quota_cache::{
     QUOTA_CACHE_TTL, QuotaFetchStamp, invalidate_quota_stamp, spawn_quota_refresh,
 };
@@ -35,6 +38,57 @@ use crate::matrix::Matrix;
 use crate::plugins::PluginCenter;
 use crate::prefs::DesktopPrefs;
 use crate::updater::{DesktopUpdater, UpdatePreferences};
+
+/// 桌面端后台定时检查软件（OTA）更新的轮询周期（1 小时；命中 6 小时本地缓存时零网络请求）。
+pub(super) const PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// 桌面端后台定时同步插件市场索引的轮询周期（30 分钟，对齐插件索引 Fresh TTL）。
+pub(super) const PERIODIC_PLUGIN_SYNC_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// 纯函数：判断定时后台软件更新（OTA）检查是否应触发。
+///
+/// 仅在未禁用自动更新、开启 `auto_check`、无手动检查在途，且当前不处于检查中/下载中/已就绪等待重启状态时返回 `true`。
+pub(super) fn should_run_periodic_ota_check(
+    auto_disabled: bool,
+    auto_check: bool,
+    manual_check_in_flight: bool,
+    state: &UpdateState,
+) -> bool {
+    !auto_disabled
+        && auto_check
+        && !manual_check_in_flight
+        && !matches!(
+            state,
+            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)
+        )
+}
+
+fn spawn_background_ota_check(
+    updater: &DesktopUpdater,
+    dirs: &zenpie_x::dirs::Dirs,
+    ota_bg_tx: &UnboundedSender<OtaBgEvent>,
+    delay: Option<Duration>,
+) {
+    let (_, bg_cfg, bg_cache) = updater.background_check_params();
+    let bg_dirs = dirs.clone();
+    let bg_ota_tx = ota_bg_tx.clone();
+    tokio::spawn(async move {
+        if let Some(d) = delay {
+            tokio::time::sleep(d).await;
+        }
+        let net_cfg = zenpie_x::proxy::load_network_config(&bg_dirs).unwrap_or_default();
+        let result = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
+            Ok(bg_client) => {
+                zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await
+            }
+            Err(e) => Err(e),
+        };
+        let _ = bg_ota_tx.send(OtaBgEvent::Checked {
+            manual: false,
+            result,
+        });
+    });
+}
 
 /// 后端 SSE 事件到本地视图刷新动作的纯分类映射。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +307,8 @@ pub(super) struct WorkspaceRuntime {
     pub(super) plugin_batch_update_in_flight: Arc<AtomicBool>,
     pub(super) quota_in_flight: Arc<AtomicBool>,
     pub(super) last_quota_fetch: QuotaFetchStamp,
+    pub(super) models_fresh_in_flight: Arc<AtomicBool>,
+    pub(super) last_models_fresh_check: ModelsFreshStamp,
     pub(super) agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) stream: Option<EventStream>,
     pub(super) sse_reconnect_at: Option<tokio::time::Instant>,
@@ -383,6 +439,15 @@ impl WorkspaceRuntime {
                     false,
                     false,
                 );
+                invalidate_models_fresh_stamp(&self.last_models_fresh_check);
+                spawn_ensure_provider_models_fresh(
+                    self.admin.clone(),
+                    Some(Arc::clone(&self.host)),
+                    self.data_dir.clone(),
+                    tx.clone(),
+                    Arc::clone(&self.models_fresh_in_flight),
+                    Arc::clone(&self.last_models_fresh_check),
+                );
                 let _ = tx.send(Update::LogFiles(
                     load_workspace_log_files(&self.admin, Some(&self.dirs.logs)).await,
                 ));
@@ -471,6 +536,15 @@ impl WorkspaceRuntime {
                     Arc::clone(&self.last_quota_fetch),
                     false,
                     false,
+                );
+                invalidate_models_fresh_stamp(&self.last_models_fresh_check);
+                spawn_ensure_provider_models_fresh(
+                    self.admin.clone(),
+                    None,
+                    self.data_dir.clone(),
+                    tx.clone(),
+                    Arc::clone(&self.models_fresh_in_flight),
+                    Arc::clone(&self.last_models_fresh_check),
                 );
                 let _ = tx.send(Update::LogFiles(
                     load_workspace_log_files(&self.admin, None).await,
@@ -620,6 +694,8 @@ pub(super) async fn run(
         plugin_batch_update_in_flight: Arc::new(AtomicBool::new(false)),
         quota_in_flight: Arc::new(AtomicBool::new(false)),
         last_quota_fetch: Arc::new(Mutex::new(None)),
+        models_fresh_in_flight: Arc::new(AtomicBool::new(false)),
+        last_models_fresh_check: Arc::new(Mutex::new(None)),
         agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
         stream: None,
         sse_reconnect_at: None,
@@ -660,12 +736,31 @@ pub(super) async fn run(
         let _ = tx.send(Update::Notice(format!("{err}，已自动切回本机服务")));
     }
 
-    // Phase 1：冷启动后台延后任务（1.5s 后异步运行 SWR 索引同步、远程服务器在线状态探测与 6h 缓存 OTA 检查）
+    // Phase 1：冷启动后台延后任务（1.5s 后异步运行 SWR 索引同步、模型目录保鲜、远程服务器在线状态探测与 6h 缓存 OTA 检查）
     {
         let bg_ctx = rt.make_sync_ctx(tx);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             spawn_catalog_sync(bg_ctx, false, false);
+        });
+    }
+    {
+        let bg_admin = rt.admin.clone();
+        let bg_host = rt.active_local_host_arc();
+        let bg_data = rt.data_dir.clone();
+        let bg_tx = tx.clone();
+        let bg_in_flight = Arc::clone(&rt.models_fresh_in_flight);
+        let bg_stamp = Arc::clone(&rt.last_models_fresh_check);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            spawn_ensure_provider_models_fresh(
+                bg_admin,
+                bg_host,
+                bg_data,
+                bg_tx,
+                bg_in_flight,
+                bg_stamp,
+            );
         });
     }
     if !rt.managed_nodes.is_empty() {
@@ -690,29 +785,21 @@ pub(super) async fn run(
         && !DesktopUpdater::auto_disabled()
         && u.prefs().auto_check
     {
-        let (_, bg_cfg, bg_cache) = u.background_check_params();
-        let bg_dirs = dirs.clone();
-        let bg_ota_tx = ota_bg_tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            let net_cfg = zenpie_x::proxy::load_network_config(&bg_dirs).unwrap_or_default();
-            let result = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
-                Ok(bg_client) => {
-                    zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await
-                }
-                Err(e) => Err(e),
-            };
-            let _ = bg_ota_tx.send(OtaBgEvent::Checked {
-                manual: false,
-                result,
-            });
-        });
+        spawn_background_ota_check(u, &dirs, &ota_bg_tx, Some(Duration::from_millis(1500)));
     }
 
     let mut quota_interval = tokio::time::interval(QUOTA_CACHE_TTL);
     quota_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Consume the immediate t=0 tick (initial startup refresh was already dispatched above).
     quota_interval.tick().await;
+
+    let mut ota_check_interval = tokio::time::interval(PERIODIC_OTA_CHECK_INTERVAL);
+    ota_check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ota_check_interval.tick().await;
+
+    let mut plugin_sync_interval = tokio::time::interval(PERIODIC_PLUGIN_SYNC_INTERVAL);
+    plugin_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    plugin_sync_interval.tick().await;
 
     loop {
         if rt.stream.is_none()
@@ -767,6 +854,21 @@ pub(super) async fn run(
                     false,
                     false,
                 );
+            }
+            _ = ota_check_interval.tick() => {
+                if let Some(u) = &rt.updater
+                    && should_run_periodic_ota_check(
+                        DesktopUpdater::auto_disabled(),
+                        u.prefs().auto_check,
+                        rt.manual_check_in_flight,
+                        u.state(),
+                    )
+                {
+                    spawn_background_ota_check(u, &rt.dirs, &rt.ota_bg_tx, None);
+                }
+            }
+            _ = plugin_sync_interval.tick() => {
+                spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
             }
             Some(bg) = ota_bg_rx.recv() => {
                 handle_ota_bg_event(&mut rt, bg, tx);

@@ -651,6 +651,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             auth_headers: Vec::new(),
             source: None,
             canonical_slug: None,
+            oauth: None,
         },
         McpServerInfo {
             id: "context7".into(),
@@ -664,6 +665,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             auth_headers: Vec::new(),
             source: None,
             canonical_slug: None,
+            oauth: None,
         },
     ];
     let peers = vec![("corp-gpu".to_string(), "Corp GPU".to_string())];
@@ -805,6 +807,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             auth_headers: Vec::new(),
             source: None,
             canonical_slug: None,
+            oauth: None,
         })
         .collect();
     let clamped = build_agent_mcp_description("pi", "mcp-hub", &json!({}), &many_servers, &[], &[])

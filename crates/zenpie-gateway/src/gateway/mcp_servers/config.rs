@@ -8,7 +8,10 @@ use std::collections::BTreeSet;
 
 use axum::http::HeaderValue;
 use serde_json::{Value, json};
-use zenpie_api::{McpAuthHeaderInput, McpServerAuthHeaderInfo, McpServerEnvInfo, McpServerInfo};
+use zenpie_api::{
+    McpAuthHeaderInput, McpOAuthAppInput, McpServerAuthHeaderInfo, McpServerEnvInfo, McpServerInfo,
+    McpServerOAuthInfo,
+};
 use zenpie_core::config::{GatewayConfig, NewPoolKey, UpdatePoolKey};
 use zenpie_core::crypto::MasterKey;
 
@@ -131,6 +134,140 @@ pub(crate) fn extract_header_secrets_and_meta(
     Ok((slots, meta))
 }
 
+/// Validates static OAuth App input and extracts any plaintext `client_secret` into a host-only
+/// `SecretSlot` while returning zero-secret JSON metadata for `mcp-server-prepare-upsert`.
+pub(super) fn extract_oauth_secret_and_meta(
+    input: Option<&McpOAuthAppInput>,
+) -> Result<(Option<SecretSlot>, Value), GatewayError> {
+    let Some(oauth) = input else {
+        return Ok((None, Value::Null));
+    };
+    let clean_client_id = oauth
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(cid) = clean_client_id
+        && (cid.len() > 512 || cid.bytes().any(|b| b.is_ascii_control()))
+    {
+        return Err(GatewayError::Invalid(
+            "OAuth Client ID 包含非法控制字符或过长".into(),
+        ));
+    }
+    if oauth.callback_port == Some(0) {
+        return Err(GatewayError::Invalid(
+            "OAuth 固定回调端口不能为 0（留空表示自动分配临时端口）".into(),
+        ));
+    }
+    let clean_scopes = oauth
+        .scopes
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(sc) = clean_scopes
+        && (sc.len() > 1024 || sc.bytes().any(|b| b.is_ascii_control()))
+    {
+        return Err(GatewayError::Invalid(
+            "OAuth Scopes 包含非法控制字符或过长".into(),
+        ));
+    }
+    let secret = oauth
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(s) = secret
+        && (s.len() > 4096 || s.bytes().any(|b| b.is_ascii_control()))
+    {
+        return Err(GatewayError::Invalid(
+            "OAuth Client Secret 包含非法控制字符或过长".into(),
+        ));
+    }
+    let slot = oauth.enabled.then(|| SecretSlot {
+        secret: secret.map(str::to_string),
+        label: Some("oauth-client-secret".into()),
+        fallback_name: "oauth_client_secret".into(),
+    });
+    let meta = json!({
+        "enabled": oauth.enabled,
+        "client_id": clean_client_id,
+        "has_client_secret": secret.is_some(),
+        "clear_client_secret": oauth.clear_client_secret,
+        "callback_port": oauth.callback_port,
+        "scopes": clean_scopes,
+    });
+    Ok((slot, meta))
+}
+
+fn opt_trimmed_field(obj: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn hydrate_oauth_info(
+    s: &Shared,
+    cfg: &GatewayConfig,
+    plugin_id: &str,
+    record: &Value,
+) -> Result<Option<McpServerOAuthInfo>, GatewayError> {
+    let Some(obj) = record.get("oauth").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let pool = opt_trimmed_field(obj, "pool");
+    let client_id = opt_trimmed_field(obj, "client_id");
+    let client_secret_pool = opt_trimmed_field(obj, "client_secret_pool");
+    if !enabled && pool.is_none() && client_id.is_none() {
+        return Ok(None);
+    }
+    let keys = match pool.as_deref() {
+        Some(p) => pool_key_statuses(s, cfg, plugin_id, p)?,
+        None => Vec::new(),
+    };
+    let signed_in = !keys.is_empty();
+    let has_client_secret = client_secret_pool
+        .as_deref()
+        .is_some_and(|p| cfg.has_pool_keys(plugin_id, p));
+    let callback_port = obj
+        .get("callback_port")
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|p| *p > 0);
+    Ok(Some(McpServerOAuthInfo {
+        enabled,
+        signed_in,
+        pool,
+        client_id,
+        has_client_secret,
+        callback_port,
+        custom_scopes: opt_trimmed_field(obj, "custom_scopes")
+            .or_else(|| opt_trimmed_field(obj, "scopes")),
+        issuer: opt_trimmed_field(obj, "issuer"),
+        scope: opt_trimmed_field(obj, "scope"),
+        signed_in_at: obj
+            .get("signed_in_at")
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0),
+        expires_at: obj
+            .get("expires_at")
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0),
+        has_refresh_token: obj
+            .get("has_refresh_token")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        retry_at: obj
+            .get("retry_at")
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0),
+        dead: obj.get("dead").and_then(Value::as_bool).unwrap_or(false),
+        keys,
+    }))
+}
+
 pub(super) fn normalized_record_to_info(
     s: &Shared,
     cfg: &GatewayConfig,
@@ -206,6 +343,7 @@ pub(super) fn normalized_record_to_info(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let oauth = hydrate_oauth_info(s, cfg, plugin_id, record)?;
     Ok(Some(McpServerInfo {
         plugin_id: plugin_id.to_string(),
         id: id.to_string(),
@@ -218,6 +356,7 @@ pub(super) fn normalized_record_to_info(
         auth_headers,
         source: record.get("source").cloned().filter(|v| !v.is_null()),
         canonical_slug,
+        oauth,
     }))
 }
 
@@ -288,6 +427,7 @@ pub(crate) struct PreparedUpsertCommit<'a> {
     pub(crate) plan: &'a Value,
     pub(crate) header_slots: &'a [SecretSlot],
     pub(crate) env_slots: &'a [SecretSlot],
+    pub(crate) oauth_secret_slot: Option<&'a SecretSlot>,
     pub(crate) validated_host: Option<&'a str>,
 }
 
@@ -308,6 +448,7 @@ pub(crate) fn commit_prepared_upsert(
         plan,
         header_slots,
         env_slots,
+        oauth_secret_slot,
         validated_host,
     } = *input;
     if cfg.settings(plugin_id, MODULE) != *expected_settings {
@@ -352,6 +493,7 @@ pub(crate) fn commit_prepared_upsert(
         let slot = match kind {
             "header" => header_slots.get(index),
             "env" => env_slots.get(index),
+            "oauth_client_secret" if index == 0 => oauth_secret_slot,
             _ => None,
         }
         .ok_or_else(|| GatewayError::Config("secret_op 索引超出请求密钥列表范围".into()))?;

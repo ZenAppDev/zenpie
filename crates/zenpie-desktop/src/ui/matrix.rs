@@ -11,6 +11,7 @@ mod inspector_cards;
 mod mcp_directory;
 mod mcp_guided_sheet;
 mod mcp_header;
+mod mcp_oauth_sheet;
 mod mcp_sources_sheet;
 pub(super) mod paste_import;
 mod paste_skill_steps;
@@ -125,10 +126,15 @@ pub(super) enum MatrixSideEffect {
         pool: String,
         key: PoolKeyStatus,
     },
-    OpenEditMcpServer(McpServerInfo),
+    OpenEditMcpServer(Box<McpServerInfo>),
     /// 跳转到插件管理并直接打开指定 `Slot::Tools` 插件的通用 `ui-decl` 配置抽屉。
     OpenPluginConfig {
         plugin_id: String,
+    },
+    /// Show a global toast notification from matrix sub-views.
+    ShowToast {
+        message: String,
+        is_error: bool,
     },
 }
 
@@ -160,6 +166,8 @@ pub(super) struct MatrixWorkbenchState {
     skill_md_review_cached: String,
     external_skills_collapsed: bool,
     paste_sheet: Option<paste_import::PasteImportState>,
+    oauth_sheet: Option<mcp_oauth_sheet::McpOAuthSheetState>,
+    oauth_logout_call: Option<crate::ui::key_sheet::PendingHubCall>,
     mcp_sources_open: bool,
     mcp_directory: mcp_directory::McpDirectoryState,
     skills_directory: skills_directory::SkillsDirectoryState,
@@ -194,6 +202,8 @@ impl MatrixWorkbenchState {
             self.pending_delete_mcp = None;
             self.pending_delete_skill = None;
             self.paste_sheet = None;
+            self.oauth_sheet = None;
+            self.oauth_logout_call = None;
             self.mcp_sources_open = false;
             self.mcp_directory.guided = None;
             self.skills_directory.modal = None;
@@ -316,6 +326,21 @@ impl MatrixWorkbenchState {
 
     pub(super) fn close_paste_sheet(&mut self, _ui: &mut Ui<'_>) {
         self.paste_sheet = None;
+    }
+
+    pub(super) fn open_mcp_oauth_sheet(&mut self, server: McpServerInfo) {
+        self.oauth_sheet = Some(mcp_oauth_sheet::McpOAuthSheetState::open(server));
+    }
+
+    pub(super) fn dispatch_mcp_oauth_logout(
+        &mut self,
+        tx: &UnboundedSender<Command>,
+        server_id: String,
+    ) {
+        self.oauth_logout_call = Some(crate::ui::key_sheet::PendingHubCall::start(
+            tx,
+            crate::hub::Request::McpOAuthLogout { server_id },
+        ));
     }
 
     pub(super) fn open_paste_sheet(
@@ -506,6 +531,52 @@ impl MatrixWorkbenchState {
             match cap {
                 Capability::Mcp => self.mcp_directory.render_guided_sheet(ui, props),
                 Capability::Skills => self.skills_directory.render_repo_sheet(ui, props),
+            }
+            if let Some(srv) = self.mcp_directory.oauth_launch_server.take() {
+                self.jump_to_assigned_entry(ui, Capability::Mcp, srv.id.clone());
+                self.open_mcp_oauth_sheet(srv);
+            }
+            if let Some(mut call) = self.oauth_logout_call.take() {
+                if let Some(res) = call.poll(ui) {
+                    match res {
+                        Ok(crate::hub::Response::McpOAuthLoggedOut(out)) => {
+                            self.auto_tested_mcp_servers.remove(&out.id);
+                            effects.push(MatrixSideEffect::ShowToast {
+                                message: format!("已退出 MCPs「{}」的 OAuth 授权", out.id),
+                                is_error: false,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(err) => effects.push(MatrixSideEffect::ShowToast {
+                            message: format!("退出 OAuth 授权失败：{err}"),
+                            is_error: true,
+                        }),
+                    }
+                } else {
+                    self.oauth_logout_call = Some(call);
+                }
+            }
+            if let Some(mut sheet) = self.oauth_sheet.take() {
+                match sheet.render(ui, &p, &props.tx) {
+                    mcp_oauth_sheet::McpOAuthSheetOutcome::KeepOpen => {
+                        self.oauth_sheet = Some(sheet);
+                    }
+                    mcp_oauth_sheet::McpOAuthSheetOutcome::Closed => {}
+                    mcp_oauth_sheet::McpOAuthSheetOutcome::OpenEditServer(srv) => {
+                        effects.push(MatrixSideEffect::OpenEditMcpServer(srv));
+                    }
+                    mcp_oauth_sheet::McpOAuthSheetOutcome::Succeeded { server_id, label } => {
+                        self.auto_tested_mcp_servers.remove(&server_id);
+                        let _ = props.tx.send(Command::TestMcpServer {
+                            id: server_id.clone(),
+                        });
+                        self.open_inspector(ui, server_id);
+                        effects.push(MatrixSideEffect::ShowToast {
+                            message: format!("「{label}」OAuth 授权成功，正在探测工具列表…"),
+                            is_error: false,
+                        });
+                    }
+                }
             }
         });
 

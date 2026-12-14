@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::plugin_sync::{push_plugins_local, run_safe_plugin_updates};
+use super::plugin_sync::{mark_models_fresh_checked, push_plugins_local, run_safe_plugin_updates};
 use super::quota_cache::mark_quota_fetched;
 use super::views::{
     fetch_plugin_ui, live_agent_rows, manual_ota_check_feedback, ota_snapshot, policy_to_dto,
@@ -388,6 +388,7 @@ pub(super) async fn dispatch_ops_command(
             let m_host = rt.active_local_host_arc();
             let m_data = rt.data_dir.clone();
             let m_autosync = rt.make_auto_resync_ctx(tx);
+            let m_stamp = Arc::clone(&rt.last_models_fresh_check);
             let m_tx = tx.clone();
             tokio::spawn(async move {
                 let req = RefreshProviderModelsRequest {
@@ -397,6 +398,7 @@ pub(super) async fn dispatch_ops_command(
                 };
                 match m_admin.refresh_provider_models(&req).await {
                     Ok(resp) => {
+                        mark_models_fresh_checked(&m_stamp, std::time::Instant::now());
                         let outcome = format_refresh_models_outcome(&req, &resp);
                         let _ = m_tx.send(Update::ProviderModels(resp));
                         push_runtime_views(&m_admin, m_host.as_deref(), &m_data, &m_tx).await;

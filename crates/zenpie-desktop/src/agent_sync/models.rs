@@ -189,16 +189,43 @@ fn direct_provider_models(
 }
 
 /// 合并实时 `/v1/models` 结果（区分明确成功返回空列表 vs 网络/未鉴权回退）与过滤后的路由/供应商目录。
+#[cfg(test)]
 pub(super) fn merge_live_or_fallback_models(
     live_models: Option<&[String]>,
     router_settings: Option<&Value>,
     provider_models: Option<&ProviderModelsResponse>,
 ) -> Vec<String> {
+    merge_live_or_fallback_models_with_plugins(
+        live_models,
+        router_settings,
+        provider_models,
+        None,
+        None,
+    )
+}
+
+/// 同 [`merge_live_or_fallback_models`]，额外结合活跃 `provider` 插件集合与实时 `keypools`
+/// 拦截已卸载/已停用/未配置供应商遗留的陈旧路由（同时保留联邦 `peer` 与正常活跃路线）。
+pub(super) fn merge_live_or_fallback_models_with_plugins(
+    live_models: Option<&[String]>,
+    router_settings: Option<&Value>,
+    provider_models: Option<&ProviderModelsResponse>,
+    keypools: Option<&[PoolStatus]>,
+    active_provider_plugins: Option<&BTreeSet<String>>,
+) -> Vec<String> {
+    let inactive_routes = router_settings
+        .map(|router| {
+            collect_inactive_route_ids(router, provider_models, keypools, active_provider_plugins)
+        })
+        .unwrap_or_default();
     if let Some(live) = live_models {
         let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
         let filtered_live: Vec<String> = live
             .iter()
-            .filter(|id| !passthrough_ids.contains(id.trim()))
+            .filter(|id| {
+                let trimmed = id.trim();
+                !passthrough_ids.contains(trimmed) && !inactive_routes.contains(trimmed)
+            })
             .cloned()
             .collect();
         if filtered_live.is_empty() {
@@ -208,12 +235,21 @@ pub(super) fn merge_live_or_fallback_models(
     }
     if let Some(pm) = provider_models {
         if let Some(router) = router_settings {
-            let (_, filtered) = available_agent_models(router, pm);
+            let (_, filtered) =
+                available_agent_models_with_context(router, pm, keypools, active_provider_plugins);
             return filtered;
         }
-        return direct_provider_models(pm, None);
+        return direct_provider_models(pm, keypools);
     }
-    merge_gateway_models(&[], router_settings)
+    let fallback = merge_gateway_models(&[], router_settings);
+    if inactive_routes.is_empty() {
+        fallback
+    } else {
+        fallback
+            .into_iter()
+            .filter(|id| !inactive_routes.contains(id.trim()))
+            .collect()
+    }
 }
 
 /// 应用单个 Agent 指定的默认模型：若已配置非空 `default_model`，将其置顶到模型列表第 0 项
@@ -254,6 +290,47 @@ pub(crate) fn available_agent_models_with_keypools(
     provider_models: &ProviderModelsResponse,
     keypools: Option<&[PoolStatus]>,
 ) -> (Option<String>, Vec<String>) {
+    available_agent_models_with_context(router_settings, provider_models, keypools, None)
+}
+
+/// 识别 `router_settings` 中所有候选均指向已卸载/已停用/未配置供应商插件（或纯透传/停用模型）的失活路由及别名。
+pub(super) fn collect_inactive_route_ids(
+    router_settings: &Value,
+    provider_models: Option<&ProviderModelsResponse>,
+    keypools: Option<&[PoolStatus]>,
+    active_provider_plugins: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
+    if provider_models.is_none() && keypools.is_none() && active_provider_plugins.is_none() {
+        return BTreeSet::new();
+    }
+    let empty_pm = ProviderModelsResponse::default();
+    let pm = provider_models.unwrap_or(&empty_pm);
+    let (_, _, inactive) =
+        evaluate_router_models(router_settings, pm, keypools, active_provider_plugins);
+    inactive
+}
+
+pub(crate) fn available_agent_models_with_context(
+    router_settings: &Value,
+    provider_models: &ProviderModelsResponse,
+    keypools: Option<&[PoolStatus]>,
+    active_provider_plugins: Option<&BTreeSet<String>>,
+) -> (Option<String>, Vec<String>) {
+    let (default_route, models, _) = evaluate_router_models(
+        router_settings,
+        provider_models,
+        keypools,
+        active_provider_plugins,
+    );
+    (default_route, models)
+}
+
+fn evaluate_router_models(
+    router_settings: &Value,
+    provider_models: &ProviderModelsResponse,
+    keypools: Option<&[PoolStatus]>,
+    active_provider_plugins: Option<&BTreeSet<String>>,
+) -> (Option<String>, Vec<String>, BTreeSet<String>) {
     let raw_default = router_settings
         .get("default_route")
         .and_then(Value::as_str)
@@ -267,6 +344,9 @@ pub(crate) fn available_agent_models_with_keypools(
     let mut known_model_enabled: BTreeMap<&str, bool> = BTreeMap::new();
 
     for entry in &provider_models.providers {
+        if active_provider_plugins.is_some_and(|active| !active.contains(&entry.plugin_id)) {
+            continue;
+        }
         entries_by_pair.insert(
             (entry.plugin_id.as_str(), entry.provider_id.as_str()),
             entry,
@@ -322,6 +402,11 @@ pub(crate) fn available_agent_models_with_keypools(
             .unwrap_or_default()
             .trim();
         if provider.is_empty() {
+            return false;
+        }
+        if !plugin.is_empty()
+            && active_provider_plugins.is_some_and(|active| !active.contains(plugin))
+        {
             return false;
         }
         let up_model = cand
@@ -385,11 +470,12 @@ pub(crate) fn available_agent_models_with_keypools(
                     && !kp.keys.is_empty()
             });
         }
-        true
+        !(auto_discovered && !plugin.is_empty())
     };
 
     let mut all_route_names = BTreeSet::new();
     let mut active_route_names = BTreeSet::new();
+    let mut inactive_route_names = BTreeSet::new();
     let mut active_routes = Vec::new();
     let mut redundant_aliases = BTreeSet::new();
     let mut active_aliases = Vec::new();
@@ -425,6 +511,8 @@ pub(crate) fn available_agent_models_with_keypools(
             if is_active {
                 active_route_names.insert(name.to_string());
                 active_routes.push(name.to_string());
+            } else {
+                inactive_route_names.insert(name.to_string());
             }
         }
         if let Some(aliases) = obj.get("aliases").and_then(Value::as_object) {
@@ -439,6 +527,9 @@ pub(crate) fn available_agent_models_with_keypools(
             for (alias, target) in pairs {
                 let target_is_local_route = target.is_some_and(|t| all_route_names.contains(t));
                 if target_is_local_route {
+                    if target.is_some_and(|t| inactive_route_names.contains(t)) {
+                        inactive_route_names.insert(alias.to_string());
+                    }
                     redundant_aliases.insert(alias.to_string());
                     continue;
                 }
@@ -449,6 +540,7 @@ pub(crate) fn available_agent_models_with_keypools(
                     provider_prefixed_model_active(t).is_some_and(|active| !active)
                 });
                 if target_disabled {
+                    inactive_route_names.insert(alias.to_string());
                     redundant_aliases.insert(alias.to_string());
                     continue;
                 }
@@ -492,7 +584,9 @@ pub(crate) fn available_agent_models_with_keypools(
     }
 
     for entry in &provider_models.providers {
-        if !is_provider_entry_configured(entry, keypools) {
+        if active_provider_plugins.is_some_and(|active| !active.contains(&entry.plugin_id))
+            || !is_provider_entry_configured(entry, keypools)
+        {
             continue;
         }
         for item in &entry.models {
@@ -506,7 +600,7 @@ pub(crate) fn available_agent_models_with_keypools(
         }
     }
 
-    (gateway_default, models)
+    (gateway_default, models, inactive_route_names)
 }
 
 fn format_model_display_name(
@@ -579,6 +673,10 @@ pub fn build_agent_model_details(
     agent_id: Option<&str>,
 ) -> Vec<AgentModelDetail> {
     let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
+    let inactive_routes = router_settings
+        .map(|router| collect_inactive_route_ids(router, provider_models, None, None))
+        .unwrap_or_default();
+    let has_catalog = provider_models.is_some_and(|pm| !pm.providers.is_empty());
     let live_by_id: BTreeMap<&str, &InferenceModelItem> = live_items
         .iter()
         .map(|item| (item.id.as_str(), item))
@@ -637,7 +735,7 @@ pub fn build_agent_model_details(
                 .flatten()
                 .filter_map(|c| {
                     let prov = c.get("provider").and_then(Value::as_str)?.trim();
-                    if prov.is_empty() {
+                    if prov.is_empty() || (has_catalog && !provider_labels.contains_key(prov)) {
                         return None;
                     }
                     let up = c
@@ -691,7 +789,7 @@ pub fn build_agent_model_details(
         .iter()
         .filter(|raw| {
             let id = raw.trim();
-            if id.is_empty() {
+            if id.is_empty() || inactive_routes.contains(id) {
                 return false;
             }
             if let Some(live) = live_by_id.get(id) {

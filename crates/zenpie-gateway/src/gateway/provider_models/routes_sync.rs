@@ -373,6 +373,29 @@ pub(crate) fn active_provider_plugins(s: &Shared) -> BTreeSet<String> {
         .collect()
 }
 
+/// 计算磁盘路由与模型缓存中应受保护的 provider 插件集合：
+/// `active_providers ∪ installed_enabled_providers ∪ cfg.active_plugins` 减去 `extra_removed`。
+///
+/// 保护处于 `PendingConfirmation` / `Failed` / `Quarantined` / 热更新自动回滚中
+/// 以及跨设备同步尚未安装的已启用插件，避免误删用户路由与模型缓存。
+pub(crate) fn protected_provider_plugins(
+    s: &Shared,
+    cfg: &GatewayConfig,
+    extra_removed: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut protected = active_provider_plugins(s);
+    for info in s.plugin_infos() {
+        if info.enabled && info.slots.iter().any(|sl| sl.slot == "provider") {
+            protected.insert(info.id);
+        }
+    }
+    protected.extend(cfg.active_plugins.iter().cloned());
+    for removed in extra_removed {
+        protected.remove(removed);
+    }
+    protected
+}
+
 /// 首次发现新供应商时最多预选的最新代推荐模型数（其余交由用户在模型页自主勾选，绝不默认全开）。
 const INITIAL_RECOMMENDED_CAP: usize = 8;
 
@@ -459,23 +482,14 @@ fn has_existing_routes_for_provider(
     plugin_id: &str,
     provider_id: &str,
 ) -> bool {
-    let settings = router_settings_view(cfg, router_plugin_id);
-    settings
+    router_settings_view(cfg, router_plugin_id)
         .get("routes")
         .and_then(Value::as_array)
-        .is_some_and(|routes| {
-            routes.iter().any(|route| {
-                route
-                    .get("candidates")
-                    .and_then(Value::as_array)
-                    .is_some_and(|cands| {
-                        cands.iter().any(|cand| {
-                            cand.get("plugin").and_then(Value::as_str) == Some(plugin_id)
-                                && cand.get("provider").and_then(Value::as_str) == Some(provider_id)
-                        })
-                    })
-            })
-        })
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.get("candidates").and_then(Value::as_array))
+        .flatten()
+        .any(|c| cand_str(c, "plugin") == plugin_id && cand_str(c, "provider") == provider_id)
 }
 
 /// 针对所有首次发现模型列表的新供应商写入 `Allowlist` 策略（无论模型数量多少，绝不默认 `All` 全开）：
@@ -521,6 +535,9 @@ pub(super) fn apply_visibility_and_configured_state(
             entry.enabled_count = 0;
             return true;
         }
+        if !active_plugins.is_empty() && !active_plugins.contains(&entry.plugin_id) {
+            return false;
+        }
         if active_plugins.contains(&entry.plugin_id)
             && !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry))
         {
@@ -538,6 +555,28 @@ pub(super) fn apply_visibility_and_configured_state(
     });
 }
 
+fn cand_str<'a>(val: &'a Value, key: &str) -> &'a str {
+    val.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
+fn is_peer_candidate(val: &Value) -> bool {
+    cand_str(val, "target") == "peer" || cand_str(val, "plugin") == "peer"
+}
+
+fn route_is_auto_discovered(route: &Value) -> bool {
+    route
+        .get("auto_discovered")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn routes_array_mut(settings: &mut Value) -> Option<&mut Vec<Value>> {
+    settings.as_object_mut()?.get_mut("routes")?.as_array_mut()
+}
+
 /// Remove stale `auto_discovered == true` route candidates/entries whose provider model is now
 /// disabled in `GatewayConfig::model_visibility` or whose active provider plugin has no configured
 /// keys. Never touches user-created routes!
@@ -546,55 +585,35 @@ pub(crate) fn prune_disabled_auto_discovered_routes_for_plugins(
     cfg: &GatewayConfig,
     active_plugins: &BTreeSet<String>,
 ) -> usize {
-    let Some(routes) = router_settings
-        .as_object_mut()
-        .and_then(|o| o.get_mut("routes"))
-        .and_then(Value::as_array_mut)
-    else {
+    let Some(routes) = routes_array_mut(router_settings) else {
         return 0;
     };
     let mut removed = 0usize;
     routes.retain_mut(|route| {
-        let is_auto = route
-            .get("auto_discovered")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !is_auto {
+        if !route_is_auto_discovered(route) {
             return true;
         }
-        let route_name = route
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let route_name = cand_str(route, "name").to_string();
         let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
             return true;
         };
         cands.retain(|c| {
-            let is_peer = c.get("target").and_then(Value::as_str) == Some("peer")
-                || c.get("plugin").and_then(Value::as_str) == Some("peer");
-            if is_peer {
+            if is_peer_candidate(c) {
                 return true;
             }
-            let plugin = c.get("plugin").and_then(Value::as_str).unwrap_or_default();
-            let provider = c
-                .get("provider")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let pool = c
-                .get("pool")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(provider);
-            let model = c
-                .get("model")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&route_name);
+            let plugin = cand_str(c, "plugin");
+            let provider = cand_str(c, "provider");
             if plugin.is_empty() || provider.is_empty() {
                 return true;
             }
+            let pool = match cand_str(c, "pool") {
+                "" => provider,
+                p => p,
+            };
+            let model = match cand_str(c, "model") {
+                "" => route_name.as_str(),
+                m => m,
+            };
             if active_plugins.contains(plugin) && !has_configured_key(cfg, plugin, pool) {
                 return false;
             }
@@ -617,20 +636,12 @@ pub(crate) fn prune_unconfigured_pool_routes(
     pool_id: &str,
 ) -> usize {
     let mut settings = router_settings_view(cfg, None);
-    let Some(routes) = settings
-        .as_object_mut()
-        .and_then(|o| o.get_mut("routes"))
-        .and_then(Value::as_array_mut)
-    else {
+    let Some(routes) = routes_array_mut(&mut settings) else {
         return 0;
     };
     let mut removed = 0usize;
     routes.retain_mut(|route| {
-        let is_auto = route
-            .get("auto_discovered")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !is_auto {
+        if !route_is_auto_discovered(route) {
             return true;
         }
         let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
@@ -638,17 +649,12 @@ pub(crate) fn prune_unconfigured_pool_routes(
         };
         let before_cands = cands.len();
         cands.retain(|c| {
-            let plugin = c.get("plugin").and_then(Value::as_str).unwrap_or_default();
-            let provider = c
-                .get("provider")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let pool = c
-                .get("pool")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(provider);
+            let plugin = cand_str(c, "plugin");
+            let provider = cand_str(c, "provider");
+            let pool = match cand_str(c, "pool") {
+                "" => provider,
+                p => p,
+            };
             !(plugin == plugin_id && (pool == pool_id || provider == pool_id))
         });
         if cands.is_empty() {
@@ -661,6 +667,116 @@ pub(crate) fn prune_unconfigured_pool_routes(
             true
         }
     });
+    if removed > 0 {
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
+    }
+    removed
+}
+
+/// 清理指向已卸载或已停用 provider 插件的路由候选项：
+/// 保留 `protected_plugins`（活跃或已启用插件）与 `peer` 候选，删除候选清空的路由与指向该路由的冗余别名，
+/// 并在 `default_route` 失效时自动清空，避免卸载供应商后继续暴露或 502 失败。
+fn prune_inactive_plugin_routes_in_settings(
+    router_settings: &mut Value,
+    protected_plugins: &BTreeSet<String>,
+    explicitly_removed: &BTreeSet<String>,
+    prune_unlisted_plugins: bool,
+    prune_orphan_auto_when_empty: bool,
+) -> usize {
+    if !prune_unlisted_plugins && explicitly_removed.is_empty() && !prune_orphan_auto_when_empty {
+        return 0;
+    }
+    let Some(obj) = router_settings.as_object_mut() else {
+        return 0;
+    };
+    let Some(routes) = obj.get_mut("routes").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    let mut dropped_routes = BTreeSet::new();
+    routes.retain_mut(|route| {
+        let is_auto = route_is_auto_discovered(route);
+        let route_name = cand_str(route, "name").to_string();
+        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = cands.len();
+        if before == 0 {
+            return true;
+        }
+        cands.retain(|c| {
+            if is_peer_candidate(c) {
+                return true;
+            }
+            let plugin = cand_str(c, "plugin");
+            if plugin.is_empty() {
+                return true;
+            }
+            if explicitly_removed.contains(plugin) {
+                return false;
+            }
+            if protected_plugins.contains(plugin) {
+                return true;
+            }
+            if prune_unlisted_plugins {
+                return false;
+            }
+            !(prune_orphan_auto_when_empty && is_auto)
+        });
+        let stripped = before.saturating_sub(cands.len());
+        if cands.is_empty() {
+            removed += stripped.max(1);
+            if !route_name.is_empty() {
+                dropped_routes.insert(route_name);
+            }
+            false
+        } else {
+            removed += stripped;
+            true
+        }
+    });
+    if !dropped_routes.is_empty() {
+        let mut dropped_names = dropped_routes.clone();
+        if let Some(aliases) = obj.get_mut("aliases").and_then(Value::as_object_mut) {
+            aliases.retain(|alias, target| {
+                let drop = target
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|t| dropped_routes.contains(t));
+                if drop {
+                    dropped_names.insert(alias.clone());
+                }
+                !drop
+            });
+        }
+        if obj
+            .get("default_route")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|def| dropped_names.contains(def))
+        {
+            obj.remove("default_route");
+        }
+    }
+    removed
+}
+
+/// 针对 `GatewayConfig::router` 执行失活/已卸载 provider 插件路由清理并返回清理条目数。
+pub(crate) fn prune_inactive_plugin_routes(
+    cfg: &mut GatewayConfig,
+    router_plugin_id: Option<&str>,
+    protected_plugins: &BTreeSet<String>,
+    explicitly_removed: &BTreeSet<String>,
+    prune_unlisted_plugins: bool,
+) -> usize {
+    let mut settings = router_settings_view(cfg, router_plugin_id);
+    let removed = prune_inactive_plugin_routes_in_settings(
+        &mut settings,
+        protected_plugins,
+        explicitly_removed,
+        prune_unlisted_plugins,
+        true,
+    );
     if removed > 0 {
         cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
     }
@@ -720,53 +836,32 @@ fn heal_auto_discovered_route_protocols(
     default_protocols: &[String],
     models: &[ProviderModelItem],
 ) -> usize {
-    let Some(routes) = router_settings
-        .as_object_mut()
-        .and_then(|o| o.get_mut("routes"))
-        .and_then(Value::as_array_mut)
-    else {
+    let Some(routes) = routes_array_mut(router_settings) else {
         return 0;
     };
     let mut updated = 0usize;
     for route in routes.iter_mut() {
-        let is_auto = route
-            .get("auto_discovered")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !is_auto {
+        if !route_is_auto_discovered(route) {
             continue;
         }
-        let route_name = route
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let route_name = cand_str(route, "name").to_string();
         let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
             continue;
         };
         for cand in cands.iter_mut() {
-            let is_peer = cand.get("target").and_then(Value::as_str) == Some("peer")
-                || cand.get("plugin").and_then(Value::as_str) == Some("peer");
-            if is_peer {
+            if is_peer_candidate(cand) {
                 continue;
             }
-            let cand_plugin = cand
-                .get("plugin")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let cand_provider = cand
-                .get("provider")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let cand_plugin = cand_str(cand, "plugin");
+            let cand_provider = cand_str(cand, "provider");
             if cand_provider != provider_id || (!cand_plugin.is_empty() && cand_plugin != plugin_id)
             {
                 continue;
             }
-            let cand_model = cand
-                .get("model")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&route_name);
+            let cand_model = match cand_str(cand, "model") {
+                "" => route_name.as_str(),
+                m => m,
+            };
             let Some(m) = models
                 .iter()
                 .find(|item| item.enabled && item.id == cand_model)
@@ -827,42 +922,26 @@ fn prune_media_only_auto_discovered_routes(
     if media_keys.is_empty() {
         return 0;
     }
-    let Some(routes) = router_settings
-        .as_object_mut()
-        .and_then(|o| o.get_mut("routes"))
-        .and_then(Value::as_array_mut)
-    else {
+    let Some(routes) = routes_array_mut(router_settings) else {
         return 0;
     };
     let mut removed = 0usize;
     routes.retain_mut(|route| {
-        if !route
-            .get("auto_discovered")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        if !route_is_auto_discovered(route) {
             return true;
         }
-        let route_name = route
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let route_name = cand_str(route, "name").to_string();
         let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
             return true;
         };
         let before = cands.len();
         cands.retain(|c| {
-            let plugin = c.get("plugin").and_then(Value::as_str).unwrap_or_default();
-            let provider = c
-                .get("provider")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let model = c
-                .get("model")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&route_name);
+            let plugin = cand_str(c, "plugin");
+            let provider = cand_str(c, "provider");
+            let model = match cand_str(c, "model") {
+                "" => route_name.as_str(),
+                m => m,
+            };
             !media_keys.contains(&(plugin, provider, model))
         });
         if cands.is_empty() {
@@ -900,6 +979,17 @@ pub(super) fn sync_routes_with_router_id(
     let mut settings = router_settings_view(cfg, router_plugin_id);
     let mut pruned =
         prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_plugins);
+    let mut protected_plugins = active_plugins.clone();
+    if !active_plugins.is_empty() {
+        protected_plugins.extend(cfg.active_plugins.iter().cloned());
+    }
+    pruned += prune_inactive_plugin_routes_in_settings(
+        &mut settings,
+        &protected_plugins,
+        &BTreeSet::new(),
+        !active_plugins.is_empty(),
+        false,
+    );
     pruned += prune_media_only_auto_discovered_routes(&mut settings, entries);
     let mut healed = 0usize;
     let mut added = Vec::new();

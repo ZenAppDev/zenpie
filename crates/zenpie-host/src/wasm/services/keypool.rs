@@ -130,12 +130,13 @@ impl HostKeyPools {
     }
 
     fn refresh_redact_snapshot(&self, pools: &BTreeMap<(String, String), Arc<PoolEntry>>) {
-        let mut secrets: Vec<String> = pools
-            .values()
-            .flat_map(|entry| entry.secrets.values())
-            .filter(|s| s.len() >= 4)
-            .cloned()
-            .collect();
+        let mut secrets = Vec::new();
+        for raw in pools.values().flat_map(|entry| entry.secrets.values()) {
+            if raw.len() >= 4 {
+                secrets.push(raw.clone());
+            }
+            extract_json_secret_fields(raw, &mut secrets);
+        }
         secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
         self.redact_secrets.store(Arc::new(secrets));
@@ -394,5 +395,56 @@ impl KeyPoolRegistry for HostKeyPools {
             }
         }
         out
+    }
+}
+
+fn extract_json_secret_fields(raw: &str, out: &mut Vec<String>) {
+    let trimmed = raw.trim_start();
+    if !trimmed.starts_with('{') {
+        return;
+    }
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) else {
+        return;
+    };
+    for key in ["access_token", "refresh_token", "client_secret", "id_token"] {
+        if let Some(val) = map.get(key).and_then(Value::as_str) {
+            let s = val.trim();
+            if s.len() >= 4 {
+                out.push(s.to_string());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_scrubs_json_oauth_token_and_client_secret_fields() {
+        let pools = HostKeyPools::default();
+        let blob = serde_json::json!({
+            "auth_type": "mcp_oauth",
+            "access_token": "at_secret_987654321",
+            "refresh_token": "rt_secret_abcdefghi",
+            "client_secret": "cs_secret_xyz123456",
+            "client_id": "public-cid",
+            "expires_at": 1_700_003_600
+        })
+        .to_string();
+        pools.insert(
+            "sample-mcp",
+            "mcp-notion-oauth",
+            zenpie_core::PoolConfig::default(),
+            vec![(zenpie_core::KeySlot::new(zenpie_core::KeyId(1)), blob)],
+            Arc::new(zenpie_core::SystemClock),
+        );
+
+        let line = "Authorization: Bearer at_secret_987654321 refresh=rt_secret_abcdefghi cs=cs_secret_xyz123456 cid=public-cid";
+        let scrubbed = pools.redact(line);
+        assert!(!scrubbed.contains("at_secret_987654321"));
+        assert!(!scrubbed.contains("rt_secret_abcdefghi"));
+        assert!(!scrubbed.contains("cs_secret_xyz123456"));
+        assert!(scrubbed.contains("public-cid"));
     }
 }

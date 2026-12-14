@@ -59,9 +59,9 @@ impl EventStream {
 }
 
 fn find_frame_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(2)
-        .position(|w| w == b"\n\n")
-        .or_else(|| buf.windows(4).position(|w| w == b"\r\n\r\n"))
+    let lf = buf.windows(2).position(|w| w == b"\n\n");
+    let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n");
+    [lf, crlf].into_iter().flatten().min()
 }
 
 fn parse_frame(frame: &[u8]) -> Option<Result<Event, ClientError>> {
@@ -90,5 +90,7 @@ mod tests {
         assert_eq!(ev.revision, 3);
         assert!(parse_frame(b": keep-alive").is_none());
         assert_eq!(find_frame_end(b"a\n\nb"), Some(1));
+        assert_eq!(find_frame_end(b"a\r\n\r\nb\n\nc"), Some(1));
+        assert_eq!(find_frame_end(b"a\n\nb\r\n\r\nc"), Some(1));
     }
 }

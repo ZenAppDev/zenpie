@@ -328,7 +328,10 @@ impl ShellView {
                 self.open_secret_edit_sheet(plugin, pool, key);
             }
             MatrixSideEffect::OpenEditMcpServer(server) => {
-                self.open_mcp_server_editor(server);
+                self.open_mcp_server_editor(*server);
+            }
+            MatrixSideEffect::ShowToast { message, is_error } => {
+                self.push_toast(message, is_error);
             }
             MatrixSideEffect::OpenPluginConfig { plugin_id } => {
                 self.matrix_search.workbench.close_inspector();

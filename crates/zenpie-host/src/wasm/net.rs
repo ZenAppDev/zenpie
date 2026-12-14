@@ -226,17 +226,21 @@ impl HttpTransport for ReqwestTransport {
             let (tx, body) = Body::channel(super::body::PIPE_CAPACITY);
             tokio::spawn(async move {
                 loop {
-                    match resp.chunk().await {
-                        Ok(Some(chunk)) => {
-                            if tx.send(Ok::<Bytes, PluginError>(chunk)).await.is_err() {
-                                return; // 下游已放弃：丢掉 resp 即断开上游
+                    tokio::select! {
+                        biased;
+                        () = tx.closed() => return, // 下游已放弃：立即中止等待并丢掉 resp 断开上游
+                        chunk = resp.chunk() => match chunk {
+                            Ok(Some(chunk)) => {
+                                if tx.send(Ok::<Bytes, PluginError>(chunk)).await.is_err() {
+                                    return; // 下游已放弃：丢掉 resp 即断开上游
+                                }
                             }
-                        }
-                        Ok(None) => return,
-                        Err(e) => {
-                            let _ = tx.send(Err(map_err(&e))).await;
-                            return;
-                        }
+                            Ok(None) => return,
+                            Err(e) => {
+                                let _ = tx.send(Err(map_err(&e))).await;
+                                return;
+                            }
+                        },
                     }
                 }
             });
@@ -246,5 +250,76 @@ impl HttpTransport for ReqwestTransport {
                 body,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn dropping_response_body_cancels_stalled_upstream_stream_immediately() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            // Send headers + first chunk, then stall indefinitely waiting for client close.
+            sock.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n")
+                .await
+                .expect("write headers");
+            sock.flush().await.expect("flush");
+            let mut drain = [0u8; 64];
+            loop {
+                match sock.read(&mut drain).await {
+                    Ok(0) | Err(_) => {
+                        let _ = closed_tx.send(());
+                        return;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let net = zenpie_core::net::NetConfig {
+            no_proxy: true,
+            native_roots: false,
+            ..zenpie_core::net::NetConfig::default()
+        };
+        let client = zenpie_core::net::http_client(&net).expect("client");
+        let transport = ReqwestTransport::new(client);
+        let mut resp = transport
+            .send(OutboundRequest {
+                method: "GET".into(),
+                url: format!("http://{addr}/stream"),
+                headers: Vec::new(),
+                body: None,
+                timeout: Some(Duration::from_secs(30)),
+                proxy_override: None,
+            })
+            .await
+            .expect("send");
+        assert_eq!(resp.status, 200);
+        let first = resp
+            .body
+            .next_chunk()
+            .await
+            .expect("chunk")
+            .expect("ok chunk");
+        assert_eq!(&first[..], b"hi");
+
+        // Drop the response body while upstream is stalled: pump must abort immediately.
+        drop(resp);
+
+        tokio::time::timeout(Duration::from_secs(2), closed_rx)
+            .await
+            .expect("upstream socket must close promptly after body drop")
+            .expect("closed signal");
+        server.abort();
     }
 }

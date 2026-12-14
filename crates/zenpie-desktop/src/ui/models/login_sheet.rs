@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::ProviderFinishRequest;
 
-mod callback;
+pub(in crate::ui) mod callback;
 mod local_view;
 
 use self::callback::{LocalCallbackListener, extract_localhost_callback_target};

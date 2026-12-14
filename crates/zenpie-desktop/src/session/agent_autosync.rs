@@ -109,6 +109,8 @@ impl AutoResyncScope {
             Request::AddPoolKey { .. }
             | Request::UpdatePoolKey { .. }
             | Request::ProviderFinish { .. }
+            | Request::ProviderFinishLocalImport { .. }
+            | Request::GrantProviderHostAndFinish { .. }
             | Request::SaveProviderStdInstance { .. }
             | Request::DeleteProviderStdInstance { .. }
             | Request::ValidateAndSaveRouterSettings { .. } => Some(Self::models()),

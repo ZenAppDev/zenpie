@@ -4,6 +4,7 @@
 use cpui::{Align, Key, Ui};
 use cpui_icons::IconName;
 
+use super::mismatch::{trace_model_mismatch, trace_route_alias};
 use super::{
     effective_gen_ms, format_duration_ms, format_timestamp_hms, format_token_count,
     normalized_trace_input_tokens,
@@ -23,10 +24,14 @@ use crate::ui::usage::context_card::ContextPreviewState;
 use crate::ui::usage::trace_drawer::TraceDrawerContext;
 
 pub(super) fn trace_output_tps(t: &TraceRow) -> Option<f64> {
+    if t.kind == "mcp" {
+        return None;
+    }
     let out = t.output_tokens?;
-    let gen_ms = effective_gen_ms(t.ttft_ms, t.total_ms);
+    let gen_ms = effective_gen_ms(t.ttft_ms, t.total_ms, out);
     if out > 0 && gen_ms > 0 {
-        Some(out as f64 / (gen_ms as f64 / 1000.0))
+        let tps = out as f64 / (gen_ms as f64 / 1000.0);
+        tps.is_finite().then_some(tps)
     } else {
         None
     }
@@ -51,26 +56,46 @@ pub(super) fn trace_has_tool_call(t: &TraceRow) -> bool {
         || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"))
 }
 
-/// Filter out persisted or cached MCP handshake/control/discovery noise rows so legacy
-/// `MCPs · —` rows disappear immediately from request history and overview metrics.
-pub(crate) fn is_mcp_noise_trace(t: &TraceRow) -> bool {
-    if t.kind != "mcp" {
-        return false;
+fn strip_mcp_tool_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("tool:")
+        && let Some((_, tool)) = rest.split_once("::")
+    {
+        return tool.trim();
     }
-    let target = t.target.trim();
-    matches!(
-        target,
-        "" | "—"
-            | "-"
-            | "initialize"
-            | "ping"
-            | "tools/list"
-            | "resources/list"
-            | "resources/templates/list"
-            | "prompts/list"
-            | "zenpie_find_tools"
-    ) || target.starts_with("notifications/")
-        || (target == "tools/call" && t.status < 400 && t.error_summary.is_none())
+    trimmed
+}
+
+/// Filter out persisted or cached MCP handshake/control/discovery noise rows (delegating to
+/// `ui::state::usage_state` so requests list, live flow, and tray agree on target & provider).
+pub(crate) fn is_mcp_noise_trace(t: &TraceRow) -> bool {
+    crate::ui::state::usage_state::is_mcp_noise_trace_row(t)
+}
+
+pub(super) fn is_mcp_noise_inflight_req(fl: &zenpie_api::InFlightRequest) -> bool {
+    crate::ui::state::usage_state::is_mcp_noise_inflight(fl)
+}
+
+pub(super) fn format_inflight_target_and_tool(
+    fl: &zenpie_api::InFlightRequest,
+) -> (&str, Option<&str>) {
+    fn clean(v: &Option<String>) -> Option<&str> {
+        v.as_deref()
+            .map(strip_mcp_tool_prefix)
+            .filter(|s| !s.is_empty())
+    }
+    let (tool, model) = (clean(&fl.active_tool), clean(&fl.model));
+    let target = if fl.kind == "mcp" {
+        let ok = |s: &&str| crate::ui::state::usage_state::clean_mcp_tool_name(s).is_some();
+        tool.filter(ok)
+            .or_else(|| model.filter(ok))
+            .or(tool)
+            .or(model)
+            .unwrap_or("—")
+    } else {
+        model.or(tool).unwrap_or("—")
+    };
+    (target, tool)
 }
 
 /// Resolve a raw agent slug (e.g. `"pi"`) to its human-friendly display label (`"Pi"`),
@@ -93,12 +118,13 @@ pub(super) fn format_trace_agent(raw: &str) -> String {
 pub(super) fn format_trace_target_label(t: &TraceRow) -> String {
     let target = t.target.trim();
     if t.kind == "mcp" {
-        if target.is_empty() || target == "—" || target == "-" {
+        let clean = strip_mcp_tool_prefix(target);
+        if clean.is_empty() || clean == "—" || clean == "–" || clean == "-" {
             "MCPs".to_string()
-        } else if target.starts_with("MCP") {
-            target.to_string()
+        } else if clean.starts_with("MCP") {
+            clean.to_string()
         } else {
-            format!("MCPs · {target}")
+            format!("MCPs · {clean}")
         }
     } else if target.is_empty() {
         "—".to_string()
@@ -128,29 +154,6 @@ pub(super) fn format_tool_calls_badge(t: &TraceRow) -> Option<String> {
     None
 }
 
-pub(super) fn trace_model_callout(t: &TraceRow) -> Option<String> {
-    let is_real_model = |s: &str| !s.is_empty() && !s.starts_with("tool:");
-    if let Some(served) = t
-        .served_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| is_real_model(s))
-        && served != t.target.trim()
-    {
-        return Some(served.to_string());
-    }
-    if let Some(actual) = t
-        .actual_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| is_real_model(s))
-        && actual != t.target.trim()
-    {
-        return Some(actual.to_string());
-    }
-    None
-}
-
 pub(super) fn trace_status_kind(t: &TraceRow) -> Status {
     if t.status >= 400 || t.error_summary.is_some() {
         if t.status == 499 {
@@ -159,6 +162,7 @@ pub(super) fn trace_status_kind(t: &TraceRow) -> Status {
             Status::Error
         }
     } else if t.cross_zone_fallback
+        || trace_model_mismatch(t).is_some()
         || t.hops
             .iter()
             .any(|h| h.outcome == "failed" || h.outcome == "blocked")
@@ -174,6 +178,7 @@ pub(super) fn trace_status_kind(t: &TraceRow) -> Status {
 pub(super) fn format_effort_label(effort: &str) -> String {
     match effort.trim().to_ascii_lowercase().as_str() {
         "off" | "none" => "off".into(),
+        "auto" => "自动".into(),
         "minimal" => "minimal".into(),
         "low" => "low".into(),
         "medium" => "medium".into(),
@@ -182,6 +187,37 @@ pub(super) fn format_effort_label(effort: &str) -> String {
         "max" => "max".into(),
         other => other.to_string(),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReasoningBadgeTone {
+    Accent,
+    Muted,
+    Warn,
+}
+
+/// Compact-row reasoning badge consistent with the Trace Drawer (`自动 / 默认开启` & protocol guard).
+pub(super) fn format_row_reasoning_badge(t: &TraceRow) -> Option<(String, ReasoningBadgeTone)> {
+    if let Some(effort) = t
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let tone = if matches!(effort.to_ascii_lowercase().as_str(), "off" | "none") {
+            ReasoningBadgeTone::Muted
+        } else {
+            ReasoningBadgeTone::Accent
+        };
+        return Some((format!("思考: {}", format_effort_label(effort)), tone));
+    }
+    if super::trace_drawer::has_disabled_thinking_warning(t) {
+        return Some(("思考: 已自动关闭".into(), ReasoningBadgeTone::Warn));
+    }
+    if t.reasoning_tokens.unwrap_or(0) > 0 || t.reasoning_observed {
+        return Some(("思考: 自动".into(), ReasoningBadgeTone::Muted));
+    }
+    None
 }
 
 pub(super) fn format_protocol_name(raw: &str) -> String {
@@ -269,7 +305,11 @@ impl ShellView {
             .filter(|(_, t)| match req_filter {
                 1 => t.kind != "mcp",
                 2 => trace_has_tool_call(t),
-                3 => t.status >= 400 || t.error_summary.is_some(),
+                3 => {
+                    t.status >= 400
+                        || t.error_summary.is_some()
+                        || trace_model_mismatch(t).is_some()
+                }
                 _ => true,
             })
             .map(|(i, _)| i)
@@ -311,19 +351,7 @@ impl ShellView {
             .usage
             .inflight
             .iter()
-            .filter(|fl| {
-                if fl.kind != "mcp" {
-                    return true;
-                }
-                fl.active_tool
-                    .as_deref()
-                    .is_some_and(|t| !t.trim().is_empty())
-                    || fl
-                        .model
-                        .as_deref()
-                        .map(str::trim)
-                        .is_some_and(|m| !m.is_empty() && m != "—")
-            })
+            .filter(|fl| !is_mcp_noise_inflight_req(fl))
             .collect();
         let inflight_count = visible_inflight.len();
 
@@ -396,12 +424,8 @@ impl ShellView {
                                     .map(format_trace_agent)
                                     .filter(|s| !s.is_empty())
                                     .unwrap_or_else(|| "直接调用".into());
-                                let model = fl
-                                    .model
-                                    .as_deref()
-                                    .or(fl.active_tool.as_deref())
-                                    .unwrap_or("—");
-                                let detail_txt = match &fl.active_tool {
+                                let (model, clean_tool) = format_inflight_target_and_tool(fl);
+                                let detail_txt = match clean_tool {
                                     Some(tool) => format!("{phase_lbl} · {tool}"),
                                     None => match fl.output_tokens_est {
                                         Some(toks) if toks > 0 => {
@@ -561,11 +585,15 @@ fn render_request_compact_row(
 ) -> bool {
     let st = trace_status_kind(t);
     let hover_bg = state_layer_hover(p, selected);
-    let swapped = trace_model_callout(t);
+    let route_alias = trace_route_alias(t);
+    let mismatch = trace_model_mismatch(t);
     let tool_badge = format_tool_calls_badge(t);
 
     let latency_tps = match trace_output_tps(t) {
-        Some(tps) => format!("{} · {:.0} tok/s", format_duration_ms(t.total_ms), tps),
+        Some(tps) if tps >= 10.0 => {
+            format!("{} · {:.0} tok/s", format_duration_ms(t.total_ms), tps)
+        }
+        Some(tps) => format!("{} · {:.1} tok/s", format_duration_ms(t.total_ms), tps),
         None => format_duration_ms(t.total_ms),
     };
     let status_fg = if (200..300).contains(&t.status) {
@@ -669,7 +697,7 @@ fn render_request_compact_row(
                                 )
                                 .font_weight(weight(600));
 
-                                if let Some(actual_or_served) = &swapped {
+                                if let Some(alias_target) = &route_alias {
                                     let (badge_bg, badge_fg) = if t.kind == "mcp" {
                                         (
                                             c_alpha(
@@ -684,8 +712,12 @@ fn render_request_compact_row(
                                         )
                                     } else {
                                         (
-                                            c_alpha(p.warn, if p.is_dark() { 0.18 } else { 0.12 }),
-                                            p.warn,
+                                            c(p.surface_container_high()),
+                                            if selected {
+                                                p.on_primary_container()
+                                            } else {
+                                                p.text_secondary
+                                            },
                                         )
                                     };
                                     ui.row()
@@ -695,11 +727,20 @@ fn render_request_compact_row(
                                         .bg(badge_bg)
                                         .items_center()
                                         .children(|ui| {
-                                            ui.text(format!("→ {actual_or_served}"))
+                                            ui.text(format!("→ {alias_target}"))
                                                 .text_size(12.0)
                                                 .font_weight(weight(500))
                                                 .text_color(c(badge_fg));
                                         });
+                                }
+
+                                if let Some(mm) = &mismatch {
+                                    status_pill(
+                                        ui,
+                                        p,
+                                        Status::Warn,
+                                        format!("实际返回 {}", mm.served),
+                                    );
                                 }
 
                                 if !t.provider.is_empty() && t.provider != "—" {
@@ -715,22 +756,17 @@ fn render_request_compact_row(
                                     );
                                 }
 
-                                if let Some(effort) = t
-                                    .reasoning_effort
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        if selected {
-                                            p.on_primary_container()
-                                        } else {
-                                            p.accent_text()
-                                        },
-                                        format!("思考: {}", format_effort_label(effort)),
-                                    );
+                                if let Some((badge_text, tone)) = format_row_reasoning_badge(t) {
+                                    let fg = if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        match tone {
+                                            ReasoningBadgeTone::Accent => p.accent_text(),
+                                            ReasoningBadgeTone::Muted => p.text_secondary,
+                                            ReasoningBadgeTone::Warn => p.warn,
+                                        }
+                                    };
+                                    label(ui, type_scale::SUB, fg, badge_text);
                                 }
 
                                 if let Some(badge) = &tool_badge {

@@ -410,6 +410,56 @@ pub struct McpServerEnvInfo {
     pub keys: Vec<PoolKeyStatus>,
 }
 
+/// Non-secret OAuth 2.1 authorization status & configuration view for a remote HTTP MCP server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerOAuthInfo {
+    /// Whether OAuth 2.1 authentication is enabled for this server.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Whether an encrypted OAuth token credential is currently present in KeyPool.
+    #[serde(default)]
+    pub signed_in: bool,
+    /// Associated encrypted token KeyPool name (if any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Optional user-configured static OAuth App `client_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// Whether a static OAuth App `client_secret` is currently stored encrypted in KeyPool.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_client_secret: bool,
+    /// Optional fixed loopback callback port for strict-redirect static OAuth Apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_port: Option<u16>,
+    /// Optional user-configured custom OAuth scopes (space-separated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_scopes: Option<String>,
+    /// Discovered OAuth Authorization Server issuer URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// Granted scope string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Unix timestamp (seconds) when the token was obtained or last refreshed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_at: Option<u64>,
+    /// Access token expiry Unix timestamp (seconds), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    /// Whether a `refresh_token` is available for automatic renewal.
+    #[serde(default)]
+    pub has_refresh_token: bool,
+    /// Backoff retry-after Unix timestamp (seconds) during transient refresh cooldown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<u64>,
+    /// Whether refresh was permanently rejected and requires interactive re-authentication.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dead: bool,
+    /// Health snapshot of the encrypted OAuth token KeyPool (masked, never plaintext).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<PoolKeyStatus>,
+}
+
 /// 已接入的一个远程 MCP 服务视图（`GET /api/v1/mcp/servers`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpServerInfo {
@@ -444,6 +494,9 @@ pub struct McpServerInfo {
     /// 由 `Slot::Mcp` 插件计算产出的规范核心标识（供黄页与已接入列表去重匹配）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_slug: Option<String>,
+    /// Non-secret OAuth 2.1 status & configuration view (HTTP servers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<McpServerOAuthInfo>,
 }
 
 impl McpServerInfo {
@@ -519,6 +572,45 @@ impl fmt::Debug for McpAuthHeaderInput {
     }
 }
 
+/// Static OAuth App / OAuth 2.1 configuration input when adding or updating a remote HTTP MCP server.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpOAuthAppInput {
+    /// Enable (`true`) or disable (`false`) OAuth 2.1 browser authentication.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional static OAuth App `client_id` (omit to use RFC 7591 dynamic client registration).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// Optional static OAuth App `client_secret` plaintext (redacted in `Debug`, encrypted into KeyPool by host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    /// Explicitly remove a previously saved static `client_secret` on update.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_client_secret: bool,
+    /// Optional fixed loopback callback port for static OAuth Apps requiring an exact redirect URI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_port: Option<u16>,
+    /// Optional custom space-separated OAuth scopes override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<String>,
+}
+
+impl fmt::Debug for McpOAuthAppInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpOAuthAppInput")
+            .field("enabled", &self.enabled)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("clear_client_secret", &self.clear_client_secret)
+            .field("callback_port", &self.callback_port)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
+}
+
 /// 手动添加远程 MCP 服务请求（`POST /api/v1/mcp/servers`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AddMcpServerRequest {
@@ -548,6 +640,9 @@ pub struct AddMcpServerRequest {
     /// 初始可见 Agent 列表（为空时默认全部 Agent 可见）。
     #[serde(default)]
     pub agents: Vec<String>,
+    /// Optional OAuth 2.1 configuration (HTTP servers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<McpOAuthAppInput>,
 }
 
 /// 修改远程 MCP 服务请求（`PUT /api/v1/mcp/servers/{id}`）。
@@ -574,6 +669,112 @@ pub struct UpdateMcpServerRequest {
     /// 新鉴权请求头完整列表（`None` 保持不变；`Some` 替换并同步 KeyPool）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_headers: Option<Vec<McpAuthHeaderInput>>,
+    /// Optional OAuth 2.1 configuration update (`None` keeps existing OAuth configuration).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<McpOAuthAppInput>,
+}
+
+/// Step 1 request for MCP OAuth 2.1 authorization (`POST /api/v1/mcp/servers/{id}/oauth/authorize`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpOAuthAuthorizeRequest {
+    /// Loopback callback URL bound by the caller prior to DCR (e.g. `http://127.0.0.1:54321/callback`).
+    pub redirect_uri: String,
+    /// Optional one-shot static OAuth App `client_id` override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// Optional one-shot space-separated OAuth scopes override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<String>,
+}
+
+/// Step 1 response for MCP OAuth 2.1 authorization (`POST /api/v1/mcp/servers/{id}/oauth/authorize`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpOAuthAuthorizeResponse {
+    /// `"ready"`, `"needs_host_grant"`, or `"error"`.
+    pub status: String,
+    /// Active `Slot::Mcp` plugin ID (needed by UI for host-grant approval).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin_id: String,
+    /// Host-generated CSPRNG flow identifier (also used as OAuth `state`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_id: Option<String>,
+    /// Browser authorization URL (host-validated `http://`/`https://` with S256 PKCE & `state`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_uri: Option<String>,
+    /// Exact redirect URI registered or used for this flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    /// Loopback callback paths accepted on the local listener.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callback_paths: Vec<String>,
+    /// External OAuth hosts requiring explicit user approval when `status == "needs_host_grant"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// Discovery/registration stage where host approval was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// Structured error classification when `status == "error"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    /// Optional human-readable instructions or actionable error detail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Discovered OAuth Authorization Server issuer URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+}
+
+/// Step 2 request for MCP OAuth 2.1 token exchange (`POST /api/v1/mcp/servers/{id}/oauth/finish`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpOAuthFinishRequest {
+    /// Flow identifier returned by `oauth/authorize`.
+    pub auth_id: String,
+    /// Full loopback callback URL captured from the browser redirect.
+    pub callback_url: String,
+}
+
+impl fmt::Debug for McpOAuthFinishRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpOAuthFinishRequest")
+            .field("auth_id", &self.auth_id)
+            .field("callback_url", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Step 2 response for MCP OAuth 2.1 token exchange (`POST /api/v1/mcp/servers/{id}/oauth/finish`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpOAuthFinishResponse {
+    /// `"ok"` or `"needs_host_grant"`.
+    #[serde(default)]
+    pub status: String,
+    /// Active `Slot::Mcp` plugin ID.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin_id: String,
+    /// External token-endpoint hosts requiring user approval when `status == "needs_host_grant"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// Stage hint when `status == "needs_host_grant"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// Updated MCP server info view when `status == "ok"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<McpServerInfo>,
+    /// Optional human-readable status message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Logout response for MCP OAuth 2.1 (`POST /api/v1/mcp/servers/{id}/oauth/logout`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpOAuthLogoutResponse {
+    /// Whether logout succeeded.
+    pub ok: bool,
+    /// Server ID.
+    pub id: String,
+    /// Updated MCP server info view (static OAuth App settings preserved).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<McpServerInfo>,
 }
 
 /// 单个 MCP 服务暴露的工具/接口摘要（随连通性探测结果返回）。

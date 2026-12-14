@@ -11,7 +11,8 @@ use crate::agent_labels::{canonical_agent_key as registry_canonical_agent_key, s
 use crate::federation::TraceRow;
 use crate::session::{LiveAgentRow, LiveOverview};
 use crate::ui::state::LiveMatrix;
-use crate::ui::usage::format_timestamp_hms;
+use crate::ui::state::usage_state::{clean_mcp_tool_name, is_mcp_noise_trace_row};
+use crate::ui::usage::{effective_gen_ms, format_timestamp_hms};
 
 /// Effective completion/activity Unix timestamp (ms) of a trace (`started_at_ms + total_ms`).
 ///
@@ -54,8 +55,13 @@ pub(crate) fn resolve_trace_model_label(tr: &TraceRow) -> Option<String> {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with("tool:"));
-    let raw = actual_clean.unwrap_or(tr.target.as_str());
-    short_model_label(raw)
+    if let Some(actual) = actual_clean {
+        return short_model_label(actual);
+    }
+    if tr.kind == "mcp" || tr.target.trim_start().starts_with("tool:") {
+        return clean_mcp_tool_name(&tr.target).and_then(|clean| short_model_label(&clean));
+    }
+    short_model_label(&tr.target)
 }
 
 /// Agent pill node displayed in the left lane.
@@ -262,13 +268,18 @@ pub(crate) fn compute_telemetry(
 
     let mut ttft_samples: Vec<u64> = Vec::new();
     let mut latency_samples: Vec<u64> = Vec::new();
+    let mut sampled_traces = 0usize;
 
-    for (idx, tr) in traces.iter().enumerate() {
+    for tr in traces {
+        if is_mcp_noise_trace_row(tr) {
+            continue;
+        }
         let act_ms = trace_activity_at_ms(tr);
         if act_ms >= rpm_cutoff && tr.started_at_ms > 0 {
             requests_last_min += 1;
         }
-        if idx < 24 {
+        if sampled_traces < 24 {
+            sampled_traces += 1;
             if let Some(ttft) = tr.ttft_ms {
                 ttft_samples.push(ttft);
             }
@@ -276,14 +287,12 @@ pub(crate) fn compute_telemetry(
                 latency_samples.push(tr.total_ms);
             }
         }
-        if act_ms >= tps_cutoff
+        if tr.kind != "mcp"
+            && act_ms >= tps_cutoff
             && tr.started_at_ms > 0
             && let Some(out) = tr.output_tokens.filter(|&v| v > 0)
         {
-            let gen_ms = match tr.ttft_ms {
-                Some(ttft) if tr.total_ms > ttft => tr.total_ms - ttft,
-                _ => tr.total_ms,
-            };
+            let gen_ms = effective_gen_ms(tr.ttft_ms, tr.total_ms, out);
             if gen_ms > 0 {
                 tps_tokens = tps_tokens.saturating_add(out);
                 tps_gen_ms = tps_gen_ms.saturating_add(gen_ms);
@@ -476,6 +485,11 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
 
     for fl in active_flights {
         let pkey = fl.provider_key.clone();
+        // Never materialize a synthetic `"模型供应商"` right-side node for pre-route flights
+        // whose target provider has not been resolved yet (left Agent -> Hub still animates).
+        if pkey == "upstream" {
+            continue;
+        }
         let model_label = short_model_label(&fl.model_label).or_else(|| {
             active_metrics
                 .and_then(|m| m.by_provider.get(&pkey))
@@ -540,10 +554,14 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         if ticker.len() >= 3 {
             break;
         }
-        let provider_label = descriptor_labels
-            .get(&fl.provider_key)
-            .cloned()
-            .unwrap_or_else(|| friendly_provider_label(&fl.provider_key, None));
+        let provider_label = if fl.provider_key == "upstream" {
+            "路由中".into()
+        } else {
+            descriptor_labels
+                .get(&fl.provider_key)
+                .cloned()
+                .unwrap_or_else(|| friendly_provider_label(&fl.provider_key, None))
+        };
         ticker.push(TickerItem {
             request_id: fl.request_id.clone(),
             time_hms: "实时".into(),
@@ -558,7 +576,7 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
             is_error: fl.is_error,
         });
     }
-    for tr in traces.iter().take(6) {
+    for tr in traces.iter().filter(|tr| !is_mcp_noise_trace_row(tr)) {
         if ticker.len() >= 3 {
             break;
         }

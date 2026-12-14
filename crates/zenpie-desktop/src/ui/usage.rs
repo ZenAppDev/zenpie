@@ -8,10 +8,13 @@ pub(in crate::ui) mod context_card;
 mod context_card_viz;
 pub(super) mod log_parser;
 mod logs;
+mod mismatch;
 mod overview;
 mod requests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_mismatch;
 pub(super) mod trace_drawer;
 
 use std::collections::BTreeSet;
@@ -130,7 +133,7 @@ impl UsageTelemetrySummary {
             if let Some(out) = t.output_tokens {
                 s.has_token_data = true;
                 s.output_tokens = s.output_tokens.saturating_add(out);
-                let gen_ms = effective_gen_ms(t.ttft_ms, t.total_ms);
+                let gen_ms = effective_gen_ms(t.ttft_ms, t.total_ms, out);
                 if out > 0 && gen_ms > 0 {
                     tps_tokens = tps_tokens.saturating_add(out);
                     tps_gen_ms = tps_gen_ms.saturating_add(gen_ms);
@@ -197,9 +200,37 @@ pub(super) fn normalized_trace_input_tokens(t: &TraceRow) -> u64 {
     }
 }
 
-pub(super) fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64) -> u64 {
+/// Minimum streaming decode window (ms) required before subtracting `ttft_ms` from `total_ms`.
+/// Smaller deltas are dominated by TCP/channel read overhead, non-streaming single-body arrivals,
+/// or buffered SSE flushes.
+const MIN_DECODE_MS: u64 = 100;
+/// Decode speed threshold (tok/s) above which a heavily TTFT-dominated request (`ttft >= 75%`
+/// of `total_ms`) is treated as a collapsed/buffered burst (e.g. hidden server-side reasoning
+/// counted inside `output_tokens` or buffered SSE flushed over 100–300 ms).
+const SUSPICIOUS_COLLAPSED_TPS: f64 = 2_000.0;
+
+/// Compute the effective output generation duration (ms) for throughput (`tok/s`) calculation.
+///
+/// Uses `total_ms - ttft_ms` only when there are multiple output tokens and a measurable,
+/// physically plausible decode window; otherwise falls back to end-to-end `total_ms`.
+pub(crate) fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64, output_tokens: u64) -> u64 {
+    if total_ms == 0 || output_tokens <= 1 {
+        return total_ms;
+    }
     match ttft_ms {
-        Some(ttft) if total_ms > ttft => total_ms - ttft,
+        Some(ttft) if total_ms > ttft => {
+            let decode_ms = total_ms - ttft;
+            if decode_ms < MIN_DECODE_MS {
+                return total_ms;
+            }
+            let decode_tps = output_tokens as f64 / (decode_ms as f64 / 1000.0);
+            if decode_tps > SUSPICIOUS_COLLAPSED_TPS
+                && ttft.saturating_mul(4) >= total_ms.saturating_mul(3)
+            {
+                return total_ms;
+            }
+            decode_ms
+        }
         _ => total_ms,
     }
 }

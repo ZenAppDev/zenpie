@@ -13,6 +13,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPoolKeyRequest, McpServerInfo, PoolKeyStatus, UpdatePoolKeyRequest};
 use zenpie_decl::{FieldSpec, PluginUiDescribe};
 
+use super::mcp_oauth_fields::{
+    OAuthClientSecretDraft, SecretRowDraft, build_mcp_edit_payload, next_default_env_name,
+    render_oauth_client_secret_section, seed_oauth_edit_form, seed_oauth_edit_initial,
+};
 use super::{
     PendingHubCall, field_label, labeled_input, sheet_cancel_save, sheet_error_box, sheet_info_bar,
     sheet_ok_box,
@@ -113,32 +117,13 @@ impl fmt::Debug for SingleKeySheetState {
     }
 }
 
-struct SecretRowDraft {
-    name: String,
-    secret: String,
-    bearer: bool,
-    existing_pool: Option<String>,
-    existing_mask: Option<String>,
-}
-
-impl fmt::Debug for SecretRowDraft {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SecretRowDraft")
-            .field("name", &self.name)
-            .field("secret", &"<redacted>")
-            .field("bearer", &self.bearer)
-            .field("existing_pool", &self.existing_pool)
-            .field("existing_mask", &self.existing_mask)
-            .finish()
-    }
-}
-
 #[derive(Debug)]
 struct McpServerEditSheetState {
     meta: SheetMeta,
     server: McpServerInfo,
     form: DeclActionFormState,
     secrets: Vec<SecretRowDraft>,
+    oauth_secret: OAuthClientSecretDraft,
     confirm_delete: bool,
 }
 
@@ -219,6 +204,9 @@ impl KeySheetHost {
             json!(server.command.clone().unwrap_or_default()),
         );
         initial.insert("args".into(), json!(server.args));
+        if !is_stdio {
+            seed_oauth_edit_initial(&server, &mut initial);
+        }
         let mut context = Map::new();
         context.insert(
             "transport".into(),
@@ -244,12 +232,16 @@ impl KeySheetHost {
         form.text
             .entry("args".into())
             .or_insert_with(|| server.args.join("\n"));
+        if !is_stdio {
+            seed_oauth_edit_form(&server, &mut form);
+        }
 
         self.mcp_edit = Some(McpServerEditSheetState {
             meta: SheetMeta::new(format!("编辑 MCPs · {}", server.label)),
             server,
             form,
             secrets,
+            oauth_secret: OAuthClientSecretDraft::default(),
             confirm_delete: false,
         });
     }
@@ -551,67 +543,11 @@ fn render_single_key_sheet(
     (cancel_clicked, toast)
 }
 
-fn next_default_env_name(rows: &[SecretRowDraft]) -> String {
-    let base = "API_KEY";
-    if !rows
-        .iter()
-        .any(|r| r.name.trim().eq_ignore_ascii_case(base))
-    {
-        return base.to_string();
-    }
-    for n in 2.. {
-        let cand = format!("{base}_{n}");
-        if !rows
-            .iter()
-            .any(|r| r.name.trim().eq_ignore_ascii_case(&cand))
-        {
-            return cand;
-        }
-    }
-    unreachable!("unbounded counter always finds a unique env name")
-}
-
 fn build_mcp_prepare_payload(
     st: &McpServerEditSheetState,
     inputs: &[FieldSpec],
 ) -> Result<(Map<String, Value>, Vec<PreparedMcpSecret>), String> {
-    let values = st.form.build_values(inputs)?;
-    let is_stdio = st.server.command.is_some();
-    let kind = if is_stdio { "env" } else { "header" };
-    let mut secrets = Vec::with_capacity(st.secrets.len());
-    for row in &st.secrets {
-        let name = row.name.trim().to_string();
-        if name.is_empty() {
-            return Err(if is_stdio {
-                "存在空白环境变量名，请填写或移除该行".into()
-            } else {
-                "存在空白请求头名称，请填写或移除该行".into()
-            });
-        }
-        let secret_opt = if is_stdio {
-            (!row.secret.is_empty()).then(|| row.secret.clone())
-        } else {
-            let trimmed = row.secret.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        };
-        let has_existing_secret = row.existing_pool.is_some() && row.existing_mask.is_some();
-        if secret_opt.is_none() && !has_existing_secret {
-            return Err(if is_stdio {
-                format!("环境变量「{name}」必须填写值或移除该行")
-            } else {
-                format!("请求头「{name}」必须填写密钥或移除该行")
-            });
-        }
-        secrets.push(PreparedMcpSecret {
-            kind: kind.to_string(),
-            name,
-            bearer: row.bearer,
-            secret: secret_opt,
-            existing_pool: row.existing_pool.clone(),
-            has_existing_secret,
-        });
-    }
-    Ok((values, secrets))
+    build_mcp_edit_payload(&st.server, &st.form, &st.secrets, &st.oauth_secret, inputs)
 }
 
 struct McpEditDrawerCtx<'a> {
@@ -681,7 +617,26 @@ fn render_mcp_edit_sheet(
                     }
                 }
 
-                if edit_action.is_some() {
+                let edit_auth_mode = st
+                    .form
+                    .select
+                    .get("auth_mode")
+                    .map(String::as_str)
+                    .unwrap_or("headers");
+                if edit_action.is_some() && !is_stdio && edit_auth_mode == "oauth" {
+                    let has_existing_cs = st
+                        .server
+                        .oauth
+                        .as_ref()
+                        .is_some_and(|o| o.has_client_secret);
+                    render_oauth_client_secret_section(
+                        ui,
+                        p,
+                        has_existing_cs,
+                        &mut st.oauth_secret,
+                        busy,
+                    );
+                } else if edit_action.is_some() && (is_stdio || edit_auth_mode != "none") {
                     ui.row()
                         .w_fill()
                         .pt(4.0)

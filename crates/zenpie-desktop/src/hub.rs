@@ -3,6 +3,7 @@
 //! Cached reads and network refreshes publish incrementally; secret updates are sent directly to the
 //! service for encrypted storage without persisting plaintext in desktop preferences.
 
+mod mcp_oauth;
 mod provider_router;
 #[cfg(test)]
 mod tests;
@@ -15,10 +16,12 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, skills_discovery as skills};
 use zenpie_api::{
-    AddMcpServerRequest, AddPoolKeyRequest, McpAuthHeaderInput, McpEnvInput, McpServerInfo,
-    ProviderAuthorizeRequest, ProviderFinishRequest, UpdateMcpServerRequest, UpdatePoolKeyRequest,
-    mcp_registry as mcp,
+    AddMcpServerRequest, AddPoolKeyRequest, McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse,
+    McpOAuthFinishRequest, McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo,
+    ProviderAuthorizeRequest, ProviderFinishRequest, UpdatePoolKeyRequest, mcp_registry as mcp,
 };
+
+pub(crate) use mcp_oauth::{add_request_from_prepared, update_request_from_prepared};
 
 pub(crate) use provider_router::{
     CustomProviderPreset, CustomProviderPresetsMeta, ProviderStdInstance, RouterCandidateDraft,
@@ -96,6 +99,34 @@ pub(crate) enum Request {
     /// Delete an MCP server and clean up its orphaned KeyPool secrets.
     McpDeleteServer {
         id: String,
+    },
+    /// MCP OAuth 2.1 step 1: discover, DCR, and generate PKCE verification URL.
+    McpOAuthAuthorize {
+        server_id: String,
+        req: McpOAuthAuthorizeRequest,
+    },
+    /// Grant discovered external OAuth hosts on the MCP plugin, then retry authorize.
+    GrantMcpOAuthHostsAndAuthorize {
+        plugin_id: String,
+        server_id: String,
+        hosts: Vec<String>,
+        req: McpOAuthAuthorizeRequest,
+    },
+    /// MCP OAuth 2.1 step 2: submit callback URL and persist encrypted tokens.
+    McpOAuthFinish {
+        server_id: String,
+        req: McpOAuthFinishRequest,
+    },
+    /// Grant external token-endpoint hosts on the MCP plugin, then retry finish.
+    GrantMcpOAuthHostsAndFinish {
+        plugin_id: String,
+        server_id: String,
+        hosts: Vec<String>,
+        req: McpOAuthFinishRequest,
+    },
+    /// MCP OAuth 2.1 logout: wipe encrypted token KeyPool while keeping static App settings.
+    McpOAuthLogout {
+        server_id: String,
     },
     /// Invoke any `ui-decl#invoke-action` on a gateway or local plugin (read-only / parse / validate).
     PluginUiAction {
@@ -183,6 +214,9 @@ pub(crate) enum Response {
     McpPage(mcp::SearchPage),
     McpPreview(mcp::Preview),
     McpServerSaved(McpServerInfo),
+    McpOAuthAuthorized(McpOAuthAuthorizeResponse),
+    McpOAuthFinished(McpOAuthFinishResponse),
+    McpOAuthLoggedOut(McpOAuthLogoutResponse),
     PluginUiAction(Value),
     ProviderAuthorized(Value),
     ProviderHostGrantRequired {
@@ -209,9 +243,14 @@ pub(crate) fn is_mutating(request: &Request) -> bool {
             | Request::McpPrepareAndAdd { .. }
             | Request::McpPrepareAndUpdate { .. }
             | Request::McpDeleteServer { .. }
+            | Request::McpOAuthFinish { .. }
+            | Request::GrantMcpOAuthHostsAndFinish { .. }
+            | Request::McpOAuthLogout { .. }
             | Request::AddPoolKey { .. }
             | Request::UpdatePoolKey { .. }
             | Request::ProviderFinish { .. }
+            | Request::ProviderFinishLocalImport { .. }
+            | Request::GrantProviderHostAndFinish { .. }
             | Request::SaveProviderStdInstance { .. }
             | Request::DeleteProviderStdInstance { .. }
             | Request::ValidateAndSaveRouterSettings { .. }
@@ -223,7 +262,11 @@ pub(crate) fn is_mutating(request: &Request) -> bool {
 pub(crate) fn mutates_credentials(request: &Request) -> bool {
     matches!(
         request,
-        Request::AddPoolKey { .. } | Request::UpdatePoolKey { .. } | Request::ProviderFinish { .. }
+        Request::AddPoolKey { .. }
+            | Request::UpdatePoolKey { .. }
+            | Request::ProviderFinish { .. }
+            | Request::ProviderFinishLocalImport { .. }
+            | Request::GrantProviderHostAndFinish { .. }
     )
 }
 
@@ -235,6 +278,12 @@ pub(crate) fn model_refresh_target(request: &Request) -> Option<(Option<String>,
             Some((Some(plugin.clone()), None))
         }
         Request::ProviderFinish {
+            plugin, provider, ..
+        }
+        | Request::ProviderFinishLocalImport {
+            plugin, provider, ..
+        }
+        | Request::GrantProviderHostAndFinish {
             plugin, provider, ..
         } => Some((Some(plugin.clone()), Some(provider.clone()))),
         _ => None,
@@ -388,137 +437,6 @@ pub(crate) fn build_prepare_mcp_call(
     })
 }
 
-fn non_empty_str(obj: &Map<String, Value>, key: &str) -> Option<String> {
-    obj.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn string_vec(obj: &Map<String, Value>, key: &str) -> Vec<String> {
-    obj.get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn split_prepared_secrets(
-    secrets: &[PreparedMcpSecret],
-) -> (Vec<McpAuthHeaderInput>, Vec<McpEnvInput>) {
-    let mut headers = Vec::new();
-    let mut env = Vec::new();
-    for s in secrets {
-        let name = s.name.trim().to_string();
-        if name.is_empty() {
-            continue;
-        }
-        if s.kind == "env" {
-            env.push(McpEnvInput {
-                label: Some(name.clone()),
-                name,
-                pool: s.existing_pool.clone(),
-                secret: s.secret.as_ref().filter(|v| !v.is_empty()).cloned(),
-            });
-        } else {
-            headers.push(McpAuthHeaderInput {
-                label: Some(name.clone()),
-                name,
-                bearer: s.bearer,
-                pool: s.existing_pool.clone(),
-                secret: s
-                    .secret
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_string),
-            });
-        }
-    }
-    (headers, env)
-}
-
-/// Convert normalized `prepare_mcp_server` output + local secrets into `AddMcpServerRequest`.
-pub(crate) fn add_request_from_prepared(
-    plugin_id: &str,
-    prepared: &Value,
-    secrets: &[PreparedMcpSecret],
-    agents: Vec<String>,
-) -> Result<AddMcpServerRequest, String> {
-    let obj = prepared
-        .as_object()
-        .ok_or_else(|| "插件返回的 MCPs 配置格式无效".to_string())?;
-    let transport = non_empty_str(obj, "transport").unwrap_or_else(|| "http".to_string());
-    let id = non_empty_str(obj, "id");
-    let label = non_empty_str(obj, "label").unwrap_or_default();
-    let url = non_empty_str(obj, "url").unwrap_or_default();
-    let command = non_empty_str(obj, "command");
-    let args = string_vec(obj, "args");
-    let (auth_headers, env) = split_prepared_secrets(secrets);
-    if transport == "stdio" {
-        Ok(AddMcpServerRequest {
-            plugin_id: Some(plugin_id.to_string()),
-            id,
-            label,
-            url: String::new(),
-            command,
-            args,
-            env,
-            auth_headers: Vec::new(),
-            agents,
-        })
-    } else {
-        Ok(AddMcpServerRequest {
-            plugin_id: Some(plugin_id.to_string()),
-            id,
-            label,
-            url,
-            command: None,
-            args: Vec::new(),
-            env: Vec::new(),
-            auth_headers,
-            agents,
-        })
-    }
-}
-
-/// Convert normalized `prepare_mcp_server` output + local secrets into `UpdateMcpServerRequest`.
-pub(crate) fn update_request_from_prepared(
-    plugin_id: &str,
-    prepared: &Value,
-    secrets: &[PreparedMcpSecret],
-) -> Result<UpdateMcpServerRequest, String> {
-    let obj = prepared
-        .as_object()
-        .ok_or_else(|| "插件返回的 MCPs 配置格式无效".to_string())?;
-    let transport = non_empty_str(obj, "transport").unwrap_or_else(|| "http".to_string());
-    let label = non_empty_str(obj, "label");
-    let (auth_headers, env) = split_prepared_secrets(secrets);
-    if transport == "stdio" {
-        Ok(UpdateMcpServerRequest {
-            plugin_id: Some(plugin_id.to_string()),
-            label,
-            command: non_empty_str(obj, "command"),
-            args: Some(string_vec(obj, "args")),
-            env: Some(env),
-            ..UpdateMcpServerRequest::default()
-        })
-    } else {
-        Ok(UpdateMcpServerRequest {
-            plugin_id: Some(plugin_id.to_string()),
-            label,
-            url: non_empty_str(obj, "url"),
-            auth_headers: Some(auth_headers),
-            ..UpdateMcpServerRequest::default()
-        })
-    }
-}
-
 pub(crate) async fn ensure_hosts_granted(
     admin: &AdminClient,
     plugin_id: &str,
@@ -666,7 +584,7 @@ pub(crate) async fn run(
         Request::McpAddManual(req) => admin
             .add_mcp_server(&req)
             .await
-            .map(|info| Response::Added(format!("已添加 MCPs「{}」（{}）", info.label, info.id)))
+            .map(Response::McpServerSaved)
             .map_err(|e| e.to_string()),
         Request::McpImportBatch(list) => {
             let mut added_ids = Vec::new();
@@ -709,12 +627,7 @@ pub(crate) async fn run(
                         Ok(req) => admin
                             .add_mcp_server(&req)
                             .await
-                            .map(|info| {
-                                Response::Added(format!(
-                                    "已添加 MCPs「{}」（{}）",
-                                    info.label, info.id
-                                ))
-                            })
+                            .map(Response::McpServerSaved)
                             .map_err(|e| e.to_string()),
                         Err(e) => Err(e),
                     }
@@ -747,6 +660,32 @@ pub(crate) async fn run(
             .await
             .map(|_| Response::Added(format!("已移除 MCPs「{id}」并清理已保存的密钥")))
             .map_err(|e| e.to_string()),
+        Request::McpOAuthAuthorize { server_id, req } => {
+            mcp_oauth::run_oauth_authorize(admin, &server_id, &req).await
+        }
+        Request::GrantMcpOAuthHostsAndAuthorize {
+            plugin_id,
+            server_id,
+            hosts,
+            req,
+        } => {
+            mcp_oauth::run_grant_hosts_and_authorize(admin, &plugin_id, &server_id, &hosts, &req)
+                .await
+        }
+        Request::McpOAuthFinish { server_id, req } => {
+            mcp_oauth::run_oauth_finish(admin, &server_id, &req).await
+        }
+        Request::GrantMcpOAuthHostsAndFinish {
+            plugin_id,
+            server_id,
+            hosts,
+            req,
+        } => {
+            mcp_oauth::run_grant_hosts_and_finish(admin, &plugin_id, &server_id, &hosts, &req).await
+        }
+        Request::McpOAuthLogout { server_id } => {
+            mcp_oauth::run_oauth_logout(admin, &server_id).await
+        }
         Request::PluginUiAction {
             plugin_id,
             module,

@@ -368,7 +368,7 @@ fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache()
         720,
     );
     let ntel = non_stream.finish_at(730);
-    assert_eq!(ntel.ttft_ms, Some(720));
+    assert_eq!(ntel.ttft_ms, None);
     assert_eq!(ntel.total_ms, Some(730));
     assert_eq!(ntel.input_tokens, Some(800));
     assert_eq!(ntel.output_tokens, Some(64));
@@ -421,7 +421,7 @@ fn telemetry_anthropic_streaming_and_non_streaming_normalizes_cache_tokens() {
         850,
     );
     let ntel = non_stream.finish_at(860);
-    assert_eq!(ntel.ttft_ms, Some(850));
+    assert_eq!(ntel.ttft_ms, None);
     assert_eq!(ntel.input_tokens, Some(500));
     assert_eq!(ntel.output_tokens, Some(45));
     assert_eq!(ntel.cache_read_tokens, Some(300));
@@ -451,13 +451,14 @@ fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
     assert_eq!(stel.output_tokens, Some(150));
     assert_eq!(stel.cache_read_tokens, Some(600));
 
-    // 2) 无 ?alt=sse 的 JSON 数组流式响应
+    // 2) 无 ?alt=sse 的 JSON 数组流式响应（expect_stream = true 必须保留首块 TTFT）
     let mut arr = StreamTelemetryTracker::with_spec(
         proto_gemini(),
         Some(test_telemetry_spec("gemini")),
         false,
         Instant::now(),
-    );
+    )
+    .with_expect_stream(true);
     assert!(arr.feed_at(
         br#"[{"candidates":[{"content":{"parts":[{"text":"A"}]}}]},"#,
         190
@@ -471,6 +472,23 @@ fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
     assert_eq!(atel.input_tokens, Some(400));
     assert_eq!(atel.output_tokens, Some(50));
     assert_eq!(atel.cache_read_tokens, Some(250));
+
+    // 3) 非流式 Gemini JSON 响应（expect_stream = false）绝不触发 json_chunk_ttft_markers 或首块兜底
+    let mut non_stream_gm = StreamTelemetryTracker::with_spec(
+        proto_gemini(),
+        Some(test_telemetry_spec("gemini")),
+        false,
+        Instant::now(),
+    );
+    assert!(!non_stream_gm.feed_at(
+        br#"{"modelVersion":"gm-2.5-pro","candidates":[{"content":{"parts":[{"text":"Done"}]}}],"usageMetadata":{"promptTokenCount":200,"candidatesTokenCount":40}}"#,
+        4_800
+    ));
+    let ngtel = non_stream_gm.finish_at(4_810);
+    assert_eq!(ngtel.ttft_ms, None);
+    assert_eq!(ngtel.total_ms, Some(4_810));
+    assert_eq!(ngtel.served_model.as_deref(), Some("gm-2.5-pro"));
+    assert_eq!(ngtel.output_tokens, Some(40));
 }
 
 #[test]
@@ -1002,4 +1020,54 @@ async fn telemetry_generic_fallback_and_protocol_manager_spec_cache_work_end_to_
         StreamTelemetryTracker::with_spec(proto_oai_chat(), Some(s_oai), true, Instant::now());
     sse_err.feed_at(b"data: {\"error\":{\"message\":\"soft warn\"}}\n\n", 50);
     assert_eq!(sse_err.error_message.as_deref(), Some("soft warn"));
+}
+
+#[test]
+fn generic_fallback_captures_extended_model_paths_and_omits_non_stream_ttft() {
+    for (payload, expected) in [
+        (
+            br#"{"message":{"model":"msg-model-v1"},"usage":{"input_tokens":10,"output_tokens":5}}"#
+                .as_slice(),
+            "msg-model-v1",
+        ),
+        (
+            br#"{"modelVersion":"ver-model-v2","usage":{"prompt_tokens":12,"completion_tokens":6}}"#
+                .as_slice(),
+            "ver-model-v2",
+        ),
+        (
+            br#"{"model_version":"snake-model-v3","usage":{"input_tokens":8,"output_tokens":4}}"#
+                .as_slice(),
+            "snake-model-v3",
+        ),
+    ] {
+        let mut tracker = StreamTelemetryTracker::new(proto_oai_chat(), false, Instant::now());
+        tracker.feed_at(payload, 900);
+        let tel = tracker.finish_at(910);
+        assert_eq!(tel.served_model.as_deref(), Some(expected));
+        assert_eq!(tel.ttft_ms, None);
+    }
+}
+
+#[test]
+fn telemetry_auto_mode_detects_sse_keepalive_comment_prefix() {
+    let mut tracker = StreamTelemetryTracker::with_spec(
+        proto_oai_chat(),
+        Some(test_telemetry_spec("openai_chat")),
+        false,
+        Instant::now(),
+    )
+    .with_expect_stream(true);
+
+    // Leading SSE comment keepalive must switch Auto -> Sse without triggering TTFT.
+    assert!(!tracker.feed_at(b": OPENROUTER PROCESSING\n\n", 50));
+    assert_eq!(tracker.ttft_ms, None);
+
+    assert!(tracker.feed_at(
+        b"data: {\"model\":\"served-after-keepalive\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+        240
+    ));
+    let tel = tracker.finish_at(300);
+    assert_eq!(tel.ttft_ms, Some(240));
+    assert_eq!(tel.served_model.as_deref(), Some("served-after-keepalive"));
 }

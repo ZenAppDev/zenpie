@@ -16,8 +16,8 @@ use zenpie_x::SingleFlight;
 use super::reasoning::{clamp_effort, sanitize_item_schema};
 use super::routes_sync::{
     apply_initial_catalog_policy, merge_discovered_models_into_router_settings,
-    normalize_provider_models, prune_unconfigured_pool_routes, sync_routes_with_config,
-    sync_routes_with_router_for_plugins,
+    normalize_provider_models, prune_inactive_plugin_routes, prune_unconfigured_pool_routes,
+    sync_routes_with_config, sync_routes_with_router_for_plugins,
 };
 use super::store::{CACHE_FILENAME, ProviderMeta, ProviderModelsStore};
 
@@ -963,4 +963,118 @@ fn preferred_protocol_prioritizes_synced_route_protocols_and_populates_snapshot(
         Some("openai_responses"),
         "preferred_protocol must be prioritized first on synced route candidates"
     );
+}
+
+#[test]
+fn prune_inactive_plugin_routes_strips_uninstalled_provider_preserves_shared_and_peer_and_clears_default()
+ {
+    let mut cfg = GatewayConfig {
+        router: zenpie_core::router::RouterConfig::from_legacy_value(&json!({
+            "default_route": "mimo-v2.6-pro",
+            "routes": [
+                {
+                    "name": "mimo-v2.6-pro",
+                    "auto_discovered": false,
+                    "candidates": [{"plugin": "provider-mimo", "provider": "mimo", "model": "mimo-v2.6-pro"}]
+                },
+                {
+                    "name": "mimo-v2.6-pro-ultraspeed",
+                    "auto_discovered": true,
+                    "candidates": [{"plugin": "provider-mimo", "provider": "mimo", "model": "mimo-v2.6-pro-ultraspeed"}]
+                },
+                {
+                    "name": "shared-chat",
+                    "candidates": [
+                        {"plugin": "provider-mimo", "provider": "mimo", "model": "mimo-v2.6-pro"},
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "claude-sonnet-4"}
+                    ]
+                },
+                {
+                    "name": "hybrid-peer",
+                    "candidates": [
+                        {"plugin": "provider-mimo", "provider": "mimo", "model": "mimo-v2.6-pro"},
+                        {"target": "peer", "peer_id": "office-gpu", "model": "llama-4"}
+                    ]
+                },
+                {
+                    "name": "claude-sonnet-4",
+                    "auto_discovered": true,
+                    "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "claude-sonnet-4"}]
+                }
+            ],
+            "aliases": {
+                "mimo-alias": "mimo-v2.6-pro",
+                "remote-gpu": "office-gpu/llama-4"
+            }
+        })),
+        ..Default::default()
+    };
+
+    let active = BTreeSet::from(["provider-zenmux".to_string()]);
+    let removed = BTreeSet::from(["provider-mimo".to_string()]);
+    let pruned = prune_inactive_plugin_routes(&mut cfg, None, &active, &removed, true);
+    assert!(pruned >= 4);
+
+    let names: Vec<&str> = cfg.router.routes.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, vec!["shared-chat", "hybrid-peer", "claude-sonnet-4"]);
+    assert_eq!(cfg.router.default_route, None);
+    assert!(!cfg.router.aliases.contains_key("mimo-alias"));
+    assert_eq!(
+        cfg.router.aliases.get("remote-gpu").map(String::as_str),
+        Some("office-gpu/llama-4")
+    );
+
+    let shared = cfg
+        .router
+        .routes
+        .iter()
+        .find(|r| r.name == "shared-chat")
+        .expect("shared-chat");
+    assert_eq!(shared.candidates.len(), 1);
+    assert_eq!(
+        shared.candidates[0].plugin.as_deref(),
+        Some("provider-zenmux")
+    );
+
+    let hybrid = cfg
+        .router
+        .routes
+        .iter()
+        .find(|r| r.name == "hybrid-peer")
+        .expect("hybrid-peer");
+    assert_eq!(hybrid.candidates.len(), 1);
+    assert!(hybrid.candidates[0].is_peer());
+
+    // Pre-existing stale route in `cfg.router` is auto-pruned during `sync_routes_with_router_for_plugins`,
+    // while an enabled plugin listed in `cfg.active_plugins` (e.g. PendingConfirmation / cross-device sync)
+    // is protected from accidental pruning.
+    cfg.active_plugins.push("provider-synced".into());
+    cfg.router
+        .routes
+        .push(zenpie_core::router::RouteGroupConfig {
+            name: "stale-mimo".into(),
+            candidates: vec![zenpie_core::router::RouteCandidateConfig {
+                plugin: Some("provider-mimo".into()),
+                provider: Some("mimo".into()),
+                model: "stale-mimo".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    cfg.router
+        .routes
+        .push(zenpie_core::router::RouteGroupConfig {
+            name: "synced-route".into(),
+            candidates: vec![zenpie_core::router::RouteCandidateConfig {
+                plugin: Some("provider-synced".into()),
+                provider: Some("synced".into()),
+                model: "synced-model".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    let (_, sync_pruned) = sync_routes_with_router_for_plugins(&mut cfg, None, &[], &active);
+    assert!(sync_pruned >= 1);
+    assert!(cfg.router.routes.iter().all(|r| r.name != "stale-mimo"));
+    assert!(cfg.router.routes.iter().any(|r| r.name == "synced-route"));
 }

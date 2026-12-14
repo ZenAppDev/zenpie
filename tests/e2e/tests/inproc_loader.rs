@@ -363,6 +363,7 @@ fn e2e_loader_005_trust_ledger_persistence_and_multi_reason_reconfirmation() {
             storage: true,
             agent_paths: Vec::new(),
             probe_binaries: Vec::new(),
+            local_import_paths: Vec::new(),
         }))
     );
 }

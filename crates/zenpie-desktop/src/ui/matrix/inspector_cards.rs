@@ -285,8 +285,13 @@ impl MatrixWorkbenchState {
                 _ => false,
             };
 
+        let oauth_needs_login = server
+            .oauth
+            .as_ref()
+            .is_some_and(|o| o.enabled && (!o.signed_in || o.dead));
         let existing_res = props.mcp_test_results.get(&server.id);
         let should_auto_probe = !is_stdio
+            && !oauth_needs_login
             && match existing_res {
                 None => !self.auto_tested_mcp_servers.contains_key(&server.id),
                 Some(res) => {
@@ -304,6 +309,10 @@ impl MatrixWorkbenchState {
                 id: server.id.clone(),
             });
         }
+
+        let mut open_oauth_login = false;
+        let mut trigger_oauth_logout = false;
+        let logout_busy = self.oauth_logout_call.is_some();
 
         tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
             ui.row()
@@ -335,7 +344,8 @@ impl MatrixWorkbenchState {
                             });
                         }
                         if ui.button("编辑连接").outline().clicked() {
-                            effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
+                            effects
+                                .push(MatrixSideEffect::OpenEditMcpServer(Box::new(server.clone())));
                         }
                         if confirming {
                             if ui.button("确认删除").danger().clicked() {
@@ -376,6 +386,16 @@ impl MatrixWorkbenchState {
                     dot(ui, p, st);
                     label(ui, type_scale::SUB, status_color(p, st), &msg).w_fill();
                 });
+                if !res.ok
+                    && !is_stdio
+                    && super::mcp_oauth_sheet::looks_like_oauth_401(res.message.as_deref())
+                {
+                    ui.row().w_fill().pt(2.0).children(|ui| {
+                        if ui.button("使用 OAuth 授权登录").primary().clicked() {
+                            open_oauth_login = true;
+                        }
+                    });
+                }
                 if res.ok {
                     if !res.tools.is_empty() {
                         render_mcp_tools_list(ui, p, &res.tools);
@@ -428,7 +448,9 @@ impl MatrixWorkbenchState {
                                 "当前没有自定义环境变量",
                             );
                             if ui.button("配置环境变量").outline().clicked() {
-                                effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
+                                effects.push(MatrixSideEffect::OpenEditMcpServer(Box::new(
+                                    server.clone(),
+                                )));
                             }
                         });
                 } else {
@@ -480,18 +502,26 @@ impl MatrixWorkbenchState {
                     }
                 }
             } else if server.auth_headers.is_empty() {
-                hairline_h(ui, p);
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "当前为免密钥连接");
-                        if ui.button("配置密钥").outline().clicked() {
-                            effects.push(MatrixSideEffect::OpenEditMcpServer(server.clone()));
-                        }
-                    });
+                if !server
+                    .oauth
+                    .as_ref()
+                    .is_some_and(|o| o.enabled || o.signed_in)
+                {
+                    hairline_h(ui, p);
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, "当前为免密钥连接");
+                            if ui.button("配置密钥").outline().clicked() {
+                                effects.push(MatrixSideEffect::OpenEditMcpServer(Box::new(
+                                    server.clone(),
+                                )));
+                            }
+                        });
+                }
             } else {
                 for hdr in &server.auth_headers {
                     hairline_h(ui, p);
@@ -545,7 +575,29 @@ impl MatrixWorkbenchState {
                     });
                 }
             }
+            if !is_stdio {
+                match super::mcp_oauth_sheet::render_inspector_oauth_section(
+                    ui,
+                    p,
+                    server,
+                    logout_busy,
+                ) {
+                    super::mcp_oauth_sheet::InspectorOAuthAction::StartLogin => {
+                        open_oauth_login = true;
+                    }
+                    super::mcp_oauth_sheet::InspectorOAuthAction::Logout => {
+                        trigger_oauth_logout = true;
+                    }
+                    super::mcp_oauth_sheet::InspectorOAuthAction::None => {}
+                }
+            }
         });
+
+        if open_oauth_login {
+            self.open_mcp_oauth_sheet(server.clone());
+        } else if trigger_oauth_logout {
+            self.dispatch_mcp_oauth_logout(&props.tx, server.id.clone());
+        }
 
         deleted_close
     }

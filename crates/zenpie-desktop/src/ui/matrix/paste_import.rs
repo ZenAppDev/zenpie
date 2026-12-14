@@ -99,6 +99,8 @@ pub(super) struct PasteImportState {
     pub(super) parsed_mcp_items: Vec<ParsedMcpServerItem>,
     pub(super) paste_secrets: Vec<MaskedSecretRow>,
     pub(super) manual_secrets: Vec<MaskedSecretRow>,
+    pub(super) oauth_client_secret: String,
+    pub(super) oauth_launch_server: Option<zenpie_api::McpServerInfo>,
     pub(super) selected_agents: BTreeSet<String>,
     pub(super) active_file: String,
     pub(super) busy: bool,
@@ -168,6 +170,8 @@ impl PasteImportState {
             parsed_mcp_items: Vec::new(),
             paste_secrets: Vec::new(),
             manual_secrets: Vec::new(),
+            oauth_client_secret: String::new(),
+            oauth_launch_server: None,
             selected_agents: BTreeSet::new(),
             active_file: "SKILL.md".into(),
             busy: false,
@@ -270,7 +274,18 @@ impl PasteImportState {
                     self.step = SheetStep::Done(msg);
                 }
                 Ok(Response::McpServerSaved(info)) => {
-                    self.step = SheetStep::Done(format!("已保存 MCPs「{}」", info.label));
+                    self.paste_secrets.clear();
+                    self.manual_secrets.clear();
+                    self.oauth_client_secret.clear();
+                    if info
+                        .oauth
+                        .as_ref()
+                        .is_some_and(|o| o.enabled && !o.signed_in)
+                    {
+                        self.oauth_launch_server = Some(info);
+                    } else {
+                        self.step = SheetStep::Done(format!("已保存 MCPs「{}」", info.label));
+                    }
                 }
                 Ok(_) => {}
                 Err(err) => self.error = Some(err),
@@ -384,6 +399,7 @@ impl PasteImportState {
                 env,
                 auth_headers,
                 agents: agents.clone(),
+                oauth: None,
             });
         }
 
@@ -436,31 +452,49 @@ impl PasteImportState {
                     .get("transport")
                     .and_then(Value::as_str)
                     .unwrap_or("http");
+                let auth_mode = values
+                    .get("auth_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("headers");
                 let target_kind = if transport == "stdio" {
                     "env"
                 } else {
                     "header"
                 };
                 let mut secrets = Vec::new();
-                for row in self.manual_secrets.iter().filter(|r| r.kind == target_kind) {
-                    let name = row.name.trim().to_string();
-                    let secret = if target_kind == "env" {
-                        row.secret.clone()
-                    } else {
-                        row.secret.trim().to_string()
-                    };
-                    if name.is_empty() || secret.is_empty() {
-                        self.error = Some("请补全名称与密钥/环境变量值，或移除空白行".into());
-                        return;
+                if transport != "stdio" && auth_mode == "oauth" {
+                    let cs = self.oauth_client_secret.trim();
+                    if !cs.is_empty() {
+                        secrets.push(PreparedMcpSecret {
+                            kind: "oauth_client_secret".into(),
+                            name: "oauth_client_secret".into(),
+                            bearer: false,
+                            secret: Some(cs.to_string()),
+                            existing_pool: None,
+                            has_existing_secret: false,
+                        });
                     }
-                    secrets.push(PreparedMcpSecret {
-                        kind: target_kind.to_string(),
-                        name,
-                        bearer: row.bearer,
-                        secret: Some(secret),
-                        existing_pool: None,
-                        has_existing_secret: false,
-                    });
+                } else if transport == "stdio" || auth_mode != "none" {
+                    for row in self.manual_secrets.iter().filter(|r| r.kind == target_kind) {
+                        let name = row.name.trim().to_string();
+                        let secret = if target_kind == "env" {
+                            row.secret.clone()
+                        } else {
+                            row.secret.trim().to_string()
+                        };
+                        if name.is_empty() || secret.is_empty() {
+                            self.error = Some("请补全名称与密钥/环境变量值，或移除空白行".into());
+                            return;
+                        }
+                        secrets.push(PreparedMcpSecret {
+                            kind: target_kind.to_string(),
+                            name,
+                            bearer: row.bearer,
+                            secret: Some(secret),
+                            existing_pool: None,
+                            has_existing_secret: false,
+                        });
+                    }
                 }
                 self.send_hub(
                     ui,
@@ -598,103 +632,118 @@ impl PasteImportState {
             if is_mcp {
                 let is_stdio =
                     self.manual_form.select.get("transport").map(String::as_str) == Some("stdio");
-                let target_kind = if is_stdio { "env" } else { "header" };
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            if is_stdio {
-                                "环境变量（选填，值加密保存）"
-                            } else {
-                                "访问密钥 / 请求头（选填）"
-                            },
-                        );
-                        ui.row().flex_wrap().gap(6.0).children(|ui| {
-                            if is_stdio {
-                                if ui.button("+ 环境变量").outline().clicked() {
-                                    self.manual_secrets.push(MaskedSecretRow {
-                                        item_index: 0,
-                                        server_label: String::new(),
-                                        kind: "env".into(),
-                                        name: "API_KEY".into(),
-                                        secret: String::new(),
-                                        bearer: false,
-                                    });
-                                }
-                            } else {
-                                if ui.button("+ Bearer 密钥").outline().clicked() {
-                                    self.manual_secrets.push(MaskedSecretRow {
-                                        item_index: 0,
-                                        server_label: String::new(),
-                                        kind: "header".into(),
-                                        name: "authorization".into(),
-                                        secret: String::new(),
-                                        bearer: true,
-                                    });
-                                }
-                                if ui.button("+ 自定义请求头").outline().clicked() {
-                                    self.manual_secrets.push(MaskedSecretRow {
-                                        item_index: 0,
-                                        server_label: String::new(),
-                                        kind: "header".into(),
-                                        name: "X-API-Key".into(),
-                                        secret: String::new(),
-                                        bearer: false,
-                                    });
-                                }
-                            }
-                        });
-                    });
-
-                let mut remove_idx = None;
-                for (idx, row) in self.manual_secrets.iter_mut().enumerate() {
-                    if row.kind != target_kind {
-                        continue;
-                    }
-                    ui.key(("man-sec", idx), |ui| {
-                        tonal_section(ui, p).p(10.0).gap(6.0).children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(8.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().min_w(140.0).children(|ui| {
-                                        ui.text_input(&mut row.name)
-                                            .placeholder(if is_stdio {
-                                                "环境变量名，例如 API_KEY"
-                                            } else {
-                                                "请求头名称"
-                                            })
-                                            .w_fill();
-                                    });
-                                    if !is_stdio {
-                                        ui.checkbox(&mut row.bearer, "Bearer");
-                                    }
-                                    if ui.button("移除").danger().clicked() {
-                                        remove_idx = Some(idx);
-                                    }
-                                });
-                            ui.text_input(&mut row.secret)
-                                .password()
-                                .revealable()
-                                .placeholder(if is_stdio {
-                                    "填写环境变量值（本地加密存储）"
+                let auth_mode = self
+                    .manual_form
+                    .select
+                    .get("auth_mode")
+                    .map(String::as_str)
+                    .unwrap_or("headers");
+                if !is_stdio && auth_mode == "oauth" {
+                    super::mcp_oauth_sheet::render_manual_oauth_secret_input(
+                        ui,
+                        p,
+                        &mut self.oauth_client_secret,
+                        self.busy,
+                    );
+                } else if is_stdio || auth_mode != "none" {
+                    let target_kind = if is_stdio { "env" } else { "header" };
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                if is_stdio {
+                                    "环境变量（选填，值加密保存）"
                                 } else {
-                                    "粘贴访问密钥（本地加密存储）"
-                                });
+                                    "访问密钥 / 请求头（选填）"
+                                },
+                            );
+                            ui.row().flex_wrap().gap(6.0).children(|ui| {
+                                if is_stdio {
+                                    if ui.button("+ 环境变量").outline().clicked() {
+                                        self.manual_secrets.push(MaskedSecretRow {
+                                            item_index: 0,
+                                            server_label: String::new(),
+                                            kind: "env".into(),
+                                            name: "API_KEY".into(),
+                                            secret: String::new(),
+                                            bearer: false,
+                                        });
+                                    }
+                                } else {
+                                    if ui.button("+ Bearer 密钥").outline().clicked() {
+                                        self.manual_secrets.push(MaskedSecretRow {
+                                            item_index: 0,
+                                            server_label: String::new(),
+                                            kind: "header".into(),
+                                            name: "authorization".into(),
+                                            secret: String::new(),
+                                            bearer: true,
+                                        });
+                                    }
+                                    if ui.button("+ 自定义请求头").outline().clicked() {
+                                        self.manual_secrets.push(MaskedSecretRow {
+                                            item_index: 0,
+                                            server_label: String::new(),
+                                            kind: "header".into(),
+                                            name: "X-API-Key".into(),
+                                            secret: String::new(),
+                                            bearer: false,
+                                        });
+                                    }
+                                }
+                            });
                         });
-                    });
-                }
-                if let Some(idx) = remove_idx {
-                    self.manual_secrets.remove(idx);
+
+                    let mut remove_idx = None;
+                    for (idx, row) in self.manual_secrets.iter_mut().enumerate() {
+                        if row.kind != target_kind {
+                            continue;
+                        }
+                        ui.key(("man-sec", idx), |ui| {
+                            tonal_section(ui, p).p(10.0).gap(6.0).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(8.0)
+                                    .children(|ui| {
+                                        ui.column().w_fill().min_w(140.0).children(|ui| {
+                                            ui.text_input(&mut row.name)
+                                                .placeholder(if is_stdio {
+                                                    "环境变量名，例如 API_KEY"
+                                                } else {
+                                                    "请求头名称"
+                                                })
+                                                .w_fill();
+                                        });
+                                        if !is_stdio {
+                                            ui.checkbox(&mut row.bearer, "Bearer");
+                                        }
+                                        if ui.button("移除").danger().clicked() {
+                                            remove_idx = Some(idx);
+                                        }
+                                    });
+                                ui.text_input(&mut row.secret)
+                                    .password()
+                                    .revealable()
+                                    .placeholder(if is_stdio {
+                                        "填写环境变量值（本地加密存储）"
+                                    } else {
+                                        "粘贴访问密钥（本地加密存储）"
+                                    });
+                            });
+                        });
+                    }
+                    if let Some(idx) = remove_idx {
+                        self.manual_secrets.remove(idx);
+                    }
                 }
             }
 
@@ -873,8 +922,16 @@ impl MatrixWorkbenchState {
         }
 
         let mut follow_up_req: Option<Request> = None;
+        let mut oauth_launch: Option<zenpie_api::McpServerInfo> = None;
         if let Some(sheet) = &mut self.paste_sheet {
             follow_up_req = sheet.poll_stream();
+            oauth_launch = sheet.oauth_launch_server.take();
+        }
+        if let Some(srv) = oauth_launch {
+            self.paste_sheet = None;
+            self.jump_to_assigned_entry(ui, Capability::Mcp, srv.id.clone());
+            self.open_mcp_oauth_sheet(srv);
+            return;
         }
         if let Some(req) = follow_up_req
             && let Some(sheet) = &mut self.paste_sheet

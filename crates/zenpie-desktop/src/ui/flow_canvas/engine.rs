@@ -10,6 +10,14 @@ use super::{
     COMPLETION_EXIT_SECS, HUB_RIPPLE_SECS, LIVE_PULSE_CYCLE_SECS, MAX_CONCURRENT_FLIGHTS,
     ease_in_out_cubic, ease_out_cubic,
 };
+use crate::ui::state::usage_state::{TerminalFlight, clean_mcp_tool_name, is_mcp_noise_inflight};
+
+/// Defensive upper bound for any single active flight (15 minutes) so orphaned entries cannot linger forever.
+const MAX_ACTIVE_FLIGHT_AGE_MS: u64 = 15 * 60 * 1_000;
+/// Maximum age (ms) for a fast-completing terminal flight to still spawn an exiting visual pulse.
+const FAST_TERMINAL_PULSE_WINDOW_MS: u64 = 2_000;
+/// Bounded ring of terminal request IDs already processed by `FlowEngine`.
+const SEEN_TERMINAL_CAP: usize = 128;
 
 /// Direction of a traveling signal pulse along a cubic Bezier conduit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +181,8 @@ impl FlowFlight {
                 .filter(|s| !s.is_empty())
             {
                 Some(tool) => {
-                    let short = short_model_label(tool).unwrap_or_else(|| tool.to_string());
+                    let cleaned = clean_mcp_tool_name(tool).unwrap_or_else(|| tool.to_string());
+                    let short = short_model_label(&cleaned).unwrap_or(cleaned);
                     format!("调用 {short}")
                 }
                 None => "调用工具".into(),
@@ -244,11 +253,50 @@ fn inflight_provider_key(f: &InFlightRequest) -> String {
     canonical_provider_key(raw)
 }
 
+fn is_stale_inflight(item: &InFlightRequest, now_unix_ms: u64) -> bool {
+    item.started_at_ms > 0
+        && now_unix_ms.saturating_sub(item.started_at_ms) > MAX_ACTIVE_FLIGHT_AGE_MS
+}
+
+fn clean_flight_target_label(item: &InFlightRequest) -> String {
+    if item.kind == "mcp" {
+        return item
+            .active_tool
+            .as_deref()
+            .and_then(clean_mcp_tool_name)
+            .or_else(|| item.model.as_deref().and_then(clean_mcp_tool_name))
+            .and_then(|clean| short_model_label(&clean))
+            .unwrap_or_default();
+    }
+    item.model
+        .as_deref()
+        .and_then(short_model_label)
+        .or_else(|| {
+            item.active_tool
+                .as_deref()
+                .and_then(clean_mcp_tool_name)
+                .and_then(|clean| short_model_label(&clean))
+        })
+        .unwrap_or_default()
+}
+
+fn clean_flight_active_tool(item: &InFlightRequest) -> Option<String> {
+    if item.kind == "mcp" {
+        item.active_tool
+            .as_deref()
+            .and_then(clean_mcp_tool_name)
+            .or_else(|| item.model.as_deref().and_then(clean_mcp_tool_name))
+    } else {
+        item.active_tool.clone()
+    }
+}
+
 /// Pure deterministic real-time `RequestPhase` state machine.
 #[derive(Debug, Default)]
 pub(crate) struct FlowEngine {
     flights: Vec<FlowFlight>,
     ripples: Vec<HubRipple>,
+    seen_terminal_ids: VecDeque<String>,
     halo_angle_deg: f32,
     last_tick_secs: Option<f64>,
 }
@@ -258,28 +306,55 @@ impl FlowEngine {
         Self::default()
     }
 
+    fn record_seen_terminal(&mut self, request_id: &str) {
+        if request_id.is_empty() || self.seen_terminal_ids.iter().any(|id| id == request_id) {
+            return;
+        }
+        self.seen_terminal_ids.push_back(request_id.to_string());
+        while self.seen_terminal_ids.len() > SEEN_TERMINAL_CAP {
+            self.seen_terminal_ids.pop_front();
+        }
+    }
+
     /// Synchronize live flights against the current in-flight snapshot and recent terminal events.
     pub(crate) fn sync_inflight(
         &mut self,
         inflight: &[InFlightRequest],
-        recent_terminal: &VecDeque<(String, bool)>,
+        recent_terminal: &VecDeque<TerminalFlight>,
         now_secs: f64,
         now_unix_ms: u64,
     ) {
-        // 1. Mark previously active flights that disappeared from `inflight` as exiting (0.8s fade).
+        // 1. Mark previously active flights that disappeared from `inflight` (or turned stale) as exiting (0.8s fade).
+        let mut newly_finished: Vec<String> = Vec::new();
         for existing in &mut self.flights {
             if existing.completed_at.is_some() {
                 continue;
             }
-            let still_running = inflight
-                .iter()
-                .any(|f| f.request_id == existing.request_id && !f.phase.is_terminal());
+            let still_running = inflight.iter().any(|f| {
+                f.request_id == existing.request_id
+                    && !f.phase.is_terminal()
+                    && !is_mcp_noise_inflight(f)
+                    && !is_stale_inflight(f, now_unix_ms)
+            });
             if !still_running {
-                let failed = recent_terminal
+                let term = recent_terminal
                     .iter()
                     .rev()
-                    .find(|(id, _)| id == &existing.request_id)
-                    .is_some_and(|(_, err)| *err);
+                    .find(|t| t.req.request_id == existing.request_id);
+                let failed = term.is_some_and(|t| t.is_error);
+                if let Some(t) = term {
+                    let pkey = inflight_provider_key(&t.req);
+                    if existing.provider_key == "upstream" && !pkey.is_empty() && pkey != "upstream"
+                    {
+                        existing.provider_key = pkey;
+                    }
+                    if existing.model_label.is_empty() {
+                        let label = clean_flight_target_label(&t.req);
+                        if !label.is_empty() {
+                            existing.model_label = label;
+                        }
+                    }
+                }
                 existing.is_error = failed;
                 existing.phase = if failed {
                     RequestPhase::Failed
@@ -287,6 +362,7 @@ impl FlowEngine {
                     RequestPhase::Completed
                 };
                 existing.completed_at = Some(now_secs);
+                newly_finished.push(existing.request_id.clone());
                 if failed {
                     self.ripples.push(HubRipple {
                         spawned_at: now_secs,
@@ -295,19 +371,27 @@ impl FlowEngine {
                 }
             }
         }
+        for id in newly_finished {
+            self.record_seen_terminal(&id);
+        }
 
         // 2. Upsert active in-flight requests.
         for item in inflight {
-            if item.request_id.is_empty() || item.phase.is_terminal() {
+            if item.request_id.trim().is_empty()
+                || item.phase.is_terminal()
+                || is_mcp_noise_inflight(item)
+                || is_stale_inflight(item, now_unix_ms)
+                || self
+                    .seen_terminal_ids
+                    .iter()
+                    .any(|id| id == &item.request_id)
+            {
                 continue;
             }
             let agent_key = canonical_agent_key(item.agent.as_deref().unwrap_or_default());
             let provider_key = inflight_provider_key(item);
-            let model_label = item
-                .model
-                .as_deref()
-                .and_then(short_model_label)
-                .unwrap_or_default();
+            let model_label = clean_flight_target_label(item);
+            let active_tool = clean_flight_active_tool(item);
             let phase_age_secs = if item.phase_since_ms > 0 {
                 now_unix_ms.saturating_sub(item.phase_since_ms) as f64 / 1000.0
             } else {
@@ -327,14 +411,18 @@ impl FlowEngine {
                 if !model_label.is_empty() {
                     existing.model_label = model_label;
                 }
-                existing.phase = item.phase;
-                existing.active_tool = item.active_tool.clone();
-                existing.output_tokens_est = item.output_tokens_est;
+                let regressed_to_routing =
+                    existing.phase != RequestPhase::Routing && item.phase == RequestPhase::Routing;
+                if !regressed_to_routing {
+                    existing.phase = item.phase;
+                    existing.active_tool = active_tool;
+                    existing.output_tokens_est = item.output_tokens_est;
+                }
                 existing.is_error = false;
                 existing.completed_at = None;
-                if prev_phase != item.phase {
+                if prev_phase != existing.phase {
                     existing.phase_since_secs = (now_secs - phase_age_secs).max(0.0);
-                    if item.phase == RequestPhase::Answering {
+                    if existing.phase == RequestPhase::Answering {
                         self.ripples.push(HubRipple {
                             spawned_at: now_secs,
                             kind: RippleKind::Return,
@@ -353,7 +441,7 @@ impl FlowEngine {
                     provider_key,
                     model_label,
                     phase: item.phase,
-                    active_tool: item.active_tool.clone(),
+                    active_tool,
                     output_tokens_est: item.output_tokens_est,
                     is_error: false,
                     spawned_at: (now_secs - spawned_age).max(0.0),
@@ -369,6 +457,64 @@ impl FlowEngine {
                     },
                 });
             }
+        }
+
+        // 3. Surface fast-completing requests (e.g. 15ms MCP tool calls) that arrived and finished
+        // between two animation frames as a crisp 0.8s exiting pulse, then settle back to Idle.
+        for term in recent_terminal {
+            let req = &term.req;
+            if req.request_id.trim().is_empty()
+                || self
+                    .seen_terminal_ids
+                    .iter()
+                    .any(|id| id == &req.request_id)
+            {
+                continue;
+            }
+            if self.flights.iter().any(|f| f.request_id == req.request_id) {
+                self.record_seen_terminal(&req.request_id);
+                continue;
+            }
+            self.record_seen_terminal(&req.request_id);
+            if is_mcp_noise_inflight(req) {
+                continue;
+            }
+            if term.recorded_at_ms > 0
+                && now_unix_ms.saturating_sub(term.recorded_at_ms) > FAST_TERMINAL_PULSE_WINDOW_MS
+            {
+                continue;
+            }
+            let agent_key = canonical_agent_key(req.agent.as_deref().unwrap_or_default());
+            let provider_key = inflight_provider_key(req);
+            let model_label = clean_flight_target_label(req);
+            let active_tool = clean_flight_active_tool(req);
+            self.flights.push(FlowFlight {
+                request_id: req.request_id.clone(),
+                agent_key,
+                provider_key,
+                model_label,
+                phase: if term.is_error {
+                    RequestPhase::Failed
+                } else {
+                    RequestPhase::Completed
+                },
+                active_tool,
+                output_tokens_est: req.output_tokens_est,
+                is_error: term.is_error,
+                spawned_at: now_secs,
+                phase_since_secs: now_secs,
+                completed_at: Some(now_secs),
+            });
+            self.ripples.push(HubRipple {
+                spawned_at: now_secs,
+                kind: if term.is_error {
+                    RippleKind::Error
+                } else if req.kind == "mcp" {
+                    RippleKind::Outbound
+                } else {
+                    RippleKind::Return
+                },
+            });
         }
 
         if self.flights.len() > MAX_CONCURRENT_FLIGHTS {

@@ -9,21 +9,21 @@ use zenpie_api::{
 
 use super::agent_autosync::{AutoResyncScope, select_auto_resync_candidates};
 use super::commands::{
-    PostInstallActivationPlan, ProviderInstallAction, classify_installed_provider,
-    hub_model_refresh_target, plan_post_install_activation,
+    PostInstallActivationPlan, hub_model_refresh_target, plan_post_install_activation,
+    plugin_model_refresh_target,
 };
 use super::models::synthesize_detailed_models;
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
 
 #[test]
-fn provider_install_classification_and_new_provider_default_models_enable_work() {
-    let make_row = |id: &str, slot: &str, active: bool, enabled: bool| InstalledPluginRow {
+fn plugin_model_refresh_target_scopes_provider_and_tools_slots_and_skips_inactive() {
+    let make_row = |id: &str, slots: &[&str], active: bool, enabled: bool| InstalledPluginRow {
         id: id.into(),
         name: id.into(),
         version: "1.0.0".into(),
         kind: "wasm".into(),
-        slots: vec![slot.into()],
+        slots: slots.iter().map(|s| (*s).into()).collect(),
         host: PluginHost::Gateway,
         source: "official".into(),
         enabled,
@@ -38,9 +38,13 @@ fn provider_install_classification_and_new_provider_default_models_enable_work()
     };
     let local = LocalPluginsSnapshot {
         installed: vec![
-            make_row("provider-mimo", "provider", false, false),
-            make_row("provider-glm", "provider", true, true),
-            make_row("agent-pi", "agent", false, false),
+            make_row("provider-disabled", &["provider"], false, false),
+            make_row("provider-glm", &["provider"], true, true),
+            make_row("provider-openai", &["provider"], true, true),
+            make_row("tools-catalog", &["tools"], true, true),
+            make_row("tools-disabled", &["tools"], false, false),
+            make_row("agent-pi", &["agent"], true, true),
+            make_row("observer-usage", &["observer"], true, true),
         ],
         exclusive_slots: Vec::new(),
         update_count: 0,
@@ -48,17 +52,43 @@ fn provider_install_classification_and_new_provider_default_models_enable_work()
         descriptions: BTreeMap::new(),
         icons: BTreeMap::new(),
     };
+
+    // Single active provider plugin -> scoped to that plugin_id.
     assert_eq!(
-        classify_installed_provider(&local, "provider-mimo"),
-        ProviderInstallAction::NeedsEnable
+        plugin_model_refresh_target(&local, &["provider-glm"]),
+        Some((Some("provider-glm".into()), None))
+    );
+    // Duplicate IDs or mixed with non-provider/non-tools plugins stay tightly scoped.
+    assert_eq!(
+        plugin_model_refresh_target(&local, &["provider-glm", "provider-glm", "observer-usage"]),
+        Some((Some("provider-glm".into()), None))
+    );
+    // Inactive / disabled provider or tools plugins never trigger a refresh.
+    assert_eq!(
+        plugin_model_refresh_target(&local, &["provider-disabled"]),
+        None
     );
     assert_eq!(
-        classify_installed_provider(&local, "provider-glm"),
-        ProviderInstallAction::AlreadyEnabled
+        plugin_model_refresh_target(&local, &["tools-disabled"]),
+        None
     );
     assert_eq!(
-        classify_installed_provider(&local, "agent-pi"),
-        ProviderInstallAction::NotProvider
+        plugin_model_refresh_target(&local, &["agent-pi", "observer-usage"]),
+        None
+    );
+    // Active tools plugin (alone or combined with a provider plugin) refreshes all configured providers.
+    assert_eq!(
+        plugin_model_refresh_target(&local, &["tools-catalog"]),
+        Some((None, None))
+    );
+    assert_eq!(
+        plugin_model_refresh_target(&local, &["provider-glm", "tools-catalog"]),
+        Some((None, None))
+    );
+    // Multiple distinct active provider plugins refresh all configured providers in one call.
+    assert_eq!(
+        plugin_model_refresh_target(&local, &["provider-glm", "provider-openai"]),
+        Some((None, None))
     );
 
     // Custom-std endpoint save triggers model refresh without forcing mode="all".
@@ -72,6 +102,53 @@ fn provider_install_classification_and_new_provider_default_models_enable_work()
     assert_eq!(
         hub_model_refresh_target(&std_req),
         Some((Some("provider-std".into()), Some("ollama-lan".into())))
+    );
+
+    // Local import & host-grant login requests also trigger model refresh and models auto-resync.
+    let finish_req = zenpie_api::ProviderFinishRequest {
+        auth_id: "auth-local".into(),
+        input: String::new(),
+        label: String::new(),
+    };
+    let local_import_req = crate::hub::Request::ProviderFinishLocalImport {
+        plugin: "provider-demo".into(),
+        provider: "demo-oauth".into(),
+        req: finish_req.clone(),
+        source: crate::local_import::ProbedLocalSource {
+            id: "cli".into(),
+            label: "CLI".into(),
+            description: None,
+            kind: crate::local_import::LocalSourceKind::JsonFile {
+                companion_from_field: None,
+            },
+            declared_path: "$HOME/.demo/creds.json".into(),
+            allowed_paths: vec!["$HOME/.demo/creds.json".into()],
+            detected_path: None,
+            fallback_display_path: None,
+        },
+    };
+    assert_eq!(
+        hub_model_refresh_target(&local_import_req),
+        Some((Some("provider-demo".into()), Some("demo-oauth".into())))
+    );
+    assert_eq!(
+        AutoResyncScope::for_hub_request(&local_import_req),
+        Some(AutoResyncScope::models())
+    );
+
+    let grant_finish_req = crate::hub::Request::GrantProviderHostAndFinish {
+        plugin: "provider-demo".into(),
+        provider: "demo-sso".into(),
+        req: finish_req,
+        host: "idp.example.com".into(),
+    };
+    assert_eq!(
+        hub_model_refresh_target(&grant_finish_req),
+        Some((Some("provider-demo".into()), Some("demo-sso".into())))
+    );
+    assert_eq!(
+        AutoResyncScope::for_hub_request(&grant_finish_req),
+        Some(AutoResyncScope::models())
     );
 }
 
@@ -325,4 +402,128 @@ fn synthesize_detailed_models_clamps_output_to_effective_context_and_keeps_real_
             output: Some(64_000),
         })
     );
+}
+
+#[test]
+fn models_fresh_throttle_and_periodic_ota_check_gates_work() {
+    use std::time::{Duration, Instant};
+
+    use zenpie_x::ota::{AssetFamily, PendingManifest, PreparedUpdate, ReleaseOffer, UpdateState};
+
+    use super::plugin_sync::{MODEL_FRESH_THROTTLE, should_ensure_models_fresh};
+    use super::worker::{
+        PERIODIC_OTA_CHECK_INTERVAL, PERIODIC_PLUGIN_SYNC_INTERVAL, should_run_periodic_ota_check,
+    };
+
+    assert_eq!(MODEL_FRESH_THROTTLE, Duration::from_secs(30));
+    assert_eq!(PERIODIC_OTA_CHECK_INTERVAL, Duration::from_secs(3600));
+    assert_eq!(PERIODIC_PLUGIN_SYNC_INTERVAL, Duration::from_secs(1800));
+
+    let t0 = Instant::now();
+    assert!(should_ensure_models_fresh(None, t0, MODEL_FRESH_THROTTLE));
+    assert!(!should_ensure_models_fresh(
+        Some(t0),
+        t0 + Duration::from_secs(10),
+        MODEL_FRESH_THROTTLE
+    ));
+    assert!(!should_ensure_models_fresh(
+        Some(t0),
+        t0 + Duration::from_secs(29),
+        MODEL_FRESH_THROTTLE
+    ));
+    assert!(should_ensure_models_fresh(
+        Some(t0),
+        t0 + Duration::from_secs(30),
+        MODEL_FRESH_THROTTLE
+    ));
+
+    let offer = ReleaseOffer {
+        version: "0.0.8".into(),
+        tag: "v0.0.8".into(),
+        asset_name: "zenpie-v0.0.8.zip".into(),
+        download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.8/zenpie.zip"
+            .into(),
+        checksum_url:
+            "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.8/zenpie.zip.sha256".into(),
+        notes_url: None,
+        is_zip: true,
+        is_prerelease: false,
+    };
+    let prepared = PreparedUpdate {
+        version: "0.0.8".into(),
+        manifest_path: std::path::PathBuf::from("staged/manifest.json"),
+        manifest: PendingManifest {
+            version: "0.0.8".into(),
+            family: AssetFamily::Zenpie,
+            entries: Vec::new(),
+            relaunch_target: None,
+            relaunch_args: Vec::new(),
+        },
+    };
+
+    // Allowed states when auto_check is enabled and not disabled or manually checking.
+    assert!(should_run_periodic_ota_check(
+        false,
+        true,
+        false,
+        &UpdateState::Idle
+    ));
+    assert!(should_run_periodic_ota_check(
+        false,
+        true,
+        false,
+        &UpdateState::UpToDate
+    ));
+    assert!(should_run_periodic_ota_check(
+        false,
+        true,
+        false,
+        &UpdateState::Available(offer)
+    ));
+    assert!(should_run_periodic_ota_check(
+        false,
+        true,
+        false,
+        &UpdateState::Failed("network".into())
+    ));
+
+    // Blocked when disabled, auto_check off, manual check in flight, or active/staged update.
+    assert!(!should_run_periodic_ota_check(
+        true,
+        true,
+        false,
+        &UpdateState::Idle
+    ));
+    assert!(!should_run_periodic_ota_check(
+        false,
+        false,
+        false,
+        &UpdateState::Idle
+    ));
+    assert!(!should_run_periodic_ota_check(
+        false,
+        true,
+        true,
+        &UpdateState::Idle
+    ));
+    assert!(!should_run_periodic_ota_check(
+        false,
+        true,
+        false,
+        &UpdateState::Checking
+    ));
+    assert!(!should_run_periodic_ota_check(
+        false,
+        true,
+        false,
+        &UpdateState::Downloading {
+            version: "0.0.8".into(),
+        }
+    ));
+    assert!(!should_run_periodic_ota_check(
+        false,
+        true,
+        false,
+        &UpdateState::Ready(prepared)
+    ));
 }

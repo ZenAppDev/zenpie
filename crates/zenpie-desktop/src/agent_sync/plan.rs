@@ -27,8 +27,9 @@ use super::inspect::{
 };
 use super::keys::{AgentKeyStore, ensure_agent_api_key};
 use super::models::{
-    apply_agent_default_model, build_agent_model_details, merge_live_or_fallback_models,
-    reconcile_effort_for_model, resolve_sync_reasoning_effort,
+    apply_agent_default_model, build_agent_model_details,
+    merge_live_or_fallback_models_with_plugins, reconcile_effort_for_model,
+    resolve_sync_reasoning_effort,
 };
 use super::protocols::{
     collect_known_pure_passthrough_ids, filter_chat_live_models,
@@ -410,7 +411,18 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
     let (models, model_details, effective_effort) = if policy.sync_models {
         let router_settings = load_router_settings(admin, cached_plugins.as_deref()).await;
         let provider_models = admin.provider_models().await.ok();
+        let keypools = admin.keypools().await.ok();
         let model_policy = admin.model_policy().await.ok();
+        let active_provider_plugins: Option<BTreeSet<String>> =
+            cached_plugins.as_deref().map(|list| {
+                list.iter()
+                    .filter(|p| {
+                        matches!(p.state, PluginState::Active { .. })
+                            && p.slots.iter().any(|s| s.slot == "provider")
+                    })
+                    .map(|p| p.id.clone())
+                    .collect()
+            });
         let live_detailed_res = match api_key.as_deref() {
             Some(key) => admin
                 .inference_models_detailed(inference_url, key)
@@ -435,11 +447,18 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
         let live_ids: Option<Vec<String>> = filtered_live_detailed
             .as_ref()
             .map(|items| items.iter().map(|m| m.id.clone()).collect());
-        let merged = merge_live_or_fallback_models(
+        let merged = merge_live_or_fallback_models_with_plugins(
             live_ids.as_deref(),
             router_settings.as_ref(),
             provider_models.as_ref(),
+            keypools.as_deref(),
+            active_provider_plugins.as_ref(),
         );
+        let has_authoritative_catalog = live_ids.is_some()
+            || provider_models
+                .as_ref()
+                .is_some_and(|pm| !pm.providers.is_empty())
+            || active_provider_plugins.is_some();
         let preferred_default: Option<String> = policy
             .default_model
             .as_deref()
@@ -450,17 +469,40 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
                     && !live_passthrough_ids.contains(*trimmed)
             })
             .and_then(|trimmed| {
-                if router_settings.is_some() || merged.iter().any(|m| m == trimmed) {
+                if merged.iter().any(|m| m == trimmed) {
                     return Some(trimmed.to_string());
                 }
-                if trimmed.contains('/') {
-                    return Some(trimmed.to_string());
-                }
-                // Without an active Slot::Router plugin, never inject a bare model name that
-                // would fail with 503 router_plugin_required; map to a matching `{provider}/{model}`
-                // if present in the direct catalog.
                 let suffix = format!("/{trimmed}");
-                merged.iter().find(|m| m.ends_with(&suffix)).cloned()
+                if let Some(qualified) = merged.iter().find(|m| m.ends_with(&suffix)) {
+                    return Some(qualified.clone());
+                }
+                if !has_authoritative_catalog {
+                    if router_settings.is_some() || trimmed.contains('/') {
+                        return Some(trimmed.to_string());
+                    }
+                    return None;
+                }
+                // Drop stale pinned `default_model` values from uninstalled/disabled providers
+                // instead of resurrecting an unlabeled broken model in agent configs.
+                if let Some((prefix, _)) = trimmed.split_once('/') {
+                    let active_direct_provider = provider_models.as_ref().is_some_and(|pm| {
+                        pm.providers.iter().any(|e| {
+                            e.provider_id == prefix
+                                && active_provider_plugins
+                                    .as_ref()
+                                    .is_none_or(|a| a.contains(&e.plugin_id))
+                                && super::is_provider_entry_configured(e, keypools.as_deref())
+                        })
+                    });
+                    let active_peer = filtered_live_detailed.as_ref().is_some_and(|items| {
+                        let peer_owner = format!("peer:{prefix}");
+                        items.iter().any(|m| m.owned_by == peer_owner)
+                    });
+                    if active_direct_provider || active_peer {
+                        return Some(trimmed.to_string());
+                    }
+                }
+                None
             });
         let ordered = apply_agent_default_model(merged, preferred_default.as_deref());
         let live_detailed = filtered_live_detailed.unwrap_or_default();

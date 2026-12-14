@@ -119,6 +119,8 @@ pub struct McpCuratedEntryMeta {
     #[serde(default)]
     pub optional_key_available: bool,
     #[serde(default)]
+    pub oauth_supported: bool,
+    #[serde(default)]
     pub auth_badge: String,
     #[serde(default)]
     pub auth_pill_label: String,

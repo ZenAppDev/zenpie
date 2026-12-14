@@ -760,3 +760,311 @@ async fn failed_bind_cleans_up_running_json_and_ipc_without_false_crash_history(
     gw.shutdown();
     gw.wait().await;
 }
+
+#[tokio::test]
+async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_protection() {
+    use serde_json::{Value, json};
+    use zenpie_api::{
+        ADMIN_HEADER, NewKeyRequest, NewKeyResponse, PluginState, ProviderModelItem, paths,
+    };
+    use zenpie_core::router::RouterConfig;
+    use zenpie_host::Slot;
+    use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
+
+    struct ListModelsRouter(Arc<Shared>);
+    impl SlotHandler for ListModelsRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+            let items: Vec<Value> = self
+                .0
+                .config()
+                .router
+                .routes
+                .iter()
+                .map(|r| json!({"id": r.name}))
+                .collect();
+            let bytes = serde_json::to_vec(&Value::Array(items)).unwrap_or_default();
+            Box::pin(async move { Ok(bytes) })
+        }
+    }
+
+    let write_provider = |plugins_dir: &std::path::Path, id: &str, ver: &str| {
+        let pdir = plugins_dir.join(id);
+        std::fs::create_dir_all(&pdir).expect("mkdir plugin");
+        let toml = format!(
+            "schema_version = 1\nid = \"{id}\"\nname = \"{id}\"\nversion = \"{ver}\"\n\
+             abi_version = \"1.0\"\nkind = \"declarative\"\nactivation = \"lazy\"\n\
+             repository = \"https://github.com/example/{id}\"\ndescription = \"test\"\n\
+             [[modules]]\nslot = \"provider\"\nname = \"default\"\ncardinality = \"multi\"\n"
+        );
+        std::fs::write(pdir.join("plugin.toml"), toml).expect("write manifest");
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(tmp.path());
+    dirs.ensure().expect("ensure dirs");
+    write_provider(&dirs.plugins(), "provider-alpha", "1.0.0");
+    write_provider(&dirs.plugins(), "provider-beta", "1.0.0");
+    write_provider(&dirs.plugins(), "provider-pending", "1.0.0");
+
+    let mut opts = GatewayOptions::local(dirs.clone());
+    opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    opts.http_policy = HttpPolicy::permissive_for_tests();
+    opts.bootstrap_admin_key = Some("zpa_test_plugin_evict".into());
+    opts.ipc = false;
+    let gw = start(opts).await.expect("start gw");
+    let s = &gw.shared;
+
+    // Confirm & enable alpha and beta; enable pending WITHOUT confirming (stays PendingConfirmation).
+    for pid in ["provider-alpha", "provider-beta"] {
+        let sha = s
+            .plugin_infos()
+            .into_iter()
+            .find(|p| p.id == pid)
+            .and_then(|p| p.sha256)
+            .expect("sha");
+        s.confirm_plugin(pid, &sha).await.expect("confirm");
+        s.set_enabled(pid, true).await.expect("enable");
+    }
+    s.set_enabled("provider-pending", true)
+        .await
+        .expect("enable pending");
+    assert!(matches!(
+        s.plugin_infos()
+            .into_iter()
+            .find(|p| p.id == "provider-pending")
+            .expect("pending")
+            .state,
+        PluginState::PendingConfirmation { .. }
+    ));
+
+    s.bus
+        .activate(
+            Slot::Router,
+            "mock-router",
+            Arc::new(ListModelsRouter(Arc::clone(s))),
+        )
+        .expect("activate router");
+
+    let seed = |shared: &Arc<Shared>| {
+        shared
+            .mutate_config("test.seed_providers", |cfg| {
+                if !cfg.active_plugins.iter().any(|p| p == "provider-synced") {
+                    cfg.active_plugins.push("provider-synced".into());
+                }
+                for (plugin, pool) in [
+                    ("provider-alpha", "alpha"),
+                    ("provider-beta", "beta"),
+                    ("provider-pending", "pending"),
+                ] {
+                    if !provider_models::has_configured_key(cfg, plugin, pool) {
+                        let nk = zenpie_core::config::NewPoolKey {
+                            label: pool,
+                            secret: "sk-test",
+                            weight: 1,
+                            priority: 0,
+                        };
+                        cfg.add_pool_key(&shared.key, plugin, pool, nk)
+                            .expect("key");
+                    }
+                }
+                cfg.router = RouterConfig::from_legacy_value(&json!({
+                    "default_route": "alpha-pro",
+                    "routes": [
+                        {"name": "alpha-pro", "candidates": [{"plugin": "provider-alpha", "provider": "alpha", "pool": "alpha", "model": "alpha-pro"}]},
+                        {"name": "shared-chat", "candidates": [
+                            {"plugin": "provider-alpha", "provider": "alpha", "pool": "alpha", "model": "alpha-pro"},
+                            {"plugin": "provider-beta", "provider": "beta", "pool": "beta", "model": "beta-sonnet"}
+                        ]},
+                        {"name": "beta-sonnet", "candidates": [{"plugin": "provider-beta", "provider": "beta", "pool": "beta", "model": "beta-sonnet"}]},
+                        {"name": "pending-pro", "candidates": [{"plugin": "provider-pending", "provider": "pending", "pool": "pending", "model": "pending-pro"}]},
+                        {"name": "synced-pro", "candidates": [{"plugin": "provider-synced", "provider": "synced", "pool": "synced", "model": "synced-pro"}]}
+                    ]
+                }));
+                Ok(())
+            })
+            .expect("seed cfg");
+        for (plugin, prov, label, mid) in [
+            ("provider-alpha", "alpha", "Alpha", "alpha-pro"),
+            ("provider-beta", "beta", "Beta", "beta-sonnet"),
+            ("provider-pending", "pending", "Pending", "pending-pro"),
+        ] {
+            let meta = provider_models::ProviderMeta {
+                plugin_id: plugin,
+                provider_id: prov,
+                label,
+                pool: prov,
+                protocols: &["openai".into()],
+            };
+            let item = ProviderModelItem {
+                id: mid.into(),
+                name: mid.into(),
+                protocols: vec!["openai".into()],
+                ..Default::default()
+            };
+            shared
+                .provider_models
+                .record_result(meta, Ok(vec![item]), 5, 1_700_000_000);
+        }
+    };
+    let drain_events = |rx: &mut tokio::sync::broadcast::Receiver<zenpie_api::Event>| {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|ev| ev.event)
+            .collect::<Vec<_>>()
+    };
+
+    let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+        no_proxy: true,
+        ..Default::default()
+    })
+    .expect("http");
+    let api_key: NewKeyResponse = read_json(
+        with_json(
+            client
+                .post(format!("http://{}{}", gw.admin_addr, paths::API_KEYS))
+                .header(ADMIN_HEADER, "zpa_test_plugin_evict"),
+            &NewKeyRequest {
+                label: "evict-check".into(),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("api key"),
+    )
+    .await;
+
+    // 1. Disabling provider-alpha evicts cache, prunes alpha routes, clears default_route,
+    //    emits SSE, AND preserves enabled-but-PendingConfirmation + cross-device-synced routes/cache!
+    seed(s);
+    let mut rx = s.events.subscribe();
+    s.set_enabled("provider-alpha", false)
+        .await
+        .expect("disable");
+    let seen = drain_events(&mut rx);
+    assert!(seen.iter().any(|e| e == "provider.models_updated"));
+    assert!(seen.iter().any(|e| e == "router.changed"));
+    let p1 = s.provider_models.snapshot(1_700_000_001).providers;
+    assert!(p1.iter().all(|p| p.plugin_id != "provider-alpha"));
+    assert!(
+        p1.iter().any(|p| p.plugin_id == "provider-pending"),
+        "enabled PendingConfirmation provider cache must be preserved on disk"
+    );
+    let cfg_after = s.config();
+    assert_eq!(cfg_after.router.default_route, None);
+    let names: Vec<_> = cfg_after
+        .router
+        .routes
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["shared-chat", "beta-sonnet", "pending-pro", "synced-pro"]
+    );
+    assert_eq!(cfg_after.router.routes[0].candidates.len(), 1);
+    assert_eq!(
+        cfg_after.router.routes[0].candidates[0].plugin.as_deref(),
+        Some("provider-beta")
+    );
+
+    // 2. Runtime `/v1/models` hides disabled AND PendingConfirmation/uninstalled plugins while
+    //    their persisted routes remain safe on disk!
+    let v1_models: Value = read_json(
+        client
+            .get(format!("http://{}/v1/models", gw.inference_addr))
+            .header("authorization", format!("Bearer {}", api_key.secret))
+            .send()
+            .await
+            .expect("/v1/models"),
+    )
+    .await;
+    let ids: Vec<_> = v1_models["data"]
+        .as_array()
+        .expect("data")
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(!ids.contains(&"alpha-pro"));
+    assert!(!ids.contains(&"pending-pro"));
+    assert!(!ids.contains(&"synced-pro"));
+    assert!(ids.contains(&"beta-sonnet"));
+
+    // 3. Re-enabling then uninstalling provider-alpha evicts cache, prunes routes, and emits SSE.
+    s.set_enabled("provider-alpha", true)
+        .await
+        .expect("re-enable");
+    seed(s);
+    let mut rx_rm = s.events.subscribe();
+    s.remove_plugin("provider-alpha").await.expect("remove");
+    let rm_events = drain_events(&mut rx_rm);
+    assert!(rm_events.iter().any(|e| e == "provider.models_updated"));
+    assert!(rm_events.iter().any(|e| e == "router.changed"));
+    let p2 = s.provider_models.snapshot(1_700_000_002).providers;
+    assert!(p2.iter().all(|p| p.plugin_id != "provider-alpha"));
+    assert!(
+        s.config()
+            .router
+            .routes
+            .iter()
+            .all(|r| r.name != "alpha-pro")
+    );
+
+    gw.shutdown();
+    gw.wait().await;
+
+    // 4. Restarting in `safe_mode = true` (via CrashGuard `safe-mode.json`) MUST NOT wipe
+    //    routes or `provider-models.json`!
+    std::fs::write(
+        dirs.state.join("safe-mode.json"),
+        serde_json::to_vec(&json!({"since_ms": 1, "reason": "test", "crashes_ms": [1, 2, 3]}))
+            .expect("safe-mode json"),
+    )
+    .expect("write safe-mode.json");
+    let mut safe_opts = GatewayOptions::local(dirs);
+    safe_opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    safe_opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    safe_opts.http_policy = HttpPolicy::permissive_for_tests();
+    safe_opts.ipc = false;
+    let safe_gw = start(safe_opts).await.expect("start safe gw");
+    assert!(safe_gw.shared.safe_mode);
+    let safe_routes: Vec<String> = safe_gw
+        .shared
+        .config()
+        .router
+        .routes
+        .iter()
+        .map(|r| r.name.clone())
+        .collect();
+    assert!(
+        safe_routes.iter().any(|r| r == "beta-sonnet")
+            && safe_routes.iter().any(|r| r == "pending-pro")
+            && safe_routes.iter().any(|r| r == "synced-pro"),
+        "safe_mode startup must preserve all routes on disk: {safe_routes:?}"
+    );
+    let safe_snap = provider_models::refresh_models(
+        &safe_gw.shared,
+        &safe_gw.shared.provider_models,
+        provider_models::RefreshFilter {
+            plugin_id: None,
+            provider_id: None,
+            sync_routes: true,
+            force: false,
+        },
+    )
+    .await;
+    assert!(
+        safe_snap
+            .providers
+            .iter()
+            .any(|p| p.plugin_id == "provider-beta"),
+        "safe_mode refresh_models must not wipe cached provider models"
+    );
+    safe_gw.shutdown();
+    safe_gw.wait().await;
+}

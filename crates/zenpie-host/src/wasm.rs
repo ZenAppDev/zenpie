@@ -679,11 +679,17 @@ impl WasmPlugin {
             data.scope = None;
             data.inbox = None;
             data.pending = None;
-            if failed.is_some() {
-                this.stats.traps.fetch_add(1, Ordering::Relaxed);
-                // 陷阱的实例直接丢弃（03-plugin-abi.md 的「加载器的七个阶段」一节）。
-            } else {
-                this.release(inst);
+            match &failed {
+                Some(CallError::Cancelled) => {
+                    // 调用方主动取消：半途实例已不可安全复用，直接丢弃释放许可，但不计入插件陷阱统计。
+                }
+                Some(_) => {
+                    this.stats.traps.fetch_add(1, Ordering::Relaxed);
+                    // 陷阱的实例直接丢弃（03-plugin-abi.md 的「加载器的七个阶段」一节）。
+                }
+                None => {
+                    this.release(inst);
+                }
             }
             this.touch_used();
             drop(permit);
@@ -926,5 +932,114 @@ mod tests {
             call_timeout(&cfg, Some(600_000), false, false),
             cfg.max_call_timeout
         );
+    }
+
+    #[tokio::test]
+    async fn caller_cancellation_releases_permit_and_discards_instance_without_counting_trap() {
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::Semaphore;
+        use wasmi::Module;
+        use zenpie_abi::core::{CURRENT, EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY, HOST_MODULE};
+
+        use super::{
+            AbiSection, HostServices, ModuleInner, PluginEnv, Stats, WasmModule, WasmPlugin,
+            WasmRuntime,
+        };
+        use crate::Capabilities;
+        use crate::bus::CallContext;
+
+        let slow_export = CURRENT.export_name("observer", "on-event");
+        let fast_export = CURRENT.export_name("observer", "fast");
+        let wat_src = format!(
+            r#"(module
+                (import "{HOST_MODULE}" "sleep-ms" (func $sleep (param i32 i32) (result i64)))
+                (memory (export "{EXPORT_MEMORY}") 1)
+                (data (i32.const 64) "{{\"ms\":30000}}")
+                (func (export "{EXPORT_ALLOC}") (param i32 i32) (result i32)
+                    (i32.const 1024))
+                (func (export "{EXPORT_FREE}") (param i32 i32 i32))
+                (func (export "{slow_export}") (param i32 i32) (result i64)
+                    (drop (call $sleep (i32.const 64) (i32.const 12)))
+                    (i64.const 0))
+                (func (export "{fast_export}") (param i32 i32) (result i64)
+                    (i64.const 0))
+            )"#
+        );
+        let wasm_bytes = wat::parse_str(&wat_src).expect("valid wat");
+        let (engine, linker) = WasmRuntime::new_engine_and_linker();
+        let compiled = Module::new(&engine, &wasm_bytes).expect("compile");
+        let runtime = WasmRuntime::new(RuntimeConfig {
+            max_instances: 1,
+            ..RuntimeConfig::default()
+        });
+        let module = WasmModule {
+            inner: Arc::new(ModuleInner {
+                engine,
+                linker,
+                module: compiled,
+                abi: AbiSection {
+                    abi: CURRENT.abi.into(),
+                    wit: format!("{}@{}", CURRENT.wit_package, CURRENT.wit_version),
+                    worlds: vec!["observer".into()],
+                    sdk: String::new(),
+                },
+                compile_time: Duration::ZERO,
+                size: wasm_bytes.len(),
+            }),
+        };
+        let plugin = Arc::new(WasmPlugin {
+            runtime,
+            module,
+            env: Arc::new(PluginEnv {
+                plugin_id: "test-cancel-stats".into(),
+                caps: Capabilities::default(),
+                is_provider: false,
+                is_mcp: false,
+                services: HostServices::default(),
+            }),
+            slots: vec![crate::Slot::Observer],
+            call_timeout: Duration::from_secs(30),
+            idle_reclaim: Duration::from_secs(60),
+            memory_limit: 4 * 1024 * 1024,
+            pool: Mutex::new(Vec::new()),
+            max_permits: 1,
+            permits: Arc::new(Semaphore::new(1)),
+            created_at: tokio::time::Instant::now(),
+            stats: Stats::default(),
+        });
+
+        // Cancel a pre-streaming call while suspended in sleep-ms.
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(40),
+            plugin.call(&CallContext::host(), "observer", "on-event", b"{}".to_vec()),
+        )
+        .await;
+        assert!(cancelled.is_err(), "outer timeout should cancel the call");
+
+        // Driver aborts promptly, discards dirty instance, releases permit, and keeps traps == 0.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while plugin.active_calls() > 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "permit was not released promptly after cancellation"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(plugin.traps(), 0, "cancellation must not increment traps");
+        assert_eq!(
+            plugin.idle_instances(),
+            0,
+            "dirty cancelled instance must not return to pool"
+        );
+        assert_eq!(plugin.instantiations(), 1);
+
+        // Next call immediately acquires the freed single permit on a fresh instance.
+        plugin
+            .call(&CallContext::host(), "observer", "fast", b"{}".to_vec())
+            .await
+            .expect("subsequent call should succeed immediately");
+        assert_eq!(plugin.traps(), 0);
+        assert_eq!(plugin.instantiations(), 2);
+        assert_eq!(plugin.idle_instances(), 1);
     }
 }

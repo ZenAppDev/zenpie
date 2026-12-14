@@ -621,6 +621,7 @@ mod tests {
                 auth_headers: Vec::new(),
                 source: None,
                 canonical_slug: None,
+                oauth: None,
             }],
             &[],
             &tools,

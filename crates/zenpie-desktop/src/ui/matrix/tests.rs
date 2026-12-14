@@ -49,6 +49,7 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
         auth_headers: vec![],
         source: Some(serde_json::json!({ "registry": "curated" })),
         canonical_slug: None,
+        oauth: None,
     }];
     live.reflected_tools = vec![
         ReflectedToolInfo {
@@ -818,6 +819,7 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
         auth_headers: Vec::new(),
         source: None,
         canonical_slug: None,
+        oauth: None,
     });
     live.mcp_servers.push(McpServerInfo {
         plugin_id: "mcp-hub".into(),
@@ -835,6 +837,7 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
         auth_headers: Vec::new(),
         source: None,
         canonical_slug: None,
+        oauth: None,
     });
     live.rows.push(MatrixRow {
         capability: Capability::Mcp,
