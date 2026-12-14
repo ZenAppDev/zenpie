@@ -1,12 +1,11 @@
 //! Generic, declaration-driven local credential importer for `Slot::Provider` login flows.
 //!
 //! Security boundary:
-//! - Plugins only declare candidate virtual paths (`~/` / `$HOME/` / `$CONFIG_DIR/` /
-//!   `$DATA_DIR/` / `$APPDATA/` / `$LOCALAPPDATA/`) in their `authorize` response.
+//! - Candidate paths must exactly match `local_import_paths` from the confirmed plugin manifest;
+//!   the gateway injects that trusted allowlist into the `authorize` response.
 //! - The desktop UI displays the resolved local file path(s) and requires explicit user
 //!   confirmation before reading any file contents.
-//! - Bare absolute paths, `..` traversal, ZenPie's own data directory, and sensitive OS/secret
-//!   directories (`.ssh`, `.gnupg`, `.kube`, `.aws/credentials`, keychains, etc.) are denied.
+//! - Bare absolute paths, `..` traversal, symlink escapes and undeclared files are denied.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -14,7 +13,8 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 use zenpie_x::dirs::{Dirs, home_dir};
 
-use super::sqlite_read::{SqliteKvQuery, read_sqlite_kv};
+mod sqlite_read;
+use self::sqlite_read::{SqliteKvQuery, read_sqlite_kv};
 
 const MAX_JSON_FILE_BYTES: u64 = 256 * 1024;
 const MAX_SQLITE_DB_BYTES: u64 = 64 * 1024 * 1024;
@@ -23,27 +23,11 @@ const MAX_SOURCES: usize = 8;
 const MAX_PATHS_PER_SOURCE: usize = 8;
 const MAX_SQLITE_KEYS: usize = 16;
 
-/// Sensitive user-home subpaths that provider local-import may never read.
-const DENIED_HOME_PREFIXES: &[&[&str]] = &[
-    &[".zenpie"],
-    &[".ssh"],
-    &[".gnupg"],
-    &[".kube"],
-    &[".netrc"],
-    &[".npmrc"],
-    &[".pypirc"],
-    &[".git-credentials"],
-    &[".docker", "config.json"],
-    &[".aws", "credentials"],
-    &[".aws", "config"],
-    &["Library", "Keychains"],
-    &["Library", "Cookies"],
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CompanionFieldSpec {
     pub(super) field: String,
     pub(super) suffix: String,
+    pub(super) manifest_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +49,8 @@ pub(super) struct ProbedLocalSource {
     pub(super) label: String,
     pub(super) description: Option<String>,
     pub(super) kind: LocalSourceKind,
+    pub(super) declared_path: String,
+    pub(super) allowed_paths: Vec<String>,
     /// First existing, safety-validated file path for this source.
     pub(super) detected_path: Option<PathBuf>,
     /// Display candidate path when not found on this machine.
@@ -232,11 +218,18 @@ impl PathEnv {
             return Err(format!("声明路径 `{trimmed}` 无有效文件名"));
         }
 
-        self.check_allowed_path(&full)?;
         Ok(Some(full))
     }
 
-    fn check_allowed_path(&self, candidate: &Path) -> Result<(), String> {
+    fn check_allowed_path(
+        &self,
+        candidate: &Path,
+        declared_path: &str,
+        allowed_paths: &[String],
+    ) -> Result<(), String> {
+        if !allowed_paths.iter().any(|allowed| allowed == declared_path) {
+            return Err(format!("路径 `{declared_path}` 未在插件清单中声明"));
+        }
         let canonical_home = fs::canonicalize(&self.home).unwrap_or_else(|_| self.home.clone());
         let check_target = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
 
@@ -266,25 +259,6 @@ impl PathEnv {
             ));
         }
 
-        if let Ok(rel_home) = check_target.strip_prefix(&canonical_home) {
-            let segs: Vec<String> = rel_home
-                .components()
-                .filter_map(|c| match c {
-                    Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-                    _ => None,
-                })
-                .collect();
-            for denied in DENIED_HOME_PREFIXES {
-                if segs.len() >= denied.len()
-                    && denied
-                        .iter()
-                        .zip(&segs)
-                        .all(|(d, s)| s.eq_ignore_ascii_case(d))
-                {
-                    return Err(format!("安全策略禁止读取敏感路径：`{}`", candidate.display()));
-                }
-            }
-        }
         Ok(())
     }
 }
@@ -317,7 +291,9 @@ fn non_empty_trimmed<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 /// Parse and probe a declarative `local_import` descriptor returned by `provider#authorize`.
 ///
 /// Only checks file existence (`is_file()`); **never reads file contents**.
-pub(super) fn probe_local_import(authorize_val: &Value) -> Result<Option<ProbedLocalImport>, String> {
+pub(super) fn probe_local_import(
+    authorize_val: &Value,
+) -> Result<Option<ProbedLocalImport>, String> {
     let Some(spec) = authorize_val.get("local_import") else {
         return Ok(None);
     };
@@ -338,6 +314,14 @@ fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLoca
         .get("allow_manual_paste")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let allowed_paths: Vec<String> = spec
+        .get("allowed_paths")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
 
     let mut probed = Vec::with_capacity(raw_sources.len());
     for raw in raw_sources {
@@ -368,7 +352,20 @@ fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLoca
                     if !is_safe_filename_token(&suffix) {
                         return Err(format!("来源 `{id}` 的伴随文件后缀不合法：`{suffix}`"));
                     }
-                    Some(CompanionFieldSpec { field, suffix })
+                    let manifest_path = non_empty_trimmed(comp, "manifest_path")
+                        .ok_or_else(|| format!("来源 `{id}` 的伴随文件缺少清单路径"))?
+                        .to_string();
+                    let placeholder = format!("{{{field}}}");
+                    if !allowed_paths.contains(&manifest_path)
+                        || !manifest_path.contains(&placeholder)
+                    {
+                        continue;
+                    }
+                    Some(CompanionFieldSpec {
+                        field,
+                        suffix,
+                        manifest_path,
+                    })
                 } else {
                     None
                 };
@@ -417,30 +414,42 @@ fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLoca
 
         let mut detected_path: Option<PathBuf> = None;
         let mut fallback_display_path: Option<String> = None;
+        let mut declared_path: Option<String> = None;
         for p_val in raw_paths {
             let Some(raw_p) = p_val.as_str() else {
                 continue;
             };
-            let Some(expanded) = env.expand_virtual_path(raw_p)? else {
+            if !allowed_paths.iter().any(|allowed| allowed == raw_p) {
+                continue;
+            }
+            let Ok(Some(expanded)) = env.expand_virtual_path(raw_p) else {
                 continue;
             };
+            declared_path.get_or_insert_with(|| raw_p.to_string());
             if fallback_display_path.is_none() {
                 fallback_display_path = Some(expanded.display().to_string());
             }
             if detected_path.is_none()
                 && fs::metadata(&expanded).is_ok_and(|m| m.is_file())
+                && env
+                    .check_allowed_path(&expanded, raw_p, &allowed_paths)
+                    .is_ok()
             {
-                // Re-check canonicalized path against symlink escape.
-                env.check_allowed_path(&expanded)?;
                 detected_path = Some(expanded);
+                declared_path = Some(raw_p.to_string());
             }
         }
+        let Some(declared_path) = declared_path else {
+            continue;
+        };
 
         probed.push(ProbedLocalSource {
             id,
             label,
             description,
             kind,
+            declared_path,
+            allowed_paths: allowed_paths.clone(),
             detected_path,
             fallback_display_path,
         });
@@ -467,7 +476,7 @@ fn read_local_import_source_with_env(
         .detected_path
         .as_ref()
         .ok_or_else(|| format!("本机未找到「{}」对应的凭据文件", source.label))?;
-    env.check_allowed_path(path)?;
+    env.check_allowed_path(path, &source.declared_path, &source.allowed_paths)?;
 
     let payload = match &source.kind {
         LocalSourceKind::JsonFile {
@@ -481,6 +490,9 @@ fn read_local_import_source_with_env(
                 return Err("凭据文件超过 256 KiB 安全上限".into());
             }
             let content = fs::read_to_string(path).map_err(|e| format!("读取凭据文件失败：{e}"))?;
+            if !serde_json::from_str::<Value>(&content).is_ok_and(|v| v.is_object()) {
+                return Err("本机凭据文件必须是 JSON 对象".into());
+            }
             let companion = if let Some(spec) = companion_from_field
                 && let Ok(parsed) = serde_json::from_str::<Value>(&content)
                 && let Some(raw_token) = parsed
@@ -489,7 +501,7 @@ fn read_local_import_source_with_env(
                     .map(str::trim)
                     .filter(|s| is_safe_filename_token(s))
             {
-                read_same_dir_companion(path, raw_token, &spec.suffix, env)?
+                read_same_dir_companion(path, raw_token, spec, &source.allowed_paths, env)?
             } else {
                 None
             };
@@ -508,7 +520,6 @@ fn read_local_import_source_with_env(
             value_column,
             keys,
         } => {
-            env.check_allowed_path(path)?;
             let kv = read_sqlite_kv(
                 path,
                 &SqliteKvQuery {
@@ -542,14 +553,15 @@ fn read_local_import_source_with_env(
 fn read_same_dir_companion(
     primary: &Path,
     token: &str,
-    suffix: &str,
+    spec: &CompanionFieldSpec,
+    allowed_paths: &[String],
     env: &PathEnv,
 ) -> Result<Option<String>, String> {
     let primary_canon = fs::canonicalize(primary).unwrap_or_else(|_| primary.to_path_buf());
     let Some(parent) = primary_canon.parent() else {
         return Ok(None);
     };
-    let candidate = parent.join(format!("{token}{suffix}"));
+    let candidate = parent.join(format!("{token}{}", spec.suffix));
     let Ok(meta) = fs::metadata(&candidate) else {
         return Ok(None);
     };
@@ -560,10 +572,13 @@ fn read_same_dir_companion(
     if comp_canon.parent() != Some(parent) {
         return Err("安全策略拒绝跨目录符号链接伴随文件".into());
     }
-    env.check_allowed_path(&comp_canon)?;
-    fs::read_to_string(&comp_canon)
-        .map(Some)
-        .map_err(|e| format!("读取伴随注册文件失败：{e}"))
+    env.check_allowed_path(&comp_canon, &spec.manifest_path, allowed_paths)?;
+    let content =
+        fs::read_to_string(&comp_canon).map_err(|e| format!("读取伴随注册文件失败：{e}"))?;
+    if !serde_json::from_str::<Value>(&content).is_ok_and(|v| v.is_object()) {
+        return Err("伴随凭据文件必须是 JSON 对象".into());
+    }
+    Ok(Some(content))
 }
 
 #[cfg(test)]
@@ -577,13 +592,11 @@ mod tests {
 
         for bad in [
             "/etc/passwd",
-            "~/.ssh/id_rsa",
-            "~/.aws/credentials",
-            "~/.zenpie/data/master.key",
             "~/.aws/sso/cache/../../credentials",
-            "$HOME/.gnupg/secring.gpg",
+            "$HOME/../secret.json",
         ] {
             let spec = json!({
+                "allowed_paths": [bad],
                 "sources": [{
                     "id": "bad",
                     "label": "Bad",
@@ -591,10 +604,9 @@ mod tests {
                     "paths": [bad]
                 }]
             });
-            assert!(
-                probe_local_import_with_env(&spec, &env).is_err(),
-                "expected `{bad}` to be rejected"
-            );
+            let probed = probe_local_import_with_env(&spec, &env).expect("bad path is skipped");
+            assert!(probed.sources.is_empty(), "expected `{bad}` to be skipped");
+            assert!(probed.allow_manual_paste);
         }
     }
 
@@ -616,6 +628,10 @@ mod tests {
 
         let env = PathEnv::for_test(tmp.path().to_path_buf());
         let spec = json!({
+            "allowed_paths": [
+                "~/.aws/sso/cache/token.json",
+                "~/.aws/sso/cache/{clientIdHash}.json"
+            ],
             "sources": [{
                 "id": "ide",
                 "label": "IDE Token",
@@ -623,7 +639,8 @@ mod tests {
                 "paths": ["~/.aws/sso/cache/token.json"],
                 "companion_from_field": {
                     "field": "clientIdHash",
-                    "suffix": ".json"
+                    "suffix": ".json",
+                    "manifest_path": "~/.aws/sso/cache/{clientIdHash}.json"
                 }
             }]
         });
@@ -662,6 +679,10 @@ mod tests {
 
         let env = PathEnv::for_test(tmp.path().to_path_buf());
         let spec = json!({
+            "allowed_paths": [
+                "~/.aws/sso/cache/token.json",
+                "~/.aws/sso/cache/{clientIdHash}.json"
+            ],
             "sources": [{
                 "id": "ide",
                 "label": "IDE Token",
@@ -669,7 +690,8 @@ mod tests {
                 "paths": ["~/.aws/sso/cache/token.json"],
                 "companion_from_field": {
                     "field": "clientIdHash",
-                    "suffix": ".json"
+                    "suffix": ".json",
+                    "manifest_path": "~/.aws/sso/cache/{clientIdHash}.json"
                 }
             }]
         });
@@ -677,6 +699,46 @@ mod tests {
         let raw = read_local_import_source_with_env(&probed.sources[0], &env).expect("read");
         let parsed: Value = serde_json::from_str(&raw).expect("json");
         assert!(parsed["local_import"]["companion"].is_null());
+    }
+
+    #[test]
+    fn undeclared_secret_file_is_not_probed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join(".config").join("gh");
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("hosts.yml"), "oauth_token: secret").expect("write");
+        let spec = json!({
+            "allowed_paths": [],
+            "sources": [{
+                "id": "not-granted",
+                "kind": "json_file",
+                "paths": ["~/.config/gh/hosts.yml"]
+            }]
+        });
+        let probed =
+            probe_local_import_with_env(&spec, &PathEnv::for_test(tmp.path().to_path_buf()))
+                .expect("probe");
+        assert!(probed.sources.is_empty());
+    }
+
+    #[test]
+    fn missing_candidate_does_not_invalidate_other_paths_or_manual_paste() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let spec = json!({
+            "allow_manual_paste": true,
+            "allowed_paths": ["~/.missing/client.json"],
+            "sources": [{
+                "id": "missing",
+                "kind": "json_file",
+                "paths": ["~/.missing/client.json"]
+            }]
+        });
+        let probed =
+            probe_local_import_with_env(&spec, &PathEnv::for_test(tmp.path().to_path_buf()))
+                .expect("missing path is not an error");
+        assert!(probed.allow_manual_paste);
+        assert_eq!(probed.sources.len(), 1);
+        assert!(!probed.sources[0].is_detected());
     }
 
     #[test]
@@ -705,6 +767,7 @@ mod tests {
 
         let env = PathEnv::for_test(tmp.path().to_path_buf());
         let spec = json!({
+            "allowed_paths": ["$DATA_DIR/demo-cli/data.sqlite3"],
             "sources": [{
                 "id": "demo_cli",
                 "label": "Demo CLI",

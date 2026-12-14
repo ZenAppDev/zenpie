@@ -11,7 +11,6 @@ mod catalog;
 mod custom_std;
 mod header;
 mod keys_tab;
-mod local_import;
 mod login_sheet;
 mod models_tab;
 mod plugin_fields;
@@ -27,7 +26,6 @@ mod route_schema;
 #[cfg(test)]
 mod route_tests;
 mod routing;
-mod sqlite_read;
 #[cfg(test)]
 mod visual_tests;
 

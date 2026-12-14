@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 mod ddl;
 use self::ddl::parse_create_table_columns;
@@ -150,10 +152,11 @@ impl SqliteImage {
         &self,
         root_page: u32,
         max_payload_bytes: usize,
-        on_row: &mut impl FnMut(Option<i64>, Vec<CellValue>) -> Result<(), String>,
+        on_row: &mut impl FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
     ) -> Result<(), String> {
         let mut visited = BTreeSet::new();
-        self.visit_page(root_page, 0, max_payload_bytes, &mut visited, on_row)
+        let _ = self.visit_page(root_page, 0, max_payload_bytes, &mut visited, on_row)?;
+        Ok(())
     }
 
     fn visit_page(
@@ -162,8 +165,8 @@ impl SqliteImage {
         depth: usize,
         max_payload_bytes: usize,
         visited: &mut BTreeSet<u32>,
-        on_row: &mut impl FnMut(Option<i64>, Vec<CellValue>) -> Result<(), String>,
-    ) -> Result<(), String> {
+        on_row: &mut impl FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
+    ) -> Result<ControlFlow<()>, String> {
         if depth > MAX_BTREE_DEPTH {
             return Err("SQLite B-Tree 深度超过安全上限".into());
         }
@@ -201,7 +204,12 @@ impl SqliteImage {
                 }
                 children.push(right_child);
                 for child in children {
-                    self.visit_page(child, depth + 1, max_payload_bytes, visited, on_row)?;
+                    if self
+                        .visit_page(child, depth + 1, max_payload_bytes, visited, on_row)?
+                        .is_break()
+                    {
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
             }
             // Leaf table B-Tree
@@ -227,7 +235,9 @@ impl SqliteImage {
                         .ok_or_else(|| "Leaf table payload 截断".to_string())?;
                     let payload = self.read_payload(rest, payload_len, true)?;
                     let fields = parse_record(&payload, self.text_encoding)?;
-                    on_row(Some(rowid_u64 as i64), fields)?;
+                    if on_row(Some(rowid_u64 as i64), fields)?.is_break() {
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
             }
             // Interior index B-Tree (used by WITHOUT ROWID tables)
@@ -246,7 +256,12 @@ impl SqliteImage {
                         return Err("Interior index cell 截断".into());
                     }
                     let left_child = u32::from_be_bytes([cell[0], cell[1], cell[2], cell[3]]);
-                    self.visit_page(left_child, depth + 1, max_payload_bytes, visited, on_row)?;
+                    if self
+                        .visit_page(left_child, depth + 1, max_payload_bytes, visited, on_row)?
+                        .is_break()
+                    {
+                        return Ok(ControlFlow::Break(()));
+                    }
 
                     let (payload_len_u64, n1) = read_varint(&cell[4..])?;
                     let payload_len = usize::try_from(payload_len_u64)
@@ -257,10 +272,17 @@ impl SqliteImage {
                             .ok_or_else(|| "Interior index payload 截断".to_string())?;
                         let payload = self.read_payload(rest, payload_len, false)?;
                         let fields = parse_record(&payload, self.text_encoding)?;
-                        on_row(None, fields)?;
+                        if on_row(None, fields)?.is_break() {
+                            return Ok(ControlFlow::Break(()));
+                        }
                     }
                 }
-                self.visit_page(right_child, depth + 1, max_payload_bytes, visited, on_row)?;
+                if self
+                    .visit_page(right_child, depth + 1, max_payload_bytes, visited, on_row)?
+                    .is_break()
+                {
+                    return Ok(ControlFlow::Break(()));
+                }
             }
             // Leaf index B-Tree (used by WITHOUT ROWID tables)
             0x0A => {
@@ -281,7 +303,9 @@ impl SqliteImage {
                         .ok_or_else(|| "Leaf index payload 截断".to_string())?;
                     let payload = self.read_payload(rest, payload_len, false)?;
                     let fields = parse_record(&payload, self.text_encoding)?;
-                    on_row(None, fields)?;
+                    if on_row(None, fields)?.is_break() {
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
             }
             other => {
@@ -291,7 +315,7 @@ impl SqliteImage {
             }
         }
 
-        Ok(())
+        Ok(ControlFlow::Continue(()))
     }
 
     fn read_payload(
@@ -326,12 +350,8 @@ impl SqliteImage {
         let mut out = Vec::with_capacity(payload_len);
         out.extend_from_slice(local);
 
-        let mut next_page = u32::from_be_bytes([
-            ptr_bytes[0],
-            ptr_bytes[1],
-            ptr_bytes[2],
-            ptr_bytes[3],
-        ]);
+        let mut next_page =
+            u32::from_be_bytes([ptr_bytes[0], ptr_bytes[1], ptr_bytes[2], ptr_bytes[3]]);
         let mut seen = BTreeSet::new();
         let chunk_cap = u - 4;
         while out.len() < payload_len {
@@ -467,9 +487,7 @@ fn read_varint(buf: &[u8]) -> Result<(u64, usize), String> {
             return Ok((val, i + 1));
         }
     }
-    let ninth = *buf
-        .get(8)
-        .ok_or_else(|| "SQLite varint 截断".to_string())?;
+    let ninth = *buf.get(8).ok_or_else(|| "SQLite varint 截断".to_string())?;
     val = (val << 8) | u64::from(ninth);
     Ok((val, 9))
 }
@@ -509,8 +527,7 @@ fn sign_extend_be(bytes: &[u8]) -> i64 {
 
 fn parse_record(payload: &[u8], text_encoding: u32) -> Result<Vec<CellValue>, String> {
     let (hdr_len_u64, hdr_start) = read_varint(payload)?;
-    let hdr_len =
-        usize::try_from(hdr_len_u64).map_err(|_| "SQLite 记录头长度溢出".to_string())?;
+    let hdr_len = usize::try_from(hdr_len_u64).map_err(|_| "SQLite 记录头长度溢出".to_string())?;
     if hdr_len < hdr_start || hdr_len > payload.len() {
         return Err("SQLite 记录头长度非法".into());
     }
@@ -609,6 +626,59 @@ pub(super) fn read_sqlite_kv(
     db_path: &Path,
     query: &SqliteKvQuery<'_>,
 ) -> Result<BTreeMap<String, String>, String> {
+    for _ in 0..3 {
+        let before = DbSnapshot::capture(db_path)?;
+        let found = read_sqlite_kv_once(db_path, query)?;
+        if before == DbSnapshot::capture(db_path)? {
+            return Ok(found);
+        }
+    }
+    Err("数据库在读取期间持续变化，请稍后重试".into())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DbSnapshot {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    change_counter: [u8; 4],
+    wal_len: Option<u64>,
+    wal_modified: Option<std::time::SystemTime>,
+    journal_len: Option<u64>,
+    journal_modified: Option<std::time::SystemTime>,
+}
+
+impl DbSnapshot {
+    fn capture(db_path: &Path) -> Result<Self, String> {
+        let meta = fs::metadata(db_path).map_err(|e| format!("无法访问 SQLite 数据库：{e}"))?;
+        let mut header = [0u8; 28];
+        fs::File::open(db_path)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .map_err(|e| format!("读取 SQLite 头失败：{e}"))?;
+        let sidecar = |suffix: &str| {
+            let meta = fs::metadata(sidecar_path(db_path, suffix)).ok();
+            (
+                meta.as_ref().map(fs::Metadata::len),
+                meta.and_then(|m| m.modified().ok()),
+            )
+        };
+        let (wal_len, wal_modified) = sidecar("-wal");
+        let (journal_len, journal_modified) = sidecar("-journal");
+        Ok(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            change_counter: [header[24], header[25], header[26], header[27]],
+            wal_len,
+            wal_modified,
+            journal_len,
+            journal_modified,
+        })
+    }
+}
+
+fn read_sqlite_kv_once(
+    db_path: &Path,
+    query: &SqliteKvQuery<'_>,
+) -> Result<BTreeMap<String, String>, String> {
     if query.keys.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -629,7 +699,7 @@ pub(super) fn read_sqlite_kv(
             }
             target_sql = fields[4].as_text();
         }
-        Ok(())
+        Ok(ControlFlow::Continue(()))
     })?;
 
     let root_page = target_root
@@ -668,20 +738,24 @@ pub(super) fn read_sqlite_kv(
 
     image.scan_btree(root_page, max_record_bytes, &mut |_rowid, fields| {
         if found.len() == wanted.len() {
-            return Err("已找到全部目标键".into());
+            return Ok(ControlFlow::Break(()));
         }
         let Some(k) = fields.get(key_idx).and_then(CellValue::as_text) else {
-            return Ok(());
+            return Ok(ControlFlow::Continue(()));
         };
         if !wanted.contains(k.as_str()) {
-            return Ok(());
+            return Ok(ControlFlow::Continue(()));
         }
         if let Some(v) = fields.get(val_idx).and_then(CellValue::as_text)
             && v.len() <= query.max_value_bytes
         {
             found.insert(k, v);
         }
-        Ok(())
+        Ok(if found.len() == wanted.len() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
     })?;
 
     Ok(found)

@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-有效 15 条，共 15 条。
+有效 16 条，共 16 条。
 
 - [ADR-0002](0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · `Cargo.toml` +4 · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/architecture/03-plugin-abi.md` +4 · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -21,5 +21,6 @@
 - [ADR-0024](0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md) Pluginize gateway catalog, telemetry, mcp, and sync planning · `tests/deps/src/plugin_boundary.rs` +24 · 重查：ABI 2.0 moves catalog, telemetry, or sync merge into dedicated WIT exports, or models.dev / upstream provider schemas require host-side native parsing
 - [ADR-0025](0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md) Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · 别名 ADR-0007 · `docs/architecture/11-cross-device-sync.md` +3 · 重查：GitHub Git Data API cannot carry the needed sync semantics, or the plugin sandbox gains unrestricted outbound network access
 - [ADR-0026](0026-pluginize-usage-recording-and-live-flow-phases.md) Pluginize usage recording and replace host trace ring with live InFlight phases · `docs/architecture/10-middleware-and-observer.md` +5 · 重查：ABI 2.0 introduces dedicated usage-query WIT exports, or real-time phase tracking exceeds 150ms SSE budget under high concurrency
+- [ADR-0027](0027-Keep-provider-local-credential-imports-ins.md) Keep provider local credential imports inside confirmed manifest capabilities · `crates/zenpie-decl/src/auth.rs` +5 · 重查：Provider authorization moves to a new ABI, or local credential import needs write access
 
 <!-- docstrata:end -->

@@ -6,7 +6,7 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::ProviderFinishRequest;
 
@@ -14,11 +14,13 @@ mod callback;
 mod local_view;
 
 use self::callback::{LocalCallbackListener, extract_localhost_callback_target};
-use super::local_import::{ProbedLocalImport, probe_local_import, read_local_import_source};
 use crate::hub::{Request, Response};
+use crate::local_import::{ProbedLocalImport, probe_local_import};
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
-use crate::ui::components::{hairline_h, label, mono_text, segmented_control, tonal_section, weight};
+use crate::ui::components::{
+    hairline_h, label, mono_text, segmented_control, tonal_section, weight,
+};
 use crate::ui::key_sheet::{
     PendingHubCall, field_label, open_external_url, sheet_error_box, sheet_ok_box,
 };
@@ -43,6 +45,8 @@ struct AuthChallenge {
     instructions: Option<String>,
     interval_secs: u64,
     local_import: Option<ProbedLocalImport>,
+    host_code_verifier: Option<String>,
+    redirect_origin: Option<String>,
 }
 
 fn login_method_label(method: &str, labels: &BTreeMap<String, String>) -> String {
@@ -60,6 +64,14 @@ fn login_method_label(method: &str, labels: &BTreeMap<String, String>) -> String
         "team" => "团队版登录".into(),
         other => other.to_string(),
     }
+}
+
+#[derive(Debug)]
+pub(super) struct PendingProviderHostGrant {
+    plugin: String,
+    provider: String,
+    req: ProviderFinishRequest,
+    host: String,
 }
 
 /// Persistent state for the `460px` OAuth / Device-Code login dialog.
@@ -80,6 +92,7 @@ pub(super) struct ProviderLoginOverlayState {
     pending_authorize: Option<PendingHubCall>,
     pending_finish: Option<PendingHubCall>,
     pending_poll_finish: Option<PendingHubCall>,
+    pending_host_grant: Option<PendingProviderHostGrant>,
     callback_listener: Option<LocalCallbackListener>,
     status_text: Option<String>,
     error: Option<String>,
@@ -106,6 +119,7 @@ impl ProviderLoginOverlayState {
         self.pending_authorize = None;
         self.pending_finish = None;
         self.pending_poll_finish = None;
+        self.pending_host_grant = None;
         self.callback_listener = None;
         self.status_text = None;
         self.error = None;
@@ -121,6 +135,7 @@ impl ProviderLoginOverlayState {
         self.pending_authorize = None;
         self.pending_finish = None;
         self.pending_poll_finish = None;
+        self.pending_host_grant = None;
         self.callback_listener = None;
     }
 
@@ -141,6 +156,7 @@ impl ProviderLoginOverlayState {
         self.poll_attempt = 0;
         self.next_poll_at = None;
         self.pending_poll_finish = None;
+        self.pending_host_grant = None;
         self.callback_listener = None;
         self.error = None;
         self.status_text = Some("正在向服务商申请登录授权…".into());
@@ -158,7 +174,18 @@ impl ProviderLoginOverlayState {
         let ch = self.challenge.as_ref()?;
         let target = self.target.as_ref()?;
         let lbl = self.label_text.trim();
-        let input = input_override.unwrap_or_else(|| self.manual_text.trim().to_string());
+        let input = if let Some(verifier) = ch.host_code_verifier.as_deref() {
+            let callback_url =
+                input_override.unwrap_or_else(|| self.manual_text.trim().to_string());
+            json!({
+                "callback_url": callback_url,
+                "code_verifier": verifier,
+                "redirect_origin": ch.redirect_origin.as_deref().unwrap_or(""),
+            })
+            .to_string()
+        } else {
+            input_override.unwrap_or_else(|| self.manual_text.trim().to_string())
+        };
         Some(Request::ProviderFinish {
             plugin: target.plugin_id.clone(),
             provider: target.provider_id.clone(),
@@ -171,6 +198,45 @@ impl ProviderLoginOverlayState {
     }
 
     fn finish_with_input(&mut self, tx: &UnboundedSender<Command>, input_override: Option<String>) {
+        if let Some(grant) = self.pending_host_grant.take() {
+            self.error = None;
+            self.status_text = Some(format!("正在授权 {} 并完成导入…", grant.host));
+            self.pending_finish = Some(PendingHubCall::start(
+                tx,
+                Request::GrantProviderHostAndFinish {
+                    plugin: grant.plugin,
+                    provider: grant.provider,
+                    req: grant.req,
+                    host: grant.host,
+                },
+            ));
+            return;
+        }
+        if input_override.is_none()
+            && self.manual_text.trim().is_empty()
+            && let Some(ch) = &self.challenge
+            && let Some(local) = &ch.local_import
+            && let Some(source) = local.sources.get(self.selected_import_source).cloned()
+            && let Some(target) = &self.target
+        {
+            self.error = None;
+            self.status_text = Some("正在后台读取所选本机凭据…".into());
+            let req = ProviderFinishRequest {
+                auth_id: ch.auth_id.clone(),
+                input: String::new(),
+                label: self.label_text.trim().to_string(),
+            };
+            self.pending_finish = Some(PendingHubCall::start(
+                tx,
+                Request::ProviderFinishLocalImport {
+                    plugin: target.plugin_id.clone(),
+                    provider: target.provider_id.clone(),
+                    req,
+                    source,
+                },
+            ));
+            return;
+        }
         let Some(req) = self.build_finish_request(input_override) else {
             return;
         };
@@ -199,6 +265,10 @@ impl ProviderLoginOverlayState {
                     if auth_id.is_empty() {
                         self.error = Some(format!("服务商未返回登录会话标识：{val}"));
                     } else {
+                        let host_code_verifier = val
+                            .get("host_code_verifier")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
                         let verification_uri = val
                             .get("verification_uri_complete")
                             .or_else(|| val.get("verification_uri"))
@@ -239,7 +309,9 @@ impl ProviderLoginOverlayState {
                             let detected_cnt =
                                 local.sources.iter().filter(|s| s.is_detected()).count();
                             self.status_text = Some(if detected_cnt > 0 {
-                                format!("已检测到 {detected_cnt} 个本机客户端凭据来源，请核对路径并确认导入")
+                                format!(
+                                    "已检测到 {detected_cnt} 个本机客户端凭据来源，请核对路径并确认导入"
+                                )
                             } else {
                                 "未在本机默认路径检测到已登录客户端，请先在对应客户端登录，或在下方粘贴凭据 JSON".into()
                             });
@@ -250,12 +322,16 @@ impl ProviderLoginOverlayState {
                                 instructions,
                                 interval_secs,
                                 local_import: Some(local),
+                                host_code_verifier: None,
+                                redirect_origin: None,
                             });
                         } else {
                             let cb_target = extract_localhost_callback_target(
                                 &val,
                                 verification_uri.as_deref(),
                             );
+                            let redirect_origin =
+                                cb_target.as_ref().map(|target| target.origin.clone());
                             self.challenge = Some(AuthChallenge {
                                 auth_id,
                                 verification_uri,
@@ -263,6 +339,8 @@ impl ProviderLoginOverlayState {
                                 instructions,
                                 interval_secs,
                                 local_import: None,
+                                host_code_verifier,
+                                redirect_origin,
                             });
                             if let Some(target) = cb_target {
                                 self.polling = false;
@@ -285,8 +363,9 @@ impl ProviderLoginOverlayState {
                                 }
                             } else {
                                 self.callback_listener = None;
-                                self.status_text =
-                                    Some("请在浏览器完成登录授权，完成后这里会自动保存密钥…".into());
+                                self.status_text = Some(
+                                    "请在浏览器完成登录授权，完成后这里会自动保存密钥…".into(),
+                                );
                                 self.polling = true;
                                 self.poll_attempt = 0;
                                 self.next_poll_at =
@@ -310,6 +389,23 @@ impl ProviderLoginOverlayState {
                     self.done = Some(msg.clone());
                     self.close(ui);
                     return Some(msg);
+                }
+                Ok(Response::ProviderHostGrantRequired {
+                    plugin,
+                    provider,
+                    req,
+                    host,
+                }) => {
+                    self.status_text = Some(format!(
+                        "企业 External IdP 需要联网刷新令牌。请确认只允许 Kiro 插件访问 {host}，随后继续导入。"
+                    ));
+                    self.error = None;
+                    self.pending_host_grant = Some(PendingProviderHostGrant {
+                        plugin,
+                        provider,
+                        req,
+                        host,
+                    });
                 }
                 Ok(_) => {
                     self.close(ui);
@@ -563,6 +659,21 @@ impl ProviderLoginOverlayState {
                         }
                     }
 
+                    if let Some(grant) = &self.pending_host_grant {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            format!("将授权此插件访问企业身份提供商域名：{}", grant.host),
+                        );
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_tertiary,
+                            "该域名会加入此插件的运行时主机白名单，用于以后自动刷新 External IdP 令牌。",
+                        );
+                    }
+
                     let local_mode = self
                         .challenge
                         .as_ref()
@@ -596,12 +707,16 @@ impl ProviderLoginOverlayState {
                                 {
                                     start_clicked = true;
                                 }
-                                let btn_label = if has_manual_paste {
+                                let btn_label = if self.pending_host_grant.is_some() {
+                                    "授权该域名并继续导入"
+                                } else if has_manual_paste {
                                     "导入粘贴内容"
                                 } else {
                                     "确认读取并导入"
                                 };
-                                let can_submit = has_manual_paste || selected_source_ready;
+                                let can_submit = self.pending_host_grant.is_some()
+                                    || has_manual_paste
+                                    || selected_source_ready;
                                 if ui
                                     .button(btn_label)
                                     .primary()
@@ -609,7 +724,7 @@ impl ProviderLoginOverlayState {
                                     .loading(busy)
                                     .clicked()
                                 {
-                                    if has_manual_paste {
+                                    if self.pending_host_grant.is_some() || has_manual_paste {
                                         finish_clicked = true;
                                     } else {
                                         local_import_confirm = true;
@@ -644,21 +759,7 @@ impl ProviderLoginOverlayState {
             self.start_authorize(tx);
         }
         if local_import_confirm {
-            let src_opt = self
-                .challenge
-                .as_ref()
-                .and_then(|c| c.local_import.as_ref())
-                .and_then(|l| l.sources.get(self.selected_import_source))
-                .cloned();
-            if let Some(src) = src_opt {
-                match read_local_import_source(&src) {
-                    Ok(payload) => {
-                        self.status_text = Some("已读取本机凭据，正在向服务端校验与导入…".into());
-                        self.finish_with_input(tx, Some(payload));
-                    }
-                    Err(e) => self.error = Some(e),
-                }
-            }
+            self.finish_with_input(tx, None);
         }
         if finish_clicked {
             self.finish_now(tx);

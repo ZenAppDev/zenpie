@@ -135,6 +135,7 @@ fn capability_expansion_lists_only_new_items() {
             use_slots: vec![Slot::Skills],
             storage: true,
             agent_paths: vec![],
+            local_import_paths: vec![],
             probe_binaries: vec![],
         })]
     );

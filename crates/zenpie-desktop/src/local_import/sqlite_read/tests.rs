@@ -201,10 +201,7 @@ fn reads_synthetic_sqlite_with_wal_overlay_and_ignores_uncommitted_tail() {
     );
     let wal_bytes = build_synthetic_wal(
         page_size,
-        &[
-            (2, 2, &page2_committed),
-            (2, 0, &page2_uncommitted),
-        ],
+        &[(2, 2, &page2_committed), (2, 0, &page2_uncommitted)],
     );
     fs::write(sidecar_path(&db_path, "-wal"), &wal_bytes).expect("write wal");
 
@@ -271,6 +268,7 @@ fn interop_with_system_sqlite3_wal_overflow_and_multipage_btree() {
     script.push_str(
         "INSERT INTO auth_kv (key, value) VALUES ('target:reg', '{\"id\":\"id-1\",\"val\":\"v-1\"}');\n",
     );
+    script.push_str("INSERT INTO auth_kv (key, value) VALUES ('zz:trailing', 'not-read');\n");
 
     let status = Command::new("sqlite3")
         .arg(&db_path)

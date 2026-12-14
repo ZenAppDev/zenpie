@@ -111,6 +111,12 @@ impl ApprovalDialogModel {
                 value: paths,
             });
         }
+        if let Some(paths) = join_unique_items(&diff.added.local_import_paths) {
+            permission_diffs.push(PermissionDiffLine {
+                category: "本机凭据导入路径",
+                value: paths,
+            });
+        }
         if let Some(bins) = join_unique_items(&diff.added.probe_binaries) {
             permission_diffs.push(PermissionDiffLine {
                 category: "检测本机命令",
@@ -205,6 +211,10 @@ pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     let agent_paths = list("agent_paths");
     if !agent_paths.is_empty() {
         rows.push(("读取本机配置路径", agent_paths.join(", ")));
+    }
+    let local_import_paths = list("local_import_paths");
+    if !local_import_paths.is_empty() {
+        rows.push(("本机凭据导入路径", local_import_paths.join(", ")));
     }
     let probe_bins = list("probe_binaries");
     if !probe_bins.is_empty() {

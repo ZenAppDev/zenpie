@@ -404,6 +404,15 @@ impl Loader {
             .collect()
     }
 
+    /// 当前已上线插件的已确认清单能力快照。
+    pub fn capabilities(&self, plugin_id: &str) -> Option<crate::Capabilities> {
+        self.plugins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(plugin_id)
+            .map(|loaded| loaded.manifest.capabilities.clone())
+    }
+
     /// 指定已上线插件是否声明了某个槽位。
     pub fn has_slot(&self, plugin_id: &str, slot: Slot) -> bool {
         self.plugins

@@ -397,7 +397,7 @@ async fn call_provider(
     let out = p
         .call(
             &s.call_ctx_for_scope(
-                Duration::from_secs(30),
+                Duration::from_secs(if function == "finish" { 120 } else { 30 }),
                 zenpie_x::proxy::ProxyScope::Inference {
                     agent_id: None,
                     plugin_id: plugin,
@@ -414,6 +414,69 @@ async fn call_provider(
         .map_err(|e| AdminError::new(StatusCode::BAD_GATEWAY, e.code.as_wit(), e.message))
 }
 
+fn apply_host_pkce(value: &mut Value) -> Result<(), AdminError> {
+    let Some(host_pkce) = value.get("host_pkce").cloned() else {
+        return Ok(());
+    };
+    let verifier = generate_secret("pkce").map_err(|e| {
+        AdminError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "entropy_failed",
+            e.to_string(),
+        )
+    })?;
+    let state = generate_secret("st").map_err(|e| {
+        AdminError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "entropy_failed",
+            e.to_string(),
+        )
+    })?;
+    let digest = zenpie_x::crypto::sha256_hex(verifier.as_bytes());
+    let mut raw_digest = Vec::with_capacity(digest.len() / 2);
+    for pair in digest.as_bytes().as_chunks::<2>().0 {
+        let hex = std::str::from_utf8(pair).unwrap_or("00");
+        let byte = u8::from_str_radix(hex, 16).unwrap_or(0);
+        raw_digest.push(byte);
+    }
+    use base64::Engine as _;
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_digest);
+    let mut url = reqwest::Url::parse(
+        host_pkce
+            .get("authorization_url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "plugin_error",
+                    "host_pkce 缺少 authorization_url",
+                )
+            })?,
+    )
+    .map_err(|e| AdminError::new(StatusCode::BAD_GATEWAY, "plugin_error", e.to_string()))?;
+    let redirect_uri = host_pkce
+        .get("redirect_uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            AdminError::new(
+                StatusCode::BAD_GATEWAY,
+                "plugin_error",
+                "host_pkce 缺少 redirect_uri",
+            )
+        })?;
+    url.query_pairs_mut()
+        .append_pair("state", &state)
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("redirect_uri", redirect_uri);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("auth_id".into(), json!(state));
+        obj.insert("verification_uri".into(), json!(url.to_string()));
+        obj.insert("host_code_verifier".into(), json!(verifier));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub(super) struct AuthorizeReq {
     #[serde(default)]
@@ -426,16 +489,24 @@ pub(super) async fn authorize(
     Path((plugin, provider)): Path<(String, String)>,
     Json(req): Json<AuthorizeReq>,
 ) -> AdminResult<Value> {
-    Ok(Json(
-        call_provider(
-            &s,
-            &plugin,
-            &provider,
-            "authorize",
-            json!({"provider-id": provider, "method": req.method}),
-        )
-        .await?,
-    ))
+    let mut value = call_provider(
+        &s,
+        &plugin,
+        &provider,
+        "authorize",
+        json!({"provider-id": provider, "method": req.method}),
+    )
+    .await?;
+    apply_host_pkce(&mut value)?;
+    if let Some(local_import) = value.get_mut("local_import").and_then(Value::as_object_mut) {
+        let allowed = s
+            .loader
+            .capabilities(&plugin)
+            .map(|caps| caps.local_import_paths)
+            .unwrap_or_default();
+        local_import.insert("allowed_paths".into(), json!(allowed));
+    }
+    Ok(Json(value))
 }
 
 #[derive(Deserialize)]
@@ -458,7 +529,12 @@ pub(super) async fn finish(
         &plugin,
         &provider,
         "finish",
-        json!({"provider-id": provider, "auth-id": req.auth_id, "input": req.input}),
+        json!({
+            "provider-id": provider,
+            "auth-id": req.auth_id,
+            "input": req.input,
+            "now-unix-secs": zenpie_x::now_unix_secs(),
+        }),
     )
     .await?;
     let secret = serde_json::to_string(&cred).unwrap_or_default();
@@ -500,4 +576,40 @@ pub(super) async fn finish(
         json!({"plugin": plugin, "pool": provider}),
     );
     Ok(Json(json!({"id": id})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_pkce_uses_fresh_random_state_and_verifier() {
+        let make = || {
+            json!({
+                "host_pkce": {
+                    "authorization_url": "https://app.kiro.dev/signin?redirect_from=KiroIDE",
+                    "redirect_uri": "http://localhost:49153"
+                }
+            })
+        };
+        let mut first = make();
+        let mut second = make();
+        apply_host_pkce(&mut first).expect("first pkce");
+        apply_host_pkce(&mut second).expect("second pkce");
+        assert_ne!(first["auth_id"], second["auth_id"]);
+        assert_ne!(first["host_code_verifier"], second["host_code_verifier"]);
+        assert_ne!(first["verification_uri"], second["verification_uri"]);
+        let uri = reqwest::Url::parse(first["verification_uri"].as_str().expect("uri"))
+            .expect("parse uri");
+        let query: std::collections::BTreeMap<_, _> = uri.query_pairs().collect();
+        assert_eq!(
+            query.get("state").map(|s| s.as_ref()),
+            first["auth_id"].as_str()
+        );
+        assert_eq!(
+            query.get("code_challenge_method").map(|s| s.as_ref()),
+            Some("S256")
+        );
+        assert!(query.get("code_challenge").is_some_and(|s| s.len() == 43));
+    }
 }

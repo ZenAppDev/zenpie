@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（15 条）
+## ADR（16 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -21,6 +21,7 @@
 - [ADR-0024](adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md) Pluginize gateway catalog, telemetry, mcp, and sync planning · 重查：ABI 2.0 moves catalog, telemetry, or sync merge into dedicated WIT exports, or models.dev / upstream provider schemas require host-side native parsing
 - [ADR-0025](adr/0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md) Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · 重查：GitHub Git Data API cannot carry the needed sync semantics, or the plugin sandbox gains unrestricted outbound network access
 - [ADR-0026](adr/0026-pluginize-usage-recording-and-live-flow-phases.md) Pluginize usage recording and replace host trace ring with live InFlight phases · 重查：ABI 2.0 introduces dedicated usage-query WIT exports, or real-time phase tracking exceeds 150ms SSE budget under high concurrency
+- [ADR-0027](adr/0027-Keep-provider-local-credential-imports-ins.md) Keep provider local credential imports inside confirmed manifest capabilities · 重查：Provider authorization moves to a new ABI, or local credential import needs write access
 
 ## 按代码位置
 
@@ -44,14 +45,20 @@
 - `crates/zenpie-core/src/`
   - `config.rs`：ADR-0023
   - `router.rs`：ADR-0023
-- `crates/zenpie-decl/src/schema.rs`：ADR-0023
+- `crates/zenpie-decl/src/`
+  - `auth.rs`：ADR-0027
+  - `schema.rs`：ADR-0023
 - `crates/zenpie-desktop/Cargo.toml`：ADR-0020
 - `crates/zenpie-desktop/src/agent_sync/keys.rs`：ADR-0022
 - `crates/zenpie-desktop/src/`
   - `federation.rs`：ADR-0022
+  - `local_import.rs`：ADR-0027
   - `win_install.rs`：ADR-0023
+- `crates/zenpie-desktop/src/ui/models/login_sheet.rs`：ADR-0027
 - `crates/zenpie-gateway/Cargo.toml`：ADR-0020
-- `crates/zenpie-gateway/src/gateway/admin/providers.rs`：ADR-0024
+- `crates/zenpie-gateway/src/gateway/admin/`
+  - `keys.rs`：ADR-0027
+  - `providers.rs`：ADR-0024
 - `crates/zenpie-gateway/src/gateway/`
   - `discovery.rs`：ADR-0013
   - `inference.rs`：ADR-0010、ADR-0023
@@ -83,7 +90,8 @@
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-host/src/`
   - `discovery.rs`：ADR-0013
-  - `manifest.rs`：ADR-0011、ADR-0023
+  - `gate.rs`：ADR-0027
+  - `manifest.rs`：ADR-0011、ADR-0023、ADR-0027
   - `package.rs`：ADR-0013
   - `slot.rs`：ADR-0010、ADR-0024
 - `crates/zenpie-host/src/wasm/`

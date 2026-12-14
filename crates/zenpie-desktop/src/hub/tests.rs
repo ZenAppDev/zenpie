@@ -382,3 +382,25 @@ fn mcp_dedup_matches_url_canonical_id_and_registry_slug() {
         .is_none()
     );
 }
+
+#[test]
+fn external_idp_host_requires_exact_https_host_and_ignores_plain_http() {
+    let payload = json!({
+        "local_import": {
+            "kv": {
+                "kirocli:external-idp:token": json!({
+                    "access_token": "at",
+                    "client_id": "cid",
+                    "issuer_url": "https://IdP.Corp.Example"
+                }).to_string()
+            }
+        }
+    })
+    .to_string();
+    assert_eq!(
+        external_idp_host(&payload).as_deref(),
+        Some("idp.corp.example")
+    );
+    let insecure = json!({"token_endpoint":"http://idp.corp.example/token"}).to_string();
+    assert_eq!(external_idp_host(&insecure), None);
+}

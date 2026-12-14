@@ -115,6 +115,8 @@ pub struct Capabilities {
     pub storage: bool,
     /// 本地只读探测路径白名单（仅 `skills` / `agent` 可用）。
     pub agent_paths: Vec<String>,
+    /// Provider 本机凭据导入路径白名单；运行时 descriptor 只能引用其中已确认的路径。
+    pub local_import_paths: Vec<String>,
     /// 允许探测版本的 CLI 二进制名（仅本地槽位可用）。
     pub probe_binaries: Vec<String>,
 }
@@ -129,6 +131,7 @@ impl Capabilities {
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()
+            && self.local_import_paths.is_empty()
             && self.probe_binaries.is_empty()
     }
 }
@@ -363,6 +366,14 @@ impl Manifest {
         }
 
         if !has_local_slot {
+            if !self.capabilities.local_import_paths.is_empty() && !slots.contains(&Slot::Provider)
+            {
+                return Err(ManifestError::CapabilityNotAllowedForSlot {
+                    capability: "local_import_paths".to_string(),
+                    slot: slots.first().map_or("unknown", |s| s.as_str()).to_string(),
+                    allowed: vec![Slot::Provider.as_str().to_string()],
+                });
+            }
             if !self.capabilities.agent_paths.is_empty() {
                 return Err(ManifestError::CapabilityNotAllowedForSlot {
                     capability: "agent_paths".to_string(),
@@ -396,6 +407,24 @@ impl Manifest {
                 }
             }
             if path.contains("..") {
+                return Err(ManifestError::InvalidAgentPath { path: path.clone() });
+            }
+        }
+
+        for path in &self.capabilities.local_import_paths {
+            let known = [
+                "$HOME/",
+                "~/",
+                "$CONFIG_DIR/",
+                "$DATA_DIR/",
+                "$APPDATA/",
+                "$LOCALAPPDATA/",
+            ];
+            if !known.iter().any(|k| path.starts_with(k))
+                || path.contains("..")
+                || path.contains('*')
+                || path.contains('\0')
+            {
                 return Err(ManifestError::InvalidAgentPath { path: path.clone() });
             }
         }

@@ -50,7 +50,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 
 `docs/` 下的文档放进这些子目录：`adr/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。文档使用英文/ASCII 文件名，例外文件可在 `.docstrata/config.json` 的 `keepOriginalNames` 中配置。提交前运行 `docstrata check`。
 
-### ADR 清单（15 条）
+### ADR 清单（16 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
@@ -69,5 +69,6 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0024 Pluginize gateway catalog, telemetry, mcp, and sync planning · `tests/deps/src/plugin_boundary.rs` +24
 - ADR-0025 Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · `docs/architecture/11-cross-device-sync.md` +3
 - ADR-0026 Pluginize usage recording and replace host trace ring with live InFlight phases · `docs/architecture/10-middleware-and-observer.md` +5
+- ADR-0027 Keep provider local credential imports inside confirmed manifest capabilities · `crates/zenpie-decl/src/auth.rs` +5
 
 <!-- docstrata:end -->
