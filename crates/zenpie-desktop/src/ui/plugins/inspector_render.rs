@@ -56,17 +56,20 @@ impl PluginInspectorState {
                 tonal_section(ui, &p)
                     .p(12.0)
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(10.0)
                     .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            format!("发现新版本 v{latest}（当前 v{}）", self.row.version),
-                        )
-                        .w_fill();
+                        ui.column().w_fill().min_w(180.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                format!("发现新版本 v{latest}（当前 v{}）", self.row.version),
+                            )
+                            .w_fill();
+                        });
                         if ui.button(format!("更新 v{latest}")).primary().clicked() {
                             let _ = self.tx.send(Command::PreviewUpdate {
                                 id: id_upd.clone(),
@@ -82,17 +85,20 @@ impl PluginInspectorState {
                     .p(12.0)
                     .rounded(size::CARD_RADIUS)
                     .bg(c(p.warn_soft))
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(10.0)
                     .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.warn,
-                            format!("新版 v{latest} 需升级客户端：{reason}"),
-                        )
-                        .w_fill();
+                        ui.column().w_fill().min_w(180.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.warn,
+                                format!("新版 v{latest} 需升级客户端：{reason}"),
+                            )
+                            .w_fill();
+                        });
                         if ui.button("升级客户端").outline().clicked() {
                             host_action = Some(InspectorHostAction::UpgradeApp);
                         }
@@ -108,27 +114,30 @@ impl PluginInspectorState {
                 tonal_section(ui, &p)
                     .p(12.0)
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(10.0)
                     .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            if switchable.is_some() {
-                                p.warn
-                            } else {
-                                p.text_secondary
-                            },
-                            if let Some(src) = &switchable {
-                                format!(
-                                    "当前为本地/单仓库来源，可切换至插件来源「{src}」自动检测更新。"
-                                )
-                            } else {
-                                "当前为仅本地开发或手动安装来源，不会自动检查远端更新。".into()
-                            },
-                        )
-                        .w_fill();
+                        ui.column().w_fill().min_w(180.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                if switchable.is_some() {
+                                    p.warn
+                                } else {
+                                    p.text_secondary
+                                },
+                                if let Some(src) = &switchable {
+                                    format!(
+                                        "当前为本地/单仓库来源，可切换至插件来源「{src}」自动检测更新。"
+                                    )
+                                } else {
+                                    "当前为仅本地开发或手动安装来源，不会自动检查远端更新。".into()
+                                },
+                            )
+                            .w_fill();
+                        });
                         if switchable.is_some() && ui.button("切换官方源").outline().clicked()
                         {
                             let _ = self
@@ -155,6 +164,7 @@ impl PluginInspectorState {
                         .p(12.0)
                         .rounded(size::CARD_RADIUS)
                         .bg(c(p.warn_soft))
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(10.0)
@@ -170,7 +180,9 @@ impl PluginInspectorState {
                             } else {
                                 format!("无法检查更新：{reason}")
                             };
-                            label(ui, type_scale::SUB, p.warn, msg).w_fill();
+                            ui.column().w_fill().min_w(180.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.warn, msg).w_fill();
+                            });
                             if let Some((rep_id, rep_name, rep_src, rep_local)) = rep {
                                 let lbl = rep_name
                                     .filter(|s| !s.trim().is_empty())
@@ -205,7 +217,8 @@ impl PluginInspectorState {
                             type_scale::SUB,
                             p.error,
                             format!("插件更新被拒绝：{reason}"),
-                        );
+                        )
+                        .w_fill();
                     });
             }
             _ => {}
@@ -242,10 +255,14 @@ impl PluginInspectorState {
             let (_, guide_resp) = tonal_section(ui, &p)
                 .p(14.0)
                 .flex_row()
+                .flex_wrap()
                 .items_center()
+                .justify_between()
                 .gap(12.0)
                 .children_with_response(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, &msg).w_fill();
+                    ui.column().w_fill().min_w(180.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, &msg).w_fill();
+                    });
                     if let Some(nav) = &native_page {
                         let btn = ui.button(nav.button);
                         let btn_resp = if has_schema_fields {
@@ -287,6 +304,7 @@ impl PluginInspectorState {
                 let (_, toggle_resp) = ui
                     .row()
                     .w_fill()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
@@ -490,37 +508,46 @@ impl PluginInspectorState {
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.row().w_fill().items_start().gap(12.0).children(|ui| {
-                        plugin_icon_tile(
-                            ui,
-                            &p,
-                            icon_svg.as_deref(),
-                            &self.row.slots,
-                            self.row.active,
-                        );
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                label(ui, type_scale::GROUP, p.text_primary, &display_name)
-                                    .truncate();
-                                status_pill(ui, &p, st, status_label);
-                            });
-                            mono_text(
+                    ui.row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .items_start()
+                        .gap(12.0)
+                        .children(|ui| {
+                            plugin_icon_tile(
                                 ui,
-                                p.text_secondary,
-                                format!(
-                                    "{} · v{} · {}",
-                                    self.row.id,
-                                    self.row.version,
-                                    PluginCategory::slot_label(&self.row.slots)
-                                ),
-                            )
-                            .truncate();
-                            if !self.description.trim().is_empty() {
-                                label(ui, type_scale::SUB, p.text_secondary, &self.description)
-                                    .line_clamp(2);
-                            }
+                                &p,
+                                icon_svg.as_deref(),
+                                &self.row.slots,
+                                self.row.active,
+                            );
+                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(8.0)
+                                    .children(|ui| {
+                                        label(ui, type_scale::GROUP, p.text_primary, &display_name);
+                                        status_pill(ui, &p, st, status_label);
+                                    });
+                                mono_text(
+                                    ui,
+                                    p.text_secondary,
+                                    format!(
+                                        "{} · v{} · {}",
+                                        self.row.id,
+                                        self.row.version,
+                                        PluginCategory::slot_label(&self.row.slots)
+                                    ),
+                                )
+                                .w_fill();
+                                if !self.description.trim().is_empty() {
+                                    label(ui, type_scale::SUB, p.text_secondary, &self.description)
+                                        .w_fill();
+                                }
+                            });
                         });
-                    });
 
                     ui.row().items_center().gap(4.0).children(|ui| {
                         let reload_resp = ui
@@ -718,6 +745,7 @@ impl PluginInspectorState {
                         }
                         ui.row()
                             .w_fill()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(12.0)
@@ -725,6 +753,7 @@ impl PluginInspectorState {
                                 let (_, status_resp) = ui
                                     .row()
                                     .w_fill()
+                                    .min_w(180.0)
                                     .items_center()
                                     .gap(6.0)
                                     .children_with_response(|ui| {
@@ -819,11 +848,12 @@ impl PluginInspectorState {
                 .w_fill()
                 .px(20.0)
                 .py(12.0)
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    ui.row().items_center().gap(6.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                         let host = self.row.host;
                         if self.row.active && ui.button("重新加载").ghost().clicked() {
                             let _ = self.tx.send(Command::ReloadPlugin {

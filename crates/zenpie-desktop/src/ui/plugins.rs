@@ -55,7 +55,7 @@ pub(super) fn plugin_inspector_scroll_id(plugin_id: &str) -> String {
 pub(super) fn exclusive_slot_of(slots: &[String]) -> Option<&str> {
     slots
         .iter()
-        .find(|s| EXCLUSIVE_SLOTS.contains(&s.as_str()))
+        .find(|s| EXCLUSIVE_SLOTS.contains(&s.as_str()) || s.as_str() == "catalog")
         .map(String::as_str)
 }
 
@@ -66,6 +66,7 @@ pub(super) fn slot_icon_for(slots: &[String]) -> IconName {
             "skills" => return IconName::Bookmark,
             "router" => return IconName::GitBranch,
             "protocol" => return IconName::Replace,
+            "catalog" => return IconName::Layers,
             "provider" => return IconName::Cpu,
             "agent" => return IconName::Terminal,
             "tools" | "tool" => return IconName::Wrench,
@@ -135,7 +136,7 @@ pub(super) fn installed_matches_search(
     if q.is_empty() {
         return true;
     }
-    let slot_lbl = PluginCategory::slot_label(&row.slots).to_lowercase();
+    let slot_lbl = PluginCategory::plugin_slot_label(&row.id, &row.slots).to_lowercase();
     row.id.to_lowercase().contains(&q)
         || row.name.to_lowercase().contains(&q)
         || description.to_lowercase().contains(&q)
@@ -154,7 +155,8 @@ pub(super) fn installed_category_count(
         .iter()
         .filter(|row| {
             let desc = resolve_installed_description(&row.id, local, remote);
-            category.matches_slots(&row.slots) && installed_matches_search(row, desc, query)
+            category.matches_plugin(&row.id, &row.slots)
+                && installed_matches_search(row, desc, query)
         })
         .count()
 }
@@ -201,8 +203,7 @@ fn pill_tab_bar<S: AsRef<str>>(
                         },
                         opt.as_ref(),
                     )
-                    .font_weight(weight(if active { 600 } else { 500 }))
-                    .truncate();
+                    .font_weight(weight(if active { 600 } else { 500 }));
                 });
             pointer_on_hover(ui, &resp);
             if resp.clicked() && idx != selected {
@@ -801,6 +802,7 @@ mod tests {
         assert_eq!(PluginCategory::from_slot("skills"), PluginCategory::Core);
         assert_eq!(PluginCategory::from_slot("router"), PluginCategory::Core);
         assert_eq!(PluginCategory::from_slot("protocol"), PluginCategory::Core);
+        assert_eq!(PluginCategory::from_slot("catalog"), PluginCategory::Core);
         assert_eq!(
             PluginCategory::from_slot("provider"),
             PluginCategory::Provider
@@ -815,6 +817,30 @@ mod tests {
             PluginCategory::from_slot("observer"),
             PluginCategory::Observer
         );
+
+        // `tools-model-catalog` counts exclusively under `Core` (`模型目录`), never under `Tools`.
+        let rows = vec![
+            sample_row("tools-model-catalog", &["tools"], "运行中"),
+            sample_row("tools-git-sync", &["tools"], "运行中"),
+            sample_row("router-core", &["router"], "运行中"),
+        ];
+        assert_eq!(
+            installed_category_count(&rows, None, None, PluginCategory::All, ""),
+            3
+        );
+        assert_eq!(
+            installed_category_count(&rows, None, None, PluginCategory::Core, ""),
+            2
+        );
+        assert_eq!(
+            installed_category_count(&rows, None, None, PluginCategory::Tools, ""),
+            1
+        );
+        assert!(installed_matches_search(
+            &rows[0],
+            "模型能力与推理档位元数据",
+            "模型目录"
+        ));
     }
 
     #[core::prelude::v1::test]

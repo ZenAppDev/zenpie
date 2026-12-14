@@ -123,29 +123,36 @@ impl ShellView {
         ui.column().w_fill().children(|ui| {
             ui.row()
                 .w_fill()
-                .h(size::REMOTE_BANNER_H)
+                .min_h(size::REMOTE_BANNER_H)
                 .px(14.0)
+                .py(3.0)
                 .bg(c(p.info_soft))
                 .items_center()
                 .justify_between()
                 .gap(10.0)
                 .children(|ui| {
-                    ui.row().w_fill().items_center().gap(7.0).children(|ui| {
-                        ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
-                        ui.text(format_args!(
-                            "当前正在操作远程服务器：{remote_name}{zone_suffix}，修改将直接在该服务器生效"
-                        ))
+                    ui.row()
                         .w_fill()
-                        .text_size(12.0)
-                        .font_medium()
-                        .text_color(c(p.info))
-                        .truncate();
-                    });
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(7.0)
+                        .children(|ui| {
+                            ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
+                            ui.text(format_args!(
+                                "当前正在操作远程服务器：{remote_name}{zone_suffix}，修改将直接在该服务器生效"
+                            ))
+                            .w_fill()
+                            .text_size(12.0)
+                            .font_medium()
+                            .text_color(c(p.info))
+                            .truncate();
+                        });
 
                     let (_, resp) = ui
                         .row()
-                        .h(21.0)
+                        .min_h(21.0)
                         .px(9.0)
+                        .py(2.0)
                         .rounded(size::COMPACT_CONTROL_RADIUS)
                         .bg(c(p.canvas))
                         .border(1.0, c_alpha(p.info, 0.32))
@@ -219,81 +226,91 @@ impl ShellView {
             .drag_window()
             .children(|ui| {
                 // Left zone: sidebar toggle + ZenPie brand + workspace switcher pill
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                    let (_, rail_resp) = ui
-                        .row()
-                        .size(30.0, 30.0)
-                        .rounded(size::COMPACT_TRACK_RADIUS)
-                        .hover(|s| s.bg(hover_bg))
-                        .center()
-                        .children_with_response(|ui| {
-                            ui.icon(if effective_collapsed {
-                                IconName::SidebarCollapsed
-                            } else {
-                                IconName::Sidebar
-                            })
-                            .size(16.0)
-                            .text_color(c(p.text_secondary));
-                        });
-                    ui.tooltip(&rail_resp, "折叠/展开侧边栏 (Ctrl+B)");
-                    pointer_on_hover(ui, &rail_resp);
-                    if rail_resp.clicked() {
-                        toggle_sidebar = true;
-                    }
-
-                    // Brand logo + title
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        if let Some(bmp) = &brand_bmp {
-                            ui.image(bmp).size(22.0, 22.0);
+                ui.row()
+                    .w_fill()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(8.0)
+                    .children(|ui| {
+                        let (_, rail_resp) = ui
+                            .row()
+                            .size(30.0, 30.0)
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .hover(|s| s.bg(hover_bg))
+                            .center()
+                            .children_with_response(|ui| {
+                                ui.icon(if effective_collapsed {
+                                    IconName::SidebarCollapsed
+                                } else {
+                                    IconName::Sidebar
+                                })
+                                .size(16.0)
+                                .text_color(c(p.text_secondary));
+                            });
+                        ui.tooltip(&rail_resp, "折叠/展开侧边栏 (Ctrl+B)");
+                        pointer_on_hover(ui, &rail_resp);
+                        if rail_resp.clicked() {
+                            toggle_sidebar = true;
                         }
-                        ui.text("ZenPie")
-                            .text_size(15.5)
-                            .font_semibold()
-                            .line_height(20.0)
-                            .text_color(c(p.text_primary))
-                            .truncate();
-                    });
 
-                    // Workspace switcher pill
-                    let pill_bg = if is_remote {
-                        c(p.info_soft)
-                    } else if p.is_translucent() {
-                        c_alpha(p.surface_container_high, 0.76)
-                    } else {
-                        c(p.surface_container_high)
-                    };
-                    let pill_fg = if is_remote { p.info } else { p.text_primary };
-                    let pill_label = match &remote_label {
-                        Some(name) => format!("{name} · 远程"),
-                        None => "本机".into(),
-                    };
-
-                    let (_, resp) = ui
-                        .row()
-                        .h(28.0)
-                        .px(10.0)
-                        .gap(6.0)
-                        .items_center()
-                        .rounded(size::COMPACT_TRACK_RADIUS)
-                        .bg(pill_bg)
-                        .when(is_remote, |r| r.border(1.0, c_alpha(p.info, 0.32)))
-                        .hover(|s| s.bg(hover_bg))
-                        .children_with_response(|ui| {
-                            if is_remote {
-                                ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
-                            } else {
-                                dot(ui, &p, live_status);
+                        // Brand logo + title
+                        ui.row().items_center().gap(8.0).children(|ui| {
+                            if let Some(bmp) = &brand_bmp {
+                                ui.image(bmp).size(22.0, 22.0);
                             }
-                            label(ui, type_scale::SUB, pill_fg, &pill_label)
+                            ui.text("ZenPie")
+                                .text_size(15.5)
                                 .font_semibold()
+                                .line_height(20.0)
+                                .text_color(c(p.text_primary))
                                 .truncate();
-                            ui.icon(IconName::ChevronDown)
-                                .size(12.0)
-                                .text_color(c(if is_remote { p.info } else { p.text_secondary }));
                         });
-                    pointer_on_hover(ui, &resp);
-                    ws_trigger = Some(resp);
-                });
+
+                        // Workspace switcher pill
+                        let pill_bg = if is_remote {
+                            c(p.info_soft)
+                        } else if p.is_translucent() {
+                            c_alpha(p.surface_container_high, 0.76)
+                        } else {
+                            c(p.surface_container_high)
+                        };
+                        let pill_fg = if is_remote { p.info } else { p.text_primary };
+                        let pill_label = match &remote_label {
+                            Some(name) => format!("{name} · 远程"),
+                            None => "本机".into(),
+                        };
+
+                        let (_, resp) = ui
+                            .row()
+                            .min_h(28.0)
+                            .min_w(0.0)
+                            .px(10.0)
+                            .py(3.0)
+                            .gap(6.0)
+                            .items_center()
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .bg(pill_bg)
+                            .when(is_remote, |r| r.border(1.0, c_alpha(p.info, 0.32)))
+                            .hover(|s| s.bg(hover_bg))
+                            .children_with_response(|ui| {
+                                if is_remote {
+                                    ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
+                                } else {
+                                    dot(ui, &p, live_status);
+                                }
+                                label(ui, type_scale::SUB, pill_fg, &pill_label)
+                                    .font_semibold()
+                                    .truncate();
+                                ui.icon(IconName::ChevronDown).size(12.0).text_color(c(
+                                    if is_remote { p.info } else { p.text_secondary },
+                                ));
+                            });
+                        if is_remote {
+                            ui.tooltip(&resp, &pill_label);
+                        }
+                        pointer_on_hover(ui, &resp);
+                        ws_trigger = Some(resp);
+                    });
 
                 // Center command palette trigger
                 let search_bg = if p.is_translucent() {
@@ -338,6 +355,7 @@ impl ShellView {
                 // Right zone: OTA hint + Privacy toggle + Window controls
                 ui.row()
                     .w_fill()
+                    .min_w(0.0)
                     .items_center()
                     .justify_end()
                     .gap(6.0)
@@ -345,8 +363,10 @@ impl ShellView {
                         if let Some(hint) = &ota_hint {
                             let (_, ota_resp) = ui
                                 .row()
-                                .h(28.0)
+                                .min_h(28.0)
+                                .min_w(0.0)
                                 .px(10.0)
+                                .py(3.0)
                                 .rounded(size::COMPACT_TRACK_RADIUS)
                                 .bg(c(p.primary_container))
                                 .items_center()
@@ -357,6 +377,7 @@ impl ShellView {
                                         .text_color(c(p.on_primary_container))
                                         .truncate();
                                 });
+                            ui.tooltip(&ota_resp, hint);
                             pointer_on_hover(ui, &ota_resp);
                             if ota_resp.clicked() {
                                 click_ota = true;
@@ -538,8 +559,9 @@ impl ShellView {
             .row()
             .w_fill()
             .mx(mx)
-            .h(row_h)
+            .min_h(row_h)
             .px(if collapsed { 0.0 } else { 11.0 })
+            .py(4.0)
             .gap(8.0)
             .rounded(size::COMPACT_TRACK_RADIUS)
             .items_center()
@@ -548,7 +570,7 @@ impl ShellView {
             .when(active, |r| r.bg(c(p.primary_container)))
             .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
             .children_with_response(|ui| {
-                ui.row().items_center().gap(10.0).children(|ui| {
+                ui.row().min_w(0.0).items_center().gap(10.0).children(|ui| {
                     if !is_child || collapsed {
                         crate::ui::svg_icon::render_parsed_plugin_icon(
                             ui,
@@ -645,8 +667,9 @@ impl ShellView {
                 .row()
                 .w_fill()
                 .mx(10.0)
-                .h(33.0)
+                .min_h(33.0)
                 .px(11.0)
+                .py(4.0)
                 .gap(8.0)
                 .rounded(size::COMPACT_TRACK_RADIUS)
                 .items_center()
@@ -658,7 +681,7 @@ impl ShellView {
                     r.hover(|s| s.bg(hover_bg))
                 })
                 .children_with_response(|ui| {
-                    ui.row().items_center().gap(10.0).children(|ui| {
+                    ui.row().min_w(0.0).items_center().gap(10.0).children(|ui| {
                         render_nav_group_icon(ui, group_id, 16.0, parent_icon_fg);
                         label(ui, type_scale::BODY, parent_fg, &group.label)
                             .font_weight(weight(if has_active_child { 600 } else { 500 }))

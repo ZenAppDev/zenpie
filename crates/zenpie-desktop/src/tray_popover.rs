@@ -49,6 +49,8 @@ pub use self::menu::{TrayMenuView, desired_quick_menu_height};
 pub const AGENTS_PER_PAGE: usize = 4;
 /// Max provider quota rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const QUOTAS_PER_PAGE: usize = 3;
+/// Max provider quota rows rendered per page when the usage-plugin install banner is also visible.
+pub const QUOTAS_PER_PAGE_WITH_BANNER: usize = 2;
 /// Max recent request rows rendered in the fixed-height tray popover (full fill, no pagination).
 pub const REQUESTS_VISIBLE_COUNT: usize = 5;
 /// Max MCP capability/server rows rendered per page in the fixed-height tray popover (zero scrolling).
@@ -330,6 +332,11 @@ pub(super) struct PopoverTestProbes {
     pub(super) request_row_rects: Vec<(String, cpui::Rect)>,
     pub(super) mcp_header_text: Option<String>,
     pub(super) mcp_rows: Vec<(String, String)>,
+    pub(super) usage_install_banner_rect: Option<cpui::Rect>,
+    pub(super) usage_manage_link_rect: Option<cpui::Rect>,
+    pub(super) usage_quota_row_rects: Vec<(String, cpui::Rect)>,
+    pub(super) footer_rect: Option<cpui::Rect>,
+    pub(super) open_main_button_rect: Option<cpui::Rect>,
 }
 
 impl std::fmt::Debug for TrayPopoverView {
@@ -603,6 +610,7 @@ impl TrayPopoverView {
                 ui.column()
                     .w_fill()
                     .h_fill()
+                    .overflow_hidden()
                     .px(16.0)
                     .pb(10.0)
                     .children(|ui| match self.tab {

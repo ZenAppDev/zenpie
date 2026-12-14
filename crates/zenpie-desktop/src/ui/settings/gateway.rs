@@ -271,11 +271,12 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "AI 接口地址");
                         label(
                             ui,
@@ -284,7 +285,7 @@ impl ShellView {
                             "同时支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Google Gemini 4 套协议，不同协议自动转换",
                         );
                     });
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         mono_chip(ui, &p, &inf_addr);
                         if ui.button("协议转换详情").ghost().clicked() {
                             open_protocol_details = true;
@@ -304,11 +305,12 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "管理接口地址");
                         label(
                             ui,
@@ -317,7 +319,7 @@ impl ShellView {
                             "仅用于桌面应用或受信任脚本管理本机配置",
                         );
                     });
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         mono_chip(ui, &p, &admin_addr);
                         if ui
                             .button("复制")
@@ -334,18 +336,21 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "如遇到网络或插件状态异常，可随时重启本地服务",
-                    )
-                    .w_fill();
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.column().w_fill().min_w(200.0).children(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "如遇到网络或插件状态异常，可随时重启本地服务",
+                        )
+                        .w_fill();
+                    });
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         if ui
                             .button("重启本地服务")
                             .icon(IconName::Refresh)
@@ -428,12 +433,13 @@ impl ShellView {
                     ui.row()
                         .w_fill()
                         .py(6.0)
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.column().w_fill().gap(2.0).children(|ui| {
-                                ui.row().items_center().gap(8.0).children(|ui| {
+                            ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
+                                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                                     dot(ui, &p, st);
                                     subtle_pill(ui, &p, format!("#{}", idx + 1));
                                     label(ui, type_scale::BODY, p.text_primary, &mw.plugin_id)
@@ -512,12 +518,13 @@ impl ShellView {
                     ui.row()
                         .w_fill()
                         .py(6.0)
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.column().w_fill().gap(2.0).children(|ui| {
-                                ui.row().items_center().gap(8.0).children(|ui| {
+                            ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
+                                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                                     dot(ui, &p, st);
                                     label(ui, type_scale::BODY, p.text_primary, &obs.plugin_id)
                                         .font_weight(weight(500));

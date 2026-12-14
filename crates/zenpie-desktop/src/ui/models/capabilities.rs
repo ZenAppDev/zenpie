@@ -3,6 +3,8 @@
 use serde_json::Value;
 use zenpie_api::ProviderModelItem;
 
+use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum ModelCapabilityFilter {
     #[default]
@@ -130,6 +132,137 @@ pub(super) fn model_has_web_search(m: &ProviderModelItem) -> bool {
     m.web_search
         .as_ref()
         .is_some_and(|ws| !ws.protocols.is_empty())
+}
+
+pub(super) fn canonical_provider_protocol_key(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai" | "openai_chat" | "openai-chat" | "chat" | "chat_completions"
+        | "chat.completions" => "openai".into(),
+        "openai_responses" | "openai-responses" | "responses" => "openai_responses".into(),
+        "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => {
+            "anthropic".into()
+        }
+        "gemini" | "google" | "google_gemini" | "google-gemini" => "gemini".into(),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn push_unique_protocol(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = canonical_provider_protocol_key(trimmed);
+    if !key.is_empty()
+        && !out
+            .iter()
+            .any(|existing| canonical_provider_protocol_key(existing) == key)
+    {
+        out.push(key);
+    }
+}
+
+fn explicit_instance_protocols_from_settings(settings: &Value, instance_id: &str) -> Vec<String> {
+    let extract = |entry: &Value| -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(arr) = entry.get("protocols").and_then(Value::as_array) {
+            for item in arr.iter().filter_map(Value::as_str) {
+                push_unique_protocol(&mut out, item);
+            }
+        }
+        out
+    };
+    if let Some(entry) = settings
+        .get("instances")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(instance_id))
+    {
+        let found = extract(entry);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    if let Some(arr) = settings.get("instances").and_then(Value::as_array)
+        && let Some(entry) = arr.iter().find(|v| {
+            v.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.trim() == instance_id)
+        })
+    {
+        let found = extract(entry);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    let quick_id = settings
+        .get("provider_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("custom");
+    if quick_id.eq_ignore_ascii_case(instance_id) {
+        return extract(settings);
+    }
+    Vec::new()
+}
+
+/// Resolve the full supported wire-protocol list for a custom endpoint instance, preserving
+/// multi-protocol capabilities (including `gemini`) from explicit settings, preset templates,
+/// `/v1beta/openai` Gemini dual endpoints, and fetched model catalog metadata.
+pub(super) fn resolve_custom_instance_protocols(
+    inst: &ProviderStdInstance,
+    settings: &Value,
+    presets: Option<&CustomProviderPresetsMeta>,
+    models_protocols: &[String],
+) -> Vec<String> {
+    let explicit = explicit_instance_protocols_from_settings(settings, &inst.id);
+    let mut out = Vec::new();
+    if !explicit.is_empty() {
+        for p in &explicit {
+            push_unique_protocol(&mut out, p);
+        }
+        push_unique_protocol(&mut out, &inst.protocol);
+    } else {
+        push_unique_protocol(&mut out, &inst.protocol);
+        if let Some(meta) = presets {
+            let clean_url = inst.base_url.trim().trim_end_matches('/');
+            for preset in meta
+                .templates
+                .iter()
+                .chain(meta.presets.iter())
+                .chain(meta.builtins.iter())
+            {
+                let id_match = preset.id.eq_ignore_ascii_case(&inst.id);
+                let url_match = !clean_url.is_empty()
+                    && preset
+                        .base_url
+                        .trim()
+                        .trim_end_matches('/')
+                        .eq_ignore_ascii_case(clean_url);
+                if id_match || url_match {
+                    for p in &preset.protocols {
+                        push_unique_protocol(&mut out, p);
+                    }
+                }
+            }
+        }
+        if canonical_provider_protocol_key(&inst.protocol) == "gemini"
+            && inst
+                .base_url
+                .trim()
+                .trim_end_matches('/')
+                .ends_with("/v1beta/openai")
+        {
+            push_unique_protocol(&mut out, "openai");
+        }
+    }
+    for p in models_protocols {
+        push_unique_protocol(&mut out, p);
+    }
+    if out.is_empty() {
+        out.push("openai".into());
+    }
+    out
 }
 
 #[cfg(test)]

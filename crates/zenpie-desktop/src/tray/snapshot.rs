@@ -1,8 +1,9 @@
 //! Tray live-snapshot hydration, gateway admin IPC/HTTP probing, and local daemon helpers.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::client::AdminClient;
 use serde::Deserialize;
@@ -87,58 +88,283 @@ fn pretty_provider_name(raw: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct FileStamp {
+    exists: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => Self {
+                exists: true,
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            },
+            Err(_) => Self::default(),
+        }
+    }
+}
+
+/// Lightweight filesystem fingerprint of local `zenpie-agent` state shared between the main
+/// window's `LocalHost` and the background tray `SyncWorker`.
+///
+/// Because `LocalHost` loads `agent-active.json`, `agent-trust-ledger.toml`, and
+/// `state/agent-sync-state.json` in `open_with_dirs`, changes to `state_files` by the main window
+/// require re-opening `LocalHost`, whereas changes only to `plugins_dir` require `host.refresh()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct LocalAgentDiskStamp {
+    pub(super) state_files: [FileStamp; 3],
+    pub(super) plugins_dir: FileStamp,
+}
+
+pub(super) fn capture_agent_disk_stamp(dirs: &Dirs) -> LocalAgentDiskStamp {
+    LocalAgentDiskStamp {
+        state_files: [
+            FileStamp::of(&dirs.data.join("agent-active.json")),
+            FileStamp::of(&dirs.data.join("agent-trust-ledger.toml")),
+            FileStamp::of(&dirs.agent_sync_state_path()),
+        ],
+        plugins_dir: FileStamp::of(&dirs.plugins()),
+    }
+}
+
+fn load_disk_synced_agent_ids(sync_state_path: &Path) -> BTreeSet<String> {
+    let Ok(bytes) = std::fs::read(sync_state_path) else {
+        return BTreeSet::new();
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return BTreeSet::new();
+    };
+    val.get("agents")
+        .and_then(serde_json::Value::as_object)
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+fn is_meaningful_agent_slug(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && !matches!(
+            trimmed,
+            "—" | "-" | "unknown" | "none" | "local" | "本地客户端"
+        )
+}
+
+fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
+    let m = raw?.trim();
+    if m.is_empty() || matches!(m, "—" | "-" | "MCPs") || m.starts_with("tool:") {
+        None
+    } else {
+        Some(m.to_string())
+    }
+}
+
+/// Collect canonical agent IDs -> latest observed model from live in-flight requests and recent
+/// local gateway traces so tools actively sending traffic through ZenPie always appear in the tray.
+pub(super) fn collect_traffic_agents(
+    traces: &[RequestTrace],
+    in_flight: &[InFlightRequest],
+) -> BTreeMap<String, Option<String>> {
+    let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for req in in_flight {
+        if req.phase.is_terminal() {
+            continue;
+        }
+        let Some(raw_agent) = req.agent.as_deref().filter(|s| is_meaningful_agent_slug(s)) else {
+            continue;
+        };
+        let key = crate::agent_labels::canonical_agent_key(raw_agent);
+        if key.is_empty() {
+            continue;
+        }
+        let model = clean_traffic_model(req.model.as_deref());
+        let entry = seen.entry(key).or_insert(None);
+        if entry.is_none() && model.is_some() {
+            *entry = model;
+        }
+    }
+    for tr in traces {
+        if !tr.via.is_empty() {
+            continue;
+        }
+        let Some(raw_agent) = tr.agent.as_deref().filter(|s| is_meaningful_agent_slug(s)) else {
+            continue;
+        };
+        let key = crate::agent_labels::canonical_agent_key(raw_agent);
+        if key.is_empty() {
+            continue;
+        }
+        let model = clean_traffic_model(tr.model.as_deref())
+            .or_else(|| clean_traffic_model(tr.actual_model.as_deref()))
+            .or_else(|| clean_traffic_model(tr.served_model.as_deref()));
+        let entry = seen.entry(key).or_insert(None);
+        if entry.is_none() && model.is_some() {
+            *entry = model;
+        }
+    }
+    seen
+}
+
+#[cfg(test)]
 pub(super) fn build_agent_items(
     host: Option<&LocalHost>,
     config_dir: &Path,
     router: Option<&RouterConfigDto>,
     model_policy: Option<&ModelPolicyDto>,
 ) -> Vec<TrayAgentItem> {
-    let policies = load_agent_sync_policies(config_dir);
+    let dirs = config_dir
+        .parent()
+        .filter(|p| {
+            !p.as_os_str().is_empty()
+                && config_dir.file_name().and_then(|n| n.to_str()) == Some("config")
+        })
+        .map(Dirs::under)
+        .unwrap_or_else(|| Dirs::from_data_dir(config_dir));
+    build_agent_items_with_traffic(
+        host,
+        &dirs,
+        router,
+        model_policy,
+        &BTreeMap::new(),
+        host.is_none(),
+    )
+}
+
+pub(super) fn build_agent_items_with_traffic(
+    host: Option<&LocalHost>,
+    dirs: &Dirs,
+    router: Option<&RouterConfigDto>,
+    model_policy: Option<&ModelPolicyDto>,
+    traffic_agents: &BTreeMap<String, Option<String>>,
+    include_disk_synced_when_host_absent: bool,
+) -> Vec<TrayAgentItem> {
+    let policies = load_agent_sync_policies(&dirs.config);
+    let disk_synced = load_disk_synced_agent_ids(&dirs.agent_sync_state_path());
     let default_route = router
         .and_then(|r| r.default_route.clone())
         .or_else(|| router.and_then(|r| r.routes.first().map(|rt| rt.name.clone())))
         .unwrap_or_else(|| "默认模型".into());
     let global_context_cap = model_policy.and_then(|mp| mp.global_max_context_tokens);
 
-    let Some(host) = host else {
-        return Vec::new();
-    };
-    crate::agent_labels::sync_from_local_host(host);
-    let states = host.agent_sync_states();
-    let detections = host.detect_agents();
-    let mut rows = Vec::new();
-    for p in host.plugins() {
-        if !p.slots.iter().any(|s| s == "agent") {
+    let mut rows: Vec<TrayAgentItem> = Vec::new();
+    let mut included_agent_ids: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(host) = host {
+        crate::agent_labels::sync_from_local_host(host);
+        let states = host.agent_sync_states();
+        let detections = host.detect_agents();
+        for p in host.plugins() {
+            if !p.slots.iter().any(|s| s == "agent") {
+                continue;
+            }
+            let agent_id = crate::agent_labels::canonical_agent_key(&p.id);
+            let detected = detections.get(&p.id).is_some_and(|(found, _)| *found);
+            let synced_record = states.contains_key(&p.id) || disk_synced.contains(&p.id);
+            let seen_in_traffic = !agent_id.is_empty() && traffic_agents.contains_key(&agent_id);
+            let eligible = (p.state == LocalState::Active
+                && (detected || synced_record || seen_in_traffic))
+                || (p.enabled && (synced_record || seen_in_traffic));
+            if !eligible {
+                continue;
+            }
+            let policy = policies.get(&p.id).cloned().unwrap_or_default();
+            let traffic_model = traffic_agents.get(&agent_id).cloned().flatten();
+            let active_model = policy
+                .default_model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .or(traffic_model)
+                .unwrap_or_else(|| default_route.clone());
+            let provider_badge = provider_badge_for_model(&active_model, router);
+            let synced = synced_record || seen_in_traffic;
+            let mode_label = if synced_record {
+                policy.mode.label().into()
+            } else if seen_in_traffic {
+                "已接入流量".into()
+            } else {
+                policy.mode.label().into()
+            };
+            let display_name =
+                crate::agent_labels::resolve_agent_label_with_fallback(&p.id, &p.name);
+            let context_cap =
+                model_policy.and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
+            included_agent_ids.insert(agent_id.clone());
+            rows.push(TrayAgentItem {
+                id: p.id,
+                agent_id,
+                name: display_name,
+                active_model,
+                provider_badge,
+                synced,
+                mode_label,
+                context_cap,
+                global_context_cap,
+            });
+        }
+    }
+
+    // Surface tools actively sending traffic through ZenPie (even if `agent-*` plugin is not yet
+    // installed or `LocalHost` is unavailable) so active users never see an empty AI Tools tab.
+    let mut fallback_ids: Vec<(String, Option<String>, bool)> = traffic_agents
+        .iter()
+        .map(|(aid, m)| (aid.clone(), m.clone(), true))
+        .collect();
+    if include_disk_synced_when_host_absent && host.is_none() {
+        for pid in &disk_synced {
+            let aid = crate::agent_labels::canonical_agent_key(pid);
+            if !aid.is_empty() && !traffic_agents.contains_key(&aid) {
+                fallback_ids.push((aid, None, false));
+            }
+        }
+    }
+
+    for (agent_id, traffic_model, from_traffic) in fallback_ids {
+        if agent_id.is_empty() || !included_agent_ids.insert(agent_id.clone()) {
             continue;
         }
-        let detected = detections.get(&p.id).is_some_and(|(found, _)| *found);
-        if p.state != LocalState::Active || !detected {
+        let plugin_id = format!("agent-{agent_id}");
+        let policy = policies
+            .get(&plugin_id)
+            .or_else(|| policies.get(&agent_id))
+            .cloned()
+            .unwrap_or_default();
+        let synced_record = disk_synced.contains(&plugin_id) || disk_synced.contains(&agent_id);
+        if !from_traffic && !synced_record {
             continue;
         }
-        let policy = policies.get(&p.id).cloned().unwrap_or_default();
         let active_model = policy
             .default_model
             .clone()
             .filter(|m| !m.trim().is_empty())
+            .or(traffic_model)
             .unwrap_or_else(|| default_route.clone());
         let provider_badge = provider_badge_for_model(&active_model, router);
-        let synced = states.contains_key(&p.id);
-        let agent_id = crate::agent_labels::canonical_agent_key(&p.id);
-        let display_name = crate::agent_labels::resolve_agent_label_with_fallback(&p.id, &p.name);
+        let display_name = crate::agent_labels::read_manifest_ui_label(&dirs.plugins(), &plugin_id)
+            .map(|lbl| crate::agent_labels::resolve_agent_label_with_fallback(&plugin_id, &lbl))
+            .unwrap_or_else(|| crate::agent_labels::resolve_agent_label(&agent_id));
+        let mode_label = if synced_record {
+            policy.mode.label().into()
+        } else {
+            "已接入流量".into()
+        };
         let context_cap =
             model_policy.and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
         rows.push(TrayAgentItem {
-            id: p.id,
+            id: plugin_id,
             agent_id,
             name: display_name,
             active_model,
             provider_badge,
-            synced,
-            mode_label: policy.mode.label().into(),
+            synced: true,
+            mode_label,
             context_cap,
             global_context_cap,
         });
     }
+
     rows.sort_by(|a, b| b.synced.cmp(&a.synced).then_with(|| a.name.cmp(&b.name)));
     rows
 }
@@ -420,6 +646,33 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
             snap.in_flight.truncate(8);
             changed = true;
         }
+        if let Some(raw_agent) = req.agent.as_deref().filter(|s| is_meaningful_agent_slug(s)) {
+            let agent_id = crate::agent_labels::canonical_agent_key(raw_agent);
+            if !agent_id.is_empty() && !snap.agents.iter().any(|a| a.agent_id == agent_id) {
+                let active_model =
+                    clean_traffic_model(req.model.as_deref()).unwrap_or_else(|| "默认模型".into());
+                let provider_badge = req
+                    .provider
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty())
+                    .map(pretty_provider_name)
+                    .unwrap_or_else(|| provider_badge_for_model(&active_model, None));
+                let global_context_cap = snap.agents.first().and_then(|a| a.global_context_cap);
+                snap.agents.push(TrayAgentItem {
+                    id: format!("agent-{agent_id}"),
+                    name: crate::agent_labels::resolve_agent_label(&agent_id),
+                    agent_id,
+                    active_model,
+                    provider_badge,
+                    synced: true,
+                    mode_label: "已接入流量".into(),
+                    context_cap: None,
+                    global_context_cap,
+                });
+                snap.summary.active_agents = snap.agents.len();
+                changed = true;
+            }
+        }
     });
     changed
 }
@@ -526,7 +779,9 @@ pub(super) async fn pull_live_snapshot(
         _ => (fallback_reqs, fallback_tokens, fallback_latency),
     };
     let usage_available = usage_status_res.ok().map(|s| s.available);
-    let in_flight = inflight_res.ok().map(|list| {
+    let inflight_raw = inflight_res.ok();
+    let traffic_agents = collect_traffic_agents(&traces, inflight_raw.as_deref().unwrap_or(&[]));
+    let in_flight = inflight_raw.map(|list| {
         list.iter()
             .filter(|r| !r.phase.is_terminal())
             .take(8)
@@ -547,6 +802,18 @@ pub(super) async fn pull_live_snapshot(
     };
 
     if lightweight_idle {
+        let idle_agents = if store.snapshot().agents.is_empty() && !traffic_agents.is_empty() {
+            Some(build_agent_items_with_traffic(
+                host,
+                dirs,
+                None,
+                None,
+                &traffic_agents,
+                true,
+            ))
+        } else {
+            None
+        };
         let mut summary_changed = false;
         store.update(|snap| {
             let prev_summary = snap.summary.clone();
@@ -556,12 +823,17 @@ pub(super) async fn pull_live_snapshot(
             snap.summary.today_tokens = today_tokens;
             snap.summary.avg_latency_ms = avg_latency_ms;
             snap.summary.mcp_enabled = status.mcp_enabled;
+            if let Some(agents) = idle_agents {
+                snap.summary.active_agents = agents.len();
+                snap.agents = agents;
+                summary_changed = true;
+            }
             snap.uptime_secs = status.uptime_secs;
             if !status.version.trim().is_empty() {
                 snap.version = status.version.clone();
             }
             snap.last_synced_secs = Some(zenpie_x::now_unix_secs());
-            summary_changed = snap.summary != prev_summary;
+            summary_changed |= snap.summary != prev_summary;
         });
         if summary_changed {
             notify();
@@ -572,7 +844,14 @@ pub(super) async fn pull_live_snapshot(
     let (router, model_policy) = tokio::join!(admin.router_config(), admin.model_policy());
     let router = router.ok();
     let model_policy = model_policy.ok();
-    let agents = build_agent_items(host, &dirs.config, router.as_ref(), model_policy.as_ref());
+    let agents = build_agent_items_with_traffic(
+        host,
+        dirs,
+        router.as_ref(),
+        model_policy.as_ref(),
+        &traffic_agents,
+        true,
+    );
     let active_agents = agents.len();
     let known_agents: Vec<String> = agents.iter().map(|a| a.agent_id.clone()).collect();
 

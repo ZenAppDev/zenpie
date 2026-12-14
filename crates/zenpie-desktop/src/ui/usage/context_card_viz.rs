@@ -3,7 +3,7 @@
 //! - 8 分区浅/深色语义色板与健康档位判定；
 //! - `share^0.35` 幂次缓动 + Bruls-Huizing-van Wijk Squarified Treemap 布局；
 //! - 数学裁剪 45° 斜线空闲窗口绘制；
-//! - 20×20（400 格）Hamilton 最大余数华夫格分配与指针命中测试。
+//! - 全宽 20×10（200 格）Hamilton 最大余数华夫格分配（保证非零分区至少 1 格可见）与指针命中测试。
 
 use cpui::{Color, Font, FontWeight, Painter, Rect};
 
@@ -14,9 +14,11 @@ use crate::ui::components::{c, c_alpha};
 
 /// 面积图 `share^0.35` 缓动指数（防止小占比分类被大段对话压成不可见细线）。
 const TREEMAP_EASE_EXP: f32 = 0.35;
-/// 华夫格行列数（20 × 20 = 400 格）。
-pub(super) const WAFFLE_DIM: usize = 20;
-pub(super) const WAFFLE_CELLS: usize = WAFFLE_DIM * WAFFLE_DIM;
+/// 华夫格列数与行数（全宽 20 列 × 10 行 = 200 格，每格约占 0.5% 窗口容量）。
+pub(super) const WAFFLE_COLS: usize = 20;
+pub(super) const WAFFLE_ROWS: usize = 10;
+pub(super) const WAFFLE_CELLS: usize = WAFFLE_COLS * WAFFLE_ROWS;
+const WAFFLE_GAP_PX: f32 = 3.0;
 /// 斜线阴影步距（逻辑像素）。
 const HATCH_STEP_PX: f32 = 8.0;
 
@@ -235,7 +237,8 @@ fn squarify_into(
     }
 }
 
-/// 按 Hamilton 最大余数法将上下文分区映射到 20×20 = 400 格华夫格（每个元素为分区 `kind` 或 `"free"`）。
+/// 按 Hamilton 最大余数法将上下文分区映射到 20×10 = 200 格全宽华夫格（每个元素为分区 `kind` 或 `"free"`），
+/// 并保证每个 `tokens > 0` 的活跃分区至少获得 1 格可见色块。
 pub(crate) fn compute_waffle_grid(
     parts: &[ContextPartDto],
     used_tokens: u64,
@@ -244,22 +247,50 @@ pub(crate) fn compute_waffle_grid(
     let positive: Vec<&ContextPartDto> = parts.iter().filter(|p| p.tokens > 0).collect();
     let sum_parts: u64 = positive.iter().map(|p| p.tokens).sum();
     let total_used = used_tokens.max(sum_parts);
-    if total_used == 0 {
+    if total_used == 0 || positive.is_empty() {
         return vec!["free".to_string(); WAFFLE_CELLS];
     }
     let window = context_window.unwrap_or(total_used).max(total_used);
-    let occupied_cells = ((total_used as f64 / window as f64) * WAFFLE_CELLS as f64)
+    let raw_occupied = ((total_used as f64 / window as f64) * WAFFLE_CELLS as f64)
         .round()
         .clamp(1.0, WAFFLE_CELLS as f64) as usize;
+    let occupied_cells = raw_occupied.max(positive.len()).min(WAFFLE_CELLS);
 
-    let mut quotas: Vec<(&str, usize, f64)> = positive
+    let exact_shares: Vec<f64> = positive
         .iter()
-        .map(|p| {
-            let exact = (p.tokens as f64 / sum_parts.max(1) as f64) * occupied_cells as f64;
-            let floor = exact.floor() as usize;
-            (p.kind.as_str(), floor, exact - floor as f64)
-        })
+        .map(|p| (p.tokens as f64 / sum_parts.max(1) as f64) * occupied_cells as f64)
         .collect();
+
+    let mut quotas: Vec<(&str, usize, f64)> = if exact_shares.iter().all(|&e| e >= 1.0) {
+        positive
+            .iter()
+            .zip(exact_shares)
+            .map(|(p, exact)| {
+                let floor = exact.floor() as usize;
+                (p.kind.as_str(), floor, exact - floor as f64)
+            })
+            .collect()
+    } else {
+        // 先为每个活跃分区保底 1 格，再按超出 1 格的剩余权重走 Hamilton 最大余数法分配剩余格数
+        let rem_cells = occupied_cells.saturating_sub(positive.len());
+        let excess: Vec<f64> = exact_shares.iter().map(|&e| (e - 1.0).max(0.0)).collect();
+        let excess_sum: f64 = excess.iter().sum();
+        positive
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let add_exact = if rem_cells == 0 {
+                    0.0
+                } else if excess_sum > 0.0 {
+                    (excess[i] / excess_sum) * rem_cells as f64
+                } else {
+                    (p.tokens as f64 / sum_parts.max(1) as f64) * rem_cells as f64
+                };
+                let add_floor = add_exact.floor() as usize;
+                (p.kind.as_str(), 1 + add_floor, add_exact - add_floor as f64)
+            })
+            .collect()
+    };
 
     let assigned: usize = quotas.iter().map(|(_, c, _)| *c).sum();
     let mut order: Vec<usize> = (0..quotas.len()).collect();
@@ -404,6 +435,19 @@ pub(super) fn paint_treemap_canvas(
     }
 }
 
+fn waffle_geometry(rect: Rect) -> (f32, f32, f32, f32, f32) {
+    let cols = WAFFLE_COLS as f32;
+    let rows = WAFFLE_ROWS as f32;
+    let cell_w = (rect.w - WAFFLE_GAP_PX * (cols - 1.0)) / cols;
+    let cell_h = (rect.h - WAFFLE_GAP_PX * (rows - 1.0)) / rows;
+    let cell = cell_w.min(cell_h).max(2.0);
+    let grid_w = cell * cols + WAFFLE_GAP_PX * (cols - 1.0);
+    let grid_h = cell * rows + WAFFLE_GAP_PX * (rows - 1.0);
+    let ox = rect.x + (rect.w - grid_w).max(0.0) * 0.5;
+    let oy = rect.y + (rect.h - grid_h).max(0.0) * 0.5;
+    (cell, grid_w, grid_h, ox, oy)
+}
+
 pub(super) fn paint_waffle_canvas(
     painter: &mut Painter<'_>,
     p: &Palette,
@@ -416,19 +460,15 @@ pub(super) fn paint_waffle_canvas(
         return;
     }
     let dark = p.is_dark();
-    let gap = 2.0f32;
-    let side = w.min(h);
-    let cell = ((side - gap * (WAFFLE_DIM as f32 - 1.0)) / WAFFLE_DIM as f32).max(2.0);
-    let grid_size = cell * WAFFLE_DIM as f32 + gap * (WAFFLE_DIM as f32 - 1.0);
-    let ox = (w - grid_size) * 0.5;
-    let oy = (h - grid_size) * 0.5;
-    let free_col = c_alpha(p.surface_container_high, if dark { 0.60 } else { 0.85 });
+    let (cell, _, _, ox, oy) = waffle_geometry(Rect::new(0.0, 0.0, w, h));
+    let radius = (cell * 0.24).min(4.5);
+    let free_col = c_alpha(p.surface_container_high, if dark { 0.62 } else { 0.88 });
 
     for (idx, kind) in cells.iter().take(WAFFLE_CELLS).enumerate() {
-        let row = idx / WAFFLE_DIM;
-        let col = idx % WAFFLE_DIM;
-        let x = ox + col as f32 * (cell + gap);
-        let y = oy + row as f32 * (cell + gap);
+        let row = idx / WAFFLE_COLS;
+        let col = idx % WAFFLE_COLS;
+        let x = ox + col as f32 * (cell + WAFFLE_GAP_PX);
+        let y = oy + row as f32 * (cell + WAFFLE_GAP_PX);
         let color = if kind == "free" {
             free_col
         } else {
@@ -440,32 +480,28 @@ pub(super) fn paint_waffle_canvas(
                 if boost {
                     1.0
                 } else if active {
-                    0.88
+                    0.90
                 } else {
                     0.26
                 },
             )
         };
-        painter.rounded(Rect::new(x, y, cell, cell), (cell * 0.25).min(2.5), color);
+        painter.rounded(Rect::new(x, y, cell, cell), radius, color);
     }
 }
 
 pub(super) fn hit_test_waffle(rect: Rect, px: f32, py: f32, cells: &[String]) -> Option<String> {
-    let gap = 2.0f32;
-    let side = rect.w.min(rect.h);
-    let cell = ((side - gap * (WAFFLE_DIM as f32 - 1.0)) / WAFFLE_DIM as f32).max(2.0);
-    let grid_size = cell * WAFFLE_DIM as f32 + gap * (WAFFLE_DIM as f32 - 1.0);
-    let ox = rect.x + (rect.w - grid_size) * 0.5;
-    let oy = rect.y + (rect.h - grid_size) * 0.5;
-    if px < ox || py < oy || px > ox + grid_size || py > oy + grid_size {
+    let (cell, grid_w, grid_h, ox, oy) = waffle_geometry(rect);
+    if px < ox || py < oy || px > ox + grid_w || py > oy + grid_h {
         return None;
     }
-    let col = ((px - ox) / (cell + gap)).floor() as usize;
-    let row = ((py - oy) / (cell + gap)).floor() as usize;
-    if col >= WAFFLE_DIM || row >= WAFFLE_DIM {
+    let step = cell + WAFFLE_GAP_PX;
+    let col = ((px - ox) / step).floor() as usize;
+    let row = ((py - oy) / step).floor() as usize;
+    if col >= WAFFLE_COLS || row >= WAFFLE_ROWS {
         return None;
     }
-    let kind = cells.get(row * WAFFLE_DIM + col)?;
+    let kind = cells.get(row * WAFFLE_COLS + col)?;
     (kind != "free").then(|| kind.clone())
 }
 
@@ -537,15 +573,61 @@ mod tests {
     }
 
     #[test]
-    fn waffle_grid_always_produces_400_cells_with_exact_occupied_ratio() {
+    fn waffle_grid_always_produces_200_cells_and_guarantees_every_positive_part_visible() {
         let cells = compute_waffle_grid(&sample_parts(), 100_000, Some(200_000));
         assert_eq!(cells.len(), WAFFLE_CELLS);
+        assert_eq!(WAFFLE_CELLS, 200);
         let free_count = cells.iter().filter(|c| c.as_str() == "free").count();
-        assert_eq!(free_count, 200);
+        assert_eq!(free_count, 100);
         assert!(cells.iter().any(|c| c == "system"));
         assert!(cells.iter().any(|c| c == "tools"));
         assert!(cells.iter().any(|c| c == "files"));
         assert!(cells.iter().any(|c| c == "chat"));
+
+        // Tiny usage against a 1M context window still gives every non-zero category >= 1 cell.
+        let tiny_parts = vec![
+            ContextPartDto {
+                kind: "system".into(),
+                tokens: 80,
+                items: Vec::new(),
+            },
+            ContextPartDto {
+                kind: "tools".into(),
+                tokens: 120,
+                items: Vec::new(),
+            },
+            ContextPartDto {
+                kind: "memory".into(),
+                tokens: 40,
+                items: Vec::new(),
+            },
+            ContextPartDto {
+                kind: "chat".into(),
+                tokens: 1_200,
+                items: Vec::new(),
+            },
+        ];
+        let tiny_cells = compute_waffle_grid(&tiny_parts, 1_440, Some(1_000_000));
+        assert_eq!(tiny_cells.len(), 200);
+        for expected in ["system", "tools", "memory", "chat"] {
+            assert!(
+                tiny_cells.iter().any(|c| c == expected),
+                "expected active category {expected} to get at least 1 visible waffle cell"
+            );
+        }
+
+        // Full-width geometry fills horizontal card width (~21px cells inside 500x248 canvas).
+        let canvas = Rect::new(10.0, 20.0, 500.0, 248.0);
+        let (cell, grid_w, _, ox, oy) = waffle_geometry(canvas);
+        assert!(cell >= 20.0, "expected large readable cells, got {cell}");
+        assert!(
+            grid_w >= 460.0,
+            "expected full-width grid without blank side margins, got {grid_w}"
+        );
+        assert_eq!(
+            hit_test_waffle(canvas, ox + 4.0, oy + 4.0, &tiny_cells).as_deref(),
+            Some("system")
+        );
     }
 
     #[test]

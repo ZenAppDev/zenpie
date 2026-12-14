@@ -1,12 +1,18 @@
 //! Custom endpoint editor (`480px` modal dialog, dynamic `plugin_id`, plugin-supplied
 //! quick templates via `list_presets`, and 2-step delete confirmation).
 
+use std::time::Duration;
+
 use cpui::{Color, Ui};
 use cpui_icons::IconName;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 use zenpie_api::AddPoolKeyRequest;
 
+use super::catalog::canonical_provider_protocol_key;
 use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance, Request};
+use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{c, hairline_h, label, pointer_on_hover, state_layer_hover, weight};
@@ -36,11 +42,11 @@ fn render_protocol_segment(
     ui.row()
         .w_fill()
         .p(size::TRACK_PADDING)
-        .gap(2.0)
+        .gap(4.0)
+        .flex_wrap()
         .rounded(size::TRACK_RADIUS)
         .bg(c(p.segment_track))
         .items_center()
-        .justify_between()
         .children(|ui| {
             for (i, opt) in options.iter().enumerate() {
                 let active = i == selected;
@@ -51,8 +57,9 @@ fn render_protocol_segment(
                 };
                 let (_, resp) =
                     ui.row()
-                        .h(30.0)
+                        .min_h(30.0)
                         .px(9.0)
+                        .py(4.0)
                         .rounded(size::CONTROL_RADIUS)
                         .center()
                         .when(active, |r| {
@@ -166,6 +173,13 @@ struct PendingAfterSave {
     initial_key: Option<InitialKeyDraft>,
 }
 
+#[derive(Debug)]
+struct PendingProtocolsPatch {
+    plugin_id: String,
+    instance_id: String,
+    protocols: Vec<String>,
+}
+
 /// Persistent state for the `480px` custom endpoint editor dialog.
 #[derive(Debug, Default)]
 pub(super) struct ProviderStdOverlayState {
@@ -174,11 +188,15 @@ pub(super) struct ProviderStdOverlayState {
     target_plugin_id: String,
     is_new: bool,
     protocol: String,
+    protocols: Vec<String>,
     id_text: String,
     label_text: String,
     base_url_text: String,
     secret_text: String,
     pending_save: Option<PendingHubCall>,
+    pending_proto_load: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
+    pending_proto_save: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
+    pending_proto_patch: Option<PendingProtocolsPatch>,
     pending_key_save: Option<PendingHubCall>,
     pending_after_save: Option<PendingAfterSave>,
     pending_delete: Option<PendingHubCall>,
@@ -202,13 +220,31 @@ impl ProviderStdOverlayState {
     }
 
     pub(super) fn open(&mut self, target_plugin_id: String, existing: Option<ProviderStdInstance>) {
+        self.open_with_protocols(target_plugin_id, existing, Vec::new());
+    }
+
+    pub(super) fn open_with_protocols(
+        &mut self,
+        target_plugin_id: String,
+        existing: Option<ProviderStdInstance>,
+        existing_protocols: Vec<String>,
+    ) {
         self.target_plugin_id = target_plugin_id.trim().to_string();
         self.is_new = existing.is_none();
         self.protocol = existing
             .as_ref()
-            .map(|e| e.protocol.trim().to_ascii_lowercase())
+            .map(|e| canonical_provider_protocol_key(&e.protocol))
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| "openai".into());
+        let mut protos = Vec::new();
+        protos.push(self.protocol.clone());
+        for p in existing_protocols {
+            let norm = canonical_provider_protocol_key(&p);
+            if !norm.is_empty() && !protos.contains(&norm) {
+                protos.push(norm);
+            }
+        }
+        self.protocols = protos;
         match existing {
             Some(inst) => {
                 self.id_text = inst.id;
@@ -225,6 +261,9 @@ impl ProviderStdOverlayState {
         self.is_open = true;
         self.opened_in_ui = false;
         self.pending_save = None;
+        self.pending_proto_load = None;
+        self.pending_proto_save = None;
+        self.pending_proto_patch = None;
         self.pending_key_save = None;
         self.pending_after_save = None;
         self.error = None;
@@ -250,8 +289,40 @@ impl ProviderStdOverlayState {
         self.is_open = false;
         self.opened_in_ui = false;
         self.pending_save = None;
+        self.pending_proto_load = None;
+        self.pending_proto_save = None;
+        self.pending_proto_patch = None;
         self.pending_key_save = None;
         self.pending_after_save = None;
+    }
+
+    fn finish_after_instance_saved(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tx: &UnboundedSender<Command>,
+        outcome: &mut Option<CustomStdOutcome>,
+    ) -> bool {
+        if let Some(after) = self.pending_after_save.take() {
+            *outcome = Some(CustomStdOutcome::SelectGroup(after.group_key));
+            if let Some(key) = after.initial_key {
+                self.pending_key_save = Some(PendingHubCall::start(
+                    tx,
+                    Request::AddPoolKey {
+                        plugin: key.plugin,
+                        pool: key.pool,
+                        req: AddPoolKeyRequest {
+                            label: "default".into(),
+                            secret: key.secret,
+                            weight: 1,
+                            priority: 0,
+                        },
+                    },
+                ));
+                return false;
+            }
+        }
+        self.close(ui);
+        true
     }
 
     pub(super) fn render(
@@ -285,34 +356,98 @@ impl ProviderStdOverlayState {
             self.pending_save = None;
             match res {
                 Ok(_) => {
-                    if let Some(after) = self.pending_after_save.take() {
-                        outcome = Some(CustomStdOutcome::SelectGroup(after.group_key));
-                        if let Some(key) = after.initial_key {
-                            self.pending_key_save = Some(PendingHubCall::start(
-                                tx,
-                                Request::AddPoolKey {
-                                    plugin: key.plugin,
-                                    pool: key.pool,
-                                    req: AddPoolKeyRequest {
-                                        label: "default".into(),
-                                        secret: key.secret,
-                                        weight: 1,
-                                        priority: 0,
-                                    },
-                                },
-                            ));
+                    if let Some(patch) = self.pending_proto_patch.as_ref() {
+                        let (reply, rx) = oneshot::channel();
+                        if tx
+                            .send(Command::PluginAction {
+                                request: Box::new(PluginDrawerRequest::LoadDetail {
+                                    id: patch.plugin_id.clone(),
+                                    host: PluginHost::Gateway,
+                                    module: "default".into(),
+                                }),
+                                reply,
+                            })
+                            .is_ok()
+                        {
+                            self.pending_proto_load = Some(rx);
                         } else {
-                            self.close(ui);
-                            return outcome;
+                            self.pending_proto_patch = None;
+                            if self.finish_after_instance_saved(ui, tx, &mut outcome) {
+                                return outcome;
+                            }
                         }
-                    } else {
-                        self.close(ui);
+                    } else if self.finish_after_instance_saved(ui, tx, &mut outcome) {
                         return outcome;
                     }
                 }
                 Err(e) => {
+                    self.pending_proto_patch = None;
                     self.pending_after_save = None;
                     self.error = Some(e);
+                }
+            }
+        }
+
+        if let Some(rx) = self.pending_proto_load.as_mut() {
+            match rx.try_recv() {
+                Ok(Ok(PluginDrawerResponse::Detail(mut detail))) => {
+                    self.pending_proto_load = None;
+                    if let Some(patch) = self.pending_proto_patch.take() {
+                        if !detail.settings.is_object() {
+                            detail.settings = json!({});
+                        }
+                        if let Some(entry) = detail
+                            .settings
+                            .get_mut("instances")
+                            .and_then(Value::as_object_mut)
+                            .and_then(|m| m.get_mut(&patch.instance_id))
+                            .and_then(Value::as_object_mut)
+                        {
+                            entry.insert("protocols".into(), json!(patch.protocols));
+                        }
+                        let (reply, save_rx) = oneshot::channel();
+                        if tx
+                            .send(Command::PluginAction {
+                                request: Box::new(PluginDrawerRequest::SaveDetail {
+                                    id: patch.plugin_id,
+                                    host: PluginHost::Gateway,
+                                    module: "default".into(),
+                                    granted_hosts: None,
+                                    settings: detail.settings,
+                                }),
+                                reply,
+                            })
+                            .is_ok()
+                        {
+                            self.pending_proto_save = Some(save_rx);
+                        } else if self.finish_after_instance_saved(ui, tx, &mut outcome) {
+                            return outcome;
+                        }
+                    }
+                }
+                Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
+                    self.pending_proto_load = None;
+                    self.pending_proto_patch = None;
+                    if self.finish_after_instance_saved(ui, tx, &mut outcome) {
+                        return outcome;
+                    }
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    ui.request_repaint_after(Duration::from_millis(60));
+                }
+            }
+        }
+
+        if let Some(rx) = self.pending_proto_save.as_mut() {
+            match rx.try_recv() {
+                Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
+                    self.pending_proto_save = None;
+                    if self.finish_after_instance_saved(ui, tx, &mut outcome) {
+                        return outcome;
+                    }
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    ui.request_repaint_after(Duration::from_millis(60));
                 }
             }
         }
@@ -339,7 +474,10 @@ impl ProviderStdOverlayState {
 
         let derived_id =
             derive_std_instance_id(&self.id_text, &self.label_text, &self.base_url_text);
-        let busy = self.pending_save.is_some() || self.pending_key_save.is_some();
+        let busy = self.pending_save.is_some()
+            || self.pending_proto_load.is_some()
+            || self.pending_proto_save.is_some()
+            || self.pending_key_save.is_some();
         let dialog_title = if self.is_new {
             "添加自定义供应商".to_string()
         } else {
@@ -424,14 +562,92 @@ impl ProviderStdOverlayState {
                     }
 
                     ui.column().w_fill().gap(8.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "接口协议")
+                        label(ui, type_scale::SUB, p.text_primary, "默认接口协议")
                             .font_weight(weight(600));
                         if let Some(idx) =
                             render_protocol_segment(ui, p, &proto_labels, protocol_idx)
                             && let Some(next_proto) = proto_ids.get(idx)
                         {
-                            self.protocol = (*next_proto).to_string();
+                            let next_norm = canonical_provider_protocol_key(next_proto);
+                            let was_single = self.protocols.len() <= 1;
+                            self.protocol = next_norm.clone();
+                            if was_single {
+                                self.protocols = vec![next_norm];
+                            } else {
+                                self.protocols.retain(|x| x != &next_norm);
+                                self.protocols.insert(0, next_norm);
+                            }
                         }
+
+                        ui.row()
+                            .w_fill()
+                            .pt(2.0)
+                            .items_center()
+                            .flex_wrap()
+                            .gap(6.0)
+                            .children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::CAPTION,
+                                    p.text_secondary,
+                                    "同时兼容协议（中转服务可多选）：",
+                                );
+                                let hover_bg = state_layer_hover(p, false);
+                                for (p_id, p_lbl) in proto_ids.iter().zip(proto_labels.iter()) {
+                                    let norm = canonical_provider_protocol_key(p_id);
+                                    let is_primary =
+                                        norm == canonical_provider_protocol_key(&self.protocol);
+                                    let active = is_primary
+                                        || self
+                                            .protocols
+                                            .iter()
+                                            .any(|x| canonical_provider_protocol_key(x) == norm);
+                                    let (_, pill_resp) = ui
+                                        .row()
+                                        .h(24.0)
+                                        .px(8.0)
+                                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                                        .bg(c(if active {
+                                            p.primary_container
+                                        } else {
+                                            p.surface_container
+                                        }))
+                                        .border(1.0, c(if active { p.accent } else { p.hairline }))
+                                        .when(!is_primary, |r| r.hover(|h| h.bg(hover_bg)))
+                                        .items_center()
+                                        .gap(4.0)
+                                        .children_with_response(|ui| {
+                                            if active {
+                                                ui.icon(IconName::Check)
+                                                    .size(11.0)
+                                                    .text_color(c(p.accent_text));
+                                            }
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                if active {
+                                                    p.accent_text
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                *p_lbl,
+                                            )
+                                            .font_weight(weight(if active { 600 } else { 500 }));
+                                        });
+                                    if !is_primary {
+                                        pointer_on_hover(ui, &pill_resp);
+                                        if pill_resp.clicked() {
+                                            if active {
+                                                self.protocols.retain(|x| {
+                                                    canonical_provider_protocol_key(x) != norm
+                                                });
+                                            } else {
+                                                self.protocols.push(norm);
+                                            }
+                                        }
+                                    }
+                                }
+                            });
                     });
 
                     ui.column().w_fill().gap(14.0).children(|ui| {
@@ -516,7 +732,16 @@ impl ProviderStdOverlayState {
         if let Some(idx) = picked_preset
             && let Some(preset) = templates.get(idx)
         {
-            self.protocol = preset.kind.clone();
+            let primary = canonical_provider_protocol_key(&preset.kind);
+            self.protocol = primary.clone();
+            let mut protos = vec![primary];
+            for p in &preset.protocols {
+                let norm = canonical_provider_protocol_key(p);
+                if !norm.is_empty() && !protos.contains(&norm) {
+                    protos.push(norm);
+                }
+            }
+            self.protocols = protos;
             self.label_text = preset.label.clone();
             self.id_text = preset.id.clone();
             self.base_url_text = preset.base_url.clone();
@@ -532,8 +757,15 @@ impl ProviderStdOverlayState {
                 let protocol = proto_ids
                     .get(protocol_idx)
                     .copied()
-                    .unwrap_or("openai")
-                    .to_string();
+                    .map(canonical_provider_protocol_key)
+                    .unwrap_or_else(|| "openai".into());
+                let mut ordered_protocols = vec![protocol.clone()];
+                for p in &self.protocols {
+                    let norm = canonical_provider_protocol_key(p);
+                    if !norm.is_empty() && !ordered_protocols.contains(&norm) {
+                        ordered_protocols.push(norm);
+                    }
+                }
                 let initial_key = self
                     .is_new
                     .then(|| self.secret_text.trim().to_string())
@@ -545,6 +777,12 @@ impl ProviderStdOverlayState {
                     });
                 let group_key = format!("{}::{id}", self.target_plugin_id);
                 self.error = None;
+                self.pending_proto_patch =
+                    (ordered_protocols.len() > 1).then(|| PendingProtocolsPatch {
+                        plugin_id: self.target_plugin_id.clone(),
+                        instance_id: id.clone(),
+                        protocols: ordered_protocols,
+                    });
                 self.pending_after_save = Some(PendingAfterSave {
                     group_key,
                     initial_key,

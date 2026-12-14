@@ -79,19 +79,28 @@ impl PluginInspectorState {
                     .items_start()
                     .gap(12.0)
                     .children(|ui| {
-                        ui.column().max_w(136.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, &item_label);
+                        ui.column().w(120.0).min_w(0.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, &item_label).w_fill();
                         });
-                        ui.row().w_fill().items_start().gap(6.0).children(|ui| {
-                            if show_dot {
-                                ui.row().pt(5.0).children(|ui| dot(ui, p, st));
-                            }
-                            if item.mono {
-                                mono_text(ui, p.text_primary, &val_text).w_fill();
-                            } else {
-                                label(ui, type_scale::SUB, p.text_primary, &val_text).w_fill();
-                            }
-                        });
+                        ui.row()
+                            .w_fill()
+                            .min_w(0.0)
+                            .items_start()
+                            .gap(6.0)
+                            .children(|ui| {
+                                if show_dot {
+                                    ui.row().pt(5.0).children(|ui| dot(ui, p, st));
+                                }
+                                if item.mono {
+                                    mono_text(ui, p.text_primary, &val_text)
+                                        .w_fill()
+                                        .selectable();
+                                } else {
+                                    label(ui, type_scale::SUB, p.text_primary, &val_text)
+                                        .w_fill()
+                                        .selectable();
+                                }
+                            });
                     });
             }
 
@@ -219,7 +228,7 @@ impl PluginInspectorState {
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.column().w_fill().gap(2.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                                 label(ui, type_scale::BODY, p.text_primary, &label_display)
                                     .font_weight(weight(500))
                                     .w_fill();
@@ -439,6 +448,7 @@ impl PluginInspectorState {
             .children(|ui| {
                 ui.row()
                     .w_fill()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
@@ -486,16 +496,22 @@ impl PluginInspectorState {
                             ui.row()
                                 .w_fill()
                                 .pt(2.0)
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
                                 .children(|ui| {
-                                    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                        dot(ui, &p, k_st);
-                                        label(ui, type_scale::SUB, p.text_primary, &k_label)
-                                            .truncate();
-                                        mono_text(ui, p.text_secondary, &k.masked).truncate();
-                                    });
+                                    ui.row()
+                                        .w_fill()
+                                        .min_w(0.0)
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(8.0)
+                                        .children(|ui| {
+                                            dot(ui, &p, k_st);
+                                            label(ui, type_scale::SUB, p.text_primary, &k_label);
+                                            mono_text(ui, p.text_secondary, &k.masked);
+                                        });
                                     ui.row().items_center().gap(4.0).children(|ui| {
                                         if ui.button("修改").ghost().clicked() {
                                             open_modal = Some(PoolKeyModalState::new_edit(
@@ -546,8 +562,9 @@ pub(super) fn decl_option_chip(
     let hover_bg = state_layer_hover(p, false);
     let (_, resp) = ui.key(key, |ui| {
         ui.row()
-            .h(style.height)
+            .min_h(style.height)
             .px(style.px)
+            .py(4.0)
             .rounded(size::COMPACT_TRACK_RADIUS)
             .bg(c(if active {
                 p.primary_container
@@ -581,7 +598,7 @@ pub(super) fn decl_option_chip(
 }
 
 fn render_field_header(ui: &mut Ui<'_>, p: &Palette, label_display: &str, desc: Option<&str>) {
-    ui.column().w_fill().gap(2.0).children(|ui| {
+    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
         label(ui, type_scale::BODY, p.text_primary, label_display)
             .font_weight(weight(500))
             .w_fill();

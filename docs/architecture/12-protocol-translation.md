@@ -63,7 +63,7 @@ AI 工具的请求格式经常和上游模型接口的格式不一致：同一�
 
 ## 降级与出错
 
-**`best_effort`（默认）。** 尽力把系统指令、多模态内容、工具调用、思考文本和流式 token 用量映射过去。目标格式无法表达的厂商专有字段会被丢掉，同时在响应头 `X-Zenpie-Translation-Warnings` 里给出警告，也记进这次请求的追踪。这个警告头默认开启，可以在协议配置里关掉。
+**`best_effort`（默认）。** 尽力把系统指令、多模态内容、工具调用、思考文本和流式 token 用量映射过去。目标格式无法表达的厂商专有字段会被丢掉，同时在响应头 `X-Zenpie-Translation-Warnings` 里给出警告，也记进这次请求的追踪。这个警告头默认开启，可以在协议配置里关掉。桌面端请求详情抽屉会把这些转换与降级告警翻译成中文说明，见 [`crates/zenpie-desktop/src/ui/usage/trace_drawer.rs`](../../crates/zenpie-desktop/src/ui/usage/trace_drawer.rs)。
 
 **`strict`。** 遇到目标格式无法原生表达的字段直接返回 `400`，不猜也不丢。
 

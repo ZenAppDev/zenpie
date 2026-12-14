@@ -119,7 +119,7 @@ pub enum PluginCategory {
     /// 全部插件（含未知/未来社区槽位）。
     #[default]
     All,
-    /// 核心组件（独占槽位：`mcp`、`skills`、`router`、`protocol`）。
+    /// 核心组件（`mcp`、`skills`、`router`、`protocol`、`catalog`）。
     Core,
     /// 模型供应商（`provider`）。
     Provider,
@@ -179,7 +179,7 @@ impl PluginCategory {
     /// Map a single canonical slot identifier to its unique [`PluginCategory`].
     pub fn from_slot(slot: &str) -> Self {
         match slot.trim() {
-            "mcp" | "skills" | "router" | "protocol" => Self::Core,
+            "mcp" | "skills" | "router" | "protocol" | "catalog" => Self::Core,
             "provider" => Self::Provider,
             "agent" => Self::Agent,
             "tools" | "tool" => Self::Tools,
@@ -187,6 +187,30 @@ impl PluginCategory {
             "observer" => Self::Observer,
             _ => Self::All,
         }
+    }
+
+    fn is_model_catalog_plugin(plugin_id: &str, slots: &[String]) -> bool {
+        let lower = plugin_id.trim().to_ascii_lowercase();
+        lower == "model-catalog"
+            || lower.ends_with("-model-catalog")
+            || slots
+                .iter()
+                .any(|s| s.trim().eq_ignore_ascii_case("catalog"))
+    }
+
+    /// Resolve the unique primary [`PluginCategory`] for `(plugin_id, slots)`.
+    ///
+    /// Treats `*-model-catalog` capability plugins and `slot == "catalog"` as
+    /// [`PluginCategory::Core`] (`核心组件`).
+    pub fn for_plugin(plugin_id: &str, slots: &[String]) -> Self {
+        if Self::is_model_catalog_plugin(plugin_id, slots) {
+            return Self::Core;
+        }
+        slots
+            .iter()
+            .map(|s| Self::from_slot(s))
+            .find(|&cat| cat != Self::All)
+            .unwrap_or(Self::All)
     }
 
     /// Check whether a plugin declaring `slots` belongs to this category.
@@ -197,6 +221,20 @@ impl PluginCategory {
         }
     }
 
+    /// Check whether `(plugin_id, slots)` belongs to this category.
+    ///
+    /// Ensures `*-model-catalog` capability plugins and `slot == "catalog"` belong
+    /// exclusively to [`PluginCategory::Core`] (and [`PluginCategory::All`]), never [`PluginCategory::Tools`].
+    pub fn matches_plugin(self, plugin_id: &str, slots: &[String]) -> bool {
+        if self == Self::All {
+            return true;
+        }
+        if Self::is_model_catalog_plugin(plugin_id, slots) {
+            return self == Self::Core;
+        }
+        self.matches_slots(slots)
+    }
+
     /// Plain-Chinese slot badge label for a plugin's declared `slots`.
     pub fn slot_label(slots: &[String]) -> &'static str {
         for slot in slots {
@@ -205,6 +243,7 @@ impl PluginCategory {
                 "skills" => return "技能库",
                 "router" => return "模型路由",
                 "protocol" => return "接口协议转换",
+                "catalog" => return "模型目录",
                 "provider" => return "模型供应商",
                 "agent" => return "AI 工具",
                 "tools" | "tool" => return "实用工具",
@@ -214,6 +253,15 @@ impl PluginCategory {
             }
         }
         "扩展插件"
+    }
+
+    /// Plain-Chinese slot badge label for `(plugin_id, slots)`.
+    pub fn plugin_slot_label(plugin_id: &str, slots: &[String]) -> &'static str {
+        if Self::is_model_catalog_plugin(plugin_id, slots) {
+            "模型目录"
+        } else {
+            Self::slot_label(slots)
+        }
     }
 }
 
@@ -776,6 +824,7 @@ mod tests {
             ("skills", PluginCategory::Core, "技能库"),
             ("router", PluginCategory::Core, "模型路由"),
             ("protocol", PluginCategory::Core, "接口协议转换"),
+            ("catalog", PluginCategory::Core, "模型目录"),
             ("provider", PluginCategory::Provider, "模型供应商"),
             ("agent", PluginCategory::Agent, "AI 工具"),
             ("tools", PluginCategory::Tools, "实用工具"),
@@ -799,6 +848,40 @@ mod tests {
                 "slot `{slot}` must map to exactly one non-All category"
             );
         }
+
+        // `tools-model-catalog` (declaring `tools` slot) belongs exclusively to `Core` (`模型目录`), never `Tools`.
+        let tools_slots = vec!["tools".to_string()];
+        assert_eq!(
+            PluginCategory::for_plugin("tools-model-catalog", &tools_slots),
+            PluginCategory::Core
+        );
+        assert_eq!(
+            PluginCategory::plugin_slot_label("tools-model-catalog", &tools_slots),
+            "模型目录"
+        );
+        assert!(PluginCategory::All.matches_plugin("tools-model-catalog", &tools_slots));
+        assert!(PluginCategory::Core.matches_plugin("tools-model-catalog", &tools_slots));
+        assert!(!PluginCategory::Tools.matches_plugin("tools-model-catalog", &tools_slots));
+        let catalog_matched: Vec<PluginCategory> = PluginCategory::ALL
+            .iter()
+            .copied()
+            .filter(|&c| {
+                c != PluginCategory::All && c.matches_plugin("tools-model-catalog", &tools_slots)
+            })
+            .collect();
+        assert_eq!(catalog_matched, vec![PluginCategory::Core]);
+
+        // Regular `tools` plugins stay in `PluginCategory::Tools` (`实用工具`).
+        assert_eq!(
+            PluginCategory::for_plugin("tools-web-search", &tools_slots),
+            PluginCategory::Tools
+        );
+        assert_eq!(
+            PluginCategory::plugin_slot_label("tools-web-search", &tools_slots),
+            "实用工具"
+        );
+        assert!(PluginCategory::Tools.matches_plugin("tools-web-search", &tools_slots));
+        assert!(!PluginCategory::Core.matches_plugin("tools-web-search", &tools_slots));
     }
 
     #[test]

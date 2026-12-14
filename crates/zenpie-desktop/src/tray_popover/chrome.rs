@@ -163,6 +163,10 @@ impl TrayPopoverView {
                     .text_color(c(p.on_primary_container));
             });
         pointer_on_hover(ui, &resp);
+        #[cfg(test)]
+        {
+            self.test_probes.open_main_button_rect = Some(resp.rect());
+        }
         if resp.clicked() {
             self.emit(TrayEvent::OpenMainWindow(None));
             self.dismiss(ui);
@@ -297,6 +301,10 @@ impl TrayPopoverView {
                                     .text_color(c(p.on_primary_container));
                             });
                         pointer_on_hover(ui, &open_resp);
+                        #[cfg(test)]
+                        {
+                            self.test_probes.open_main_button_rect = Some(open_resp.rect());
+                        }
                         if open_resp.clicked() {
                             open_main_clicked = true;
                         }
@@ -470,7 +478,7 @@ impl TrayPopoverView {
         let mut quit_all_clicked = false;
         let mut quit_trigger = None;
 
-        ui.column().w_fill().children(|ui| {
+        let (_, footer_resp) = ui.column().w_fill().children_with_response(|ui| {
             ui.row().w_fill().h(1.0).bg(divider_col);
             ui.row()
                 .w_fill()
@@ -583,6 +591,12 @@ impl TrayPopoverView {
                     }
                 });
         });
+        #[cfg(test)]
+        {
+            self.test_probes.footer_rect = Some(footer_resp.rect());
+        }
+        #[cfg(not(test))]
+        let _ = footer_resp;
 
         if trigger_update {
             self.emit(TrayEvent::UpdateNow);

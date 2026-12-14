@@ -116,7 +116,7 @@ impl RouteEditorState {
                                     }
                                 });
                                 ui.row()
-                                    .w(ALIAS_ROW_ACTIONS_W)
+                                    .min_w(ALIAS_ROW_ACTIONS_W)
                                     .items_center()
                                     .justify_end()
                                     .gap(4.0)
@@ -218,7 +218,7 @@ impl RouteEditorState {
                                 });
                                 if !read_only {
                                     ui.row()
-                                        .w(ALIAS_ROW_ACTIONS_W)
+                                        .min_w(ALIAS_ROW_ACTIONS_W)
                                         .items_center()
                                         .justify_end()
                                         .gap(4.0)

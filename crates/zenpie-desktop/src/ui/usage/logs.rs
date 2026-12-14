@@ -176,18 +176,22 @@ impl ShellView {
                         }
                     }
 
-                    ui.row().items_center().gap(10.0).children(|ui| {
-                        if let Some(next_level) =
-                            segmented_control(ui, &p, &level_options, level_filter)
-                        {
-                            level_filter = next_level;
-                        }
-                        ui.text_input(&mut state.search)
-                            .w(240.0)
-                            .clearable()
-                            .icon(IconName::Search)
-                            .placeholder("搜索模块、关键词或错误信息…");
-                    });
+                    ui.row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(10.0)
+                        .children(|ui| {
+                            if let Some(next_level) =
+                                segmented_control(ui, &p, &level_options, level_filter)
+                            {
+                                level_filter = next_level;
+                            }
+                            ui.text_input(&mut state.search)
+                                .w(240.0)
+                                .clearable()
+                                .icon(IconName::Search)
+                                .placeholder("搜索模块、关键词或错误信息…");
+                        });
                 });
 
             section_divider(ui, &p);
@@ -324,33 +328,38 @@ fn render_live_stream(
                         .items_start()
                         .gap(10.0)
                         .children(|ui| {
-                            // Fixed 64px local timestamp column
-                            ui.row().w(64.0).min_h(20.0).items_center().children(|ui| {
-                                mono_text(ui, p.text_tertiary(), &ts_label)
-                                    .tabular_nums(true)
-                                    .truncate();
+                            // Fixed 78px local timestamp column (fits HH:MM:SS at 125% text scale)
+                            ui.row().w(78.0).min_h(20.0).items_center().children(|ui| {
+                                mono_text(ui, p.text_tertiary(), &ts_label).tabular_nums(true);
                             });
-                            // Fixed 70px level badge column
-                            ui.row().w(70.0).min_h(20.0).items_center().children(|ui| {
+                            // Fixed 86px level badge column
+                            ui.row().w(86.0).min_h(20.0).items_center().children(|ui| {
                                 status_pill(ui, p, st, level_label);
                             });
-                            // Fixed 180px source column
-                            ui.row()
-                                .w(180.0)
+                            // Fixed 192px source column with full-text hover tooltip
+                            let (_, src_resp) = ui
+                                .row()
+                                .w(192.0)
                                 .min_h(20.0)
                                 .items_center()
                                 .overflow_hidden()
-                                .children(|ui| {
+                                .children_with_response(|ui| {
                                     mono_text(ui, p.text_secondary, &source_tag)
                                         .w_fill()
                                         .truncate();
                                 });
+                            ui.tooltip(&src_resp, &source_tag);
                             // Flexible selectable message column
-                            ui.row().w_fill().min_h(20.0).items_center().children(|ui| {
-                                mono_text(ui, msg_color, &entry.message)
-                                    .w_fill()
-                                    .selectable();
-                            });
+                            ui.row()
+                                .w_fill()
+                                .min_w(0.0)
+                                .min_h(20.0)
+                                .items_center()
+                                .children(|ui| {
+                                    mono_text(ui, msg_color, &entry.message)
+                                        .w_fill()
+                                        .selectable();
+                                });
                         });
                 });
             }
@@ -454,6 +463,7 @@ fn render_file_browser(
                                         .truncate();
                                     });
                                 pointer_on_hover(ui, &resp);
+                                ui.tooltip(&resp, &file.name);
                                 if resp.clicked() {
                                     state.selected_log_file = Some(file.name.clone());
                                     state.pending_tail_file = Some(file.name.clone());
@@ -478,28 +488,34 @@ fn render_file_browser(
                     .w_fill()
                     .px(16.0)
                     .py(10.0)
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .children(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            mono_text(
-                                ui,
-                                p.text_primary,
-                                selected_name
-                                    .as_deref()
-                                    .unwrap_or("请选择左侧日志文件"),
-                            )
-                            .truncate();
-                            if !state.log_tail_loading && selected_name.is_some() {
-                                label(
+                        ui.row()
+                            .w_fill()
+                            .min_w(180.0)
+                            .flex_wrap()
+                            .items_center()
+                            .gap(8.0)
+                            .children(|ui| {
+                                mono_text(
                                     ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!("· {} 行", visible_lines.len()),
+                                    p.text_primary,
+                                    selected_name
+                                        .as_deref()
+                                        .unwrap_or("请选择左侧日志文件"),
                                 );
-                            }
-                        });
+                                if !state.log_tail_loading && selected_name.is_some() {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        format!("· {} 行", visible_lines.len()),
+                                    );
+                                }
+                            });
 
                         ui.row().items_center().gap(6.0).children(|ui| {
                             if let Some(fname) = &selected_name
@@ -584,47 +600,51 @@ fn render_file_browser(
                                             .items_start()
                                             .gap(8.0)
                                             .children(|ui| {
-                                                // Fixed 64px local timestamp column
-                                                ui.row().w(64.0).children(|ui| {
+                                                // Fixed 78px local timestamp column
+                                                ui.row().w(78.0).children(|ui| {
                                                     mono_text(
                                                         ui,
                                                         p.text_tertiary(),
                                                         line.ts_hms.as_deref().unwrap_or(""),
                                                     )
-                                                    .tabular_nums(true)
-                                                    .truncate();
+                                                    .tabular_nums(true);
                                                 });
-                                                // Fixed 48px level badge column
-                                                ui.row().w(48.0).children(|ui| {
+                                                // Fixed 60px level badge column
+                                                ui.row().w(60.0).children(|ui| {
                                                     mono_text(
                                                         ui,
                                                         badge_color,
                                                         line.level_badge.as_deref().unwrap_or(""),
                                                     )
-                                                    .font_weight(weight(600))
-                                                    .truncate();
+                                                    .font_weight(weight(600));
                                                 });
-                                                // Fixed 140px source column (when present in file)
+                                                // Fixed 156px source column (when present in file)
                                                 if has_any_source {
-                                                    ui.row()
-                                                        .w(140.0)
+                                                    let src_txt =
+                                                        line.source.as_deref().unwrap_or("");
+                                                    let (_, src_resp) = ui
+                                                        .row()
+                                                        .w(156.0)
                                                         .overflow_hidden()
-                                                        .children(|ui| {
+                                                        .children_with_response(|ui| {
                                                             mono_text(
                                                                 ui,
                                                                 p.text_secondary,
-                                                                line.source
-                                                                    .as_deref()
-                                                                    .unwrap_or(""),
+                                                                src_txt,
                                                             )
                                                             .w_fill()
                                                             .truncate();
                                                         });
+                                                    if !src_txt.is_empty() {
+                                                        ui.tooltip(&src_resp, src_txt);
+                                                    }
                                                 }
                                                 // Flexible selectable message column
-                                                mono_text(ui, msg_color, &line.message)
-                                                    .w_fill()
-                                                    .selectable();
+                                                ui.column().w_fill().min_w(0.0).children(|ui| {
+                                                    mono_text(ui, msg_color, &line.message)
+                                                        .w_fill()
+                                                        .selectable();
+                                                });
                                             });
                                     } else {
                                         mono_text(ui, msg_color, &line.message)

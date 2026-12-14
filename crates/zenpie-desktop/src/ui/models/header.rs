@@ -17,6 +17,11 @@ use crate::ui::components::{
 use crate::ui::key_sheet::format_protocols_line;
 use crate::ui::svg_icon::plugin_icon_badge;
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static LAST_HEADER_PROTOCOL_PILLS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(super) enum HeaderAction {
     SelectTab(ProviderDetailTab),
     SelectPlan {
@@ -31,6 +36,7 @@ pub(super) enum HeaderAction {
     EditCustom {
         plugin_id: String,
         instance: ProviderStdInstance,
+        protocols: Vec<String>,
     },
     RequestDeleteCustom(String),
     ConfirmDeleteCustom {
@@ -87,9 +93,9 @@ pub(super) fn render_provider_header(
                 .flex_wrap()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.row().items_center().gap(12.0).children(|ui| {
+                    ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
                         plugin_icon_badge(ui, p, params.icon_svg, IconName::Cpu, 38.0, 22.0);
-                        ui.column().gap(3.0).children(|ui| {
+                        ui.column().min_w(0.0).gap(3.0).children(|ui| {
                             ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
                                 label(ui, type_scale::H1, p.text_primary, &group.title);
                                 status_pill(ui, p, group.status, status_label);
@@ -113,6 +119,9 @@ pub(super) fn render_provider_header(
                                 action = Some(HeaderAction::EditCustom {
                                     plugin_id: group.plugin_id.clone(),
                                     instance: inst.clone(),
+                                    protocols: active_var
+                                        .map(|v| v.cap.protocols.clone())
+                                        .unwrap_or_default(),
                                 });
                             }
                             if confirming {
@@ -133,6 +142,8 @@ pub(super) fn render_provider_header(
                 });
 
             // Row 1b (multi-protocol variants only): Explicit upstream wire protocol override
+            #[cfg(test)]
+            let mut rendered_proto_pills: Vec<String> = Vec::new();
             if let Some(var) = active_var {
                 let choices = selectable_provider_protocols(&var.cap.protocols);
                 if choices.len() >= 2 {
@@ -143,6 +154,13 @@ pub(super) fn render_provider_header(
                         .map(str::trim)
                         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
                         .map(normalize_selectable_protocol);
+                    #[cfg(test)]
+                    {
+                        rendered_proto_pills.push("自动匹配".into());
+                        for (_, title) in &choices {
+                            rendered_proto_pills.push((*title).into());
+                        }
+                    }
                     ui.row()
                         .w_fill()
                         .items_center()
@@ -200,6 +218,8 @@ pub(super) fn render_provider_header(
             }
 
             // Row 2 (multi-variant brands only): Unified plan/region selector shared by all 3 tabs
+            #[cfg(test)]
+            LAST_HEADER_PROTOCOL_PILLS.with(|slot| *slot.borrow_mut() = rendered_proto_pills);
             if group.variants.len() > 1 {
                 ui.flow().w_fill().gap(6.0).children(|ui| {
                     for v in &group.variants {
@@ -306,23 +326,30 @@ pub(super) fn render_provider_header(
     action
 }
 
-fn normalize_selectable_protocol(raw: &str) -> &'static str {
+pub(super) fn normalize_selectable_protocol(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "openai_responses" | "responses" => "openai_responses",
-        "anthropic" | "anthropic_messages" => "anthropic",
-        "gemini" | "google" => "gemini",
+        "openai_responses" | "openai-responses" | "responses" => "openai_responses",
+        "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => "anthropic",
+        "gemini" | "google" | "google_gemini" | "google-gemini" => "gemini",
         _ => "openai",
     }
 }
 
-fn selectable_provider_protocols(protocols: &[String]) -> Vec<(&'static str, &'static str)> {
+pub(super) fn selectable_provider_protocols(
+    protocols: &[String],
+) -> Vec<(&'static str, &'static str)> {
     let mut out: Vec<(&'static str, &'static str)> = Vec::new();
     for raw in protocols {
         let item = match raw.trim().to_ascii_lowercase().as_str() {
-            "openai" | "openai_chat" | "chat_completions" => ("openai", "OpenAI Chat"),
-            "openai_responses" | "responses" => ("openai_responses", "OpenAI Responses"),
-            "anthropic" | "anthropic_messages" => ("anthropic", "Anthropic Messages"),
-            "gemini" | "google" => ("gemini", "Gemini"),
+            "openai" | "openai_chat" | "openai-chat" | "chat" | "chat_completions"
+            | "chat.completions" => ("openai", "OpenAI Chat"),
+            "openai_responses" | "openai-responses" | "responses" => {
+                ("openai_responses", "OpenAI Responses")
+            }
+            "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => {
+                ("anthropic", "Anthropic Messages")
+            }
+            "gemini" | "google" | "google_gemini" | "google-gemini" => ("gemini", "Google Gemini"),
             _ => continue,
         };
         if !out.iter().any(|(k, _)| *k == item.0) {

@@ -9,6 +9,9 @@ use zenpie_api::{
     ProviderDescriptorInfo, ProviderModelsEntry, ProviderQuotaResponse,
 };
 
+pub(super) use super::capabilities::{
+    canonical_provider_protocol_key, push_unique_protocol, resolve_custom_instance_protocols,
+};
 use crate::hub::{
     CustomProviderPresetsMeta, ProviderStdInstance, describe_supports_custom_instances,
     provider_std_instances,
@@ -58,31 +61,49 @@ pub(super) fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<Provider
     } else {
         live.providers
             .iter()
-            .map(|d| ProviderCapabilityInfo {
-                plugin_id: d.plugin_id.clone(),
-                plugin_name: d.plugin_name.clone(),
-                provider_id: d.provider_id.clone(),
-                name: d.name.clone(),
-                auth: d.auth.clone(),
-                quota_supported: d.quota_supported,
-                quota_pool: d.quota_pool.clone(),
-                kind: d.kind.clone(),
-                brand_label: d.brand_label.clone(),
-                short_label: d.short_label.clone(),
-                aliases: d.aliases.clone(),
-                region: d.region.clone(),
-                plan: d.plan.clone(),
-                plan_label: d.plan_label.clone(),
-                key_prefixes: d.key_prefixes.clone(),
-                console_url: d.console_url.clone(),
-                auth_methods: d.auth_methods.clone(),
-                extra_pools: d.extra_pools.clone(),
-                supports_custom_endpoints: d.supports_custom_endpoints,
-                quota_exhausted_markers: d.quota_exhausted_markers.clone(),
-                preferred_protocol: d.preferred_protocol.clone(),
-                protocols: Vec::new(),
-                supports_custom_instances: supports_custom_for(&d.plugin_id),
-                default_base_url: None,
+            .map(|d| {
+                let mut fallback_protos = Vec::new();
+                if let Some(entry) = live
+                    .provider_models
+                    .providers
+                    .iter()
+                    .find(|e| e.plugin_id == d.plugin_id && e.provider_id == d.provider_id)
+                {
+                    for p in &entry.protocols {
+                        push_unique_protocol(&mut fallback_protos, p);
+                    }
+                }
+                if let Some(pref) = d.preferred_protocol.as_deref()
+                    && !pref.trim().eq_ignore_ascii_case("auto")
+                {
+                    push_unique_protocol(&mut fallback_protos, pref);
+                }
+                ProviderCapabilityInfo {
+                    plugin_id: d.plugin_id.clone(),
+                    plugin_name: d.plugin_name.clone(),
+                    provider_id: d.provider_id.clone(),
+                    name: d.name.clone(),
+                    auth: d.auth.clone(),
+                    quota_supported: d.quota_supported,
+                    quota_pool: d.quota_pool.clone(),
+                    kind: d.kind.clone(),
+                    brand_label: d.brand_label.clone(),
+                    short_label: d.short_label.clone(),
+                    aliases: d.aliases.clone(),
+                    region: d.region.clone(),
+                    plan: d.plan.clone(),
+                    plan_label: d.plan_label.clone(),
+                    key_prefixes: d.key_prefixes.clone(),
+                    console_url: d.console_url.clone(),
+                    auth_methods: d.auth_methods.clone(),
+                    extra_pools: d.extra_pools.clone(),
+                    supports_custom_endpoints: d.supports_custom_endpoints,
+                    quota_exhausted_markers: d.quota_exhausted_markers.clone(),
+                    preferred_protocol: d.preferred_protocol.clone(),
+                    protocols: fallback_protos,
+                    supports_custom_instances: supports_custom_for(&d.plugin_id),
+                    default_base_url: None,
+                }
             })
             .collect()
     };
@@ -94,22 +115,47 @@ pub(super) fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<Provider
         &live.plugin_ui_cache,
         live.custom_provider_presets_plugin.as_deref(),
     ) {
-        for inst in custom_std_instances(
-            &live.provider_std_settings,
-            &base,
-            live.custom_provider_presets.as_ref(),
-        ) {
-            let already_listed = base
+        let builtins = live
+            .custom_provider_presets
+            .as_ref()
+            .map_or(&[][..], |m| m.builtins.as_slice());
+        for inst in provider_std_instances(&live.provider_std_settings)
+            .into_iter()
+            .filter(|inst| !inst.is_builtin_default(builtins))
+        {
+            let models_protocols = live
+                .provider_models
+                .providers
                 .iter()
-                .any(|c| c.plugin_id == custom_pid && c.provider_id == inst.id);
-            if !already_listed {
+                .find(|e| e.plugin_id == custom_pid && e.provider_id == inst.id)
+                .map_or(&[][..], |e| e.protocols.as_slice());
+            let resolved_protocols = resolve_custom_instance_protocols(
+                &inst,
+                &live.provider_std_settings,
+                live.custom_provider_presets.as_ref(),
+                models_protocols,
+            );
+            if let Some(existing) = base
+                .iter_mut()
+                .find(|c| c.plugin_id == custom_pid && c.provider_id == inst.id)
+            {
+                for p in &resolved_protocols {
+                    push_unique_protocol(&mut existing.protocols, p);
+                }
+            } else {
+                let preferred_protocol = live
+                    .providers
+                    .iter()
+                    .find(|d| d.plugin_id == custom_pid && d.provider_id == inst.id)
+                    .and_then(|d| d.preferred_protocol.clone());
                 base.push(ProviderCapabilityInfo {
                     plugin_id: custom_pid.clone(),
                     plugin_name: "自定义接口".into(),
                     provider_id: inst.id.clone(),
                     name: inst.label.clone(),
                     auth: vec!["api_key".into()],
-                    protocols: vec![inst.protocol.clone()],
+                    preferred_protocol,
+                    protocols: resolved_protocols,
                     supports_custom_instances: true,
                     default_base_url: (!inst.base_url.is_empty()).then_some(inst.base_url),
                     ..ProviderCapabilityInfo::default()

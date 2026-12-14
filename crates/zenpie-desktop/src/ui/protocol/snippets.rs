@@ -16,7 +16,7 @@ use crate::ui::components::{
 };
 
 /// Fixed width for the left row-header column in the compatibility matrix.
-pub(in crate::ui) const PROTOCOL_MATRIX_ROW_LABEL_W: f32 = 136.0;
+pub(in crate::ui) const PROTOCOL_MATRIX_ROW_LABEL_W: f32 = 168.0;
 
 pub(in crate::ui) fn expand_snippet_base_url(
     raw_snippet: &str,
@@ -90,17 +90,20 @@ impl ProtocolSnippetsView {
                 tonal_section(ui, p).p(14.0).gap(10.0).children(|ui| {
                     ui.row()
                         .w_fill()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
                         .children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "当前以同协议直连转发模式运行；安装接口协议转换插件后即可查看多协议接入示例。",
-                            )
-                            .w_fill();
+                            ui.column().w_fill().min_w(200.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    "当前以同协议直连转发模式运行；安装接口协议转换插件后即可查看多协议接入示例。",
+                                )
+                                .w_fill();
+                            });
                             if ui
                                 .button("复制网关地址")
                                 .icon(IconName::Copy)
@@ -119,7 +122,9 @@ impl ProtocolSnippetsView {
                         .bg(c(p.surface_container_low))
                         .border(1.0, c(p.hairline))
                         .children(|ui| {
-                            mono_text(ui, p.text_primary, &fallback_curl).selectable();
+                            mono_text(ui, p.text_primary, &fallback_curl)
+                                .w_fill()
+                                .selectable();
                         });
                 });
             });
@@ -183,7 +188,7 @@ impl ProtocolSnippetsView {
                             st.format_tab = idx;
                             st.copied_hint = None;
                         }
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                             if let Some(idx) =
                                 segmented_control(ui, p, &["curl 命令", "Python SDK"], st.sdk_mode)
                             {
@@ -210,7 +215,9 @@ impl ProtocolSnippetsView {
                     .bg(c(p.surface_container_low))
                     .border(1.0, c(p.hairline))
                     .children(|ui| {
-                        mono_text(ui, p.text_primary, &snippet).selectable();
+                        mono_text(ui, p.text_primary, &snippet)
+                            .w_fill()
+                            .selectable();
                     });
             });
         });
@@ -232,7 +239,7 @@ fn render_matrix_cell_badge(ui: &mut Ui<'_>, p: &Palette, cell: MatrixCell) {
         MatrixCell::Unsupported => (p.text_tertiary, c_alpha(p.surface_container_high, 0.55)),
     };
     ui.row()
-        .min_w(88.0)
+        .min_w(84.0)
         .px(8.0)
         .py(3.0)
         .rounded(size::COMPACT_CONTROL_RADIUS)
@@ -244,8 +251,7 @@ fn render_matrix_cell_badge(ui: &mut Ui<'_>, p: &Palette, cell: MatrixCell) {
                 .text_size(11.5)
                 .font_weight(weight(500))
                 .line_height(15.0)
-                .text_color(c(fg))
-                .truncate();
+                .text_color(c(fg));
         });
 }
 
@@ -289,20 +295,23 @@ pub(super) fn render_inline_4x4_matrix(
                 .items_center()
                 .gap(8.0)
                 .children(|ui| {
-                    ui.row().w(PROTOCOL_MATRIX_ROW_LABEL_W).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "请求 \\ 供应商")
-                            .font_weight(weight(600));
-                    });
+                    ui.row()
+                        .w(PROTOCOL_MATRIX_ROW_LABEL_W)
+                        .min_w(0.0)
+                        .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, "请求 \\ 供应商")
+                                .font_weight(weight(600));
+                        });
                     for target in &matrix.protocols {
                         let spec = protocol_spec(target, catalog, caps);
                         ui.row()
                             .w_fill()
+                            .min_w(0.0)
                             .items_center()
                             .justify_center()
                             .children(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, &spec.short_label)
-                                    .font_weight(weight(600))
-                                    .truncate();
+                                    .font_weight(weight(600));
                             });
                     }
                 });
@@ -318,15 +327,18 @@ pub(super) fn render_inline_4x4_matrix(
                     .items_center()
                     .gap(8.0)
                     .children(|ui| {
-                        ui.row().w(PROTOCOL_MATRIX_ROW_LABEL_W).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, &from_spec.short_label)
-                                .font_weight(weight(500))
-                                .truncate();
-                        });
+                        ui.row()
+                            .w(PROTOCOL_MATRIX_ROW_LABEL_W)
+                            .min_w(0.0)
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, &from_spec.short_label)
+                                    .font_weight(weight(500));
+                            });
                         for to in &matrix.protocols {
                             let cell = matrix.cell(from, to);
                             ui.row()
                                 .w_fill()
+                                .min_w(0.0)
                                 .items_center()
                                 .justify_center()
                                 .children(|ui| {
@@ -343,4 +355,68 @@ pub(super) fn render_inline_4x4_matrix(
             .unwrap_or("说明：协议相同的模型始终优先直接转发；仅当 AI 工具请求协议与供应商接口不一致时，才自动转换请求与流式响应。");
         label(ui, type_scale::SUB, p.text_secondary, note);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PROTOCOL_MATRIX_ROW_LABEL_W;
+    use crate::shell::PageId;
+    use crate::tokens::{MAX_TEXT_SCALE, ThemeMode};
+    use crate::ui::ShellView;
+    use crate::ui::protocol::matrix_view::{
+        PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W,
+    };
+    use crate::ui::theme_sync::apply_theme_to_ui;
+
+    struct ProtocolScaleHarness {
+        shell: ShellView,
+        section_rect: Option<cpui::Rect>,
+    }
+
+    impl cpui::App for ProtocolScaleHarness {
+        fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+            apply_theme_to_ui(
+                ui,
+                self.shell.theme_preset,
+                self.shell.appearance_mode,
+                self.shell.accent,
+                MAX_TEXT_SCALE,
+                true,
+            );
+            ui.column().w(720.0).children(|ui| {
+                let (_, resp) = ui.column().w_fill().children_with_response(|ui| {
+                    self.shell.protocol_translation_section(ui);
+                });
+                self.section_rect = Some(resp.rect());
+            });
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn protocol_matrix_and_endpoints_render_without_overflow_at_max_text_scale() {
+        assert_eq!(PROTOCOL_ENDPOINT_LEFT_COL_W, 204.0);
+        assert_eq!(PROTOCOL_ENDPOINT_COPY_COL_W, 118.0);
+        assert_eq!(PROTOCOL_MATRIX_ROW_LABEL_W, 168.0);
+
+        let mut shell =
+            ShellView::new(PageId::Routing, ThemeMode::Light, false).with_preview_live();
+        shell.text_scale = MAX_TEXT_SCALE;
+        shell.reduce_motion = true;
+
+        let mut harness = ProtocolScaleHarness {
+            shell,
+            section_rect: None,
+        };
+        let mut off = cpui::Offscreen::new(960.0, 1200.0, 1.0).expect("offscreen");
+        let mut ctx = cpui::Context::new(cpui::Theme::light());
+        ctx.frame(&mut off, &mut harness);
+        ctx.frame(&mut off, &mut harness);
+
+        let rect = harness.section_rect.expect("protocol section rect");
+        assert!(
+            rect.w <= 720.5,
+            "4x4 protocol workspace must not overflow compact 720px content pane at 1.25 scale (rect={rect:?})"
+        );
+        assert!(!off.snapshot().pixels.is_empty());
+    }
 }

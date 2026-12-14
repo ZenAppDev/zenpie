@@ -440,11 +440,17 @@ impl MatrixWorkbenchState {
                         .rounded(size::CARD_RADIUS)
                         .bg(c(p.primary_container))
                         .border(1.0, c(p.hairline))
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .min_w(220.0)
+                                .items_center()
+                                .gap(8.0)
+                                .children(|ui| {
                                 ui.icon(IconName::Server)
                                     .size(14.0)
                                     .text_color(c(p.on_primary_container));

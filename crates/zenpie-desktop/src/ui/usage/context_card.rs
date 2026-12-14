@@ -28,9 +28,9 @@ use crate::ui::components::{
 };
 
 /// 面积图画布高度（逻辑像素）。
-const TREEMAP_HEIGHT_PX: f32 = 156.0;
-/// 华夫格画布高度（逻辑像素）。
-const WAFFLE_HEIGHT_PX: f32 = 168.0;
+const TREEMAP_HEIGHT_PX: f32 = 196.0;
+/// 20×10 全宽华夫格画布高度（逻辑像素，每格约 21×21px）。
+const WAFFLE_HEIGHT_PX: f32 = 256.0;
 
 /// 预览异步加载状态。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -454,6 +454,43 @@ pub(crate) fn render_context_card(
                 canvas_clicked = resp.clicked();
             });
 
+        // 3b. 画布下方一行聚焦提示 / 容量说明条
+        let focus_kind = hovered_copy.as_deref().or(selected_copy.as_deref());
+        if let Some(part) = focus_kind.and_then(|fk| parts.iter().find(|pt| pt.kind == fk)) {
+            let (name_zh, hex) = part_meta(&part.kind, dark);
+            let used_share = (part.tokens as f64 / used_tokens.max(1) as f64) * 100.0;
+            let detail = if window > 0 {
+                let win_share = (part.tokens as f64 / window as f64) * 100.0;
+                format!(
+                    "{} Token · 占已用 {used_share:.1}% · 占窗口 {win_share:.1}%",
+                    format_token_count(part.tokens)
+                )
+            } else {
+                format!(
+                    "{} Token · 占已用 {used_share:.1}%",
+                    format_token_count(part.tokens)
+                )
+            };
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .gap(6.0)
+                .children(|ui| {
+                    ui.row().size(8.0, 8.0).rounded_full().bg(c(hex));
+                    label(ui, type_scale::CAPTION, p.text_primary, name_zh)
+                        .font_weight(weight(600));
+                    label(ui, type_scale::CAPTION, p.text_secondary, detail).tabular_nums(true);
+                });
+        } else {
+            label(
+                ui,
+                type_scale::CAPTION,
+                p.text_tertiary,
+                "每格约占 0.5% 窗口容量 · 悬停或点击色块筛选分区明细",
+            );
+        }
+
         // 4. 语义色图例 & 分区筛选芯片
         let hover_bg = state_layer_hover(p, false);
         ui.row()
@@ -599,6 +636,7 @@ pub(crate) fn render_context_card(
                                     ui.row()
                                         .w_fill()
                                         .min_w(0.0)
+                                        .flex_wrap()
                                         .items_center()
                                         .gap(6.0)
                                         .children(|ui| {
@@ -614,16 +652,14 @@ pub(crate) fn render_context_card(
                                                 kind,
                                                 "tools" | "files" | "results" | "memory"
                                             ) {
-                                                mono_text(ui, p.text_primary, &item.name)
-                                                    .truncate();
+                                                mono_text(ui, p.text_primary, &item.name);
                                             } else {
                                                 label(
                                                     ui,
                                                     type_scale::SUB,
                                                     p.text_primary,
                                                     &item.name,
-                                                )
-                                                .truncate();
+                                                );
                                             }
                                             if let Some(ref tg) = tag_label {
                                                 mono_chip(ui, p, tg);

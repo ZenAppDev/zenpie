@@ -10,9 +10,11 @@ use zenpie_api::{
 
 use super::log_parser::{ParsedLogLevel, parse_and_filter_log_tail};
 use super::requests::{
-    format_effort_label, format_tool_calls_badge, format_trace_protocol, trace_cache_hit_pct,
-    trace_has_tool_call, trace_model_callout,
+    format_effort_label, format_tool_calls_badge, format_trace_agent, format_trace_protocol,
+    format_trace_target_label, is_mcp_noise_trace, trace_cache_hit_pct, trace_has_tool_call,
+    trace_model_callout,
 };
+use super::trace_drawer::{format_drawer_reasoning_effort, format_translation_warning};
 use super::*;
 use crate::federation::TraceRow;
 use crate::shell::PageId;
@@ -599,5 +601,285 @@ fn cpui_offscreen_usage_requests_drawer_and_logs_render_cleanly() {
             !target.snapshot().pixels.is_empty(),
             "empty render for {page:?}"
         );
+    }
+}
+
+#[core::prelude::v1::test]
+fn mcp_noise_filter_agent_labels_target_labels_and_drawer_effort_work_cleanly() {
+    for target in [
+        "",
+        "—",
+        "-",
+        "initialize",
+        "ping",
+        "tools/list",
+        "notifications/initialized",
+        "notifications/cancelled",
+        "resources/list",
+        "prompts/list",
+        "zenpie_find_tools",
+    ] {
+        let row = TraceRow {
+            kind: "mcp".into(),
+            agent: "pi".into(),
+            target: target.into(),
+            status: 200,
+            ..TraceRow::default()
+        };
+        assert!(
+            is_mcp_noise_trace(&row),
+            "expected MCP control/discovery row {target:?} to be filtered out"
+        );
+    }
+
+    let real_mcp = TraceRow {
+        kind: "mcp".into(),
+        agent: "pi".into(),
+        target: "web_search".into(),
+        status: 200,
+        ..TraceRow::default()
+    };
+    assert!(!is_mcp_noise_trace(&real_mcp));
+    assert_eq!(format_trace_target_label(&real_mcp), "MCPs · web_search");
+
+    let empty_mcp = TraceRow {
+        kind: "mcp".into(),
+        target: "—".into(),
+        ..TraceRow::default()
+    };
+    assert_eq!(format_trace_target_label(&empty_mcp), "MCPs");
+
+    let prefixed_mcp = TraceRow {
+        kind: "mcp".into(),
+        target: "MCPs · fetch".into(),
+        ..TraceRow::default()
+    };
+    assert_eq!(format_trace_target_label(&prefixed_mcp), "MCPs · fetch");
+
+    assert_eq!(format_trace_agent("pi"), "Pi");
+    assert_eq!(format_trace_agent("agent-codex"), "Codex");
+    assert_eq!(format_trace_agent(""), "");
+    assert_eq!(format_trace_agent("—"), "");
+
+    let explicit_row = TraceRow {
+        kind: "inference".into(),
+        reasoning_effort: Some("high".into()),
+        ..TraceRow::default()
+    };
+    assert_eq!(
+        format_drawer_reasoning_effort(&explicit_row, Some(true)),
+        "high"
+    );
+
+    let observed_row = TraceRow {
+        kind: "inference".into(),
+        reasoning_tokens: Some(256),
+        ..TraceRow::default()
+    };
+    assert_eq!(
+        format_drawer_reasoning_effort(&observed_row, None),
+        "自动 / 默认开启"
+    );
+
+    let non_reasoning_row = TraceRow {
+        kind: "inference".into(),
+        target: "deepseek-v4.1-flash".into(),
+        ..TraceRow::default()
+    };
+    assert_eq!(
+        format_drawer_reasoning_effort(&non_reasoning_row, Some(false)),
+        "不支持 / 未开启"
+    );
+    assert_eq!(
+        format_drawer_reasoning_effort(&non_reasoning_row, None),
+        "默认（未开启）"
+    );
+
+    let compat_disabled_row = TraceRow {
+        kind: "inference".into(),
+        target: "deepseek-v4.1-flash".into(),
+        translation_warnings: vec![
+            "dropped:thinking.unsigned_block".into(),
+            "disabled:thinking_missing_history_signature".into(),
+        ],
+        ..TraceRow::default()
+    };
+    assert_eq!(
+        format_drawer_reasoning_effort(&compat_disabled_row, Some(false)),
+        "已自动关闭（协议兼容保护）"
+    );
+
+    for (raw, expected_substr) in [
+        ("dropped:thinking.unsigned_block", "未签名的历史思考内容"),
+        (
+            "disabled:thinking_missing_history_signature",
+            "历史工具调用缺少思考签名",
+        ),
+        (
+            "disabled:thinking_with_forced_tool_choice",
+            "强制指定工具调用",
+        ),
+        ("disabled:thinking_max_tokens_too_small", "最大输出长度"),
+        ("dropped:thinking.signature", "不支持透传思考签名"),
+        ("dropped:redacted_thinking", "加密思考块"),
+        ("omitted:sampling_with_thinking", "温度或采样参数"),
+        ("disabled:custom_feature", "因协议兼容限制已自动关闭"),
+        ("dropped:custom_field", "目标协议不支持，已自动忽略"),
+        ("degraded:custom_schema", "已自动降级兼容处理"),
+        ("omitted:custom_param", "按目标模型要求已自动省略"),
+    ] {
+        let friendly = format_translation_warning(raw);
+        assert!(
+            friendly.contains(expected_substr)
+                && !friendly.starts_with("dropped:")
+                && !friendly.starts_with("disabled:"),
+            "expected plain Chinese description for {raw:?}, got {friendly:?}"
+        );
+    }
+}
+
+#[core::prelude::v1::test]
+fn trace_drawer_renders_full_translated_protocol_and_filters_mcp_noise_rows() {
+    let now_ms = zenpie_x::now_unix_secs().saturating_mul(1_000);
+    let noise_row = TraceRow {
+        request_id: "mcp_noise_1".into(),
+        started_at_ms: now_ms.saturating_sub(1_000),
+        kind: "mcp".into(),
+        agent: "pi".into(),
+        target: "—".into(),
+        status: 200,
+        ..TraceRow::default()
+    };
+    let translated_row = TraceRow {
+        request_id: "req_pi_translated".into(),
+        started_at_ms: now_ms.saturating_sub(500),
+        kind: "inference".into(),
+        agent: "pi".into(),
+        key_id: Some("key_hWPIYjHD_V".into()),
+        target: "deepseek-v4.1-flash".into(),
+        actual_model: Some("opendesign/deepseek-v4.1-flash-202612".into()),
+        served_model: Some("deepseek-v4.1-flash-202612".into()),
+        protocol: Some("openai_chat".into()),
+        upstream_protocol: Some("anthropic".into()),
+        translated: true,
+        translation_warnings: vec![
+            "dropped:thinking.unsigned_block".into(),
+            "disabled:thinking_missing_history_signature".into(),
+        ],
+        provider: "opendesign".into(),
+        status: 200,
+        total_ms: 960,
+        input_tokens: Some(4_200),
+        output_tokens: Some(512),
+        stop_reason: Some("end_turn".into()),
+        ..TraceRow::default()
+    };
+
+    // Overview with ONLY MCP noise rows renders the clean empty state instead of `MCPs · —`.
+    let (mut live_only_noise, _rx1) = LiveMatrix::new_for_test();
+    live_only_noise.traces = vec![noise_row.clone()];
+    let mut shell_empty = ShellView::new(PageId::Requests, ThemeMode::Light, false);
+    let (live_truly_empty, _rx0) = LiveMatrix::new_for_test();
+    shell_empty.live = Some(live_truly_empty);
+
+    let mut shell_filtered = ShellView::new(PageId::Requests, ThemeMode::Light, false);
+    shell_filtered.live = Some(live_only_noise);
+
+    let mut target_a = Offscreen::new(1180.0, 760.0, 1.0).expect("offscreen a");
+    let mut target_b = Offscreen::new(1180.0, 760.0, 1.0).expect("offscreen b");
+    let mut ctx_a = Context::new(Theme::light());
+    let mut ctx_b = Context::new(Theme::light());
+    ctx_a.frame(&mut target_a, &mut shell_empty);
+    ctx_b.frame(&mut target_b, &mut shell_filtered);
+    assert_eq!(
+        target_a.snapshot().pixels,
+        target_b.snapshot().pixels,
+        "Requests page with only legacy MCP handshake noise rows must match clean empty state"
+    );
+
+    // Drawer with translated protocol, full model names, Waffle chart, and MAX_TEXT_SCALE (1.25).
+    for text_scale in [1.0f32, crate::tokens::MAX_TEXT_SCALE] {
+        let (mut live_drawer, _rx2) = LiveMatrix::new_for_test();
+        live_drawer.traces = vec![noise_row.clone(), translated_row.clone()];
+        live_drawer.selected_trace_id = Some("req_pi_translated".into());
+        live_drawer.usage.context_card.viz_mode = super::context_card::ContextVizMode::Waffle;
+        live_drawer.usage.detail = Some(zenpie_api::TraceDetailDto {
+            available: true,
+            reason: None,
+            plugin_id: Some("observer-usage".into()),
+            found: true,
+            has_preview: false,
+            trace: Some(zenpie_api::UsageTraceSummaryDto {
+                request_id: "req_pi_translated".into(),
+                context_breakdown: Some(zenpie_api::ContextBreakdownDto {
+                    tokens: 4_200,
+                    turns: 3,
+                    counted: true,
+                    held: false,
+                    parts: vec![
+                        zenpie_api::ContextPartDto {
+                            kind: "system".into(),
+                            tokens: 600,
+                            items: vec![zenpie_api::ContextItemDto {
+                                name: "system_prompt".into(),
+                                tag: String::new(),
+                                n: 1,
+                                tokens: 600,
+                            }],
+                        },
+                        zenpie_api::ContextPartDto {
+                            kind: "tools".into(),
+                            tokens: 900,
+                            items: vec![zenpie_api::ContextItemDto {
+                                name: "read_file".into(),
+                                tag: "mcp".into(),
+                                n: 4,
+                                tokens: 900,
+                            }],
+                        },
+                        zenpie_api::ContextPartDto {
+                            kind: "memory".into(),
+                            tokens: 180,
+                            items: Vec::new(),
+                        },
+                        zenpie_api::ContextPartDto {
+                            kind: "chat".into(),
+                            tokens: 2_520,
+                            items: Vec::new(),
+                        },
+                    ],
+                }),
+                ..Default::default()
+            }),
+        });
+        live_drawer.detailed_models = vec![zenpie_api::InferenceModelItem {
+            id: "deepseek-v4.1-flash".into(),
+            owned_by: "opendesign".into(),
+            zone: None,
+            env: None,
+            protocols: vec!["anthropic".into()],
+            translated: true,
+            providers: Vec::new(),
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+            limit: Some(zenpie_api::ProviderModelLimit {
+                context: Some(64_000),
+                output: Some(8_192),
+            }),
+        }];
+
+        let mut shell_drawer = ShellView::new(PageId::Requests, ThemeMode::Light, false);
+        shell_drawer.text_scale = text_scale;
+        shell_drawer.live = Some(live_drawer);
+        let fonts = crate::ui::build_font_set(None, None);
+        let mut target_d =
+            Offscreen::with_fonts(1320.0, 1280.0, 1.0, &fonts).expect("offscreen drawer");
+        let mut theme = Theme::light();
+        theme.text_scale = text_scale;
+        let mut ctx_d = Context::new(theme);
+        ctx_d.frame(&mut target_d, &mut shell_drawer);
+        ctx_d.frame(&mut target_d, &mut shell_drawer);
+        let snap = target_d.snapshot();
+        assert!(!snap.pixels.is_empty());
     }
 }

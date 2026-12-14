@@ -222,6 +222,9 @@ pub(super) async fn dispatch_provider_candidate(
                 let is_ok = emulated_resp.status.is_success();
                 let status_code = emulated_resp.status.as_u16();
                 let aff_break = !is_ok && should_break_affinity(Some(status_code), None);
+                if let Some(ref eff) = sent_effort {
+                    tb.trace.reasoning_effort = Some(eff.clone());
+                }
                 tb.trace.actual_model = Some(eff_model.to_string());
                 tb.hop(TraceHop {
                     status: Some(status_code),
@@ -643,7 +646,9 @@ pub(super) async fn dispatch_provider_candidate(
             }
         }
     }
-    let _ = sent_effort;
+    if let Some(ref eff) = sent_effort {
+        tb.trace.reasoning_effort = Some(eff.clone());
+    }
     let is_ok = status < 400;
     let aff_break = !is_ok && should_break_affinity(Some(status), None);
     let clear = aff_break;

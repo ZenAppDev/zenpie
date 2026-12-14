@@ -11,10 +11,10 @@ use crate::ui::components::{c, hairline_h, label, mask_account, mono_text, tonal
 
 /// 只读 `DeclNode::Table` 最大直接展示行数，超出部分在底部汇总提示。
 pub(super) const DECL_TABLE_ROW_LIMIT: usize = 40;
-/// 只读表格首列固定宽度，其余列平分剩余宽度并支持两行换行。
-const DECL_TABLE_FIRST_COL_W: f32 = 96.0;
+/// 只读表格首列固定宽度，其余列平分剩余宽度并自动多行折行。
+const DECL_TABLE_FIRST_COL_W: f32 = 104.0;
 /// 只读键值对左列固定宽度。
-const DECL_KV_LABEL_COL_W: f32 = 108.0;
+const DECL_KV_LABEL_COL_W: f32 = 116.0;
 
 /// 只读 `DeclNode::KeyValue` 行：严格约束在 `520px` 抽屉宽度内自动多行折行，绝不横向溢出。
 pub(super) fn render_decl_key_value_row(
@@ -30,12 +30,21 @@ pub(super) fn render_decl_key_value_row(
         .items_start()
         .gap(12.0)
         .children_with_response(|ui| {
-            ui.column().w(DECL_KV_LABEL_COL_W).children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, key_label);
-            });
-            let (_, val_resp) = ui.column().w_fill().children_with_response(|ui| {
-                label(ui, type_scale::BODY, p.text_primary, value).w_fill();
-            });
+            ui.column()
+                .w(DECL_KV_LABEL_COL_W)
+                .min_w(0.0)
+                .children(|ui| {
+                    label(ui, type_scale::SUB, p.text_secondary, key_label).w_fill();
+                });
+            let (_, val_resp) = ui
+                .column()
+                .w_fill()
+                .min_w(0.0)
+                .children_with_response(|ui| {
+                    label(ui, type_scale::BODY, p.text_primary, value)
+                        .w_fill()
+                        .selectable();
+                });
             record_debug_bounds(shell, "inspector-decl-kv-value", val_resp.rect());
         });
     record_debug_bounds(shell, "inspector-decl-kv-row", row_resp.rect());
@@ -160,16 +169,18 @@ impl PluginInspectorState {
                             .children(|ui| {
                                 for (ix, col) in columns.iter().enumerate() {
                                     if ix == 0 {
-                                        ui.column().w(DECL_TABLE_FIRST_COL_W).children(|ui| {
-                                            label(ui, type_scale::SUB, p.text_secondary, col)
-                                                .font_weight(weight(600))
-                                                .line_clamp(2);
-                                        });
+                                        ui.column().w(DECL_TABLE_FIRST_COL_W).min_w(0.0).children(
+                                            |ui| {
+                                                label(ui, type_scale::SUB, p.text_secondary, col)
+                                                    .font_weight(weight(600))
+                                                    .w_fill();
+                                            },
+                                        );
                                     } else {
-                                        ui.column().w_fill().children(|ui| {
+                                        ui.column().w_fill().min_w(0.0).children(|ui| {
                                             label(ui, type_scale::SUB, p.text_secondary, col)
                                                 .font_weight(weight(600))
-                                                .line_clamp(2);
+                                                .w_fill();
                                         });
                                     }
                                 }
@@ -190,26 +201,29 @@ impl PluginInspectorState {
                                     .children_with_response(|ui| {
                                         for (ix, value) in row.iter().enumerate() {
                                             if ix == 0 {
-                                                ui.column().w(DECL_TABLE_FIRST_COL_W).children(
-                                                    |ui| {
+                                                ui.column()
+                                                    .w(DECL_TABLE_FIRST_COL_W)
+                                                    .min_w(0.0)
+                                                    .children(|ui| {
                                                         label(
                                                             ui,
                                                             type_scale::SUB,
                                                             p.text_primary,
                                                             value,
                                                         )
-                                                        .line_clamp(2);
-                                                    },
-                                                );
+                                                        .w_fill()
+                                                        .selectable();
+                                                    });
                                             } else {
-                                                ui.column().w_fill().children(|ui| {
+                                                ui.column().w_fill().min_w(0.0).children(|ui| {
                                                     label(
                                                         ui,
                                                         type_scale::SUB,
                                                         p.text_primary,
                                                         value,
                                                     )
-                                                    .line_clamp(2);
+                                                    .w_fill()
+                                                    .selectable();
                                                 });
                                             }
                                         }
@@ -313,11 +327,14 @@ impl PluginInspectorState {
             } => {
                 ui.row()
                     .w_fill()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(10.0)
                     .children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, l_label).w_fill();
+                        ui.column().w_fill().min_w(0.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, l_label).w_fill();
+                        });
                         if ui.button("查看链接").ghost().clicked() {
                             opened_link = Some((l_label.clone(), url.clone()));
                         }
@@ -346,12 +363,155 @@ impl PluginInspectorState {
 
 #[cfg(test)]
 mod tests {
-    use super::{DECL_KV_LABEL_COL_W, DECL_TABLE_FIRST_COL_W, DECL_TABLE_ROW_LIMIT};
+    use cpui::{App, Context, Offscreen, Rect, Theme};
+    use tokio::sync::mpsc::unbounded_channel;
+    use zenpie_decl::DeclNode;
+
+    use super::{
+        DECL_KV_LABEL_COL_W, DECL_TABLE_FIRST_COL_W, DECL_TABLE_ROW_LIMIT, PluginInspectorState,
+    };
+    use crate::plugins::{InstalledPluginRow, PluginHost};
+    use crate::shell::PageId;
+    use crate::tokens::{LIGHT, MAX_TEXT_SCALE, ThemeMode};
+    use crate::ui::ShellView;
+    use crate::ui::theme_sync::apply_theme_to_ui;
 
     #[core::prelude::v1::test]
     fn decl_table_and_kv_layout_constants_match_spec() {
         assert_eq!(DECL_TABLE_ROW_LIMIT, 40);
-        assert_eq!(DECL_TABLE_FIRST_COL_W, 96.0);
-        assert_eq!(DECL_KV_LABEL_COL_W, 108.0);
+        assert_eq!(DECL_TABLE_FIRST_COL_W, 104.0);
+        assert_eq!(DECL_KV_LABEL_COL_W, 116.0);
+    }
+
+    struct DeclNodeScaleHarness {
+        shell: ShellView,
+        inspector: PluginInspectorState,
+        short_table: DeclNode,
+        long_table: DeclNode,
+        long_kv: DeclNode,
+        short_rect: Option<Rect>,
+        long_rect: Option<Rect>,
+        kv_rect: Option<Rect>,
+    }
+
+    impl App for DeclNodeScaleHarness {
+        fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+            apply_theme_to_ui(
+                ui,
+                self.shell.theme_preset,
+                self.shell.appearance_mode,
+                self.shell.accent,
+                MAX_TEXT_SCALE,
+                true,
+            );
+            // 520px inspector drawer minus 24px horizontal padding on each side = 472px content width.
+            ui.column().w(472.0).gap(12.0).children(|ui| {
+                let (_, s_resp) = ui.column().w_fill().children_with_response(|ui| {
+                    let _ = self
+                        .inspector
+                        .render_decl_node(&self.shell, ui, &self.short_table);
+                });
+                self.short_rect = Some(s_resp.rect());
+
+                let (_, l_resp) = ui.column().w_fill().children_with_response(|ui| {
+                    let _ = self
+                        .inspector
+                        .render_decl_node(&self.shell, ui, &self.long_table);
+                });
+                self.long_rect = Some(l_resp.rect());
+
+                let (_, k_resp) = ui.column().w_fill().children_with_response(|ui| {
+                    let _ = self
+                        .inspector
+                        .render_decl_node(&self.shell, ui, &self.long_kv);
+                });
+                self.kv_rect = Some(k_resp.rect());
+            });
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn decl_table_and_kv_wrap_cleanly_without_overflow_at_max_text_scale() {
+        let (tx, _rx) = unbounded_channel();
+        let row = InstalledPluginRow {
+            id: "middleware-redact".into(),
+            name: "隐私脱敏".into(),
+            version: "0.0.7".into(),
+            kind: "wasm".into(),
+            host: PluginHost::Gateway,
+            slots: vec!["middleware".into()],
+            enabled: true,
+            active: true,
+            can_rollback: false,
+            pinned: false,
+            state_label: "运行中".into(),
+            source: "official".into(),
+            update: None,
+            pending_reasons: Vec::new(),
+            sha256: None,
+            capabilities: serde_json::Value::Null,
+        };
+        let mut shell = ShellView::new(PageId::Plugins, ThemeMode::Light, false);
+        shell.text_scale = MAX_TEXT_SCALE;
+
+        let mut harness = DeclNodeScaleHarness {
+            shell,
+            inspector: PluginInspectorState::new(LIGHT, false, tx, row, "隐私脱敏详情".into()),
+            short_table: DeclNode::Table {
+                columns: vec![
+                    "类别".into(),
+                    "原始内容 → 脱敏替换值".into(),
+                    "次数".into(),
+                    "最近时间".into(),
+                ],
+                rows: vec![vec![
+                    "路径".into(),
+                    "a → b".into(),
+                    "1".into(),
+                    "刚刚".into(),
+                ]],
+            },
+            long_table: DeclNode::Table {
+                columns: vec![
+                    "类别".into(),
+                    "原始内容 → 脱敏替换值".into(),
+                    "次数".into(),
+                    "最近时间".into(),
+                ],
+                rows: vec![vec![
+                    "用户目录与环境变量脱敏".into(),
+                    "C:\\Users\\administrator\\AppData\\Local\\zenpie → C:\\Users\\xadfashk\\AppData\\Local\\zenpie（跨轮次自动还原）".into(),
+                    "128".into(),
+                    "2026-12-14 16:45:00".into(),
+                ]],
+            },
+            long_kv: DeclNode::KeyValue {
+                label: "全局规则同步路径".into(),
+                value: "C:\\Users\\administrator\\.config\\zenpie\\global-rules\\AGENTS.md".into(),
+            },
+            short_rect: None,
+            long_rect: None,
+            kv_rect: None,
+        };
+
+        let mut off = Offscreen::new(520.0, 720.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::light());
+        ctx.frame(&mut off, &mut harness);
+        ctx.frame(&mut off, &mut harness);
+
+        let short_rect = harness.short_rect.expect("short table rect");
+        let long_rect = harness.long_rect.expect("long table rect");
+        let kv_rect = harness.kv_rect.expect("kv rect");
+
+        assert!(
+            short_rect.w <= 472.5 && long_rect.w <= 472.5 && kv_rect.w <= 472.5,
+            "DeclNode table and key-value must stay strictly within 472px drawer body at 1.25 scale (short={short_rect:?}, long={long_rect:?}, kv={kv_rect:?})"
+        );
+        assert!(
+            long_rect.h > short_rect.h + 18.0,
+            "Multi-line replacement pair must wrap vertically without 2-line clamp truncation (short_h={}, long_h={})",
+            short_rect.h,
+            long_rect.h
+        );
     }
 }

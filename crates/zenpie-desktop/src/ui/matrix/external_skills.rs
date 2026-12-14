@@ -65,6 +65,7 @@ impl MatrixWorkbenchState {
                         let (_, header_resp) = ui
                             .row()
                             .w_fill()
+                            .min_w(0.0)
                             .items_center()
                             .gap(8.0)
                             .px(4.0)
@@ -162,11 +163,12 @@ impl MatrixWorkbenchState {
                                     .w_fill()
                                     .px(14.0)
                                     .py(10.0)
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap(12.0)
                                     .children(|ui| {
-                                        ui.column().w_fill().gap(4.0).children(|ui| {
+                                        ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
                                             // Title + status badge
                                             ui.row()
                                                 .w_fill()
@@ -229,7 +231,8 @@ impl MatrixWorkbenchState {
                                                 p.text_secondary,
                                                 &detail_line,
                                             )
-                                            .truncate();
+                                            .w_fill()
+                                            .line_clamp(2);
 
                                             // Origin chips + file count/size
                                             ui.row()
@@ -279,7 +282,7 @@ impl MatrixWorkbenchState {
                                         });
 
                                         // Right action buttons
-                                        ui.row().items_center().gap(6.0).children(|ui| {
+                                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                                             match &skill.status {
                                                 ExternalSkillStatus::Unmanaged => {
                                                     if skill.already_in_library {

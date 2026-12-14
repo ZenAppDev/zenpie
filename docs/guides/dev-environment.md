@@ -42,7 +42,7 @@ cargo run --locked -p zenpie -- --gui
 只调试界面时，可以用演示数据打开指定页面。`--demo` 模式不用启动网关，也不用装插件。
 
 ```bash
-cargo run --locked -p zenpie -- --gui --demo --page capability:mcp-hub
+cargo run --locked -p zenpie -- --gui --demo --page mcp
 ```
 
 单独调试网关（或跳过图形依赖编译）时，可以指定开发数据目录。以下命令会在终端前台运行。打开 `http://127.0.0.1:3625/healthz`，看到 `{"ok":true}` 即表示网关已就绪。按 `Ctrl+C` 可退出。

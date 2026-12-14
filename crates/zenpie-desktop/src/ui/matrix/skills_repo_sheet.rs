@@ -238,8 +238,10 @@ impl SkillsDirectoryState {
                             .collect();
                         ui.row()
                             .w_fill()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
+                            .gap(8.0)
                             .children(|ui| {
                                 label(
                                     ui,
@@ -273,30 +275,42 @@ impl SkillsDirectoryState {
                                 } else {
                                     c(p.surface_container)
                                 })
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
                                 .children(|ui| {
-                                    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                        if ui
-                                            .checkbox(&mut is_checked, "")
-                                            .disabled(*is_installed || installing)
-                                            .changed()
-                                        {
-                                            if is_checked {
-                                                modal.checked.insert(key.clone());
-                                            } else {
-                                                modal.checked.remove(key);
+                                    ui.row()
+                                        .w_fill()
+                                        .min_w(180.0)
+                                        .items_center()
+                                        .gap(8.0)
+                                        .children(|ui| {
+                                            if ui
+                                                .checkbox(&mut is_checked, "")
+                                                .disabled(*is_installed || installing)
+                                                .changed()
+                                            {
+                                                if is_checked {
+                                                    modal.checked.insert(key.clone());
+                                                } else {
+                                                    modal.checked.remove(key);
+                                                }
                                             }
-                                        }
-                                        label(ui, type_scale::BODY, p.text_primary, item_title)
-                                            .w_fill()
-                                            .font_weight(weight(500))
-                                            .truncate();
-                                        if *is_installed {
-                                            status_pill(ui, p, Status::Ok, "已添加");
-                                        }
-                                    });
+                                            ui.column().w_fill().min_w(0.0).children(|ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::BODY,
+                                                    p.text_primary,
+                                                    item_title,
+                                                )
+                                                .w_fill()
+                                                .font_weight(weight(500));
+                                            });
+                                            if *is_installed {
+                                                status_pill(ui, p, Status::Ok, "已添加");
+                                            }
+                                        });
                                     if ui
                                         .button(if is_previewing {
                                             "正在预览"
@@ -324,6 +338,7 @@ impl SkillsDirectoryState {
                         tonal_section(ui, p).p(12.0).gap(8.0).children(|ui| {
                             ui.row()
                                 .w_fill()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
@@ -365,7 +380,8 @@ impl SkillsDirectoryState {
                                     type_scale::SUB,
                                     p.warn,
                                     format!("• {}{ln} — {}", f.path, f.reason),
-                                );
+                                )
+                                .w_fill();
                             }
 
                             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
@@ -392,7 +408,9 @@ impl SkillsDirectoryState {
                                     .bg(c(p.surface_container_low))
                                     .border(1.0, c(p.hairline))
                                     .children(|ui| {
-                                        mono_text(ui, p.text_primary, &safe_slice);
+                                        mono_text(ui, p.text_primary, &safe_slice)
+                                            .w_fill()
+                                            .selectable();
                                     });
                             }
                         });
@@ -438,7 +456,7 @@ impl SkillsDirectoryState {
                             .rounded(8.0)
                             .bg(c(p.error_soft))
                             .children(|ui| {
-                                label(ui, type_scale::SUB, p.error, err);
+                                label(ui, type_scale::SUB, p.error, err).w_fill();
                             });
                     }
                 });

@@ -175,11 +175,12 @@ impl MatrixWorkbenchState {
                         .children(|ui| {
                             ui.row()
                                 .w_fill()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(12.0)
                                 .children(|ui| {
-                                    ui.column().w_fill().gap(2.0).children(|ui| {
+                                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,
@@ -282,8 +283,7 @@ impl MatrixWorkbenchState {
                             },
                             &col.short_label,
                         )
-                        .font_weight(weight(600))
-                        .truncate();
+                        .font_weight(weight(600));
                         label(
                             ui,
                             type_scale::CAPTION,
@@ -336,6 +336,7 @@ impl MatrixWorkbenchState {
                 .bg(c(p.elevated))
                 .border(1.0, c(p.border_strong))
                 .shadow(blur, oy, col)
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
@@ -349,7 +350,7 @@ impl MatrixWorkbenchState {
                             filtered_rows.len()
                         ),
                     );
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         if ui.button("全部开启").primary().clicked() {
                             let batch = apply_column_bulk_toggle(
                                 filtered_underlying,
@@ -435,20 +436,25 @@ impl MatrixWorkbenchState {
                             .children(|ui| {
                                 ui.icon(dr.icon).size(18.0).text_color(c(p.text_primary));
                             });
-                        ui.column().w_fill().gap(3.0).children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                label(ui, type_scale::BODY, p.text_primary, &dr.title)
-                                    .font_weight(weight(600))
-                                    .truncate();
-                                if dr.source_is_accent {
-                                    info_pill(ui, p, &dr.source_chip);
-                                } else {
-                                    subtle_pill(ui, p, &dr.source_chip);
-                                }
-                                status_pill(ui, p, dr.health_status, &dr.health_label);
-                            });
+                        ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    label(ui, type_scale::BODY, p.text_primary, &dr.title)
+                                        .font_weight(weight(600));
+                                    if dr.source_is_accent {
+                                        info_pill(ui, p, &dr.source_chip);
+                                    } else {
+                                        subtle_pill(ui, p, &dr.source_chip);
+                                    }
+                                    status_pill(ui, p, dr.health_status, &dr.health_label);
+                                });
                             label(ui, type_scale::SUB, p.text_secondary, &dr.summary_line)
-                                .truncate();
+                                .w_fill()
+                                .line_clamp(2);
                         });
                     });
                 pointer_on_hover(ui, &left_resp);
@@ -647,8 +653,9 @@ impl MatrixWorkbenchState {
 
         let (_, mode_resp) = ui
             .row()
-            .h(24.0)
+            .min_h(24.0)
             .px(8.0)
+            .py(3.0)
             .rounded(size::COMPACT_CONTROL_RADIUS)
             .bg(c(if is_dynamic {
                 p.info_soft

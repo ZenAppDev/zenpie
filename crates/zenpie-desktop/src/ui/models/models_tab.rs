@@ -421,7 +421,7 @@ impl ProviderModelsTabState {
                                     .gap(14.0)
                                     .children(|ui| {
                                         // Left: clean title + monospace ID
-                                        ui.column().w_fill().gap(2.0).children(|ui| {
+                                        ui.column().w_fill().min_w(140.0).gap(2.0).children(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::BODY,
@@ -441,7 +441,7 @@ impl ProviderModelsTabState {
 
                                         // Middle: aligned context window + scannable capability tags
                                         ui.row().items_center().gap(8.0).children(|ui| {
-                                            ui.row().w(62.0).items_center().children(|ui| {
+                                            ui.row().min_w(68.0).items_center().children(|ui| {
                                                 if let Some(ctx_str) = &ctx_tag {
                                                     subtle_pill(ui, p, ctx_str);
                                                 }

@@ -164,17 +164,20 @@ impl ShellView {
                     .p(12.0)
                     .rounded(size::CARD_RADIUS)
                     .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.warn,
-                            "远程备份与同步已迁移至插件，零系统 Git / Windows DLL 依赖。请前往「插件管理 → 实用工具」安装并启用同步插件（离线导入 / 导出不受影响）。",
-                        )
-                        .w_fill();
+                        ui.column().w_fill().min_w(220.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.warn,
+                                "远程备份与同步已迁移至插件，零系统 Git / Windows DLL 依赖。请前往「插件管理 → 实用工具」安装并启用同步插件（离线导入 / 导出不受影响）。",
+                            )
+                            .w_fill();
+                        });
                         if ui.button("前往安装插件").outline().clicked() {
                             goto_sync_plugin = true;
                         }
@@ -236,11 +239,12 @@ impl ShellView {
             let is_manual = matches!(sync.config.conflict_policy, SyncConflictPolicy::Manual);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "冲突处理策略");
                         label(
                             ui,
@@ -284,8 +288,8 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                             label(
                                 ui,
                                 type_scale::BODY,
@@ -384,15 +388,16 @@ impl ShellView {
             };
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "端到端加密同步密钥");
                         label(ui, type_scale::SUB, p.text_secondary, &fp_desc);
                     });
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         if ui.button("填写恢复口令").ghost().clicked() {
                             open_config_sheet = Some((sync.config.clone(), true));
                         }
@@ -422,20 +427,24 @@ impl ShellView {
                     .p(12.0)
                     .rounded(size::CARD_RADIUS)
                     .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .children(|ui| {
-                        ui.column().w_fill().gap(4.0).children(|ui| {
+                        ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
                                 p.warn,
                                 "一次性同步恢复口令（请妥善保存，其他电脑填写后才可解密同步的密钥）：",
-                            );
-                            mono_text(ui, p.text_primary, &shown).selectable();
+                            )
+                            .w_fill();
+                            mono_text(ui, p.text_primary, &shown)
+                                .w_fill()
+                                .selectable();
                         });
-                        ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                             if ui
                                 .button(if *reveal_key { "隐藏" } else { "显示" })
                                 .icon(if *reveal_key {
@@ -658,6 +667,7 @@ impl ShellView {
         ui.column().w_fill().gap(10.0).children(|ui| {
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
@@ -672,6 +682,7 @@ impl ShellView {
                 });
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
@@ -693,6 +704,7 @@ impl ShellView {
                 });
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
@@ -792,12 +804,13 @@ impl ShellView {
                     ui.column().w_fill().gap(6.0).children(|ui| {
                         ui.row()
                             .w_fill()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(12.0)
                             .children(|ui| {
-                                ui.column().w_fill().gap(2.0).children(|ui| {
-                                    mono_text(ui, p.text_primary, &citem.path);
+                                ui.column().w_fill().min_w(180.0).gap(2.0).children(|ui| {
+                                    mono_text(ui, p.text_primary, &citem.path).w_fill();
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -815,7 +828,7 @@ impl ShellView {
                                         ),
                                     );
                                 });
-                                ui.row().items_center().gap(6.0).children(|ui| {
+                                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                                     if ui.button("完整对比").ghost().clicked() {
                                         inspect_item = Some(citem.clone());
                                     }
@@ -838,6 +851,7 @@ impl ShellView {
                             ui.row().w_fill().gap(8.0).children(|ui| {
                                 ui.column()
                                     .w_fill()
+                                    .min_w(0.0)
                                     .p(8.0)
                                     .gap(3.0)
                                     .rounded(size::COMPACT_TRACK_RADIUS)
@@ -857,10 +871,12 @@ impl ShellView {
                                             } else {
                                                 local_snip.as_str()
                                             },
-                                        );
+                                        )
+                                        .w_fill();
                                     });
                                 ui.column()
                                     .w_fill()
+                                    .min_w(0.0)
                                     .p(8.0)
                                     .gap(3.0)
                                     .rounded(size::COMPACT_TRACK_RADIUS)
@@ -880,7 +896,8 @@ impl ShellView {
                                             } else {
                                                 remote_snip.as_str()
                                             },
-                                        );
+                                        )
+                                        .w_fill();
                                     });
                             });
                         }

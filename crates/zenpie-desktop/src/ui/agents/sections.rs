@@ -59,6 +59,7 @@ pub(super) fn render_agent_router_missing_banner(
         .rounded(size::CARD_RADIUS)
         .bg(c(p.warn_soft))
         .border(1.0, c_alpha(p.warn, 0.28))
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(12.0)
@@ -70,7 +71,7 @@ pub(super) fn render_agent_router_missing_banner(
             } => {
                 ui.row()
                     .w_fill()
-                    .min_w(0.0)
+                    .min_w(220.0)
                     .items_start()
                     .gap(10.0)
                     .children(|ui| {
@@ -238,7 +239,7 @@ pub(super) fn render_web_search_mode_section(
                 let (_, resp) = ui
                     .row()
                     .w_fill()
-                    .min_w(215.0)
+                    .min_w(240.0)
                     .px(14.0)
                     .py(12.0)
                     .rounded(12.0)
@@ -263,9 +264,8 @@ pub(super) fn render_web_search_mode_section(
                                 ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                                     label(ui, type_scale::BODY, p.text_primary, title)
                                         .font_weight(weight(600))
-                                        .truncate();
-                                    label(ui, type_scale::CAPTION, p.text_secondary, desc)
-                                        .truncate();
+                                        .w_fill();
+                                    label(ui, type_scale::CAPTION, p.text_secondary, desc).w_fill();
                                 });
                             });
 
@@ -351,54 +351,59 @@ pub(super) fn render_global_strategy_strip(
                         }
                     });
 
-                ui.row().items_center().gap(14.0).children(|ui| {
-                    ui.column().w(1.0).h(22.0).bg(c(p.hairline));
-                    label(ui, type_scale::SUB, p.text_secondary, "接入方式");
-                    ui.row()
-                        .p(3.0)
-                        .gap(2.0)
-                        .rounded(10.0)
-                        .bg(c(p.surface_container_high))
-                        .items_center()
-                        .children(|ui| {
-                            for (idx, opt_label) in ["合并本地", "覆盖本地"].iter().enumerate()
-                            {
-                                let active = idx == mode_idx;
-                                let (_, resp) = ui
-                                    .row()
-                                    .h(32.0)
-                                    .px(16.0)
-                                    .rounded(8.0)
-                                    .items_center()
-                                    .when(active, |d| {
-                                        d.bg(c(p.primary_container())).border(1.0, c(p.accent))
-                                    })
-                                    .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
-                                    .children_with_response(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            if active {
-                                                p.accent_text()
-                                            } else {
-                                                p.text_secondary
-                                            },
-                                            *opt_label,
-                                        )
-                                        .font_weight(weight(if active { 600 } else { 500 }));
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() && !active {
-                                    next_mode = if idx == 1 {
-                                        AgentOwnershipMode::FullTakeover
-                                    } else {
-                                        AgentOwnershipMode::Merge
-                                    };
-                                    changed = true;
+                ui.row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(14.0)
+                    .children(|ui| {
+                        ui.column().w(1.0).h(22.0).bg(c(p.hairline));
+                        label(ui, type_scale::SUB, p.text_secondary, "接入方式");
+                        ui.row()
+                            .p(3.0)
+                            .gap(2.0)
+                            .rounded(10.0)
+                            .bg(c(p.surface_container_high))
+                            .items_center()
+                            .children(|ui| {
+                                for (idx, opt_label) in ["合并本地", "覆盖本地"].iter().enumerate()
+                                {
+                                    let active = idx == mode_idx;
+                                    let (_, resp) = ui
+                                        .row()
+                                        .min_h(32.0)
+                                        .px(16.0)
+                                        .py(4.0)
+                                        .rounded(8.0)
+                                        .items_center()
+                                        .when(active, |d| {
+                                            d.bg(c(p.primary_container())).border(1.0, c(p.accent))
+                                        })
+                                        .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
+                                        .children_with_response(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                if active {
+                                                    p.accent_text()
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                *opt_label,
+                                            )
+                                            .font_weight(weight(if active { 600 } else { 500 }));
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() && !active {
+                                        next_mode = if idx == 1 {
+                                            AgentOwnershipMode::FullTakeover
+                                        } else {
+                                            AgentOwnershipMode::Merge
+                                        };
+                                        changed = true;
+                                    }
                                 }
-                            }
-                        });
-                });
+                            });
+                    });
             });
     });
 
@@ -552,8 +557,9 @@ pub(super) fn render_global_context_limit_section(
                                         let active = matches_context_preset(server_cap, val);
                                         let (_, resp) = ui
                                             .row()
-                                            .h(30.0)
+                                            .min_h(30.0)
                                             .px(14.0)
+                                            .py(4.0)
                                             .rounded(8.0)
                                             .items_center()
                                             .when(active, |d| d.bg(c(p.primary_container)))

@@ -1,4 +1,4 @@
-//! Right-side 520px detail drawer and hop timeline for a selected request trace.
+//! Right-side 580px detail drawer and hop timeline for a selected request trace.
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -6,9 +6,10 @@ use zenpie_api::{TraceDetailDto, TraceHop};
 
 use super::context_card::{ContextCardInput, ContextCardState, render_context_card};
 use super::requests::{
-    format_effort_label, format_protocol_name, format_trace_protocol, trace_cache_hit_pct,
+    format_effort_label, format_protocol_name, format_trace_agent, trace_cache_hit_pct,
     trace_output_tps, trace_status_kind,
 };
+pub(in crate::ui) use super::requests::{format_trace_protocol, is_mcp_noise_trace};
 use super::{format_duration_ms, format_timestamp_full, format_token_count};
 use crate::federation::TraceRow;
 use crate::pages::Status;
@@ -31,7 +32,106 @@ pub(in crate::ui) struct TraceDrawerContext<'a> {
     pub(in crate::ui) detail: Option<&'a TraceDetailDto>,
     pub(in crate::ui) detail_loading: bool,
     pub(in crate::ui) context_window: Option<u64>,
+    pub(in crate::ui) supports_reasoning: Option<bool>,
     pub(in crate::ui) card_state: &'a mut ContextCardState,
+}
+
+fn has_disabled_thinking_warning(t: &TraceRow) -> bool {
+    t.translation_warnings
+        .iter()
+        .chain(t.hops.iter().flat_map(|h| h.translation_warnings.iter()))
+        .any(|w| w.trim().starts_with("disabled:thinking_"))
+}
+
+/// Map raw `protocol-bridge` warning codes (`dropped:*`, `disabled:*`, `degraded:*`, `omitted:*`)
+/// to plain, user-friendly Chinese explanations.
+pub(super) fn format_translation_warning(raw: &str) -> String {
+    let code = raw.trim();
+    match code {
+        "dropped:thinking.unsigned_block" => {
+            "已忽略未签名的历史思考内容（目标协议要求有效签名）".into()
+        }
+        "disabled:thinking_missing_history_signature" => {
+            "因历史工具调用缺少思考签名，已自动关闭本轮思考以避免上游报错".into()
+        }
+        "disabled:thinking_with_forced_tool_choice" => {
+            "强制指定工具调用（tool_choice）与思考模式冲突，已自动关闭本轮思考".into()
+        }
+        "disabled:thinking_max_tokens_too_small" => {
+            "请求的最大输出长度（max_tokens）不足以分配思考预算，已自动关闭本轮思考".into()
+        }
+        "dropped:thinking.signature" => "目标协议不支持透传思考签名，已忽略原协议签名字段".into(),
+        "dropped:redacted_thinking" => {
+            "目标模型不支持加密思考块（redacted_thinking），已自动忽略".into()
+        }
+        "omitted:sampling_with_thinking" => {
+            "开启思考模式时上游不允许自定义温度或采样参数，已自动省略".into()
+        }
+        "omitted:sampling_deprecated_for_model" => "目标模型已弃用传统采样参数，已自动省略".into(),
+        "omitted:sampling_locked_for_model" => "目标模型采样参数固定不可调，已自动省略".into(),
+        "omitted:top_p_with_temperature" => {
+            "目标协议不允许同时传入 temperature 与 top_p，已自动省略 top_p".into()
+        }
+        "degraded:file_attachment" => "文件附件已自动降级转换为内联文本内容".into(),
+        "degraded:response_format_map_schema" => {
+            "动态字典结构化输出（Schema）已降级为通用 JSON 对象约束".into()
+        }
+        "dropped:cache_control" => "目标协议不支持显式缓存标记（cache_control），已自动忽略".into(),
+        "dropped:hosted_tool:google_search_with_functions" => {
+            "目标协议不支持同时启用内置联网搜索与自定义函数工具，已忽略内置联网搜索".into()
+        }
+        "dropped:image_url" => "目标协议不支持外链图片地址（image_url），已自动忽略".into(),
+        "dropped:unsupported_image_mime" => "包含目标协议不支持的图片格式，已自动忽略".into(),
+        "dropped:response_format" => {
+            "目标协议不支持该结构化输出格式（response_format），已自动忽略".into()
+        }
+        "dropped:logprobs" => "目标协议不支持返回词元概率（logprobs），已自动忽略".into(),
+        "dropped:service_tier" => "目标协议不支持服务等级参数（service_tier），已自动忽略".into(),
+        "dropped:top_k" => "目标协议不支持 top_k 采样参数，已自动忽略".into(),
+        "dropped:stop" => "目标协议不支持自定义停止词（stop），已自动忽略".into(),
+        "dropped:n" => "目标协议不支持单次生成多条候选回复（n），已自动忽略".into(),
+        _ => {
+            if let Some(tool) = code.strip_prefix("dropped:hosted_tool:") {
+                return format!("目标协议不支持上游内置工具（{}），已自动忽略", tool.trim());
+            }
+            if let Some(rest) = code.strip_prefix("disabled:") {
+                return format!("因协议兼容限制已自动关闭：{}", rest.replace('_', " "));
+            }
+            if let Some(rest) = code.strip_prefix("dropped:") {
+                return format!("目标协议不支持，已自动忽略：{}", rest.replace('_', " "));
+            }
+            if let Some(rest) = code.strip_prefix("degraded:") {
+                return format!("已自动降级兼容处理：{}", rest.replace('_', " "));
+            }
+            if let Some(rest) = code.strip_prefix("omitted:") {
+                return format!("按目标模型要求已自动省略：{}", rest.replace('_', " "));
+            }
+            code.to_string()
+        }
+    }
+}
+
+pub(super) fn format_drawer_reasoning_effort(
+    t: &TraceRow,
+    supports_reasoning: Option<bool>,
+) -> String {
+    if let Some(e) = t
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format_effort_label(e);
+    }
+    if has_disabled_thinking_warning(t) {
+        "已自动关闭（协议兼容保护）".into()
+    } else if t.reasoning_tokens.unwrap_or(0) > 0 || t.reasoning_observed {
+        "自动 / 默认开启".into()
+    } else if supports_reasoning == Some(false) {
+        "不支持 / 未开启".into()
+    } else {
+        "默认（未开启）".into()
+    }
 }
 
 fn format_stop_reason(reason: &str) -> String {
@@ -55,36 +155,49 @@ fn render_kv_cell(
     value_color: u32,
     is_mono: bool,
 ) {
-    ui.column().w_fill().gap(2.0).children(|ui| {
-        label(ui, type_scale::SUB, p.text_secondary, title);
-        if is_mono {
-            mono_text(ui, value_color, value)
-                .w_fill()
-                .truncate()
-                .selectable();
-        } else {
-            label(ui, type_scale::BODY, value_color, value)
-                .w_fill()
-                .truncate();
-        }
-    });
+    render_kv_cell_spanned(ui, p, title, value, value_color, is_mono, 1);
+}
+
+fn render_kv_cell_spanned(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: &str,
+    value: &str,
+    value_color: u32,
+    is_mono: bool,
+    span_cols: u32,
+) {
+    ui.column()
+        .w_fill()
+        .min_w(0.0)
+        .when(span_cols > 1, |col| col.col_span(span_cols))
+        .gap(2.0)
+        .children(|ui| {
+            label(ui, type_scale::SUB, p.text_secondary, title);
+            if is_mono {
+                mono_text(ui, value_color, value).w_fill().selectable();
+            } else {
+                label(ui, type_scale::BODY, value_color, value).w_fill();
+            }
+        });
 }
 
 fn render_mini_tile(ui: &mut Ui<'_>, p: &Palette, title: &str, val: &str, fg: u32) {
     ui.column()
         .w_fill()
+        .min_w(0.0)
         .p(10.0)
         .rounded(10.0)
         .bg(c(p.surface_container_high()))
         .gap(3.0)
         .children(|ui| {
-            label(ui, type_scale::SUB, p.text_secondary, title);
+            label(ui, type_scale::SUB, p.text_secondary, title).w_fill();
             ui.text(val)
-                .text_size(16.0)
+                .text_size(15.0)
                 .font_weight(weight(600))
                 .tabular_nums(true)
                 .text_color(c(fg))
-                .truncate();
+                .w_fill();
         });
 }
 
@@ -118,11 +231,22 @@ pub(in crate::ui) fn render_trace_drawer(
     let ts_label =
         format_timestamp_full(t.started_at_ms).unwrap_or_else(|| "时间未记录".to_string());
 
+    let agent_resolved = format_trace_agent(&t.agent);
+    let agent_display = if agent_resolved.is_empty() {
+        let raw = t.agent.trim();
+        if raw.is_empty() || raw == "—" {
+            "直接调用"
+        } else {
+            raw
+        }
+    } else {
+        agent_resolved.as_str()
+    };
     let agent_key_val = match &t.key_id {
         Some(kid) if !kid.trim().is_empty() => {
-            format!("{} · {}", t.agent, mask_account(kid, hide_accounts))
+            format!("{agent_display} · {}", mask_account(kid, hide_accounts))
         }
-        _ => t.agent.clone(),
+        _ => agent_display.to_string(),
     };
     let is_mcp = t.kind == "mcp";
     let actual_raw = t
@@ -149,6 +273,7 @@ pub(in crate::ui) fn render_trace_drawer(
         None => "—".into(),
     };
 
+    let supports_reasoning = extra.as_ref().and_then(|c| c.supports_reasoning);
     let (sixth_title, sixth_val) = if is_mcp && t.reasoning_effort.is_none() {
         (
             "调用类型",
@@ -161,15 +286,7 @@ pub(in crate::ui) fn render_trace_drawer(
     } else {
         (
             "思考强度",
-            match t
-                .reasoning_effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(e) => format_effort_label(e),
-                None => "未指定 / 默认".into(),
-            },
+            format_drawer_reasoning_effort(t, supports_reasoning),
         )
     };
 
@@ -178,6 +295,19 @@ pub(in crate::ui) fn render_trace_drawer(
         Some(s) => s,
         None => "—".into(),
     };
+    let agent_pair_span = if agent_key_val.chars().count() > 26 || t.provider.chars().count() > 26 {
+        2
+    } else {
+        1
+    };
+    let model_pair_span = if t.target.chars().count() > 26 || actual_val.chars().count() > 26 {
+        2
+    } else {
+        1
+    };
+    let wide_served = served_changed || served_val.chars().count() > 24;
+    let wide_proto = t.translated || proto_val.contains('→') || proto_val.chars().count() > 22;
+    let served_proto_span = if wide_served || wide_proto { 2 } else { 1 };
 
     let stop_val = t
         .stop_reason
@@ -255,10 +385,17 @@ pub(in crate::ui) fn render_trace_drawer(
                         .justify_between()
                         .gap(10.0)
                         .children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                label(ui, type_scale::GROUP, p.text_primary, &t.target).truncate();
-                                status_pill(ui, p, st, &status_label);
-                            });
+                            ui.row()
+                                .w_fill()
+                                .min_w(0.0)
+                                .flex_wrap()
+                                .items_center()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    label(ui, type_scale::GROUP, p.text_primary, &t.target)
+                                        .selectable();
+                                    status_pill(ui, p, st, &status_label);
+                                });
                             if ui
                                 .button("关闭")
                                 .icon(IconName::Close)
@@ -273,13 +410,13 @@ pub(in crate::ui) fn render_trace_drawer(
 
                     ui.row()
                         .w_fill()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
                         .children(|ui| {
                             label(ui, type_scale::SUB, p.text_secondary, &ts_label)
-                                .tabular_nums(true)
-                                .truncate();
+                                .tabular_nums(true);
                             if ui
                                 .button("复制请求编号")
                                 .icon(IconName::Copy)
@@ -316,15 +453,16 @@ pub(in crate::ui) fn render_trace_drawer(
                             .gap(12.0)
                             .items_start()
                             .children(|ui| {
-                                render_kv_cell(
+                                render_kv_cell_spanned(
                                     ui,
                                     p,
                                     "AI 工具 / 密钥",
                                     &agent_key_val,
                                     p.text_primary,
                                     false,
+                                    agent_pair_span,
                                 );
-                                render_kv_cell(
+                                render_kv_cell_spanned(
                                     ui,
                                     p,
                                     if is_mcp && !mcp_has_model {
@@ -335,8 +473,9 @@ pub(in crate::ui) fn render_trace_drawer(
                                     &t.provider,
                                     p.text_primary,
                                     false,
+                                    agent_pair_span,
                                 );
-                                render_kv_cell(
+                                render_kv_cell_spanned(
                                     ui,
                                     p,
                                     if is_mcp {
@@ -347,8 +486,9 @@ pub(in crate::ui) fn render_trace_drawer(
                                     &t.target,
                                     p.text_primary,
                                     true,
+                                    model_pair_span,
                                 );
-                                render_kv_cell(
+                                render_kv_cell_spanned(
                                     ui,
                                     p,
                                     if is_mcp && !mcp_has_model {
@@ -363,8 +503,18 @@ pub(in crate::ui) fn render_trace_drawer(
                                         p.text_primary
                                     },
                                     true,
+                                    model_pair_span,
                                 );
                                 render_kv_cell(
+                                    ui,
+                                    p,
+                                    sixth_title,
+                                    &sixth_val,
+                                    p.text_primary,
+                                    false,
+                                );
+                                render_kv_cell(ui, p, "结束原因", &stop_val, p.text_primary, false);
+                                render_kv_cell_spanned(
                                     ui,
                                     p,
                                     "供应商返回模型",
@@ -375,37 +525,29 @@ pub(in crate::ui) fn render_trace_drawer(
                                         p.text_primary
                                     },
                                     true,
+                                    served_proto_span,
                                 );
-                                render_kv_cell(
-                                    ui,
-                                    p,
-                                    sixth_title,
-                                    &sixth_val,
-                                    p.text_primary,
-                                    false,
-                                );
-                                render_kv_cell(
+                                render_kv_cell_spanned(
                                     ui,
                                     p,
                                     "接口协议",
                                     &proto_val,
                                     p.text_primary,
                                     false,
+                                    served_proto_span,
                                 );
-                                render_kv_cell(ui, p, "结束原因", &stop_val, p.text_primary, false);
                             });
 
                         hairline_h(ui, p);
                         ui.row()
                             .w_fill()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(8.0)
                             .children(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "请求编号");
-                                mono_text(ui, p.text_secondary, &t.request_id)
-                                    .truncate()
-                                    .selectable();
+                                mono_text(ui, p.text_secondary, &t.request_id).selectable();
                             });
 
                         if !t.translation_warnings.is_empty() {
@@ -423,7 +565,7 @@ pub(in crate::ui) fn render_trace_drawer(
                                             ui,
                                             type_scale::SUB,
                                             p.text_secondary,
-                                            format!("• {w}"),
+                                            format!("• {}", format_translation_warning(w)),
                                         );
                                     }
                                 });
@@ -433,7 +575,7 @@ pub(in crate::ui) fn render_trace_drawer(
                     // Section 2: Token 与性能
                     tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "Token 与性能");
-                        ui.row().w_fill().gap(8.0).items_stretch().children(|ui| {
+                        ui.grid(104.0).w_fill().gap(8.0).children(|ui| {
                             render_mini_tile(ui, p, "输入 Token", &inp_str, p.text_primary);
                             render_mini_tile(ui, p, "输出 Token", &out_str, p.text_primary);
                             render_mini_tile(ui, p, "思考 Token", &reason_str, p.accent_text());
@@ -455,6 +597,7 @@ pub(in crate::ui) fn render_trace_drawer(
                             p.text_secondary,
                             perf_parts.join(" · "),
                         )
+                        .w_fill()
                         .tabular_nums(true);
                     });
 
@@ -582,10 +725,15 @@ pub(in crate::ui) fn render_trace_drawer(
                                             .justify_between()
                                             .gap(8.0)
                                             .children(|ui| {
-                                                ui.row().w_fill().items_center().gap(8.0).children(
-                                                    |ui| {
+                                                ui.row()
+                                                    .w_fill()
+                                                    .min_w(0.0)
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(8.0)
+                                                    .children(|ui| {
                                                         mono_text(ui, p.text_primary, &tc.name)
-                                                            .truncate();
+                                                            .selectable();
                                                         ui.row()
                                                             .px(6.0)
                                                             .py(1.0)
@@ -606,8 +754,7 @@ pub(in crate::ui) fn render_trace_drawer(
                                                                     kind_label,
                                                                 );
                                                             });
-                                                    },
-                                                );
+                                                    });
                                                 label(
                                                     ui,
                                                     type_scale::SUB,
@@ -744,19 +891,17 @@ fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_last: 
             .children(|ui| {
                 ui.row()
                     .w_fill()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
                     .children(|ui| {
-                        ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                             label(ui, type_scale::BODY, p.text_primary, &target_label)
-                                .font_weight(weight(500))
-                                .truncate();
+                                .font_weight(weight(500));
                             status_pill(ui, p, st, outcome_cn);
                         });
-                        mono_text(ui, p.text_secondary, right_meta.join(" · "))
-                            .tabular_nums(true)
-                            .truncate();
+                        mono_text(ui, p.text_secondary, right_meta.join(" · ")).tabular_nums(true);
                     });
 
                 if let Some(model) = hop.model.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -766,7 +911,7 @@ fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_last: 
                     {
                         model_line.push_str(&format!(" · 转换为 {}", format_protocol_name(up)));
                     }
-                    mono_text(ui, p.text_secondary, model_line);
+                    mono_text(ui, p.text_secondary, model_line).w_fill();
                 }
 
                 if let Some(detail) = hop.detail.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -774,11 +919,16 @@ fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_last: 
                 }
 
                 if !hop.translation_warnings.is_empty() {
+                    let warnings: Vec<String> = hop
+                        .translation_warnings
+                        .iter()
+                        .map(|w| format_translation_warning(w))
+                        .collect();
                     label(
                         ui,
                         type_scale::SUB,
                         p.warn,
-                        format!("转换提示：{}", hop.translation_warnings.join("；")),
+                        format!("转换提示：{}", warnings.join("；")),
                     );
                 }
             });

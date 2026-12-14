@@ -94,7 +94,7 @@ impl ShellView {
                 } else if let Some(err_msg) = &err {
                     tonal_section(ui, &p).p(20.0).gap(8.0).children(|ui| {
                         label(ui, type_scale::GROUP, p.error, "无法加载扩展信息");
-                        label(ui, type_scale::SUB, p.text_secondary, err_msg);
+                        label(ui, type_scale::SUB, p.text_secondary, err_msg).w_fill();
                     });
                 } else if let Some(view) = &status_view {
                     let overall = match view.tone {
@@ -133,26 +133,28 @@ impl ShellView {
                             }
                             ui.row()
                                 .w_fill()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(12.0)
                                 .children(|ui| {
                                     label(ui, type_scale::SUB, p.text_secondary, &item.label);
-                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                    ui.row().min_w(0.0).items_center().gap(6.0).children(|ui| {
                                         if show_dot {
                                             dot(ui, &p, st);
                                         }
                                         if item.mono {
-                                            mono_text(ui, val_color, &val_text);
+                                            mono_text(ui, val_color, &val_text).selectable();
                                         } else {
-                                            label(ui, type_scale::BODY, val_color, &val_text);
+                                            label(ui, type_scale::BODY, val_color, &val_text)
+                                                .selectable();
                                         }
                                     });
                                 });
                         }
                         for notice in &view.notices {
                             if !notice.trim().is_empty() {
-                                label(ui, type_scale::SUB, p.warn, notice);
+                                label(ui, type_scale::SUB, p.warn, notice).w_fill();
                             }
                         }
                     });
@@ -275,7 +277,7 @@ fn render_third_party_confirm_panel(
         .bg(c(p.surface_container_high))
         .gap(8.0)
         .children(|ui| {
-            label(ui, type_scale::BODY, p.text_primary, &confirm_msg);
+            label(ui, type_scale::BODY, p.text_primary, &confirm_msg).w_fill();
             if let Some(err) = &pending.error {
                 label(ui, type_scale::SUB, p.error, err).w_fill();
             }

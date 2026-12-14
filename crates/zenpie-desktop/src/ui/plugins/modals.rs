@@ -75,7 +75,12 @@ impl ShellView {
                             .map(str::to_string);
                         bounded_scroll_box(ui, 360.0).gap(10.0).children(|ui| {
                             tonal_section(ui, &p).p(12.0).children(|ui| {
-                                ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .min_w(0.0)
+                                    .items_center()
+                                    .gap(10.0)
+                                    .children(|ui| {
                                     plugin_icon_tile(
                                         ui,
                                         &p,
@@ -83,13 +88,14 @@ impl ShellView {
                                         &model.slots,
                                         model.active,
                                     );
-                                    ui.column().w_fill().gap(4.0).children(|ui| {
+                                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                                         label(
                                             ui,
                                             type_scale::GROUP,
                                             p.text_primary,
                                             format!("{display_name}  v{}", model.version),
-                                        );
+                                        )
+                                        .w_fill();
                                         label(
                                             ui,
                                             type_scale::SUB,
@@ -100,7 +106,8 @@ impl ShellView {
                                                 model.host.label(),
                                                 model.id
                                             ),
-                                        );
+                                        )
+                                        .w_fill();
                                     });
                                 });
                             });
@@ -131,7 +138,7 @@ impl ShellView {
                                     .rounded(8.0)
                                     .bg(c(p.warn_soft))
                                     .children(|ui| {
-                                        label(ui, type_scale::SUB, p.warn, active_warn);
+                                        label(ui, type_scale::SUB, p.warn, active_warn).w_fill();
                                     });
                             }
                         });
@@ -380,7 +387,12 @@ impl ShellView {
                             .justify_between()
                             .gap(10.0)
                             .children(|ui| {
-                                ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .min_w(0.0)
+                                    .items_center()
+                                    .gap(10.0)
+                                    .children(|ui| {
                                     plugin_icon_tile(
                                         ui,
                                         &p,
@@ -455,7 +467,8 @@ impl ShellView {
                                                     "正在拉取「{}」安装包信息并核验权限清单…",
                                                     ctx.display_name
                                                 ),
-                                            );
+                                            )
+                                            .w_fill();
                                         });
 
                                         // 权限变更条目骨架占位
@@ -543,11 +556,22 @@ impl ShellView {
                                                             ui,
                                                             p.text_secondary,
                                                             format!(
+                                                                "完整来源：{}",
+                                                                dialog.repository
+                                                            ),
+                                                        )
+                                                        .w_fill()
+                                                        .selectable();
+                                                        mono_text(
+                                                            ui,
+                                                            p.text_secondary,
+                                                            format!(
                                                                 "安装包校验值：{}",
                                                                 dialog.package_sha256
                                                             ),
                                                         )
-                                                        .truncate();
+                                                        .w_fill()
+                                                        .selectable();
                                                         mono_text(
                                                             ui,
                                                             p.text_secondary,
@@ -556,7 +580,8 @@ impl ShellView {
                                                                 dialog.new_combined_sha256
                                                             ),
                                                         )
-                                                        .truncate();
+                                                        .w_fill()
+                                                        .selectable();
                                                     });
                                                 bounds_checksums_body = Some(ck_resp.rect());
                                             }
@@ -585,7 +610,8 @@ impl ShellView {
                                                     p.text_primary
                                                 },
                                                 dialog.permission_summary(),
-                                            );
+                                            )
+                                            .w_fill();
                                         });
 
                                         for line in &dialog.permission_diffs {
@@ -651,8 +677,12 @@ impl ShellView {
                                             .rounded(8.0)
                                             .bg(c(p.error_soft))
                                             .children(|ui| {
-                                                ui.row().w_fill().items_center().gap(8.0).children(
-                                                    |ui| {
+                                                ui.row()
+                                                    .w_fill()
+                                                    .min_w(0.0)
+                                                    .items_center()
+                                                    .gap(8.0)
+                                                    .children(|ui| {
                                                         ui.icon(IconName::Warning)
                                                             .size(16.0)
                                                             .text_color(c(p.error));
@@ -664,17 +694,19 @@ impl ShellView {
                                                                 "无法获取「{}」安装包信息与权限说明",
                                                                 context.display_name
                                                             ),
-                                                        );
-                                                    },
-                                                );
-                                                label(ui, type_scale::SUB, p.error, error);
+                                                        )
+                                                        .w_fill();
+                                                    });
+                                                label(ui, type_scale::SUB, p.error, error)
+                                                    .w_fill();
                                             });
                                         label(
                                             ui,
                                             type_scale::SUB,
                                             p.text_secondary,
                                             "请检查网络连接或插件来源仓库可访问性后重试。",
-                                        );
+                                        )
+                                        .w_fill();
                                     });
                                 bounds_body = Some(("approval-modal-failed", body_resp.rect()));
 

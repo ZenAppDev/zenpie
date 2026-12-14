@@ -7,9 +7,9 @@ use zenpie_api::PeerHealth;
 
 use super::ShellView;
 use super::components::{
-    c, c_alpha, dot, floating_page_drawer, hairline_h, label, mask_account, metric_text, mono_text,
-    padded_page, page_header_bar, pointer_on_hover, scroll_column, state_layer_hover, status_color,
-    tonal_section, weight,
+    c, c_alpha, dot, floating_page_drawer_sized, hairline_h, label, mask_account, metric_text,
+    mono_text, padded_page, page_header_bar, pointer_on_hover, scroll_column, state_layer_hover,
+    status_color, tonal_section, weight,
 };
 use crate::federation::{TraceRow, zone_label};
 use crate::pages::Status;
@@ -37,6 +37,9 @@ fn summarize_today_traces(traces: &[TraceRow], now_ms: u64) -> TodaySummary {
     let cutoff = now_ms.saturating_sub(DAY_MS);
     let mut out = TodaySummary::default();
     for tr in traces {
+        if super::usage::trace_drawer::is_mcp_noise_trace(tr) {
+            continue;
+        }
         if tr.started_at_ms >= cutoff {
             out.requests += 1;
             if (200..400).contains(&tr.status) {
@@ -142,11 +145,17 @@ impl ShellView {
             None => "连接中",
         };
 
+        let visible_traces: Vec<&TraceRow> = live
+            .traces
+            .iter()
+            .filter(|tr| !super::usage::trace_drawer::is_mcp_noise_trace(tr))
+            .collect();
+
         // ------------------------------------------------------------ 4-column tonal metric strip
         let req_sub = match (today.succeeded * 100).checked_div(today.requests) {
             Some(rate) => format!("近 24 小时 · 成功率 {rate}%"),
-            None if live.traces.is_empty() => "等待首次请求".to_string(),
-            None => format!("历史共 {} 条记录", live.traces.len()),
+            None if visible_traces.is_empty() => "等待首次请求".to_string(),
+            None => format!("历史共 {} 条记录", visible_traces.len()),
         };
 
         let tok_sub = if today.total_tokens() == 0 {
@@ -246,16 +255,30 @@ impl ShellView {
         let selected_id = live.selected_trace_id.clone();
         let selected_trace = selected_id
             .as_deref()
-            .and_then(|id| live.traces.iter().find(|t| t.request_id == id))
+            .and_then(|id| visible_traces.iter().copied().find(|t| t.request_id == id))
             .cloned();
-        let selected_context_window = selected_trace.as_ref().and_then(|tr| {
-            let model_id = tr.actual_model.as_deref().unwrap_or(tr.target.as_str());
-            live.detailed_models
-                .iter()
-                .find(|m| m.id == model_id || m.id.ends_with(&format!("/{model_id}")))
-                .and_then(|m| m.limit.as_ref())
-                .and_then(|l| l.context)
+        let selected_model_meta = selected_trace.as_ref().and_then(|tr| {
+            let find_meta = |cand: &str| {
+                let c = cand.trim();
+                if c.is_empty() {
+                    return None;
+                }
+                live.detailed_models.iter().find(|m| {
+                    m.id == c
+                        || m.id.ends_with(&format!("/{c}"))
+                        || c.ends_with(&format!("/{}", m.id))
+                })
+            };
+            tr.actual_model
+                .as_deref()
+                .and_then(find_meta)
+                .or_else(|| find_meta(&tr.target))
         });
+        let selected_context_window = selected_model_meta
+            .and_then(|m| m.limit.as_ref())
+            .and_then(|l| l.context);
+        let selected_supports_reasoning = selected_model_meta
+            .map(|m| !m.reasoning_efforts.is_empty() || m.default_reasoning_effort.is_some());
         let detail_snapshot = live.usage.detail.clone();
         let detail_loading = live.usage.detail_loading;
         let mut card_state = live.usage.context_card.clone();
@@ -401,7 +424,7 @@ impl ShellView {
                             }
                         });
 
-                    if live.traces.is_empty() {
+                    if visible_traces.is_empty() {
                         hairline_h(ui, &p);
                         ui.column()
                             .w_fill()
@@ -419,7 +442,7 @@ impl ShellView {
                                 );
                             });
                     } else {
-                        for (idx, tr) in live.traces.iter().take(6).enumerate() {
+                        for (idx, tr) in visible_traces.iter().copied().take(6).enumerate() {
                             let row_status = if (200..300).contains(&tr.status) {
                                 Status::Ok
                             } else if (400..500).contains(&tr.status) {
@@ -430,25 +453,29 @@ impl ShellView {
                             let model_display = tr
                                 .actual_model
                                 .as_deref()
-                                .filter(|s| !s.trim().is_empty())
+                                .filter(|s| {
+                                    let trimmed = s.trim();
+                                    !trimmed.is_empty()
+                                        && !(tr.kind == "mcp" && trimmed.starts_with("tool:"))
+                                })
                                 .unwrap_or(&tr.target);
                             let agent_display = friendly_agent_name(&tr.agent);
-                            let provider_display = if tr.provider.trim().is_empty() {
-                                String::new()
-                            } else {
-                                mask_account(&tr.provider, hide_accounts)
-                            };
-                            let subtitle = if provider_display.is_empty() {
-                                format!(
-                                    "{agent_display} · {}",
-                                    format_trace_ago(tr.started_at_ms, now_ms)
-                                )
-                            } else {
-                                format!(
-                                    "{agent_display} · {provider_display} · {}",
-                                    format_trace_ago(tr.started_at_ms, now_ms)
-                                )
-                            };
+                            let provider_display =
+                                if tr.provider.trim().is_empty() || tr.provider.trim() == "—" {
+                                    String::new()
+                                } else {
+                                    mask_account(&tr.provider, hide_accounts)
+                                };
+                            let mut sub_parts = vec![agent_display];
+                            if !provider_display.is_empty() {
+                                sub_parts.push(provider_display);
+                            }
+                            if let Some(proto) = super::usage::trace_drawer::format_trace_protocol(tr)
+                                && (tr.translated || proto.contains('→'))
+                            {
+                                sub_parts.push(proto);
+                            }
+                            sub_parts.push(format_trace_ago(tr.started_at_ms, now_ms));
                             let tok_total = tr
                                 .input_tokens
                                 .unwrap_or(0)
@@ -472,14 +499,20 @@ impl ShellView {
                             } else {
                                 p.text_secondary
                             };
+                            let sep_fg = if selected {
+                                p.on_primary_container()
+                            } else {
+                                p.text_tertiary()
+                            };
 
                             hairline_h(ui, &p);
                             ui.key(("ov-trace", idx, &tr.request_id), |ui| {
                                 let (_, resp) = ui
                                     .row()
                                     .w_fill()
-                                    .h(52.0)
+                                    .min_h(52.0)
                                     .px(20.0)
+                                    .py(8.0)
                                     .when(selected, |d| {
                                         d.bg(c_alpha(
                                             p.primary_container(),
@@ -493,13 +526,15 @@ impl ShellView {
                                     .children_with_response(|ui| {
                                         ui.row()
                                             .w_fill()
+                                            .min_w(0.0)
                                             .items_center()
                                             .gap(12.0)
                                             .children(|ui| {
                                                 dot(ui, &p, row_status);
                                                 ui.column()
                                                     .w_fill()
-                                                    .gap(1.0)
+                                                    .min_w(0.0)
+                                                    .gap(2.0)
                                                     .children(|ui| {
                                                         label(
                                                             ui,
@@ -508,22 +543,38 @@ impl ShellView {
                                                             model_display,
                                                         )
                                                         .font_weight(weight(500))
-                                                        .w_fill()
-                                                        .truncate();
-                                                        label(
-                                                            ui,
-                                                            type_scale::SUB,
-                                                            secondary_fg,
-                                                            &subtitle,
-                                                        )
-                                                        .w_fill()
-                                                        .truncate();
+                                                        .w_fill();
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .gap(6.0)
+                                                            .children(|ui| {
+                                                                for (i, part) in
+                                                                    sub_parts.iter().enumerate()
+                                                                {
+                                                                    if i > 0 {
+                                                                        label(
+                                                                            ui,
+                                                                            type_scale::SUB,
+                                                                            sep_fg,
+                                                                            "·",
+                                                                        );
+                                                                    }
+                                                                    label(
+                                                                        ui,
+                                                                        type_scale::SUB,
+                                                                        secondary_fg,
+                                                                        part,
+                                                                    );
+                                                                }
+                                                            });
                                                     });
                                             });
 
-                                        // Fixed-width right-aligned monospace numeric columns
+                                        // Right-aligned monospace numeric columns (never truncating)
                                         ui.row().items_center().gap(12.0).children(|ui| {
-                                            ui.row().w(72.0).justify_end().children(|ui| {
+                                            ui.row().min_w(78.0).justify_end().children(|ui| {
                                                 let (tok_col, tok_val) = if tok_text.is_empty() {
                                                     (p.text_tertiary(), "—")
                                                 } else {
@@ -532,10 +583,9 @@ impl ShellView {
                                                 label(ui, type_scale::SUB, tok_col, tok_val)
                                                     .mono()
                                                     .tabular_nums(true)
-                                                    .text_align(Align::End)
-                                                    .truncate();
+                                                    .text_align(Align::End);
                                             });
-                                            ui.row().w(68.0).justify_end().children(|ui| {
+                                            ui.row().min_w(72.0).justify_end().children(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::SUB,
@@ -544,10 +594,9 @@ impl ShellView {
                                                 )
                                                 .mono()
                                                 .tabular_nums(true)
-                                                .text_align(Align::End)
-                                                .truncate();
+                                                .text_align(Align::End);
                                             });
-                                            ui.row().w(36.0).justify_end().children(|ui| {
+                                            ui.row().min_w(40.0).justify_end().children(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::SUB,
@@ -557,8 +606,7 @@ impl ShellView {
                                                 .mono()
                                                 .font_weight(weight(500))
                                                 .tabular_nums(true)
-                                                .text_align(Align::End)
-                                                .truncate();
+                                                .text_align(Align::End);
                                             });
                                             ui.row().w(14.0).justify_end().children(|ui| {
                                                 ui.icon(IconName::ChevronRight)
@@ -678,9 +726,9 @@ impl ShellView {
             });
             });
 
-            // Right-side 520px floating trace detail drawer (overlaps page without squeezing)
+            // Right-side 580px floating trace detail drawer (overlaps page without squeezing)
             if let Some(trace) = &selected_trace {
-                let drawer = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
+                let drawer = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
                     super::usage::trace_drawer::render_trace_drawer(
                         ui,
                         &p,
@@ -690,6 +738,7 @@ impl ShellView {
                             detail: detail_snapshot.as_ref(),
                             detail_loading,
                             context_window: selected_context_window,
+                            supports_reasoning: selected_supports_reasoning,
                             card_state: &mut card_state,
                         }),
                     )

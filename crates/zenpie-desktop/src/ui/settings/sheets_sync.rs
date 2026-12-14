@@ -218,14 +218,14 @@ fn render_sync_config_sheet(
                         );
 
                         if let Some(err) = &state.error {
-                            label(ui, type_scale::SUB, p.error, err);
+                            label(ui, type_scale::SUB, p.error, err).w_fill();
                         }
                         if let Some(msg) = &state.test_msg {
-                            label(ui, type_scale::SUB, p.ok, msg);
+                            label(ui, type_scale::SUB, p.ok, msg).w_fill();
                         }
 
                         ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, "GitHub 用户名");
                                 let mut input = ui
                                     .text_input(&mut state.github_owner)
@@ -237,7 +237,7 @@ fn render_sync_config_sheet(
                                 }
                                 drop(input);
                             });
-                            ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, "私有仓库名");
                                 ui.text_input(&mut state.github_repo)
                                     .placeholder("例如 config-zenpie")
@@ -292,14 +292,14 @@ fn render_sync_config_sheet(
                         });
 
                         ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, "分支");
                                 ui.text_input(&mut state.branch)
                                     .placeholder("main")
                                     .mono()
                                     .w_fill();
                             });
-                            ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, "本机电脑名称");
                                 ui.text_input(&mut state.device_name)
                                     .placeholder("留空自动使用本机名称（如 windows-pc）")
@@ -326,7 +326,7 @@ fn render_sync_config_sheet(
 
                         ui.column().w_fill().gap(6.0).children(|ui| {
                             label(ui, type_scale::SUB, p.text_primary, "并发冲突处理策略");
-                            ui.row().gap(6.0).items_center().children(|ui| {
+                            ui.row().flex_wrap().gap(6.0).items_center().children(|ui| {
                                 let is_latest =
                                     !matches!(state.conflict_policy, SyncConflictPolicy::Manual);
                                 let latest_btn = ui.button("较新优先（自动）");
@@ -386,6 +386,7 @@ fn render_sync_config_sheet(
             .w_fill()
             .px(20.0)
             .py(12.0)
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(8.0)
@@ -649,10 +650,10 @@ fn render_sync_snapshot_sheet(
                 );
 
                 if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err);
+                    label(ui, type_scale::SUB, p.error, err).w_fill();
                 }
                 if let Some(msg) = &state.status_msg {
-                    label(ui, type_scale::SUB, p.ok, msg);
+                    label(ui, type_scale::SUB, p.ok, msg).w_fill();
                 }
 
                 ui.textarea(&mut state.payload)
@@ -670,6 +671,7 @@ fn render_sync_snapshot_sheet(
             .w_fill()
             .px(20.0)
             .py(12.0)
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(8.0)
@@ -829,6 +831,7 @@ fn render_sync_conflict_sheet(
             ui.row().w_fill().gap(10.0).children(|ui| {
                 ui.column()
                     .w_fill()
+                    .min_w(0.0)
                     .p(10.0)
                     .gap(6.0)
                     .rounded(size::CARD_RADIUS)
@@ -844,11 +847,13 @@ fn render_sync_conflict_sheet(
                                 item.local_preview.as_str()
                             },
                         )
+                        .w_fill()
                         .selectable();
                     });
 
                 ui.column()
                     .w_fill()
+                    .min_w(0.0)
                     .p(10.0)
                     .gap(6.0)
                     .rounded(size::CARD_RADIUS)
@@ -864,6 +869,7 @@ fn render_sync_conflict_sheet(
                                 item.remote_preview.as_str()
                             },
                         )
+                        .w_fill()
                         .selectable();
                     });
             });
@@ -874,6 +880,7 @@ fn render_sync_conflict_sheet(
             .w_fill()
             .px(20.0)
             .py(12.0)
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(8.0)

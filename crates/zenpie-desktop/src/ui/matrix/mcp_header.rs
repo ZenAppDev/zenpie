@@ -44,8 +44,9 @@ fn render_full_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) -> b
     let hover_bg = state_layer_hover(p, false);
     let (_, resp) = ui
         .row()
-        .h(32.0)
+        .min_h(32.0)
         .px(12.0)
+        .py(4.0)
         .rounded_full()
         .bg(c(if active {
             p.primary_container
@@ -73,8 +74,7 @@ fn render_full_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) -> b
                 },
                 text,
             )
-            .font_weight(weight(if active { 600 } else { 500 }))
-            .truncate();
+            .font_weight(weight(if active { 600 } else { 500 }));
         });
     pointer_on_hover(ui, &resp);
     resp.clicked()
@@ -167,11 +167,12 @@ impl MatrixWorkbenchState {
             ui.row()
                 .w_fill()
                 .pb(6.0)
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(3.0).children(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(3.0).children(|ui| {
                         ui.row().items_center().gap(6.0).children(|ui| {
                             label(ui, type_scale::H1, p.text_primary, cap.page_title());
                             let refresh_resp = ui
@@ -203,28 +204,33 @@ impl MatrixWorkbenchState {
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.row().items_center().gap(12.0).children(|ui| {
-                        let tab_opts = [
-                            format!("已添加 ({entry_count})"),
-                            market_tab_label.to_string(),
-                        ];
-                        if let Some(idx) = segmented_control(
-                            ui,
-                            &p,
-                            &tab_opts,
-                            usize::from(active_tab == MatrixPageTab::Directory),
-                        ) {
-                            next_tab = Some(if idx == 1 {
-                                MatrixPageTab::Directory
-                            } else {
-                                MatrixPageTab::Assigned
-                            });
-                        }
+                    ui.row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(12.0)
+                        .children(|ui| {
+                            let tab_opts = [
+                                format!("已添加 ({entry_count})"),
+                                market_tab_label.to_string(),
+                            ];
+                            if let Some(idx) = segmented_control(
+                                ui,
+                                &p,
+                                &tab_opts,
+                                usize::from(active_tab == MatrixPageTab::Directory),
+                            ) {
+                                next_tab = Some(if idx == 1 {
+                                    MatrixPageTab::Directory
+                                } else {
+                                    MatrixPageTab::Assigned
+                                });
+                            }
 
-                        if cap == Capability::Mcp && render_text_link(ui, &p, "管理市场源") {
-                            open_sources = true;
-                        }
-                    });
+                            if cap == Capability::Mcp && render_text_link(ui, &p, "管理市场源")
+                            {
+                                open_sources = true;
+                            }
+                        });
 
                     ui.row()
                         .flex_wrap()

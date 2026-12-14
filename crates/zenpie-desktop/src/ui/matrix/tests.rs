@@ -210,7 +210,7 @@ fn make_shell(page: PageId, live: LiveMatrix) -> ShellView {
 #[test]
 fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen() {
     assert_eq!(TABLE_ROW_PX, 20.0);
-    assert_eq!(AGENT_COL_W, 96.0);
+    assert_eq!(AGENT_COL_W, 108.0);
     assert_eq!(TABLE_LOAD_MODE_COL_W, 96.0);
     assert_eq!(TABLE_SWITCH_COL_W, 96.0);
 

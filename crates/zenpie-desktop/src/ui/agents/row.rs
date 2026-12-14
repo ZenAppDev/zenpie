@@ -21,8 +21,9 @@ pub(super) fn inline_choice_pill(
     let hover = state_layer_hover(p, selected);
     let (_, resp) = ui
         .row()
-        .h(32.0)
+        .min_h(32.0)
         .px(14.0)
+        .py(4.0)
         .rounded_full()
         .bg(c(if selected {
             p.primary_container()

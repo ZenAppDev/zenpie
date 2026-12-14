@@ -40,13 +40,14 @@ impl PasteImportState {
                 tonal_section(ui, p).p(10.0).children(|ui| {
                     ui.row()
                         .w_fill()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
                         .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, &display)
-                                .w_fill()
-                                .truncate();
+                            ui.column().w_fill().min_w(180.0).children(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, &display).w_fill();
+                            });
                             if ui
                                 .button("安全审阅")
                                 .outline()
@@ -88,8 +89,10 @@ impl PasteImportState {
         ui.column().w_fill().gap(10.0).children(|ui| {
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(8.0)
                 .children(|ui| {
                     label(ui, type_scale::BODY, p.text_primary, review.name())
                         .font_weight(weight(600));
@@ -122,7 +125,8 @@ impl PasteImportState {
                     type_scale::SUB,
                     p.warn,
                     format!("• {}{line} — {}", f.path, f.reason),
-                );
+                )
+                .w_fill();
             }
 
             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
@@ -148,7 +152,9 @@ impl PasteImportState {
                     .bg(c(p.surface_container_low))
                     .border(1.0, c(p.hairline))
                     .children(|ui| {
-                        mono_text(ui, p.text_primary, &preview_slice);
+                        mono_text(ui, p.text_primary, &preview_slice)
+                            .w_fill()
+                            .selectable();
                     });
             }
 

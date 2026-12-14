@@ -16,8 +16,9 @@ use crate::tray_memory::{
 use crate::updater::DesktopUpdater;
 
 use super::snapshot::{
-    apply_inflight_phase_event, build_agent_items, build_quota_items, find_daemon_binary,
-    open_local_host_refreshed, probe_local_admin, pull_live_snapshot, stop_local_daemon_ipc,
+    LocalAgentDiskStamp, apply_inflight_phase_event, build_agent_items_with_traffic,
+    build_quota_items, capture_agent_disk_stamp, find_daemon_binary, open_local_host_refreshed,
+    probe_local_admin, pull_live_snapshot, stop_local_daemon_ipc,
 };
 use crate::agent_sync::{
     AgentOwnershipMode, load_agent_sync_policies, plan_agent_sync_with_policy,
@@ -208,6 +209,7 @@ pub(super) struct SyncWorker {
     pub(super) on_changed: Arc<dyn Fn() + Send + Sync>,
     pub(super) on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(super) host: Option<Arc<LocalHost>>,
+    pub(super) host_stamp: LocalAgentDiskStamp,
     pub(super) updater: Option<DesktopUpdater>,
     pub(super) admin: Option<(AdminClient, String)>,
     pub(super) stream: Option<crate::client::EventStream>,
@@ -237,6 +239,7 @@ impl SyncWorker {
             on_changed,
             on_quit_for_update,
             host: None,
+            host_stamp: LocalAgentDiskStamp::default(),
             updater: None,
             admin: None,
             stream: None,
@@ -252,7 +255,15 @@ impl SyncWorker {
     }
 
     fn publish_offline_agents(&self) {
-        let agents = build_agent_items(self.host.as_deref(), &self.dirs.config, None, None);
+        let empty = std::collections::BTreeMap::new();
+        let agents = build_agent_items_with_traffic(
+            self.host.as_deref(),
+            &self.dirs,
+            None,
+            None,
+            &empty,
+            true,
+        );
         self.store.update(|snap| {
             snap.summary.gateway_running = false;
             snap.summary.active_agents = agents.len();
@@ -261,8 +272,42 @@ impl SyncWorker {
         (self.on_changed)();
     }
 
+    /// Ensure `self.host` is open and reflects any main-window changes to `agent-active.json`,
+    /// `agent-trust-ledger.toml`, `state/agent-sync-state.json`, or `<data>/plugins`.
+    pub(super) async fn ensure_fresh_host(&mut self, force_refresh: bool) {
+        let next_stamp = capture_agent_disk_stamp(&self.dirs);
+        if self.host.is_none() || next_stamp.state_files != self.host_stamp.state_files {
+            self.host = open_local_host_refreshed(&self.dirs).await;
+            self.host_stamp = capture_agent_disk_stamp(&self.dirs);
+            return;
+        }
+        if force_refresh || next_stamp.plugins_dir != self.host_stamp.plugins_dir {
+            if let Some(h) = self.host.as_ref() {
+                let _ = h.refresh().await;
+            }
+            self.host_stamp = capture_agent_disk_stamp(&self.dirs);
+        } else if self.store.snapshot().agents.is_empty()
+            && let Some(h) = self.host.as_ref()
+        {
+            let _ = h.redetect_agents();
+        }
+    }
+
+    fn is_agent_or_plugin_sse_event(event: &str) -> bool {
+        let trimmed = event.trim();
+        trimmed.starts_with("plugin.")
+            || matches!(
+                trimmed,
+                "config.changed"
+                    | "skills.changed"
+                    | "sync.status_changed"
+                    | "models.policy_updated"
+            )
+    }
+
     async fn initialize(&mut self, ensure_daemon_on_start: bool, daemon_preexisting: bool) {
         self.host = open_local_host_refreshed(&self.dirs).await;
+        self.host_stamp = capture_agent_disk_stamp(&self.dirs);
 
         // Initial lightweight cached update check: preserve `DesktopUpdater` only when an update is
         // actually available or staged so `UpdateNow` reuses the discovered `ReleaseOffer` directly
@@ -294,7 +339,8 @@ impl SyncWorker {
         }
 
         // Perform one initial snapshot pull while `host` is populated so agent count & summary are
-        // immediately accurate, then drop `LocalHost` if starting in tray-idle mode.
+        // immediately accurate; keep `LocalHost` warm across tray-idle so opening the tray popover
+        // never drops detected AI tools or incurs a cold wasmi rebuild.
         if self.admin.is_none() && !self.user_paused {
             self.admin = probe_local_admin(&self.dirs).await;
         }
@@ -317,14 +363,16 @@ impl SyncWorker {
             self.publish_offline_agents();
         }
         if self.is_idle() {
-            self.host = None;
             collect_allocator_memory();
         }
     }
 
-    async fn pull_throttled_event_snapshot(&mut self) {
+    async fn pull_throttled_event_snapshot(&mut self, force_host_refresh: bool) {
+        let lightweight = self.is_idle();
+        if !lightweight || self.host.is_none() || force_host_refresh {
+            self.ensure_fresh_host(force_host_refresh).await;
+        }
         if let Some((client, addr)) = &self.admin {
-            let lightweight = self.is_idle();
             let ok = pull_live_snapshot(
                 client,
                 addr,
@@ -351,8 +399,11 @@ impl SyncWorker {
         let mut reconnect_delay = Duration::from_millis(600);
         loop {
             if self.admin.is_none() && !self.user_paused {
+                let lightweight = self.is_idle();
+                if !lightweight || self.host.is_none() {
+                    self.ensure_fresh_host(false).await;
+                }
                 if let Some(conn) = probe_local_admin(&self.dirs).await {
-                    let lightweight = self.is_idle();
                     if pull_live_snapshot(
                         &conn.0,
                         &conn.1,
@@ -408,9 +459,10 @@ impl SyncWorker {
                     }
                     Wake::Command(None) => break,
                     Wake::Deferred => {
-                        self.pull_throttled_event_snapshot().await;
+                        self.pull_throttled_event_snapshot(false).await;
                     }
                     Wake::Sse(Some(Ok(event))) => {
+                        let mut force_host_refresh = false;
                         if event.event.trim() == "request.phase" {
                             if let Ok(req) =
                                 serde_json::from_value::<zenpie_api::InFlightRequest>(event.data)
@@ -427,18 +479,23 @@ impl SyncWorker {
                             }
                         } else if !should_process_tray_sse_event(&event.event) {
                             continue;
+                        } else {
+                            force_host_refresh = Self::is_agent_or_plugin_sse_event(&event.event);
                         }
                         let now = Instant::now();
-                        if !self.throttle.should_pull_for_sse(now) {
+                        if !force_host_refresh && !self.throttle.should_pull_for_sse(now) {
                             self.throttle.mark_deferred();
                             continue;
                         }
-                        self.pull_throttled_event_snapshot().await;
+                        self.pull_throttled_event_snapshot(force_host_refresh).await;
                     }
                     Wake::Sse(_) => {
                         self.stream = None;
+                        let lightweight = self.is_idle();
+                        if !lightweight || self.host.is_none() {
+                            self.ensure_fresh_host(false).await;
+                        }
                         if let Some((client, addr)) = &self.admin {
-                            let lightweight = self.is_idle();
                             if !pull_live_snapshot(
                                 client,
                                 addr,
@@ -482,16 +539,39 @@ impl SyncWorker {
                     // background SSE pulls.
                     collect_allocator_memory();
                 } else {
+                    let was_idle = self.is_idle();
+                    let host_was_missing = self.host.is_none();
                     self.throttle.set_mode(TraySyncMode::Active);
+                    self.ensure_fresh_host(false).await;
+                    if was_idle || host_was_missing || self.store.snapshot().agents.is_empty() {
+                        if self.admin.is_none() && !self.user_paused {
+                            self.admin = probe_local_admin(&self.dirs).await;
+                        }
+                        if let Some((client, addr)) = self.admin.as_ref() {
+                            let ok = pull_live_snapshot(
+                                client,
+                                addr,
+                                &self.dirs,
+                                self.host.as_deref(),
+                                &self.store,
+                                self.on_changed.as_ref(),
+                                false,
+                            )
+                            .await;
+                            self.throttle.mark_pulled(Instant::now());
+                            if !ok {
+                                self.admin = None;
+                                self.stream = None;
+                            }
+                        } else if !self.user_paused {
+                            self.publish_offline_agents();
+                        }
+                    }
                 }
                 false
             }
             SyncCommand::RefreshAll => {
-                if let Some(h) = self.host.as_ref() {
-                    let _ = h.refresh().await;
-                } else {
-                    self.host = open_local_host_refreshed(&self.dirs).await;
-                }
+                self.ensure_fresh_host(true).await;
                 if self.admin.is_none() {
                     self.admin = probe_local_admin(&self.dirs).await;
                 }
@@ -609,6 +689,7 @@ impl SyncWorker {
         agent_id: &str,
         cap_label: &str,
     ) -> String {
+        self.ensure_fresh_host(false).await;
         let Some(host) = self.host.as_ref() else {
             return format!("已切换上下文上限为 {cap_label}（已打开会话需重载/重启生效）");
         };
@@ -749,6 +830,9 @@ impl SyncWorker {
                         let client = ctl.admin().clone();
                         let addr = compact_host_port(ctl.inference_url());
                         let lightweight = self.is_idle();
+                        if !lightweight || self.host.is_none() {
+                            self.ensure_fresh_host(false).await;
+                        }
                         let _ = pull_live_snapshot(
                             &client,
                             &addr,

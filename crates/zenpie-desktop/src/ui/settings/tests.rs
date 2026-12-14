@@ -1,20 +1,28 @@
-use cpui::{Context, Offscreen, Theme};
+use cpui::{App, Context, Offscreen, Rect, Theme};
 use zenpie_api::{
-    KeySummary, MiddlewareRuntimeStatus, NetworkConfigDto, NetworkTestResultDto, NetworkZone,
-    ObserverRuntimeStatus, PeerHealth, PeerInfo, PipelineStatus, Status as GatewayStatus,
-    StorageStats, SyncConfigDto, SyncConflictItem, SyncConflictPolicy, SyncStatus, WebSearchMode,
-    ZoneProfile,
+    KeySummary, MiddlewareRuntimeStatus, NetworkConfigDto, NetworkScopeRoutesDto,
+    NetworkTestResultDto, NetworkZone, ObserverRuntimeStatus, PeerHealth, PeerInfo, PipelineStatus,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProxyProfileDto, ProxyTargetDto,
+    Status as GatewayStatus, StorageStats, SyncConfigDto, SyncConflictItem, SyncConflictPolicy,
+    SyncStatus, WebSearchMode, ZoneProfile,
 };
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
-use super::network::NetworkPageState;
+use super::network::{
+    NetworkPageState, build_agent_route_rows, next_proxy_profile_id, prune_deleted_profile,
+};
+use super::network_routing::{
+    NetworkRoutingTab, build_provider_route_rows, filter_provider_route_rows,
+    render_proxy_target_pills, render_scope_and_entity_routing_card,
+};
 use super::*;
+use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
 use crate::session::{
-    Command, IssuedKeyBanner, LiveOverview, OtaSnapshot, RemoteProbeReport, WorkspaceServerSummary,
-    WorkspaceTarget,
+    Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, RemoteProbeReport,
+    WorkspaceServerSummary, WorkspaceTarget,
 };
 use crate::shell::{PageId, SettingsSection};
-use crate::tokens::ThemeMode;
+use crate::tokens::{LIGHT, ThemeMode};
 use crate::ui::ShellView;
 use crate::ui::remote_sheet::RemotePairingSheetState;
 use crate::ui::state::LiveMatrix;
@@ -140,10 +148,7 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
         url: "http://10.0.0.1:8080".into(),
         no_proxy: None,
     }];
-    assert_eq!(
-        super::network_routing::next_proxy_profile_id("Corp", &proxies),
-        "corp-2"
-    );
+    assert_eq!(next_proxy_profile_id("Corp", &proxies), "corp-2");
     let mut def = zenpie_api::ProxyTargetDto::Profile("corp".into());
     let mut scopes = zenpie_api::NetworkScopeRoutesDto {
         ota_update: zenpie_api::ProxyTargetDto::Profile("corp".into()),
@@ -159,7 +164,7 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
         zenpie_api::ProxyTargetDto::Profile("corp".into()),
     )]);
     proxies.clear();
-    super::network_routing::prune_deleted_profile(
+    prune_deleted_profile(
         "corp",
         &mut def,
         &mut scopes,
@@ -470,4 +475,432 @@ fn offscreen_renders_all_settings_sections_gateway_and_remote_sheet() {
         !off.snapshot().pixels.is_empty(),
         "remote pairing sheet overlay must render cleanly"
     );
+}
+
+#[core::prelude::v1::test]
+fn provider_and_agent_routing_rows_strip_internal_ids_sort_custom_first_and_filter() {
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    live.provider_capabilities = vec![
+        ProviderCapabilityInfo {
+            plugin_id: "provider-minimax".into(),
+            plugin_name: "MiniMax".into(),
+            provider_id: "minimax".into(),
+            name: "MiniMax (Global)".into(),
+            region: Some("global".into()),
+            ..Default::default()
+        },
+        ProviderCapabilityInfo {
+            plugin_id: "provider-minimax".into(),
+            plugin_name: "MiniMax".into(),
+            provider_id: "minimax-cn".into(),
+            name: "MiniMax (China)".into(),
+            region: Some("cn".into()),
+            ..Default::default()
+        },
+        ProviderCapabilityInfo {
+            plugin_id: "provider-baidu".into(),
+            plugin_name: "百度千帆".into(),
+            provider_id: "qianfan-personal".into(),
+            name: "百度千帆".into(),
+            brand_label: Some("百度千帆".into()),
+            region: Some("cn".into()),
+            plan: Some("token_plan".into()),
+            plan_label: Some("Token Plan 个人版".into()),
+            ..Default::default()
+        },
+        ProviderCapabilityInfo {
+            plugin_id: "provider-baidu".into(),
+            plugin_name: "百度千帆".into(),
+            provider_id: "qianfan-payg".into(),
+            name: "百度千帆".into(),
+            brand_label: Some("百度千帆".into()),
+            region: Some("cn".into()),
+            plan: Some("payg".into()),
+            plan_label: Some("按量付费".into()),
+            ..Default::default()
+        },
+    ];
+    // Raw-slug providers from `live.providers` (e.g. `provider-opendesign/opendesign`, `provider-mimo/mimo`).
+    live.providers = vec![
+        ProviderDescriptorInfo {
+            plugin_id: "provider-opendesign".into(),
+            plugin_name: String::new(),
+            provider_id: "opendesign".into(),
+            name: "opendesign".into(),
+            ..Default::default()
+        },
+        ProviderDescriptorInfo {
+            plugin_id: "provider-mimo".into(),
+            plugin_name: "小米 MiMo 供应商".into(),
+            provider_id: "mimo".into(),
+            name: "mimo".into(),
+            ..Default::default()
+        },
+    ];
+
+    let provider_routes = std::collections::BTreeMap::from([
+        ("provider-mimo/mimo".to_string(), ProxyTargetDto::Direct),
+        (
+            "provider-302ai/302ai".to_string(),
+            ProxyTargetDto::Profile("hk".into()),
+        ),
+    ]);
+
+    let rows = build_provider_route_rows(&live, &provider_routes);
+    assert_eq!(rows.len(), 7);
+
+    // Every single row must be free of ugly `provider-xxx/xxx` internal IDs in both title and badge.
+    for row in &rows {
+        assert!(
+            !row.title.contains("provider-") && !row.title.contains('/'),
+            "provider title leaked internal ID: {:?}",
+            row.title
+        );
+        if let Some(badge) = &row.variant_badge {
+            assert!(
+                !badge.contains("provider-") && !badge.contains('/'),
+                "provider badge leaked internal ID: {:?}",
+                badge
+            );
+        }
+    }
+
+    // Customized (non-Inherit) rows must sort to the top (`302.AI` and `小米 MiMo`).
+    assert!(!rows[0].target.is_inherit());
+    assert!(!rows[1].target.is_inherit());
+    assert!(rows[2..].iter().all(|r| r.target.is_inherit()));
+    assert_eq!(rows[0].title, "302.AI");
+    assert_eq!(rows[1].title, "小米 MiMo");
+
+    // Multi-region and multi-plan badges are human-friendly Chinese.
+    let minimax_cn = rows
+        .iter()
+        .find(|r| r.route_key == "provider-minimax/minimax-cn")
+        .expect("minimax-cn row");
+    assert_eq!(minimax_cn.title, "MiniMax");
+    assert_eq!(minimax_cn.variant_badge.as_deref(), Some("国内站"));
+
+    let minimax_global = rows
+        .iter()
+        .find(|r| r.route_key == "provider-minimax/minimax")
+        .expect("minimax global row");
+    assert_eq!(minimax_global.title, "MiniMax");
+    assert_eq!(minimax_global.variant_badge.as_deref(), Some("国际站"));
+
+    let opendesign = rows
+        .iter()
+        .find(|r| r.route_key == "provider-opendesign/opendesign")
+        .expect("opendesign row");
+    assert_eq!(opendesign.title, "OpenDesign");
+    assert_eq!(opendesign.variant_badge, None);
+
+    // Search + `仅看已自定义` filtering.
+    let only_custom = filter_provider_route_rows(&rows, "", true);
+    assert_eq!(only_custom.len(), 2);
+    let cn_hits = filter_provider_route_rows(&rows, "国内站", false);
+    assert_eq!(cn_hits.len(), 1);
+    assert_eq!(cn_hits[0].route_key, "provider-minimax/minimax-cn");
+    let qianfan_hits = filter_provider_route_rows(&rows, "千帆", false);
+    assert_eq!(qianfan_hits.len(), 2);
+
+    // AI tool rows resolve friendly labels (never `agent-xxx`) and pin overrides to top.
+    live.agent_rows = vec![
+        LiveAgentRow {
+            plugin_id: "agent-claude".into(),
+            name: "Claude Code Adapter".into(),
+            version: "0.1.0".into(),
+            active: true,
+            detected: true,
+            binary_path: None,
+            last_snapshot: None,
+            rules_support: AgentRulesSupport::default(),
+            private_state: AgentPrivateState::default(),
+            policy: AgentSyncPolicy::default(),
+        },
+        LiveAgentRow {
+            plugin_id: "agent-opencode".into(),
+            name: String::new(),
+            version: "0.1.0".into(),
+            active: true,
+            detected: false,
+            binary_path: None,
+            last_snapshot: None,
+            rules_support: AgentRulesSupport::default(),
+            private_state: AgentPrivateState::default(),
+            policy: AgentSyncPolicy::default(),
+        },
+    ];
+    live.agents = vec!["pi".into()];
+    let agent_routes = std::collections::BTreeMap::from([
+        ("pi".to_string(), ProxyTargetDto::Direct),
+        (
+            "agent-cursor".to_string(),
+            ProxyTargetDto::Profile("hk".into()),
+        ),
+    ]);
+
+    let agent_rows = build_agent_route_rows(&live, &agent_routes);
+    assert_eq!(agent_rows.len(), 4);
+    for row in &agent_rows {
+        assert!(
+            !row.title.starts_with("agent-") && !row.title.contains('/'),
+            "agent title leaked raw plugin ID: {:?}",
+            row.title
+        );
+    }
+    assert_eq!(agent_rows[0].title, "Cursor");
+    assert_eq!(agent_rows[1].title, "Pi");
+    assert!(!agent_rows[0].target.is_inherit());
+    assert!(!agent_rows[1].target.is_inherit());
+    assert!(agent_rows[2..].iter().all(|r| r.target.is_inherit()));
+}
+
+struct RoutingGeometryHarness {
+    live: LiveMatrix,
+    proxies: Vec<ProxyProfileDto>,
+    tab: NetworkRoutingTab,
+    provider_search: String,
+    provider_only_custom: bool,
+    scopes: NetworkScopeRoutesDto,
+    provider_routes: std::collections::BTreeMap<String, ProxyTargetDto>,
+    agent_routes: std::collections::BTreeMap<String, ProxyTargetDto>,
+    dirty: bool,
+    save_seq: Option<u64>,
+    probe_target: ProxyTargetDto,
+    row_rect: Option<Rect>,
+    left_rect: Option<Rect>,
+    pills_rect: Option<Rect>,
+}
+
+impl App for RoutingGeometryHarness {
+    fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+        let p = LIGHT;
+        ui.column().w(920.0).p(24.0).gap(16.0).children(|ui| {
+            let (_, row_resp) = ui
+                .row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .gap(16.0)
+                .children_with_response(|ui| {
+                    let (_, l_resp) = ui
+                        .column()
+                        .w_fill()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .children_with_response(|ui| {
+                            crate::ui::components::label(
+                                ui,
+                                crate::tokens::type_scale::BODY,
+                                p.text_primary,
+                                "应用更新（OTA）",
+                            );
+                        });
+                    self.left_rect = Some(l_resp.rect());
+
+                    let (_, p_resp) = ui.row().children_with_response(|ui| {
+                        if let Some(next) = render_proxy_target_pills(
+                            ui,
+                            &p,
+                            &self.probe_target,
+                            &self.proxies,
+                            true,
+                        ) {
+                            self.probe_target = next;
+                            self.dirty = true;
+                        }
+                    });
+                    self.pills_rect = Some(p_resp.rect());
+                });
+            self.row_rect = Some(row_resp.rect());
+
+            render_scope_and_entity_routing_card(
+                ui,
+                &p,
+                &self.live,
+                &self.proxies,
+                &mut self.tab,
+                &mut self.provider_search,
+                &mut self.provider_only_custom,
+                &mut self.scopes,
+                &mut self.provider_routes,
+                &mut self.agent_routes,
+                &mut self.dirty,
+                &mut self.save_seq,
+            );
+        });
+    }
+}
+
+#[core::prelude::v1::test]
+fn proxy_target_pills_align_flush_right_and_three_routing_tabs_render_cleanly() {
+    let mut live = populated_live_matrix();
+    // Simulate 40 installed provider variants to verify scalable rendering in Tab 2.
+    live.providers = (0..40)
+        .map(|i| ProviderDescriptorInfo {
+            plugin_id: format!("provider-vendor-{i}"),
+            plugin_name: format!("Vendor {i}"),
+            provider_id: format!("vendor-{i}"),
+            name: format!("Vendor {i}"),
+            ..Default::default()
+        })
+        .collect();
+
+    let mut harness = RoutingGeometryHarness {
+        live,
+        proxies: vec![ProxyProfileDto {
+            id: "hk".into(),
+            name: "海外节点".into(),
+            url: "http://127.0.0.1:7897".into(),
+            no_proxy: None,
+        }],
+        tab: NetworkRoutingTab::Scopes,
+        provider_search: String::new(),
+        provider_only_custom: false,
+        scopes: NetworkScopeRoutesDto::default(),
+        provider_routes: std::collections::BTreeMap::from([(
+            "provider-vendor-3/vendor-3".into(),
+            ProxyTargetDto::Direct,
+        )]),
+        agent_routes: std::collections::BTreeMap::from([(
+            "claude".into(),
+            ProxyTargetDto::Profile("hk".into()),
+        )]),
+        dirty: false,
+        save_seq: None,
+        probe_target: ProxyTargetDto::Inherit,
+        row_rect: None,
+        left_rect: None,
+        pills_rect: None,
+    };
+
+    let mut off = Offscreen::new(1000.0, 900.0, 1.0).expect("offscreen surface");
+    let mut ctx = Context::new(Theme::light());
+    ctx.frame(&mut off, &mut harness);
+    ctx.frame(&mut off, &mut harness);
+
+    let row_rect = harness.row_rect.expect("row rect");
+    let left_rect = harness.left_rect.expect("left column rect");
+    let pills_rect = harness.pills_rect.expect("pills rect");
+
+    // 1. Pills must anchor flush right (never floating left-aligned in the middle of the wide row).
+    let row_right = row_rect.x + row_rect.w;
+    let pills_right = pills_rect.x + pills_rect.w;
+    assert!(
+        (row_right - pills_right).abs() <= 2.0,
+        "target pills must align flush with row right edge (row_right={row_right}, pills_right={pills_right})"
+    );
+    assert!(
+        pills_rect.x > row_rect.x + row_rect.w * 0.45,
+        "compact target pills must not stretch across the row (row_rect={row_rect:?}, pills_rect={pills_rect:?})"
+    );
+    assert!(
+        left_rect.x + left_rect.w <= pills_rect.x + 0.5,
+        "left title column must not overlap right-aligned pills"
+    );
+
+    // 2. Clicking the rightmost pill selects it and sets dirty = true.
+    let click_x = pills_right - 20.0;
+    let click_y = pills_rect.y + pills_rect.h * 0.5;
+    ctx.input.pointer = Some((click_x, click_y));
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(&mut off, &mut harness);
+    ctx.input.pressed = false;
+    ctx.input.released = true;
+    ctx.input.down = false;
+    ctx.frame(&mut off, &mut harness);
+    ctx.input.released = false;
+    ctx.frame(&mut off, &mut harness);
+    assert_eq!(harness.probe_target, ProxyTargetDto::Profile("hk".into()));
+    assert!(harness.dirty);
+
+    // 3. Even with 6 named gateways (9 pills total), wrapping stays anchored on the right without overlapping left column.
+    for n in 2..=6 {
+        harness.proxies.push(ProxyProfileDto {
+            id: format!("gw-{n}"),
+            name: format!("代理网关 {n}"),
+            url: format!("http://127.0.0.1:789{n}"),
+            no_proxy: None,
+        });
+    }
+    for tab in [
+        NetworkRoutingTab::Scopes,
+        NetworkRoutingTab::Providers,
+        NetworkRoutingTab::Agents,
+    ] {
+        harness.tab = tab;
+        ctx.frame(&mut off, &mut harness);
+        ctx.frame(&mut off, &mut harness);
+        assert!(!off.snapshot().pixels.is_empty());
+    }
+    let row_rect_many = harness.row_rect.expect("row rect with many gateways");
+    let left_rect_many = harness.left_rect.expect("left rect with many gateways");
+    let pills_rect_many = harness.pills_rect.expect("pills rect with many gateways");
+    assert!(
+        ((row_rect_many.x + row_rect_many.w) - (pills_rect_many.x + pills_rect_many.w)).abs()
+            <= 2.0,
+        "wrapped target pills must still align flush right"
+    );
+    assert!(
+        left_rect_many.x + left_rect_many.w <= pills_rect_many.x + 0.5,
+        "wrapped target pills must never collide with left title column"
+    );
+}
+
+#[core::prelude::v1::test]
+fn owned_pages_render_cleanly_at_max_text_scale_across_compact_and_wide_viewports() {
+    use crate::shell::{PluginCategory, PluginSection};
+    use crate::tokens::MAX_TEXT_SCALE;
+
+    let pages = [
+        PageId::Routing,
+        PageId::Plugins,
+        PageId::Agents,
+        PageId::Mcp,
+        PageId::Skills,
+        PageId::GlobalRules,
+        PageId::Logs,
+        PageId::Gateway,
+        PageId::Settings(SettingsSection::Appearance),
+        PageId::Settings(SettingsSection::Network),
+        PageId::Settings(SettingsSection::General),
+        PageId::Settings(SettingsSection::Sync),
+        PageId::Settings(SettingsSection::Storage),
+    ];
+
+    for (w, h) in [(960.0_f32, 680.0_f32), (1440.0_f32, 900.0_f32)] {
+        let mut off = Offscreen::new(w, h, 1.0).expect("offscreen surface");
+        for (idx, page) in pages.iter().enumerate() {
+            let mode = if idx % 2 == 0 {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            let mut app = ShellView::new(page.clone(), mode, false).with_preview_live();
+            app.text_scale = MAX_TEXT_SCALE;
+            app.reduce_motion = true;
+            app.theme_sync_needed = true;
+
+            let theme = if mode == ThemeMode::Dark {
+                Theme::dark()
+            } else {
+                Theme::light()
+            };
+            let mut ctx = Context::new(theme);
+            ctx.frame(&mut off, &mut app);
+            ctx.frame(&mut off, &mut app);
+            assert!(
+                !off.snapshot().pixels.is_empty(),
+                "page {page:?} at {w}x{h} and MAX_TEXT_SCALE={MAX_TEXT_SCALE} must render pixels"
+            );
+
+            if *page == PageId::Plugins {
+                app.open_plugins(PluginSection::Marketplace, PluginCategory::All);
+                ctx.frame(&mut off, &mut app);
+                ctx.frame(&mut off, &mut app);
+                assert!(!off.snapshot().pixels.is_empty());
+            }
+        }
+    }
 }
