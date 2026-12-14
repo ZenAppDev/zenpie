@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.7-rc.4] - 2026-12-14
+
 ### Added
 
 - 实时请求阶段流画布与上下文构成卡片：总览页流向图改由网关 `/api/v1/requests/inflight` 与 `request.phase` SSE 实时驱动，按 `Routing`（蓝）/ `Thinking`（紫呼吸光）/ `ToolCalling`（琥珀工具徽标）/ `Answering`（绿回传脉冲）逐阶段动态渲染，请求结束后 0.8s 顺滑淡出、空闲严格 0% CPU。
@@ -224,7 +226,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.7-rc.4...HEAD
+[0.0.7-rc.4]: https://github.com/ZenAppDev/zenpie/compare/v0.0.7-rc.3...v0.0.7-rc.4
 [0.0.6]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/ZenAppDev/zenpie/compare/v0.0.3...v0.0.4
