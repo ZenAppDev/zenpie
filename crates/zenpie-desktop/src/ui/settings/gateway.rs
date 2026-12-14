@@ -1,31 +1,94 @@
 //! 本地服务与密钥页（`PageId::Gateway`）：
-//! 服务状态与监听地址、AI/管理密钥列表、快速接入代码、中间件管线编排、访问范围规则与协议兼容详情抽屉。
+//! 精简页头 + 3 分段工作区（密钥与访问规则 / 快速接入代码 / 中间件与观察器）
+//! 与右侧密钥/访问规则表单抽屉。
 
-use cpui::{Key, Ui};
+use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::ObserverCircuitState;
 
-use super::normalize_http_url;
+use super::gateway_quickstart::GatewayQuickStartState;
 use super::sheets_keys::{KeysZonesRenderCtx, KeysZonesSheetsState, render_keys_zones_sheets};
+use super::{network_zone_text, normalize_http_url};
 use crate::pages::Status;
 use crate::session::Command;
-use crate::tokens::type_scale;
+use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    dot, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_chip, padded_page,
-    page_header_bar, scroll_column, section_heading, status_pill, subtle_pill, tonal_section,
-    weight,
+    c, c_alpha, hairline_h, label, mask_account, mono_text, padded_page, page_header_bar,
+    page_header_bar_with_title_slot, pointer_on_hover, scroll_column, state_layer_hover,
+    status_pill, subtle_pill, tonal_section, weight,
 };
-use crate::ui::motion::motion_for;
-use crate::ui::protocol::ProtocolSnippetsView;
-use crate::ui::state::pipeline_status_to_config;
 
 const GATEWAY_LOCAL_STATE_KEY: &str = "settings-gateway-page-state";
 
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(super) struct GatewayLayoutProbe {
+    pub(super) active_tab: GatewayTab,
+    pub(super) tab_rects: [Option<cpui::Rect>; 3],
+    pub(super) endpoint_strip_rect: Option<cpui::Rect>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static LAST_GATEWAY_PROBE: std::cell::RefCell<GatewayLayoutProbe> =
+        std::cell::RefCell::new(GatewayLayoutProbe::default());
+}
+
+/// 三个页面级任务导向工作区 Tab。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum GatewayTab {
+    /// Tab 1：独立接口地址条 + 一次性新密钥横幅 + AI 调用密钥表 + 访问范围规则 & 管理密钥。
+    #[default]
+    KeysAndRules,
+    /// Tab 2：调用示例（curl / Python SDK）+ 各协议接口路径 + 4×4 协议兼容矩阵。
+    QuickStart,
+    /// Tab 3：请求链路拓扑条 + 网关中间件排序与开关 + 运行观察器队列与刷盘。
+    Pipeline,
+}
+
 #[derive(Debug, Default)]
 struct GatewayPageState {
+    active_tab: GatewayTab,
     sheets: KeysZonesSheetsState,
-    protocol_sheet_open: bool,
+    quickstart: GatewayQuickStartState,
+}
+
+struct GatewayInstanceMeta {
+    instance_id: String,
+    version: String,
+    zone_label: &'static str,
+    uptime_secs: u64,
+    inference_url: String,
+    admin_url: String,
+}
+
+fn format_version_tag(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "—".into()
+    } else if trimmed.starts_with(['v', 'V']) {
+        trimmed.to_string()
+    } else {
+        format!("v{trimmed}")
+    }
+}
+
+fn format_uptime_compact(secs: u64) -> Option<String> {
+    if secs == 0 {
+        return None;
+    }
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let mins = (secs % 3_600) / 60;
+    if days > 0 {
+        Some(format!("已运行 {days}d {hours}h"))
+    } else if hours > 0 {
+        Some(format!("已运行 {hours}h {mins:02}m"))
+    } else if mins > 0 {
+        Some(format!("已运行 {mins}m"))
+    } else {
+        Some(format!("已运行 {secs}s"))
+    }
 }
 
 impl ShellView {
@@ -37,8 +100,8 @@ impl ShellView {
                 page_header_bar(
                     ui,
                     &p,
-                    "本地服务与密钥",
-                    Some("查看本地服务运行状态与接口地址，创建 AI 调用密钥并复制快速接入代码"),
+                    "网关服务与密钥",
+                    Some("管理网关接口地址、AI 调用密钥、快速接入代码与网关管线"),
                     |_| {},
                 );
                 scroll_column(ui).gap(16.0).children(|ui| {
@@ -56,148 +119,142 @@ impl ShellView {
             std::mem::take,
         );
 
-        let tx = self.live.as_ref().map(|l| l.tx.clone());
-        let zone_profiles = self
-            .live
-            .as_ref()
-            .map(|l| l.zone_profiles.clone())
-            .unwrap_or_default();
-        let agents = self
-            .live
-            .as_ref()
-            .map(|l| l.agents.clone())
-            .unwrap_or_default();
-        let base_url = self
-            .live
-            .as_ref()
-            .and_then(|l| l.overview.as_ref())
-            .map(|ov| normalize_http_url(&ov.status.inference_addr))
-            .unwrap_or_else(|| {
-                self.live
-                    .as_ref()
-                    .map(|l| normalize_http_url(&l.local_inference_url))
-                    .unwrap_or_else(|| "http://127.0.0.1:3625".into())
-            });
+        let (
+            tx,
+            zone_profiles,
+            agents,
+            instance_meta,
+            safe_mode,
+            status,
+            keys_rules_count,
+            pipeline_count,
+        ) = {
+            let live = self.live.as_ref().expect("live checked above");
+            let (meta, sm) = match &live.overview {
+                Some(ov) => (
+                    GatewayInstanceMeta {
+                        instance_id: ov.status.instance_id.clone(),
+                        version: ov.status.version.clone(),
+                        zone_label: network_zone_text(ov.status.zone),
+                        uptime_secs: ov.status.uptime_secs,
+                        inference_url: normalize_http_url(&ov.status.inference_addr),
+                        admin_url: normalize_http_url(&ov.status.admin_addr),
+                    },
+                    ov.status.safe_mode,
+                ),
+                None => (
+                    GatewayInstanceMeta {
+                        instance_id: String::new(),
+                        version: String::new(),
+                        zone_label: "本机",
+                        uptime_secs: 0,
+                        inference_url: normalize_http_url(&live.local_inference_url),
+                        admin_url: "http://127.0.0.1:3626".to_string(),
+                    },
+                    false,
+                ),
+            };
+            live.ensure_protocol_meta_loaded(&meta.inference_url);
+            (
+                Some(live.tx.clone()),
+                live.zone_profiles.clone(),
+                live.agents.clone(),
+                meta,
+                sm,
+                live.status,
+                live.api_keys.len() + live.zone_profiles.len(),
+                live.pipeline.middlewares.len() + live.pipeline.observers.len(),
+            )
+        };
 
-        let protocol_snippets = self.live.as_ref().and_then(|l| l.protocol_snippets.clone());
-        if let Some(live) = self.live.as_ref() {
-            live.ensure_protocol_meta_loaded(&base_url);
-        }
+        let status_label = match status {
+            Status::Ok => "运行中",
+            Status::Warn => "运行受限",
+            Status::Error => "未连接",
+            Status::Idle => "连接中",
+        };
 
-        let mut open_api_key = false;
-        let mut open_protocol_sheet = false;
-        let mut copy_notice: Option<&'static str> = None;
-        let mut goto_routing = false;
+        let mut restart_clicked = false;
+        let mut stop_clicked = false;
+        let mut copy_notice: Option<String> = None;
         let reduce_motion = self.reduce_motion();
         let allow_escape = !self.palette_open
             && !self.remote_sheet_open
             && !self.models_ui.key_sheets.has_open_sheet();
 
         ui.column().fill().overflow_hidden().children(|ui| {
-            padded_page(ui).gap(16.0).children(|ui| {
-                page_header_bar(
+            padded_page(ui).gap(14.0).children(|ui| {
+                // 1. 精简页头：标题 + 内联状态胶囊 + 重启服务 / 停止服务两个 icon 按钮
+                page_header_bar_with_title_slot(
                     ui,
                     &p,
-                    "本地服务与密钥",
-                    Some("查看本地服务运行状态与接口地址，创建 AI 调用密钥并复制快速接入代码"),
+                    "网关服务与密钥",
+                    Some("支持多套 AI 协议自动互转，统一管理网关接口地址、调用密钥与网关管线"),
+                    |ui| {
+                        status_pill(ui, &p, status, status_label);
+                    },
                     |ui| {
                         if ui
-                            .button("创建 AI 调用密钥")
-                            .icon(IconName::Plus)
-                            .primary()
+                            .button("重启服务")
+                            .icon(IconName::Refresh)
+                            .outline()
+                            .icon_only()
+                            .tooltip("重启本地服务")
                             .clicked()
                         {
-                            open_api_key = true;
+                            restart_clicked = true;
+                        }
+                        if ui
+                            .button("停止服务")
+                            .icon(IconName::Power)
+                            .danger()
+                            .outline()
+                            .icon_only()
+                            .tooltip("停止本地服务（将断开网关监听）")
+                            .clicked()
+                        {
+                            stop_clicked = true;
                         }
                     },
                 );
 
-                scroll_column(ui).gap(16.0).children(|ui| {
-                    if self.gateway_status_section(ui) {
-                        open_protocol_sheet = true;
-                    }
-                    self.settings_access_keys_card(ui, &mut state.sheets);
-                    if let Some(notice) = ProtocolSnippetsView::render_with_copy_notice(
-                        ui,
-                        &p,
-                        &base_url,
-                        protocol_snippets.as_ref(),
-                    ) {
-                        copy_notice = Some(notice);
-                    }
-                    self.gateway_pipeline_section(ui);
-                    self.settings_zone_profiles_card(ui, &mut state.sheets);
-                });
-            });
-
-            if open_api_key {
-                state.protocol_sheet_open = false;
-                state.sheets.open_api_key(ui);
-            } else if open_protocol_sheet {
-                state.sheets.close_all();
-                state.protocol_sheet_open = true;
-            } else if state.sheets.any_open() {
-                state.protocol_sheet_open = false;
-            }
-
-            // In-page floating protocol matrix & snippets detail drawer
-            let protocol_progress = ui.animate_with(
-                "gw-protocol-details-drawer",
-                if state.protocol_sheet_open { 1.0 } else { 0.0 },
-                motion_for(reduce_motion, 0.18),
-            );
-            if state.protocol_sheet_open && protocol_progress > 0.0 {
-                let slide_offset = 24.0 * (1.0 - protocol_progress);
-                let mut close_protocol = false;
-                let drawer = floating_page_drawer_sized(
+                // 2. 页面级 3 分段下划线导航栏（紧跟页头）
+                render_gateway_tabs_bar(
                     ui,
                     &p,
-                    720.0,
-                    slide_offset,
-                    protocol_progress,
-                    |ui| {
-                        if drawer_header_bar(ui, &p, "接口协议兼容详情", None).clicked() {
-                            close_protocol = true;
-                        }
-                        scroll_column(ui)
-                            .px(20.0)
-                            .py(16.0)
-                            .gap(14.0)
-                            .children(|ui| {
-                                self.render_protocol_matrix_card(ui);
-                                ProtocolSnippetsView::render(
-                                    ui,
-                                    &p,
-                                    &base_url,
-                                    protocol_snippets.as_ref(),
-                                );
-                            });
-                        hairline_h(ui, &p);
-                        ui.row()
-                            .w_fill()
-                            .px(20.0)
-                            .py(12.0)
-                            .justify_between()
-                            .items_center()
-                            .gap(8.0)
-                            .children(|ui| {
-                                if ui.button("前往路由与转发").outline().clicked() {
-                                    goto_routing = true;
-                                    close_protocol = true;
-                                }
-                                if ui.button("关闭").ghost().clicked() {
-                                    close_protocol = true;
-                                }
-                            });
-                    },
+                    &mut state.active_tab,
+                    keys_rules_count,
+                    pipeline_count,
                 );
-                if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
-                    close_protocol = true;
-                }
-                if close_protocol {
-                    state.protocol_sheet_open = false;
-                }
-            }
+
+                // 3. 当前激活工作区滚动内容
+                scroll_column(ui).gap(16.0).children(|ui| {
+                    if safe_mode {
+                        self.settings_safe_mode_banner(ui);
+                    }
+
+                    match state.active_tab {
+                        GatewayTab::KeysAndRules => {
+                            if let Some(msg) = self.gateway_endpoints_strip(ui, &instance_meta) {
+                                copy_notice = Some(msg.into());
+                            }
+                            self.settings_keys_and_rules_workspace(ui, &mut state.sheets);
+                        }
+                        GatewayTab::QuickStart => {
+                            if let Some(msg) = self.gateway_quickstart_tab(
+                                ui,
+                                &instance_meta.inference_url,
+                                &mut state.quickstart,
+                            ) {
+                                copy_notice = Some(msg);
+                            }
+                        }
+                        GatewayTab::Pipeline => {
+                            self.gateway_pipeline_tab(ui);
+                        }
+                    }
+                });
+            });
 
             render_keys_zones_sheets(
                 ui,
@@ -215,163 +272,9 @@ impl ShellView {
 
         if let Some(notice) = copy_notice {
             if let Some(live) = &mut self.live {
-                live.message = Some(notice.into());
+                live.message = Some(notice.clone());
             }
             self.push_toast(notice, false);
-        }
-        if goto_routing {
-            self.open_protocol_details();
-        }
-
-        ui.local_mut(GATEWAY_LOCAL_STATE_KEY, GatewayPageState::default, |slot| {
-            *slot = state;
-        });
-    }
-
-    fn gateway_status_section(&mut self, ui: &mut Ui<'_>) -> bool {
-        let p = self.palette;
-        let Some(live) = self.live.as_ref() else {
-            return false;
-        };
-        let (inf_addr, admin_addr, safe_mode) = match &live.overview {
-            Some(ov) => (
-                normalize_http_url(&ov.status.inference_addr),
-                normalize_http_url(&ov.status.admin_addr),
-                ov.status.safe_mode,
-            ),
-            None => (
-                "http://127.0.0.1:3625".to_string(),
-                "http://127.0.0.1:3626".to_string(),
-                false,
-            ),
-        };
-        let status = live.status;
-        let status_label = match status {
-            Status::Ok => "运行中",
-            Status::Warn => "运行受限",
-            Status::Error => "未连接",
-            Status::Idle => "连接中",
-        };
-
-        let mut open_protocol_details = false;
-        let mut copy_action: Option<(String, &'static str)> = None;
-        let mut restart_clicked = false;
-        let mut stop_clicked = false;
-
-        tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
-            section_heading(ui, &p, IconName::Globe, "本地服务状态", |ui| {
-                status_pill(ui, &p, status, status_label);
-            });
-
-            if safe_mode {
-                self.settings_safe_mode_banner(ui);
-            }
-
-            // AI inference address row
-            hairline_h(ui, &p);
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
-                        label(ui, type_scale::BODY, p.text_primary, "AI 接口地址");
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "同时支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Google Gemini 4 套协议，不同协议自动转换",
-                        );
-                    });
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                        mono_chip(ui, &p, &inf_addr);
-                        if ui.button("协议转换详情").ghost().clicked() {
-                            open_protocol_details = true;
-                        }
-                        if ui
-                            .button("复制")
-                            .icon(IconName::Copy)
-                            .outline()
-                            .clicked()
-                        {
-                            copy_action = Some((inf_addr.clone(), "已复制 AI 接口地址"));
-                        }
-                    });
-                });
-
-            // Admin address row
-            hairline_h(ui, &p);
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
-                        label(ui, type_scale::BODY, p.text_primary, "管理接口地址");
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "仅用于桌面应用或受信任脚本管理本机配置",
-                        );
-                    });
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                        mono_chip(ui, &p, &admin_addr);
-                        if ui
-                            .button("复制")
-                            .icon(IconName::Copy)
-                            .ghost()
-                            .clicked()
-                        {
-                            copy_action = Some((admin_addr.clone(), "已复制管理接口地址"));
-                        }
-                    });
-                });
-
-            // Local service control row
-            hairline_h(ui, &p);
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(200.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "如遇到网络或插件状态异常，可随时重启本地服务",
-                        )
-                        .w_fill();
-                    });
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                        if ui
-                            .button("重启本地服务")
-                            .icon(IconName::Refresh)
-                            .outline()
-                            .clicked()
-                        {
-                            restart_clicked = true;
-                        }
-                        if ui.button("停止本地服务").danger().clicked() {
-                            stop_clicked = true;
-                        }
-                    });
-                });
-        });
-
-        if let Some((text, toast)) = copy_action {
-            ui.copy_text(&text);
-            if let Some(live) = &mut self.live {
-                live.message = Some(toast.into());
-            }
-            self.push_toast(toast, false);
         }
         if restart_clicked && let Some(live) = &self.live {
             let _ = live.tx.send(Command::RestartDaemon);
@@ -380,196 +283,260 @@ impl ShellView {
             let _ = live.tx.send(Command::ShutdownDaemon);
         }
 
-        open_protocol_details
-    }
+        #[cfg(test)]
+        let final_active_tab = state.active_tab;
 
-    /// 中间件管线顺序与启停开关、观察器刷盘控制（有已绑定管线项时展示）。
-    fn gateway_pipeline_section(&mut self, ui: &mut Ui<'_>) {
-        let p = self.palette;
-        let Some(live) = self.live.as_ref() else {
-            return;
-        };
-        if live.pipeline.middlewares.is_empty() && live.pipeline.observers.is_empty() {
-            return;
-        }
-        let pipeline = live.pipeline.clone();
-        let mw_len = pipeline.middlewares.len();
-        let obs_len = pipeline.observers.len();
-
-        let mut next_cfg = None;
-        let mut flush_obs_id: Option<String> = None;
-
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
-            section_heading(
-                ui,
-                &p,
-                IconName::Layers,
-                "网关中间件与观察器",
-                |ui| {
-                    subtle_pill(ui, &p, format!("{mw_len} 中间件 · {obs_len} 观察器"));
-                },
-            );
-
-            if !pipeline.middlewares.is_empty() {
-                hairline_h(ui, &p);
-                label(
-                    ui,
-                    type_scale::SUB,
-                    p.text_secondary,
-                    "中间件执行顺序（自上而下依次包裹请求与响应）",
-                );
-                for (idx, mw) in pipeline.middlewares.iter().enumerate() {
-                    let st = if !mw.enabled {
-                        Status::Idle
-                    } else if mw.error_count > 0 {
-                        Status::Warn
-                    } else if mw.active {
-                        Status::Ok
-                    } else {
-                        Status::Idle
-                    };
-                    let mut enabled = mw.enabled;
-
-                    ui.row()
-                        .w_fill()
-                        .py(6.0)
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
-                                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                                    dot(ui, &p, st);
-                                    subtle_pill(ui, &p, format!("#{}", idx + 1));
-                                    label(ui, type_scale::BODY, p.text_primary, &mw.plugin_id)
-                                        .font_weight(weight(500));
-                                });
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!(
-                                        "已处理 {} 次 · 短路 {} 次 · 异常 {} 次 · 超时 {} ms",
-                                        mw.requests_processed,
-                                        mw.short_circuited,
-                                        mw.error_count,
-                                        mw.timeout_ms
-                                    ),
-                                );
-                            });
-
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                if ui
-                                    .button("上移")
-                                    .icon(IconName::ArrowUp)
-                                    .ghost()
-                                    .disabled(idx == 0)
-                                    .clicked()
-                                {
-                                    let mut cfg = pipeline_status_to_config(&pipeline);
-                                    if idx > 0 && idx < cfg.middlewares.len() {
-                                        cfg.middlewares.swap(idx - 1, idx);
-                                        next_cfg = Some(cfg);
-                                    }
-                                }
-                                if ui
-                                    .button("下移")
-                                    .icon(IconName::ArrowDown)
-                                    .ghost()
-                                    .disabled(idx + 1 >= mw_len)
-                                    .clicked()
-                                {
-                                    let mut cfg = pipeline_status_to_config(&pipeline);
-                                    if idx + 1 < cfg.middlewares.len() {
-                                        cfg.middlewares.swap(idx, idx + 1);
-                                        next_cfg = Some(cfg);
-                                    }
-                                }
-                                if ui.switch(&mut enabled, "").changed() {
-                                    let mut cfg = pipeline_status_to_config(&pipeline);
-                                    if let Some(binding) = cfg.middlewares.get_mut(idx) {
-                                        binding.enabled = enabled;
-                                        next_cfg = Some(cfg);
-                                    }
-                                }
-                            });
-                        });
-                }
-            }
-
-            if !pipeline.observers.is_empty() {
-                hairline_h(ui, &p);
-                label(ui, type_scale::SUB, p.text_secondary, "运行观察器");
-                for (idx, obs) in pipeline.observers.iter().enumerate() {
-                    let st = if !obs.enabled {
-                        Status::Idle
-                    } else if matches!(obs.circuit_state, ObserverCircuitState::Open) {
-                        Status::Error
-                    } else if matches!(obs.circuit_state, ObserverCircuitState::HalfOpen)
-                        || obs.error_count > 0
-                    {
-                        Status::Warn
-                    } else {
-                        Status::Ok
-                    };
-                    let mut enabled = obs.enabled;
-
-                    ui.row()
-                        .w_fill()
-                        .py(6.0)
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
-                                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                                    dot(ui, &p, st);
-                                    label(ui, type_scale::BODY, p.text_primary, &obs.plugin_id)
-                                        .font_weight(weight(500));
-                                });
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!(
-                                        "队列 {}/{} · 已送达 {} · 丢弃 {} · 异常 {}",
-                                        obs.queued,
-                                        obs.queue_capacity,
-                                        obs.delivered_events,
-                                        obs.dropped_events,
-                                        obs.error_count
-                                    ),
-                                );
-                            });
-
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                if ui.button("立即刷盘").outline().clicked() {
-                                    flush_obs_id = Some(obs.plugin_id.clone());
-                                }
-                                if ui.switch(&mut enabled, "").changed() {
-                                    let mut cfg = pipeline_status_to_config(&pipeline);
-                                    if let Some(binding) = cfg.observers.get_mut(idx) {
-                                        binding.enabled = enabled;
-                                        next_cfg = Some(cfg);
-                                    }
-                                }
-                            });
-                        });
-                }
-            }
+        ui.local_mut(GATEWAY_LOCAL_STATE_KEY, GatewayPageState::default, |slot| {
+            *slot = state;
         });
 
-        if let Some(cfg) = next_cfg
-            && let Some(live) = &self.live
-        {
-            let _ = live.tx.send(Command::SavePipeline(cfg));
-        }
-        if let Some(id) = flush_obs_id
-            && let Some(live) = &self.live
-        {
-            let _ = live.tx.send(Command::FlushObserver { id });
+        #[cfg(test)]
+        LAST_GATEWAY_PROBE.with(|slot| {
+            slot.borrow_mut().active_tab = final_active_tab;
+        });
+    }
+
+    /// 供 Tab 1 顶部独立展示的双色对比节点条：左浅灰区（网关实例 ID 与版本）+ 右纯白区（网关服务地址与管理接口地址）。
+    fn gateway_endpoints_strip(
+        &mut self,
+        ui: &mut Ui<'_>,
+        meta: &GatewayInstanceMeta,
+    ) -> Option<&'static str> {
+        let p = self.palette;
+        let hide = self.hide_accounts();
+        let mut copy_action: Option<(String, &'static str)> = None;
+        let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
+        let version_tag = format_version_tag(&meta.version);
+        let uptime_tag = format_uptime_compact(meta.uptime_secs);
+        let has_instance_id = !meta.instance_id.trim().is_empty();
+        let display_instance_id = if has_instance_id {
+            mask_account(&meta.instance_id, hide)
+        } else {
+            "—".into()
+        };
+        let wide = ui.window_size().0 >= 1060.0 || ui.window_size().0 == 0.0;
+
+        let (_, strip_resp) = ui
+            .row()
+            .w_fill()
+            .p(1.0)
+            .rounded(size::CARD_RADIUS)
+            .bg(c_alpha(
+                p.canvas,
+                if p.is_translucent() { 0.84 } else { 1.0 },
+            ))
+            .border(1.0, c(p.hairline))
+            .flex_wrap()
+            .items_stretch()
+            .children_with_response(|ui| {
+                // 左浅灰区：节点身份（服务器图标 + 网关实例 ID + 实例版本/安全域/运行时长）
+                ui.row()
+                    .w_fill()
+                    .min_w(340.0)
+                    .when(wide, |r| r.max_w(470.0))
+                    .px(16.0)
+                    .py(12.0)
+                    .rounded(size::CARD_RADIUS - 1.0)
+                    .bg(c_alpha(p.surface_container_low, bg_alpha))
+                    .items_center()
+                    .gap(14.0)
+                    .children(|ui| {
+                        ui.icon(IconName::Server)
+                            .size(18.0)
+                            .text_color(c(p.text_secondary));
+
+                        // 网关实例 ID
+                        ui.column().w_fill().min_w(140.0).gap(4.0).children(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_tertiary, "网关实例 ID")
+                                .font_weight(weight(500));
+                            ui.row().items_center().gap(5.0).children(|ui| {
+                                mono_text(ui, p.text_primary, &display_instance_id)
+                                    .selectable()
+                                    .truncate();
+                                if has_instance_id
+                                    && compact_copy_icon_button(ui, &p, "复制网关实例 ID")
+                                {
+                                    copy_action =
+                                        Some((meta.instance_id.clone(), "已复制网关实例 ID"));
+                                }
+                            });
+                        });
+
+                        ui.row().w(1.0).h(32.0).bg(c(p.hairline));
+
+                        // 实例版本、安全域与运行时长
+                        ui.column().w_fill().min_w(140.0).gap(4.0).children(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_tertiary, "实例版本")
+                                .font_weight(weight(500));
+                            ui.row().flex_wrap().items_center().gap(5.0).children(|ui| {
+                                subtle_pill(ui, &p, &version_tag);
+                                subtle_pill(ui, &p, meta.zone_label);
+                                if let Some(up) = &uptime_tag {
+                                    label(ui, type_scale::CAPTION, p.text_secondary, up)
+                                        .tabular_nums(true);
+                                }
+                            });
+                        });
+                    });
+
+                if wide {
+                    ui.row().w(1.0).bg(c(p.hairline));
+                }
+
+                // 右纯白区：网关服务地址 + 管理接口地址
+                ui.row()
+                    .w_fill()
+                    .min_w(360.0)
+                    .px(18.0)
+                    .py(12.0)
+                    .items_center()
+                    .gap(16.0)
+                    .children(|ui| {
+                        // 网关服务地址
+                        ui.column().w_fill().min_w(170.0).gap(4.0).children(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_tertiary, "网关服务地址")
+                                .font_weight(weight(500));
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                mono_text(ui, p.text_primary, &meta.inference_url)
+                                    .selectable()
+                                    .truncate();
+                                if compact_copy_icon_button(ui, &p, "复制网关服务地址") {
+                                    copy_action =
+                                        Some((meta.inference_url.clone(), "已复制网关服务地址"));
+                                }
+                            });
+                        });
+
+                        ui.row().w(1.0).h(32.0).bg(c(p.hairline));
+
+                        // 管理接口地址
+                        ui.column().w_fill().min_w(170.0).gap(4.0).children(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_tertiary, "管理接口地址")
+                                .font_weight(weight(500));
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                mono_text(ui, p.text_primary, &meta.admin_url)
+                                    .selectable()
+                                    .truncate();
+                                if compact_copy_icon_button(
+                                    ui,
+                                    &p,
+                                    "复制管理接口地址（仅用于桌面应用或受信任脚本）",
+                                ) {
+                                    copy_action =
+                                        Some((meta.admin_url.clone(), "已复制管理接口地址"));
+                                }
+                            });
+                        });
+                    });
+            });
+
+        #[cfg(test)]
+        LAST_GATEWAY_PROBE.with(|slot| {
+            slot.borrow_mut().endpoint_strip_rect = Some(strip_resp.rect());
+        });
+        #[cfg(not(test))]
+        let _ = strip_resp;
+
+        if let Some((text, toast)) = copy_action {
+            ui.copy_text(&text);
+            Some(toast)
+        } else {
+            None
         }
     }
+}
+
+/// 轻巧紧凑的小尺寸复制图标按钮（用于接口地址与密钥编号旁）。
+pub(super) fn compact_copy_icon_button(ui: &mut Ui<'_>, p: &Palette, tooltip: &str) -> bool {
+    let hover_bg = state_layer_hover(p, false);
+    let (_, resp) = ui
+        .row()
+        .size(22.0, 22.0)
+        .rounded(size::COMPACT_CONTROL_RADIUS)
+        .hover(|s| s.bg(hover_bg))
+        .center()
+        .children_with_response(|ui| {
+            ui.icon(IconName::Copy)
+                .size(12.5)
+                .text_color(c(p.text_secondary));
+        });
+    ui.tooltip(&resp, tooltip);
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
+
+fn render_gateway_tabs_bar(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    active_tab: &mut GatewayTab,
+    keys_rules_count: usize,
+    pipeline_count: usize,
+) {
+    let tabs = [
+        (
+            GatewayTab::KeysAndRules,
+            "密钥与访问规则",
+            keys_rules_count.to_string(),
+        ),
+        (
+            GatewayTab::QuickStart,
+            "快速接入代码",
+            "curl / SDK".to_string(),
+        ),
+        (
+            GatewayTab::Pipeline,
+            "中间件与观察器",
+            pipeline_count.to_string(),
+        ),
+    ];
+
+    #[cfg(test)]
+    LAST_GATEWAY_PROBE.with(|slot| {
+        slot.borrow_mut().endpoint_strip_rect = None;
+    });
+
+    ui.column().w_fill().children(|ui| {
+        ui.row()
+            .w_fill()
+            .flex_wrap()
+            .items_end()
+            .gap(26.0)
+            .children(|ui| {
+                for (idx, (tab, title, badge)) in tabs.iter().enumerate() {
+                    let selected = *tab == *active_tab;
+                    let fg = if selected {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    };
+                    let (_, resp) =
+                        ui.column()
+                            .gap(9.0)
+                            .items_center()
+                            .children_with_response(|ui| {
+                                ui.row().px(4.0).items_center().gap(7.0).children(|ui| {
+                                    label(ui, type_scale::BODY, fg, *title)
+                                        .font_weight(weight(if selected { 600 } else { 500 }));
+                                    subtle_pill(ui, p, badge);
+                                });
+                                ui.row()
+                                    .w_fill()
+                                    .h(2.5)
+                                    .rounded_full()
+                                    .when(selected, |r| r.bg(c(p.accent)));
+                            });
+                    #[cfg(test)]
+                    LAST_GATEWAY_PROBE.with(|slot| {
+                        slot.borrow_mut().tab_rects[idx] = Some(resp.rect());
+                    });
+                    #[cfg(not(test))]
+                    let _ = idx;
+                    pointer_on_hover(ui, &resp);
+                    if resp.clicked() {
+                        *active_tab = *tab;
+                    }
+                }
+            });
+        hairline_h(ui, p);
+    });
 }

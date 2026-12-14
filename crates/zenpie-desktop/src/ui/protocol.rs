@@ -22,7 +22,7 @@ pub(in crate::ui) use copy::{
 pub(in crate::ui) use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W};
 #[cfg(test)]
 pub(in crate::ui) use snippets::PROTOCOL_MATRIX_ROW_LABEL_W;
-pub(in crate::ui) use snippets::ProtocolSnippetsView;
+pub(in crate::ui) use snippets::{ProtocolSnippetsView, expand_snippet_base_url};
 
 /// Built-in native codec identifier returned by `GET /api/v1/protocol` when active.
 pub(super) const BUILTIN_PROTOCOL_ID: &str = "builtin";

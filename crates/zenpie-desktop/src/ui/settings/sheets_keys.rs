@@ -103,10 +103,6 @@ impl KeysZonesSheetsState {
         self.zone_profile.open = false;
     }
 
-    pub(super) fn any_open(&self) -> bool {
-        self.api_key.open || self.admin_key.open || self.zone_profile.open
-    }
-
     pub(super) fn open_api_key(&mut self, _ui: &mut Ui<'_>) {
         self.close_all();
         self.api_key = ApiKeyFormState {

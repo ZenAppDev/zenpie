@@ -8,6 +8,10 @@
 //!   snapshots, conflict resolution modal, and remote server connections.
 
 mod gateway;
+mod gateway_pipeline;
+mod gateway_quickstart;
+#[cfg(test)]
+mod gateway_tests;
 mod general_storage;
 mod keys_zones;
 mod network;
