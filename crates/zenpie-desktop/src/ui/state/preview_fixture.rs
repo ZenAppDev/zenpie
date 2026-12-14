@@ -202,6 +202,7 @@ fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>, Vec<ReflectedTo
             auth_headers: Vec::new(),
             source: Some(json!({ "kind": "registry" })),
             canonical_slug: Some(s("context7")),
+            oauth: None,
         },
         McpServerInfo {
             plugin_id: s("mcp-hub"),
@@ -215,6 +216,7 @@ fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>, Vec<ReflectedTo
             auth_headers: Vec::new(),
             source: Some(json!({ "kind": "manual" })),
             canonical_slug: Some(s("github")),
+            oauth: None,
         },
     ];
     let reflected_tools = vec![

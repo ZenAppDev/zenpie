@@ -300,6 +300,15 @@ impl Shared {
                 .await;
         }
         let cfg_snapshot = self.config();
+        let was_provider_or_routed = manifest.as_ref().is_some_and(|m| {
+            m.modules
+                .iter()
+                .any(|md| md.slot == zenpie_host::Slot::Provider)
+        }) || cfg_snapshot.router.routes.iter().any(|r| {
+            r.candidates
+                .iter()
+                .any(|c| !c.is_peer() && c.plugin.as_deref() == Some(id))
+        });
         let pipeline_changed = cfg_snapshot
             .pipeline
             .middlewares
@@ -345,6 +354,10 @@ impl Shared {
         remove_dir_all_resilient(&rollback).map_err(de)?;
         InstallState::remove(&self.dirs.data, id).map_err(de)?;
         self.refresh_plugins().await?;
+        if was_provider_or_routed {
+            let removed = std::collections::BTreeSet::from([id.to_string()]);
+            self.reconcile_inactive_provider_plugins(&removed, &std::collections::BTreeSet::new());
+        }
         if pipeline_changed {
             self.emit("pipeline.updated", json!({"removed": id}));
         }

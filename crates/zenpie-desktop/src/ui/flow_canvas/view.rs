@@ -284,7 +284,7 @@ fn render_header_bar(
                         _ => signal.outbound_line,
                     };
                     let badge = fl.phase_badge(now_secs);
-                    let txt = if fl.model_label.is_empty() {
+                    let txt = if fl.model_label.is_empty() || badge.contains(&fl.model_label) {
                         badge
                     } else {
                         format!("{badge} · {}", fl.model_label)
@@ -485,44 +485,49 @@ fn render_bottom_flow_strip(
                     .justify_between()
                     .gap(12.0)
                     .children_with_response(|ui| {
-                        ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                            ui.row().size(6.0, 6.0).rounded_full().bg(dot_col);
-                            ui.row().w(58.0).children(|ui| {
-                                ui.text(&item.time_hms)
+                        ui.row()
+                            .w_fill()
+                            .min_w(0.0)
+                            .items_center()
+                            .gap(10.0)
+                            .children(|ui| {
+                                ui.row().size(6.0, 6.0).rounded_full().bg(dot_col);
+                                ui.row().w(58.0).children(|ui| {
+                                    ui.text(&item.time_hms)
+                                        .mono()
+                                        .tabular_nums(true)
+                                        .text_size(11.0)
+                                        .text_color(c(p.text_tertiary()))
+                                        .truncate();
+                                });
+                                ui.row().w(96.0).children(|ui| {
+                                    ui.text(&item.agent_label)
+                                        .text_size(12.0)
+                                        .font_weight(weight(500))
+                                        .text_color(c(p.text_primary))
+                                        .w_fill()
+                                        .truncate();
+                                });
+                                ui.text("→")
                                     .mono()
-                                    .tabular_nums(true)
                                     .text_size(11.0)
-                                    .text_color(c(p.text_tertiary()))
-                                    .truncate();
-                            });
-                            ui.row().w(96.0).children(|ui| {
-                                ui.text(&item.agent_label)
-                                    .text_size(12.0)
+                                    .text_color(c(p.text_tertiary()));
+                                ui.text(&item.target_label)
+                                    .mono()
+                                    .text_size(11.5)
                                     .font_weight(weight(500))
-                                    .text_color(c(p.text_primary))
+                                    .text_color(if item.is_error {
+                                        c(p.error)
+                                    } else {
+                                        c(p.text_primary)
+                                    })
                                     .w_fill()
                                     .truncate();
+                                ui.text(&item.provider_label)
+                                    .text_size(11.0)
+                                    .text_color(c(p.text_secondary))
+                                    .truncate();
                             });
-                            ui.text("→")
-                                .mono()
-                                .text_size(11.0)
-                                .text_color(c(p.text_tertiary()));
-                            ui.text(&item.target_label)
-                                .mono()
-                                .text_size(11.5)
-                                .font_weight(weight(500))
-                                .text_color(if item.is_error {
-                                    c(p.error)
-                                } else {
-                                    c(p.text_primary)
-                                })
-                                .w_fill()
-                                .truncate();
-                            ui.text(&item.provider_label)
-                                .text_size(11.0)
-                                .text_color(c(p.text_secondary))
-                                .truncate();
-                        });
 
                         ui.row().items_center().gap(10.0).children(|ui| {
                             ui.row().w(52.0).justify_end().children(|ui| {
@@ -534,22 +539,25 @@ fn render_bottom_flow_strip(
                                     .text_color(c(p.text_secondary))
                                     .truncate();
                             });
-                            ui.row()
-                                .w(58.0)
-                                .px(6.0)
-                                .py(1.5)
-                                .rounded_full()
-                                .center()
-                                .bg(tag_bg)
-                                .children(|ui| {
-                                    ui.text(tag_label)
-                                        .mono()
-                                        .tabular_nums(true)
-                                        .text_size(10.0)
-                                        .font_weight(weight(500))
-                                        .text_color(tag_fg)
-                                        .truncate();
-                                });
+                            ui.row().w(120.0).justify_end().children(|ui| {
+                                ui.row()
+                                    .min_w(64.0)
+                                    .max_w(120.0)
+                                    .px(8.0)
+                                    .py(1.5)
+                                    .rounded_full()
+                                    .center()
+                                    .bg(tag_bg)
+                                    .children(|ui| {
+                                        ui.text(tag_label)
+                                            .mono()
+                                            .tabular_nums(true)
+                                            .text_size(10.0)
+                                            .font_weight(weight(500))
+                                            .text_color(tag_fg)
+                                            .truncate();
+                                    });
+                            });
                         });
                     });
                 pointer_on_hover(ui, &resp);

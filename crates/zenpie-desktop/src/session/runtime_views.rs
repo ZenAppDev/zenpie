@@ -130,7 +130,16 @@ pub(super) async fn push_runtime_views(
             api_keys_res,
             admin_keys_res,
         ),
-        (zones_res, model_pol_res, net_res, pipeline_res, proto_res, stats_res, sync_res),
+        (
+            zones_res,
+            model_pol_res,
+            net_res,
+            pipeline_res,
+            proto_res,
+            stats_res,
+            sync_res,
+            inflight_res,
+        ),
     ) = tokio::join!(
         async {
             tokio::join!(
@@ -163,9 +172,14 @@ pub(super) async fn push_runtime_views(
                 admin.protocol(),
                 admin.storage_stats(),
                 admin.sync_status(),
+                admin.inflight_requests(),
             )
         },
     );
+
+    if let Ok(inflight) = inflight_res {
+        let _ = tx.send(Update::InFlightSnapshot(inflight));
+    }
 
     let pools = pools_res.unwrap_or_default();
     let peers = peers_res.unwrap_or_default();
@@ -448,15 +462,11 @@ pub(super) async fn push_runtime_views(
         let _ = tx.send(Update::Sync(sync));
     }
 
-    let (inflight_res, usage_status_res, usage_summary_res, flow_metrics_res) = tokio::join!(
-        admin.inflight_requests(),
+    let (usage_status_res, usage_summary_res, flow_metrics_res) = tokio::join!(
         admin.usage_status(),
         admin.usage_summary("today"),
         admin.usage_flow_metrics(90),
     );
-    if let Ok(inflight) = inflight_res {
-        let _ = tx.send(Update::InFlightSnapshot(inflight));
-    }
     if let Ok(st) = usage_status_res {
         let _ = tx.send(Update::UsageStatus(st));
     }
@@ -506,12 +516,12 @@ pub(super) async fn push_monitor_views(
     if let Ok(logs) = logs {
         let _ = tx.send(Update::Logs(logs));
     }
+    if let Ok(inflight) = inflight_res {
+        let _ = tx.send(Update::InFlightSnapshot(inflight));
+    }
     let _ = tx.send(Update::Traces(traces));
     if let Ok(pipeline) = pipeline {
         let _ = tx.send(Update::Pipeline(pipeline));
-    }
-    if let Ok(inflight) = inflight_res {
-        let _ = tx.send(Update::InFlightSnapshot(inflight));
     }
     if let Ok(st) = usage_status_res {
         let _ = tx.send(Update::UsageStatus(st));

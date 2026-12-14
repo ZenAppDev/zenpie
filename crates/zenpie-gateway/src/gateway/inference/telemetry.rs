@@ -13,7 +13,8 @@ use serde_json::Value;
 use zenpie_api::{RequestPhase, TraceToolCall};
 
 pub(super) use self::stream::{
-    StreamCompletionContext, build_inference_observer_event, wrap_telemetry_body,
+    ServedModelSlot, StreamCompletionContext, build_inference_observer_event,
+    tap_upstream_served_model, wrap_telemetry_body,
 };
 use super::InboundProtocol;
 use super::route_resolve::ms_since;
@@ -29,6 +30,16 @@ use crate::gateway::trace::TraceTelemetry;
 const MAX_SSE_LINE_BYTES: usize = 512 * 1024;
 /// 非流式 JSON 响应遥测缓冲上限（超出后继续原样转发，但停止缓存解析）。
 pub(super) const MAX_JSON_TELEMETRY_BYTES: usize = 4 * 1024 * 1024;
+/// 无协议规则表时的通用上游返回模型名 JSON Pointer 兜底路径。
+pub(super) const FALLBACK_MODEL_PATHS: &[&str] = &[
+    "/model",
+    "/response/model",
+    "/message/model",
+    "/modelVersion",
+    "/model_version",
+    "/response/modelVersion",
+    "/response/model_version",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TelemetryMode {
@@ -41,6 +52,7 @@ pub(super) enum TelemetryMode {
 pub(super) struct StreamTelemetryTracker {
     spec: Option<Arc<TelemetrySpec>>,
     pub(super) mode: TelemetryMode,
+    expect_stream: bool,
     req_t0: Instant,
     first_chunk_ms: Option<u64>,
     pub(super) ttft_ms: Option<u64>,
@@ -91,6 +103,7 @@ impl StreamTelemetryTracker {
         Self {
             spec,
             mode,
+            expect_stream: hint_sse,
             req_t0,
             first_chunk_ms: None,
             ttft_ms: None,
@@ -117,6 +130,12 @@ impl StreamTelemetryTracker {
             active_tool: None,
             approx_output_bytes: 0,
         }
+    }
+
+    /// 显式声明本次请求是否期望流式响应（用于区分非流式 JSON 与 Gemini 非 SSE JSON 数组流）。
+    pub(super) fn with_expect_stream(mut self, expect_stream: bool) -> Self {
+        self.expect_stream = expect_stream;
+        self
     }
 
     pub(super) fn output_tokens_est(&self) -> Option<u64> {
@@ -165,7 +184,7 @@ impl StreamTelemetryTracker {
         if self.mode == TelemetryMode::Auto {
             if let Some(pos) = chunk.iter().position(|b| !b.is_ascii_whitespace()) {
                 let tail = &chunk[pos..];
-                if tail.starts_with(b"data:") || tail.starts_with(b"event:") {
+                if starts_with_sse_prefix(tail) {
                     self.mode = TelemetryMode::Sse;
                 } else {
                     self.mode = TelemetryMode::Json;
@@ -268,7 +287,8 @@ impl StreamTelemetryTracker {
                 self.json_buf.clear();
             }
         }
-        if self.ttft_ms.is_none()
+        if self.expect_stream
+            && self.ttft_ms.is_none()
             && let Some(spec) = self.spec.as_deref()
             && !spec.json_chunk_ttft_markers.is_empty()
             && let Ok(s) = std::str::from_utf8(chunk)
@@ -413,7 +433,7 @@ impl StreamTelemetryTracker {
             self.current_phase = Some(RequestPhase::Answering);
             self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
         }
-        if let Some(m) = first_trimmed_str_slice(val, &["/model", "/response/model"]) {
+        if let Some(m) = first_trimmed_str_slice(val, FALLBACK_MODEL_PATHS) {
             self.served_model = Some(m.to_string());
         }
         if let Some(r) = first_trimmed_str_slice(
@@ -699,9 +719,14 @@ impl StreamTelemetryTracker {
             }
             TelemetryMode::Auto => {}
         }
+        let ttft_ms = if !self.expect_stream && self.mode == TelemetryMode::Json {
+            None
+        } else {
+            self.ttft_ms.or(self.first_chunk_ms)
+        };
         TraceTelemetry {
             total_ms: Some(end_ms),
-            ttft_ms: self.ttft_ms.or(self.first_chunk_ms),
+            ttft_ms,
             input_tokens: self.resolved_input_tokens(),
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
@@ -958,4 +983,89 @@ pub(super) fn summarize_error_text(s: &Shared, extra_secrets: &[&str], raw: &str
     let redacted = redact_observer_text(&s.keypools, extra_secrets, raw);
     let compact: String = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     compact.chars().take(240).collect()
+}
+
+pub(super) fn extract_served_model_from_value(
+    val: &Value,
+    spec: Option<&TelemetrySpec>,
+) -> Option<String> {
+    if let Some(s) = spec
+        && let Some(m) = first_trimmed_str(val, &s.model_paths)
+    {
+        return Some(m.to_string());
+    }
+    first_trimmed_str_slice(val, FALLBACK_MODEL_PATHS).map(str::to_string)
+}
+
+pub(super) fn extract_served_model_from_sse_line(
+    raw: &[u8],
+    spec: Option<&TelemetrySpec>,
+) -> Option<String> {
+    let trimmed = raw.strip_suffix(b"\r").unwrap_or(raw);
+    let line = std::str::from_utf8(trimmed).ok()?;
+    let rest = line.strip_prefix("data:")?;
+    let payload = rest.trim();
+    if payload.is_empty() || payload == "[DONE]" {
+        return None;
+    }
+    let has_custom_path = spec.is_some_and(|s| {
+        s.model_paths
+            .iter()
+            .any(|p| !p.to_ascii_lowercase().contains("model"))
+    });
+    if !has_custom_path && !payload.contains("\"model") {
+        return None;
+    }
+    let val = serde_json::from_str::<Value>(payload).ok()?;
+    extract_served_model_from_value(&val, spec)
+}
+
+/// 判定首非空白字节是否符合 SSE 帧起始约定（含 `:` 心跳注释与 `id:` / `retry:` 字段）。
+pub(super) fn starts_with_sse_prefix(tail: &[u8]) -> bool {
+    tail.starts_with(b"data:")
+        || tail.starts_with(b"event:")
+        || tail.starts_with(b":")
+        || tail.starts_with(b"id:")
+        || tail.starts_with(b"retry:")
+}
+
+/// 从原始上游响应字节（JSON 对象、JSON 数组或 SSE 帧序列）中提取首个非空上游返回模型名。
+pub(in crate::gateway::inference) fn extract_served_model_from_bytes(
+    bytes: &[u8],
+    spec: Option<&TelemetrySpec>,
+) -> Option<String> {
+    let pos = bytes.iter().position(|b| !b.is_ascii_whitespace())?;
+    let tail = &bytes[pos..];
+    if starts_with_sse_prefix(tail) {
+        for raw_line in bytes.split(|&b| b == b'\n') {
+            if let Some(m) = extract_served_model_from_sse_line(raw_line, spec) {
+                return Some(m);
+            }
+        }
+        return None;
+    }
+    if let Ok(val) = serde_json::from_slice::<Value>(tail) {
+        return match val {
+            Value::Array(items) => items
+                .iter()
+                .find_map(|item| extract_served_model_from_value(item, spec)),
+            other => extract_served_model_from_value(&other, spec),
+        };
+    }
+    // 兼容流式 JSON 数组（如 Gemini 非 SSE 分块数组）：首个分块以 `[` 开头且尚未闭合 `]`。
+    if tail.starts_with(b"[") {
+        let trimmed = tail.trim_ascii_end();
+        if !trimmed.ends_with(b"]") {
+            let prefix = trimmed.strip_suffix(b",").unwrap_or(trimmed);
+            let mut candidate = Vec::with_capacity(prefix.len() + 1);
+            candidate.extend_from_slice(prefix);
+            candidate.push(b']');
+            if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&candidate) {
+                return items
+                    .iter()
+                    .find_map(|item| extract_served_model_from_value(item, spec));
+            }
+        }
+    }
+    None
 }

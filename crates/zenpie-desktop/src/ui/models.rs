@@ -11,7 +11,7 @@ mod catalog;
 mod custom_std;
 mod header;
 mod keys_tab;
-mod login_sheet;
+pub(in crate::ui) mod login_sheet;
 mod models_tab;
 mod plugin_fields;
 mod plugin_tab;
@@ -511,6 +511,9 @@ impl ShellView {
             match act {
                 HeaderAction::SelectTab(tab) => {
                     self.models_ui.provider_tab = tab;
+                    if tab == ProviderDetailTab::Models {
+                        let _ = tx.send(Command::EnsureProviderModelsFresh);
+                    }
                     if tab != ProviderDetailTab::Keys {
                         self.models_ui.pending_open_key_input = None;
                     }

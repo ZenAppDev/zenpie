@@ -1,6 +1,7 @@
 //! Shared single-key / MCP / WebSearch CPUI sheets, async `Hub` call helper, and pure provider
 //! secret-pool discovery & model formatting utilities.
 
+mod mcp_oauth_fields;
 mod mcp_sheets;
 mod pool_modal;
 

@@ -17,6 +17,7 @@ use super::*;
 use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
 use crate::federation::TraceRow;
 use crate::session::{LiveAgentRow, LiveOverview};
+use crate::ui::state::usage_state::TerminalFlight;
 
 fn sample_trace(
     id: &str,
@@ -501,7 +502,16 @@ fn error_flight_emits_error_ripple_and_exits_in_800ms() {
     engine.advance(1.2);
 
     let mut term = VecDeque::new();
-    term.push_back(("err_1".to_string(), true));
+    term.push_back(TerminalFlight {
+        req: InFlightRequest {
+            request_id: "err_1".into(),
+            kind: "inference".into(),
+            phase: RequestPhase::Failed,
+            ..InFlightRequest::default()
+        },
+        is_error: true,
+        recorded_at_ms: now_ms + 1_500,
+    });
     engine.sync_inflight(&[], &term, 1.5, now_ms + 1_500);
     engine.advance(1.7);
     assert!(engine.ripples().iter().any(|r| r.kind == RippleKind::Error));
@@ -591,4 +601,393 @@ fn cpui_offscreen_flow_canvas_renders_standby_and_live_phase_flights() {
     let active_pixels = dark_target.snapshot().pixels.clone();
     assert!(!active_pixels.is_empty());
     assert_ne!(standby_pixels, active_pixels);
+}
+
+#[core::prelude::v1::test]
+fn unresolved_routing_flight_never_creates_phantom_provider_node() {
+    let now_ms = 1_760_000_200_000u64;
+    let descs = vec![ProviderDescriptorInfo {
+        plugin_id: "provider-custom".into(),
+        provider_id: "opendesign".into(),
+        name: "Open Design".into(),
+        ..Default::default()
+    }];
+
+    // 1. Lone pre-route flight (provider = None) animates left Agent -> Hub without any phantom "模型供应商" node.
+    let mut engine = FlowEngine::new();
+    let pre_route = InFlightRequest {
+        request_id: "req_route_only".into(),
+        kind: "inference".into(),
+        agent: Some("demo-agent".into()),
+        provider: None,
+        model: Some("model-v4-flash".into()),
+        phase: RequestPhase::Routing,
+        started_at_ms: now_ms - 500,
+        phase_since_ms: now_ms - 500,
+        ..InFlightRequest::default()
+    };
+    engine.sync_inflight(
+        std::slice::from_ref(&pre_route),
+        &VecDeque::new(),
+        1.0,
+        now_ms,
+    );
+    let snap_pre = build_snapshot_from_parts(FlowSnapshotInput {
+        traces: &[],
+        active_flights: engine.flights(),
+        flow_metrics: None,
+        agent_rows: &[],
+        providers: &descs,
+        keypools: &[],
+        overview: None,
+        gateway_online: true,
+        now_ms,
+    });
+    assert!(!snap_pre.is_standby());
+    assert_eq!(snap_pre.agents.len(), 1);
+    assert!(snap_pre.providers.is_empty());
+    assert_eq!(snap_pre.ticker.len(), 1);
+    assert_eq!(snap_pre.ticker[0].provider_label, "路由中");
+
+    // 2. Concurrent pre-route + resolved Thinking flight for the same model produces ONLY ONE provider node.
+    let thinking = InFlightRequest {
+        request_id: "req_think_resolved".into(),
+        kind: "inference".into(),
+        agent: Some("demo-agent".into()),
+        provider: Some("opendesign".into()),
+        model: Some("model-v4-flash".into()),
+        phase: RequestPhase::Thinking,
+        started_at_ms: now_ms - 1_500,
+        phase_since_ms: now_ms - 1_000,
+        ..InFlightRequest::default()
+    };
+    engine.sync_inflight(&[pre_route, thinking], &VecDeque::new(), 2.0, now_ms);
+    let snap_both = build_snapshot_from_parts(FlowSnapshotInput {
+        traces: &[],
+        active_flights: engine.flights(),
+        flow_metrics: None,
+        agent_rows: &[],
+        providers: &descs,
+        keypools: &[],
+        overview: None,
+        gateway_online: true,
+        now_ms,
+    });
+    assert_eq!(snap_both.providers.len(), 1);
+    assert_eq!(snap_both.providers[0].label, "Open Design");
+    assert!(
+        snap_both
+            .providers
+            .iter()
+            .all(|p| p.key != "upstream" && p.label != "模型供应商")
+    );
+    assert!(
+        snap_both
+            .ticker
+            .iter()
+            .all(|t| t.provider_label != "模型供应商")
+    );
+    assert!(
+        snap_both
+            .ticker
+            .iter()
+            .any(|t| t.provider_label == "路由中")
+    );
+    assert!(
+        snap_both
+            .ticker
+            .iter()
+            .any(|t| t.provider_label == "Open Design")
+    );
+}
+
+#[core::prelude::v1::test]
+fn fast_mcp_tool_call_pulses_cleanly_while_mcp_noise_is_excluded() {
+    let now_ms = 1_760_000_300_000u64;
+    let mut engine = FlowEngine::new();
+
+    type NoiseCase<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+    let noise_cases: [NoiseCase<'_>; 11] = [
+        ("n1", Some("mcp"), Some("initialize"), None),
+        ("n2", Some("mcp"), Some("tools/list"), None),
+        ("n3", Some("mcp"), Some("ping"), None),
+        ("n4", Some("mcp"), Some("notifications/initialized"), None),
+        ("n5", Some("mcp"), Some("roots/list"), None),
+        ("n6", Some("mcp"), Some("logging/setLevel"), None),
+        ("n7", Some("mcp"), Some("completion/complete"), None),
+        ("n8", Some("mcp"), Some("tool:hub::zenpie_find_tools"), None),
+        ("n9", Some("mcp"), Some("tools/call"), None),
+        ("n10", Some("mcp"), Some("—"), None),
+        ("n11", Some("tools/list"), Some("web_search"), None),
+    ];
+    let noise_inflight: Vec<InFlightRequest> = noise_cases
+        .into_iter()
+        .map(|(id, prov, model, tool)| InFlightRequest {
+            request_id: id.into(),
+            kind: "mcp".into(),
+            agent: Some("demo-agent".into()),
+            provider: prov.map(String::from),
+            model: model.map(String::from),
+            active_tool: tool.map(String::from),
+            phase: RequestPhase::ToolCalling,
+            started_at_ms: now_ms - 100,
+            phase_since_ms: now_ms - 100,
+            ..InFlightRequest::default()
+        })
+        .collect();
+
+    // Fast-completing real MCP tool call (arrives only via `recent_terminal`) + stale terminal + noise terminal.
+    let mut term = VecDeque::new();
+    term.push_back(TerminalFlight {
+        req: InFlightRequest {
+            request_id: "mcp_fast_1".into(),
+            kind: "mcp".into(),
+            agent: Some("demo-agent".into()),
+            provider: Some("mcp".into()),
+            model: Some("tool:mcp-search::web_search".into()),
+            active_tool: Some("tool:mcp-search::web_search".into()),
+            phase: RequestPhase::Completed,
+            started_at_ms: now_ms - 40,
+            phase_since_ms: now_ms - 25,
+            ..InFlightRequest::default()
+        },
+        is_error: false,
+        recorded_at_ms: now_ms - 25,
+    });
+    term.push_back(TerminalFlight {
+        req: InFlightRequest {
+            request_id: "mcp_old_1".into(),
+            kind: "mcp".into(),
+            agent: Some("demo-agent".into()),
+            provider: Some("mcp".into()),
+            model: Some("web_search".into()),
+            phase: RequestPhase::Completed,
+            ..InFlightRequest::default()
+        },
+        is_error: false,
+        recorded_at_ms: now_ms - 10_000,
+    });
+    term.push_back(TerminalFlight {
+        req: InFlightRequest {
+            request_id: "mcp_noise_term".into(),
+            kind: "mcp".into(),
+            agent: Some("demo-agent".into()),
+            provider: Some("mcp".into()),
+            model: Some("zenpie_find_tools".into()),
+            phase: RequestPhase::Completed,
+            ..InFlightRequest::default()
+        },
+        is_error: false,
+        recorded_at_ms: now_ms - 10,
+    });
+
+    engine.sync_inflight(&noise_inflight, &term, 10.0, now_ms);
+    engine.advance(10.1);
+    assert_eq!(engine.flights().len(), 1);
+    assert_eq!(engine.flights()[0].request_id, "mcp_fast_1");
+    assert_eq!(engine.flights()[0].provider_key, "mcp");
+    assert_eq!(engine.flights()[0].model_label, "web_search");
+    assert!(!engine.flights()[0].is_active());
+    assert!(engine.flights()[0].is_exiting(10.1));
+
+    let noise_trace = TraceRow {
+        request_id: "tr_noise".into(),
+        started_at_ms: now_ms - 1_000,
+        kind: "mcp".into(),
+        agent: "demo-agent".into(),
+        target: "tool:hub::zenpie_find_tools".into(),
+        provider: "mcp".into(),
+        status: 200,
+        total_ms: 12,
+        ..TraceRow::default()
+    };
+    let blank_mcp_trace = TraceRow {
+        request_id: "tr_blank".into(),
+        started_at_ms: now_ms - 900,
+        kind: "mcp".into(),
+        agent: "demo-agent".into(),
+        target: "tools/call".into(),
+        provider: "mcp".into(),
+        status: 200,
+        total_ms: 10,
+        ..TraceRow::default()
+    };
+    let clean_mcp_trace = TraceRow {
+        request_id: "tr_clean_mcp".into(),
+        started_at_ms: now_ms - 500,
+        kind: "mcp".into(),
+        agent: "demo-agent".into(),
+        target: "tool:mcp-search::web_search".into(),
+        provider: "mcp".into(),
+        status: 200,
+        total_ms: 85,
+        output_tokens: Some(4_000),
+        ..TraceRow::default()
+    };
+
+    let snap = build_snapshot_from_parts(FlowSnapshotInput {
+        traces: &[noise_trace, blank_mcp_trace, clean_mcp_trace],
+        active_flights: engine.flights(),
+        flow_metrics: None,
+        agent_rows: &[],
+        providers: &[],
+        keypools: &[],
+        overview: None,
+        gateway_online: true,
+        now_ms,
+    });
+    assert_eq!(snap.providers.len(), 1);
+    assert_eq!(snap.providers[0].label, "MCPs");
+    assert_eq!(
+        snap.providers[0].latest_model.as_deref(),
+        Some("web_search")
+    );
+    assert_eq!(snap.telemetry.requests_last_min, 1);
+    assert_eq!(snap.telemetry.tok_per_sec, 0.0);
+    assert_eq!(snap.ticker.len(), 2);
+    assert_eq!(snap.ticker[0].request_id, "mcp_fast_1");
+    assert_eq!(snap.ticker[1].request_id, "tr_clean_mcp");
+    assert_eq!(snap.ticker[1].target_label, "web_search");
+    assert_eq!(snap.ticker[1].provider_label, "MCPs");
+
+    // After 0.8s exit + 1.1s ripple window, engine settles back to strict Idle and does not re-spawn `mcp_fast_1`.
+    engine.advance(11.2);
+    engine.sync_inflight(&[], &term, 11.2, now_ms + 1_200);
+    assert!(engine.flights().is_empty());
+    assert_eq!(engine.repaint_cadence(11.2), AnimationCadence::Idle);
+}
+
+#[core::prelude::v1::test]
+fn compute_telemetry_hardens_tps_against_collapsed_ttft_and_evicts_stale_flights() {
+    let now_ms = 1_760_000_400_000u64;
+    let collapsed = sample_trace(
+        "collapsed_ttft",
+        now_ms - 6_000,
+        "demo-agent",
+        "opendesign",
+        200,
+        (4_810, Some(4_801), Some(107)),
+    );
+    let mcp_heavy = TraceRow {
+        request_id: "mcp_toks".into(),
+        started_at_ms: now_ms - 3_000,
+        kind: "mcp".into(),
+        agent: "demo-agent".into(),
+        target: "web_search".into(),
+        provider: "mcp".into(),
+        status: 200,
+        total_ms: 40,
+        output_tokens: Some(5_000),
+        ..TraceRow::default()
+    };
+    let tel = compute_telemetry(&[collapsed, mcp_heavy], None, &[], &[], now_ms);
+    assert!(
+        tel.tok_per_sec > 20.0 && tel.tok_per_sec < 25.0,
+        "collapsed TTFT must fall back to total_ms (~22.2 tok/s) and ignore MCP tokens, got {}",
+        tel.tok_per_sec
+    );
+
+    // Defensive 15-minute stale-flight eviction guard
+    let mut engine = FlowEngine::new();
+    let stale = InFlightRequest {
+        request_id: "stale_routing".into(),
+        kind: "inference".into(),
+        agent: Some("demo-agent".into()),
+        provider: None,
+        model: Some("model-x".into()),
+        phase: RequestPhase::Routing,
+        started_at_ms: now_ms - 16 * 60 * 1_000,
+        phase_since_ms: now_ms - 16 * 60 * 1_000,
+        ..InFlightRequest::default()
+    };
+    engine.sync_inflight(&[stale], &VecDeque::new(), 1.0, now_ms);
+    assert!(engine.flights().is_empty());
+}
+
+#[core::prelude::v1::test]
+fn cpui_offscreen_live_flow_renders_clean_single_provider_and_unclipped_pills() {
+    use cpui::{App, Bitmap, ClipboardImage, Context, Locale, Offscreen, Theme, Ui};
+
+    use crate::tokens::LIGHT;
+    use crate::ui::state::LiveMatrix;
+
+    struct Harness {
+        view: FlowCanvasView,
+        live: LiveMatrix,
+    }
+
+    impl App for Harness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let _ = self.view.render(ui, LIGHT, true, &self.live, true);
+        }
+    }
+
+    let now_ms = zenpie_x::now_unix_ms();
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    live.providers = vec![ProviderDescriptorInfo {
+        plugin_id: "provider-custom".into(),
+        provider_id: "opendesign".into(),
+        name: "Open Design".into(),
+        ..Default::default()
+    }];
+    live.usage.inflight = vec![
+        InFlightRequest {
+            request_id: "vis_route_1".into(),
+            kind: "inference".into(),
+            agent: Some("demo-agent".into()),
+            provider: None,
+            model: Some("model-v4.1-flash".into()),
+            phase: RequestPhase::Routing,
+            started_at_ms: now_ms.saturating_sub(600),
+            phase_since_ms: now_ms.saturating_sub(600),
+            ..InFlightRequest::default()
+        },
+        InFlightRequest {
+            request_id: "vis_think_2".into(),
+            kind: "inference".into(),
+            agent: Some("demo-agent".into()),
+            provider: Some("opendesign".into()),
+            model: Some("model-v4.1-flash".into()),
+            phase: RequestPhase::Thinking,
+            started_at_ms: now_ms.saturating_sub(3_000),
+            phase_since_ms: now_ms.saturating_sub(2_400),
+            ..InFlightRequest::default()
+        },
+        InFlightRequest {
+            request_id: "vis_mcp_3".into(),
+            kind: "mcp".into(),
+            agent: Some("demo-agent".into()),
+            provider: Some("mcp".into()),
+            model: Some("tool:mcp-search::web_search".into()),
+            active_tool: Some("tool:mcp-search::web_search".into()),
+            phase: RequestPhase::ToolCalling,
+            started_at_ms: now_ms.saturating_sub(400),
+            phase_since_ms: now_ms.saturating_sub(400),
+            ..InFlightRequest::default()
+        },
+    ];
+
+    let mut app = Harness {
+        view: FlowCanvasView::default(),
+        live,
+    };
+    let fonts = crate::ui::build_font_set(None, None);
+    let mut off = Offscreen::with_fonts(980.0, 420.0, 1.0, &fonts).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+    ctx.set_locale(Locale::zh_cn());
+    ctx.frame(&mut off, &mut app);
+    ctx.frame(&mut off, &mut app);
+    let snap = off.snapshot();
+    assert!(!snap.pixels.is_empty());
+
+    if let Some(dir) = std::env::var_os("ZENPIE_DUMP_FLOW_DIR").map(std::path::PathBuf::from) {
+        let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+        for &px in &snap.pixels {
+            rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 0xFF]);
+        }
+        let bmp = Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
+        let png = ClipboardImage::from_bitmap(&bmp).expect("png").into_png();
+        std::fs::create_dir_all(&dir).expect("create dump dir");
+        std::fs::write(dir.join("live_flow_preview.png"), png).expect("write png");
+    }
 }

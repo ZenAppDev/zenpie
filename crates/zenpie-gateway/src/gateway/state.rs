@@ -362,6 +362,10 @@ pub struct Shared {
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
     /// Bounded host-verified MCP Registry preview cache for TOCTOU-free confirm (max 64 entries).
     pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
+    /// RAM-only pending MCP OAuth 2.1 PKCE flows (max 32, 10m TTL, one-time claim).
+    pub(crate) mcp_oauth_flows: Mutex<super::mcp_servers::PendingMcpOAuthFlows>,
+    /// Per-server single-flight mutexes serializing MCP OAuth refresh token rotations.
+    pub(crate) mcp_oauth_refresh_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// 供应商模型目录 SWR 缓存与刷新去重器（30m TTL + 手动强刷）。
     pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
     /// 临时签名媒体缓存（`<cache>/media/` 1h TTL / 256 MiB LRU）与零拷贝视频流代理表。
@@ -546,6 +550,8 @@ impl Shared {
         let (events, _) = broadcast::channel(256);
         let shared = Arc::new(Self {
             mcp_preview_cache: Mutex::new(VecDeque::new()),
+            mcp_oauth_flows: Mutex::new(super::mcp_servers::PendingMcpOAuthFlows::default()),
+            mcp_oauth_refresh_locks: Mutex::new(BTreeMap::new()),
             provider_models: Arc::new(super::provider_models::ProviderModelsStore::open(
                 &dirs.cache,
             )),

@@ -4,7 +4,7 @@ use zenpie_api::{
     ProviderModelsEntry, ProviderModelsResponse,
 };
 
-use super::models::merge_live_or_fallback_models;
+use super::models::{merge_live_or_fallback_models, merge_live_or_fallback_models_with_plugins};
 use super::protocols::filter_chat_live_models;
 use super::*;
 
@@ -781,4 +781,161 @@ fn build_agent_model_details_clamps_live_and_catalog_limits_and_preserves_real_e
     assert_eq!(details[1].max_tokens, Some(262_144));
     assert_eq!(details[1].max_output_tokens, Some(131_072));
     assert_eq!(details[1].reasoning_efforts, vec!["none", "high"]);
+}
+
+#[test]
+fn orphaned_routes_from_uninstalled_or_disabled_provider_plugins_are_excluded_from_agent_sync() {
+    use std::collections::BTreeSet;
+
+    let router = json!({
+        "default_route": "mimo-v2.6-pro",
+        "routes": [
+            {
+                "name": "deepseek/deepseek-v4.1-flash",
+                "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "deepseek/deepseek-v4.1-flash"}]
+            },
+            {
+                "name": "glm-5.4",
+                "candidates": [{"plugin": "provider-glm", "provider": "glm-bigmodel-coding", "model": "glm-5.4"}]
+            },
+            {
+                "name": "mimo-v2.6-pro",
+                "auto_discovered": false,
+                "candidates": [{"plugin": "provider-mimo", "provider": "mimo", "model": "mimo-v2.6-pro"}]
+            },
+            {
+                "name": "mimo-v2.6-pro-ultraspeed",
+                "auto_discovered": true,
+                "candidates": [{"plugin": "provider-mimo", "provider": "mimo", "model": "mimo-v2.6-pro-ultraspeed"}]
+            },
+            {
+                "name": "mixed-chat",
+                "candidates": [
+                    {"plugin": "provider-mimo", "provider": "mimo", "model": "mimo-v2.6-pro"},
+                    {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "deepseek/deepseek-v4.1-flash"}
+                ]
+            },
+            {
+                "name": "office-llama",
+                "candidates": [{"target": "peer", "peer_id": "office-gpu", "model": "llama-4"}]
+            }
+        ],
+        "aliases": {
+            "mimo-fast": "mimo-v2.6-pro",
+            "remote-peer": "office-gpu/llama-4"
+        }
+    });
+    let pm = ProviderModelsResponse {
+        providers: vec![
+            ProviderModelsEntry {
+                plugin_id: "provider-zenmux".into(),
+                provider_id: "zenmux-builder".into(),
+                label: "ZenMux Builder Plan".into(),
+                pool: "zenmux-builder".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![ProviderModelItem {
+                    id: "deepseek/deepseek-v4.1-flash".into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ProviderModelsEntry {
+                plugin_id: "provider-glm".into(),
+                provider_id: "glm-bigmodel-coding".into(),
+                label: "Zhipu GLM Coding Plan".into(),
+                pool: "glm-bigmodel-coding".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![ProviderModelItem {
+                    id: "glm-5.4".into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    // 1. Offline/fallback catalog excludes orphaned `provider-mimo` routes & aliases while keeping
+    //    active providers, mixed routes with an active fallback, and peer routes.
+    let (gw_default, avail) = available_agent_models_with_keypools(&router, &pm, None);
+    assert_eq!(gw_default, None);
+    assert!(!avail.iter().any(|m| m == "mimo-v2.6-pro"));
+    assert!(!avail.iter().any(|m| m == "mimo-v2.6-pro-ultraspeed"));
+    assert!(!avail.iter().any(|m| m == "mimo-fast"));
+    assert!(avail.iter().any(|m| m == "deepseek/deepseek-v4.1-flash"));
+    assert!(avail.iter().any(|m| m == "glm-5.4"));
+    assert!(avail.iter().any(|m| m == "mixed-chat"));
+    assert!(avail.iter().any(|m| m == "office-llama"));
+    assert!(avail.iter().any(|m| m == "remote-peer"));
+
+    // 2. Even if an older/remote gateway's live `/v1/models` leaked `mimo-v2.6-pro`,
+    //    `merge_live_or_fallback_models_with_plugins` strips dead uninstalled routes cleanly.
+    let active_plugins =
+        BTreeSet::from(["provider-zenmux".to_string(), "provider-glm".to_string()]);
+    let leaked_live = vec![
+        "deepseek/deepseek-v4.1-flash".to_string(),
+        "glm-5.4".to_string(),
+        "mimo-v2.6-pro".to_string(),
+        "mimo-v2.6-pro-ultraspeed".to_string(),
+        "office-llama".to_string(),
+    ];
+    let merged = merge_live_or_fallback_models_with_plugins(
+        Some(&leaked_live),
+        Some(&router),
+        Some(&pm),
+        None,
+        Some(&active_plugins),
+    );
+    assert_eq!(
+        merged,
+        vec![
+            "deepseek/deepseek-v4.1-flash".to_string(),
+            "glm-5.4".to_string(),
+            "office-llama".to_string(),
+        ]
+    );
+
+    // 3. When ALL local provider plugins are uninstalled (`empty_pm`, `empty_active`),
+    //    dead provider routes disappear while peer routes still survive.
+    let empty_pm = ProviderModelsResponse::default();
+    let empty_active = BTreeSet::new();
+    let fallback_none = merge_live_or_fallback_models_with_plugins(
+        None,
+        Some(&router),
+        Some(&empty_pm),
+        None,
+        Some(&empty_active),
+    );
+    assert!(!fallback_none.iter().any(|m| m == "mimo-v2.6-pro"));
+    assert!(
+        !fallback_none
+            .iter()
+            .any(|m| m == "mimo-v2.6-pro-ultraspeed")
+    );
+    assert!(fallback_none.iter().any(|m| m == "office-llama"));
+
+    // 4. `build_agent_model_details` never emits unlabeled details for orphaned uninstalled routes.
+    let details = build_agent_model_details(
+        &leaked_live,
+        &[],
+        Some(&pm),
+        Some(&router),
+        None,
+        Some("pi"),
+    );
+    let detail_ids: Vec<&str> = details.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(
+        detail_ids,
+        vec!["deepseek/deepseek-v4.1-flash", "glm-5.4", "office-llama"]
+    );
+    assert_eq!(
+        details[0].provider_label.as_deref(),
+        Some("ZenMux Builder Plan")
+    );
+    assert_eq!(
+        details[1].provider_label.as_deref(),
+        Some("Zhipu GLM Coding Plan")
+    );
 }

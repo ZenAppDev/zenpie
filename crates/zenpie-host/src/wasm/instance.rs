@@ -52,6 +52,9 @@ pub enum CallError {
     /// 实例化失败。
     #[error("实例化失败：{0}")]
     Instantiate(String),
+    /// 调用方在返回前主动取消（如客户端断连）：丢弃半途实例但不计入插件陷阱。
+    #[error("调用方已取消")]
+    Cancelled,
 }
 
 impl CallError {
@@ -59,7 +62,7 @@ impl CallError {
     pub fn into_plugin_error(self) -> PluginError {
         let code = match self {
             CallError::Timeout => ErrorCode::Timeout,
-            CallError::Busy => ErrorCode::Refused,
+            CallError::Busy | CallError::Cancelled => ErrorCode::Refused,
             CallError::MissingExport(_) => ErrorCode::Unsupported,
             CallError::Trap(_) | CallError::Instantiate(_) => ErrorCode::Internal,
         };
@@ -227,9 +230,19 @@ impl Instance {
                             } else {
                                 opts.deadline
                             };
-                            let r = tokio::time::timeout_at(limit, run_op(&mut self.store, other))
-                                .await
-                                .map_err(|_| CallError::Timeout)??;
+                            let op_fut =
+                                tokio::time::timeout_at(limit, run_op(&mut self.store, other));
+                            let r = if !streaming && let Some(tx) = early.as_mut() {
+                                tokio::select! {
+                                    biased;
+                                    () = tx.closed() => {
+                                        return Err(CallError::Cancelled);
+                                    }
+                                    res = op_fut => res.map_err(|_| CallError::Timeout)??,
+                                }
+                            } else {
+                                op_fut.await.map_err(|_| CallError::Timeout)??
+                            };
                             last_progress = Instant::now();
                             vec![Val::I64(r)]
                         }
@@ -238,6 +251,9 @@ impl Instance {
                     rc = trap.resume(&mut self.store, &inputs, &mut out);
                 }
                 Ok(ResumableCall::OutOfFuel(more)) => {
+                    if !streaming && early.as_ref().is_some_and(oneshot::Sender::is_closed) {
+                        return Err(CallError::Cancelled);
+                    }
                     let now = Instant::now();
                     let expired = if streaming {
                         now.duration_since(last_progress) > opts.stream_idle_timeout
@@ -408,5 +424,70 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
             Ok(store.data_mut().put_json(&envelope))
         }
         Op::Return(_) => Err(CallError::Trap("return 不应进入异步操作".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Capabilities;
+    use crate::wasm::imports::build_linker;
+    use crate::wasm::services::HostServices;
+    use zenpie_abi::core::HOST_MODULE;
+
+    #[tokio::test]
+    async fn pre_streaming_call_aborts_immediately_when_early_receiver_drops() {
+        let wat_src = format!(
+            r#"(module
+                (import "{HOST_MODULE}" "sleep-ms" (func $sleep (param i32 i32) (result i64)))
+                (memory (export "{EXPORT_MEMORY}") 1)
+                (data (i32.const 64) "{{\"ms\":30000}}")
+                (func (export "{EXPORT_ALLOC}") (param i32 i32) (result i32)
+                    (i32.const 1024))
+                (func (export "{EXPORT_FREE}") (param i32 i32 i32))
+                (func (export "slow_op") (param i32 i32) (result i64)
+                    (drop (call $sleep (i32.const 64) (i32.const 12)))
+                    (i64.const 0))
+            )"#
+        );
+        let wasm_bytes = wat::parse_str(&wat_src).expect("valid wat");
+        let mut cfg = wasmi::Config::default();
+        cfg.consume_fuel(true);
+        let engine = Engine::new(&cfg);
+        let module = Module::new(&engine, &wasm_bytes).expect("module");
+        let linker = build_linker(&engine).expect("linker");
+        let env = Arc::new(PluginEnv {
+            plugin_id: "test-cancel".into(),
+            caps: Capabilities::default(),
+            is_provider: false,
+            is_mcp: false,
+            services: HostServices::default(),
+        });
+        let mut inst = Instance::new(&engine, &linker, &module, env, 4 * 1024 * 1024, 1_000_000)
+            .expect("instantiate");
+        let (early_tx, early_rx) = oneshot::channel();
+        let mut early = Some(early_tx);
+        let opts = CallOptions {
+            deadline: Instant::now() + Duration::from_secs(30),
+            fuel_slice: 1_000_000,
+            stream_idle_timeout: Duration::from_secs(30),
+        };
+        let dropper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drop(early_rx);
+        });
+        let started = std::time::Instant::now();
+        let res = inst.call("slow_op", b"{}", opts, &mut early).await;
+        dropper.await.expect("dropper");
+
+        assert!(
+            matches!(res, Err(CallError::Cancelled)),
+            "expected CallError::Cancelled, got {res:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "call must abort promptly on caller drop, elapsed={:?}",
+            started.elapsed()
+        );
     }
 }

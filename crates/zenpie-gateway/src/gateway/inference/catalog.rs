@@ -113,6 +113,9 @@ pub(super) fn is_unconfigured_provider_candidate(
 async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<LocalModelEntry> {
     let cfg = s.config();
     let active_plugins = active_provider_plugins(s);
+    let has_gateway_plugins = !s.plugin_infos().is_empty();
+    let mut live_provider_plugins = active_plugins.clone();
+    live_provider_plugins.extend(s.bus.active_multi(zenpie_host::Slot::Provider));
     let pm_snap = s.provider_models.snapshot_for_active_plugins(
         zenpie_x::now_unix_secs(),
         &cfg,
@@ -291,6 +294,12 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                             .cloned()
                             .unwrap_or_default()
                     };
+                    if has_gateway_plugins
+                        && !eff_plugin.is_empty()
+                        && !live_provider_plugins.contains(&eff_plugin)
+                    {
+                        continue;
+                    }
                     if !eff_plugin.is_empty()
                         && !provider.is_empty()
                         && !cfg.is_model_enabled(&eff_plugin, provider, up_model)

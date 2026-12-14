@@ -9,10 +9,10 @@ use zenpie_api::{
 };
 
 use super::log_parser::{ParsedLogLevel, parse_and_filter_log_tail};
+use super::mismatch::{trace_model_mismatch, trace_route_alias};
 use super::requests::{
     format_effort_label, format_tool_calls_badge, format_trace_agent, format_trace_protocol,
     format_trace_target_label, is_mcp_noise_trace, trace_cache_hit_pct, trace_has_tool_call,
-    trace_model_callout,
 };
 use super::trace_drawer::{format_drawer_reasoning_effort, format_translation_warning};
 use super::*;
@@ -240,10 +240,12 @@ fn telemetry_summary_and_trace_helpers_work_cleanly() {
     assert!((sum.output_tokens_per_sec.expect("tps") - 100.0).abs() < 1e-6);
 
     assert_eq!(
-        trace_model_callout(&rows[0]).as_deref(),
+        trace_route_alias(&rows[0]).as_deref(),
         Some("claude-sonnet-4-20250514")
     );
-    assert_eq!(trace_model_callout(&rows[1]), None);
+    assert_eq!(trace_model_mismatch(&rows[0]), None);
+    assert_eq!(trace_route_alias(&rows[1]), None);
+    assert_eq!(trace_model_mismatch(&rows[1]), None);
     assert_eq!(
         format_trace_protocol(&rows[0]).as_deref(),
         Some("OpenAI Chat → Anthropic Messages")

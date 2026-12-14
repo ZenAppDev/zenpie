@@ -1,6 +1,6 @@
 //! 本节点 `provider.*` 候选的 Wasm 调用执行、WebSearch 模拟循环、HTTP 400 强度自适应重试与响应转换。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderName, HeaderValue, StatusCode};
@@ -12,17 +12,19 @@ use zenpie_host::wasm::{Body, unwrap_result};
 use super::auth::pipeline_error_for;
 use super::catalog::plugin_error_pipeline;
 use super::dispatch::{CandidateStep, DispatchMeta, DispatchState};
-use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate};
+use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate_with_guard};
 use super::reasoning::{effort_clamp_put, parse_effort_refusal_accepted};
 use super::route_resolve::{
     OutcomeArgs, OutcomeSession, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
 };
+use super::telemetry::{ServedModelSlot, tap_upstream_served_model};
 use super::web_search;
 use crate::gateway::Shared;
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
 use crate::gateway::protocol::attach_warning_header;
 use crate::gateway::provider_models::clamp_effort;
 use crate::gateway::routing::should_break_affinity;
+use crate::gateway::trace::InFlightGuard;
 
 const MAX_TRANSIENT_RETRIES: usize = 2;
 
@@ -83,7 +85,15 @@ fn wrap_stream_with_failure_outcome(
     let sess_stream = outcome_session.clone();
     tokio::spawn(async move {
         let mut body = body;
-        while let Some(item) = body.next_chunk().await {
+        loop {
+            let item = tokio::select! {
+                biased;
+                () = tx.closed() => return,
+                next = body.next_chunk() => match next {
+                    Some(item) => item,
+                    None => return,
+                },
+            };
             match item {
                 Ok(chunk) => {
                     if tx.send(Ok(chunk)).await.is_err() {
@@ -120,8 +130,9 @@ pub(super) async fn dispatch_provider_candidate(
     state: &mut DispatchState<'_>,
     candidate: &RouteCandidate,
     has_next: bool,
+    guard: Option<&InFlightGuard>,
 ) -> CandidateStep {
-    let prepared = match prepare_provider_candidate(state, candidate).await {
+    let prepared = match prepare_provider_candidate_with_guard(state, candidate, guard).await {
         Ok(p) => p,
         Err(step) => return step,
     };
@@ -197,6 +208,8 @@ pub(super) async fn dispatch_provider_candidate(
         && let Some(inb_ws) = inbound_web_search.as_ref()
     {
         let t0 = Instant::now();
+        let target_telemetry_spec = s.protocol.telemetry_spec(s, &target_protocol).await;
+        let emulated_served_model: ServedModelSlot = Arc::new(Mutex::new(None));
         match web_search::execute_emulated_web_search(web_search::EmulateParams {
             shared: Arc::clone(s),
             plugin: Arc::clone(&plugin),
@@ -215,6 +228,8 @@ pub(super) async fn dispatch_provider_candidate(
             standin_tool_name,
             inbound_ws: inb_ws.clone(),
             round0_req_json,
+            target_telemetry_spec,
+            upstream_served_model: Arc::clone(&emulated_served_model),
         })
         .await
         {
@@ -261,6 +276,7 @@ pub(super) async fn dispatch_provider_candidate(
                         stream,
                         pricing: model_pricing.clone(),
                         context_window: effective_context_cap,
+                        upstream_served_model: Some(emulated_served_model),
                         ..DispatchMeta::default()
                     },
                 );
@@ -667,6 +683,9 @@ pub(super) async fn dispatch_provider_candidate(
             "is_error": status >= 400,
             "request_meta": req_meta,
         });
+        let target_telemetry_spec = s.protocol.telemetry_spec(s, &target_protocol).await;
+        let (upstream, upstream_served_model) =
+            tap_upstream_served_model(upstream, target_telemetry_spec);
         match s
             .protocol
             .translate_response(
@@ -745,6 +764,7 @@ pub(super) async fn dispatch_provider_candidate(
                         stream,
                         pricing: model_pricing.clone(),
                         context_window: effective_context_cap,
+                        upstream_served_model: Some(upstream_served_model),
                         ..DispatchMeta::default()
                     },
                 );

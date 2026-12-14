@@ -21,13 +21,15 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddMcpServerRequest, AddPoolKeyRequest, ApiError, ConfirmRequest,
-    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse, McpServerInfo,
-    McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
-    NetworkTestResultDto, NewKeyRequest, NewKeyResponse, PluginInfo, PluginUiDescribe, PoolStatus,
-    ProviderAuthorizeRequest, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolsResponse,
-    RefreshProviderModelsRequest, RequestTrace, RouterConfigDto, Status, UpdateMcpServerRequest,
-    UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse,
+    McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
+    McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo, McpServerTestResult,
+    ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, NetworkTestResultDto, NewKeyRequest,
+    NewKeyResponse, PluginInfo, PluginUiDescribe, PoolStatus, ProviderAuthorizeRequest,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderFinishRequest, ProviderModelsResponse,
+    ProviderQuotaResponse, ReflectedToolsResponse, RefreshProviderModelsRequest, RequestTrace,
+    RouterConfigDto, Status, UpdateMcpServerRequest, UpdatePoolKeyRequest,
+    UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
 };
 pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
 
@@ -490,6 +492,17 @@ impl AdminClient {
         self.post(paths::PROVIDERS_MODELS_REFRESH, req).await
     }
 
+    /// 按 SWR 策略静默保鲜供应商模型目录与模型能力目录（`POST /api/v1/providers/models/refresh?force=false`）。
+    ///
+    /// 缓存均新鲜或未配置任何供应商凭据时零上游请求。
+    pub async fn ensure_provider_models_fresh(
+        &self,
+        req: &RefreshProviderModelsRequest,
+    ) -> Result<ProviderModelsResponse, ClientError> {
+        let path = format!("{}?force=false", paths::PROVIDERS_MODELS_REFRESH);
+        self.post(&path, req).await
+    }
+
     /// 更新单个供应商的模型启用/停用选择（`PUT /api/v1/providers/models/selection`）。
     pub async fn put_provider_models_selection(
         &self,
@@ -628,6 +641,30 @@ impl AdminClient {
     /// 测试已接入远程 MCP 服务的连通性与可用工具数。
     pub async fn test_mcp_server(&self, id: &str) -> Result<McpServerTestResult, ClientError> {
         self.post(&paths::mcp_server_test(id), &json!({})).await
+    }
+
+    /// MCP OAuth 2.1 授权登录第一步（发现、DCR 并返回 PKCE 授权链接或待审批外部域名）。
+    pub async fn mcp_oauth_authorize(
+        &self,
+        id: &str,
+        req: &McpOAuthAuthorizeRequest,
+    ) -> Result<McpOAuthAuthorizeResponse, ClientError> {
+        self.post(&paths::mcp_server_oauth_authorize(id), req).await
+    }
+
+    /// MCP OAuth 2.1 授权登录第二步（提交浏览器回调链接换取令牌并加密存入 KeyPool）。
+    pub async fn mcp_oauth_finish(
+        &self,
+        id: &str,
+        req: &McpOAuthFinishRequest,
+    ) -> Result<McpOAuthFinishResponse, ClientError> {
+        self.post(&paths::mcp_server_oauth_finish(id), req).await
+    }
+
+    /// 退出远程 MCP 服务的 OAuth 登录态（清除加密令牌池，保留静态 OAuth App 配置）。
+    pub async fn mcp_oauth_logout(&self, id: &str) -> Result<McpOAuthLogoutResponse, ClientError> {
+        self.post(&paths::mcp_server_oauth_logout(id), &json!({}))
+            .await
     }
 
     /// 修改 KeyPool 负载均衡策略（`random` / `round_robin` / `failover`）。

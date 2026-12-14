@@ -618,3 +618,276 @@ fn navigating_to_usage_or_overview_uses_60s_quota_cache() {
         "stale (>=60s) quota cache must trigger EnsureProviderQuotasFresh, got {stale_cmds:?}"
     );
 }
+
+#[core::prelude::v1::test]
+fn opening_models_agents_or_provider_tools_views_triggers_swr_models_fresh() {
+    use std::collections::BTreeMap;
+
+    use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
+    use crate::session::Command;
+    use crate::shell::CapabilityPlugin;
+    use crate::tokens::ThemeMode;
+    use zenpie_decl::PageLayout;
+
+    let mut shell = ShellView::new(PageId::Overview, ThemeMode::Light, false);
+    shell.capabilities = vec![
+        CapabilityPlugin {
+            plugin_id: "catalog-tools".into(),
+            label: "Model Catalog".into(),
+            slot: "tools".into(),
+            layout: PageLayout::GridCards,
+        },
+        CapabilityPlugin {
+            plugin_id: "mcp-extra".into(),
+            label: "MCP Extra".into(),
+            slot: "mcp".into(),
+            layout: PageLayout::MasterDetail,
+        },
+    ];
+    let (mut live, mut rx) = LiveMatrix::new_for_test();
+    let make_row = |id: &str, slot: &str, active: bool, enabled: bool| InstalledPluginRow {
+        id: id.into(),
+        name: id.into(),
+        version: "1.0.0".into(),
+        kind: "wasm".into(),
+        slots: vec![slot.into()],
+        host: PluginHost::Gateway,
+        source: "official".into(),
+        enabled,
+        active,
+        state_label: if active { "已激活" } else { "未启用" }.into(),
+        sha256: None,
+        update: None,
+        can_rollback: false,
+        pinned: false,
+        pending_reasons: Vec::new(),
+        capabilities: serde_json::Value::Null,
+    };
+    live.local_plugins = Some(LocalPluginsSnapshot {
+        installed: vec![
+            make_row("catalog-tools", "tools", true, true),
+            make_row("provider-demo", "provider", true, true),
+            make_row("tools-disabled", "tools", false, false),
+            make_row("observer-demo", "observer", true, true),
+        ],
+        exclusive_slots: Vec::new(),
+        update_count: 0,
+        diagnostics: BTreeMap::new(),
+        descriptions: BTreeMap::new(),
+        icons: BTreeMap::new(),
+    });
+    shell.live = Some(live);
+
+    for page in [
+        PageId::Providers,
+        PageId::Routing,
+        PageId::Agents,
+        PageId::Capability("catalog-tools".into()),
+    ] {
+        shell.navigate_to(page.clone());
+        let cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Command::EnsureProviderModelsFresh)),
+            "entering {page:?} should dispatch EnsureProviderModelsFresh, got {cmds:?}"
+        );
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, Command::RefreshProviderModels { .. })),
+            "entering {page:?} must never dispatch manual force RefreshProviderModels"
+        );
+    }
+
+    for page in [PageId::Logs, PageId::Capability("mcp-extra".into())] {
+        shell.navigate_to(page.clone());
+        let cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, Command::EnsureProviderModelsFresh)),
+            "entering unrelated {page:?} should not dispatch EnsureProviderModelsFresh, got {cmds:?}"
+        );
+    }
+
+    for pid in ["catalog-tools", "provider-demo"] {
+        shell.open_plugin_inspector(pid.into());
+        let cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Command::EnsureProviderModelsFresh)),
+            "opening inspector for active {pid} should dispatch EnsureProviderModelsFresh, got {cmds:?}"
+        );
+    }
+
+    for pid in ["tools-disabled", "observer-demo"] {
+        shell.open_plugin_inspector(pid.into());
+        let cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, Command::EnsureProviderModelsFresh)),
+            "opening inspector for {pid} should not dispatch EnsureProviderModelsFresh, got {cmds:?}"
+        );
+    }
+}
+
+#[core::prelude::v1::test]
+fn live_usage_state_reconciles_inflight_prevents_resurrection_and_filters_mcp_noise() {
+    use zenpie_api::{FlowMetricsDto, InFlightRequest, RequestPhase};
+
+    use crate::federation::TraceRow;
+    use crate::session::{Update, WorkspaceTarget};
+    use crate::tokens::ThemeMode;
+
+    let mut shell = ShellView::new(PageId::Overview, ThemeMode::Light, false);
+    let (live, _rx) = LiveMatrix::new_for_test();
+    shell.live = Some(live);
+
+    // 1. Routing -> Thinking upgrades metadata and refuses regression back to Routing or provider=None.
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "req_1".into(),
+        kind: "inference".into(),
+        agent: Some("demo-agent".into()),
+        provider: None,
+        model: Some("model-v4".into()),
+        phase: RequestPhase::Routing,
+        started_at_ms: 1_000,
+        phase_since_ms: 1_000,
+        ..InFlightRequest::default()
+    }));
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "req_1".into(),
+        kind: "inference".into(),
+        agent: Some("demo-agent".into()),
+        provider: Some("opendesign".into()),
+        model: Some("model-v4".into()),
+        phase: RequestPhase::Thinking,
+        started_at_ms: 1_000,
+        phase_since_ms: 1_200,
+        ..InFlightRequest::default()
+    }));
+    shell.apply_session_update(Update::InFlightSnapshot(vec![InFlightRequest {
+        request_id: "req_1".into(),
+        kind: "inference".into(),
+        agent: None,
+        provider: None,
+        model: None,
+        phase: RequestPhase::Routing,
+        started_at_ms: 1_000,
+        phase_since_ms: 1_000,
+        ..InFlightRequest::default()
+    }]));
+    {
+        let usage = &shell.live.as_ref().expect("live").usage;
+        assert_eq!(usage.inflight.len(), 1);
+        assert_eq!(usage.inflight[0].phase, RequestPhase::Thinking);
+        assert_eq!(usage.inflight[0].provider.as_deref(), Some("opendesign"));
+        assert_eq!(usage.inflight[0].agent.as_deref(), Some("demo-agent"));
+    }
+
+    // 2. Terminal event removes flight, preserves metadata, and blocks stale snapshot / late SSE resurrection.
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "req_1".into(),
+        kind: "inference".into(),
+        phase: RequestPhase::Completed,
+        ..InFlightRequest::default()
+    }));
+    shell.apply_session_update(Update::InFlightSnapshot(vec![InFlightRequest {
+        request_id: "req_1".into(),
+        kind: "inference".into(),
+        provider: Some("opendesign".into()),
+        phase: RequestPhase::Thinking,
+        ..InFlightRequest::default()
+    }]));
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "req_1".into(),
+        kind: "inference".into(),
+        provider: Some("opendesign".into()),
+        phase: RequestPhase::Answering,
+        ..InFlightRequest::default()
+    }));
+    {
+        let usage = &shell.live.as_ref().expect("live").usage;
+        assert!(usage.inflight.is_empty());
+        assert_eq!(usage.recent_terminal.len(), 1);
+        assert_eq!(
+            usage.recent_terminal[0].req.provider.as_deref(),
+            Some("opendesign")
+        );
+    }
+
+    // 3. MCP noise is ignored, while a real MCP tool call is tracked and cleanly removed even by a bare terminal event.
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "mcp_noise".into(),
+        kind: "mcp".into(),
+        provider: Some("mcp".into()),
+        model: Some("tool:hub::zenpie_find_tools".into()),
+        phase: RequestPhase::ToolCalling,
+        ..InFlightRequest::default()
+    }));
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "mcp_real".into(),
+        kind: "mcp".into(),
+        agent: Some("demo-agent".into()),
+        provider: Some("mcp".into()),
+        model: Some("tool:mcp-search::web_search".into()),
+        active_tool: Some("tool:mcp-search::web_search".into()),
+        phase: RequestPhase::ToolCalling,
+        ..InFlightRequest::default()
+    }));
+    assert_eq!(shell.live.as_ref().expect("live").usage.inflight.len(), 1);
+    assert_eq!(
+        shell.live.as_ref().expect("live").usage.inflight[0].request_id,
+        "mcp_real"
+    );
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "mcp_real".into(),
+        kind: "mcp".into(),
+        phase: RequestPhase::Completed,
+        ..InFlightRequest::default()
+    }));
+    assert!(shell.live.as_ref().expect("live").usage.inflight.is_empty());
+
+    // 4. `Update::Traces` prunes any active flight whose request_id already landed in history.
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "req_missed_done".into(),
+        kind: "inference".into(),
+        provider: Some("opendesign".into()),
+        phase: RequestPhase::Routing,
+        ..InFlightRequest::default()
+    }));
+    shell.apply_session_update(Update::Traces(vec![TraceRow {
+        request_id: "req_missed_done".into(),
+        status: 200,
+        ..TraceRow::default()
+    }]));
+    assert!(shell.live.as_ref().expect("live").usage.inflight.is_empty());
+
+    // 5. SSE disconnect and workspace switch both clear in-flight state.
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "req_disconnect".into(),
+        kind: "inference".into(),
+        phase: RequestPhase::Routing,
+        ..InFlightRequest::default()
+    }));
+    shell.apply_session_update(Update::SseConnected(false));
+    assert!(shell.live.as_ref().expect("live").usage.inflight.is_empty());
+
+    shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
+        request_id: "req_ws".into(),
+        kind: "inference".into(),
+        phase: RequestPhase::Thinking,
+        ..InFlightRequest::default()
+    }));
+    shell.live.as_mut().expect("live").usage.flow_metrics = Some(FlowMetricsDto::default());
+    shell.apply_session_update(Update::WorkspaceState {
+        active: WorkspaceTarget::Remote("remote-1".into()),
+        local_inference_url: String::new(),
+        servers: Vec::new(),
+    });
+    let usage = &shell.live.as_ref().expect("live").usage;
+    assert!(usage.inflight.is_empty());
+    assert!(usage.recent_terminal.is_empty());
+    assert!(usage.flow_metrics.is_none());
+}

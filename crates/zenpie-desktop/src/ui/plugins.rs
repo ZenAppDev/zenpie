@@ -225,14 +225,29 @@ enum Row1Action {
 }
 
 impl ShellView {
-    /// 打开指定已安装插件的 `520px` 右侧滑出详情抽屉，并统一触发声明式界面与密钥池刷新。
+    /// 打开指定已安装插件的 `520px` 右侧滑出详情抽屉，并统一触发声明式界面与密钥池刷新；
+    /// 若该插件为活跃的 `provider` 或 `tools` 槽位插件，同时触发节流的模型目录 SWR 保鲜检查。
     pub fn open_plugin_inspector(&mut self, plugin_id: String) {
         self.clear_plugin_sources_drawer();
         self.inspected_plugin_id = Some(plugin_id.clone());
-        if let Some(live) = &self.live
-            && !live.plugin_ui_loading.contains(&plugin_id)
-        {
-            let _ = live.tx.send(Command::LoadPluginUi(plugin_id));
+        if let Some(live) = &self.live {
+            if !live.plugin_ui_loading.contains(&plugin_id) {
+                let _ = live.tx.send(Command::LoadPluginUi(plugin_id.clone()));
+            }
+            let is_model_or_tools = live.local_plugins.as_ref().is_some_and(|local| {
+                local.installed.iter().any(|row| {
+                    row.id == plugin_id
+                        && row.active
+                        && row.enabled
+                        && row
+                            .slots
+                            .iter()
+                            .any(|slot| slot == "provider" || slot == "tools")
+                })
+            });
+            if is_model_or_tools {
+                let _ = live.tx.send(Command::EnsureProviderModelsFresh);
+            }
         }
     }
 

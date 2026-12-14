@@ -20,7 +20,9 @@ use super::routes_sync::{
 
 /// 模型目录缓存的 Fresh TTL（30 分钟）。
 pub(crate) const PROVIDER_MODELS_TTL_SECS: u64 = 30 * 60;
-/// 后台自动刷新检查周期（5 分钟扫描一次，首次扫描在启动满一个周期后执行，只对过期且已绑 Key 的供应商发请求）。
+/// 后台自动刷新首次启动延迟（避开冷启动首帧后尽快检查缺失、过期或插件版本变更的已绑 Key 供应商）。
+pub(crate) const AUTO_REFRESH_INITIAL_DELAY: Duration = Duration::from_secs(3);
+/// 后台自动刷新检查周期（5 分钟扫描一次，只对过期或版本变更且已绑 Key 的供应商发请求）。
 pub(crate) const AUTO_REFRESH_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// 单个插件 `provider.list-providers` 超时预算。
 pub(super) const PROVIDER_LIST_BUDGET: Duration = Duration::from_secs(10);
@@ -61,6 +63,23 @@ struct CacheFile {
     updated_at: u64,
     #[serde(default)]
     entries: Vec<ProviderModelsEntry>,
+    /// 各 `(plugin_id, provider_id)` 上次成功拉取时的 provider 插件版本（键为 `"{plugin_id}/{provider_id}"`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    entry_plugin_versions: BTreeMap<String, String>,
+    /// 上次参与批量富化的活跃 `model-catalog` 工具插件 `(plugin_id, version)`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_plugin: Option<(String, String)>,
+}
+
+#[derive(Debug, Default)]
+struct StoreState {
+    entries: BTreeMap<(String, String), ProviderModelsEntry>,
+    entry_plugin_versions: BTreeMap<String, String>,
+    catalog_plugin: Option<(String, String)>,
+}
+
+fn entry_version_key(plugin_id: &str, provider_id: &str) -> String {
+    format!("{plugin_id}/{provider_id}")
 }
 
 pub(super) type RawModelsFetchResult = (
@@ -73,7 +92,7 @@ pub(super) type RawModelsFetchResult = (
 pub(crate) struct ProviderModelsStore {
     cache_path: PathBuf,
     ttl_secs: u64,
-    entries: Mutex<BTreeMap<(String, String), ProviderModelsEntry>>,
+    state: Mutex<StoreState>,
     snapshot_cache: ArcSwap<BTreeMap<(String, String), ProviderModelsEntry>>,
     pub(super) flights: SingleFlight<RawModelsFetchResult>,
     pub(super) catalog_refresh_flight: SingleFlight<()>,
@@ -107,6 +126,8 @@ impl ProviderModelsStore {
     pub(crate) fn open_with_ttl(cache_dir: &Path, ttl_secs: u64) -> Self {
         let cache_path = cache_dir.join(CACHE_FILENAME);
         let mut entries = BTreeMap::new();
+        let mut entry_plugin_versions = BTreeMap::new();
+        let mut catalog_plugin = None;
         if let Ok(raw) = std::fs::read(&cache_path)
             && let Ok(parsed) = serde_json::from_slice::<CacheFile>(&raw)
             && parsed.schema_version == CACHE_SCHEMA_VERSION
@@ -117,26 +138,52 @@ impl ProviderModelsStore {
                     entries.insert((entry.plugin_id.clone(), entry.provider_id.clone()), entry);
                 }
             }
+            for (k, v) in parsed.entry_plugin_versions {
+                if !k.is_empty() && !v.is_empty() {
+                    entry_plugin_versions.insert(k, v);
+                }
+            }
+            catalog_plugin = parsed
+                .catalog_plugin
+                .filter(|(pid, ver)| !pid.is_empty() && !ver.is_empty());
         }
         let snapshot_cache = ArcSwap::from_pointee(entries.clone());
         Self {
             cache_path,
             ttl_secs,
-            entries: Mutex::new(entries),
+            state: Mutex::new(StoreState {
+                entries,
+                entry_plugin_versions,
+                catalog_plugin,
+            }),
             snapshot_cache,
             flights: SingleFlight::default(),
             catalog_refresh_flight: SingleFlight::default(),
         }
     }
 
-    fn lock_entries(
-        &self,
-    ) -> std::sync::MutexGuard<'_, BTreeMap<(String, String), ProviderModelsEntry>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, StoreState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn publish_snapshot(&self, entries: &BTreeMap<(String, String), ProviderModelsEntry>) {
         self.snapshot_cache.store(Arc::new(entries.clone()));
+    }
+
+    fn build_cache_file(state: &StoreState, now: u64) -> CacheFile {
+        CacheFile {
+            schema_version: CACHE_SCHEMA_VERSION,
+            updated_at: now,
+            entries: state.entries.values().cloned().collect(),
+            entry_plugin_versions: state.entry_plugin_versions.clone(),
+            catalog_plugin: state.catalog_plugin.clone(),
+        }
+    }
+
+    fn write_cache_file(&self, snapshot: &CacheFile) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(snapshot) {
+            let _ = zenpie_x::atomic_write(&self.cache_path, &bytes);
+        }
     }
 
     /// 无锁零阻塞读取当前内存缓存快照，实时计算 `stale` 标记（模型规范化已在写路径完成）。
@@ -183,6 +230,24 @@ impl ProviderModelsStore {
             .is_some_and(|e| !e.models.is_empty())
     }
 
+    /// 判断本次拉取的模型列表中是否包含缓存里尚未出现的新模型 ID（含首次发现该供应商）。
+    pub(super) fn has_new_model_ids(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        models: &[ProviderModelItem],
+    ) -> bool {
+        if models.is_empty() {
+            return false;
+        }
+        let entries = self.snapshot_cache.load();
+        let Some(prev) = entries.get(&(plugin_id.to_string(), provider_id.to_string())) else {
+            return true;
+        };
+        let prev_ids: BTreeSet<&str> = prev.models.iter().map(|m| m.id.as_str()).collect();
+        models.iter().any(|m| !prev_ids.contains(m.id.as_str()))
+    }
+
     /// 提取需重新通过目录插件富化的活跃缓存条目（排除本次刚重新拉取的键）。
     pub(super) fn cached_entries_for_enrichment(
         &self,
@@ -202,19 +267,22 @@ impl ProviderModelsStore {
     }
 
     /// 将经目录插件批量富化后的模型列表回写缓存并落盘。
+    ///
+    /// 返回实际发生模型元数据变更的条目列表 `(plugin_id, provider_id, count, fetched_at)`，
+    /// 供调用方精准发射 `provider.models_updated` SSE 事件。
     pub(super) fn apply_enriched_entries(
         &self,
         updated: Vec<(String, String, Vec<ProviderModelItem>)>,
         now: u64,
-    ) {
+    ) -> Vec<(String, String, usize, u64)> {
         if updated.is_empty() {
-            return;
+            return Vec::new();
         }
-        let changed = {
-            let mut entries = self.lock_entries();
-            let mut any_changed = false;
+        let (changed_entries, snapshot) = {
+            let mut state = self.lock_state();
+            let mut changed_entries = Vec::new();
             for (plugin_id, provider_id, models) in updated {
-                if let Some(entry) = entries.get_mut(&(plugin_id, provider_id)) {
+                if let Some(entry) = state.entries.get_mut(&(plugin_id, provider_id)) {
                     let mut next = models;
                     let entry_protocols = entry.protocols.clone();
                     for m in &mut next {
@@ -223,18 +291,27 @@ impl ProviderModelsStore {
                     if entry.models != next {
                         entry.enabled_count = next.iter().filter(|m| m.enabled).count();
                         entry.models = next;
-                        any_changed = true;
+                        changed_entries.push((
+                            entry.plugin_id.clone(),
+                            entry.provider_id.clone(),
+                            entry.models.len(),
+                            entry.fetched_at,
+                        ));
                     }
                 }
             }
-            if any_changed {
-                self.publish_snapshot(&entries);
-            }
-            any_changed
+            let snapshot = if !changed_entries.is_empty() {
+                self.publish_snapshot(&state.entries);
+                Some(Self::build_cache_file(&state, now))
+            } else {
+                None
+            };
+            (changed_entries, snapshot)
         };
-        if changed {
-            self.persist(now);
+        if let Some(snapshot) = snapshot {
+            self.write_cache_file(&snapshot);
         }
+        changed_entries
     }
 
     /// 按 `provider_id` 反查所属 `plugin_id`（用于兼容缺省 `plugin` 字段的旧路由候选）。
@@ -338,65 +415,162 @@ impl ProviderModelsStore {
             || entry.status == ProviderModelFetchStatus::Error
     }
 
-    /// 清理已卸载或已停用插件的陈旧缓存条目。
-    pub(crate) fn retain_plugins(&self, active_plugins: &BTreeSet<String>) {
-        let changed = {
-            let mut entries = self.lock_entries();
-            let before = entries.len();
-            entries.retain(|(plugin_id, _), _| active_plugins.contains(plugin_id));
-            let changed = entries.len() != before;
-            if changed {
-                self.publish_snapshot(&entries);
-            }
-            changed
-        };
-        if changed {
-            self.persist(now_unix_secs());
+    /// 判断某供应商条目是否已过期，或所属 `provider` 插件已升级到不同于上次拉取的版本。
+    ///
+    /// - 对尚未记录过版本的遗留缓存文件（`prev_ver == None`）保持向后兼容，仅按 Fresh TTL 判定；
+    /// - 仅当已记录版本与当前活跃版本明确不一致时，才提前判为陈旧并触发后台自动刷新。
+    pub(crate) fn is_stale_for_version(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        now: u64,
+        current_plugin_version: Option<&str>,
+    ) -> bool {
+        if self.is_stale(plugin_id, provider_id, now) {
+            return true;
         }
+        let Some(cur_ver) = current_plugin_version
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return false;
+        };
+        let state = self.lock_state();
+        state
+            .entry_plugin_versions
+            .get(&entry_version_key(plugin_id, provider_id))
+            .is_some_and(|prev_ver| prev_ver != cur_ver)
+    }
+
+    /// 判断当前活跃的 `model-catalog` 工具插件（ID 或版本）是否相对上次富化发生变化。
+    pub(crate) fn catalog_plugin_changed(&self, plugin_id: &str, version: &str) -> bool {
+        let pid = plugin_id.trim();
+        let ver = version.trim();
+        if pid.is_empty() || ver.is_empty() {
+            return false;
+        }
+        let state = self.lock_state();
+        state
+            .catalog_plugin
+            .as_ref()
+            .is_none_or(|(prev_id, prev_ver)| prev_id != pid || prev_ver != ver)
+    }
+
+    /// 记录最近一次完成批量富化的活跃 `model-catalog` 工具插件版本（仅变更时落盘）。
+    pub(crate) fn record_catalog_plugin(&self, plugin_id: &str, version: &str, now: u64) {
+        let pid = plugin_id.trim();
+        let ver = version.trim();
+        if pid.is_empty() || ver.is_empty() {
+            return;
+        }
+        let next = Some((pid.to_string(), ver.to_string()));
+        let snapshot = {
+            let mut state = self.lock_state();
+            if state.catalog_plugin == next {
+                return;
+            }
+            state.catalog_plugin = next;
+            Self::build_cache_file(&state, now)
+        };
+        self.write_cache_file(&snapshot);
+    }
+
+    /// 清理已卸载或已停用插件的陈旧缓存条目，返回被驱逐的 `(plugin_id, provider_id)` 列表。
+    pub(crate) fn retain_plugins(
+        &self,
+        active_plugins: &BTreeSet<String>,
+    ) -> Vec<(String, String)> {
+        let (evicted, snapshot) = {
+            let mut state = self.lock_state();
+            let before_versions = state.entry_plugin_versions.len();
+            let mut evicted = Vec::new();
+            state.entries.retain(|(plugin_id, provider_id), _| {
+                let keep = active_plugins.contains(plugin_id);
+                if !keep {
+                    evicted.push((plugin_id.clone(), provider_id.clone()));
+                }
+                keep
+            });
+            state.entry_plugin_versions.retain(|key, _| {
+                key.split_once('/')
+                    .is_some_and(|(plugin_id, _)| active_plugins.contains(plugin_id))
+            });
+            let entries_changed = !evicted.is_empty();
+            let versions_changed = state.entry_plugin_versions.len() != before_versions;
+            if entries_changed {
+                self.publish_snapshot(&state.entries);
+            }
+            let snapshot = (entries_changed || versions_changed)
+                .then(|| Self::build_cache_file(&state, now_unix_secs()));
+            (evicted, snapshot)
+        };
+        if let Some(snapshot) = snapshot {
+            self.write_cache_file(&snapshot);
+        }
+        evicted
     }
 
     /// 移除指定 `(plugin_id, provider_id)` 的陈旧缓存条目（例如该供应商已清空 KeyPool）。
     pub(crate) fn remove_entry(&self, plugin_id: &str, provider_id: &str) -> bool {
-        let changed = {
-            let mut entries = self.lock_entries();
-            let changed = entries
+        let (changed, snapshot) = {
+            let mut state = self.lock_state();
+            let changed = state
+                .entries
                 .remove(&(plugin_id.to_string(), provider_id.to_string()))
                 .is_some();
+            let version_removed = state
+                .entry_plugin_versions
+                .remove(&entry_version_key(plugin_id, provider_id))
+                .is_some();
             if changed {
-                self.publish_snapshot(&entries);
+                self.publish_snapshot(&state.entries);
             }
-            changed
+            let snapshot = (changed || version_removed)
+                .then(|| Self::build_cache_file(&state, now_unix_secs()));
+            (changed, snapshot)
         };
-        if changed {
-            self.persist(now_unix_secs());
+        if let Some(snapshot) = snapshot {
+            self.write_cache_file(&snapshot);
         }
         changed
     }
 
     /// 移除绑定指定 `(plugin_id, pool)` 的全部缓存条目（KeyPool 清空时调用，避免未配置供应商残留模型）。
     pub(crate) fn remove_pool(&self, plugin_id: &str, pool: &str) -> usize {
-        let removed = {
-            let mut entries = self.lock_entries();
-            let before = entries.len();
-            entries.retain(|_, entry| {
-                !(entry.plugin_id == plugin_id
-                    && (effective_entry_pool(entry) == pool || entry.provider_id == pool))
+        let (removed, snapshot) = {
+            let mut state = self.lock_state();
+            let before = state.entries.len();
+            let mut removed_keys = Vec::new();
+            state.entries.retain(|(pid, prov), entry| {
+                let drop = entry.plugin_id == plugin_id
+                    && (effective_entry_pool(entry) == pool || entry.provider_id == pool);
+                if drop {
+                    removed_keys.push(entry_version_key(pid, prov));
+                }
+                !drop
             });
-            let removed = before.saturating_sub(entries.len());
-            if removed > 0 {
-                self.publish_snapshot(&entries);
+            for key in removed_keys {
+                state.entry_plugin_versions.remove(&key);
             }
-            removed
+            let removed = before.saturating_sub(state.entries.len());
+            let snapshot = if removed > 0 {
+                self.publish_snapshot(&state.entries);
+                Some(Self::build_cache_file(&state, now_unix_secs()))
+            } else {
+                None
+            };
+            (removed, snapshot)
         };
-        if removed > 0 {
-            self.persist(now_unix_secs());
+        if let Some(snapshot) = snapshot {
+            self.write_cache_file(&snapshot);
         }
         removed
     }
 
     /// 写入一次拉取结果（失败时保留最近一次成功目录，计算 `added`/`removed` 差异并原子落盘）。
     ///
-    /// 返回 `(最新条目, 模型集合是否发生变化)`。
+    /// 返回 `(最新条目, 模型列表或元数据是否发生变化)`。
+    #[cfg(test)]
     pub(crate) fn record_result(
         &self,
         meta: ProviderMeta<'_>,
@@ -404,11 +578,23 @@ impl ProviderModelsStore {
         latency_ms: u64,
         now: u64,
     ) -> (ProviderModelsEntry, bool) {
+        self.record_result_with_version(meta, None, outcome, latency_ms, now)
+    }
+
+    /// 写入一次拉取结果并可选记录当前 `provider` 插件版本号（成功时更新版本基线，失败时保持原版本基线）。
+    pub(crate) fn record_result_with_version(
+        &self,
+        meta: ProviderMeta<'_>,
+        plugin_version: Option<&str>,
+        outcome: Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
+        latency_ms: u64,
+        now: u64,
+    ) -> (ProviderModelsEntry, bool) {
         let key = (meta.plugin_id.to_string(), meta.provider_id.to_string());
-        let (entry, changed) = {
-            let mut entries = self.lock_entries();
-            let prev = entries.get(&key).cloned();
-            let (mut entry, changed) = match outcome {
+        let (entry, changed, snapshot) = {
+            let mut state = self.lock_state();
+            let prev = state.entries.get(&key).cloned();
+            let (mut entry, changed, succeeded) = match outcome {
                 Ok(mut models) => {
                     for m in &mut models {
                         sanitize_item_schema(m, meta.protocols);
@@ -421,9 +607,9 @@ impl ProviderModelsStore {
                         });
                     let changed = !added.is_empty()
                         || !removed.is_empty()
-                        || prev
-                            .as_ref()
-                            .is_none_or(|p| p.status != ProviderModelFetchStatus::Ok);
+                        || prev.as_ref().is_none_or(|p| {
+                            p.status != ProviderModelFetchStatus::Ok || p.models != models
+                        });
                     let enabled_count = models.iter().filter(|m| m.enabled).count();
                     (
                         ProviderModelsEntry {
@@ -445,6 +631,7 @@ impl ProviderModelsStore {
                             preferred_protocol: None,
                         },
                         changed,
+                        true,
                     )
                 }
                 Err((status, message)) => {
@@ -475,27 +662,24 @@ impl ProviderModelsStore {
                             preferred_protocol: None,
                         },
                         false,
+                        false,
                     )
                 }
             };
             sanitize_entry(&mut entry);
-            entries.insert(key, entry.clone());
-            self.publish_snapshot(&entries);
-            (entry, changed)
+            state.entries.insert(key, entry.clone());
+            if succeeded && let Some(ver) = plugin_version.map(str::trim).filter(|v| !v.is_empty())
+            {
+                state.entry_plugin_versions.insert(
+                    entry_version_key(meta.plugin_id, meta.provider_id),
+                    ver.to_string(),
+                );
+            }
+            self.publish_snapshot(&state.entries);
+            let snapshot = Self::build_cache_file(&state, now);
+            (entry, changed, snapshot)
         };
-        self.persist(now);
+        self.write_cache_file(&snapshot);
         (entry, changed)
-    }
-
-    fn persist(&self, now: u64) {
-        let entries = self.snapshot_cache.load();
-        let snapshot = CacheFile {
-            schema_version: CACHE_SCHEMA_VERSION,
-            updated_at: now,
-            entries: entries.values().cloned().collect(),
-        };
-        if let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) {
-            let _ = zenpie_x::atomic_write(&self.cache_path, &bytes);
-        }
     }
 }

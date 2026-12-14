@@ -539,6 +539,7 @@ async fn confirm(
                 plan: &plan,
                 header_slots: &header_slots,
                 env_slots: &[],
+                oauth_secret_slot: None,
                 validated_host: Some(host),
             },
         )
@@ -556,7 +557,11 @@ async fn confirm(
         invoke_mcp_ui_action(
             &s,
             &plugin_id,
-            json!({"action": "test-server", "server_id": id}),
+            json!({
+                "action": "test-server",
+                "server_id": id,
+                "now_unix_secs": s.now_ms() / 1000,
+            }),
             Duration::from_secs(10),
         )
         .await

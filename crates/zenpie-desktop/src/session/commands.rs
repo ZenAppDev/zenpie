@@ -1,6 +1,6 @@
 //! 会话命令分发器（上半部）：远程工作区切换/配对、Hub 请求、能力分配与插件生命周期管理。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,10 @@ use super::agent_autosync::{
     AutoResyncContext, AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents,
 };
 use super::commands_ops::dispatch_ops_command;
-use super::plugin_sync::{push_plugins_local, spawn_catalog_sync, spawn_safe_plugin_updates};
+use super::plugin_sync::{
+    push_plugins_local, spawn_catalog_sync, spawn_ensure_provider_models_fresh,
+    spawn_safe_plugin_updates,
+};
 use super::plugin_ui::{spawn_invoke_plugin_action, spawn_load_plugin_ui};
 use super::quota_cache::{mark_quota_fetched, spawn_quota_refresh};
 use super::remote::{
@@ -32,28 +35,39 @@ pub(super) enum CommandFlow {
     Break,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProviderInstallAction {
-    NotProvider,
-    AlreadyEnabled,
-    NeedsEnable,
-}
-
-/// 纯函数：判断刚安装的插件是否为 `provider` 槽位插件以及是否需要自动启用。
-pub(super) fn classify_installed_provider(
+/// 纯函数：根据发生安装、启用、更新、回退或重载的插件列表，决定应刷新的模型目录范围 `(plugin_id, provider_id)`。
+///
+/// - 未启用或未激活（如仅安装、停用、待确认或加载失败）的插件不触发刷新；
+/// - 涉及任意活跃 `tools` 槽位插件（例如模型目录富化插件）或同时涉及多个活跃 `provider` 插件时，
+///   刷新全部已配置供应商（`(None, None)`），以便全量重新富化缓存条目；
+/// - 仅涉及单个活跃 `provider` 插件时，精确刷新该 `plugin_id`（`(Some(plugin_id), None)`）。
+pub(super) fn plugin_model_refresh_target(
     local: &LocalPluginsSnapshot,
-    plugin_id: &str,
-) -> ProviderInstallAction {
-    let Some(row) = local.installed.iter().find(|r| r.id == plugin_id) else {
-        return ProviderInstallAction::NotProvider;
-    };
-    if !row.slots.iter().any(|s| s == "provider") {
-        return ProviderInstallAction::NotProvider;
+    changed_plugin_ids: &[&str],
+) -> Option<(Option<String>, Option<String>)> {
+    let mut has_tools = false;
+    let mut provider_ids: BTreeSet<&str> = BTreeSet::new();
+    for id in changed_plugin_ids {
+        let Some(row) = local.installed.iter().find(|r| r.id == *id) else {
+            continue;
+        };
+        if !row.active || !row.enabled {
+            continue;
+        }
+        if row.slots.iter().any(|s| s == "tools") {
+            has_tools = true;
+        }
+        if row.slots.iter().any(|s| s == "provider") {
+            provider_ids.insert(row.id.as_str());
+        }
     }
-    if row.active && row.enabled {
-        ProviderInstallAction::AlreadyEnabled
+    if has_tools || provider_ids.len() > 1 {
+        Some((None, None))
     } else {
-        ProviderInstallAction::NeedsEnable
+        provider_ids
+            .into_iter()
+            .next()
+            .map(|pid| (Some(pid.to_string()), None))
     }
 }
 
@@ -117,17 +131,17 @@ pub(super) fn hub_model_refresh_target(
     None
 }
 
-struct PostProviderRefreshSpec {
-    admin: crate::client::AdminClient,
-    active_host: Option<Arc<zenpie_agent::LocalHost>>,
-    data_dir: std::path::PathBuf,
-    tx: UnboundedSender<Update>,
-    plugin_id: Option<String>,
-    provider_id: Option<String>,
-    autosync_ctx: Option<AutoResyncContext>,
+pub(super) struct PostProviderRefreshSpec {
+    pub(super) admin: crate::client::AdminClient,
+    pub(super) active_host: Option<Arc<zenpie_agent::LocalHost>>,
+    pub(super) data_dir: std::path::PathBuf,
+    pub(super) tx: UnboundedSender<Update>,
+    pub(super) plugin_id: Option<String>,
+    pub(super) provider_id: Option<String>,
+    pub(super) autosync_ctx: Option<AutoResyncContext>,
 }
 
-fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
+pub(super) fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
     tokio::spawn(async move {
         let req = RefreshProviderModelsRequest {
             plugin_id: spec.plugin_id,
@@ -150,13 +164,38 @@ fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
     });
 }
 
-async fn refresh_after_plugin_mutation(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
+fn maybe_spawn_plugin_model_refresh(
+    rt: &WorkspaceRuntime,
+    tx: &UnboundedSender<Update>,
+    local: Option<&LocalPluginsSnapshot>,
+    changed_plugin_ids: &[&str],
+) {
+    let Some(local) = local else {
+        return;
+    };
+    if let Some((plugin_id, provider_id)) = plugin_model_refresh_target(local, changed_plugin_ids) {
+        spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
+            admin: rt.admin.clone(),
+            active_host: rt.active_local_host_arc(),
+            data_dir: rt.data_dir.clone(),
+            tx: tx.clone(),
+            plugin_id,
+            provider_id,
+            autosync_ctx: rt.make_auto_resync_ctx(tx),
+        });
+    }
+}
+
+async fn refresh_after_plugin_mutation(
+    rt: &WorkspaceRuntime,
+    tx: &UnboundedSender<Update>,
+) -> Option<LocalPluginsSnapshot> {
     if rt.active_workspace.is_local() {
         let _ = tx.send(Update::Agents(
             live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
         ));
     }
-    push_plugins_local(&rt.plugins, false, tx).await;
+    let local = push_plugins_local(&rt.plugins, false, tx).await;
     if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
         let _ = tx.send(s);
     }
@@ -164,6 +203,7 @@ async fn refresh_after_plugin_mutation(rt: &WorkspaceRuntime, tx: &UnboundedSend
     if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
         spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
     }
+    local
 }
 
 pub(super) async fn dispatch_command(
@@ -540,6 +580,16 @@ pub(super) async fn dispatch_command(
                 false,
             );
         }
+        Command::EnsureProviderModelsFresh => {
+            spawn_ensure_provider_models_fresh(
+                rt.admin.clone(),
+                rt.active_local_host_arc(),
+                rt.data_dir.clone(),
+                tx.clone(),
+                Arc::clone(&rt.models_fresh_in_flight),
+                Arc::clone(&rt.last_models_fresh_check),
+            );
+        }
         Command::SyncPlugins { force, mark_seen } => {
             spawn_catalog_sync(rt.make_sync_ctx(tx), force, mark_seen);
         }
@@ -577,7 +627,15 @@ pub(super) async fn dispatch_command(
                             )
                         };
                         let _ = tx.send(Update::Notice(msg));
-                        refresh_after_plugin_mutation(rt, tx).await;
+                        let local = refresh_after_plugin_mutation(rt, tx).await;
+                        if res.applied {
+                            maybe_spawn_plugin_model_refresh(
+                                rt,
+                                tx,
+                                local.as_ref(),
+                                &[dialog.plugin_id.as_str()],
+                            );
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(Update::Error(e.to_string()));
@@ -673,20 +731,32 @@ pub(super) async fn dispatch_command(
                             }
                         }
                     }
-                    refresh_after_plugin_mutation(rt, tx).await;
+                    let local_after = refresh_after_plugin_mutation(rt, tx).await;
                     if enabled_provider && activation_err.is_none() {
                         let _ = tx.send(Update::ProviderPluginInstalled {
                             plugin_id: dialog.plugin_id.clone(),
                         });
-                        spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
-                            admin: rt.admin.clone(),
-                            active_host: rt.active_local_host_arc(),
-                            data_dir: rt.data_dir.clone(),
-                            tx: tx.clone(),
-                            plugin_id: Some(dialog.plugin_id.clone()),
-                            provider_id: None,
-                            autosync_ctx: rt.make_auto_resync_ctx(tx),
-                        });
+                    }
+                    if res.applied && activation_err.is_none() {
+                        let target = local_after
+                            .as_ref()
+                            .and_then(|local| {
+                                plugin_model_refresh_target(local, &[dialog.plugin_id.as_str()])
+                            })
+                            .or_else(|| {
+                                enabled_provider.then(|| (Some(dialog.plugin_id.clone()), None))
+                            });
+                        if let Some((plugin_id, provider_id)) = target {
+                            spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
+                                admin: rt.admin.clone(),
+                                active_host: rt.active_local_host_arc(),
+                                data_dir: rt.data_dir.clone(),
+                                tx: tx.clone(),
+                                plugin_id,
+                                provider_id,
+                                autosync_ctx: rt.make_auto_resync_ctx(tx),
+                            });
+                        }
                     }
                     let msg = if res.applied {
                         if let Some(err) = activation_err {
@@ -733,7 +803,8 @@ pub(super) async fn dispatch_command(
         Command::Rollback { id, host: h } => match rt.plugins.rollback(&id, h).await {
             Ok(ver) => {
                 let _ = tx.send(Update::Notice(format!("{id} 已回退至 v{ver}")));
-                refresh_after_plugin_mutation(rt, tx).await;
+                let local = refresh_after_plugin_mutation(rt, tx).await;
+                maybe_spawn_plugin_model_refresh(rt, tx, local.as_ref(), &[id.as_str()]);
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
@@ -756,21 +827,9 @@ pub(super) async fn dispatch_command(
             Ok(()) => {
                 let verb = if enabled { "已启用" } else { "已停用" };
                 let _ = tx.send(Update::Notice(format!("{verb}插件 {id}")));
-                refresh_after_plugin_mutation(rt, tx).await;
-                if enabled
-                    && let Ok(local) = rt.plugins.local_snapshot().await
-                    && classify_installed_provider(&local, &id)
-                        != ProviderInstallAction::NotProvider
-                {
-                    spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
-                        admin: rt.admin.clone(),
-                        active_host: rt.active_local_host_arc(),
-                        data_dir: rt.data_dir.clone(),
-                        tx: tx.clone(),
-                        plugin_id: Some(id),
-                        provider_id: None,
-                        autosync_ctx: rt.make_auto_resync_ctx(tx),
-                    });
+                let local = refresh_after_plugin_mutation(rt, tx).await;
+                if enabled {
+                    maybe_spawn_plugin_model_refresh(rt, tx, local.as_ref(), &[id.as_str()]);
                 }
             }
             Err(e) => {
@@ -823,7 +882,8 @@ pub(super) async fn dispatch_command(
         Command::ReloadPlugin { id, host: h } => match rt.plugins.reload_plugin(&id, h).await {
             Ok(()) => {
                 let _ = tx.send(Update::Notice(format!("已重新加载插件 {id}")));
-                refresh_after_plugin_mutation(rt, tx).await;
+                let local = refresh_after_plugin_mutation(rt, tx).await;
+                maybe_spawn_plugin_model_refresh(rt, tx, local.as_ref(), &[id.as_str()]);
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));
@@ -836,7 +896,8 @@ pub(super) async fn dispatch_command(
         } => match rt.plugins.confirm_plugin(&id, h, &expected_sha256).await {
             Ok(()) => {
                 let _ = tx.send(Update::Notice(format!("已确认插件 {id} 权限")));
-                refresh_after_plugin_mutation(rt, tx).await;
+                let local = refresh_after_plugin_mutation(rt, tx).await;
+                maybe_spawn_plugin_model_refresh(rt, tx, local.as_ref(), &[id.as_str()]);
             }
             Err(e) => {
                 let _ = tx.send(Update::Error(e.to_string()));

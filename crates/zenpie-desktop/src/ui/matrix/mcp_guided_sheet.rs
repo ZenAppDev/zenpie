@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use cpui::{Key, Ui};
-use zenpie_api::mcp_registry as mcp;
+use zenpie_api::{AddMcpServerRequest, McpOAuthAppInput, mcp_registry as mcp};
 
 use super::WorkbenchProps;
 use super::mcp_directory::{McpDirectoryState, McpHubOp};
@@ -12,7 +12,7 @@ use crate::matrix::catalog::resolve_header_console_url;
 use crate::tokens::type_scale;
 use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer, hairline_h, label, mono_text, scroll_column,
-    tonal_section, weight,
+    segmented_control, tonal_section, weight,
 };
 use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::motion_for;
@@ -112,57 +112,91 @@ impl McpDirectoryState {
                             mono_text(ui, p.text_primary, &ep.url).w_fill().selectable();
                         });
 
-                        for field in &ep.headers {
-                            let console_url = resolve_header_console_url(
-                                &props.mcp_curated_meta,
-                                None,
-                                &preview.listing.name,
-                                &ep.host,
-                                field,
-                            );
-                            ui.column().w_fill().gap(6.0).children(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(8.0)
-                                    .children(|ui| {
+                        let auth_labels = [
+                            if ep.headers.is_empty() {
+                                "直接连接"
+                            } else {
+                                "API Key 密钥"
+                            },
+                            if guided.oauth_recommended {
+                                "OAuth 浏览器登录（推荐）"
+                            } else {
+                                "OAuth 浏览器登录"
+                            },
+                        ];
+                        if let Some(idx) = segmented_control(
+                            ui,
+                            p,
+                            &auth_labels,
+                            usize::from(guided.use_oauth),
+                        ) {
+                            guided.use_oauth = idx == 1;
+                            self.error = None;
+                        }
+
+                        if guided.use_oauth {
+                            tonal_section(ui, p).p(10.0).gap(4.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_primary,
+                                    "添加服务后将立即打开浏览器完成 OAuth 2.1 授权登录，令牌经主密钥加密保存在本地 KeyPool。",
+                                )
+                                .w_fill();
+                            });
+                        } else {
+                            for field in &ep.headers {
+                                let console_url = resolve_header_console_url(
+                                    &props.mcp_curated_meta,
+                                    None,
+                                    &preview.listing.name,
+                                    &ep.host,
+                                    field,
+                                );
+                                ui.column().w_fill().gap(6.0).children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(8.0)
+                                        .children(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::BODY,
+                                                p.text_primary,
+                                                format!(
+                                                    "{}（{}）",
+                                                    field.name,
+                                                    if field.required { "必填" } else { "选填" }
+                                                ),
+                                            )
+                                            .font_weight(weight(600));
+                                            if let Some(href) = console_url
+                                                && ui.button("去官网获取密钥 ↗").ghost().clicked()
+                                            {
+                                                open_external_url(&href);
+                                            }
+                                        });
+                                    if !field.description.trim().is_empty() {
                                         label(
                                             ui,
-                                            type_scale::BODY,
-                                            p.text_primary,
-                                            format!(
-                                                "{}（{}）",
-                                                field.name,
-                                                if field.required { "必填" } else { "选填" }
-                                            ),
-                                        )
-                                        .font_weight(weight(600));
-                                        if let Some(href) = console_url
-                                            && ui.button("去官网获取密钥 ↗").ghost().clicked()
-                                        {
-                                            open_external_url(&href);
-                                        }
-                                    });
-                                if !field.description.trim().is_empty() {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        &field.description,
+                                            type_scale::SUB,
+                                            p.text_secondary,
+                                            &field.description,
+                                        );
+                                    }
+                                    let val =
+                                        guided.secret_values.entry(field.name.clone()).or_default();
+                                    ui.text_input(val).password().revealable().placeholder(
+                                        if field.required {
+                                            "必填密钥（自动加密存储）"
+                                        } else {
+                                            "选填密钥（留空则免密钥连接）"
+                                        },
                                     );
-                                }
-                                let val =
-                                    guided.secret_values.entry(field.name.clone()).or_default();
-                                ui.text_input(val).password().revealable().placeholder(
-                                    if field.required {
-                                        "必填密钥（自动加密存储）"
-                                    } else {
-                                        "选填密钥（留空则免密钥连接）"
-                                    },
-                                );
-                            });
+                                });
+                            }
                         }
                     }
 
@@ -261,6 +295,26 @@ impl McpDirectoryState {
             self.error = Some("当前服务没有可用的远程 HTTP 端点".into());
             return;
         };
+        if guided.use_oauth {
+            let add_req = Request::McpAddManual(AddMcpServerRequest {
+                plugin_id: Some(props.plugin_id.clone()),
+                id: None,
+                label: guided.preview.listing.title.clone(),
+                url: ep.url.clone(),
+                command: None,
+                args: Vec::new(),
+                env: Vec::new(),
+                auth_headers: Vec::new(),
+                agents: guided.selected_agents.iter().cloned().collect(),
+                oauth: Some(McpOAuthAppInput {
+                    enabled: true,
+                    ..McpOAuthAppInput::default()
+                }),
+            });
+            let name = guided.preview.listing.name.clone();
+            self.dispatch_confirm(ui, props, name, add_req);
+            return;
+        }
         let mut headers = BTreeMap::new();
         for field in &ep.headers {
             let val = guided

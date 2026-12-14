@@ -153,6 +153,77 @@ fn is_meaningful_agent_slug(raw: &str) -> bool {
         )
 }
 
+fn is_mcp_control_method(raw: &str) -> bool {
+    let s = raw.trim();
+    matches!(
+        s,
+        "initialize"
+            | "ping"
+            | "tools/list"
+            | "resources/list"
+            | "resources/templates/list"
+            | "prompts/list"
+            | "roots/list"
+            | "logging/setLevel"
+            | "completion/complete"
+    ) || s.starts_with("notifications/")
+}
+
+fn strip_mcp_tool_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("tool:")
+        && let Some((_, tool)) = rest.split_once("::")
+    {
+        return tool.trim();
+    }
+    trimmed
+}
+
+fn clean_mcp_tool_name(raw: &str) -> Option<String> {
+    let s = strip_mcp_tool_prefix(raw);
+    if s.is_empty()
+        || matches!(s, "—" | "–" | "-" | "tools/call" | "zenpie_find_tools")
+        || is_mcp_control_method(s)
+    {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+fn is_mcp_noise_inflight(req: &InFlightRequest) -> bool {
+    if req.kind != "mcp" {
+        return false;
+    }
+    if req.provider.as_deref().is_some_and(is_mcp_control_method) {
+        return true;
+    }
+    req.active_tool
+        .as_deref()
+        .and_then(clean_mcp_tool_name)
+        .or_else(|| req.model.as_deref().and_then(clean_mcp_tool_name))
+        .is_none()
+}
+
+fn is_mcp_noise_trace(tr: &RequestTrace) -> bool {
+    if tr.kind != "mcp" {
+        return false;
+    }
+    if tr
+        .hops
+        .last()
+        .is_some_and(|h| is_mcp_control_method(&h.target))
+    {
+        return true;
+    }
+    let raw = tr.model.as_deref().unwrap_or_default();
+    let stripped = strip_mcp_tool_prefix(raw);
+    stripped.is_empty()
+        || matches!(stripped, "—" | "–" | "-" | "zenpie_find_tools")
+        || is_mcp_control_method(stripped)
+        || (stripped == "tools/call" && tr.status < 400 && tr.error_summary.is_none())
+}
+
 fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
     let m = raw?.trim();
     if m.is_empty() || matches!(m, "—" | "-" | "MCPs") || m.starts_with("tool:") {
@@ -170,7 +241,7 @@ pub(super) fn collect_traffic_agents(
 ) -> BTreeMap<String, Option<String>> {
     let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
     for req in in_flight {
-        if req.phase.is_terminal() {
+        if req.phase.is_terminal() || is_mcp_noise_inflight(req) {
             continue;
         }
         let Some(raw_agent) = req.agent.as_deref().filter(|s| is_meaningful_agent_slug(s)) else {
@@ -187,7 +258,7 @@ pub(super) fn collect_traffic_agents(
         }
     }
     for tr in traces {
-        if !tr.via.is_empty() {
+        if !tr.via.is_empty() || is_mcp_noise_trace(tr) {
             continue;
         }
         let Some(raw_agent) = tr.agent.as_deref().filter(|s| is_meaningful_agent_slug(s)) else {
@@ -583,24 +654,32 @@ fn pretty_agent_label(raw: Option<&str>) -> String {
 }
 
 pub(super) fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
-    let target = req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.rsplit('/').next().unwrap_or(s))
-        .unwrap_or(if req.kind == "mcp" {
-            "MCPs"
-        } else {
-            "路由中"
-        })
-        .to_string();
+    let target = if req.kind == "mcp" {
+        req.active_tool
+            .as_deref()
+            .and_then(clean_mcp_tool_name)
+            .or_else(|| req.model.as_deref().and_then(clean_mcp_tool_name))
+            .unwrap_or_else(|| "MCPs".into())
+    } else {
+        req.model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.rsplit('/').next().unwrap_or(s))
+            .unwrap_or("路由中")
+            .to_string()
+    };
     let phase_label = match req.phase {
         RequestPhase::Routing => "连接中".into(),
         RequestPhase::Thinking => "思考中".into(),
-        RequestPhase::ToolCalling => match req.active_tool.as_deref().map(str::trim) {
-            Some(tool) if !tool.is_empty() => format!("工具 · {tool}"),
-            _ => "调用工具".into(),
+        RequestPhase::ToolCalling => match req
+            .active_tool
+            .as_deref()
+            .map(strip_mcp_tool_prefix)
+            .filter(|s| !s.is_empty())
+        {
+            Some(tool) => format!("工具 · {tool}"),
+            None => "调用工具".into(),
         },
         RequestPhase::Answering => match req.output_tokens_est {
             Some(tok) if tok > 0 => format!("回答中 · {} tok", format_compact_tokens(tok)),
@@ -622,6 +701,9 @@ pub(super) fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
 }
 
 pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest) -> bool {
+    if req.request_id.trim().is_empty() {
+        return false;
+    }
     let mut changed = false;
     store.update(|snap| {
         if req.phase.is_terminal() {
@@ -629,6 +711,9 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
             snap.in_flight
                 .retain(|item| item.request_id != req.request_id);
             changed = snap.in_flight.len() != before;
+            return;
+        }
+        if is_mcp_noise_inflight(&req) {
             return;
         }
         let next = inflight_to_tray_item(&req);
@@ -680,22 +765,31 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
 pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayRequestItem> {
     traces
         .iter()
-        .filter(|t| t.via.is_empty())
+        .filter(|t| t.via.is_empty() && !is_mcp_noise_trace(t))
         .take(limit)
         .map(|t| {
-            let target = t
-                .model
-                .as_deref()
-                .or(t.actual_model.as_deref())
-                .or(t.served_model.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(if t.kind == "mcp" {
-                    "MCPs"
-                } else {
-                    "未命名模型"
-                })
-                .to_string();
+            let target = if t.kind == "mcp" {
+                t.model
+                    .as_deref()
+                    .and_then(clean_mcp_tool_name)
+                    .or_else(|| {
+                        t.actual_model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                    })
+                    .unwrap_or_else(|| "MCPs".into())
+            } else {
+                t.model
+                    .as_deref()
+                    .or(t.actual_model.as_deref())
+                    .or(t.served_model.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("未命名模型")
+                    .to_string()
+            };
             let total_tokens = t
                 .input_tokens
                 .unwrap_or(0)
@@ -738,9 +832,10 @@ pub(super) async fn pull_live_snapshot(
     let Ok(status): Result<GatewayStatus, _> = admin.status().await else {
         let mut changed = false;
         store.update(|snap| {
-            if snap.summary.gateway_running || snap.uptime_secs != 0 {
+            if snap.summary.gateway_running || snap.uptime_secs != 0 || !snap.in_flight.is_empty() {
                 snap.summary.gateway_running = false;
                 snap.uptime_secs = 0;
+                snap.in_flight.clear();
                 changed = true;
             }
         });
@@ -783,7 +878,7 @@ pub(super) async fn pull_live_snapshot(
     let traffic_agents = collect_traffic_agents(&traces, inflight_raw.as_deref().unwrap_or(&[]));
     let in_flight = inflight_raw.map(|list| {
         list.iter()
-            .filter(|r| !r.phase.is_terminal())
+            .filter(|r| !r.phase.is_terminal() && !is_mcp_noise_inflight(r))
             .take(8)
             .map(inflight_to_tray_item)
             .collect::<Vec<_>>()

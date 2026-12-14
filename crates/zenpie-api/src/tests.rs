@@ -360,6 +360,7 @@ fn provider_and_mcp_server_dtos_roundtrip() {
         }],
         source: None,
         canonical_slug: Some("context7".into()),
+        oauth: None,
     };
     assert_eq!(
         serde_json::from_str::<McpServerInfo>(&serde_json::to_string(&server).expect("ser server"))
@@ -929,5 +930,133 @@ fn inflight_and_usage_dtos_roundtrip() {
         serde_json::from_str::<FlowMetricsDto>(&serde_json::to_string(&flow).expect("ser"))
             .expect("de"),
         flow
+    );
+}
+
+#[test]
+fn model_policy_dto_canonical_agent_lookup_handles_aliases_and_exact_precedence() {
+    assert_eq!(canonical_agent_policy_key("Alpha Agent"), "alpha");
+    assert_eq!(canonical_agent_policy_key("agent_alpha"), "alpha");
+    assert_eq!(canonical_agent_policy_key("agent-alpha-agent"), "alpha");
+    assert_eq!(canonical_agent_policy_key("agent"), "agent");
+
+    let policy = ModelPolicyDto {
+        global_max_context_tokens: Some(524_288),
+        per_agent_max_context_tokens: BTreeMap::from([
+            ("alpha".into(), 200_000),
+            ("Legacy Tool Agent".into(), 128_000),
+            ("tool_exact".into(), 64_000),
+            ("tool-exact".into(), 96_000),
+        ]),
+        per_agent_reasoning_effort: BTreeMap::from([
+            ("alpha".into(), "max".into()),
+            ("agent-beta".into(), "high".into()),
+            ("tool_exact".into(), "low".into()),
+            ("tool-exact".into(), "high".into()),
+        ]),
+    };
+
+    assert_eq!(
+        policy.effective_context_cap(Some("tool_exact")),
+        Some(64_000)
+    );
+    assert_eq!(
+        policy.reasoning_effort_for_agent(Some("tool_exact")),
+        Some("low")
+    );
+    assert_eq!(
+        policy.effective_context_cap(Some("tool-exact")),
+        Some(96_000)
+    );
+    assert_eq!(
+        policy.reasoning_effort_for_agent(Some("tool-exact")),
+        Some("high")
+    );
+
+    for alias in ["Alpha", "Alpha Agent", "agent-alpha", "alpha_agent"] {
+        assert_eq!(policy.effective_context_cap(Some(alias)), Some(200_000));
+        assert_eq!(policy.reasoning_effort_for_agent(Some(alias)), Some("max"));
+    }
+    assert_eq!(
+        policy.effective_context_cap(Some("legacy-tool")),
+        Some(128_000)
+    );
+    assert_eq!(
+        policy.reasoning_effort_for_agent(Some("beta")),
+        Some("high")
+    );
+    assert_eq!(
+        policy.reasoning_effort_for_agent(Some("Beta Agent")),
+        Some("high")
+    );
+    assert_eq!(policy.reasoning_effort_for_agent(None), None);
+}
+
+#[test]
+fn mcp_oauth_dtos_roundtrip_and_redact_secrets_in_debug() {
+    assert_eq!(
+        paths::mcp_server_oauth_authorize("notion"),
+        "/api/v1/mcp/servers/notion/oauth/authorize"
+    );
+    assert_eq!(
+        paths::mcp_server_oauth_finish("notion"),
+        "/api/v1/mcp/servers/notion/oauth/finish"
+    );
+    assert_eq!(
+        paths::mcp_server_oauth_logout("notion"),
+        "/api/v1/mcp/servers/notion/oauth/logout"
+    );
+
+    let app = McpOAuthAppInput {
+        enabled: true,
+        client_id: Some("cid-123".into()),
+        client_secret: Some("super-secret-client".into()),
+        callback_port: Some(33418),
+        scopes: Some("read write".into()),
+        ..McpOAuthAppInput::default()
+    };
+    let app_dbg = format!("{app:?}");
+    assert!(!app_dbg.contains("super-secret-client"));
+    assert!(app_dbg.contains("<redacted>"));
+    assert_eq!(
+        serde_json::from_str::<McpOAuthAppInput>(&serde_json::to_string(&app).expect("ser"))
+            .expect("de"),
+        app
+    );
+
+    let finish = McpOAuthFinishRequest {
+        auth_id: "st_1".into(),
+        callback_url: "http://127.0.0.1:5000/callback?code=secret_code_xyz&state=st_1".into(),
+    };
+    assert!(!format!("{finish:?}").contains("secret_code_xyz"));
+
+    let info = McpServerOAuthInfo {
+        enabled: true,
+        signed_in: true,
+        pool: Some("mcp-notion-oauth".into()),
+        issuer: Some("https://auth.notion.so".into()),
+        has_refresh_token: true,
+        expires_at: Some(1_700_003_600),
+        ..McpServerOAuthInfo::default()
+    };
+    assert_eq!(
+        serde_json::from_str::<McpServerOAuthInfo>(&serde_json::to_string(&info).expect("ser"))
+            .expect("de"),
+        info
+    );
+
+    let auth_resp = McpOAuthAuthorizeResponse {
+        status: "needs_host_grant".into(),
+        plugin_id: "sample-mcp".into(),
+        hosts: vec!["auth.notion.so".into()],
+        stage: Some("authorization_server_metadata".into()),
+        ..McpOAuthAuthorizeResponse::default()
+    };
+    assert_eq!(
+        serde_json::from_str::<McpOAuthAuthorizeResponse>(
+            &serde_json::to_string(&auth_resp).expect("ser")
+        )
+        .expect("de"),
+        auth_resp
     );
 }

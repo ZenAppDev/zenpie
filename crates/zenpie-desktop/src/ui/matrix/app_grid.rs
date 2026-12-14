@@ -66,9 +66,30 @@ fn mcp_server_chip(server: Option<&McpServerInfo>) -> (&'static str, bool) {
         ("官方精选", true)
     } else if server.is_some_and(|s| s.command.is_some()) {
         ("stdio", false)
+    } else if server.is_some_and(|s| s.oauth.as_ref().is_some_and(|o| o.enabled || o.signed_in)) {
+        ("OAuth", true)
     } else {
         ("HTTP", false)
     }
+}
+
+pub(super) fn mcp_oauth_row_status(
+    oauth: &zenpie_api::McpServerOAuthInfo,
+    now_secs: u64,
+) -> Option<(Status, String, bool)> {
+    if !oauth.enabled && !oauth.signed_in {
+        return None;
+    }
+    if oauth.dead || oauth.keys.iter().any(|k| k.health == "invalid") {
+        return Some((Status::Error, "OAuth 已过期".into(), true));
+    }
+    if !oauth.signed_in {
+        return Some((Status::Warn, "OAuth 待登录".into(), true));
+    }
+    if oauth.retry_at.is_some_and(|retry| retry > now_secs) {
+        return Some((Status::Warn, "OAuth 续期冷却".into(), true));
+    }
+    None
 }
 
 fn reflected_tool_visuals(tool: Option<&ReflectedToolInfo>) -> (IconName, String, bool) {
@@ -229,6 +250,13 @@ pub(super) fn compute_display_rows(
                     let srv = props.mcp_servers.iter().find(|s| s.id == id);
                     let (source_chip, source_is_accent) = mcp_server_chip(srv);
                     let test_res = props.mcp_test_results.get(id);
+                    let now_secs = zenpie_x::now_unix_secs();
+                    let oauth_issue = srv
+                        .and_then(|s| s.oauth.as_ref())
+                        .and_then(|o| mcp_oauth_row_status(o, now_secs));
+                    let oauth_signed_in = srv
+                        .and_then(|s| s.oauth.as_ref())
+                        .is_some_and(|o| o.signed_in && !o.dead);
                     let missing_keys = srv.is_some_and(|s| {
                         s.auth_headers
                             .iter()
@@ -239,18 +267,23 @@ pub(super) fn compute_display_rows(
                     });
                     let (health_status, health_label, is_unhealthy) = if has_cell_err {
                         (Status::Error, "同步失败".into(), true)
+                    } else if let Some(oauth_st) = oauth_issue {
+                        oauth_st
                     } else if test_res.is_some_and(|r| !r.ok) {
                         (Status::Error, "连接异常".into(), true)
-                    } else if missing_keys {
+                    } else if missing_keys && !oauth_signed_in {
                         (Status::Warn, "待填密钥".into(), true)
                     } else if !row.assignment.enabled {
                         (Status::Idle, "已停用".into(), false)
                     } else if let Some(res) = test_res {
                         let lbl = match res.tool_count {
                             Some(n) => format!("{n} 个工具"),
+                            None if oauth_signed_in => "OAuth 已授权".into(),
                             None => "正常".into(),
                         };
                         (Status::Ok, lbl, false)
+                    } else if oauth_signed_in {
+                        (Status::Ok, "OAuth 已授权".into(), false)
                     } else {
                         (Status::Ok, "正常".into(), false)
                     };

@@ -11,7 +11,7 @@ use zenpie_x::logging::LogFileEntry;
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
 use super::models::synthesize_detailed_models;
-use super::plugin_sync::format_safe_plugin_update_notice;
+use super::plugin_sync::{batch_update_model_refresh_target, format_safe_plugin_update_notice};
 use super::remote::{
     RemoteHealthEntry, build_workspace_summaries, resolve_reachable_inference_url,
 };
@@ -940,4 +940,125 @@ fn derive_remote_agent_ids_collects_from_matrix_policies_and_plugins_without_har
     let derived =
         derive_remote_agent_ids(&rows, Some(&agent_policies), Some(&model_policy), &plugins);
     assert_eq!(derived, vec!["alpha", "beta", "delta", "epsilon", "gamma"]);
+}
+
+#[test]
+fn batch_update_model_refresh_target_ignores_rolled_back_and_scopes_by_slot() {
+    use crate::plugins::{
+        BatchUpdateOutcome, InstalledPluginRow, LocalPluginsSnapshot, PluginHost,
+    };
+    use zenpie_api::ApplyUpdateResult;
+
+    let make_row = |id: &str, slot: &str, active: bool, enabled: bool| InstalledPluginRow {
+        id: id.into(),
+        name: id.into(),
+        version: "1.1.0".into(),
+        kind: "wasm".into(),
+        slots: vec![slot.into()],
+        host: PluginHost::Gateway,
+        source: "official".into(),
+        enabled,
+        active,
+        state_label: if active { "已激活" } else { "未启用" }.into(),
+        sha256: None,
+        update: None,
+        can_rollback: true,
+        pinned: false,
+        pending_reasons: Vec::new(),
+        capabilities: serde_json::Value::Null,
+    };
+    let local = LocalPluginsSnapshot {
+        installed: vec![
+            make_row("provider-zenmux", "provider", true, true),
+            make_row("tools-catalog", "tools", true, true),
+            make_row("tools-disabled", "tools", false, false),
+            make_row("observer-usage", "observer", true, true),
+        ],
+        ..LocalPluginsSnapshot::default()
+    };
+
+    let only_observer = BatchUpdateOutcome {
+        applied: vec![ApplyUpdateResult {
+            applied: true,
+            id: Some("observer-usage".into()),
+            version: Some("1.1.0".into()),
+            rolled_back: None,
+            reason: None,
+        }],
+        needs_individual_review: Vec::new(),
+        failed: Vec::new(),
+    };
+    assert_eq!(
+        batch_update_model_refresh_target(&local, &only_observer),
+        None
+    );
+
+    // Rolled-back tools plugin must be ignored, leaving the single applied provider tightly scoped.
+    let provider_plus_rolled_back_tools = BatchUpdateOutcome {
+        applied: vec![
+            ApplyUpdateResult {
+                applied: true,
+                id: Some("provider-zenmux".into()),
+                version: Some("1.1.0".into()),
+                rolled_back: None,
+                reason: None,
+            },
+            ApplyUpdateResult {
+                applied: false,
+                id: Some("tools-catalog".into()),
+                version: None,
+                rolled_back: Some("1.0.0".into()),
+                reason: Some("health check failed".into()),
+            },
+        ],
+        needs_individual_review: Vec::new(),
+        failed: Vec::new(),
+    };
+    assert_eq!(
+        batch_update_model_refresh_target(&local, &provider_plus_rolled_back_tools),
+        Some((Some("provider-zenmux".into()), None))
+    );
+
+    // Applied active tools plugin refreshes all configured providers.
+    let provider_plus_tools = BatchUpdateOutcome {
+        applied: vec![
+            ApplyUpdateResult {
+                applied: true,
+                id: Some("provider-zenmux".into()),
+                version: Some("1.1.0".into()),
+                rolled_back: None,
+                reason: None,
+            },
+            ApplyUpdateResult {
+                applied: true,
+                id: Some("tools-catalog".into()),
+                version: Some("1.1.0".into()),
+                rolled_back: None,
+                reason: None,
+            },
+        ],
+        needs_individual_review: Vec::new(),
+        failed: Vec::new(),
+    };
+    assert_eq!(
+        batch_update_model_refresh_target(&local, &provider_plus_tools),
+        Some((None, None))
+    );
+
+    // Disabled tools plugin does not trigger a refresh.
+    let disabled_tools = BatchUpdateOutcome {
+        applied: vec![ApplyUpdateResult {
+            applied: true,
+            id: Some("tools-disabled".into()),
+            version: Some("1.1.0".into()),
+            rolled_back: None,
+            reason: None,
+        }],
+        needs_individual_review: Vec::new(),
+        failed: Vec::new(),
+    };
+    assert_eq!(
+        batch_update_model_refresh_target(&local, &disabled_tools),
+        None
+    );
 }

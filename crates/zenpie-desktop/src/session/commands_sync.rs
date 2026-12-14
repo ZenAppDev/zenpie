@@ -1,9 +1,12 @@
 //! 会话命令分发器（同步、网络代理、日志文件与窗口关闭收尾）。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{NetworkTestRequest, SyncGatewaySnapshot, WebSearchMode};
+use zenpie_api::{
+    AgentSyncPolicyDto, ModelPolicyDto, NetworkTestRequest, SyncGatewaySnapshot, WebSearchMode,
+};
 
 use super::agent_autosync::{
     AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents,
@@ -213,49 +216,89 @@ pub(super) async fn dispatch_sync_and_io_command(
                 }
             }
         }
-        Command::SaveModelPolicy(policy) => match rt.admin.put_model_policy(&policy).await {
-            Ok(saved) => {
-                let _ = tx.send(Update::ModelPolicy(saved));
-                let report = if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                    auto_resync_local_agents(&ctx, AutoResyncScope::models(), None, None).await
-                } else {
-                    Default::default()
-                };
-                let synced_names = report.synced_names;
-                let failed_count = report.failed_count;
-                if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
-                    let _ = tx.send(s);
+        Command::SaveModelPolicy(policy) => {
+            let prev_policy = rt.admin.model_policy().await.ok();
+            match rt.admin.put_model_policy(&policy).await {
+                Ok(saved) => {
+                    let mut agents_updated = false;
+                    if rt.active_workspace.is_local() {
+                        let installed_agent_plugins: Vec<String> = rt
+                            .host
+                            .plugins()
+                            .into_iter()
+                            .filter(|p| p.slots.iter().any(|s| s == "agent"))
+                            .map(|p| p.id)
+                            .collect();
+                        let changed = sync_local_agent_efforts_from_model_policy(
+                            &rt.config_dir,
+                            &installed_agent_plugins,
+                            prev_policy.as_ref(),
+                            &saved,
+                        );
+                        agents_updated = !changed.is_empty();
+                    } else if let Ok(mut remote_policies) = rt.admin.agent_policies().await
+                        && sync_remote_agent_efforts_from_model_policy(
+                            &mut remote_policies.policies,
+                            prev_policy.as_ref(),
+                            &saved,
+                        )
+                        && rt.admin.put_agent_policies(&remote_policies).await.is_ok()
+                    {
+                        agents_updated = true;
+                    }
+                    let _ = tx.send(Update::ModelPolicy(saved));
+                    if agents_updated {
+                        if rt.active_workspace.is_local() {
+                            let _ = tx.send(Update::Agents(
+                                live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                            ));
+                        } else {
+                            let _ = tx.send(Update::Agents(
+                                remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
+                            ));
+                        }
+                    }
+                    let report = if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                        auto_resync_local_agents(&ctx, AutoResyncScope::models(), None, None).await
+                    } else {
+                        Default::default()
+                    };
+                    let synced_names = report.synced_names;
+                    let failed_count = report.failed_count;
+                    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                        let _ = tx.send(s);
+                    }
+                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    let notice = if !synced_names.is_empty() {
+                        let first = &synced_names[0];
+                        let target_desc = if synced_names.len() == 1 {
+                            format!("{first} 配置")
+                        } else {
+                            format!("{first} 等 {} 个工具配置", synced_names.len())
+                        };
+                        let fail_suffix = if failed_count > 0 {
+                            format!("，另有 {failed_count} 个工具同步失败")
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "已保存模型与上下文策略，并自动同步 {target_desc}{fail_suffix}（已打开的会话请执行 /reload、重选 /model 或重启生效）"
+                        )
+                    } else if failed_count > 0 {
+                        format!(
+                            "已保存模型与上下文策略，但自动同步 {failed_count} 个工具配置失败，请到「AI 工具」页手动同步"
+                        )
+                    } else {
+                        "已保存模型与上下文策略（已打开的 AI 工具会话请执行 /reload、重选 /model 或重启生效）"
+                            .to_string()
+                    };
+                    let _ = tx.send(Update::Notice(notice));
                 }
-                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-                let notice = if !synced_names.is_empty() {
-                    let first = &synced_names[0];
-                    let target_desc = if synced_names.len() == 1 {
-                        format!("{first} 配置")
-                    } else {
-                        format!("{first} 等 {} 个工具配置", synced_names.len())
-                    };
-                    let fail_suffix = if failed_count > 0 {
-                        format!("，另有 {failed_count} 个工具同步失败")
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        "已保存模型与上下文策略，并自动同步 {target_desc}{fail_suffix}（已打开的会话请执行 /reload、重选 /model 或重启生效）"
-                    )
-                } else if failed_count > 0 {
-                    format!(
-                        "已保存模型与上下文策略，但自动同步 {failed_count} 个工具配置失败，请到「AI 工具」页手动同步"
-                    )
-                } else {
-                    "已保存模型与上下文策略（已打开的 AI 工具会话请执行 /reload、重选 /model 或重启生效）"
-                        .to_string()
-                };
-                let _ = tx.send(Update::Notice(notice));
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("保存模型与上下文策略失败：{e}")));
+                }
             }
-            Err(e) => {
-                let _ = tx.send(Update::Error(format!("保存模型与上下文策略失败：{e}")));
-            }
-        },
+        }
         Command::SetWebSearchMode(mode) => {
             let mut policy = rt.admin.web_search_policy().await.unwrap_or_default();
             policy.mode = mode;
@@ -560,4 +603,258 @@ pub(super) async fn dispatch_sync_and_io_command(
         _ => {}
     }
     CommandFlow::Continue
+}
+
+fn clean_policy_effort(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "default")
+}
+
+fn agent_key_for_plugin(plugin_id: &str) -> String {
+    let key = crate::agent_labels::canonical_agent_key(plugin_id);
+    if key.is_empty() {
+        zenpie_api::canonical_agent_policy_key(plugin_id)
+    } else {
+        key
+    }
+}
+
+/// 当网关 `ModelPolicyDto.per_agent_reasoning_effort` 发生新增、变更或清空（恢复默认）时，
+/// 同步更新本机 `<config-dir>/agent-sync-policies.json` 中对应工具的 `reasoning_effort`，
+/// 防止路由页（Tab 2）与「AI 工具」页及自动重同步状态漂移；未变更的工具保持原样。
+pub(super) fn sync_local_agent_efforts_from_model_policy(
+    config_dir: &Path,
+    installed_agent_plugins: &[String],
+    prev: Option<&ModelPolicyDto>,
+    saved: &ModelPolicyDto,
+) -> Vec<String> {
+    let existing = crate::agent_sync::load_agent_sync_policies(config_dir);
+    let mut candidate_plugins: BTreeSet<String> = existing.keys().cloned().collect();
+    for pid in installed_agent_plugins {
+        let trimmed = pid.trim();
+        if !trimmed.is_empty() {
+            candidate_plugins.insert(trimmed.to_string());
+        }
+    }
+
+    let mut updated = Vec::new();
+    for plugin_id in candidate_plugins {
+        let agent_id = agent_key_for_plugin(&plugin_id);
+        if agent_id.is_empty() {
+            continue;
+        }
+        let prev_eff =
+            prev.and_then(|p| clean_policy_effort(p.reasoning_effort_for_agent(Some(&agent_id))));
+        let next_eff = clean_policy_effort(saved.reasoning_effort_for_agent(Some(&agent_id)));
+        if prev.is_some() && prev_eff == next_eff {
+            continue;
+        }
+        match existing.get(&plugin_id) {
+            Some(pol) => {
+                if clean_policy_effort(pol.reasoning_effort.as_deref()) == next_eff {
+                    continue;
+                }
+                let mut next_pol = pol.clone();
+                next_pol.reasoning_effort = next_eff;
+                if crate::agent_sync::save_agent_sync_policy(config_dir, &plugin_id, next_pol)
+                    .is_ok()
+                {
+                    updated.push(plugin_id);
+                }
+            }
+            None => {
+                if next_eff.is_some() {
+                    let next_pol = crate::agent_sync::AgentSyncPolicy {
+                        reasoning_effort: next_eff,
+                        ..Default::default()
+                    };
+                    if crate::agent_sync::save_agent_sync_policy(config_dir, &plugin_id, next_pol)
+                        .is_ok()
+                    {
+                        updated.push(plugin_id);
+                    }
+                }
+            }
+        }
+    }
+    updated
+}
+
+/// 远程工作区下将 `ModelPolicyDto.per_agent_reasoning_effort` 的变更同步到远端 `AgentSyncPolicyDto` 表。
+fn sync_remote_agent_efforts_from_model_policy(
+    policies: &mut BTreeMap<String, AgentSyncPolicyDto>,
+    prev: Option<&ModelPolicyDto>,
+    saved: &ModelPolicyDto,
+) -> bool {
+    let mut changed = false;
+    for (plugin_id, pol) in policies.iter_mut() {
+        let agent_id = agent_key_for_plugin(plugin_id);
+        if agent_id.is_empty() {
+            continue;
+        }
+        let prev_eff =
+            prev.and_then(|p| clean_policy_effort(p.reasoning_effort_for_agent(Some(&agent_id))));
+        let next_eff = clean_policy_effort(saved.reasoning_effort_for_agent(Some(&agent_id)));
+        if prev.is_some() && prev_eff == next_eff {
+            continue;
+        }
+        if clean_policy_effort(pol.reasoning_effort.as_deref()) != next_eff {
+            pol.reasoning_effort = next_eff;
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_sync::{
+        AgentOwnershipMode, AgentSyncPolicy, load_agent_sync_policies, save_agent_sync_policy,
+    };
+
+    #[test]
+    fn sync_local_agent_efforts_updates_and_clears_without_clobbering_unrelated_agents() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        save_agent_sync_policy(
+            dir.path(),
+            "agent-alpha",
+            AgentSyncPolicy {
+                mode: AgentOwnershipMode::FullTakeover,
+                default_model: Some("model-a".into()),
+                reasoning_effort: Some("high".into()),
+                ..Default::default()
+            },
+        )
+        .expect("seed alpha");
+        save_agent_sync_policy(
+            dir.path(),
+            "agent-beta",
+            AgentSyncPolicy {
+                default_model: Some("model-b".into()),
+                reasoning_effort: Some("medium".into()),
+                ..Default::default()
+            },
+        )
+        .expect("seed beta");
+
+        let installed = vec![
+            "agent-alpha".to_string(),
+            "agent-beta".to_string(),
+            "agent-gamma".to_string(),
+        ];
+
+        // 1. Resetting alpha to default (removing from per_agent_reasoning_effort) clears alpha's
+        // AgentSyncPolicy.reasoning_effort while preserving mode/model and leaving beta untouched.
+        let prev = ModelPolicyDto {
+            per_agent_reasoning_effort: BTreeMap::from([("alpha".into(), "high".into())]),
+            ..Default::default()
+        };
+        let saved_reset = ModelPolicyDto {
+            global_max_context_tokens: Some(262_144),
+            ..Default::default()
+        };
+        let changed = sync_local_agent_efforts_from_model_policy(
+            dir.path(),
+            &installed,
+            Some(&prev),
+            &saved_reset,
+        );
+        assert_eq!(changed, vec!["agent-alpha"]);
+
+        let loaded = load_agent_sync_policies(dir.path());
+        assert_eq!(loaded["agent-alpha"].reasoning_effort, None);
+        assert_eq!(loaded["agent-alpha"].mode, AgentOwnershipMode::FullTakeover);
+        assert_eq!(
+            loaded["agent-alpha"].default_model.as_deref(),
+            Some("model-a")
+        );
+        // Beta had no effort change in ModelPolicyDto -> preserved even if out-of-band.
+        assert_eq!(
+            loaded["agent-beta"].reasoning_effort.as_deref(),
+            Some("medium")
+        );
+        // Unset gamma never gets a spurious policy file entry.
+        assert!(!loaded.contains_key("agent-gamma"));
+
+        // 2. Setting gamma effort (even via non-canonical alias key) creates gamma's policy entry,
+        // and changing alpha effort updates alpha cleanly.
+        let saved_set = ModelPolicyDto {
+            global_max_context_tokens: Some(262_144),
+            per_agent_reasoning_effort: BTreeMap::from([
+                ("alpha".into(), "low".into()),
+                ("Gamma Agent".into(), "MAX".into()),
+            ]),
+            ..Default::default()
+        };
+        let changed2 = sync_local_agent_efforts_from_model_policy(
+            dir.path(),
+            &installed,
+            Some(&saved_reset),
+            &saved_set,
+        );
+        assert_eq!(changed2, vec!["agent-alpha", "agent-gamma"]);
+
+        let loaded2 = load_agent_sync_policies(dir.path());
+        assert_eq!(
+            loaded2["agent-alpha"].reasoning_effort.as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            loaded2["agent-gamma"].reasoning_effort.as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            loaded2["agent-beta"].reasoning_effort.as_deref(),
+            Some("medium")
+        );
+
+        // 3. Context-cap-only save with identical per_agent_reasoning_effort performs zero updates.
+        let saved_ctx_only = ModelPolicyDto {
+            global_max_context_tokens: Some(524_288),
+            ..saved_set.clone()
+        };
+        let changed3 = sync_local_agent_efforts_from_model_policy(
+            dir.path(),
+            &installed,
+            Some(&saved_set),
+            &saved_ctx_only,
+        );
+        assert!(changed3.is_empty());
+    }
+
+    #[test]
+    fn sync_remote_agent_efforts_clears_and_updates_in_place() {
+        let mut policies = BTreeMap::from([
+            (
+                "agent-alpha".to_string(),
+                AgentSyncPolicyDto {
+                    reasoning_effort: Some("high".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "agent-beta".to_string(),
+                AgentSyncPolicyDto {
+                    reasoning_effort: Some("low".into()),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let prev = ModelPolicyDto {
+            per_agent_reasoning_effort: BTreeMap::from([("alpha".into(), "high".into())]),
+            ..Default::default()
+        };
+        let saved = ModelPolicyDto::default();
+        assert!(sync_remote_agent_efforts_from_model_policy(
+            &mut policies,
+            Some(&prev),
+            &saved
+        ));
+        assert_eq!(policies["agent-alpha"].reasoning_effort, None);
+        assert_eq!(
+            policies["agent-beta"].reasoning_effort.as_deref(),
+            Some("low")
+        );
+    }
 }

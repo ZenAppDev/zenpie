@@ -5,6 +5,7 @@ use cpui_icons::IconName;
 use zenpie_api::{TraceDetailDto, TraceHop};
 
 use super::context_card::{ContextCardInput, ContextCardState, render_context_card};
+use super::mismatch::{trace_model_mismatch, trace_route_alias};
 use super::requests::{
     format_effort_label, format_protocol_name, format_trace_agent, trace_cache_hit_pct,
     trace_output_tps, trace_status_kind,
@@ -36,7 +37,7 @@ pub(in crate::ui) struct TraceDrawerContext<'a> {
     pub(in crate::ui) card_state: &'a mut ContextCardState,
 }
 
-fn has_disabled_thinking_warning(t: &TraceRow) -> bool {
+pub(super) fn has_disabled_thinking_warning(t: &TraceRow) -> bool {
     t.translation_warnings
         .iter()
         .chain(t.hops.iter().flat_map(|h| h.translation_warnings.iter()))
@@ -260,17 +261,32 @@ pub(in crate::ui) fn render_trace_drawer(
         None if is_mcp => "—".to_string(),
         None => "与请求模型一致".to_string(),
     };
-    let actual_changed = !is_mcp && actual_raw.is_some_and(|m| m != t.target);
+    let had_route_failover = t.cross_zone_fallback
+        || t.hops
+            .iter()
+            .any(|h| h.outcome == "failed" || h.outcome == "blocked");
+    let actual_changed = !is_mcp && trace_route_alias(t).is_some();
 
-    let expected_served = actual_raw.unwrap_or(t.target.as_str());
-    let served_changed = t.served_model.as_deref().is_some_and(|m| {
-        let trimmed = m.trim();
-        !trimmed.is_empty() && trimmed != expected_served
-    });
-    let served_val = match t.served_model.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(m) if served_changed => format!("{m}（与目标不一致）"),
+    let model_mismatch = trace_model_mismatch(t);
+    let served_changed = model_mismatch.is_some();
+    let served_val = match t
+        .served_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(m) if served_changed => format!("{m}（与请求不一致）"),
         Some(m) => m.to_string(),
         None => "—".into(),
+    };
+    let header_status = if served_changed
+        && (200..300).contains(&t.status)
+        && t.error_summary.is_none()
+        && !had_route_failover
+    {
+        Status::Ok
+    } else {
+        st
     };
 
     let supports_reasoning = extra.as_ref().and_then(|c| c.supports_reasoning);
@@ -394,7 +410,10 @@ pub(in crate::ui) fn render_trace_drawer(
                                 .children(|ui| {
                                     label(ui, type_scale::GROUP, p.text_primary, &t.target)
                                         .selectable();
-                                    status_pill(ui, p, st, &status_label);
+                                    status_pill(ui, p, header_status, &status_label);
+                                    if served_changed {
+                                        status_pill(ui, p, Status::Warn, "模型不一致");
+                                    }
                                 });
                             if ui
                                 .button("关闭")
@@ -497,7 +516,7 @@ pub(in crate::ui) fn render_trace_drawer(
                                         "实际调用模型"
                                     },
                                     &actual_val,
-                                    if actual_changed {
+                                    if actual_changed && had_route_failover {
                                         p.warn
                                     } else {
                                         p.text_primary
@@ -549,6 +568,33 @@ pub(in crate::ui) fn render_trace_drawer(
                                 label(ui, type_scale::SUB, p.text_secondary, "请求编号");
                                 mono_text(ui, p.text_secondary, &t.request_id).selectable();
                             });
+
+                        if let Some(mm) = &model_mismatch {
+                            ui.column()
+                                .w_fill()
+                                .px(12.0)
+                                .py(10.0)
+                                .rounded(8.0)
+                                .bg(c_alpha(p.warn, if p.is_dark() { 0.16 } else { 0.10 }))
+                                .gap(4.0)
+                                .children(|ui| {
+                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                        ui.icon(IconName::Warning).size(14.0).text_color(c(p.warn));
+                                        label(ui, type_scale::SUB, p.warn, "模型不一致警告")
+                                            .font_weight(weight(600));
+                                    });
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_primary,
+                                        format!(
+                                            "请求目标模型为 {}，但供应商实际返回了 {}。上游可能存在静默替换、降级或回退，请核实该渠道。",
+                                            mm.expected, mm.served
+                                        ),
+                                    )
+                                    .w_fill();
+                                });
+                        }
 
                         if !t.translation_warnings.is_empty() {
                             ui.column()

@@ -639,6 +639,8 @@ impl ShellView {
                         sent.clear();
                     }
                     live.approval = None;
+                    live.usage.clear_inflight();
+                    live.usage.flow_metrics = None;
                     self.clear_plugin_inspector();
                 }
                 self.rebuild_nav();
@@ -801,6 +803,7 @@ impl ShellView {
                 live.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
             }
             Update::Traces(traces) => {
+                live.usage.prune_completed_traces(&traces);
                 live.traces = traces;
                 live.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
             }
@@ -976,7 +979,9 @@ impl ShellView {
             }
             Update::SseConnected(connected) => {
                 live.sse_connected = connected;
-                if connected && live.status != Status::Ok {
+                if !connected {
+                    live.usage.clear_inflight();
+                } else if live.status != Status::Ok {
                     recover_startup_connection_status(
                         &mut live.status,
                         &mut live.message,

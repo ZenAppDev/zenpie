@@ -24,6 +24,7 @@ fn sample_server(id: &str, label: &str, url: &str) -> McpServerInfo {
         auth_headers: Vec::new(),
         source: None,
         canonical_slug: None,
+        oauth: None,
     }
 }
 

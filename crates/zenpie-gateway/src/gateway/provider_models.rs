@@ -4,10 +4,11 @@
 //! 因此本模块在宿主侧统一承担：
 //! 1. **磁盘 SWR 缓存**：持久化至 `~/.zenpie/cache/provider-models.json`，支持零阻塞首帧读取，
 //!    文件损坏自动自愈；上游失败或离线时保留最近一次成功目录（`stale = true`），绝不清空可用模型。
-//! 2. **定时自动刷新（30m TTL）**：后台按 5 分钟周期轮询「已配置 Key 且缓存缺失或过期」的活跃 `provider` 插件
-//!    （首次轮询在启动满一个周期后执行），未配置凭据时零网络请求。
+//! 2. **定时自动刷新（30m TTL + 插件版本检测）**：后台在启动 3 秒后执行首次非阻塞检查，随后每 5 分钟轮询
+//!    「已配置 Key 且缓存缺失、超过 30m TTL 或所属 `provider` 插件已升级」的活跃供应商，
+//!    并在活跃 `model-catalog` 工具插件版本变化或远端目录刷新时重新富化已缓存条目；未配置凭据时零网络请求。
 //! 3. **写接口保持上游零副作用**：网关的添加/轮换 KeyPool、OAuth `finish` 与插件启停/热更新写接口绝不隐式并发拉取上游，
-//!    避免与紧随其后的 OAuth 换 token 或推理请求产生竞态；桌面端 GUI 在用户绑定凭据或完成登录后显式发起异步刷新。
+//!    避免与紧随其后的 OAuth 换 token 或推理请求产生竞态；桌面端 GUI 在用户绑定凭据、完成登录或变更 `provider`/`tools` 插件后显式发起异步刷新。
 //! 4. **手动强制刷新**：绕过 TTL 并发拉取单个或全部已配置供应商，单供应商超时（15s）与报错局部隔离。
 //! 5. **仅增量路由同步（Option A）**：发现新模型时仅向当前活跃的 `Slot::Router` 插件追加尚不存在的路由条目，
 //!    绝不覆盖或删除用户自定义路由与别名。
@@ -23,12 +24,13 @@ mod tests_sync;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
     ProviderModelFetchStatus, ProviderModelItem, ProviderModelsResponse,
@@ -45,14 +47,16 @@ pub(crate) use self::reasoning::{
 };
 pub(crate) use self::routes_sync::{
     active_provider_plugins, effective_entry_pool, has_configured_key, normalize_provider_models,
-    prune_unconfigured_pool_routes, sync_cached_routes,
+    protected_provider_plugins, prune_inactive_plugin_routes, prune_unconfigured_pool_routes,
+    sync_cached_routes,
 };
 use self::routes_sync::{
     apply_initial_catalog_policy, classify_models_error, sync_routes_for_entries,
     sync_routes_with_router_for_plugins,
 };
 pub(crate) use self::store::{
-    AUTO_REFRESH_POLL_INTERVAL, ProviderMeta, ProviderModelsStore, RefreshFilter,
+    AUTO_REFRESH_INITIAL_DELAY, AUTO_REFRESH_POLL_INTERVAL, ProviderMeta, ProviderModelsStore,
+    RefreshFilter,
 };
 use self::store::{PROVIDER_LIST_BUDGET, PROVIDER_MODELS_BUDGET};
 use super::admin::{AdminError, AdminResult, parse_provider_descriptors};
@@ -69,9 +73,29 @@ pub(crate) async fn refresh_models(
     store: &ProviderModelsStore,
     filter: RefreshFilter,
 ) -> ProviderModelsResponse {
+    if s.safe_mode {
+        return store.snapshot(now_unix_secs());
+    }
     let cfg = s.config();
     let active_set = active_provider_plugins(s);
-    store.retain_plugins(&active_set);
+    let retained_set = protected_provider_plugins(s, &cfg, &BTreeSet::new());
+    let evicted = store.retain_plugins(&retained_set);
+    for (plugin_id, provider_id) in &evicted {
+        s.emit(
+            "provider.models_updated",
+            json!({
+                "plugin_id": plugin_id,
+                "provider_id": provider_id,
+                "count": 0,
+                "removed": true,
+            }),
+        );
+    }
+    let plugin_versions: BTreeMap<String, String> = s
+        .plugin_infos()
+        .into_iter()
+        .map(|info| (info.id, info.version))
+        .collect();
 
     let explicit_target = filter.plugin_id.is_some() && filter.provider_id.is_some();
 
@@ -106,15 +130,7 @@ pub(crate) async fn refresh_models(
     });
 
     let now = now_unix_secs();
-    let (listed, catalog_refreshed) = tokio::join!(
-        futures_util::future::join_all(list_futs),
-        catalog_plugin::refresh_catalog_if_stale(
-            s,
-            &store.catalog_refresh_flight,
-            now,
-            filter.force && !explicit_target,
-        ),
-    );
+    let listed = futures_util::future::join_all(list_futs).await;
     struct FetchedProvider {
         plugin_id: String,
         provider_id: String,
@@ -128,7 +144,7 @@ pub(crate) async fn refresh_models(
     }
     let mut aggregator_map: BTreeMap<(String, String), bool> = BTreeMap::new();
     let mut tasks = Vec::new();
-    let mut refreshed_keys = BTreeSet::new();
+    let mut has_configured_provider = false;
     for item in listed.into_iter().flatten() {
         let (plugin_id, descriptors) = item;
         for desc in descriptors {
@@ -149,10 +165,15 @@ pub(crate) async fn refresh_models(
                 store.remove_entry(&plugin_id, &desc.id);
                 continue;
             }
-            if !filter.force && !store.is_stale(&plugin_id, &desc.id, now) {
+            if configured {
+                has_configured_provider = true;
+            }
+            let current_version = plugin_versions.get(&plugin_id).map(String::as_str);
+            if !filter.force
+                && !store.is_stale_for_version(&plugin_id, &desc.id, now, current_version)
+            {
                 continue;
             }
-            refreshed_keys.insert((plugin_id.clone(), desc.id.clone()));
             let had_prior_models = store.has_cached_models(&plugin_id, &desc.id);
             let s = Arc::clone(s);
             let plugin_id = plugin_id.clone();
@@ -227,10 +248,47 @@ pub(crate) async fn refresh_models(
         }
     }
 
-    let mut fetched: Vec<FetchedProvider> = futures_util::future::join_all(tasks).await;
+    // 未配置任何供应商凭据时，自动刷新（force == false）严禁触发远端目录拉取，保持严格零外网请求。
+    let should_refresh_catalog = filter.force || has_configured_provider;
+    let (mut fetched, mut catalog_refreshed) =
+        tokio::join!(futures_util::future::join_all(tasks), async {
+            if should_refresh_catalog {
+                catalog_plugin::refresh_catalog_if_stale(
+                    s,
+                    &store.catalog_refresh_flight,
+                    now,
+                    filter.force && !explicit_target,
+                )
+                .await
+            } else {
+                false
+            }
+        });
+    let active_catalog = if should_refresh_catalog {
+        catalog_plugin::discover_catalog_plugin(s)
+            .await
+            .and_then(|cat| {
+                plugin_versions
+                    .get(&cat.plugin_id)
+                    .filter(|v| !v.is_empty())
+                    .map(|ver| (cat.plugin_id, ver.clone()))
+            })
+    } else {
+        None
+    };
+    let catalog_version_changed = active_catalog
+        .as_ref()
+        .is_some_and(|(pid, ver)| store.catalog_plugin_changed(pid, ver));
 
-    // 2. 单次批量模型目录富化（替代每供应商重复探测与 N 次 Wasm 调用）
-    {
+    // 2. 单次批量模型目录富化（替代每供应商重复探测与 N 次 Wasm 调用）；
+    //    若新拉取的模型出现未精确命中目录索引（has_catalog_misses）或发现新模型 ID，且本次尚未拉取远端目录，
+    //    额外触发一次受插件冷却与 ETag 保护的条件目录检查；若远端目录实际更新则立即重富化。
+    let has_new_models = fetched.iter().any(|fp| {
+        fp.outcome
+            .as_ref()
+            .is_ok_and(|models| store.has_new_model_ids(&fp.plugin_id, &fp.provider_id, models))
+    });
+    let has_catalog_misses = {
         let mut batch: Vec<catalog_plugin::EnrichRequest<'_>> = fetched
             .iter_mut()
             .filter_map(|fp| {
@@ -245,14 +303,51 @@ pub(crate) async fn refresh_models(
             })
             .collect();
         if !batch.is_empty() {
-            catalog_plugin::enrich_batch(s, &mut batch).await;
+            catalog_plugin::enrich_batch(s, &mut batch).await
+        } else {
+            false
+        }
+    };
+    if (has_catalog_misses || has_new_models)
+        && !catalog_refreshed
+        && catalog_plugin::refresh_catalog_if_stale(
+            s,
+            &store.catalog_refresh_flight,
+            now_unix_secs(),
+            true,
+        )
+        .await
+    {
+        catalog_refreshed = true;
+        let mut batch: Vec<catalog_plugin::EnrichRequest<'_>> = fetched
+            .iter_mut()
+            .filter_map(|fp| {
+                let models = fp.outcome.as_mut().ok()?;
+                (!models.is_empty()).then_some(catalog_plugin::EnrichRequest {
+                    plugin_id: &fp.plugin_id,
+                    provider_id: &fp.provider_id,
+                    is_aggregator: fp.is_aggregator,
+                    default_protocols: &fp.protocols,
+                    models: models.as_mut_slice(),
+                })
+            })
+            .collect();
+        if !batch.is_empty() {
+            let _ = catalog_plugin::enrich_batch(s, &mut batch).await;
         }
     }
 
     let fetched_now = now_unix_secs();
     let mut newly_discovered: Vec<(String, String, Vec<ProviderModelItem>)> = Vec::new();
+    let mut enriched_in_fetch = BTreeSet::new();
+    let mut fetched_any_ok = false;
     for fp in fetched {
-        let (entry, changed) = store.record_result(
+        if fp.outcome.is_ok() {
+            enriched_in_fetch.insert((fp.plugin_id.clone(), fp.provider_id.clone()));
+            fetched_any_ok = true;
+        }
+        let current_version = plugin_versions.get(&fp.plugin_id).map(String::as_str);
+        let (entry, changed) = store.record_result_with_version(
             ProviderMeta {
                 plugin_id: &fp.plugin_id,
                 provider_id: &fp.provider_id,
@@ -260,6 +355,7 @@ pub(crate) async fn refresh_models(
                 pool: &fp.pool,
                 protocols: &fp.protocols,
             },
+            current_version,
             fp.outcome,
             fp.latency_ms,
             fetched_now,
@@ -299,9 +395,11 @@ pub(crate) async fn refresh_models(
         }
     }
 
-    if catalog_refreshed && !explicit_target {
-        let mut cached = store.cached_entries_for_enrichment(&active_set, &refreshed_keys);
+    let mut enriched_cached_any = false;
+    if catalog_refreshed || (catalog_version_changed && !explicit_target) {
+        let mut cached = store.cached_entries_for_enrichment(&active_set, &enriched_in_fetch);
         if !cached.is_empty() {
+            enriched_cached_any = true;
             let mut batch: Vec<catalog_plugin::EnrichRequest<'_>> = cached
                 .iter_mut()
                 .map(|entry| {
@@ -318,13 +416,32 @@ pub(crate) async fn refresh_models(
                     }
                 })
                 .collect();
-            catalog_plugin::enrich_batch(s, &mut batch).await;
+            let _ = catalog_plugin::enrich_batch(s, &mut batch).await;
             let updated = cached
                 .into_iter()
                 .map(|e| (e.plugin_id, e.provider_id, e.models))
                 .collect();
-            store.apply_enriched_entries(updated, now_unix_secs());
+            let enriched_changed = store.apply_enriched_entries(updated, now_unix_secs());
+            for (plugin_id, provider_id, count, fetched_at) in enriched_changed {
+                s.emit(
+                    "provider.models_updated",
+                    json!({
+                        "plugin_id": plugin_id,
+                        "provider_id": provider_id,
+                        "count": count,
+                        "added": Vec::<String>::new(),
+                        "removed": Vec::<String>::new(),
+                        "fetched_at": fetched_at,
+                    }),
+                );
+            }
         }
+    }
+    if catalog_version_changed
+        && (fetched_any_ok || enriched_cached_any)
+        && let Some((cat_pid, cat_ver)) = active_catalog
+    {
+        store.record_catalog_plugin(&cat_pid, &cat_ver, now_unix_secs());
     }
 
     let mut snap = store.snapshot_for_active_plugins(now_unix_secs(), &s.config(), &active_set);
@@ -342,15 +459,29 @@ pub(crate) async fn refresh_models(
     snap
 }
 
-/// 网关后台定时自动刷新循环（首次检查在一个周期后执行，仅在存在已绑 Key 且过期的供应商时发出请求，随关停信号优雅退出）。
+/// 网关后台定时自动刷新循环（启动 3 秒后执行首次非阻塞扫描，随后每 5 分钟轮询一次；
+/// 仅在存在已绑 Key 且缓存缺失、过期或插件版本变化的活跃供应商时发出请求，随关停信号优雅退出）。
 pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsStore>) {
+    auto_refresh_loop_with_schedule(
+        s,
+        store,
+        AUTO_REFRESH_INITIAL_DELAY,
+        AUTO_REFRESH_POLL_INTERVAL,
+    )
+    .await;
+}
+
+pub(crate) async fn auto_refresh_loop_with_schedule(
+    s: Arc<Shared>,
+    store: Arc<ProviderModelsStore>,
+    initial_delay: Duration,
+    poll_interval: Duration,
+) {
     let stop = shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
 
-    let mut tick = tokio::time::interval_at(
-        tokio::time::Instant::now() + AUTO_REFRESH_POLL_INTERVAL,
-        AUTO_REFRESH_POLL_INTERVAL,
-    );
+    let mut tick =
+        tokio::time::interval_at(tokio::time::Instant::now() + initial_delay, poll_interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -372,8 +503,9 @@ pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsS
     }
 }
 
-/// 管理面路由：`GET /api/v1/providers/models`（零阻塞读缓存）、`POST /api/v1/providers/models/refresh`（手动强刷）
-/// 与 `PUT /api/v1/providers/models/selection`（按供应商启用/停用模型并同步内置路由）。
+/// 管理面路由：`GET /api/v1/providers/models`（零阻塞读缓存）、`POST /api/v1/providers/models/refresh`
+/// （默认强刷，传 `?force=false` 时执行 SWR 保鲜检查）与 `PUT /api/v1/providers/models/selection`
+/// （按供应商启用/停用模型并同步内置路由）。
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
     Router::new()
         .route(paths::PROVIDERS_MODELS, get(get_provider_models))
@@ -396,17 +528,34 @@ async fn get_provider_models(State(s): State<Arc<Shared>>) -> Json<ProviderModel
     ))
 }
 
-async fn refresh_provider_models(
-    State(s): State<Arc<Shared>>,
-    req: Option<Json<RefreshProviderModelsRequest>>,
-) -> Json<ProviderModelsResponse> {
-    let req = req.map(|Json(r)| r).unwrap_or_default();
-    let filter = RefreshFilter {
+#[derive(Debug, Default, Deserialize)]
+struct RefreshProviderModelsQuery {
+    #[serde(default)]
+    force: Option<bool>,
+}
+
+/// 解析 `POST /api/v1/providers/models/refresh` 的可选 `?force=` 查询参数与请求体为 `RefreshFilter`。
+///
+/// 缺省 `force = true` 保持手动强刷向后兼容；传入 `?force=false` 时按 SWR 规则仅刷新缺失/过期/版本变更项。
+pub(super) fn build_refresh_filter(
+    force_query: Option<bool>,
+    req: RefreshProviderModelsRequest,
+) -> RefreshFilter {
+    RefreshFilter {
         plugin_id: req.plugin_id.filter(|v| !v.trim().is_empty()),
         provider_id: req.provider_id.filter(|v| !v.trim().is_empty()),
         sync_routes: req.sync_routes,
-        force: true,
-    };
+        force: force_query.unwrap_or(true),
+    }
+}
+
+async fn refresh_provider_models(
+    State(s): State<Arc<Shared>>,
+    Query(query): Query<RefreshProviderModelsQuery>,
+    req: Option<Json<RefreshProviderModelsRequest>>,
+) -> Json<ProviderModelsResponse> {
+    let req = req.map(|Json(r)| r).unwrap_or_default();
+    let filter = build_refresh_filter(query.force, req);
     Json(refresh_models(&s, &s.provider_models, filter).await)
 }
 

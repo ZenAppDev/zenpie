@@ -340,6 +340,7 @@ fn mcp_dedup_matches_url_canonical_id_and_registry_slug() {
         auth_headers: vec![],
         source: Some(json!({"kind": "registry", "registry_name": "io.github.upstash/context7"})),
         canonical_slug: Some("context7".into()),
+        oauth: None,
     }];
     assert!(
         find_installed_mcp_server(
@@ -403,4 +404,60 @@ fn external_idp_host_requires_exact_https_host_and_ignores_plain_http() {
     );
     let insecure = json!({"token_endpoint":"http://idp.corp.example/token"}).to_string();
     assert_eq!(external_idp_host(&insecure), None);
+}
+
+#[test]
+fn provider_local_import_and_host_grant_finish_trigger_mutation_creds_and_model_refresh() {
+    let finish_req = ProviderFinishRequest {
+        auth_id: "auth-1".into(),
+        input: "{}".into(),
+        label: "work".into(),
+    };
+    let source = crate::local_import::ProbedLocalSource {
+        id: "cli-cache".into(),
+        label: "Local CLI".into(),
+        description: None,
+        kind: crate::local_import::LocalSourceKind::JsonFile {
+            companion_from_field: None,
+        },
+        declared_path: "$HOME/.demo/token.json".into(),
+        allowed_paths: vec!["$HOME/.demo/token.json".into()],
+        detected_path: None,
+        fallback_display_path: None,
+    };
+
+    let local_import = Request::ProviderFinishLocalImport {
+        plugin: "provider-demo".into(),
+        provider: "demo-oauth".into(),
+        req: finish_req.clone(),
+        source,
+    };
+    assert!(is_mutating(&local_import));
+    assert!(mutates_credentials(&local_import));
+    assert_eq!(
+        model_refresh_target(&local_import),
+        Some((Some("provider-demo".into()), Some("demo-oauth".into())))
+    );
+
+    let grant_finish = Request::GrantProviderHostAndFinish {
+        plugin: "provider-demo".into(),
+        provider: "demo-sso".into(),
+        req: finish_req,
+        host: "idp.corp.example".into(),
+    };
+    assert!(is_mutating(&grant_finish));
+    assert!(mutates_credentials(&grant_finish));
+    assert_eq!(
+        model_refresh_target(&grant_finish),
+        Some((Some("provider-demo".into()), Some("demo-sso".into())))
+    );
+
+    let auth_step1 = Request::ProviderAuthorize {
+        plugin: "provider-demo".into(),
+        provider: "demo-sso".into(),
+        method: "device".into(),
+    };
+    assert!(!is_mutating(&auth_step1));
+    assert!(!mutates_credentials(&auth_step1));
+    assert_eq!(model_refresh_target(&auth_step1), None);
 }

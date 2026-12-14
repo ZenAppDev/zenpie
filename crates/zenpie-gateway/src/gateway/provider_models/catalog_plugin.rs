@@ -328,12 +328,15 @@ fn apply_enriched_model(
 }
 
 /// 通过活跃 `model-catalog` 插件批量富化供应商模型列表（无插件时直接跳过）。
-pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>]) {
+///
+/// 返回插件是否上报了 `has_catalog_misses == true`（存在未精确命中目录索引的模型），
+/// 供网关在尚未刷新目录时触发一次受冷却保护的条件 ETag 检查。
+pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>]) -> bool {
     if requests.is_empty() || requests.iter().all(|r| r.models.is_empty()) {
-        return;
+        return false;
     }
     let Some(plugin) = discover_catalog_plugin(s).await else {
-        return;
+        return false;
     };
 
     let req_payload: Vec<Value> = requests
@@ -367,12 +370,17 @@ pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>])
                 error = %e.message,
                 "model-catalog enrich failed, keeping normalized provider items"
             );
-            return;
+            return false;
         }
     };
 
+    let has_catalog_misses = val
+        .get("has_catalog_misses")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
     let Some(results) = val.get("results").and_then(Value::as_array) else {
-        return;
+        return has_catalog_misses;
     };
 
     for (idx, req) in requests.iter_mut().enumerate() {
@@ -399,4 +407,6 @@ pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>])
             }
         }
     }
+
+    has_catalog_misses
 }

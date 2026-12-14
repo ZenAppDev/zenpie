@@ -7,8 +7,9 @@ MCP 是把外部工具接给 AI 用的协议。ZenPie 用官方插件 `mcp-hub` 
 ## 宿主与 mcp-hub 插件的分工
 
 - 不预装任何 MCP 服务：默认配置、`mcp-hub` 和桌面端首次启动都没有预置服务，包括 `context7`。只有用户自己添加或粘贴导入后，才会写进配置。
-- 握手、聚合、发现、导入解析都在插件 `mcp-hub`（插件仓 `core/mcp-hub`）里做。
-- 宿主负责的都是基础设施：用主密钥加密、密钥池读写、主机白名单复核、已下发工具的白名单校验。明文凭据不跨 Wasm 边界。
+- 握手、聚合、发现、导入解析与 OAuth 2.1 协议发现（RFC 9728 / RFC 8414 / RFC 7591 DCR / 令牌换取与刷新退避）都在插件 `mcp-hub`（插件仓 `core/mcp-hub`）里做。
+- 宿主负责的都是基础设施：用主密钥加密、密钥池读写（含 OAuth JSON 令牌字段日志脱敏）、CSPRNG PKCE 与仅驻留内存的一次性登录会话、按服务串行化的单飞令牌刷新锁、主机白名单复核、已下发工具的白名单校验。明文凭据与 OAuth 令牌绝不落入插件明文目录或 `plugin_settings`，统一经宿主 `MasterKey`（`enc:v1:`）存进 KeyPool。
+- 桌面端负责本机回环回调监听（`127.0.0.1` / `localhost` 临时或固定端口）、浏览器拉起、发现外部 OAuth 认证域时的显式域名授权确认弹窗，以及手动粘贴回调链接兜底。
 - 没装 `mcp-hub` 时，`/mcp` 仍然提供 `Slot::Tools` 插件的工具。
 - 生成的图片和视频落在本机缓存目录，用签名链接下载。链接绑定调用方的密钥，密钥吊销后链接立即失效。大视频不在 Wasm 里缓冲，宿主拿到上游的流就直接转给调用方，见 [`crates/zenpie-gateway/src/gateway/media.rs`](../../crates/zenpie-gateway/src/gateway/media.rs)。
 

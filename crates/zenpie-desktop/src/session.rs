@@ -234,6 +234,8 @@ pub(crate) enum Command {
     RefreshProviderQuotas,
     /// 按 60 秒缓存策略确保配额数据新鲜（缓存未过期时不触发上游刷新）。
     EnsureProviderQuotasFresh,
+    /// 按网关 SWR 策略确保供应商模型目录与模型能力目录新鲜（桌面端 30 秒防抖 + 单飞去重，全量新鲜时零上游请求）。
+    EnsureProviderModelsFresh,
     SyncPlugins {
         force: bool,
         mark_seen: bool,
