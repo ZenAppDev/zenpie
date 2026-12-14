@@ -313,7 +313,13 @@ impl ProviderKeysTabState {
                                     ui,
                                     type_scale::SUB,
                                     p.text_secondary,
-                                    if supports_key {
+                                    if oauth_methods.iter().any(|m| m == "local_import") {
+                                        if supports_key {
+                                            "支持从本机客户端直接导入，或通过浏览器/设备码登录复用订阅额度，也可直接使用下方 API 密钥。"
+                                        } else {
+                                            "支持从本机客户端直接导入，或通过浏览器/设备码授权登录，令牌将自动刷新并在本地加密保存。"
+                                        }
+                                    } else if supports_key {
                                         "支持通过浏览器或设备码登录复用订阅额度，也可直接使用下方 API 密钥。"
                                     } else {
                                         "通过浏览器或设备码授权登录，令牌将自动刷新并在本地加密保存。"

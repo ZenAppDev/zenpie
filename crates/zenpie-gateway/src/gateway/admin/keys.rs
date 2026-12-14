@@ -463,10 +463,22 @@ pub(super) async fn finish(
     .await?;
     let secret = serde_json::to_string(&cred).unwrap_or_default();
     let key = s.key.clone();
-    let label = if req.label.is_empty() {
-        "subscription".to_string()
+    let req_label = req.label.trim();
+    let auto_label = cred
+        .get("account_label")
+        .or_else(|| cred.get("email"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(80).collect::<String>());
+    let label = if !req_label.is_empty() && req_label != "subscription" {
+        req_label.to_string()
+    } else if let Some(auto) = auto_label {
+        auto
+    } else if !req_label.is_empty() {
+        req_label.to_string()
     } else {
-        req.label
+        "subscription".to_string()
     };
     let id = s.mutate_config("keypool.changed", |cfg| {
         cfg.add_pool_key(
