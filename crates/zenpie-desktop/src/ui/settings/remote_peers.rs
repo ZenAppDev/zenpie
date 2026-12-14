@@ -185,26 +185,33 @@ impl ShellView {
 
         tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
             section_heading(ui, &p, IconName::Globe, "远程服务器", |ui| {
-                mono_chip(ui, &p, format!("{instance_id_val} · {local_zone_val}"));
-                if ui
-                    .button("粘贴配对串连接")
-                    .icon(IconName::Copy)
-                    .primary()
-                    .clicked()
-                {
-                    paste_connect = true;
-                }
-                if ui
-                    .button("连接远程服务器")
-                    .icon(IconName::Plus)
-                    .outline()
-                    .clicked()
-                {
-                    open_remote_add = true;
-                }
-                if ui.button("手动配置上游").ghost().clicked() {
-                    open_peer_form = Some(None);
-                }
+                ui.row()
+                    .flex_wrap()
+                    .justify_end()
+                    .items_center()
+                    .gap(8.0)
+                    .children(|ui| {
+                        mono_chip(ui, &p, format!("{instance_id_val} · {local_zone_val}"));
+                        if ui
+                            .button("粘贴配对串连接")
+                            .icon(IconName::Copy)
+                            .primary()
+                            .clicked()
+                        {
+                            paste_connect = true;
+                        }
+                        if ui
+                            .button("连接远程服务器")
+                            .icon(IconName::Plus)
+                            .outline()
+                            .clicked()
+                        {
+                            open_remote_add = true;
+                        }
+                        if ui.button("手动配置上游").ghost().clicked() {
+                            open_peer_form = Some(None);
+                        }
+                    });
             });
 
             if workspace_servers.is_empty() && peers.is_empty() {
@@ -305,12 +312,13 @@ impl ShellView {
         hairline_h(ui, &p);
         ui.row()
             .w_fill()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(16.0)
             .children(|ui| {
-                ui.column().w_fill().gap(3.0).children(|ui| {
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                ui.column().w_fill().min_w(220.0).gap(3.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         dot(ui, &p, st);
                         label(
                             ui,
@@ -338,10 +346,10 @@ impl ShellView {
                         p.text_secondary,
                         meta_parts.join(" · "),
                     )
-                    .truncate();
+                    .w_fill();
                 });
 
-                ui.row().items_center().gap(6.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                     if is_active {
                         if ui.button("切回本机").outline().clicked() {
                             cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
@@ -413,12 +421,13 @@ impl ShellView {
         hairline_h(ui, &p);
         ui.row()
             .w_fill()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(16.0)
             .children(|ui| {
-                ui.column().w_fill().gap(3.0).children(|ui| {
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                ui.column().w_fill().min_w(220.0).gap(3.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         dot(ui, &p, st);
                         label(
                             ui,
@@ -434,10 +443,10 @@ impl ShellView {
                         p.text_secondary,
                         meta_parts.join(" · "),
                     )
-                    .truncate();
+                    .w_fill();
                 });
 
-                ui.row().items_center().gap(6.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                     if ui.button("编辑").ghost().clicked() {
                         edit_peer = Some(peer.clone());
                     }
@@ -501,11 +510,11 @@ pub(super) fn render_peer_sheet(
             .gap(12.0)
             .children(|ui| {
                 if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err);
+                    label(ui, type_scale::SUB, p.error, err).w_fill();
                 }
 
                 ui.row().w_fill().gap(10.0).children(|ui| {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "服务器标识");
                         if let Some(eid) = &state.editing_id {
                             ui.row()
@@ -524,7 +533,7 @@ pub(super) fn render_peer_sheet(
                                 .w_fill();
                         }
                     });
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "显示名称");
                         let mut input = ui
                             .text_input(&mut state.name)
@@ -560,7 +569,7 @@ pub(super) fn render_peer_sheet(
 
                 ui.column().w_fill().gap(6.0).children(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "所属网络范围");
-                    ui.row().gap(6.0).items_center().children(|ui| {
+                    ui.row().flex_wrap().gap(6.0).items_center().children(|ui| {
                         for &(idx, lbl) in zone_opts {
                             let active = state.zone_idx == idx;
                             let btn = ui.button(lbl);
@@ -577,13 +586,13 @@ pub(super) fn render_peer_sheet(
                 });
 
                 ui.row().w_fill().gap(10.0).children(|ui| {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "环境备注（选填）");
                         ui.text_input(&mut state.env)
                             .placeholder("选填：环境备注，如 公司 / 家里 / 云服务器")
                             .w_fill();
                     });
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "独立代理（选填）");
                         ui.text_input(&mut state.proxy)
                             .placeholder("留空跟随全局代理，或填写 direct / http://127.0.0.1:7897")

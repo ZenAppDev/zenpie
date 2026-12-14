@@ -384,14 +384,16 @@ impl MatrixWorkbenchState {
                                                 .justify_between()
                                                 .gap(8.0)
                                                 .children(|ui| {
-                                                    label(
-                                                        ui,
-                                                        type_scale::GROUP,
-                                                        p.text_primary,
-                                                        &item.title,
-                                                    )
-                                                    .w_fill()
-                                                    .truncate();
+                                                    ui.column().w_fill().min_w(0.0).children(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::GROUP,
+                                                            p.text_primary,
+                                                            &item.title,
+                                                        )
+                                                        .w_fill()
+                                                        .truncate();
+                                                    });
                                                     let pill_txt =
                                                         auth_badge.pill_label(&meta.auth_badge_rules);
                                                     match auth_badge {
@@ -464,21 +466,23 @@ impl MatrixWorkbenchState {
 
                                             ui.column()
                                                 .w_fill()
-                                                .max_h(40.0)
-                                                .overflow_hidden()
+                                                .min_h(38.0)
                                                 .children(|ui| {
                                                     label(
                                                         ui,
                                                         type_scale::SUB,
                                                         p.text_secondary,
                                                         &item.description,
-                                                    );
+                                                    )
+                                                    .w_fill()
+                                                    .line_clamp(2);
                                                 });
                                         });
 
                                         // Card CTA row
                                         ui.row()
                                             .w_fill()
+                                            .flex_wrap()
                                             .items_center()
                                             .justify_end()
                                             .gap(6.0)

@@ -190,17 +190,22 @@ impl ShellView {
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
-                                status_pill(ui, &p, file_status, file_status_text);
-                                mono_chip(ui, &p, &path_display);
-                                if synced_agents_count > 0 {
-                                    subtle_pill(
-                                        ui,
-                                        &p,
-                                        format!("{synced_agents_count} 款 AI 工具已勾选同步"),
-                                    );
-                                }
-                            });
+                            ui.row()
+                                .min_w(0.0)
+                                .flex_wrap()
+                                .items_center()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    status_pill(ui, &p, file_status, file_status_text);
+                                    mono_chip(ui, &p, &path_display);
+                                    if synced_agents_count > 0 {
+                                        subtle_pill(
+                                            ui,
+                                            &p,
+                                            format!("{synced_agents_count} 款 AI 工具已勾选同步"),
+                                        );
+                                    }
+                                });
 
                             ui.row().items_center().gap(8.0).children(|ui| {
                                 dot(ui, &p, sync_status);
@@ -251,20 +256,22 @@ impl ShellView {
                     ui.row()
                         .w_fill()
                         .pt(2.0)
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "保存后不会直接改动本机 AI 工具配置；前往「AI 工具」页预览确认后再写入。",
-                            )
-                            .w_fill()
-                            .truncate();
+                            ui.column().w_fill().min_w(220.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    "保存后不会直接改动本机 AI 工具配置；前往「AI 工具」页预览确认后再写入。",
+                                )
+                                .w_fill();
+                            });
 
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                                 if is_dirty && ui.button("放弃修改").ghost().clicked() {
                                     reset_draft = true;
                                 }

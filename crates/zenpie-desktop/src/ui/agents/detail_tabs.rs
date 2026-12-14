@@ -469,16 +469,30 @@ pub(super) fn render_rules_tab(
             hairline_h(ui, p);
 
             if let Some(gp) = &row.rules_support.global_path {
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "全局规则目标路径");
-                    mono_text(ui, p.text_primary, gp).w_fill().truncate();
-                });
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(8.0)
+                    .children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "全局规则目标路径");
+                        ui.column().w_fill().min_w(180.0).children(|ui| {
+                            mono_text(ui, p.text_primary, gp).w_fill().selectable();
+                        });
+                    });
             }
             if let Some(wp) = &row.rules_support.workspace_path {
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "项目级规则路径");
-                    mono_text(ui, p.text_primary, wp).w_fill().truncate();
-                });
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(8.0)
+                    .children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "项目级规则路径");
+                        ui.column().w_fill().min_w(180.0).children(|ui| {
+                            mono_text(ui, p.text_primary, wp).w_fill().selectable();
+                        });
+                    });
             }
 
             let state_desc = match (
@@ -522,18 +536,19 @@ pub(super) fn render_history_tab(
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "最近同步备份")
                             .font_weight(weight(600));
                         if let Some(snap) = &row.last_snapshot {
-                            mono_text(ui, p.text_secondary, snap).truncate();
+                            mono_text(ui, p.text_secondary, snap).w_fill().selectable();
                         } else {
                             label(
                                 ui,
                                 type_scale::SUB,
                                 p.text_tertiary(),
                                 "尚无备份快照；每次写入同步前都会自动创建可还原备份。",
-                            );
+                            )
+                            .w_fill();
                         }
                     });
 
@@ -556,33 +571,50 @@ pub(super) fn render_history_tab(
             hairline_h(ui, p);
 
             ui.column().w_fill().gap(6.0).children(|ui| {
-                ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "插件标识");
-                    mono_text(
-                        ui,
-                        p.text_primary,
-                        format!("{} · v{}", row.plugin_id, row.version),
-                    );
-                });
-                if let Some(bin) = &row.binary_path {
-                    ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "检测路径");
-                        mono_text(ui, p.text_primary, bin).w_fill().truncate();
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(10.0)
+                    .children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "插件标识");
+                        mono_text(
+                            ui,
+                            p.text_primary,
+                            format!("{} · v{}", row.plugin_id, row.version),
+                        );
                     });
+                if let Some(bin) = &row.binary_path {
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_start()
+                        .gap(10.0)
+                        .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_secondary, "检测路径");
+                            ui.column().w_fill().min_w(180.0).children(|ui| {
+                                mono_text(ui, p.text_primary, bin).w_fill().selectable();
+                            });
+                        });
                 }
-                ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, "同步状态");
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_primary,
-                        if ctx.synced {
-                            "已同步到本机配置"
-                        } else {
-                            "尚未执行同步"
-                        },
-                    );
-                });
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(10.0)
+                    .children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "同步状态");
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_primary,
+                            if ctx.synced {
+                                "已同步到本机配置"
+                            } else {
+                                "尚未执行同步"
+                            },
+                        );
+                    });
                 if let Some(delivery) = crate::agent_labels::auth_delivery_for(&row.plugin_id)
                     && !delivery.notice.trim().is_empty()
                 {
@@ -591,7 +623,8 @@ pub(super) fn render_history_tab(
                         type_scale::SUB,
                         p.text_tertiary(),
                         delivery.notice.trim(),
-                    );
+                    )
+                    .w_fill();
                 }
             });
         });

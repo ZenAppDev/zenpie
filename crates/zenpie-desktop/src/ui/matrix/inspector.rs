@@ -172,11 +172,16 @@ impl MatrixWorkbenchState {
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(5.0).children(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            label(ui, type_scale::GROUP, p.text_primary, &title).truncate();
-                            status_pill(ui, p, header_status, header_status_label);
-                        });
+                    ui.column().w_fill().min_w(0.0).gap(5.0).children(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(8.0)
+                            .children(|ui| {
+                                label(ui, type_scale::GROUP, p.text_primary, &title);
+                                status_pill(ui, p, header_status, header_status_label);
+                            });
                         if target_tool_pid.is_some() {
                             label(ui, type_scale::SUB, p.text_secondary, &id_chip_text);
                         } else {
@@ -283,6 +288,7 @@ impl MatrixWorkbenchState {
         tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
@@ -314,8 +320,10 @@ impl MatrixWorkbenchState {
                         let href = format!("https://github.com/{repository}");
                         ui.row()
                             .w_fill()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
+                            .gap(8.0)
                             .children(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "开源仓库");
                                 if ui.button(format!("{repository} ↗")).ghost().clicked() {
@@ -347,12 +355,13 @@ impl MatrixWorkbenchState {
 
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "相对路径");
-                    mono_text(ui, p.text_primary, &meta.display_path).truncate();
+                    mono_text(ui, p.text_primary, &meta.display_path).selectable();
                 });
 
             // Load SKILL.md asynchronously off the UI thread once per inspected skill.
@@ -412,7 +421,9 @@ impl MatrixWorkbenchState {
                     .bg(c(p.surface_container_low))
                     .border(1.0, c(p.hairline))
                     .children(|ui| {
-                        mono_text(ui, p.text_primary, &self.skill_md_review_cached);
+                        mono_text(ui, p.text_primary, &self.skill_md_review_cached)
+                            .w_fill()
+                            .selectable();
                     });
 
                 if total_len > SKILL_MD_PAGE_BYTES {
@@ -485,6 +496,7 @@ fn render_inspector_targets_card(
     tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
         ui.row()
             .w_fill()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(10.0)
@@ -550,8 +562,9 @@ pub(super) fn render_agent_toggle_chip(
     let hover_bg = state_layer_hover(p, active);
     let (_, resp) = ui
         .row()
-        .h(32.0)
+        .min_h(32.0)
         .px(12.0)
+        .py(4.0)
         .rounded(size::COMPACT_TRACK_RADIUS)
         .bg(c(if active {
             p.primary_container
@@ -610,6 +623,7 @@ fn render_inspector_load_mode_card(
     tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
         ui.row()
             .w_fill()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(10.0)

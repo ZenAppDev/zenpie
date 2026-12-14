@@ -1,5 +1,5 @@
 //! `PageId::Requests` (`请求记录`): filterable compact trace table
-//! and right-side 520px trace detail drawer with Escape dismiss.
+//! and right-side 580px trace detail drawer with Escape dismiss.
 
 use cpui::{Align, Key, Ui};
 use cpui_icons::IconName;
@@ -15,7 +15,7 @@ use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, dot, empty_state_card, floating_page_drawer, hairline_h, label, mono_text,
+    c, c_alpha, dot, empty_state_card, floating_page_drawer_sized, hairline_h, label, mono_text,
     padded_page, page_header_bar, pointer_on_hover, scroll_column, segmented_control,
     state_layer_hover, status_pill, tonal_section, weight,
 };
@@ -49,6 +49,62 @@ pub(super) fn trace_has_tool_call(t: &TraceRow) -> bool {
     t.kind == "mcp"
         || !t.tool_calls.is_empty()
         || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"))
+}
+
+/// Filter out persisted or cached MCP handshake/control/discovery noise rows so legacy
+/// `MCPs · —` rows disappear immediately from request history and overview metrics.
+pub(crate) fn is_mcp_noise_trace(t: &TraceRow) -> bool {
+    if t.kind != "mcp" {
+        return false;
+    }
+    let target = t.target.trim();
+    matches!(
+        target,
+        "" | "—"
+            | "-"
+            | "initialize"
+            | "ping"
+            | "tools/list"
+            | "resources/list"
+            | "resources/templates/list"
+            | "prompts/list"
+            | "zenpie_find_tools"
+    ) || target.starts_with("notifications/")
+        || (target == "tools/call" && t.status < 400 && t.error_summary.is_none())
+}
+
+/// Resolve a raw agent slug (e.g. `"pi"`) to its human-friendly display label (`"Pi"`),
+/// falling back to the trimmed raw string when non-empty.
+pub(super) fn format_trace_agent(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "—" {
+        return String::new();
+    }
+    let resolved = crate::agent_labels::resolve_agent_label(trimmed);
+    if resolved.is_empty() {
+        trimmed.to_string()
+    } else {
+        resolved
+    }
+}
+
+/// Format the primary target title for a compact request row, avoiding `"MCPs · —"` or
+/// duplicate `"MCPs · MCP..."` prefixes.
+pub(super) fn format_trace_target_label(t: &TraceRow) -> String {
+    let target = t.target.trim();
+    if t.kind == "mcp" {
+        if target.is_empty() || target == "—" || target == "-" {
+            "MCPs".to_string()
+        } else if target.starts_with("MCP") {
+            target.to_string()
+        } else {
+            format!("MCPs · {target}")
+        }
+    } else if target.is_empty() {
+        "—".to_string()
+    } else {
+        target.to_string()
+    }
 }
 
 pub(super) fn format_tool_calls_badge(t: &TraceRow) -> Option<String> {
@@ -149,7 +205,7 @@ pub(super) fn format_protocol_name(raw: &str) -> String {
     }
 }
 
-pub(super) fn format_trace_protocol(t: &TraceRow) -> Option<String> {
+pub(crate) fn format_trace_protocol(t: &TraceRow) -> Option<String> {
     let inbound = t
         .protocol
         .as_deref()
@@ -193,8 +249,13 @@ impl ShellView {
             return;
         };
 
+        let visible_total = live
+            .traces
+            .iter()
+            .filter(|t| !is_mcp_noise_trace(t))
+            .count();
         let filter_options = [
-            format!("全部 ({})", live.traces.len()),
+            format!("全部 ({visible_total})"),
             "模型对话".to_string(),
             "工具调用".to_string(),
             "异常".to_string(),
@@ -204,6 +265,7 @@ impl ShellView {
             .traces
             .iter()
             .enumerate()
+            .filter(|(_, t)| !is_mcp_noise_trace(t))
             .filter(|(_, t)| match req_filter {
                 1 => t.kind != "mcp",
                 2 => trace_has_tool_call(t),
@@ -216,18 +278,54 @@ impl ShellView {
         let selected_id = live.selected_trace_id.clone();
         let selected_trace = selected_id
             .as_deref()
-            .and_then(|id| live.traces.iter().find(|t| t.request_id == id))
+            .and_then(|id| {
+                live.traces
+                    .iter()
+                    .find(|t| t.request_id == id && !is_mcp_noise_trace(t))
+            })
             .cloned();
-        let selected_context_window = selected_trace.as_ref().and_then(|tr| {
-            let model_id = tr.actual_model.as_deref().unwrap_or(tr.target.as_str());
-            live.detailed_models
-                .iter()
-                .find(|m| m.id == model_id || m.id.ends_with(&format!("/{model_id}")))
-                .and_then(|m| m.limit.as_ref())
-                .and_then(|l| l.context)
+        let selected_model_meta = selected_trace.as_ref().and_then(|tr| {
+            let find_meta = |cand: &str| {
+                let c = cand.trim();
+                if c.is_empty() {
+                    return None;
+                }
+                live.detailed_models.iter().find(|m| {
+                    m.id == c
+                        || m.id.ends_with(&format!("/{c}"))
+                        || c.ends_with(&format!("/{}", m.id))
+                })
+            };
+            tr.actual_model
+                .as_deref()
+                .and_then(find_meta)
+                .or_else(|| find_meta(&tr.target))
         });
+        let selected_context_window = selected_model_meta
+            .and_then(|m| m.limit.as_ref())
+            .and_then(|l| l.context);
+        let selected_supports_reasoning = selected_model_meta
+            .map(|m| !m.reasoning_efforts.is_empty() || m.default_reasoning_effort.is_some());
         let usage_unavailable = live.usage.is_plugin_unavailable();
-        let inflight_count = live.usage.inflight.len();
+        let visible_inflight: Vec<&zenpie_api::InFlightRequest> = live
+            .usage
+            .inflight
+            .iter()
+            .filter(|fl| {
+                if fl.kind != "mcp" {
+                    return true;
+                }
+                fl.active_tool
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty())
+                    || fl
+                        .model
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|m| !m.is_empty() && m != "—")
+            })
+            .collect();
+        let inflight_count = visible_inflight.len();
 
         let mut next_selected: Option<Option<String>> = None;
         let mut copy_req_id: Option<String> = None;
@@ -235,7 +333,7 @@ impl ShellView {
         let mut clear_usage_clicked = false;
         let mut fetch_preview: Option<(String, Option<String>, Option<String>)> = None;
         let mut updated_card_state = None;
-        let has_traces = !live.traces.is_empty();
+        let has_traces = visible_total > 0;
 
         ui.column().fill().overflow_hidden().children(|ui| {
             // Full-width page body: header + scrollable trace table
@@ -284,7 +382,7 @@ impl ShellView {
                                         "完成后将自动归档至下方请求列表",
                                     );
                                 });
-                            for fl in live.usage.inflight.iter().take(4) {
+                            for fl in visible_inflight.iter().copied().take(4) {
                                 let phase_lbl = match fl.phase {
                                     zenpie_api::RequestPhase::Routing => "连接中",
                                     zenpie_api::RequestPhase::Thinking => "思考中",
@@ -292,8 +390,17 @@ impl ShellView {
                                     zenpie_api::RequestPhase::Answering => "回答中",
                                     _ => "处理中",
                                 };
-                                let agent = fl.agent.as_deref().unwrap_or("直接调用");
-                                let model = fl.model.as_deref().unwrap_or("—");
+                                let agent = fl
+                                    .agent
+                                    .as_deref()
+                                    .map(format_trace_agent)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| "直接调用".into());
+                                let model = fl
+                                    .model
+                                    .as_deref()
+                                    .or(fl.active_tool.as_deref())
+                                    .unwrap_or("—");
                                 let detail_txt = match &fl.active_tool {
                                     Some(tool) => format!("{phase_lbl} · {tool}"),
                                     None => match fl.output_tokens_est {
@@ -324,7 +431,7 @@ impl ShellView {
                     }
 
                     if filtered_indices.is_empty() {
-                        if usage_unavailable && live.traces.is_empty() {
+                        if usage_unavailable && visible_total == 0 {
                             empty_state_card(
                                 ui,
                                 &p,
@@ -342,12 +449,12 @@ impl ShellView {
                                 ui,
                                 &p,
                                 IconName::FileText,
-                                if live.traces.is_empty() {
+                                if visible_total == 0 {
                                     "暂无请求记录"
                                 } else {
                                     "当前筛选下暂无匹配请求"
                                 },
-                                if live.traces.is_empty() {
+                                if visible_total == 0 {
                                     "当 AI 工具通过 ZenPie 发起对话或工具调用时，记录会实时出现在这里。"
                                 } else {
                                     "切换上方筛选条件即可查看其余请求记录。"
@@ -375,10 +482,10 @@ impl ShellView {
                 });
             });
 
-            // Right-side 520px floating trace detail drawer (overlaps page without squeezing)
+            // Right-side 580px floating trace detail drawer (overlaps page without squeezing)
             if let Some(trace) = &selected_trace {
                 let mut card_state = live.usage.context_card.clone();
-                let drawer = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
+                let drawer = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
                     super::trace_drawer::render_trace_drawer(
                         ui,
                         &p,
@@ -388,6 +495,7 @@ impl ShellView {
                             detail: live.usage.detail.as_ref(),
                             detail_loading: live.usage.detail_loading,
                             context_window: selected_context_window,
+                            supports_reasoning: selected_supports_reasoning,
                             card_state: &mut card_state,
                         }),
                     )
@@ -474,8 +582,9 @@ fn render_request_compact_row(
     if let Some(hms) = format_timestamp_hms(t.started_at_ms) {
         meta_parts.push(hms);
     }
-    if !t.agent.trim().is_empty() {
-        meta_parts.push(t.agent.clone());
+    let agent_lbl = format_trace_agent(&t.agent);
+    if !agent_lbl.is_empty() {
+        meta_parts.push(agent_lbl);
     }
     if let Some(proto) = format_trace_protocol(t) {
         meta_parts.push(proto);
@@ -539,114 +648,117 @@ fn render_request_compact_row(
                     .justify_between()
                     .gap(12.0)
                     .children(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            dot(ui, p, st);
-                            let target_label = if t.kind == "mcp" {
-                                format!("MCPs · {}", t.target)
-                            } else {
-                                t.target.clone()
-                            };
-                            label(
-                                ui,
-                                type_scale::BODY,
-                                if selected {
-                                    p.on_primary_container()
-                                } else {
-                                    p.text_primary
-                                },
-                                target_label,
-                            )
-                            .font_weight(weight(600))
-                            .truncate();
+                        ui.row()
+                            .w_fill()
+                            .min_w(0.0)
+                            .flex_wrap()
+                            .items_center()
+                            .gap(8.0)
+                            .children(|ui| {
+                                dot(ui, p, st);
+                                let target_label = format_trace_target_label(t);
+                                label(
+                                    ui,
+                                    type_scale::BODY,
+                                    if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    target_label,
+                                )
+                                .font_weight(weight(600));
 
-                            if let Some(actual_or_served) = &swapped {
-                                let (badge_bg, badge_fg) = if t.kind == "mcp" {
-                                    (
-                                        c_alpha(p.accent, if p.is_dark() { 0.18 } else { 0.11 }),
+                                if let Some(actual_or_served) = &swapped {
+                                    let (badge_bg, badge_fg) = if t.kind == "mcp" {
+                                        (
+                                            c_alpha(
+                                                p.accent,
+                                                if p.is_dark() { 0.18 } else { 0.11 },
+                                            ),
+                                            if selected {
+                                                p.on_primary_container()
+                                            } else {
+                                                p.accent_text()
+                                            },
+                                        )
+                                    } else {
+                                        (
+                                            c_alpha(p.warn, if p.is_dark() { 0.18 } else { 0.12 }),
+                                            p.warn,
+                                        )
+                                    };
+                                    ui.row()
+                                        .px(6.0)
+                                        .py(1.0)
+                                        .rounded(5.0)
+                                        .bg(badge_bg)
+                                        .items_center()
+                                        .children(|ui| {
+                                            ui.text(format!("→ {actual_or_served}"))
+                                                .text_size(12.0)
+                                                .font_weight(weight(500))
+                                                .text_color(c(badge_fg));
+                                        });
+                                }
+
+                                if !t.provider.is_empty() && t.provider != "—" {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        if selected {
+                                            p.on_primary_container()
+                                        } else {
+                                            p.text_secondary
+                                        },
+                                        &t.provider,
+                                    );
+                                }
+
+                                if let Some(effort) = t
+                                    .reasoning_effort
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
                                         if selected {
                                             p.on_primary_container()
                                         } else {
                                             p.accent_text()
                                         },
-                                    )
-                                } else {
-                                    (
-                                        c_alpha(p.warn, if p.is_dark() { 0.18 } else { 0.12 }),
-                                        p.warn,
-                                    )
-                                };
-                                ui.row()
-                                    .px(6.0)
-                                    .py(1.0)
-                                    .rounded(5.0)
-                                    .bg(badge_bg)
-                                    .items_center()
-                                    .children(|ui| {
-                                        ui.text(format!("→ {actual_or_served}"))
-                                            .text_size(12.0)
-                                            .font_weight(weight(500))
-                                            .text_color(c(badge_fg))
-                                            .truncate();
-                                    });
-                            }
+                                        format!("思考: {}", format_effort_label(effort)),
+                                    );
+                                }
 
-                            if !t.provider.is_empty() && t.provider != "—" {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    if selected {
-                                        p.on_primary_container()
-                                    } else {
-                                        p.text_secondary
-                                    },
-                                    &t.provider,
-                                )
-                                .truncate();
-                            }
+                                if let Some(badge) = &tool_badge {
+                                    ui.row()
+                                        .px(6.0)
+                                        .py(1.0)
+                                        .rounded(5.0)
+                                        .bg(c_alpha(
+                                            p.accent,
+                                            if p.is_dark() { 0.18 } else { 0.11 },
+                                        ))
+                                        .items_center()
+                                        .children(|ui| {
+                                            ui.text(badge)
+                                                .text_size(11.5)
+                                                .font_weight(weight(500))
+                                                .text_color(c(if selected {
+                                                    p.on_primary_container()
+                                                } else {
+                                                    p.accent_text()
+                                                }));
+                                        });
+                                }
+                            });
 
-                            if let Some(effort) = t
-                                .reasoning_effort
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                            {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    if selected {
-                                        p.on_primary_container()
-                                    } else {
-                                        p.accent_text()
-                                    },
-                                    format!("思考: {}", format_effort_label(effort)),
-                                )
-                                .truncate();
-                            }
-
-                            if let Some(badge) = &tool_badge {
-                                ui.row()
-                                    .px(6.0)
-                                    .py(1.0)
-                                    .rounded(5.0)
-                                    .bg(c_alpha(p.accent, if p.is_dark() { 0.18 } else { 0.11 }))
-                                    .items_center()
-                                    .children(|ui| {
-                                        ui.text(badge)
-                                            .text_size(11.5)
-                                            .font_weight(weight(500))
-                                            .text_color(c(if selected {
-                                                p.on_primary_container()
-                                            } else {
-                                                p.accent_text()
-                                            }))
-                                            .truncate();
-                                    });
-                            }
-                        });
-
-                        // Right fixed-width tabular columns
+                        // Right tabular columns (non-truncating across 100%-125% text scale)
                         ui.row().items_center().gap(10.0).children(|ui| {
-                            ui.row().w(152.0).justify_end().children(|ui| {
+                            ui.row().min_w(140.0).justify_end().children(|ui| {
                                 ui.text(&latency_tps)
                                     .mono()
                                     .tabular_nums(true)
@@ -657,12 +769,11 @@ fn render_request_compact_row(
                                         p.on_primary_container()
                                     } else {
                                         p.text_primary
-                                    }))
-                                    .truncate();
+                                    }));
                             });
 
                             ui.row()
-                                .w(46.0)
+                                .min_w(46.0)
                                 .px(7.0)
                                 .py(1.0)
                                 .rounded_full()
@@ -674,8 +785,7 @@ fn render_request_compact_row(
                                         .tabular_nums(true)
                                         .text_size(12.0)
                                         .font_weight(weight(600))
-                                        .text_color(c(status_fg))
-                                        .truncate();
+                                        .text_color(c(status_fg));
                                 });
 
                             ui.row().w(14.0).justify_end().children(|ui| {
@@ -686,21 +796,32 @@ fn render_request_compact_row(
                         });
                     });
 
-                // Line 2: monospace metadata strip
+                // Line 2: wrapping monospace metadata strip (protocol conversion, tokens, cache, TTFT)
                 if !meta_parts.is_empty() {
-                    ui.row().w_fill().pl(15.0).children(|ui| {
-                        mono_text(
-                            ui,
-                            if selected {
-                                p.on_primary_container()
-                            } else {
-                                p.text_secondary
-                            },
-                            meta_parts.join("  ·  "),
-                        )
+                    let meta_fg = if selected {
+                        p.on_primary_container()
+                    } else {
+                        p.text_secondary
+                    };
+                    let sep_fg = if selected {
+                        p.on_primary_container()
+                    } else {
+                        p.text_tertiary()
+                    };
+                    ui.row()
                         .w_fill()
-                        .truncate();
-                    });
+                        .pl(15.0)
+                        .flex_wrap()
+                        .items_center()
+                        .gap(6.0)
+                        .children(|ui| {
+                            for (i, part) in meta_parts.iter().enumerate() {
+                                if i > 0 {
+                                    mono_text(ui, sep_fg, "·");
+                                }
+                                mono_text(ui, meta_fg, part).tabular_nums(true);
+                            }
+                        });
                 }
             });
         pointer_on_hover(ui, &resp);

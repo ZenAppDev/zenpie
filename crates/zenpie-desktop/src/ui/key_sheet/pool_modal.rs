@@ -128,7 +128,7 @@ impl PoolKeyModalState {
                     .border(1.0, c(p.border_strong))
                     .shadow(blur, oy, shadow_col)
                     .children(|ui| {
-                        label(ui, type_scale::H1, p.text_primary, &self.title);
+                        label(ui, type_scale::H1, p.text_primary, &self.title).w_fill();
                         if let Some(desc) = &self.description {
                             label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
                         }
@@ -139,7 +139,7 @@ impl PoolKeyModalState {
                                 .rounded(8.0)
                                 .bg(c(p.error_soft))
                                 .children(|ui| {
-                                    label(ui, type_scale::SUB, p.error, err);
+                                    label(ui, type_scale::SUB, p.error, err).w_fill();
                                 });
                         }
                         label(ui, type_scale::SUB, p.text_secondary, "备注名称（选填）");

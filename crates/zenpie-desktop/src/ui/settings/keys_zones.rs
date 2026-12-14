@@ -138,11 +138,12 @@ impl ShellView {
             .p(14.0)
             .rounded(size::CARD_RADIUS)
             .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(12.0)
             .children(|ui| {
-                ui.column().w_fill().gap(4.0).children(|ui| {
+                ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -153,11 +154,14 @@ impl ShellView {
                             mask_account(&issued.label, hide),
                             mask_account(&issued.id, hide),
                         ),
-                    );
-                    mono_text(ui, p.text_primary, display_secret).selectable();
+                    )
+                    .w_fill();
+                    mono_text(ui, p.text_primary, display_secret)
+                        .w_fill()
+                        .selectable();
                 });
 
-                ui.row().items_center().gap(6.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                     if ui
                         .button("复制密钥")
                         .icon(IconName::Copy)
@@ -218,12 +222,13 @@ impl ShellView {
             .py(10.0)
             .rounded(size::COMPACT_TRACK_RADIUS)
             .hover(|s| s.bg(hover_bg))
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(12.0)
             .children(|ui| {
-                ui.column().w_fill().gap(3.0).children(|ui| {
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                ui.column().w_fill().min_w(200.0).gap(3.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, &shown_label)
                             .font_weight(weight(500));
                         mono_chip(ui, &p, &masked_id);
@@ -234,7 +239,8 @@ impl ShellView {
                             type_scale::SUB,
                             p.text_secondary,
                             meta_parts.join(" · "),
-                        );
+                        )
+                        .w_fill();
                     }
                 });
 
@@ -273,20 +279,26 @@ impl ShellView {
             .py(8.0)
             .rounded(size::COMPACT_TRACK_RADIUS)
             .hover(|s| s.bg(hover_bg))
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(12.0)
             .children(|ui| {
-                ui.row().items_center().gap(8.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::BODY,
-                        p.text_primary,
-                        mask_account(raw_label, hide),
-                    )
-                    .font_weight(weight(500));
-                    mono_chip(ui, &p, mask_account(&key.id, hide));
-                });
+                ui.row()
+                    .min_w(0.0)
+                    .flex_wrap()
+                    .items_center()
+                    .gap(8.0)
+                    .children(|ui| {
+                        label(
+                            ui,
+                            type_scale::BODY,
+                            p.text_primary,
+                            mask_account(raw_label, hide),
+                        )
+                        .font_weight(weight(500));
+                        mono_chip(ui, &p, mask_account(&key.id, hide));
+                    });
 
                 if ui
                     .button(if is_last {
@@ -390,12 +402,13 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(3.0).children(|ui| {
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(3.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                             label(
                                 ui,
                                 type_scale::BODY,
@@ -413,7 +426,8 @@ impl ShellView {
                             type_scale::SUB,
                             p.text_secondary,
                             format!("允许网络范围：{zones_desc} · 允许环境：{envs_desc}"),
-                        );
+                        )
+                        .w_fill();
                     });
 
                     ui.row().items_center().gap(6.0).children(|ui| {

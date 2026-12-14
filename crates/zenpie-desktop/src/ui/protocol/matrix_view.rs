@@ -27,9 +27,9 @@ use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::render_plugin_icon;
 
 /// Strict left-aligned label column width shared by chat & passthrough endpoint tables.
-pub(in crate::ui) const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 164.0;
+pub(in crate::ui) const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 204.0;
 /// Fixed right-aligned copy button column width for endpoint rows.
-pub(in crate::ui) const PROTOCOL_ENDPOINT_COPY_COL_W: f32 = 104.0;
+pub(in crate::ui) const PROTOCOL_ENDPOINT_COPY_COL_W: f32 = 118.0;
 
 fn render_endpoint_detail_and_copy(
     ui: &mut Ui<'_>,
@@ -38,7 +38,7 @@ fn render_endpoint_detail_and_copy(
     full_url: Option<&str>,
     actions: &mut Vec<ProtocolAction>,
 ) {
-    ui.column().w_fill().gap(3.0).children(|ui| {
+    ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
         ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
             mono_chip(ui, p, &spec.method_path);
         });
@@ -47,7 +47,8 @@ fn render_endpoint_detail_and_copy(
             type_scale::SUB,
             p.text_secondary,
             format!("{} · {}", spec.typical_clients, spec.usage_note),
-        );
+        )
+        .w_fill();
     });
 
     if let Some(url) = full_url {
@@ -244,7 +245,7 @@ impl ShellView {
                             status_pill(ui, &p, state.status(), state.pill_label());
                             label(ui, type_scale::SUB, p.text_secondary, &cap_summary);
                         });
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                             label(ui, type_scale::SUB, p.text_secondary, &stats_note);
                             if let Some(gen_num) = generation {
                                 subtle_pill(ui, &p, format!("配置版本 #{gen_num}"));
@@ -305,19 +306,25 @@ impl ShellView {
                         .flex_wrap()
                         .gap(10.0)
                         .children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                ui.icon(IconName::Warning).size(15.0).text_color(c(p.warn));
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_primary,
-                                    format!(
-                                        "已安装外部协议转换组件（{}）但当前未启用；启用该组件后即可恢复跨协议自动互转。",
-                                        installed_ids.join("、")
-                                    ),
-                                );
-                            });
-                            ui.row().items_center().gap(6.0).children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .min_w(220.0)
+                                .items_center()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    ui.icon(IconName::Warning).size(15.0).text_color(c(p.warn));
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_primary,
+                                        format!(
+                                            "已安装外部协议转换组件（{}）但当前未启用；启用该组件后即可恢复跨协议自动互转。",
+                                            installed_ids.join("、")
+                                        ),
+                                    )
+                                    .w_fill();
+                                });
+                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                                 if let Some(pid) = installed_ids.first()
                                     && ui.button("启用组件").primary().clicked()
                                 {
@@ -422,11 +429,16 @@ fn render_stat_cell(
     if divider {
         hairline_v(ui, p);
     }
-    ui.column().w_fill().px(14.0).gap(2.0).children(|ui| {
-        label(ui, type_scale::SUB, p.text_secondary, title);
-        metric_text(ui, p.text_primary, value);
-        label(ui, type_scale::SUB, p.text_tertiary, note);
-    });
+    ui.column()
+        .w_fill()
+        .min_w(0.0)
+        .px(14.0)
+        .gap(2.0)
+        .children(|ui| {
+            label(ui, type_scale::SUB, p.text_secondary, title);
+            metric_text(ui, p.text_primary, value);
+            label(ui, type_scale::SUB, p.text_tertiary, note);
+        });
 }
 
 struct EndpointsBlockArgs<'a> {
@@ -460,21 +472,29 @@ fn render_endpoints_block(
             IconName::Globe,
             "AI 接口地址与一键复制",
             |ui| {
-                if ui
-                    .button("复制 AI 接口根地址")
-                    .icon(IconName::Copy)
-                    .outline()
-                    .clicked()
-                {
-                    ui.copy_text(base_url);
-                    actions.push(ProtocolAction::CopyNotice("已复制 AI 接口根地址".into()));
-                }
-                if ui.button("AI 工具同步").ghost().clicked() {
-                    actions.push(ProtocolAction::Goto(PageId::Agents));
-                }
-                if ui.button("AI 调用密钥").ghost().clicked() {
-                    actions.push(ProtocolAction::Goto(PageId::Gateway));
-                }
+                ui.row()
+                    .flex_wrap()
+                    .justify_end()
+                    .items_center()
+                    .gap(6.0)
+                    .children(|ui| {
+                        if ui
+                            .button("复制 AI 接口根地址")
+                            .icon(IconName::Copy)
+                            .outline()
+                            .clicked()
+                        {
+                            ui.copy_text(base_url);
+                            actions
+                                .push(ProtocolAction::CopyNotice("已复制 AI 接口根地址".into()));
+                        }
+                        if ui.button("AI 工具同步").ghost().clicked() {
+                            actions.push(ProtocolAction::Goto(PageId::Agents));
+                        }
+                        if ui.button("AI 调用密钥").ghost().clicked() {
+                            actions.push(ProtocolAction::Goto(PageId::Gateway));
+                        }
+                    });
             },
         );
 
@@ -510,13 +530,14 @@ fn render_endpoints_block(
                         .children(|ui| {
                             ui.column()
                                 .w(PROTOCOL_ENDPOINT_LEFT_COL_W)
+                                .min_w(0.0)
                                 .gap(2.0)
                                 .children(|ui| {
                                     label(ui, type_scale::BODY, p.text_primary, &spec.label)
                                         .font_weight(weight(600))
-                                        .truncate();
+                                        .w_fill();
                                     label(ui, type_scale::SUB, p.text_tertiary, &row_badge)
-                                        .truncate();
+                                        .w_fill();
                                 });
 
                             render_endpoint_detail_and_copy(
@@ -555,7 +576,7 @@ fn render_compat_block(
             .flex_wrap()
             .gap(12.0)
             .children(|ui| {
-                ui.column().w_fill().gap(2.0).children(|ui| {
+                ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
                     label(ui, type_scale::BODY, p.text_primary, "参数不兼容时的处理")
                         .font_weight(weight(600));
                     label(
@@ -594,7 +615,7 @@ fn render_compat_block(
             .justify_between()
             .gap(12.0)
             .children(|ui| {
-                ui.column().w_fill().gap(2.0).children(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                     label(ui, type_scale::BODY, p.text_primary, "在响应头附带转换提示")
                         .font_weight(weight(500));
                     label(
@@ -656,12 +677,13 @@ fn render_passthrough_block(
                         .children(|ui| {
                             ui.column()
                                 .w(PROTOCOL_ENDPOINT_LEFT_COL_W)
+                                .min_w(0.0)
                                 .items_start()
                                 .gap(2.0)
                                 .children(|ui| {
                                     label(ui, type_scale::BODY, p.text_primary, &spec.label)
                                         .font_weight(weight(600))
-                                        .truncate();
+                                        .w_fill();
                                     subtle_pill(ui, p, "按原协议直转");
                                 });
 
@@ -748,29 +770,35 @@ fn render_slot_block(
                         ui.row()
                             .w_fill()
                             .pt(6.0)
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(10.0)
                             .children(|ui| {
-                                ui.row().items_center().gap(8.0).children(|ui| {
-                                    render_plugin_icon(
-                                        ui,
-                                        live.plugin_icon_svg(&plugin.id),
-                                        IconName::Replace,
-                                        16.0,
-                                        p.text_primary,
-                                    );
-                                    dot(ui, p, if is_active { Status::Ok } else { Status::Idle });
-                                    label(ui, type_scale::BODY, p.text_primary, display_name)
-                                        .font_weight(weight(500));
-                                    mono_chip(ui, p, format!("v{}", plugin.version));
-                                    status_pill(
-                                        ui,
-                                        p,
-                                        if is_active { Status::Ok } else { Status::Idle },
-                                        if is_active { "当前启用" } else { "未启用" },
-                                    );
-                                });
+                                ui.row()
+                                    .min_w(0.0)
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(8.0)
+                                    .children(|ui| {
+                                        render_plugin_icon(
+                                            ui,
+                                            live.plugin_icon_svg(&plugin.id),
+                                            IconName::Replace,
+                                            16.0,
+                                            p.text_primary,
+                                        );
+                                        dot(ui, p, if is_active { Status::Ok } else { Status::Idle });
+                                        label(ui, type_scale::BODY, p.text_primary, display_name)
+                                            .font_weight(weight(500));
+                                        mono_chip(ui, p, format!("v{}", plugin.version));
+                                        status_pill(
+                                            ui,
+                                            p,
+                                            if is_active { Status::Ok } else { Status::Idle },
+                                            if is_active { "当前启用" } else { "未启用" },
+                                        );
+                                    });
                                 if is_active {
                                     if ui.button("停用").outline().clicked() {
                                         actions.push(ProtocolAction::DisablePlugin(

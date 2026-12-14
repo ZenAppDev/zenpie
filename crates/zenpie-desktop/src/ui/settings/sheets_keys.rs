@@ -71,11 +71,15 @@ fn render_key_scope_fields(ui: &mut Ui<'_>, p: &Palette, fields: KeyScopeFields<
             p.text_primary,
             "允许访问的网络范围（均不勾选表示不限）",
         );
-        ui.row().gap(14.0).items_center().children(|ui| {
-            ui.checkbox(fields.allow_local, "本机");
-            ui.checkbox(fields.allow_intranet, "局域网");
-            ui.checkbox(fields.allow_external, "公网");
-        });
+        ui.row()
+            .flex_wrap()
+            .gap(14.0)
+            .items_center()
+            .children(|ui| {
+                ui.checkbox(fields.allow_local, "本机");
+                ui.checkbox(fields.allow_intranet, "局域网");
+                ui.checkbox(fields.allow_external, "公网");
+            });
     });
 
     ui.column().w_fill().gap(4.0).children(|ui| {
@@ -191,7 +195,7 @@ fn render_api_key_sheet(
             .gap(12.0)
             .children(|ui| {
                 if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err);
+                    label(ui, type_scale::SUB, p.error, err).w_fill();
                 }
 
                 ui.column().w_fill().gap(4.0).children(|ui| {
@@ -375,7 +379,7 @@ fn render_admin_key_sheet(
                     "管理密钥拥有完整配置权限，请仅用于受信任的桌面端或自动化脚本。",
                 );
                 if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err);
+                    label(ui, type_scale::SUB, p.error, err).w_fill();
                 }
                 ui.column().w_fill().gap(4.0).children(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "备注名称（必填）");
@@ -458,7 +462,7 @@ fn render_zone_profile_sheet(
             .gap(12.0)
             .children(|ui| {
                 if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err);
+                    label(ui, type_scale::SUB, p.error, err).w_fill();
                 }
 
                 ui.column().w_fill().gap(4.0).children(|ui| {

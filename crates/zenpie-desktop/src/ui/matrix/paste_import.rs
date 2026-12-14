@@ -601,8 +601,10 @@ impl PasteImportState {
                 let target_kind = if is_stdio { "env" } else { "header" };
                 ui.row()
                     .w_fill()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(8.0)
                     .children(|ui| {
                         label(
                             ui,
@@ -614,7 +616,7 @@ impl PasteImportState {
                                 "访问密钥 / 请求头（选填）"
                             },
                         );
-                        ui.row().gap(6.0).children(|ui| {
+                        ui.row().flex_wrap().gap(6.0).children(|ui| {
                             if is_stdio {
                                 if ui.button("+ 环境变量").outline().clicked() {
                                     self.manual_secrets.push(MaskedSecretRow {
@@ -658,21 +660,28 @@ impl PasteImportState {
                     }
                     ui.key(("man-sec", idx), |ui| {
                         tonal_section(ui, p).p(10.0).gap(6.0).children(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                ui.text_input(&mut row.name)
-                                    .placeholder(if is_stdio {
-                                        "环境变量名，例如 API_KEY"
-                                    } else {
-                                        "请求头名称"
-                                    })
-                                    .w_fill();
-                                if !is_stdio {
-                                    ui.checkbox(&mut row.bearer, "Bearer");
-                                }
-                                if ui.button("移除").danger().clicked() {
-                                    remove_idx = Some(idx);
-                                }
-                            });
+                            ui.row()
+                                .w_fill()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    ui.column().w_fill().min_w(140.0).children(|ui| {
+                                        ui.text_input(&mut row.name)
+                                            .placeholder(if is_stdio {
+                                                "环境变量名，例如 API_KEY"
+                                            } else {
+                                                "请求头名称"
+                                            })
+                                            .w_fill();
+                                    });
+                                    if !is_stdio {
+                                        ui.checkbox(&mut row.bearer, "Bearer");
+                                    }
+                                    if ui.button("移除").danger().clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                });
                             ui.text_input(&mut row.secret)
                                 .password()
                                 .revealable()
@@ -749,13 +758,14 @@ impl PasteImportState {
                         };
                         ui.row()
                             .w_fill()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(8.0)
                             .children(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, &line)
-                                    .w_fill()
-                                    .truncate();
+                                ui.column().w_fill().min_w(180.0).children(|ui| {
+                                    label(ui, type_scale::SUB, p.text_secondary, &line).w_fill();
+                                });
                                 if let Some(ex) = dup
                                     && ui.button("去管理").outline().clicked()
                                 {
@@ -903,7 +913,7 @@ impl MatrixWorkbenchState {
                             .rounded(8.0)
                             .bg(c(p.error_soft))
                             .children(|ui| {
-                                label(ui, type_scale::SUB, p.error, err);
+                                label(ui, type_scale::SUB, p.error, err).w_fill();
                             });
                     }
 
@@ -946,7 +956,7 @@ impl MatrixWorkbenchState {
                                     ui.row().children(|ui| {
                                         status_pill(ui, p, Status::Ok, "导入完成");
                                     });
-                                    label(ui, type_scale::BODY, p.text_primary, msg);
+                                    label(ui, type_scale::BODY, p.text_primary, msg).w_fill();
                                     ui.row().w_fill().justify_end().children(|ui| {
                                         if ui.button("完成").primary().clicked() {
                                             close_now = true;

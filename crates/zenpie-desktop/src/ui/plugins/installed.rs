@@ -11,12 +11,12 @@ use zenpie_api::PluginUpdateStatus;
 use super::modals::InstallPreviewSpec;
 use super::search::{record_debug_bounds, with_plugins_ui_mut};
 use super::{
-    exclusive_slot_of, friendly_plugin_status, installed_matches_search,
-    is_plugin_quarantined_or_rejected, plugin_icon_tile,
+    friendly_plugin_status, installed_matches_search, is_plugin_quarantined_or_rejected,
+    plugin_icon_tile,
 };
 use crate::pages::Status;
 use crate::plugins::{
-    InstalledPluginRow, LocalPluginsSnapshot, PluginHost, PluginUpdateDiagnostic,
+    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, PluginHost, PluginUpdateDiagnostic,
     RemoteCatalogSnapshot, resolve_installed_description,
 };
 use crate::session::Command;
@@ -249,7 +249,8 @@ impl ShellView {
                 .filter(|r| {
                     let desc =
                         resolve_installed_description(&r.id, Some(&local), remote_opt.as_ref());
-                    category.matches_slots(&r.slots) && installed_matches_search(r, desc, query)
+                    category.matches_plugin(&r.id, &r.slots)
+                        && installed_matches_search(r, desc, query)
                 })
                 .collect();
 
@@ -375,8 +376,13 @@ impl ShellView {
         let is_broken = is_plugin_quarantined_or_rejected(&row.state_label);
         let is_quarantined =
             row.state_label.contains("异常停用") || row.state_label.contains("隔离");
-        let excl_slot = exclusive_slot_of(&row.slots).map(str::to_string);
-        let is_core = excl_slot.is_some();
+        let excl_slot = row
+            .slots
+            .iter()
+            .find(|s| EXCLUSIVE_SLOTS.contains(&s.as_str()))
+            .cloned();
+        let is_core =
+            excl_slot.is_some() || PluginCategory::Core.matches_plugin(&row.id, &row.slots);
         let diagnostic = local.diagnostic(&row.id);
 
         let avail_ver = match &row.update {
@@ -394,7 +400,7 @@ impl ShellView {
         } else {
             row.name.as_str()
         };
-        let slot_label = PluginCategory::slot_label(&row.slots);
+        let slot_label = PluginCategory::plugin_slot_label(&row.id, &row.slots);
         let version_chip_text = match &avail_ver {
             Some(latest) => format!("v{} → v{latest}", row.version),
             None => format!("v{}", row.version),
@@ -427,7 +433,13 @@ impl ShellView {
                     // Left: icon tile + metadata
                     ui.row().w_fill().items_start().gap(12.0).children(|ui| {
                         let icon_svg = local.resolve_icon_svg(&row.id, remote_catalog);
-                        plugin_icon_tile(ui, &p, icon_svg, &row.slots, row.active);
+                        let catalog_icon_slot = [String::from("catalog")];
+                        let icon_slots = if slot_label == "模型目录" {
+                            catalog_icon_slot.as_slice()
+                        } else {
+                            row.slots.as_slice()
+                        };
+                        plugin_icon_tile(ui, &p, icon_svg, icon_slots, row.active);
                         ui.column().w_fill().gap(4.0).children(|ui| {
                             ui.flow().w_fill().items_center().gap(7.0).children(|ui| {
                                 label(
@@ -474,7 +486,7 @@ impl ShellView {
                                     p.warn,
                                     format!("待确认权限：{}", row.pending_reasons.join("；")),
                                 )
-                                .truncate();
+                                .w_fill();
                             } else if let Some((hst, htext)) = &update_hint {
                                 label(
                                     ui,
@@ -486,7 +498,7 @@ impl ShellView {
                                     },
                                     htext,
                                 )
-                                .truncate();
+                                .w_fill();
                             }
                         });
                     });

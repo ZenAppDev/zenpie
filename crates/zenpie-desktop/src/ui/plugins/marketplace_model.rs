@@ -101,7 +101,12 @@ pub(super) fn resolve_marketplace_install_state(
 }
 
 pub(super) fn catalog_slot_names(item: &CatalogPluginRow) -> Vec<String> {
-    item.entry.slots.iter().map(|s| s.slot.clone()).collect()
+    let raw: Vec<String> = item.entry.slots.iter().map(|s| s.slot.clone()).collect();
+    if PluginCategory::plugin_slot_label(&item.entry.id, &raw) == "模型目录" {
+        vec!["catalog".to_string()]
+    } else {
+        raw
+    }
 }
 
 pub(super) fn catalog_matches_search(item: &CatalogPluginRow, query: &str) -> bool {
@@ -110,7 +115,7 @@ pub(super) fn catalog_matches_search(item: &CatalogPluginRow, query: &str) -> bo
         return true;
     }
     let slots = catalog_slot_names(item);
-    let slot_lbl = PluginCategory::slot_label(&slots).to_lowercase();
+    let slot_lbl = PluginCategory::plugin_slot_label(&item.entry.id, &slots).to_lowercase();
     item.entry.id.to_lowercase().contains(&q)
         || item.entry.name.to_lowercase().contains(&q)
         || item.entry.description.to_lowercase().contains(&q)
@@ -152,7 +157,7 @@ pub(super) fn marketplace_category_count(
         .iter()
         .filter(|item| {
             let slots = catalog_slot_names(item);
-            category.matches_slots(&slots)
+            category.matches_plugin(&item.entry.id, &slots)
                 && catalog_item_passes_base_filters(
                     item,
                     local,
@@ -178,7 +183,7 @@ pub(super) fn partition_and_sort_marketplace<'a>(
 
     for item in &remote.catalog {
         let slots = catalog_slot_names(item);
-        if !category.matches_slots(&slots) {
+        if !category.matches_plugin(&item.entry.id, &slots) {
             continue;
         }
         if !catalog_item_passes_base_filters(item, local, source_filter, hide_installed, query) {
@@ -448,5 +453,66 @@ mod tests {
             ),
             0
         );
+
+        // `tools-model-catalog` (declaring `tools` in registry) partitions into `Core` (`模型目录`), not `Tools`.
+        let remote_with_catalog = RemoteCatalogSnapshot {
+            catalog: vec![
+                catalog_entry(
+                    "tools-model-catalog",
+                    "模型目录",
+                    "tools",
+                    "0.0.5",
+                    false,
+                    false,
+                    None,
+                ),
+                catalog_entry(
+                    "tools-git-sync",
+                    "Git 同步",
+                    "tools",
+                    "0.0.2",
+                    false,
+                    false,
+                    None,
+                ),
+            ],
+            ..RemoteCatalogSnapshot::default()
+        };
+        assert_eq!(
+            catalog_slot_names(&remote_with_catalog.catalog[0]),
+            vec!["catalog".to_string()]
+        );
+        assert_eq!(
+            marketplace_category_count(
+                Some(&remote_with_catalog),
+                None,
+                PluginCategory::Core,
+                None,
+                false,
+                ""
+            ),
+            1
+        );
+        assert_eq!(
+            marketplace_category_count(
+                Some(&remote_with_catalog),
+                None,
+                PluginCategory::Tools,
+                None,
+                false,
+                ""
+            ),
+            1
+        );
+        let (core_active, _) = partition_and_sort_marketplace(
+            &remote_with_catalog,
+            None,
+            PluginCategory::Core,
+            None,
+            false,
+            "",
+        );
+        assert_eq!(core_active.len(), 1);
+        assert_eq!(core_active[0].entry.id, "tools-model-catalog");
     }
 }

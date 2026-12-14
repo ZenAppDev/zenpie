@@ -13,7 +13,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPoolKeyRequest, McpServerInfo, PoolKeyStatus, UpdatePoolKeyRequest};
 use zenpie_decl::{FieldSpec, PluginUiDescribe};
 
-use super::{PendingHubCall, field_label, sheet_error_box, sheet_info_bar, sheet_ok_box};
+use super::{
+    PendingHubCall, field_label, labeled_input, sheet_cancel_save, sheet_error_box, sheet_info_bar,
+    sheet_ok_box,
+};
 use crate::hub::{PreparedMcpSecret, Request, Response};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
@@ -386,27 +389,6 @@ fn drive_sheet<S>(
     }
 }
 
-fn labeled_input(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    title: &str,
-    hint: Option<&str>,
-    val: &mut String,
-    placeholder: &str,
-) {
-    field_label(ui, p, title, hint);
-    ui.text_input(val).placeholder(placeholder).w_fill();
-}
-
-fn sheet_cancel_save(ui: &mut Ui<'_>, busy: bool, save_label: &str) -> (bool, bool) {
-    let (mut cancel, mut save) = (false, false);
-    ui.row().items_center().gap(8.0).children(|ui| {
-        cancel = ui.button("取消").ghost().disabled(busy).clicked();
-        save = ui.button(save_label).primary().loading(busy).clicked();
-    });
-    (cancel, save)
-}
-
 fn render_single_key_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -492,11 +474,11 @@ fn render_single_key_sheet(
                 submit_clicked |= resp.submitted() && !busy;
 
                 ui.row().w_fill().gap(12.0).children(|ui| {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                         field_label(ui, p, "权重", Some(">= 1"));
                         ui.text_input(&mut st.weight).w_fill();
                     });
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                         field_label(ui, p, "优先级", Some("数字越小越先使用"));
                         ui.text_input(&mut st.priority).w_fill();
                     });
@@ -703,6 +685,7 @@ fn render_mcp_edit_sheet(
                     ui.row()
                         .w_fill()
                         .pt(4.0)
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
@@ -718,7 +701,7 @@ fn render_mcp_edit_sheet(
                                 },
                             )
                             .font_weight(weight(600));
-                            ui.row().gap(6.0).children(|ui| {
+                            ui.row().flex_wrap().gap(6.0).children(|ui| {
                                 if is_stdio {
                                     if ui.button("+ 环境变量").outline().disabled(busy).clicked() {
                                         add_secret = Some((next_default_env_name(&st.secrets), false));
@@ -754,14 +737,21 @@ fn render_mcp_edit_sheet(
                                     .rounded(size::CARD_RADIUS)
                                     .bg(c(p.surface_container_high))
                                     .children(|ui| {
-                                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                            ui.text_input(&mut row.name)
-                                                .placeholder(if is_stdio {
-                                                    "环境变量名，例如 API_KEY"
-                                                } else {
-                                                    "请求头名称，例如 authorization / x-api-key"
-                                                })
-                                                .w_fill();
+                                        ui.row()
+                                            .w_fill()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(8.0)
+                                            .children(|ui| {
+                                                ui.column().w_fill().min_w(140.0).children(|ui| {
+                                                    ui.text_input(&mut row.name)
+                                                        .placeholder(if is_stdio {
+                                                            "环境变量名，例如 API_KEY"
+                                                        } else {
+                                                            "请求头名称，例如 authorization / x-api-key"
+                                                        })
+                                                        .w_fill();
+                                                });
                                             if !is_stdio {
                                                 ui.checkbox(&mut row.bearer, "Bearer 前缀");
                                             }
@@ -810,6 +800,7 @@ fn render_mcp_edit_sheet(
             .w_fill()
             .px(20.0)
             .py(12.0)
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(8.0)

@@ -134,11 +134,12 @@ impl MatrixWorkbenchState {
                         .p(12.0)
                         .rounded(10.0)
                         .bg(c(p.surface_container))
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.column().w_fill().gap(2.0).children(|ui| {
+                            ui.column().w_fill().min_w(180.0).gap(2.0).children(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -208,65 +209,70 @@ impl MatrixWorkbenchState {
                                     .children(|ui| {
                                         ui.row()
                                             .w_fill()
+                                            .flex_wrap()
                                             .items_center()
                                             .justify_between()
                                             .gap(10.0)
                                             .children(|ui| {
-                                                ui.column().w_fill().gap(3.0).children(|ui| {
-                                                    ui.row()
-                                                        .items_center()
-                                                        .flex_wrap()
-                                                        .gap(8.0)
-                                                        .children(|ui| {
-                                                            label(
-                                                                ui,
-                                                                type_scale::SUB,
-                                                                p.text_primary,
-                                                                &src.label,
-                                                            )
-                                                            .font_weight(weight(600));
-                                                            if active {
-                                                                status_pill(
+                                                ui.column()
+                                                    .w_fill()
+                                                    .min_w(180.0)
+                                                    .gap(3.0)
+                                                    .children(|ui| {
+                                                        ui.row()
+                                                            .items_center()
+                                                            .flex_wrap()
+                                                            .gap(8.0)
+                                                            .children(|ui| {
+                                                                label(
                                                                     ui,
-                                                                    &p,
-                                                                    Status::Ok,
-                                                                    "当前使用",
-                                                                );
-                                                            }
-                                                        });
-                                                    if let Some((lbl, url_opt)) = attribution {
-                                                        if let Some(href) = url_opt {
-                                                            let (_, lk_resp) = ui
-                                                                .row()
-                                                                .children_with_response(|ui| {
-                                                                    label(
+                                                                    type_scale::SUB,
+                                                                    p.text_primary,
+                                                                    &src.label,
+                                                                )
+                                                                .font_weight(weight(600));
+                                                                if active {
+                                                                    status_pill(
                                                                         ui,
-                                                                        type_scale::CAPTION,
-                                                                        p.text_secondary,
-                                                                        format!("{lbl} ↗"),
+                                                                        &p,
+                                                                        Status::Ok,
+                                                                        "当前使用",
                                                                     );
-                                                                });
-                                                            pointer_on_hover(ui, &lk_resp);
-                                                            if lk_resp.clicked() {
-                                                                open_external_url(&href);
+                                                                }
+                                                            });
+                                                        if let Some((lbl, url_opt)) = attribution {
+                                                            if let Some(href) = url_opt {
+                                                                let (_, lk_resp) = ui
+                                                                    .row()
+                                                                    .children_with_response(|ui| {
+                                                                        label(
+                                                                            ui,
+                                                                            type_scale::CAPTION,
+                                                                            p.text_secondary,
+                                                                            format!("{lbl} ↗"),
+                                                                        );
+                                                                    });
+                                                                pointer_on_hover(ui, &lk_resp);
+                                                                if lk_resp.clicked() {
+                                                                    open_external_url(&href);
+                                                                }
+                                                            } else {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::CAPTION,
+                                                                    p.text_secondary,
+                                                                    lbl,
+                                                                );
                                                             }
                                                         } else {
                                                             label(
                                                                 ui,
                                                                 type_scale::CAPTION,
                                                                 p.text_secondary,
-                                                                lbl,
+                                                                source_summary_text(src),
                                                             );
                                                         }
-                                                    } else {
-                                                        label(
-                                                            ui,
-                                                            type_scale::CAPTION,
-                                                            p.text_secondary,
-                                                            source_summary_text(src),
-                                                        );
-                                                    }
-                                                });
+                                                    });
 
                                                 if !active
                                                     && ui.button("使用此源").outline().clicked()
@@ -285,6 +291,7 @@ impl MatrixWorkbenchState {
                                             hairline_h(ui, &p);
                                             ui.row()
                                                 .w_fill()
+                                                .flex_wrap()
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(8.0)

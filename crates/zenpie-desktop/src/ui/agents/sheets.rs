@@ -88,11 +88,11 @@ fn render_drawer_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &st
         .justify_between()
         .gap(12.0)
         .children(|ui| {
-            ui.column().w_fill().gap(4.0).children(|ui| {
+            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, title)
                     .font_weight(weight(600))
-                    .truncate();
-                label(ui, type_scale::SUB, p.text_secondary, subtitle).line_clamp(2);
+                    .w_fill();
+                label(ui, type_scale::SUB, p.text_secondary, subtitle).w_fill();
             });
             if ui
                 .button("关闭")
@@ -295,19 +295,20 @@ pub(super) fn render_agent_model_picker_body(
                         .justify_between()
                         .gap(10.0)
                         .children_with_response(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                if follow_selected {
-                                    p.on_primary_container()
-                                } else {
-                                    p.text_primary
-                                },
-                                &follow_label,
-                            )
-                            .w_fill()
-                            .font_weight(weight(if follow_selected { 600 } else { 500 }))
-                            .truncate();
+                            ui.column().w_fill().min_w(0.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    if follow_selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    &follow_label,
+                                )
+                                .w_fill()
+                                .font_weight(weight(if follow_selected { 600 } else { 500 }));
+                            });
                             if follow_selected {
                                 ui.icon(IconName::Check)
                                     .size(14.0)
@@ -375,7 +376,7 @@ pub(super) fn render_agent_model_picker_body(
                                     .justify_between()
                                     .gap(12.0)
                                     .children_with_response(|ui| {
-                                        ui.column().w_fill().gap(2.0).children(|ui| {
+                                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                                             mono_text(
                                                 ui,
                                                 if is_selected {
@@ -390,7 +391,7 @@ pub(super) fn render_agent_model_picker_body(
                                             } else {
                                                 500
                                             }))
-                                            .truncate();
+                                            .w_fill();
                                             if !meta_line.is_empty() {
                                                 label(
                                                     ui,
@@ -402,7 +403,7 @@ pub(super) fn render_agent_model_picker_body(
                                                     },
                                                     &meta_line,
                                                 )
-                                                .truncate();
+                                                .w_fill();
                                             }
                                         });
                                         if is_selected {
@@ -459,8 +460,9 @@ fn provider_filter_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) 
     let hover = state_layer_hover(p, active);
     let (_, resp) = ui
         .row()
-        .h(32.0)
+        .min_h(32.0)
         .px(14.0)
+        .py(4.0)
         .rounded_full()
         .bg(c(if active {
             p.primary_container()

@@ -360,7 +360,7 @@ impl ShellView {
         };
         let content_avail = (viewport_w - sidebar_w - 2.0 * size::CONTENT_PAD.1).max(320.0);
         let stack_panes = content_avail < 700.0;
-        let rail_w = if content_avail >= 980.0 { 268.0 } else { 244.0 };
+        let rail_w = if content_avail >= 980.0 { 280.0 } else { 256.0 };
 
         let allow_escape = !self.palette_open && !self.remote_sheet_open;
         let mut actions = Vec::new();
@@ -514,34 +514,36 @@ impl ShellView {
                             rail.children(|ui| {
                                 ui.row()
                                     .w_fill()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap(8.0)
                                     .children(|ui| {
-                                        ui.row().items_center().gap(6.0).children(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::GROUP,
-                                                p.text_primary,
-                                                "全部工具",
-                                            )
-                                            .truncate();
-                                            ui.row()
-                                                .px(7.0)
-                                                .py(1.0)
-                                                .rounded_full()
-                                                .bg(c(p.surface_container_high()))
-                                                .items_center()
-                                                .children(|ui| {
-                                                    label(
-                                                        ui,
-                                                        type_scale::CAPTION,
-                                                        p.text_secondary,
-                                                        live.agent_rows.len(),
-                                                    )
-                                                    .tabular_nums(true);
-                                                });
-                                        });
+                                        ui.row().min_w(0.0).items_center().gap(6.0).children(
+                                            |ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::GROUP,
+                                                    p.text_primary,
+                                                    "全部工具",
+                                                );
+                                                ui.row()
+                                                    .px(7.0)
+                                                    .py(1.0)
+                                                    .rounded_full()
+                                                    .bg(c(p.surface_container_high()))
+                                                    .items_center()
+                                                    .children(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            p.text_secondary,
+                                                            live.agent_rows.len(),
+                                                        )
+                                                        .tabular_nums(true);
+                                                    });
+                                            },
+                                        );
                                         if ui
                                             .button("添加工具")
                                             .icon(IconName::Plus)

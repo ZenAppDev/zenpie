@@ -385,35 +385,63 @@ impl ShellView {
                             .justify_between()
                             .gap(10.0)
                             .children(|ui| {
-                                ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                                    let remote_ref =
-                                        self.live.as_ref().and_then(|l| l.remote_catalog.as_ref());
-                                    let icon_svg = resolve_plugin_icon_svg(id, local, remote_ref);
-                                    plugin_icon_tile(ui, &p, icon_svg, &slots, is_installed_active);
-                                    ui.column().w_fill().gap(2.0).children(|ui| {
-                                        label(ui, type_scale::GROUP, p.text_primary, display_name)
+                                ui.row()
+                                    .w_fill()
+                                    .min_w(0.0)
+                                    .items_center()
+                                    .gap(10.0)
+                                    .children(|ui| {
+                                        let remote_ref = self
+                                            .live
+                                            .as_ref()
+                                            .and_then(|l| l.remote_catalog.as_ref());
+                                        let icon_svg =
+                                            resolve_plugin_icon_svg(id, local, remote_ref);
+                                        plugin_icon_tile(
+                                            ui,
+                                            &p,
+                                            icon_svg,
+                                            &slots,
+                                            is_installed_active,
+                                        );
+                                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::GROUP,
+                                                p.text_primary,
+                                                display_name,
+                                            )
+                                            .w_fill()
                                             .truncate();
-                                        label(ui, type_scale::CAPTION, p.text_tertiary, id)
-                                            .truncate();
+                                            label(ui, type_scale::CAPTION, p.text_tertiary, id)
+                                                .w_fill()
+                                                .truncate();
+                                        });
                                     });
-                                });
 
-                                ui.row().items_center().gap(5.0).children(|ui| {
-                                    if is_deprecated {
-                                        status_pill(ui, &p, Status::Warn, "已弃用");
-                                    } else if is_new {
-                                        status_pill(ui, &p, Status::Ok, "新上架");
-                                    }
-                                    if is_official {
-                                        info_pill(ui, &p, "官方源");
-                                    } else {
-                                        subtle_pill(ui, &p, src);
-                                    }
-                                });
+                                ui.row()
+                                    .flex_wrap()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap(5.0)
+                                    .children(|ui| {
+                                        if is_deprecated {
+                                            status_pill(ui, &p, Status::Warn, "已弃用");
+                                        } else if is_new {
+                                            status_pill(ui, &p, Status::Ok, "新上架");
+                                        }
+                                        if is_official {
+                                            info_pill(ui, &p, "官方源");
+                                        } else {
+                                            subtle_pill(ui, &p, src);
+                                        }
+                                    });
                             });
 
                         ui.column().w_fill().min_h(38.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, description).line_clamp(2);
+                            label(ui, type_scale::SUB, p.text_secondary, description)
+                                .w_fill()
+                                .line_clamp(2);
                         });
                     });
 
@@ -427,7 +455,7 @@ impl ShellView {
                             .justify_between()
                             .gap(8.0)
                             .children(|ui| {
-                                ui.row().items_center().gap(6.0).children(|ui| {
+                                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                                     subtle_pill(ui, &p, slot_label);
                                     if is_core {
                                         info_pill(ui, &p, "核心组件");

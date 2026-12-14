@@ -66,7 +66,7 @@ zenpie key add --api --label laptop
 
 ### 共用模型供应商、轮换密钥、提供工具认得的接口
 
-- **供应商与多把密钥。** 按品牌分组，在同一页里添加并测试密钥。ZenPie 会轮流使用这些密钥，或按优先级先用靠前的；某把密钥被限流就先冷却。模型目录按需由 `tools-model-catalog` 插件加载，订阅额度和按量余额在同一处对比查看。
+- **供应商与多把密钥。** 按品牌分组，在同一页里添加并测试密钥。ZenPie 会轮流使用这些密钥，或按优先级先用靠前的；某把密钥被限流就先冷却。模型目录按需由 `tools-model-catalog` 插件加载，订阅额度和按量余额可在「模型供应商 → 密钥与接入」与「用量与额度」查看。
 - **一套接口对接所有工具。** 宿主提供 OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）、Gemini（`/v1beta/models/...`）以及标准透传接口（`/v1/embeddings`、`/v1/rerank`），协议插件也可动态声明额外的厂商端点。请求格式和上游一致时，宿主不改动内容，把上游返回的数据直接转给调用方。选路线和转换格式交给 `router` 与 `protocol` 槽位插件（[ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](docs/adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。没装这两个插件，`{provider}/{model}` 直连照样能用。
 
 ### 按工具开关 MCP 服务与技能
@@ -77,7 +77,7 @@ zenpie key add --api --label laptop
 
 ### 安静的石墨界面、托盘图标与私密同步
 
-- **石墨界面、实时阶段流向图、上下文拆解、托盘图标。** 默认是 `GraphiteLight` 和 `GraphiteDark` 两套配色，还能换别的主题，强调色按 WCAG AA 对比度检查过。总览页实时绘制每次请求的执行阶段（连接、思考、调用工具、回答），完成后顺滑退出且空闲零占用。装上可选的用量统计观察者插件后，点开请求详情即可用交互式面积图 / 20×20 华夫格查看上下文窗口构成与按需加载的脱敏提示词预览；在托盘小窗里点任意请求记录也会直接跳到主窗口打开详情抽屉。字体方案随时切换，不用重启；系统默认排在最前，开源字体点了才下载。关掉窗口后 ZenPie 留在托盘里，占用很小；更新只发一个程序文件。[桌面端界面规则](docs/architecture/02-layout.md)
+- **石墨界面、实时阶段流向图、上下文拆解、托盘图标。** 默认是 `GraphiteLight` 和 `GraphiteDark` 两套配色，还能换别的主题，强调色按 WCAG AA 对比度检查过。总览页实时绘制每次请求的执行阶段（连接、思考、调用工具、回答），完成后顺滑退出且空闲零占用。装上可选的用量统计观察者插件后，点开请求详情即可用交互式面积图 / 全宽 20×10 华夫格查看上下文窗口构成与按需加载的脱敏提示词预览；在托盘小窗里点任意请求记录也会直接跳到主窗口打开详情抽屉。字体方案随时切换，不用重启；系统默认排在最前，开源字体点了才下载。关掉窗口后 ZenPie 留在托盘里，占用很小；更新只发一个程序文件。[桌面端界面规则](docs/architecture/02-layout.md)
 - **用自己的私有 GitHub 仓库同步多台电脑。** 路线、供应商布局和配置方案在你的 Mac 与 Windows 电脑之间同步，密钥可以端到端加密。`tools-git-sync` Wasm 插件通过 HTTPS 访问 `api.github.com`，先算出三方合并，有冲突先给你看再动手。不需要系统里装 `git`，也不需要第三方的云账号。[多设备同步](docs/architecture/11-cross-device-sync.md)
 
 ## 总体架构

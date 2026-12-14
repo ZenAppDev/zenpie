@@ -109,7 +109,7 @@ impl McpDirectoryState {
                                 p.text_tertiary,
                                 "即将授权连接的远程地址",
                             );
-                            mono_text(ui, p.text_primary, &ep.url).truncate();
+                            mono_text(ui, p.text_primary, &ep.url).w_fill().selectable();
                         });
 
                         for field in &ep.headers {
@@ -123,6 +123,7 @@ impl McpDirectoryState {
                             ui.column().w_fill().gap(6.0).children(|ui| {
                                 ui.row()
                                     .w_fill()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap(8.0)
@@ -197,7 +198,7 @@ impl McpDirectoryState {
                             .rounded(8.0)
                             .bg(c(p.error_soft))
                             .children(|ui| {
-                                label(ui, type_scale::SUB, p.error, err);
+                                label(ui, type_scale::SUB, p.error, err).w_fill();
                             });
                     }
                 });

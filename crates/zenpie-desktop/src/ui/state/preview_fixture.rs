@@ -247,7 +247,7 @@ fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>, Vec<ReflectedTo
 }
 
 impl ShellView {
-    /// Populate an offline [`LiveMatrix`] fixture with realistic demo data for all 16 live pages
+    /// Populate an offline `LiveMatrix` fixture with realistic demo data for all 16 live pages
     /// so `zenpie-preview` and offscreen visual tests exercise the real CPUI live views instead
     /// of legacy static `demo_*` stubs.
     pub fn with_preview_live(mut self) -> Self {

@@ -623,6 +623,97 @@ fn mcp_trace(
     finished
 }
 
+fn unwrap_mcp_tool_call(name: &str, args: Value) -> (String, Value) {
+    if name != "zenpie_call_tool" {
+        return (name.to_string(), args);
+    }
+    let parse_obj = |v: Value| match v {
+        Value::String(ref raw) => serde_json::from_str::<Value>(raw)
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or(v),
+        other => other,
+    };
+    let outer = parse_obj(args);
+    let inner_args = parse_obj(outer.get("arguments").cloned().unwrap_or_else(|| json!({})));
+    let target = outer
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    (target, inner_args)
+}
+
+/// 从 `tools/call` 请求参数提取实际调用的目标工具名（跳过握手/发现类请求与 `zenpie_find_tools`）。
+pub(super) fn extract_mcp_called_tool_name(method: &str, params: &Value) -> Option<String> {
+    if method != "tools/call" {
+        return None;
+    }
+    let raw_name = params.get("name").and_then(Value::as_str)?.trim();
+    if raw_name.is_empty() || raw_name == "zenpie_find_tools" {
+        return None;
+    }
+    let (target, _) = unwrap_mcp_tool_call(
+        raw_name,
+        params.get("arguments").cloned().unwrap_or(Value::Null),
+    );
+    (!target.is_empty()).then_some(target)
+}
+
+pub(super) fn build_mcp_completed_payload(
+    (started_ms, zone, elapsed, middleware_trace): (u64, &str, u64, Vec<String>),
+    (tool_id, tool_name, provider): (String, String, Option<String>),
+    tr: zenpie_api::RequestTrace,
+) -> Value {
+    let model_name = tr
+        .model
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| format!("tool:{tool_name}"));
+    let mut completed = json!({
+        "request_id": tr.request_id,
+        "instance_id": tr.instance_id,
+        "started_at_ms": started_ms,
+        "surface": "mcp",
+        "agent_id": tr.agent,
+        "key_id": tr.key_id,
+        "target_type": "mcp",
+        "target_id": tool_name,
+        "tool_id": tool_id,
+        "tool": tool_name,
+        "model": model_name,
+        "zone": zone,
+        "cross_zone_fallback": false,
+        "status": tr.status,
+        "latency_ms": elapsed,
+        "middleware_trace": middleware_trace,
+        "hops": tr.hops,
+    });
+    if let Value::Object(ref mut m) = completed {
+        for (k, v) in [
+            ("actual_model", tr.actual_model),
+            ("served_model", tr.served_model),
+            ("protocol", tr.protocol),
+            ("provider", provider),
+            ("stop_reason", tr.stop_reason),
+            ("error_summary", tr.error_summary),
+        ] {
+            if let Some(val) = v {
+                m.insert(k.into(), Value::String(val));
+            }
+        }
+        for (k, v) in [
+            ("input_tokens", tr.input_tokens),
+            ("output_tokens", tr.output_tokens),
+        ] {
+            if let Some(n) = v {
+                m.insert(k.into(), json!(n));
+            }
+        }
+    }
+    completed
+}
+
 pub(super) async fn mcp(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -643,33 +734,26 @@ pub(super) async fn mcp(
     let base_url = request_base_url(&s, &headers);
     let cfg_zone = s.config().zone;
     let started_ms = s.now_ms();
-    let guard = s.inflight.register(InFlightRequest {
-        request_id: fed.request_id.clone(),
-        instance_id: s.instance_id().to_string(),
-        kind: "mcp".into(),
-        agent: agent.map(str::to_string),
-        provider: None,
-        model: None,
-        protocol: Some("mcp".into()),
-        phase: RequestPhase::Routing,
-        started_at_ms: started_ms,
-        phase_since_ms: started_ms,
-        ttft_ms: None,
-        active_tool: None,
-        output_tokens_est: None,
-    });
-
-    s.pipeline.emit_event(
-        &s,
-        "request.started",
-        json!({
+    let emit_failed = |status: u16, code: &str, stage: &str, plugin_err: Option<(&str, &str)>| {
+        let mut ev = json!({
             "request_id": fed.request_id,
+            "instance_id": s.instance_id(),
+            "started_at_ms": started_ms,
             "surface": "mcp",
             "agent_id": agent,
-            "model": Value::Null,
-        }),
-        &extra_secrets,
-    );
+            "key_id": caller.key_id,
+            "status": status,
+            "error_code": code,
+            "stage": stage,
+            "latency_ms": ms_since(req_t0),
+        });
+        if let (Some((pid, msg)), Value::Object(m)) = (plugin_err, &mut ev) {
+            m.insert("plugin_id".into(), Value::String(pid.into()));
+            m.insert("error_summary".into(), Value::String(msg.into()));
+        }
+        s.pipeline
+            .emit_event(&s, "request.failed", ev, &extra_secrets);
+    };
 
     let mut mw_ctx = MiddlewareContext {
         request_id: fed.request_id.clone(),
@@ -707,7 +791,6 @@ pub(super) async fn mcp(
                 let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
                 let status = final_resp.status.as_u16();
                 let elapsed = ms_since(req_t0);
-                guard.complete(status < 400, status, elapsed, s.now_ms());
                 s.pipeline.emit_event(
                     &s,
                     "request.completed",
@@ -730,26 +813,11 @@ pub(super) async fn mcp(
                 return final_resp.into_axum();
             }
             OnRequestOutcome::FailClosed { plugin_id, message } => {
-                let elapsed = ms_since(req_t0);
-                guard.complete(false, 502, elapsed, s.now_ms());
-                s.pipeline.emit_event(
-                    &s,
-                    "request.failed",
-                    json!({
-                        "request_id": fed.request_id,
-                        "instance_id": s.instance_id(),
-                        "started_at_ms": started_ms,
-                        "surface": "mcp",
-                        "agent_id": agent,
-                        "key_id": caller.key_id,
-                        "status": 502,
-                        "error_code": "middleware_failed",
-                        "error_summary": message,
-                        "plugin_id": plugin_id,
-                        "stage": "middleware.on_request",
-                        "latency_ms": elapsed,
-                    }),
-                    &extra_secrets,
+                emit_failed(
+                    502,
+                    "middleware_failed",
+                    "middleware.on_request",
+                    Some((&plugin_id, &message)),
                 );
                 return attach_pipeline_request_id(
                     fail_closed_response(&plugin_id, &message),
@@ -758,26 +826,11 @@ pub(super) async fn mcp(
                 .into_axum();
             }
             OnRequestOutcome::ScopeViolation { plugin_id, message } => {
-                let elapsed = ms_since(req_t0);
-                guard.complete(false, 403, elapsed, s.now_ms());
-                s.pipeline.emit_event(
-                    &s,
-                    "request.failed",
-                    json!({
-                        "request_id": fed.request_id,
-                        "instance_id": s.instance_id(),
-                        "started_at_ms": started_ms,
-                        "surface": "mcp",
-                        "agent_id": agent,
-                        "key_id": caller.key_id,
-                        "status": 403,
-                        "error_code": "scope_violation",
-                        "error_summary": message,
-                        "plugin_id": plugin_id,
-                        "stage": "middleware.on_request",
-                        "latency_ms": elapsed,
-                    }),
-                    &extra_secrets,
+                emit_failed(
+                    403,
+                    "scope_violation",
+                    "middleware.on_request",
+                    Some((&plugin_id, &message)),
                 );
                 return attach_pipeline_request_id(
                     scope_violation_response(&plugin_id, &message),
@@ -791,34 +844,16 @@ pub(super) async fn mcp(
     let req: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => {
-            let elapsed = ms_since(req_t0);
-            guard.complete(false, 400, elapsed, s.now_ms());
             let err_resp = error(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 "MCP 请求体必须是合法 JSON",
             );
-            s.pipeline.emit_event(
-                &s,
-                "request.failed",
-                json!({
-                    "request_id": fed.request_id,
-                    "instance_id": s.instance_id(),
-                    "started_at_ms": started_ms,
-                    "surface": "mcp",
-                    "agent_id": agent,
-                    "key_id": caller.key_id,
-                    "status": 400,
-                    "error_code": "invalid_request",
-                    "stage": "mcp",
-                    "latency_ms": elapsed,
-                }),
-                &extra_secrets,
-            );
+            emit_failed(400, "invalid_request", "mcp", None);
             return attach_request_id(err_resp, &fed.request_id);
         }
     };
-    let mut tool_call_trace: Option<zenpie_api::RequestTrace> = None;
+    let mut invoked_tool: Option<(String, String, zenpie_api::RequestTrace)> = None;
     let mut tool_call_provider: Option<String> = None;
 
     let id = req.get("id").cloned().unwrap_or(Value::Null);
@@ -827,6 +862,35 @@ pub(super) async fn mcp(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let params = req.get("params").cloned().unwrap_or(Value::Null);
+    let guard = extract_mcp_called_tool_name(method, &params).map(|tool_name| {
+        s.pipeline.emit_event(
+            &s,
+            "request.started",
+            json!({
+                "request_id": fed.request_id,
+                "surface": "mcp",
+                "agent_id": agent,
+                "model": tool_name,
+                "tool": tool_name,
+            }),
+            &extra_secrets,
+        );
+        s.inflight.register(InFlightRequest {
+            request_id: fed.request_id.clone(),
+            instance_id: s.instance_id().to_string(),
+            kind: "mcp".into(),
+            agent: agent.map(str::to_string),
+            provider: None,
+            model: Some(tool_name.clone()),
+            protocol: Some("mcp".into()),
+            phase: RequestPhase::ToolCalling,
+            started_at_ms: started_ms,
+            phase_since_ms: started_ms,
+            ttft_ms: None,
+            active_tool: Some(tool_name),
+            output_tokens_est: None,
+        })
+    });
     let resp = match method {
         "initialize" => {
             let entries = catalog(&s, &caller, agent, false, !fed.no_peer_forward)
@@ -904,36 +968,20 @@ pub(super) async fn mcp(
                         }
                         rpc_ok(&id, text_result(&payload, false))
                     } else {
-                        let (target, args) = if name == "zenpie_call_tool" {
-                            let raw_args =
-                                args.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                            let parsed_args = match raw_args {
-                                Value::String(ref raw) => serde_json::from_str::<Value>(raw)
-                                    .ok()
-                                    .filter(Value::is_object)
-                                    .unwrap_or(raw_args),
-                                other => other,
-                            };
-                            (
-                                args.get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_string(),
-                                parsed_args,
-                            )
-                        } else {
-                            (name, args)
-                        };
+                        let (target, args) = unwrap_mcp_tool_call(&name, args);
                         match progressive_resolve(&s, &entries, &target).await {
                             Some(entry) => {
                                 let t0 = Instant::now();
-                                guard.update_phase(
-                                    RequestPhase::ToolCalling,
-                                    Some(&entry.name),
-                                    None,
-                                    None,
-                                    s.now_ms(),
-                                );
+                                if let Some(ref g) = guard {
+                                    g.set_target(None, Some(&entry.name), s.now_ms());
+                                    g.update_phase(
+                                        RequestPhase::ToolCalling,
+                                        Some(&entry.name),
+                                        None,
+                                        None,
+                                        s.now_ms(),
+                                    );
+                                }
                                 let (result, telemetry) =
                                     call_tool(&s, &caller, &base_url, &fed, agent, entry, args)
                                         .await;
@@ -990,7 +1038,7 @@ pub(super) async fn mcp(
                                         ev["protocol"] = json!(proto);
                                     }
                                 }
-                                tool_call_trace = Some(tr);
+                                invoked_tool = Some((entry.id.clone(), entry.name.clone(), tr));
                                 s.pipeline
                                     .emit_event(&s, "mcp.tool_called", ev, &extra_secrets);
                                 rpc_ok(&id, result)
@@ -1018,64 +1066,33 @@ pub(super) async fn mcp(
 
     let status = final_resp.status().as_u16();
     let elapsed = ms_since(req_t0);
-    guard.complete(status < 400, status, elapsed, s.now_ms());
+    if let Some(g) = guard {
+        let ok = status < 400
+            && invoked_tool
+                .as_ref()
+                .is_some_and(|(_, _, tr)| tr.status < 400 && tr.error_summary.is_none());
+        let done_status = if status >= 400 {
+            status
+        } else if let Some((_, _, ref tr)) = invoked_tool {
+            tr.status
+        } else {
+            404
+        };
+        g.complete(ok, done_status, elapsed, s.now_ms());
+    }
     if status < 400 {
-        let mut completed = json!({
-            "request_id": fed.request_id,
-            "instance_id": s.instance_id(),
-            "started_at_ms": started_ms,
-            "surface": "mcp",
-            "agent_id": agent,
-            "key_id": caller.key_id,
-            "target_type": "mcp",
-            "target_id": method,
-            "zone": cfg_zone,
-            "cross_zone_fallback": false,
-            "status": status,
-            "latency_ms": elapsed,
-            "middleware_trace": mw_ctx.trace_ids,
-        });
-        if let Some(tr) = tool_call_trace
-            && let Value::Object(ref mut m) = completed
-        {
-            if let Some(model) = tr.model {
-                m.insert("model".into(), Value::String(model));
-            }
-            if let Some(actual) = tr.actual_model {
-                m.insert("actual_model".into(), Value::String(actual));
-            }
-            if let Some(proto) = tr.protocol {
-                m.insert("protocol".into(), Value::String(proto));
-            }
-            if let Some(pid) = tool_call_provider {
-                m.insert("provider".into(), Value::String(pid));
-            }
-            if let Some(err) = tr.error_summary {
-                m.insert("error_summary".into(), Value::String(err));
-            }
-            m.insert("status".into(), json!(tr.status));
-            m.insert("hops".into(), json!(tr.hops));
+        // 仅在实际调用了具体工具（tools/call）时记录业务请求完成事件；握手/心跳/目录发现不产生噪音记录。
+        if let Some((tool_id, tool_name, tr)) = invoked_tool {
+            let completed = build_mcp_completed_payload(
+                (started_ms, &cfg_zone, elapsed, mw_ctx.trace_ids),
+                (tool_id, tool_name, tool_call_provider),
+                tr,
+            );
+            s.pipeline
+                .emit_event(&s, "request.completed", completed, &extra_secrets);
         }
-        s.pipeline
-            .emit_event(&s, "request.completed", completed, &extra_secrets);
     } else {
-        s.pipeline.emit_event(
-            &s,
-            "request.failed",
-            json!({
-                "request_id": fed.request_id,
-                "instance_id": s.instance_id(),
-                "started_at_ms": started_ms,
-                "surface": "mcp",
-                "agent_id": agent,
-                "key_id": caller.key_id,
-                "status": status,
-                "error_code": format!("http_{status}"),
-                "stage": "mcp",
-                "latency_ms": elapsed,
-            }),
-            &extra_secrets,
-        );
+        emit_failed(status, &format!("http_{status}"), "mcp", None);
     }
     final_resp
 }

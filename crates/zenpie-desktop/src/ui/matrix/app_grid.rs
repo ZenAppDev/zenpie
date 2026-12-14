@@ -21,7 +21,7 @@ use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::components::{c, empty_state_card, label, scroll_column, tonal_section, weight};
 
-pub(super) const AGENT_COL_W: f32 = 96.0;
+pub(super) const AGENT_COL_W: f32 = 108.0;
 pub(super) const TABLE_LOAD_MODE_COL_W: f32 = 96.0;
 pub(super) const TABLE_SWITCH_COL_W: f32 = 96.0;
 pub(super) const TABLE_ROW_PX: f32 = 20.0;
@@ -369,11 +369,12 @@ impl MatrixWorkbenchState {
                         .children(|ui| {
                             ui.row()
                                 .w_fill()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(12.0)
                                 .children(|ui| {
-                                    ui.column().w_fill().gap(2.0).children(|ui| {
+                                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,

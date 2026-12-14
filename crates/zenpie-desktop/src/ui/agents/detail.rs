@@ -182,7 +182,7 @@ pub(super) fn render_agent_detail_card(
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.row().items_center().gap(14.0).children(|ui| {
+                    ui.row().min_w(0.0).items_center().gap(14.0).children(|ui| {
                         if is_detected_active {
                             let mut sync_on = mode != AgentOwnershipMode::Private;
                             ui.key(("agent-sync-switch", pid.as_str()), |ui| {
@@ -211,37 +211,42 @@ pub(super) fn render_agent_detail_card(
                         );
 
                         ui.column().min_w(0.0).gap(4.0).children(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
-                                ui.text(&display_name)
-                                    .text_size(18.0)
-                                    .font_weight(weight(600))
-                                    .line_height(24.0)
-                                    .text_color(c(p.text_primary))
-                                    .truncate();
-                                status_pill(ui, p, pill_status, status_text);
-                            });
+                            ui.row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    ui.text(&display_name)
+                                        .text_size(18.0)
+                                        .font_weight(weight(600))
+                                        .line_height(24.0)
+                                        .text_color(c(p.text_primary));
+                                    status_pill(ui, p, pill_status, status_text);
+                                });
 
                             if is_detected_active {
-                                ui.row().items_center().gap(6.0).children(|ui| {
-                                    label(ui, type_scale::CAPTION, p.text_secondary, "当前模型：");
-                                    if let Some(model_lbl) = &header_model_badge {
-                                        ui.row()
-                                            .max_w(240.0)
-                                            .px(9.0)
-                                            .py(2.0)
-                                            .rounded_full()
-                                            .bg(c(p.primary_container()))
-                                            .items_center()
-                                            .children(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::CAPTION,
-                                                    p.accent_text(),
-                                                    model_lbl,
-                                                )
-                                                .font_weight(weight(500))
-                                                .truncate();
-                                            });
+                                ui.row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(6.0)
+                                    .children(|ui| {
+                                        label(ui, type_scale::CAPTION, p.text_secondary, "当前模型：");
+                                        if let Some(model_lbl) = &header_model_badge {
+                                            ui.row()
+                                                .px(9.0)
+                                                .py(2.0)
+                                                .rounded_full()
+                                                .bg(c(p.primary_container()))
+                                                .items_center()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::CAPTION,
+                                                        p.accent_text(),
+                                                        model_lbl,
+                                                    )
+                                                    .font_weight(weight(500));
+                                                });
                                     } else {
                                         ui.row()
                                             .px(9.0)
@@ -585,8 +590,9 @@ fn render_config_tab(
                         .row()
                         .w_fill()
                         .min_w(220.0)
-                        .h(40.0)
+                        .min_h(40.0)
                         .px(14.0)
+                        .py(6.0)
                         .rounded(10.0)
                         .bg(c(p.surface_container_high()))
                         .border(1.0, c_alpha(p.hairline, 0.95))
@@ -600,18 +606,20 @@ fn render_config_tab(
                             } else {
                                 model_pill_text.as_str()
                             };
-                            label(
-                                ui,
-                                type_scale::BODY,
-                                if flags.router_blocked {
-                                    p.text_secondary
-                                } else {
-                                    p.text_primary
-                                },
-                                pill_label,
-                            )
-                            .font_weight(weight(if flags.router_blocked { 400 } else { 500 }))
-                            .truncate();
+                            ui.column().w_fill().min_w(0.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::BODY,
+                                    if flags.router_blocked {
+                                        p.text_secondary
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    pill_label,
+                                )
+                                .w_fill()
+                                .font_weight(weight(if flags.router_blocked { 400 } else { 500 }));
+                            });
                             ui.icon(IconName::ChevronDown)
                                 .size(14.0)
                                 .text_color(c(if flags.router_blocked {
@@ -842,19 +850,22 @@ fn render_config_tab(
                             p.primary_container(),
                             if p.is_dark() { 0.25 } else { 0.45 },
                         ))
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(10.0)
                         .children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.on_primary_container(),
-                                format!(
-                                    "已更新 {display_name} 上下文上限；如外部工具配置文件记录了上下文长度，可点击「预览变更」。"
-                                ),
-                            )
-                            .w_fill();
+                            ui.column().w_fill().min_w(200.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.on_primary_container(),
+                                    format!(
+                                        "已更新 {display_name} 上下文上限；如外部工具配置文件记录了上下文长度，可点击「预览变更」。"
+                                    ),
+                                )
+                                .w_fill();
+                            });
                             ui.row().items_center().gap(6.0).children(|ui| {
                                 if ui.button("预览变更").outline().clicked() {
                                     with_agents_ui(|s| s.context_resync_hint_agent = None);

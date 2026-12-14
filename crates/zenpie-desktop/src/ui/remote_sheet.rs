@@ -240,6 +240,7 @@ fn render_probe_status_strip(
                 .rounded(size::COMPACT_TRACK_RADIUS)
                 .bg(c(p.ok_soft))
                 .border(1.0, c_alpha(p.ok, 0.28))
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
@@ -271,7 +272,7 @@ fn render_probe_status_strip(
                 .bg(c(p.error_soft))
                 .border(1.0, c_alpha(p.error, 0.28))
                 .children(|ui| {
-                    label(ui, type_scale::SUB, p.error, err);
+                    label(ui, type_scale::SUB, p.error, err).w_fill();
                 });
         }
         None => {}
@@ -286,7 +287,7 @@ fn render_probe_status_strip(
             .bg(c(p.error_soft))
             .border(1.0, c_alpha(p.error, 0.28))
             .children(|ui| {
-                label(ui, type_scale::SUB, p.error, format!("连接失败：{err}"));
+                label(ui, type_scale::SUB, p.error, format!("连接失败：{err}")).w_fill();
             });
     }
 }
@@ -404,6 +405,7 @@ impl ShellView {
                         ui.column().w_fill().gap(5.0).children(|ui| {
                             ui.row()
                                 .w_fill()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
@@ -477,19 +479,19 @@ impl ShellView {
                                 .bg(c(p.error_soft))
                                 .border(1.0, c_alpha(p.error, 0.30))
                                 .children(|ui| {
-                                    label(ui, type_scale::SUB, p.error, err);
+                                    label(ui, type_scale::SUB, p.error, err).w_fill();
                                 });
                         }
 
                         // Name + Admin Key two-column row
                         ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "显示名称（选填）");
                                 ui.text_input(&mut state.name_input)
                                     .placeholder("例如 家里 NAS / 香港云服务器（选填）")
                                     .w_fill();
                             });
-                            ui.column().w_fill().gap(4.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -578,6 +580,7 @@ impl ShellView {
                         // Footer buttons
                         ui.row()
                             .w_fill()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(8.0)

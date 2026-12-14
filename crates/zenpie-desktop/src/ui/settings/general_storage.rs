@@ -47,14 +47,15 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "开机自动启动");
                         label(
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
                             "开机后自动启动本地服务并最小化到系统托盘",
-                        );
+                        )
+                        .w_fill();
                     });
                     if ui.switch(&mut autostart, "").changed() {
                         autostart_changed = true;
@@ -68,7 +69,7 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                         label(
                             ui,
                             type_scale::BODY,
@@ -80,7 +81,8 @@ impl ShellView {
                             type_scale::SUB,
                             p.text_secondary,
                             "保持本地服务在后台运行，可随时从系统托盘图标重新打开主窗口",
-                        );
+                        )
+                        .w_fill();
                     });
                     if ui.switch(&mut close_to_tray, "").changed() {
                         tray_changed = true;
@@ -117,18 +119,20 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "默认搜索方式");
                         label(
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
                             web_search_mode_description(mode),
-                        );
+                        )
+                        .w_fill();
                     });
                     if let Some(idx) = segmented_control(
                         ui,
@@ -144,20 +148,26 @@ impl ShellView {
                 hairline_h(ui, &p);
                 ui.row()
                     .w_fill()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .children(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            dot(ui, &p, Status::Idle);
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "尚未启用 MCPs 组件；如需在不支持自带搜索的模型上调用联网搜索，请先前往「插件管理」启用 MCPs 并配置「联网搜索」插件。",
-                            )
-                            .w_fill();
-                        });
+                        ui.row()
+                            .w_fill()
+                            .min_w(200.0)
+                            .items_center()
+                            .gap(8.0)
+                            .children(|ui| {
+                                dot(ui, &p, Status::Idle);
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    "尚未启用 MCPs 组件；如需在不支持自带搜索的模型上调用联网搜索，请先前往「插件管理」启用 MCPs 并配置「联网搜索」插件。",
+                                )
+                                .w_fill();
+                            });
                         if ui.button("前往插件管理").ghost().clicked() {
                             goto_mcp_market = true;
                         }
@@ -217,6 +227,7 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
@@ -228,63 +239,71 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "快捷方式状态");
-                    ui.row().items_center().gap(16.0).children(|ui| {
-                        ui.row().items_center().gap(6.0).children(|ui| {
-                            dot(ui, &p, if desktop_ok { Status::Ok } else { Status::Idle });
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                if desktop_ok {
-                                    "桌面快捷方式：已创建"
-                                } else {
-                                    "桌面快捷方式：未找到"
-                                },
-                            );
+                    ui.row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(16.0)
+                        .children(|ui| {
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                dot(ui, &p, if desktop_ok { Status::Ok } else { Status::Idle });
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_primary,
+                                    if desktop_ok {
+                                        "桌面快捷方式：已创建"
+                                    } else {
+                                        "桌面快捷方式：未找到"
+                                    },
+                                );
+                            });
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                dot(
+                                    ui,
+                                    &p,
+                                    if start_menu_ok {
+                                        Status::Ok
+                                    } else {
+                                        Status::Idle
+                                    },
+                                );
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_primary,
+                                    if start_menu_ok {
+                                        "开始菜单：已创建"
+                                    } else {
+                                        "开始菜单：未找到"
+                                    },
+                                );
+                            });
                         });
-                        ui.row().items_center().gap(6.0).children(|ui| {
-                            dot(
-                                ui,
-                                &p,
-                                if start_menu_ok {
-                                    Status::Ok
-                                } else {
-                                    Status::Idle
-                                },
-                            );
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                if start_menu_ok {
-                                    "开始菜单：已创建"
-                                } else {
-                                    "开始菜单：未找到"
-                                },
-                            );
-                        });
-                    });
                 });
 
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "如果误删了桌面或开始菜单图标，可随时一键恢复",
-                    )
-                    .w_fill();
+                    ui.column().w_fill().min_w(200.0).children(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "如果误删了桌面或开始菜单图标，可随时一键恢复",
+                        )
+                        .w_fill();
+                    });
                     if ui
                         .button("重新创建桌面与开始菜单快捷方式")
                         .outline()
@@ -324,20 +343,22 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "本地服务管理");
                         label(
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
                             "需要查看接口地址或创建 AI 调用密钥时，请前往「本地服务与密钥」页",
-                        );
+                        )
+                        .w_fill();
                     });
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         if ui
                             .button("重启本地服务")
                             .icon(IconName::Refresh)
@@ -401,7 +422,8 @@ impl ShellView {
                 truncating_mono_chip(ui, &p, &home_dir);
             });
 
-            ui.grid_cols(4)
+            let storage_cols = if ui.window_size().0 < 920.0 { 2 } else { 4 };
+            ui.grid_cols(storage_cols)
                 .w_fill()
                 .gap(10.0)
                 .items_stretch()
@@ -415,14 +437,15 @@ impl ShellView {
                     for (title, val, hint) in tiles {
                         ui.column()
                             .w_fill()
+                            .min_w(0.0)
                             .p(14.0)
                             .gap(4.0)
                             .rounded(size::CARD_RADIUS)
                             .bg(c(p.surface_container_high))
                             .children(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, title);
+                                label(ui, type_scale::SUB, p.text_secondary, title).w_fill();
                                 metric_text(ui, p.text_primary, val);
-                                label(ui, type_scale::CAPTION, p.text_tertiary, hint).truncate();
+                                label(ui, type_scale::CAPTION, p.text_tertiary, hint).w_fill();
                             });
                     }
                 });
@@ -430,18 +453,21 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "清理缓存仅删除可重建的临时文件，不会影响你的配置、密钥与技能库。",
-                    )
-                    .w_fill();
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.column().w_fill().min_w(200.0).children(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "清理缓存仅删除可重建的临时文件，不会影响你的配置、密钥与技能库。",
+                        )
+                        .w_fill();
+                    });
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         if ui
                             .button("打开日志文件夹")
                             .icon(IconName::FileText)
@@ -525,9 +551,9 @@ impl ShellView {
                 mono_chip(ui, &p, format!("v{}", env!("CARGO_PKG_VERSION")));
             });
 
-            ui.row().items_center().gap(8.0).children(|ui| {
+            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                 dot(ui, &p, st);
-                label(ui, type_scale::SUB, p.text_secondary, &state_text);
+                label(ui, type_scale::SUB, p.text_secondary, &state_text).w_fill();
             });
 
             if auto_disabled {
@@ -536,7 +562,8 @@ impl ShellView {
                     type_scale::SUB,
                     p.warn,
                     "当前处于开发版本或已手动禁用自动检查，仅支持手动点击检查更新。",
-                );
+                )
+                .w_fill();
             }
 
             hairline_h(ui, &p);
@@ -546,7 +573,7 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                         label(
                             ui,
                             type_scale::BODY,
@@ -558,7 +585,8 @@ impl ShellView {
                             type_scale::SUB,
                             p.text_secondary,
                             "发现新版本时在顶部栏给出轻提示，不会打断当前工作",
-                        );
+                        )
+                        .w_fill();
                     });
                     if ui.switch(&mut prefs.auto_check, "").changed() {
                         prefs_changed = true;
@@ -572,7 +600,7 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                         label(
                             ui,
                             type_scale::BODY,
@@ -584,7 +612,8 @@ impl ShellView {
                             type_scale::SUB,
                             p.text_secondary,
                             "下载并校验完成后仍由你手动决定何时重启生效",
-                        );
+                        )
+                        .w_fill();
                     });
                     if ui.switch(&mut prefs.auto_download, "").changed() {
                         prefs_changed = true;
@@ -598,14 +627,15 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "接收预发布测试版");
                         label(
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
                             "开启后可提前体验候选测试版（-rc）；关闭后将在下个正式版自动切回稳定版",
-                        );
+                        )
+                        .w_fill();
                     });
                     let mut receive_prereleases = prefs.channel.allows_prereleases();
                     if ui.switch(&mut receive_prereleases, "").changed() {
@@ -625,21 +655,27 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "自动更新常规插件");
                         label(
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
                             "后台自动升级未锁定且无需新增权限的插件；若新版需要更多权限或属于本地原生插件，仍会留待你手动确认",
-                        );
+                        )
+                        .w_fill();
                     });
                     if ui.switch(&mut prefs.auto_update_plugins, "").changed() {
                         prefs_changed = true;
                     }
                 });
 
-            ui.row().pt(4.0).items_center().gap(8.0).children(|ui| {
+            ui.row()
+                .pt(4.0)
+                .flex_wrap()
+                .items_center()
+                .gap(8.0)
+                .children(|ui| {
                 if ui
                     .button(if matches!(ota_state, UpdateState::Checking) {
                         "检查中…"

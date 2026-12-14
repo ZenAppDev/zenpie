@@ -10,8 +10,8 @@ use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemePreset, WindowBa
 use crate::tray::{
     OpenButtonPlacement, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
     POPOVER_WIDTH, POPUP_OUTSIDE_CLICK_GRACE, PopoverAnchorEdge, QUICK_MENU_MAX_HEIGHT,
-    QUICK_MENU_MIN_HEIGHT, QUICK_MENU_WIDTH, TrayAgentItem, TrayRequestItem, TraySnapshot,
-    TrayStore, open_button_placement,
+    QUICK_MENU_MIN_HEIGHT, QUICK_MENU_WIDTH, TrayAgentItem, TrayQuotaItem, TrayRequestItem,
+    TraySnapshot, TrayStore, open_button_placement,
 };
 use crate::ui::{build_font_set, palette_to_cpui_theme};
 
@@ -741,4 +741,192 @@ fn quick_menu_renders_clean_copy_and_high_contrast_in_light_and_dark_themes() {
             "{preset:?}: insufficient contrast range ({min_lum}..={max_lum})"
         );
     }
+}
+
+#[core::prelude::v1::test]
+fn usage_tab_without_usage_plugin_paginates_two_quotas_and_keeps_footer_inside_popover() {
+    use crate::shell::PageId;
+
+    let fonts = build_font_set(None, None);
+    let h = fixed_popover_height(1.0);
+    let mut snap = TraySnapshot::demo();
+    snap.demo_mode = false;
+    snap.usage_available = false;
+    snap.quotas = (0..6)
+        .map(|i| TrayQuotaItem {
+            plugin_id: format!("provider-q{i}"),
+            provider_id: format!("q{i}"),
+            label: format!("Provider Quota {i}"),
+            remaining_text: format!("剩余 {}%", 80 - i * 10),
+            used_pct: Some(20.0 + (i as f32) * 10.0),
+            reset_hint: Some("5 小时窗口".into()),
+            healthy: true,
+        })
+        .collect();
+
+    let events: Arc<std::sync::Mutex<Vec<TrayEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events_cb = Arc::clone(&events);
+    let prefs = DesktopPrefs {
+        theme_preset: ThemePreset::GraphiteDark,
+        appearance_mode: AppearanceMode::Dark,
+        reduce_motion: true,
+        ..DesktopPrefs::default()
+    };
+    let palette = prefs.resolve_palette(true);
+    let mut view = TrayPopoverView::new(
+        TrayStore::new(snap),
+        prefs,
+        PopoverAnchorEdge::Bottom,
+        Arc::new(move |ev| {
+            events_cb.lock().expect("lock").push(ev);
+        }),
+        Arc::new(|| {}),
+    );
+    view.set_tab(PopoverTab::Usage);
+    let mut app = PopoverApp(view);
+    let mut target = Offscreen::with_fonts(POPOVER_WIDTH, h, 1.0, &fonts)
+        .expect("usage offscreen")
+        .transparent(true);
+    let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+    ctx.frame(&mut target, &mut app);
+    ctx.frame(&mut target, &mut app);
+
+    // 1. Install banner + exactly 2 quota rows render on page 1 (6 items -> 3 pages of 2).
+    let banner_rect = app
+        .0
+        .test_probes
+        .usage_install_banner_rect
+        .expect("usage install banner must be rendered when usage_available = false");
+    assert!(banner_rect.y >= 90.0 && banner_rect.y + banner_rect.h <= h);
+
+    let quota_rows = &app.0.test_probes.usage_quota_row_rects;
+    assert_eq!(
+        quota_rows.len(),
+        QUOTAS_PER_PAGE_WITH_BANNER,
+        "when usage plugin banner is visible, usage tab must render 2 quota rows per page"
+    );
+    assert_eq!(quota_rows[0].0, "Provider Quota 0");
+    assert_eq!(quota_rows[1].0, "Provider Quota 1");
+
+    // 2. Footer and `打开主窗口` button stay strictly inside fixed_popover_height(1.0) without clipping.
+    let footer_rect = app
+        .0
+        .test_probes
+        .footer_rect
+        .expect("footer must be rendered");
+    let open_btn_rect = app
+        .0
+        .test_probes
+        .open_main_button_rect
+        .expect("open main window button must be rendered in Windows bottom footer");
+    assert!(
+        footer_rect.y >= 0.0 && footer_rect.y + footer_rect.h <= h + 0.5,
+        "footer overflowed {h}px popover: {footer_rect:?}"
+    );
+    assert!(
+        open_btn_rect.y >= footer_rect.y
+            && open_btn_rect.y + open_btn_rect.h <= h + 0.5
+            && open_btn_rect.h >= 28.0,
+        "open main window button clipped or pushed outside popover: {open_btn_rect:?}"
+    );
+    let last_quota_bottom = quota_rows[1].1.y + quota_rows[1].1.h;
+    assert!(
+        last_quota_bottom <= footer_rect.y - 6.0,
+        "2nd quota row ({last_quota_bottom:.1}) must fit above footer ({:.1}) without clipping",
+        footer_rect.y
+    );
+
+    // 3. Every accessibility node fits strictly inside fixed_popover_height(1.0).
+    for (_, node) in &ctx.accessibility().nodes {
+        if let Some(b) = node.bounds() {
+            assert!(
+                b.x0 >= -1.0
+                    && b.y0 >= -1.0
+                    && b.x1 <= f64::from(POPOVER_WIDTH) + 1.0
+                    && b.y1 <= f64::from(h) + 1.0,
+                "node overflowed 440x{h} popover when usage_available=false: {b:?}"
+            );
+        }
+    }
+
+    // 4. Clicking `管理 →` when `!snap.usage_available` opens `PageId::Providers`.
+    let manage_rect = app
+        .0
+        .test_probes
+        .usage_manage_link_rect
+        .expect("`管理 →` link rect must be laid out");
+    assert!(manage_rect.y >= 0.0 && manage_rect.y + manage_rect.h <= h);
+    let cx = manage_rect.x + manage_rect.w * 0.5;
+    let cy = manage_rect.y + manage_rect.h * 0.5;
+    ctx.input.pointer = Some((cx, cy));
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(&mut target, &mut app);
+    ctx.input.pointer = Some((cx, cy));
+    ctx.input.down = false;
+    ctx.input.released = true;
+    ctx.frame(&mut target, &mut app);
+
+    assert!(
+        events
+            .lock()
+            .expect("lock")
+            .contains(&TrayEvent::OpenMainWindow(Some(PageId::Providers))),
+        "clicking `管理 →` when usage plugin is unavailable must open PageId::Providers"
+    );
+
+    // 5. Repeat at MAX_TEXT_SCALE (1.25) to guarantee zero footer/button clipping at large text scale.
+    let h_125 = fixed_popover_height(1.25);
+    let prefs_125 = DesktopPrefs {
+        text_scale: 1.25,
+        theme_preset: ThemePreset::GraphiteDark,
+        appearance_mode: AppearanceMode::Dark,
+        reduce_motion: true,
+        ..DesktopPrefs::default()
+    };
+    let mut snap_125 = TraySnapshot::demo();
+    snap_125.demo_mode = false;
+    snap_125.usage_available = false;
+    snap_125.quotas = (0..6)
+        .map(|i| TrayQuotaItem {
+            plugin_id: format!("provider-q{i}"),
+            provider_id: format!("q{i}"),
+            label: format!("Provider Quota Long Label {i}"),
+            remaining_text: format!("剩余 {}%", 80 - i * 10),
+            used_pct: Some(20.0 + (i as f32) * 10.0),
+            reset_hint: Some("5 小时窗口".into()),
+            healthy: true,
+        })
+        .collect();
+    let mut view_125 = TrayPopoverView::new(
+        TrayStore::new(snap_125),
+        prefs_125,
+        PopoverAnchorEdge::Bottom,
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    view_125.set_tab(PopoverTab::Usage);
+    let mut app_125 = PopoverApp(view_125);
+    let mut target_125 = Offscreen::with_fonts(POPOVER_WIDTH, h_125, 1.0, &fonts)
+        .expect("usage 1.25 offscreen")
+        .transparent(true);
+    let mut ctx_125 = Context::new(palette_to_cpui_theme(&palette, true));
+    ctx_125.frame(&mut target_125, &mut app_125);
+    ctx_125.frame(&mut target_125, &mut app_125);
+
+    let footer_125 = app_125
+        .0
+        .test_probes
+        .footer_rect
+        .expect("footer at 1.25 scale");
+    let open_btn_125 = app_125
+        .0
+        .test_probes
+        .open_main_button_rect
+        .expect("open button at 1.25 scale");
+    assert!(
+        footer_125.y + footer_125.h <= h_125 + 0.5
+            && open_btn_125.y + open_btn_125.h <= h_125 + 0.5,
+        "footer or open button overflowed {h_125}px popover at 1.25 text scale: footer={footer_125:?}, btn={open_btn_125:?}"
+    );
 }

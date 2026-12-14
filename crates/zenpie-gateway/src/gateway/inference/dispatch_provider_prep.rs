@@ -12,14 +12,17 @@ use zenpie_host::wasm::{Body, CallOutput};
 
 use super::auth::pipeline_error_for;
 use super::dispatch::{CandidateStep, DispatchState};
-use super::reasoning::{effort_clamp_get, should_skip_post_translation_effort};
+use super::reasoning::{
+    ResolvedCandidateEffort, effort_clamp_get, has_protocol_thinking_safety_disable,
+    model_capabilities_disable_reasoning, resolve_candidate_reasoning_effort,
+    should_skip_post_translation_effort,
+};
 use super::route_resolve::{RouteCandidate, provider_hop, resolve_preferred_target_protocol};
 use super::{CONTROL_BUDGET, validate_path_model, web_search};
 use crate::gateway::Shared;
 use crate::gateway::protocol::{
     ProtocolLease, TranslationError, normalize_protocol, same_protocol,
 };
-use crate::gateway::provider_models::clamp_effort;
 
 /// Maximum outbound JSON body size buffered for transient 502/503/504, 429 key-rotation, and
 /// HTTP 400 effort-refusal retries (2 MiB).
@@ -297,14 +300,19 @@ pub(super) async fn prepare_provider_candidate(
         model_web_search,
         model_capabilities,
         model_pricing,
+        model_disables_reasoning,
+        model_default_effort,
         inject_effort,
         mut sent_effort,
+        trace_effort,
     ) = if is_passthrough {
-        (None, None, false, None, None, None, None, None)
+        (
+            None, None, false, None, None, None, false, None, None, None, None,
+        )
     } else {
         let model_meta = s
             .provider_models
-            .find_model(&candidate.plugin, &candidate.provider, eff_model)
+            .find_model(&eff_plugin, &candidate.provider, eff_model)
             .map(|(_, item)| item);
         let model_capabilities = model_meta.as_ref().map(|m| {
             let mut obj = serde_json::Map::new();
@@ -342,6 +350,9 @@ pub(super) async fn prepare_provider_candidate(
             .as_ref()
             .map(|m| m.reasoning_efforts.clone())
             .unwrap_or_default();
+        let model_default_effort = model_meta
+            .as_ref()
+            .and_then(|m| m.default_reasoning_effort.clone());
         let model_ctx = model_meta
             .as_ref()
             .and_then(|m| m.limit.as_ref())
@@ -366,34 +377,28 @@ pub(super) async fn prepare_provider_candidate(
         let media_only = model_meta
             .as_ref()
             .is_some_and(zenpie_api::ProviderModelItem::is_media_only_model);
+        let disables_reasoning = !media_only
+            && model_meta
+                .as_ref()
+                .is_some_and(|m| model_capabilities_disable_reasoning(m.capabilities.as_ref()));
         let model_ws = model_meta.as_ref().and_then(|m| m.web_search.clone());
         let cached_clamp = effort_clamp_get(s, &candidate.provider, eff_model);
-        let (inject, sent) = match inbound_effort.as_deref() {
-            None => {
-                let desired = cfg_snapshot
-                    .model_policy
-                    .reasoning_effort_for_agent(effective_agent);
-                let supported_pool = cached_clamp.as_deref().unwrap_or(&model_efforts);
-                if let Some(desired) = desired
-                    && let Some(clamped) = clamp_effort(desired, supported_pool)
-                {
-                    (Some(clamped.clone()), Some(clamped))
-                } else {
-                    (None, None)
-                }
-            }
-            Some(inb) => {
-                let supported_pool = cached_clamp.as_deref().unwrap_or(&model_efforts);
-                if !supported_pool.is_empty()
-                    && let Some(clamped) = clamp_effort(inb, supported_pool)
-                    && clamped != inb
-                {
-                    (Some(clamped.clone()), Some(clamped))
-                } else {
-                    (None, Some(inb.to_string()))
-                }
-            }
-        };
+        let policy_effort = cfg_snapshot
+            .model_policy
+            .reasoning_effort_for_agent(effective_agent);
+        let ResolvedCandidateEffort {
+            inject,
+            sent,
+            trace,
+        } = resolve_candidate_reasoning_effort(
+            inbound_effort.as_deref(),
+            policy_effort,
+            model_meta.is_some(),
+            disables_reasoning,
+            &model_efforts,
+            model_default_effort.as_deref(),
+            cached_clamp.as_deref(),
+        );
         (
             max_output,
             eff_ctx_cap,
@@ -401,13 +406,14 @@ pub(super) async fn prepare_provider_candidate(
             model_ws,
             model_capabilities,
             model_pricing,
+            disables_reasoning,
+            model_default_effort,
             inject,
             sent,
+            trace,
         )
     };
-    if let Some(ref eff) = sent_effort {
-        tb.trace.reasoning_effort = Some(eff.clone());
-    }
+    tb.trace.reasoning_effort = trace_effort;
     let ws_action = match inbound_web_search.as_ref() {
         Some(inb_ws) => {
             let policy_mode =
@@ -505,9 +511,13 @@ pub(super) async fn prepare_provider_candidate(
                     || sent_effort
                         .as_deref()
                         .is_some_and(|sent| should_skip_post_translation_effort(&t.warnings, sent));
+                let has_safety_warning = has_protocol_thinking_safety_disable(&t.warnings);
                 if skipped_by_safety {
                     sent_effort = None;
-                    tb.trace.reasoning_effort = None;
+                    // When `t.warnings` carries `disabled:thinking_*` into `TraceHop.translation_warnings`,
+                    // leave `reasoning_effort = None` so `trace_drawer` displays `已自动关闭（协议兼容保护）`;
+                    // otherwise record `"off"` explicitly.
+                    tb.trace.reasoning_effort = (!has_safety_warning).then(|| "off".to_string());
                 } else if let Some(applied) = t
                     .meta
                     .as_ref()
@@ -517,9 +527,9 @@ pub(super) async fn prepare_provider_candidate(
                 {
                     sent_effort = Some(applied.to_string());
                     tb.trace.reasoning_effort = Some(applied.to_string());
-                } else if inject_effort.is_some() && inbound_effort.is_none() {
+                } else if inject_effort.is_some() {
                     sent_effort = None;
-                    tb.trace.reasoning_effort = None;
+                    tb.trace.reasoning_effort = (!has_safety_warning).then(|| "off".to_string());
                 }
 
                 let want_emulate = matches!(
@@ -764,16 +774,17 @@ pub(super) async fn prepare_provider_candidate(
                 .await
             {
                 Ok(Some(out)) => {
-                    if inject_effort.is_some()
-                        && out
-                            .meta
-                            .get("applied_reasoning_effort")
-                            .and_then(Value::as_str)
-                            .is_none()
-                        && inbound_effort.is_none()
+                    if let Some(applied) = out
+                        .meta
+                        .get("applied_reasoning_effort")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
                     {
+                        sent_effort = Some(applied.to_string());
+                        tb.trace.reasoning_effort = Some(applied.to_string());
+                    } else if inject_effort.is_some() {
                         sent_effort = None;
-                        tb.trace.reasoning_effort = None;
+                        tb.trace.reasoning_effort = Some("off".to_string());
                     }
                     if matches!(
                         ws_action,
@@ -791,6 +802,14 @@ pub(super) async fn prepare_provider_candidate(
                 }
                 Ok(None) | Err(_) => {
                     // Graceful degradation when no protocol plugin is installed or control op unsupported.
+                    if inject_effort.is_some() && inbound_effort.is_none() {
+                        sent_effort = None;
+                        tb.trace.reasoning_effort = model_default_effort
+                            .as_deref()
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty() && s != "default")
+                            .or_else(|| model_disables_reasoning.then(|| "off".to_string()));
+                    }
                     if path_target.is_some() {
                         body.clone()
                     } else {

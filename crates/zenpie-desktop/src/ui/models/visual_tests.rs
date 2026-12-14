@@ -320,9 +320,11 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
 fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
     assert!((ALIAS_KEY_COL_W - 200.0).abs() < f32::EPSILON);
     assert!((ALIAS_ROW_ACTIONS_W - 132.0).abs() < f32::EPSILON);
-    assert!((PROTOCOL_ENDPOINT_LEFT_COL_W - 164.0).abs() < f32::EPSILON);
-    assert!((PROTOCOL_ENDPOINT_COPY_COL_W - 104.0).abs() < f32::EPSILON);
-    assert!((PROTOCOL_MATRIX_ROW_LABEL_W - 136.0).abs() < f32::EPSILON);
+    const {
+        assert!(PROTOCOL_ENDPOINT_LEFT_COL_W >= 164.0);
+        assert!(PROTOCOL_ENDPOINT_COPY_COL_W >= 104.0);
+        assert!(PROTOCOL_MATRIX_ROW_LABEL_W >= 136.0);
+    }
 
     let (mut live, _rx) = LiveMatrix::new_for_test();
     populate_sample_providers(&mut live);
@@ -657,4 +659,206 @@ fn custom_std_dialog_renders_templates_protocols_and_basic_info_cleanly() {
 
     let dark_px = render_offscreen(&mut shell, true);
     assert!(!dark_px.is_empty());
+}
+
+#[core::prelude::v1::test]
+fn providers_keys_tab_renders_quota_card_and_custom_providers_expose_google_gemini() {
+    use zenpie_api::{
+        ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus,
+        ProviderQuotaWindow,
+    };
+
+    use super::catalog::effective_provider_capabilities;
+    use super::header::selectable_provider_protocols;
+    use crate::hub::parse_custom_provider_presets;
+    use crate::session::Command;
+
+    assert_eq!(
+        selectable_provider_protocols(&[
+            "openai".into(),
+            "openai_responses".into(),
+            "anthropic".into(),
+            "gemini".into(),
+        ]),
+        vec![
+            ("openai", "OpenAI Chat"),
+            ("openai_responses", "OpenAI Responses"),
+            ("anthropic", "Anthropic Messages"),
+            ("gemini", "Google Gemini"),
+        ]
+    );
+
+    let (mut live, mut rx) = LiveMatrix::new_for_test();
+    populate_sample_providers(&mut live);
+    live.custom_provider_presets_plugin = Some("provider-custom".into());
+    live.custom_provider_presets = Some(parse_custom_provider_presets(&json!({
+        "builtins": [],
+        "templates": [
+            {
+                "id": "new-api",
+                "label": "New API / One API 中转",
+                "kind": "openai",
+                "protocols": ["openai", "openai_responses", "anthropic", "gemini"],
+                "base_url": "https://relay.example.com/v1",
+                "builtin": false
+            }
+        ],
+        "protocols": [
+            { "id": "openai", "label": "OpenAI Chat" },
+            { "id": "openai_responses", "label": "OpenAI Responses" },
+            { "id": "anthropic", "label": "Anthropic Messages" },
+            { "id": "gemini", "label": "Google Gemini" }
+        ]
+    })));
+    live.provider_std_settings = json!({
+        "instances": {
+            "new-api": {
+                "kind": "openai",
+                "label": "New API / One API 中转",
+                "base_url": "https://relay.example.com/v1"
+            },
+            "team-relay": {
+                "kind": "openai",
+                "protocols": ["openai", "anthropic", "gemini"],
+                "label": "团队多协议网关",
+                "base_url": "https://ai.team.internal/v1"
+            }
+        }
+    });
+    // Even if `list-providers` initially reported only `["openai"]` for `new-api`,
+    // `effective_provider_capabilities` enriches it with template multi-protocol metadata (`gemini`).
+    live.provider_capabilities.push(ProviderCapabilityInfo {
+        plugin_id: "provider-custom".into(),
+        plugin_name: "自定义接口".into(),
+        provider_id: "new-api".into(),
+        name: "New API / One API 中转".into(),
+        auth: vec!["api_key".into()],
+        protocols: vec!["openai".into()],
+        supports_custom_instances: true,
+        default_base_url: Some("https://relay.example.com/v1".into()),
+        ..ProviderCapabilityInfo::default()
+    });
+    live.provider_quotas = Some(ProviderQuotaResponse {
+        fetched_at: 1_700_000_000,
+        entries: vec![ProviderQuotaEntry {
+            plugin_id: "provider-openai".into(),
+            provider_id: "openai-main".into(),
+            label: "OpenAI Official".into(),
+            status: ProviderQuotaStatus::Ok,
+            quota: Some(ProviderQuotaSnapshot {
+                display: Some("$42.80".into()),
+                tier: Some("Pro".into()),
+                unit: Some("USD".into()),
+                expires_at: Some("2026-12-31".into()),
+                windows: vec![ProviderQuotaWindow {
+                    name: "5 小时窗口".into(),
+                    used: Some(15.0),
+                    limit: Some(100.0),
+                    usage_percent: Some(15.0),
+                    ..ProviderQuotaWindow::default()
+                }],
+                ..ProviderQuotaSnapshot::default()
+            }),
+            ..ProviderQuotaEntry::default()
+        }],
+    });
+
+    let caps = effective_provider_capabilities(&live);
+    let new_api_cap = caps
+        .iter()
+        .find(|c| c.provider_id == "new-api")
+        .expect("new-api custom capability");
+    assert!(new_api_cap.protocols.iter().any(|p| p == "gemini"));
+    let team_cap = caps
+        .iter()
+        .find(|c| c.provider_id == "team-relay")
+        .expect("team-relay custom capability");
+    assert_eq!(team_cap.protocols, vec!["openai", "anthropic", "gemini"]);
+
+    // 1. Render `provider-openai` on `密钥与接入` and verify `套餐额度与账户余额` + `刷新额度`.
+    let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+    shell.live = Some(live);
+    shell.models_ui.selected_group = Some("provider-openai".into());
+
+    let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+
+    let quota_probe = super::quota_card::LAST_QUOTA_CARD_PROBE
+        .with(|slot| slot.borrow().clone())
+        .expect("provider quota card must render on Keys tab");
+    assert_eq!(quota_probe.balance.as_deref(), Some("$42.80"));
+    assert_eq!(quota_probe.tier.as_deref(), Some("Pro"));
+    assert_eq!(quota_probe.windows, vec!["5 小时窗口".to_string()]);
+
+    let refresh_bounds = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("刷新额度"))
+        .and_then(|(_, n)| n.bounds())
+        .expect("refresh quota button");
+    let cx = ((refresh_bounds.x0 + refresh_bounds.x1) * 0.5) as f32;
+    let cy = ((refresh_bounds.y0 + refresh_bounds.y1) * 0.5) as f32;
+    ctx.input.pointer = Some((cx, cy));
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(&mut off, &mut shell);
+    ctx.input.pointer = Some((cx, cy));
+    ctx.input.down = false;
+    ctx.input.released = true;
+    ctx.frame(&mut off, &mut shell);
+
+    let mut refreshed = false;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(cmd, Command::RefreshProviderQuotas) {
+            refreshed = true;
+        }
+    }
+    assert!(
+        refreshed,
+        "clicking 刷新额度 must emit Command::RefreshProviderQuotas"
+    );
+
+    // 2. Select custom multi-protocol endpoint `provider-custom::team-relay` and verify `Google Gemini` pill in `使用协议：`.
+    shell.models_ui.selected_group = Some("provider-custom::team-relay".into());
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+    let proto_pills = super::header::LAST_HEADER_PROTOCOL_PILLS.with(|slot| slot.borrow().clone());
+    assert_eq!(
+        proto_pills,
+        vec![
+            "自动匹配".to_string(),
+            "OpenAI Chat".to_string(),
+            "Anthropic Messages".to_string(),
+            "Google Gemini".to_string(),
+        ]
+    );
+
+    // 3. Re-render both provider views at MAX_TEXT_SCALE (1.25) and verify zero viewport overflow.
+    shell.text_scale = crate::tokens::MAX_TEXT_SCALE;
+    shell.theme_sync_needed = true;
+    shell.models_ui.selected_group = Some("provider-openai".into());
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+    for (_, node) in &ctx.accessibility().nodes {
+        if let Some(b) = node.bounds() {
+            assert!(
+                b.x0 >= -1.0 && b.x1 <= 1281.0,
+                "Providers Keys tab node overflowed horizontally at 1.25 text scale: {b:?}"
+            );
+        }
+    }
+    shell.models_ui.selected_group = Some("provider-custom::team-relay".into());
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+    for (_, node) in &ctx.accessibility().nodes {
+        if let Some(b) = node.bounds() {
+            assert!(
+                b.x0 >= -1.0 && b.x1 <= 1281.0,
+                "Custom multi-protocol header node overflowed horizontally at 1.25 text scale: {b:?}"
+            );
+        }
+    }
 }

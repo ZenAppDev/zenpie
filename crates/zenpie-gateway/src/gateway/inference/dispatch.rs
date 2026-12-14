@@ -282,6 +282,8 @@ async fn proxy_inner(
                         "status": status,
                         "ttft_ms": elapsed,
                         "latency_ms": elapsed,
+                        "reasoning_effort": tb.trace.reasoning_effort,
+                        "reasoning_observed": tb.trace.reasoning_observed,
                         "middleware_trace": ctx.trace_ids,
                     }),
                     &extra_secrets,
@@ -769,7 +771,11 @@ pub(super) async fn proxy_dispatch(
     } else {
         super::reasoning::InboundInspection::default()
     };
-    let inbound_effort = inspection.reasoning_effort;
+    let inbound_effort = inspection.reasoning_effort.or_else(|| {
+        (!is_passthrough)
+            .then(|| super::reasoning::extract_fallback_inbound_effort(&request))
+            .flatten()
+    });
     let inbound_web_search = inspection.web_search;
     let inbound_context_breakdown = inspection.context_breakdown;
     let inbound_preview_sections = inspection.preview_sections;

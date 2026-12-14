@@ -85,6 +85,7 @@ pub(in crate::ui) fn field_label(
 ) {
     ui.row()
         .w_fill()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(8.0)
@@ -105,7 +106,7 @@ fn sheet_tinted_box(ui: &mut Ui<'_>, bg: u32, fg: u32, msg: &str) {
         .bg(c(bg))
         .border(1.0, c_alpha(fg, 0.25))
         .children(|ui| {
-            label(ui, type_scale::SUB, fg, msg);
+            label(ui, type_scale::SUB, fg, msg).w_fill();
         });
 }
 
@@ -128,8 +129,29 @@ pub(in crate::ui) fn sheet_info_bar(ui: &mut Ui<'_>, p: &Palette, msg: impl Disp
         .rounded(size::CARD_RADIUS)
         .bg(c(p.surface_container_high))
         .children(|ui| {
-            label(ui, type_scale::SUB, p.text_secondary, msg);
+            label(ui, type_scale::SUB, p.text_secondary, msg).w_fill();
         });
+}
+
+pub(super) fn labeled_input(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: &str,
+    hint: Option<&str>,
+    val: &mut String,
+    placeholder: &str,
+) {
+    field_label(ui, p, title, hint);
+    ui.text_input(val).placeholder(placeholder).w_fill();
+}
+
+pub(super) fn sheet_cancel_save(ui: &mut Ui<'_>, busy: bool, save_label: &str) -> (bool, bool) {
+    let (mut cancel, mut save) = (false, false);
+    ui.row().items_center().gap(8.0).children(|ui| {
+        cancel = ui.button("取消").ghost().disabled(busy).clicked();
+        save = ui.button(save_label).primary().loading(busy).clicked();
+    });
+    (cancel, save)
 }
 
 // =========================================================================

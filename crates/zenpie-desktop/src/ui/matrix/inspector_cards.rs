@@ -354,7 +354,9 @@ impl MatrixWorkbenchState {
                     });
                 });
 
-            mono_text(ui, p.text_primary, server.endpoint()).truncate();
+            mono_text(ui, p.text_primary, server.endpoint())
+                .w_fill()
+                .selectable();
 
             if let Some(res) = props.mcp_test_results.get(&server.id) {
                 let st = if res.ok { Status::Ok } else { Status::Error };
@@ -436,8 +438,10 @@ impl MatrixWorkbenchState {
                             ui.column().w_fill().gap(6.0).children(|ui| {
                                 ui.row()
                                     .w_fill()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
+                                    .gap(8.0)
                                     .children(|ui| {
                                         label(ui, type_scale::BODY, p.text_primary, &env_item.name);
                                         let btn = ui.button(if env_item.keys.is_empty() {
@@ -500,8 +504,10 @@ impl MatrixWorkbenchState {
                         ui.column().w_fill().gap(6.0).children(|ui| {
                             ui.row()
                                 .w_fill()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
+                                .gap(8.0)
                                 .children(|ui| {
                                     label(ui, type_scale::BODY, p.text_primary, &hdr_title);
                                     let btn = ui.button(if hdr.keys.is_empty() {
@@ -569,22 +575,28 @@ fn render_saved_key_row(
         ui.row()
             .w_fill()
             .py(4.0)
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(8.0)
             .children(|ui| {
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                    dot(ui, p, st);
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_primary,
-                        mask_account(&k.label, props.hide_accounts),
-                    )
-                    .truncate();
-                    mono_text(ui, p.text_secondary, &k.masked);
-                    label(ui, type_scale::CAPTION, status_color(p, st), health_text);
-                });
+                ui.row()
+                    .w_fill()
+                    .min_w(0.0)
+                    .flex_wrap()
+                    .items_center()
+                    .gap(8.0)
+                    .children(|ui| {
+                        dot(ui, p, st);
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_primary,
+                            mask_account(&k.label, props.hide_accounts),
+                        );
+                        mono_text(ui, p.text_secondary, &k.masked);
+                        label(ui, type_scale::CAPTION, status_color(p, st), health_text);
+                    });
                 ui.row().items_center().gap(4.0).children(|ui| {
                     if ui.button("修改").outline().clicked() {
                         effects.push(MatrixSideEffect::OpenEditKey {

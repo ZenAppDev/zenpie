@@ -38,13 +38,14 @@ const ZENPIE_HOMEPAGE_URL: &str = "https://zenappdev.com/";
 pub(super) fn truncating_mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl std::fmt::Display) {
     let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
     ui.row()
+        .min_w(0.0)
         .px(8.0)
         .py(2.0)
         .rounded(6.0)
         .bg(c_alpha(p.surface_container_high, bg_alpha))
         .items_center()
         .children(|ui| {
-            mono_text(ui, p.text_secondary, text).truncate();
+            mono_text(ui, p.text_secondary, text).selectable();
         });
 }
 

@@ -12,7 +12,7 @@
 
 主题和强调色任意组合，都必须满足对比度要求。这条由测试 [`crates/zenpie-desktop/tests/layout.rs`](../../crates/zenpie-desktop/tests/layout.rs) 检查，所以加一套配色不用改这篇文档。
 
-字体方案和缩放档位的清单在 [`crates/zenpie-desktop/src/tokens/fonts.rs`](../../crates/zenpie-desktop/src/tokens/fonts.rs) 里。数字列用等宽数字对齐。等宽字体只用在路径、模型名、密钥掩码、接口地址、修改对照和日志上，因为只有这些地方需要逐字对齐。
+字体方案和缩放档位的清单在 [`crates/zenpie-desktop/src/tokens/fonts.rs`](../../crates/zenpie-desktop/src/tokens/fonts.rs) 里。数字列用等宽数字对齐。等宽字体只用在路径、模型名、密钥掩码、接口地址、修改对照和日志上，因为只有这些地方需要逐字对齐。在 100%–125% 字号缩放下，表单、协议兼容矩阵、托盘底部栏和 `580px` 请求详情抽屉（[`crates/zenpie-desktop/src/ui/usage/trace_drawer.rs`](../../crates/zenpie-desktop/src/ui/usage/trace_drawer.rs)）必须自适应换行而不裁切正文，超长等宽标识用悬浮提示补全。
 
 错误状态不只靠颜色区分。每个错误同时有柔和的底色和明确的图形符号，色弱用户也认得出来。
 
@@ -24,7 +24,7 @@
 
 每个页面最多有一个主强调按钮，页面直接以标题开头。
 
-多密钥、模型列表、备用路线、模型别名、接口格式兼容表、全局规则编辑，这些操作都在页面内用分段标签或者可展开面板完成。不允许弹窗套弹窗，更不允许三层弹窗叠在一起。在页内展开的好处是退一步就能看见上下文，关掉面板也不会丢当前页面。
+多密钥、模型列表、备用路线、模型别名、接口格式兼容表、全局规则编辑，以及「设置 → 网络与代理」里的「系统功能 / 模型供应商 / AI 工具」三标签分流面板（[`crates/zenpie-desktop/src/ui/settings/network_routing.rs`](../../crates/zenpie-desktop/src/ui/settings/network_routing.rs)，界面隐藏内部插件 ID），这些操作都在页面内用分段标签或者可展开面板完成。不允许弹窗套弹窗，更不允许三层弹窗叠在一起。在页内展开的好处是退一步就能看见上下文，关掉面板也不会丢当前页面。
 
 ## 侧栏不随插件数量变长
 
@@ -33,7 +33,7 @@
 下面这条规则没有例外：这些插件不许往一级侧栏加菜单项。
 
 - 扩展插件：模型供应商、AI 工具适配、实用工具、请求处理、用量统计。
-- 核心槽位里的 `router` 和 `protocol`。
+- 核心组件里的 `router`、`protocol`，以及在插件管理中归入核心组件分类的模型目录插件（`catalog` / `*-model-catalog`）。
 
 理由很直接：这些插件可以装很多个。装一个加一项，侧栏很快就看不到头。所以它们只能出现在固定页面的配置、动作和状态区域里。
 
@@ -53,7 +53,7 @@
 
 ## 托盘与两种退出
 
-关闭主窗口不等于退出程序。窗口关掉后程序留在系统托盘，本地服务继续运行，AI 工具照常调用。托盘浮层和右键菜单都由界面自己绘制，点击外部或者按 `Esc` 收起。实现见 [`crates/zenpie-desktop/src/tray.rs`](../../crates/zenpie-desktop/src/tray.rs) 和 [`crates/zenpie-desktop/src/tray_popover/menu.rs`](../../crates/zenpie-desktop/src/tray_popover/menu.rs)。
+关闭主窗口不等于退出程序。窗口关掉后程序留在系统托盘，本地服务继续运行，AI 工具照常调用。托盘浮层和右键菜单都由界面自己绘制，点击外部或者按 `Esc` 收起。浮层里的 AI 工具状态结合本机已同步配置与网关实时流量刷新，底部操作栏在放大字号下不裁切文字。实现见 [`crates/zenpie-desktop/src/tray.rs`](../../crates/zenpie-desktop/src/tray.rs)、[`crates/zenpie-desktop/src/tray/worker.rs`](../../crates/zenpie-desktop/src/tray/worker.rs)、[`crates/zenpie-desktop/src/tray_popover/chrome.rs`](../../crates/zenpie-desktop/src/tray_popover/chrome.rs) 和 [`crates/zenpie-desktop/src/tray_popover/menu.rs`](../../crates/zenpie-desktop/src/tray_popover/menu.rs)。
 
 退出分两种，菜单里必须区分清楚。一个是「仅退出界面」，旁边的小字是「保持本地服务在后台运行」：只关界面，本地服务继续跑，本机 AI 工具不受影响。另一个是「全部退出（含本地服务）」：停止本地服务并完全退出。文案以 [`crates/zenpie-desktop/src/tray_popover/menu.rs`](../../crates/zenpie-desktop/src/tray_popover/menu.rs) 为准。
 
@@ -63,7 +63,7 @@
 
 打开「插件管理」「MCP 服务」「技能库」时，第一帧先显示本地已有的内容和缓存快照，不等网络返回。后台刷新完了再更新列表，刷新过程中不遮住已有列表，也不闪白。
 
-额度查询同理。进入「用量与额度」页面先显示已有的缓存，点「刷新额度」才强制拉取最新值。
+额度查询同理。各供应商的套餐额度与账户余额既展示在「模型供应商 → 密钥与接入」（[`crates/zenpie-desktop/src/ui/models/quota_card.rs`](../../crates/zenpie-desktop/src/ui/models/quota_card.rs)），也会在启用用量统计插件后的「用量与额度」页汇总；打开页面先显示已有缓存，点「刷新额度」才强制拉取最新值。未启用用量统计插件时，「用量与额度」只保留简洁的安装引导，不展示空白图表。
 
 ## 连着远程服务器时哪些页面只能在本机用
 

@@ -430,6 +430,7 @@ impl MatrixWorkbenchState {
                                                     p.text_primary,
                                                     &entry.name,
                                                 )
+                                                .w_fill()
                                                 .truncate();
                                                 ui.row()
                                                     .w_fill()
@@ -461,7 +462,8 @@ impl MatrixWorkbenchState {
                                                     type_scale::SUB,
                                                     p.text_secondary,
                                                     &entry.summary_zh,
-                                                );
+                                                )
+                                                .w_fill();
                                             });
                                             ui.row().w_fill().justify_end().children(|ui| {
                                                 if entry.installed {
@@ -498,6 +500,7 @@ impl MatrixWorkbenchState {
                                                         let (_, lk_resp) = ui
                                                             .row()
                                                             .w_fill()
+                                                            .min_w(0.0)
                                                             .children_with_response(|ui| {
                                                                 label(
                                                                     ui,
@@ -505,6 +508,7 @@ impl MatrixWorkbenchState {
                                                                     p.text_primary,
                                                                     format!("{repository} ↗"),
                                                                 )
+                                                                .w_fill()
                                                                 .truncate();
                                                             });
                                                         pointer_on_hover(ui, &lk_resp);
@@ -539,7 +543,8 @@ impl MatrixWorkbenchState {
                                                             p.text_secondary,
                                                             format!("· {} — {}", sk.name, sk.summary_zh),
                                                         )
-                                                        .truncate();
+                                                        .w_fill()
+                                                        .line_clamp(2);
                                                     }
                                                     if count > 3 {
                                                         label(

@@ -317,30 +317,36 @@ impl PluginInspectorState {
             .children_with_response(|ui| {
                 ui.row()
                     .w_fill()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
                     .children(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                            dot(ui, &p, if is_ok { Status::Ok } else { Status::Error });
-                            label(
-                                ui,
-                                type_scale::GROUP,
-                                p.text_primary,
-                                format!("「{action_label}」执行结果"),
-                            )
-                            .truncate();
-                            status_pill(
-                                ui,
-                                &p,
-                                if is_ok { Status::Ok } else { Status::Error },
-                                if is_ok {
-                                    "执行成功"
-                                } else {
-                                    "执行失败"
-                                },
-                            );
-                        });
+                        ui.row()
+                            .w_fill()
+                            .min_w(0.0)
+                            .flex_wrap()
+                            .items_center()
+                            .gap(8.0)
+                            .children(|ui| {
+                                dot(ui, &p, if is_ok { Status::Ok } else { Status::Error });
+                                label(
+                                    ui,
+                                    type_scale::GROUP,
+                                    p.text_primary,
+                                    format!("「{action_label}」执行结果"),
+                                );
+                                status_pill(
+                                    ui,
+                                    &p,
+                                    if is_ok { Status::Ok } else { Status::Error },
+                                    if is_ok {
+                                        "执行成功"
+                                    } else {
+                                        "执行失败"
+                                    },
+                                );
+                            });
                         if ui.button("收起").ghost().clicked() {
                             dismiss_clicked = true;
                         }

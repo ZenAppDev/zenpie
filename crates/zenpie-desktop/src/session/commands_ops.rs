@@ -523,12 +523,12 @@ pub(super) async fn dispatch_ops_command(
             Ok(res) => {
                 let msg = if res.flushed {
                     format!(
-                        "用量统计插件 {id} 导出完成（累计送达 {} 条）",
+                        "已同步用量插件 {id} 缓冲队列（累计处理 {} 条）",
                         res.delivered_events
                     )
                 } else {
                     format!(
-                        "用量统计插件 {id} 导出失败：{}",
+                        "同步用量插件 {id} 缓冲队列失败：{}",
                         res.error.unwrap_or_default()
                     )
                 };

@@ -291,8 +291,11 @@ impl ShellView {
                                                     .justify_between()
                                                     .gap(12.0)
                                                     .children(|ui| {
-                                                        ui.column().w_fill().gap(3.0).children(
-                                                            |ui| {
+                                                        ui.column()
+                                                            .w_fill()
+                                                            .min_w(0.0)
+                                                            .gap(3.0)
+                                                            .children(|ui| {
                                                                 label(
                                                                     ui,
                                                                     type_scale::SUB,
@@ -301,16 +304,17 @@ impl ShellView {
                                                                         src,
                                                                     ),
                                                                 )
-                                                                .font_weight(weight(600));
+                                                                .font_weight(weight(600))
+                                                                .w_fill();
                                                                 label(
                                                                     ui,
                                                                     type_scale::CAPTION,
                                                                     p.text_secondary,
                                                                     &src.repository,
                                                                 )
-                                                                .truncate();
-                                                            },
-                                                        );
+                                                                .w_fill()
+                                                                .selectable();
+                                                            });
                                                         if ui
                                                             .button("移除")
                                                             .danger()

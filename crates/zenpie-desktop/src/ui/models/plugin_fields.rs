@@ -380,8 +380,9 @@ impl ProviderPluginTabState {
                 ui.flow().w_fill().gap(8.0).children(|ui| {
                     for builtin_host in &snap.manifest_allow_hosts {
                         ui.row()
-                            .h(32.0)
+                            .min_h(32.0)
                             .px(11.0)
+                            .py(4.0)
                             .gap(6.0)
                             .rounded(size::COMPACT_TRACK_RADIUS)
                             .bg(c(p.surface_container_high))
@@ -403,8 +404,9 @@ impl ProviderPluginTabState {
                         let host_owned = host.clone();
                         let (_, chip_resp) = ui
                             .row()
-                            .h(32.0)
+                            .min_h(32.0)
                             .px(11.0)
+                            .py(4.0)
                             .gap(6.0)
                             .rounded(size::COMPACT_TRACK_RADIUS)
                             .bg(c(p.primary_container))
@@ -581,8 +583,8 @@ impl ProviderPluginTabState {
                                 .justify_between()
                                 .gap(10.0)
                                 .children(|ui| {
-                                    ui.column().w_fill().gap(2.0).children(|ui| {
-                                        ui.row().items_center().gap(8.0).children(|ui| {
+                                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                                        ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::BODY,

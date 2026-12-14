@@ -38,7 +38,7 @@ impl From<&zenpie_x::proxy::ResolvedProxy> for ProxyPoolKey {
     }
 }
 
-/// 基于 `reqwest::Client` 的传输（支持默认客户端 [`ArcSwap`] 无锁热替换与按作用域分流的有界 [`ProxyClientPool`]）。
+/// 基于 `reqwest::Client` 的传输（支持默认客户端 [`ArcSwap`] 无锁热替换与按作用域分流的有界代理客户端池）。
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: Arc<ArcSwap<reqwest::Client>>,

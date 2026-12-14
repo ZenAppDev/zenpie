@@ -27,3 +27,4 @@ MCP 是把外部工具接给 AI 用的协议。ZenPie 用官方插件 `mcp-hub` 
 - `/mcp` 只给 AI 两个入口：`zenpie_find_tools` 和 `zenpie_call_tool`。AI 先按自己的权限检索，命中的工具才展开完整定义，再用第二个工具真正执行。
 - 宿主只把调用方已授权的工具目录交给插件，插件返回的工具名必须落在这个集合里，否则丢弃，见 [`crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp/progressive.rs)。
 - 把本机技能摘要接到同一个入口还没实现，见 [08-skills-hub.md](08-skills-hub.md)。
+- `/mcp` 的握手、心跳、通知与工具列表探测（`initialize`、`ping`、`notifications/*`、`tools/list`）不记入业务请求追踪，避免「请求记录」里出现空白占位行；只有实际执行 `tools/call` 时才带上具体工具名上报，见 [`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs)。

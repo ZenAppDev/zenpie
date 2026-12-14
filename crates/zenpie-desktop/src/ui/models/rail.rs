@@ -455,6 +455,7 @@ pub(super) fn render_provider_left_rail(
                     .p(10.0)
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .gap(6.0)
                     .children(|ui| {
                         if ui.button("+ 自定义供应商").outline().clicked() {

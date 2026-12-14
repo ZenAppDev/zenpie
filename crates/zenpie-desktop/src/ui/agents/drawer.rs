@@ -41,14 +41,15 @@ pub(super) fn render_agent_preview_drawer(
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    label(
-                        ui,
-                        type_scale::GROUP,
-                        p.text_primary,
-                        format!("{display_name} · 预览变更"),
-                    )
-                    .w_fill()
-                    .truncate();
+                    ui.column().w_fill().min_w(0.0).children(|ui| {
+                        label(
+                            ui,
+                            type_scale::GROUP,
+                            p.text_primary,
+                            format!("{display_name} · 预览变更"),
+                        )
+                        .w_fill();
+                    });
                     if ui
                         .button("关闭")
                         .icon(IconName::Close)
@@ -115,13 +116,15 @@ pub(super) fn render_agent_preview_drawer(
                                         .w_fill()
                                         .min_w(0.0)
                                         .pb(4.0)
-                                        .items_center()
+                                        .items_start()
                                         .justify_between()
                                         .gap(8.0)
                                         .children(|ui| {
-                                            mono_text(ui, p.text_primary, &ch.path)
-                                                .w_fill()
-                                                .truncate();
+                                            ui.column().w_fill().min_w(0.0).children(|ui| {
+                                                mono_text(ui, p.text_primary, &ch.path)
+                                                    .w_fill()
+                                                    .selectable();
+                                            });
                                             label(ui, type_scale::SUB, kind_color, kind_label);
                                         });
                                     let diff_lines = unified_diff_lines(
@@ -158,6 +161,7 @@ pub(super) fn render_agent_preview_drawer(
                 .min_w(0.0)
                 .px(20.0)
                 .py(14.0)
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)

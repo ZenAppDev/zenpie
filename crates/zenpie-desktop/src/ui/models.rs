@@ -17,6 +17,7 @@ mod plugin_fields;
 mod plugin_tab;
 mod policy_tab;
 mod pool_card;
+pub(in crate::ui) mod quota_card;
 mod rail;
 mod route_aliases;
 pub(super) mod route_catalog;
@@ -538,10 +539,13 @@ impl ShellView {
                 HeaderAction::EditCustom {
                     plugin_id,
                     instance,
+                    protocols,
                 } => {
-                    self.models_ui
-                        .custom_std_overlay
-                        .open(plugin_id, Some(instance));
+                    self.models_ui.custom_std_overlay.open_with_protocols(
+                        plugin_id,
+                        Some(instance),
+                        protocols,
+                    );
                 }
                 HeaderAction::RequestDeleteCustom(inst_id) => {
                     self.models_ui.pending_delete_std_instance = Some(inst_id);
@@ -564,6 +568,12 @@ impl ShellView {
             match act {
                 KeysTabAction::OpenLogin(spec) => {
                     self.models_ui.login_overlay.open(spec);
+                }
+                KeysTabAction::RefreshQuotas => {
+                    if let Some(live) = &mut self.live {
+                        live.provider_quotas_loading = true;
+                        let _ = live.tx.send(Command::RefreshProviderQuotas);
+                    }
                 }
             }
         }
@@ -593,7 +603,22 @@ impl ShellView {
                     plugin_id,
                     existing,
                 } => {
-                    self.models_ui.custom_std_overlay.open(plugin_id, existing);
+                    let existing_protos = match (&existing, self.live.as_ref()) {
+                        (Some(inst), Some(live)) => {
+                            self::catalog::resolve_custom_instance_protocols(
+                                inst,
+                                &live.provider_std_settings,
+                                live.custom_provider_presets.as_ref(),
+                                &[],
+                            )
+                        }
+                        _ => Vec::new(),
+                    };
+                    self.models_ui.custom_std_overlay.open_with_protocols(
+                        plugin_id,
+                        existing,
+                        existing_protos,
+                    );
                 }
                 PluginTabAction::SetPendingDeleteStd(id) => {
                     self.models_ui.pending_delete_std_instance = id;
@@ -822,6 +847,7 @@ mod tests {
             model_count: 0,
             model_error: None,
             hide_accounts: false,
+            ..KeysTabSnapshot::default()
         };
         assert!(state.maybe_consume_pending_key_input(group, &empty_snap));
         assert!(state.pending_open_key_input.is_none());

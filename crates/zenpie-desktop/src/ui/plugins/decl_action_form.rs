@@ -332,7 +332,7 @@ impl DeclActionFormState {
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.column().w_fill().gap(2.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, &label_display)
                                     .font_weight(weight(500))
                                     .w_fill();
@@ -571,7 +571,7 @@ impl DeclActionFormState {
 }
 
 fn render_input_header(ui: &mut Ui<'_>, p: &Palette, label_display: &str, desc: Option<&str>) {
-    ui.column().w_fill().gap(2.0).children(|ui| {
+    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
         label(ui, type_scale::SUB, p.text_primary, label_display)
             .font_weight(weight(500))
             .w_fill();
