@@ -389,8 +389,11 @@ async fn call_provider(
     plugin: &str,
     provider: &str,
     function: &str,
-    args: Value,
+    mut args: Value,
 ) -> Result<Value, AdminError> {
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert("now-unix-secs".into(), json!(zenpie_x::now_unix_secs()));
+    }
     let p = s.loader.plugin(plugin).await.map_err(|e| {
         AdminError::new(StatusCode::BAD_REQUEST, "plugin_unavailable", e.to_string())
     })?;
@@ -533,7 +536,6 @@ pub(super) async fn finish(
             "provider-id": provider,
             "auth-id": req.auth_id,
             "input": req.input,
-            "now-unix-secs": zenpie_x::now_unix_secs(),
         }),
     )
     .await?;
