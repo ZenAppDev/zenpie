@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-12-14
+
 ### Added
 
 - MCP 服务新增 OAuth 2.1 浏览器 PKCE 登录与加密令牌自动续期：支持 RFC 9728 / RFC 8414 自动发现、动态客户端注册（DCR）与静态 OAuth App、一键外部域名授权、本地回环回调自动接收与手动粘贴降级；令牌与密钥全程以 `enc:v1:` 加密存放于 KeyPool，并在 401 时单飞自动刷新重试。
@@ -249,7 +251,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.7...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.8...HEAD
+[0.0.8]: https://github.com/ZenAppDev/zenpie/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/ZenAppDev/zenpie/compare/v0.0.4...v0.0.5
