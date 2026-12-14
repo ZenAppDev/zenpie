@@ -1,9 +1,106 @@
-//! 动态推理协议路由表：融合独占 `Slot::Protocol`、`Slot::Provider` 声明端点与同协议直通基线表。
+//! 动态推理协议路由表：融合独占 `Slot::Protocol`、`Slot::Provider` 声明端点与通用开放标准直通基线表。
 //!
-//! 取代原硬编码 `InferenceProtocol` 枚举，支持任意插件动态扩展入站路径（如对话协议、`embeddings`、
-//! `rerank`、`systemone`、`images/generations`、`videos` 及自定义协议），同协议直通零解析透传。
+//! 预编译为不可变 [`CompiledProtocolTable`] 存于无锁 `ArcSwapOption`，热路径零锁零重编译，
+//! 支持任意插件动态扩展入站路径、别名、鉴权头与预扫描标记。
 
-use zenpie_api::ProtocolEndpointSpec;
+use std::collections::BTreeMap;
+
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::Value;
+use zenpie_api::{
+    ProtocolCapabilities, ProtocolConfig, ProtocolEndpointSpec, ProtocolLossyMode, protocol_headers,
+};
+use zenpie_core::config::ProtocolConfigRecord;
+
+const MAX_WARNINGS: usize = 32;
+const MAX_WARNING_BYTES: usize = 256;
+const MAX_WARNING_HEADER_BYTES: usize = 1024;
+
+pub(crate) fn sanitize_warnings(raw: Option<&Value>) -> Vec<String> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr.iter().take(MAX_WARNINGS) {
+        let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let clipped = if s.len() > MAX_WARNING_BYTES {
+            let mut end = MAX_WARNING_BYTES;
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            &s[..end]
+        } else {
+            s
+        };
+        if !out.iter().any(|existing| existing == clipped) {
+            out.push(clipped.to_string());
+        }
+    }
+    out
+}
+
+/// 把转换警告列表编码为 `X-Zenpie-Translation-Warnings` 响应头值（上限 1 KiB）。
+pub(crate) fn format_warning_header(warnings: &[String]) -> Option<HeaderValue> {
+    if warnings.is_empty() {
+        return None;
+    }
+    let mut joined = String::new();
+    for w in warnings {
+        let clean: String = w
+            .chars()
+            .filter(|c| c.is_ascii_graphic() && *c != ',')
+            .collect();
+        if clean.is_empty() {
+            continue;
+        }
+        let needed = if joined.is_empty() {
+            clean.len()
+        } else {
+            joined.len() + 1 + clean.len()
+        };
+        if needed > MAX_WARNING_HEADER_BYTES {
+            break;
+        }
+        if !joined.is_empty() {
+            joined.push(',');
+        }
+        joined.push_str(&clean);
+    }
+    if joined.is_empty() {
+        return None;
+    }
+    HeaderValue::from_str(&joined).ok()
+}
+
+pub(crate) fn attach_warning_header(headers: &mut HeaderMap, warnings: &[String], expose: bool) {
+    if !expose {
+        return;
+    }
+    if let Some(val) = format_warning_header(warnings) {
+        headers.insert(
+            HeaderName::from_static(protocol_headers::TRANSLATION_WARNINGS),
+            val,
+        );
+    }
+}
+
+pub(crate) fn config_to_api(rec: &ProtocolConfigRecord) -> ProtocolConfig {
+    ProtocolConfig {
+        lossy_mode: ProtocolLossyMode::parse(&rec.lossy_mode).unwrap_or_default(),
+        expose_warning_header: rec.expose_warning_header,
+        max_instances: rec.max_instances,
+    }
+}
+
+pub(crate) fn config_from_api(cfg: &ProtocolConfig) -> ProtocolConfigRecord {
+    ProtocolConfigRecord {
+        lossy_mode: cfg.lossy_mode.as_str().to_string(),
+        expose_warning_header: cfg.expose_warning_header,
+        max_instances: cfg.max_instances,
+    }
+}
 
 /// 入站错误信封封装风格（与 `ProtocolEndpointSpec::error_style` 对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -14,18 +111,10 @@ pub(crate) enum ErrorStyle {
 }
 
 impl ErrorStyle {
-    pub(crate) fn parse(raw: &str, protocol_id: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         let lower = raw.trim().to_ascii_lowercase();
         match lower.as_str() {
-            "google_rpc" | "google-rpc" | "gemini" => Self::GoogleRpc,
-            "openai" | "openai_chat" | "openai_responses" | "anthropic" => Self::OpenAi,
-            "" => {
-                if protocol_id == "gemini" {
-                    Self::GoogleRpc
-                } else {
-                    Self::OpenAi
-                }
-            }
+            "google_rpc" | "google-rpc" => Self::GoogleRpc,
             _ => Self::OpenAi,
         }
     }
@@ -42,6 +131,12 @@ pub(crate) struct InboundProtocol {
     pub(crate) is_passthrough: bool,
     /// 当请求同时携带 function tools 时，该协议原生是否允许并存原生 `web_search`。
     pub(crate) supports_native_web_search_with_function_tools: bool,
+    /// 该协议声明的额外鉴权请求头（小写，如 `["x-goog-api-key"]`）。
+    pub(crate) auth_headers: Vec<String>,
+    /// 该协议是否允许通过 `?key=` 查询参数传递网关 API Key。
+    pub(crate) allow_query_api_key: bool,
+    /// 该协议的逻辑模型名是否位于 URL 路径模板而非 JSON 请求体。
+    pub(crate) model_in_path: bool,
 }
 
 /// 规范化协议 ID 别名。
@@ -52,12 +147,11 @@ impl InboundProtocol {
         let id = normalize_protocol(raw);
         let is_passthrough = !zenpie_core::router::is_chat_protocol(&id);
         Self {
-            error_style: if id == "gemini" {
-                ErrorStyle::GoogleRpc
-            } else {
-                ErrorStyle::OpenAi
-            },
-            supports_native_web_search_with_function_tools: id != "gemini",
+            error_style: ErrorStyle::OpenAi,
+            supports_native_web_search_with_function_tools: !is_passthrough,
+            auth_headers: Vec::new(),
+            allow_query_api_key: false,
+            model_in_path: false,
             is_passthrough,
             id,
         }
@@ -65,10 +159,6 @@ impl InboundProtocol {
 
     pub(crate) fn openai_chat() -> Self {
         Self::from_id("openai_chat")
-    }
-
-    pub(crate) fn gemini() -> Self {
-        Self::from_id("gemini")
     }
 
     /// 规范化协议 ID 字符串。
@@ -116,7 +206,7 @@ impl PathModelTarget {
     /// 构造发往 provider 插件、中间件或对等节点的规范路径（不含 `key` 参数）。
     pub(crate) fn canonical_path(&self, model: &str) -> String {
         let base = if self.canonical_template.is_empty() {
-            format!("/v1beta/models/{model}:{}", self.action)
+            format!("/{model}:{}", self.action)
         } else if self.canonical_template.contains("{publisher}") {
             let (pub_seg, bare_model) = model.split_once('/').unwrap_or(("default", model));
             self.canonical_template
@@ -393,6 +483,16 @@ fn match_template_prefix<'a>(template: &str, path: &'a str) -> Option<(Option<&'
 /// 标准化单条插件声明端点描述。
 pub(crate) fn normalize_endpoint_spec(mut spec: ProtocolEndpointSpec) -> ProtocolEndpointSpec {
     spec.id = normalize_protocol(&spec.id);
+    spec.label = spec
+        .label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    spec.aliases = spec
+        .aliases
+        .into_iter()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
     if spec.method.trim().is_empty() {
         spec.method = "POST".to_string();
     } else {
@@ -409,52 +509,64 @@ pub(crate) fn normalize_endpoint_spec(mut spec: ProtocolEndpointSpec) -> Protoco
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .collect();
-    spec.error_style = match ErrorStyle::parse(&spec.error_style, &spec.id) {
+    spec.supported_api_aliases = spec
+        .supported_api_aliases
+        .into_iter()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    spec.auth_headers = spec
+        .auth_headers
+        .into_iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    spec.error_style = match ErrorStyle::parse(&spec.error_style) {
         ErrorStyle::GoogleRpc => "google_rpc".to_string(),
         ErrorStyle::OpenAi => "openai".to_string(),
     };
     spec
 }
 
-/// 网关同协议直通基线端点表（即使未安装任何 `Slot::Protocol` 插件也保持同协议零拷贝透传）。
+/// 网关通用开放标准直通基线端点表（不含厂商专有协议；厂商端点由 `Slot::Protocol` / `Slot::Provider` 动态声明）。
 pub(crate) fn baseline_endpoints() -> Vec<ProtocolEndpointSpec> {
     vec![
         ProtocolEndpointSpec {
             id: "openai_chat".into(),
+            label: Some("OpenAI Chat".into()),
             aliases: vec!["openai".into(), "chat".into()],
             method: "POST".into(),
             path: "/v1/chat/completions".into(),
-            stream_path: None,
-            path_prefixes: Vec::new(),
-            stream_action_suffix: None,
             error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: true,
+            is_passthrough: Some(false),
+            supports_native_web_search_with_function_tools: Some(true),
+            ..Default::default()
         },
         ProtocolEndpointSpec {
             id: "openai_responses".into(),
+            label: Some("OpenAI Responses".into()),
             aliases: vec!["responses".into()],
             method: "POST".into(),
             path: "/v1/responses".into(),
-            stream_path: None,
-            path_prefixes: Vec::new(),
-            stream_action_suffix: None,
             error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: true,
+            is_passthrough: Some(false),
+            supports_native_web_search_with_function_tools: Some(true),
+            ..Default::default()
         },
         ProtocolEndpointSpec {
             id: "anthropic".into(),
-            aliases: vec!["claude".into(), "messages".into()],
+            label: Some("Anthropic Messages".into()),
+            aliases: vec!["messages".into()],
             method: "POST".into(),
             path: "/v1/messages".into(),
-            stream_path: None,
-            path_prefixes: Vec::new(),
-            stream_action_suffix: None,
             error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: true,
+            is_passthrough: Some(false),
+            supports_native_web_search_with_function_tools: Some(true),
+            ..Default::default()
         },
         ProtocolEndpointSpec {
             id: "gemini".into(),
-            aliases: vec!["google".into()],
+            label: Some("Gemini".into()),
             method: "POST".into(),
             path: "/v1beta/models/{model}:generateContent".into(),
             stream_path: Some("/v1beta/models/{model}:streamGenerateContent".into()),
@@ -466,64 +578,67 @@ pub(crate) fn baseline_endpoints() -> Vec<ProtocolEndpointSpec> {
             ],
             stream_action_suffix: Some(":streamGenerateContent".into()),
             error_style: "google_rpc".into(),
-            supports_native_web_search_with_function_tools: false,
+            is_passthrough: Some(false),
+            auth_headers: vec!["x-goog-api-key".into()],
+            allow_query_api_key: true,
+            supports_native_web_search_with_function_tools: Some(false),
+            ..Default::default()
         },
         ProtocolEndpointSpec {
             id: "embeddings".into(),
+            label: Some("Embeddings".into()),
             aliases: vec!["embedding".into(), "openai_embeddings".into()],
             method: "POST".into(),
             path: "/v1/embeddings".into(),
-            stream_path: None,
-            path_prefixes: Vec::new(),
-            stream_action_suffix: None,
             error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: false,
+            is_passthrough: Some(true),
+            supports_native_web_search_with_function_tools: Some(false),
+            ..Default::default()
         },
         ProtocolEndpointSpec {
             id: "rerank".into(),
-            aliases: vec!["reranking".into(), "cohere_rerank".into()],
+            label: Some("Rerank".into()),
+            aliases: vec!["reranking".into()],
             method: "POST".into(),
             path: "/v1/rerank".into(),
-            stream_path: None,
-            path_prefixes: Vec::new(),
-            stream_action_suffix: None,
             error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: false,
-        },
-        ProtocolEndpointSpec {
-            id: "systemone".into(),
-            aliases: vec!["decisions".into(), "jev".into()],
-            method: "POST".into(),
-            path: "/v1/systemone".into(),
-            stream_path: None,
-            path_prefixes: Vec::new(),
-            stream_action_suffix: None,
-            error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: false,
+            is_passthrough: Some(true),
+            supports_native_web_search_with_function_tools: Some(false),
+            ..Default::default()
         },
         ProtocolEndpointSpec {
             id: "images".into(),
+            label: Some("Images".into()),
             aliases: vec!["image".into()],
             method: "POST".into(),
             path: "/v1/images/generations".into(),
             stream_path: Some("/v1/images/edits".into()),
-            path_prefixes: Vec::new(),
-            stream_action_suffix: None,
             error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: false,
+            is_passthrough: Some(true),
+            supports_native_web_search_with_function_tools: Some(false),
+            ..Default::default()
         },
         ProtocolEndpointSpec {
             id: "videos".into(),
+            label: Some("Videos".into()),
             aliases: vec!["video".into()],
             method: "POST".into(),
             path: "/v1/videos".into(),
             stream_path: Some("/v1/videos/generations".into()),
-            path_prefixes: Vec::new(),
-            stream_action_suffix: None,
             error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: false,
+            is_passthrough: Some(true),
+            supports_native_web_search_with_function_tools: Some(false),
+            ..Default::default()
         },
     ]
+}
+
+fn push_unique_str(dst: &mut Vec<String>, src: impl IntoIterator<Item = String>) {
+    for item in src {
+        if !item.is_empty() && !dst.contains(&item) {
+            dst.push(item);
+        }
+    }
 }
 
 /// 合并动态端点表：优先级为 `Slot::Protocol` 声明 > `Slot::Provider` 声明 > 同协议直通基线。
@@ -541,17 +656,33 @@ pub(crate) fn merge_endpoint_specs(
             .iter_mut()
             .find(|e| e.id == norm.id && e.path == norm.path && e.method == norm.method)
         {
+            if existing.label.is_none() {
+                existing.label = norm.label;
+            }
             if existing.stream_path.is_none() {
                 existing.stream_path = norm.stream_path;
             }
             if existing.stream_action_suffix.is_none() {
                 existing.stream_action_suffix = norm.stream_action_suffix;
             }
-            for pfx in norm.path_prefixes {
-                if !existing.path_prefixes.contains(&pfx) {
-                    existing.path_prefixes.push(pfx);
-                }
+            if existing.is_passthrough.is_none() {
+                existing.is_passthrough = norm.is_passthrough;
             }
+            if existing
+                .supports_native_web_search_with_function_tools
+                .is_none()
+            {
+                existing.supports_native_web_search_with_function_tools =
+                    norm.supports_native_web_search_with_function_tools;
+            }
+            existing.allow_query_api_key |= norm.allow_query_api_key;
+            push_unique_str(&mut existing.aliases, norm.aliases);
+            push_unique_str(&mut existing.path_prefixes, norm.path_prefixes);
+            push_unique_str(
+                &mut existing.supported_api_aliases,
+                norm.supported_api_aliases,
+            );
+            push_unique_str(&mut existing.auth_headers, norm.auth_headers);
             return;
         }
         out.push(norm);
@@ -570,19 +701,283 @@ pub(crate) fn merge_endpoint_specs(
 
 fn spec_to_inbound(spec: &ProtocolEndpointSpec, translatable_ids: &[String]) -> InboundProtocol {
     let id = normalize_protocol(&spec.id);
-    let is_chat =
-        zenpie_core::router::is_chat_protocol(&id) || translatable_ids.iter().any(|t| t == &id);
-    let is_passthrough = !is_chat || zenpie_core::router::is_passthrough_only_protocol(&id);
+    let is_passthrough = match spec.is_passthrough {
+        Some(v) => v,
+        None => {
+            let is_chat = zenpie_core::router::is_chat_protocol(&id)
+                || translatable_ids.iter().any(|t| t == &id);
+            !is_chat || zenpie_core::router::is_passthrough_only_protocol(&id)
+        }
+    };
+    let model_in_path = spec.path.contains("{model}") || !spec.path_prefixes.is_empty();
     InboundProtocol {
-        error_style: ErrorStyle::parse(&spec.error_style, &id),
+        error_style: ErrorStyle::parse(&spec.error_style),
         is_passthrough,
         supports_native_web_search_with_function_tools: spec
-            .supports_native_web_search_with_function_tools,
+            .supports_native_web_search_with_function_tools
+            .unwrap_or(!is_passthrough),
+        auth_headers: spec.auth_headers.clone(),
+        allow_query_api_key: spec.allow_query_api_key,
+        model_in_path,
         id,
     }
 }
 
-/// 在动态端点路由表中匹配 `(method, path, raw_query)`。
+#[derive(Debug, Clone)]
+struct CompiledExactEntry {
+    method: String,
+    path: String,
+    stream_path: Option<String>,
+    protocol: InboundProtocol,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledActionEntry {
+    method: String,
+    path: String,
+    stream_path: Option<String>,
+    path_prefixes: Vec<String>,
+    template: ActionTemplateInfo,
+    protocol: InboundProtocol,
+}
+
+/// 预编译的不可变动态协议路由表与运行时元数据（存于无锁 `ArcSwapOption`，每次请求零锁零分配读取）。
+#[derive(Debug, Clone)]
+pub(crate) struct CompiledProtocolTable {
+    pub(crate) protocol_plugin_id: Option<String>,
+    pub(crate) protocol_generation: Option<u64>,
+    exact_entries: Vec<CompiledExactEntry>,
+    action_entries: Vec<CompiledActionEntry>,
+    by_id: BTreeMap<String, InboundProtocol>,
+    alias_map: BTreeMap<String, String>,
+    pub(crate) all_auth_headers: Vec<String>,
+    pub(crate) quota_exhausted_markers: Vec<String>,
+    pub(crate) web_search_markers: Vec<String>,
+    pub(crate) reasoning_markers: Vec<String>,
+    pub(crate) advertised: Vec<String>,
+}
+
+impl CompiledProtocolTable {
+    pub(crate) fn build(
+        protocol_plugin_id: Option<String>,
+        protocol_generation: Option<u64>,
+        caps: Option<&ProtocolCapabilities>,
+        provider_specs: &[ProtocolEndpointSpec],
+        provider_quota_markers: &[String],
+    ) -> Self {
+        let proto_specs = caps.map(|c| c.endpoints.as_slice()).unwrap_or(&[]);
+        let translatable_ids = caps.map(|c| c.protocols.clone()).unwrap_or_default();
+        let specs = merge_endpoint_specs(proto_specs, provider_specs);
+
+        let mut exact_entries = Vec::new();
+        let mut action_entries = Vec::new();
+        let mut by_id = BTreeMap::new();
+        let mut alias_map = BTreeMap::new();
+        let mut all_auth_headers = Vec::new();
+
+        for spec in &specs {
+            let method = if spec.method.is_empty() {
+                "POST".to_string()
+            } else {
+                spec.method.clone()
+            };
+            let protocol = spec_to_inbound(spec, &translatable_ids);
+            by_id
+                .entry(protocol.id.clone())
+                .or_insert_with(|| protocol.clone());
+            for alias in &spec.aliases {
+                alias_map
+                    .entry(alias.clone())
+                    .or_insert_with(|| protocol.id.clone());
+            }
+            push_unique_str(&mut all_auth_headers, spec.auth_headers.iter().cloned());
+
+            let has_exact_path = !spec.path.is_empty() && !spec.path.contains('{');
+            let exact_stream = spec
+                .stream_path
+                .as_deref()
+                .filter(|sp| !sp.contains('{'))
+                .map(str::to_string);
+            if has_exact_path || exact_stream.is_some() {
+                exact_entries.push(CompiledExactEntry {
+                    method: method.clone(),
+                    path: if has_exact_path {
+                        spec.path.clone()
+                    } else {
+                        String::new()
+                    },
+                    stream_path: exact_stream,
+                    protocol: protocol.clone(),
+                });
+            }
+            if let Some(template) = ActionTemplateInfo::from_spec(spec) {
+                action_entries.push(CompiledActionEntry {
+                    method,
+                    path: spec.path.clone(),
+                    stream_path: spec.stream_path.clone(),
+                    path_prefixes: spec.path_prefixes.clone(),
+                    template,
+                    protocol,
+                });
+            }
+        }
+
+        let mut quota_exhausted_markers = Vec::new();
+        if let Some(c) = caps {
+            push_unique_str(
+                &mut quota_exhausted_markers,
+                c.quota_exhausted_markers
+                    .iter()
+                    .map(|m| m.trim().to_ascii_lowercase()),
+            );
+        }
+        push_unique_str(
+            &mut quota_exhausted_markers,
+            provider_quota_markers
+                .iter()
+                .map(|m| m.trim().to_ascii_lowercase()),
+        );
+        if !quota_exhausted_markers
+            .iter()
+            .any(|m| m == "insufficient_quota")
+        {
+            quota_exhausted_markers.push("insufficient_quota".into());
+        }
+
+        let web_search_markers = caps
+            .map(|c| {
+                c.web_search_markers
+                    .iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let reasoning_markers = caps
+            .map(|c| {
+                c.reasoning_markers
+                    .iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let advertised = advertised_endpoints(&specs);
+        Self {
+            protocol_plugin_id,
+            protocol_generation,
+            exact_entries,
+            action_entries,
+            by_id,
+            alias_map,
+            all_auth_headers,
+            quota_exhausted_markers,
+            web_search_markers,
+            reasoning_markers,
+            advertised,
+        }
+    }
+
+    pub(crate) fn inbound_by_id(&self, raw: &str) -> InboundProtocol {
+        let norm = self.normalize_protocol(raw);
+        self.by_id
+            .get(&norm)
+            .cloned()
+            .unwrap_or_else(|| InboundProtocol::from_id(&norm))
+    }
+
+    pub(crate) fn normalize_protocol(&self, raw: &str) -> String {
+        let lower = raw.trim().to_ascii_lowercase();
+        if let Some(mapped) = self.alias_map.get(&lower) {
+            return mapped.clone();
+        }
+        normalize_protocol(&lower)
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        method: &str,
+        path: &str,
+        raw_query: Option<&str>,
+    ) -> EndpointLookup {
+        for entry in &self.exact_entries {
+            if !entry.method.eq_ignore_ascii_case(method.trim()) {
+                continue;
+            }
+            let exact_match = (!entry.path.is_empty() && entry.path == path)
+                || entry.stream_path.as_deref() == Some(path);
+            if exact_match {
+                return EndpointLookup::Matched {
+                    protocol: entry.protocol.clone(),
+                    canonical_path: path.to_string(),
+                    path_target: None,
+                };
+            }
+        }
+        for entry in &self.action_entries {
+            if !entry.method.eq_ignore_ascii_case(method.trim()) {
+                continue;
+            }
+            let matched = match_template_prefix(&entry.path, path)
+                .or_else(|| {
+                    entry
+                        .stream_path
+                        .as_deref()
+                        .and_then(|sp| match_template_prefix(sp, path))
+                })
+                .map(|(pub_opt, rest)| Ok((pub_opt, rest)))
+                .or_else(|| {
+                    entry.path_prefixes.iter().find_map(|prefix| {
+                        let tail = path.strip_prefix(prefix.as_str())?;
+                        if prefix.ends_with("/publishers/") {
+                            Some(match tail.split_once("/models/") {
+                                Some((pub_name, rest)) => Ok((Some(pub_name), rest)),
+                                None => Err("路径缺少 /models/ 段".to_string()),
+                            })
+                        } else {
+                            Some(Ok((None, tail)))
+                        }
+                    })
+                });
+            let Some(match_res) = matched else {
+                continue;
+            };
+            let (sanitized_query, query_api_key) = sanitize_query_api_key(raw_query);
+            let parsed = match match_res {
+                Ok((publisher, rest)) => parse_action_path_target(ActionParseArgs {
+                    publisher,
+                    rest,
+                    non_stream_action: &entry.template.non_stream_action,
+                    stream_action: &entry.template.stream_action,
+                    canonical_template: &entry.template.canonical_template,
+                    sanitized_query,
+                    query_api_key: query_api_key.clone(),
+                }),
+                Err(reason) => Err(reason),
+            };
+            return match parsed {
+                Ok(target) => {
+                    let canonical = target.canonical_path(&target.model);
+                    EndpointLookup::Matched {
+                        protocol: entry.protocol.clone(),
+                        canonical_path: canonical,
+                        path_target: Some(target),
+                    }
+                }
+                Err(reason) => EndpointLookup::InvalidPath {
+                    protocol: entry.protocol.clone(),
+                    query_api_key,
+                    reason,
+                },
+            };
+        }
+        EndpointLookup::NotFound
+    }
+}
+
+/// 在动态端点路由表中匹配 `(method, path, raw_query)`（供单元测试与一次性查表使用）。
+#[cfg(test)]
 pub(crate) fn lookup_endpoint(
     specs: &[ProtocolEndpointSpec],
     translatable_ids: &[String],
@@ -590,99 +985,13 @@ pub(crate) fn lookup_endpoint(
     path: &str,
     raw_query: Option<&str>,
 ) -> EndpointLookup {
-    let method_upper = method.trim().to_ascii_uppercase();
-    // 1. 精确路径匹配（含独立 stream_path / 别名路径如 /v1/images/edits、/v1/videos/generations）
-    for spec in specs {
-        let spec_method = if spec.method.is_empty() {
-            "POST"
-        } else {
-            spec.method.as_str()
-        };
-        if !spec_method.eq_ignore_ascii_case(&method_upper) {
-            continue;
-        }
-        let exact_match = (!spec.path.is_empty() && !spec.path.contains('{') && spec.path == path)
-            || spec
-                .stream_path
-                .as_deref()
-                .is_some_and(|sp| !sp.contains('{') && sp == path);
-        if exact_match {
-            return EndpointLookup::Matched {
-                protocol: spec_to_inbound(spec, translatable_ids),
-                canonical_path: path.to_string(),
-                path_target: None,
-            };
-        }
-    }
-
-    // 2. 通用参数化模板与前缀动作路径匹配（支持 `{model}`、`{publisher}` 与 `:{action}` 声明）
-    for spec in specs {
-        let spec_method = if spec.method.is_empty() {
-            "POST"
-        } else {
-            spec.method.as_str()
-        };
-        if !spec_method.eq_ignore_ascii_case(&method_upper) {
-            continue;
-        }
-        let Some(tmpl) = ActionTemplateInfo::from_spec(spec) else {
-            continue;
-        };
-        let matched = match_template_prefix(&spec.path, path)
-            .or_else(|| {
-                spec.stream_path
-                    .as_deref()
-                    .and_then(|sp| match_template_prefix(sp, path))
-            })
-            .map(|(pub_opt, rest)| Ok((pub_opt, rest)))
-            .or_else(|| {
-                spec.path_prefixes.iter().find_map(|prefix| {
-                    let tail = path.strip_prefix(prefix.as_str())?;
-                    if prefix.ends_with("/publishers/") {
-                        Some(match tail.split_once("/models/") {
-                            Some((pub_name, rest)) => Ok((Some(pub_name), rest)),
-                            None => Err("路径缺少 /models/ 段".to_string()),
-                        })
-                    } else {
-                        Some(Ok((None, tail)))
-                    }
-                })
-            });
-        let Some(match_res) = matched else {
-            continue;
-        };
-        let protocol = spec_to_inbound(spec, translatable_ids);
-        let (sanitized_query, query_api_key) = sanitize_query_api_key(raw_query);
-        let parsed = match match_res {
-            Ok((publisher, rest)) => parse_action_path_target(ActionParseArgs {
-                publisher,
-                rest,
-                non_stream_action: &tmpl.non_stream_action,
-                stream_action: &tmpl.stream_action,
-                canonical_template: &tmpl.canonical_template,
-                sanitized_query,
-                query_api_key: query_api_key.clone(),
-            }),
-            Err(reason) => Err(reason),
-        };
-        return match parsed {
-            Ok(target) => {
-                let canonical = target.canonical_path(&target.model);
-                EndpointLookup::Matched {
-                    protocol,
-                    canonical_path: canonical,
-                    path_target: Some(target),
-                }
-            }
-            Err(reason) => EndpointLookup::InvalidPath {
-                protocol,
-                query_api_key,
-                reason,
-            },
-        };
-    }
-
-    EndpointLookup::NotFound
+    let caps = ProtocolCapabilities {
+        protocols: translatable_ids.to_vec(),
+        endpoints: specs.to_vec(),
+        ..Default::default()
+    };
+    let table = CompiledProtocolTable::build(None, None, Some(&caps), &[], &[]);
+    table.lookup(method, path, raw_query)
 }
 
 /// 生成 `GET /` 对外宣称的推理面端点列表。

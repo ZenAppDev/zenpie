@@ -373,6 +373,8 @@ impl ShellView {
         let host = row.host;
         let is_pending = !row.pending_reasons.is_empty();
         let is_broken = is_plugin_quarantined_or_rejected(&row.state_label);
+        let is_quarantined =
+            row.state_label.contains("异常停用") || row.state_label.contains("隔离");
         let excl_slot = exclusive_slot_of(&row.slots).map(str::to_string);
         let is_core = excl_slot.is_some();
         let diagnostic = local.diagnostic(&row.id);
@@ -550,6 +552,18 @@ impl ShellView {
                         ) && ui.button("升级客户端").outline().clicked()
                         {
                             action = Some(InstalledRowAction::UpgradeApp);
+                        }
+
+                        if is_quarantined
+                            && !is_pending
+                            && ui.button("重新启用").primary().clicked()
+                        {
+                            action = Some(InstalledRowAction::ToggleEnabled {
+                                id: row.id.clone(),
+                                host,
+                                exclusive_slot: excl_slot.clone(),
+                                enabled: true,
+                            });
                         }
 
                         let (_, status_resp) =

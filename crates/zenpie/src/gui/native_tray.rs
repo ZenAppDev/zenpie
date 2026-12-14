@@ -10,15 +10,13 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use cpui::{Bitmap, Waker};
+use cpui::Waker;
 use zenpie_desktop::tray::{
     PopoverAnchorEdge, RectF, TrayAnchor, TraySnapshot, resolve_anchor, tray_tooltip,
 };
+use zenpie_desktop::ui::brand_icon_light;
 
 static LAST_TRAY_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
-
-const TRAY_ICON_PNG: &[u8] =
-    include_bytes!("../../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
 
 /// Normalized interaction events emitted by the native OS tray icon.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,7 +56,7 @@ mod platform {
     use std::sync::mpsc::{self, Sender};
     use std::sync::{Arc, Mutex, Once};
     use std::thread::{self, JoinHandle};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use cpui::{Bitmap, Waker};
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -89,6 +87,8 @@ mod platform {
     const TRAY_ICON_UID: u32 = 1;
     const TIP_LEN: usize = 128;
     const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+    /// Suppress trailing `NIN_SELECT` emitted by Explorer on the 2nd button-up of a double-click.
+    pub(super) const DBLCLK_SUPPRESS_WINDOW: Duration = Duration::from_millis(400);
     const UOI_FLAGS: i32 = 1;
     const WSF_VISIBLE: u32 = 1;
     const TASKBAR: PCWSTR = w!("Shell_TrayWnd");
@@ -119,31 +119,84 @@ mod platform {
         ) -> i32;
     }
 
+    #[derive(Default)]
+    pub(super) struct EventQueue {
+        events: VecDeque<NativeTrayEvent>,
+        last_dblclk: Option<Instant>,
+    }
+
+    impl EventQueue {
+        pub(super) fn push_primary(
+            &mut self,
+            rect: Option<(f64, f64, f64, f64)>,
+            now: Instant,
+        ) -> bool {
+            if self
+                .last_dblclk
+                .is_some_and(|at| now.saturating_duration_since(at) < DBLCLK_SUPPRESS_WINDOW)
+            {
+                return false;
+            }
+            self.events.push_back(NativeTrayEvent::Primary(rect));
+            true
+        }
+
+        pub(super) fn push_double_click(&mut self, now: Instant) {
+            self.events
+                .retain(|ev| !matches!(ev, NativeTrayEvent::Primary(_)));
+            self.last_dblclk = Some(now);
+            self.events.push_back(NativeTrayEvent::OpenMain);
+        }
+
+        pub(super) fn push_context_menu(&mut self, rect: Option<(f64, f64, f64, f64)>) {
+            self.events.push_back(NativeTrayEvent::ContextMenu(rect));
+        }
+
+        pub(super) fn drain(&mut self) -> Vec<NativeTrayEvent> {
+            self.events.drain(..).collect()
+        }
+    }
+
     struct Mailbox {
-        events: Mutex<VecDeque<NativeTrayEvent>>,
+        queue: Mutex<EventQueue>,
         waker: Waker,
     }
 
     impl Mailbox {
         fn new(waker: Waker) -> Self {
             Self {
-                events: Mutex::new(VecDeque::new()),
+                queue: Mutex::new(EventQueue::default()),
                 waker,
             }
         }
 
-        fn push(&self, event: NativeTrayEvent) {
-            if let Ok(mut q) = self.events.lock() {
-                q.push_back(event);
+        fn push_primary(&self, rect: Option<(f64, f64, f64, f64)>, now: Instant) {
+            let pushed = self
+                .queue
+                .lock()
+                .map(|mut q| q.push_primary(rect, now))
+                .unwrap_or(false);
+            if pushed {
+                self.waker.wake();
+            }
+        }
+
+        fn push_double_click(&self, now: Instant) {
+            if let Ok(mut q) = self.queue.lock() {
+                q.push_double_click(now);
+            }
+            self.waker.wake();
+        }
+
+        fn push_context_menu(&self, rect: Option<(f64, f64, f64, f64)>) {
+            if let Ok(mut q) = self.queue.lock() {
+                q.push_context_menu(rect);
             }
             self.waker.wake();
         }
 
         fn drain(&self) -> Vec<NativeTrayEvent> {
-            self.events
-                .lock()
-                .map(|mut q| q.drain(..).collect())
-                .unwrap_or_default()
+            self.queue.lock().map(|mut q| q.drain()).unwrap_or_default()
         }
     }
 
@@ -436,16 +489,16 @@ mod platform {
                     NIN_SELECT | NIN_KEYSELECT => {
                         super::super::win_tray_anchor::allow_foreground_for_self();
                         let rect = query_icon_physical_rect(hwnd, wparam);
-                        window.mailbox.push(NativeTrayEvent::Primary(rect));
+                        window.mailbox.push_primary(rect, Instant::now());
                     }
                     WM_CONTEXTMENU => {
                         super::super::win_tray_anchor::allow_foreground_for_self();
                         let rect = query_icon_physical_rect(hwnd, wparam);
-                        window.mailbox.push(NativeTrayEvent::ContextMenu(rect));
+                        window.mailbox.push_context_menu(rect);
                     }
                     WM_LBUTTONDBLCLK => {
                         super::super::win_tray_anchor::allow_foreground_for_self();
-                        window.mailbox.push(NativeTrayEvent::OpenMain);
+                        window.mailbox.push_double_click(Instant::now());
                     }
                     _ => {}
                 }
@@ -637,8 +690,7 @@ pub(super) struct NativeTray {
 
 impl NativeTray {
     pub(super) fn create(initial: &TraySnapshot, waker: Waker) -> Result<Self, String> {
-        let icon =
-            Bitmap::from_png(TRAY_ICON_PNG).map_err(|e| format!("解码系统托盘图标失败：{e}"))?;
+        let icon = brand_icon_light().ok_or_else(|| "解码系统托盘图标失败".to_string())?;
         let tooltip = tray_tooltip(&initial.summary);
         let inner = platform::NativeTray::create(&icon, &tooltip, waker)?;
         Ok(Self { inner })
@@ -690,7 +742,7 @@ mod tests {
 
     #[test]
     fn tray_icon_png_decodes_and_fallback_anchor_is_valid() {
-        let icon = Bitmap::from_png(TRAY_ICON_PNG).expect("embedded tray icon PNG must decode");
+        let icon = brand_icon_light().expect("embedded tray icon PNG must decode");
         let (w, h) = icon.size();
         assert!(w >= 32 && h >= 32, "unexpected tray icon size {w}x{h}");
 
@@ -707,7 +759,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_tray_icon_downscale_preserves_dimensions_and_alpha() {
-        let icon = Bitmap::from_png(TRAY_ICON_PNG).expect("decode icon");
+        let icon = brand_icon_light().expect("decode icon");
         let (w, h) = icon.size();
         let scaled = platform::scale_rgba_box(icon.rgba(), w, h, 24);
         assert_eq!(scaled.len(), 24 * 24 * 4);
@@ -715,5 +767,29 @@ mod tests {
             scaled.as_chunks::<4>().0.iter().any(|px| px[3] > 200),
             "scaled tray icon must contain opaque brand pixels"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn double_click_purges_queued_primary_and_suppresses_trailing_nin_select() {
+        use std::time::Duration;
+
+        let t0 = Instant::now();
+        let mut q = platform::EventQueue::default();
+
+        // 1st click queues a Primary event; 2nd click arrives as WM_LBUTTONDBLCLK before drain.
+        assert!(q.push_primary(None, t0));
+        q.push_double_click(t0 + Duration::from_millis(80));
+        // Explorer sends a trailing NIN_SELECT on the 2nd button-up -> must be suppressed.
+        assert!(!q.push_primary(None, t0 + Duration::from_millis(120)));
+        assert!(!q.push_primary(None, t0 + Duration::from_millis(479)));
+        assert_eq!(q.drain(), vec![NativeTrayEvent::OpenMain]);
+
+        // Once the suppression window passes, single-click Primary works normally again.
+        assert!(q.push_primary(
+            None,
+            t0 + Duration::from_millis(80) + platform::DBLCLK_SUPPRESS_WINDOW
+        ));
+        assert_eq!(q.drain(), vec![NativeTrayEvent::Primary(None)]);
     }
 }

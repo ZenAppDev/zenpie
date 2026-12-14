@@ -15,6 +15,7 @@ pub const DEFAULT_MAX_HOPS: usize = 8;
 pub struct CallContext {
     chain: Vec<String>,
     deadline: Option<Instant>,
+    proxy_override: Option<zenpie_x::proxy::ResolvedProxy>,
 }
 
 impl CallContext {
@@ -34,6 +35,18 @@ impl CallContext {
     #[must_use]
     pub fn with_budget(self, budget: Duration) -> Self {
         self.with_deadline(Instant::now() + budget)
+    }
+
+    /// 附带宿主侧解析好的出站代理覆写（仅宿主 `http-send` 使用，不暴露给插件）。
+    #[must_use]
+    pub fn with_proxy_override(mut self, proxy: zenpie_x::proxy::ResolvedProxy) -> Self {
+        self.proxy_override = Some(proxy);
+        self
+    }
+
+    /// 读取本次调用链附带的出站代理覆写。
+    pub fn proxy_override(&self) -> Option<&zenpie_x::proxy::ResolvedProxy> {
+        self.proxy_override.as_ref()
     }
 
     /// 当前调用方插件 id；宿主自身发起时为 `None`。
@@ -62,13 +75,14 @@ impl CallContext {
             .map(|d| d.saturating_duration_since(Instant::now()))
     }
 
-    /// 进入下一跳：调用链追加目标插件，截止时间原样透传。
+    /// 进入下一跳：调用链追加目标插件，截止时间与代理覆写原样透传。
     pub(crate) fn enter(&self, plugin_id: &str) -> Self {
         let mut chain = self.chain.clone();
         chain.push(plugin_id.to_string());
         Self {
             chain,
             deadline: self.deadline,
+            proxy_override: self.proxy_override.clone(),
         }
     }
 }

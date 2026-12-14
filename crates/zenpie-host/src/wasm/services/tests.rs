@@ -30,7 +30,7 @@ fn parse_cas_frame(raw: &[u8]) -> (u64, &[u8]) {
 }
 
 #[test]
-fn http_policy_enforces_allowlist_scheme_and_private_ip() {
+fn http_policy_enforces_allowlist_scheme_and_dangerous_ip_guards() {
     let strict = HttpPolicy::default();
     let c = caps(&["api.tavily.com", "127.0.0.1"]);
     assert!(
@@ -43,17 +43,19 @@ fn http_policy_enforces_allowlist_scheme_and_private_ip() {
             .check("https://API.Tavily.com/search", &c, &[])
             .is_ok()
     );
+    assert!(
+        strict
+            .check("http://api.tavily.com/search", &c, &[])
+            .is_ok()
+    );
+    assert!(strict.check("https://127.0.0.1/", &c, &[]).is_ok());
     let deny = |r: Result<(), PluginError>| r.expect_err("must deny").code;
     assert_eq!(
         deny(strict.check("https://evil.com/", &c, &[])),
         ErrorCode::CapabilityDenied
     );
     assert_eq!(
-        deny(strict.check("http://api.tavily.com/", &c, &[])),
-        ErrorCode::CapabilityDenied
-    );
-    assert_eq!(
-        deny(strict.check("https://127.0.0.1/", &c, &[])),
+        deny(strict.check("ftp://api.tavily.com/", &c, &[])),
         ErrorCode::CapabilityDenied
     );
     assert_eq!(
@@ -70,66 +72,65 @@ fn http_policy_enforces_allowlist_scheme_and_private_ip() {
             .is_ok()
     );
 
-    let mut local = caps(&[
+    let local = caps(&[
         "127.0.0.1",
         "::1",
         "localhost",
         "sub.localhost",
+        "mcp.corp.internal",
         "192.168.1.2",
         "10.0.0.1",
         "172.16.0.1",
+        "100.64.0.5",
         "169.254.169.254",
         "::ffff:169.254.169.254",
         "::ffff:127.0.0.1",
         "0.0.0.0",
+        "224.0.0.1",
         "fe80::1",
+        "ff02::1",
         "fc00::1",
     ]);
-    local.allow_local_http = true;
-    for url in ["http://127.0.0.1:17321/mcp", "http://[::1]:17321/mcp"] {
-        assert!(strict.check(url, &local, &[]).is_ok(), "回环 HTTP：{url}");
-    }
-    // 未授予主机时即便声明 allow_local_http 也拒绝
-    assert_eq!(
-        strict
-            .check(
-                "http://127.0.0.1:17321/mcp",
-                &Capabilities {
-                    allow_local_http: true,
-                    ..Capabilities::default()
-                },
-                &[]
-            )
-            .expect_err("ungranted loopback must deny")
-            .code,
-        ErrorCode::CapabilityDenied
-    );
-    // provider 路径不因 allow_local_http 放行回环
-    assert_eq!(
-        strict
-            .check_provider("http://127.0.0.1:17321/mcp", &local, &[])
-            .expect_err("provider must not allow loopback")
-            .code,
-        ErrorCode::CapabilityDenied
-    );
     for url in [
+        "http://127.0.0.1:17321/mcp",
+        "http://[::1]:17321/mcp",
         "https://127.0.0.1:17321/mcp",
         "https://[::1]:17321/mcp",
         "http://localhost:17321/mcp",
         "http://sub.localhost:17321/mcp",
+        "http://mcp.corp.internal:8080/mcp",
         "http://192.168.1.2/mcp",
         "http://10.0.0.1/mcp",
         "http://172.16.0.1/mcp",
+        "http://100.64.0.5:8080/mcp",
+        "http://[fc00::1]/mcp",
+        "http://[::ffff:127.0.0.1]:17321/mcp",
+    ] {
+        assert!(
+            strict.check(url, &local, &[]).is_ok(),
+            "应放行白名单 HTTP/内网/回环：{url}"
+        );
+    }
+    // 未授予主机时即便目标为回环或内网也必须拒绝
+    assert_eq!(
+        strict
+            .check("http://127.0.0.1:17321/mcp", &Capabilities::default(), &[])
+            .expect_err("ungranted loopback must deny")
+            .code,
+        ErrorCode::CapabilityDenied
+    );
+    // 危险不可路由目标必须继续拒绝
+    for url in [
         "http://169.254.169.254/latest/meta-data",
         "http://[::ffff:169.254.169.254]/latest/meta-data",
-        "http://[::ffff:127.0.0.1]:17321/mcp",
         "http://0.0.0.0:17321/mcp",
+        "http://224.0.0.1:17321/mcp",
         "http://[fe80::1]/mcp",
-        "http://[fc00::1]/mcp",
+        "http://[ff02::1]/mcp",
     ] {
         assert!(
             strict.check(url, &local, &[]).is_err(),
-            "仅回环 IP 的明文 HTTP 可放行：{url}"
+            "危险不可路由地址必须继续拒绝：{url}"
         );
     }
 }
@@ -171,6 +172,7 @@ async fn loopback_http_transport_succeeds_and_never_follows_redirect_to_metadata
             headers: Vec::new(),
             body: None,
             timeout: Some(Duration::from_secs(5)),
+            proxy_override: None,
         })
         .await
         .expect("loopback ip literal succeeds");
@@ -184,6 +186,7 @@ async fn loopback_http_transport_succeeds_and_never_follows_redirect_to_metadata
             headers: Vec::new(),
             body: None,
             timeout: Some(Duration::from_secs(5)),
+            proxy_override: None,
         })
         .await
         .expect("302 returned directly without following");
@@ -195,9 +198,23 @@ async fn loopback_http_transport_succeeds_and_never_follows_redirect_to_metadata
 }
 
 #[test]
-fn provider_http_keeps_allowlist_and_private_ip_guards() {
+fn provider_http_keeps_allowlist_and_dangerous_ip_guards() {
     let strict = HttpPolicy::default();
-    let c = caps(&["plain.example.com", "127.0.0.1"]);
+    let mut c = caps(&[
+        "plain.example.com",
+        "127.0.0.1",
+        "::1",
+        "localhost",
+        "10.58.131.197",
+        "172.16.1.10",
+        "192.168.1.10",
+        "100.64.0.10",
+        "fd12:3456::1",
+        "169.254.169.254",
+        "0.0.0.0",
+        "224.0.0.1",
+        "fe80::1",
+    ]);
     let granted = vec!["granted.example.com".to_string()];
 
     assert!(
@@ -212,64 +229,37 @@ fn provider_http_keeps_allowlist_and_private_ip_guards() {
     );
     assert!(
         strict
-            .check("http://plain.example.com/v1/chat", &c, &[])
-            .is_err(),
-        "普通插件仍只允许 HTTPS"
-    );
-    assert!(
-        strict
             .check_provider("http://evil.example.com/v1/chat", &c, &granted)
             .is_err(),
         "provider 仍受主机白名单约束"
     );
-    assert!(
-        strict
-            .check_provider("http://127.0.0.1:11434/v1/chat", &c, &[])
-            .is_err(),
-        "未声明能力时不得绕过私有 IP 防护"
-    );
-    let mut private = c;
-    private.allow_private_network = true;
-    private.http_allow_hosts.extend(
-        [
-            "10.58.131.197",
-            "172.16.1.10",
-            "192.168.1.10",
-            "fd12:3456::1",
-            "169.254.169.254",
-            "::1",
-            "fe80::1",
-        ]
-        .map(str::to_string),
-    );
+    c.allow_private_network = true;
     for url in [
         "http://10.58.131.197/v1/chat",
         "http://172.16.1.10/v1/chat",
         "http://192.168.1.10/v1/chat",
+        "http://100.64.0.10/v1/chat",
         "http://[fd12:3456::1]/v1/chat",
+        "http://127.0.0.1:11434/v1/chat",
+        "http://[::1]:11434/v1/chat",
+        "http://localhost:11434/v1/chat",
     ] {
         assert!(
-            strict.check_provider(url, &private, &[]).is_ok(),
-            "显式声明后允许白名单 RFC1918/ULA：{url}"
+            strict.check_provider(url, &c, &[]).is_ok(),
+            "允许白名单内网与回环：{url}"
         );
     }
     for url in [
-        "http://127.0.0.1:11434/v1/chat",
-        "http://[::1]:11434/v1/chat",
         "http://169.254.169.254/latest/meta-data",
+        "http://0.0.0.0:11434/v1/chat",
+        "http://224.0.0.1/v1/chat",
         "http://[fe80::1]/v1/chat",
     ] {
         assert!(
-            strict.check_provider(url, &private, &[]).is_err(),
-            "回环和链路本地地址必须继续拒绝：{url}"
+            strict.check_provider(url, &c, &[]).is_err(),
+            "云元数据、链路本地、多播与 0.0.0.0 必须继续拒绝：{url}"
         );
     }
-    assert!(
-        strict
-            .check("https://10.58.131.197/v1/chat", &private, &[])
-            .is_err(),
-        "非 provider 不得复用内网能力"
-    );
 }
 
 #[test]
@@ -1037,5 +1027,65 @@ fn local_probe_zenpie_skills_is_read_only_and_sandboxed() {
             .expect_err("read-only")
             .code,
         ErrorCode::CapabilityDenied
+    );
+}
+
+#[test]
+fn reqwest_transport_proxy_client_pool_caches_by_resolved_proxy_and_clears_on_swap() {
+    let base = zenpie_core::net::NetConfig {
+        no_proxy: true,
+        native_roots: false,
+        ..zenpie_core::net::NetConfig::default()
+    };
+    let transport = crate::wasm::ReqwestTransport::from_plugin_config(&base, true).expect("init");
+    assert_eq!(transport.pooled_client_count(), 0);
+
+    let p1 = zenpie_x::proxy::ResolvedProxy {
+        mode: zenpie_x::proxy::ProxyMode::Custom,
+        source: "profile:corp".into(),
+        http: None,
+        https: None,
+        all: Some("http://127.0.0.1:7897".into()),
+        no_proxy: Some("localhost,127.0.0.1".into()),
+    };
+    let p1_same_endpoint = zenpie_x::proxy::ResolvedProxy {
+        source: "custom".into(),
+        ..p1.clone()
+    };
+    let p2 = zenpie_x::proxy::ResolvedProxy {
+        mode: zenpie_x::proxy::ProxyMode::Custom,
+        source: "profile:us".into(),
+        http: None,
+        https: None,
+        all: Some("socks5h://127.0.0.1:7898".into()),
+        no_proxy: Some("localhost".into()),
+    };
+
+    let c1 = transport.client_for_proxy(&p1).expect("p1");
+    let c1_hit = transport
+        .client_for_proxy(&p1_same_endpoint)
+        .expect("p1 hit");
+    assert!(
+        Arc::ptr_eq(&c1, &c1_hit),
+        "identical proxy endpoints must reuse the same pooled reqwest::Client"
+    );
+    assert_eq!(transport.pooled_client_count(), 1);
+
+    let c2 = transport.client_for_proxy(&p2).expect("p2");
+    assert!(!Arc::ptr_eq(&c1, &c2));
+    assert_eq!(transport.pooled_client_count(), 2);
+
+    let c_direct = transport
+        .client_for_proxy(&zenpie_x::proxy::ResolvedProxy::direct())
+        .expect("direct");
+    assert!(!Arc::ptr_eq(&c1, &c_direct));
+    assert_eq!(transport.pooled_client_count(), 3);
+
+    let next_client = zenpie_core::net::plugin_http_client(&base, true).expect("rebuild");
+    transport.swap_network_config(base, next_client);
+    assert_eq!(
+        transport.pooled_client_count(),
+        0,
+        "swap_network_config must evict stale proxy clients"
     );
 }

@@ -113,10 +113,15 @@ pub fn hash_secret(secret: &str) -> String {
     sha256_hex(secret.as_bytes())
 }
 
+/// 常量时间比较预计算的凭据哈希与已存哈希（避免在多把 Key 扫描时重复做 SHA-256）。
+pub fn verify_secret_hash(actual_hash: &str, stored_hash: &str) -> bool {
+    constant_time_eq(actual_hash.as_bytes(), stored_hash.as_bytes())
+}
+
 /// 常量时间比较凭据与已存哈希。
 pub fn verify_secret(secret: &str, stored_hash: &str) -> bool {
     let actual = hash_secret(secret);
-    constant_time_eq(actual.as_bytes(), stored_hash.as_bytes())
+    verify_secret_hash(&actual, stored_hash)
 }
 
 /// 生成一个新凭据：`<prefix>_<43 位 Base64url>`（256 位随机）。

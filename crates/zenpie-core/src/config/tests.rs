@@ -193,10 +193,15 @@ fn peer_api_key_is_encrypted_and_url_policy_enforced() {
     ));
 
     assert!(validate_peer_url("https://zp.example.com", "external", false).is_ok());
-    assert!(validate_peer_url("http://zp.example.com", "external", true).is_err());
-    assert!(validate_peer_url("http://10.0.0.5:3625", "intranet", false).is_err());
-    assert!(validate_peer_url("http://10.0.0.5:3625", "intranet", true).is_ok());
+    assert!(validate_peer_url("http://zp.example.com", "external", false).is_ok());
+    assert!(validate_peer_url("http://10.0.0.5:3625", "intranet", false).is_ok());
+    assert!(validate_peer_url("http://100.64.0.5:3625", "intranet", false).is_ok());
+    assert!(validate_peer_url("http://localhost:3625", "local", false).is_ok());
     assert!(validate_peer_url("http://127.0.0.1:3625", "local", false).is_ok());
+    assert!(validate_peer_url("http://169.254.169.254/latest", "intranet", true).is_err());
+    assert!(validate_peer_url("http://0.0.0.0:3625", "local", true).is_err());
+    assert!(validate_peer_url("http://user:pass@10.0.0.5:3625", "intranet", true).is_err());
+    assert!(validate_peer_url("ftp://10.0.0.5:3625", "intranet", true).is_err());
 }
 
 #[test]
@@ -434,4 +439,63 @@ fn model_policy_caps_context_without_inflating_and_resolves_per_agent_overrides(
     );
     assert_eq!(policy.reasoning_effort_for_agent(Some("pi")), None);
     assert_eq!(policy.reasoning_effort_for_agent(None), None);
+}
+
+#[test]
+fn provider_preferred_protocol_precedence_and_auto_clear_roundtrip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("gateway.json");
+    let key = MasterKey::generate().expect("key");
+    let mut cfg = GatewayConfig::default();
+
+    assert_eq!(
+        cfg.provider_preferred_protocol("provider-std", "openai"),
+        None
+    );
+
+    // Plugin-level fallback applies to providers under that plugin.
+    cfg.set_provider_preferred_protocol("provider-std", "", Some("anthropic"));
+    assert_eq!(
+        cfg.provider_preferred_protocol("provider-std", "openai")
+            .as_deref(),
+        Some("anthropic")
+    );
+
+    // Composite `plugin/provider` takes precedence over plugin-level override.
+    cfg.set_provider_preferred_protocol("provider-std", "openai", Some("  OpenAI_Responses  "));
+    assert_eq!(
+        cfg.provider_preferred_protocol("provider-std", "openai")
+            .as_deref(),
+        Some("openai_responses")
+    );
+    assert_eq!(
+        cfg.provider_preferred_protocol("provider-std", "anthropic")
+            .as_deref(),
+        Some("anthropic")
+    );
+
+    cfg.save(&path).expect("save");
+    let mut loaded = GatewayConfig::load(&path, &key).expect("load");
+    assert_eq!(
+        loaded
+            .provider_preferred_protocol("provider-std", "openai")
+            .as_deref(),
+        Some("openai_responses")
+    );
+
+    // `"auto"` clears the composite override cleanly.
+    loaded.set_provider_preferred_protocol("provider-std", "openai", Some("auto"));
+    assert!(
+        !loaded
+            .provider_protocols
+            .contains_key("provider-std/openai")
+    );
+    assert_eq!(
+        loaded
+            .provider_preferred_protocol("provider-std", "openai")
+            .as_deref(),
+        Some("anthropic")
+    );
+    loaded.set_provider_preferred_protocol("provider-std", "", None);
+    assert!(loaded.provider_protocols.is_empty());
 }

@@ -43,7 +43,7 @@ pub enum MacOsLoginItemRegisterResult {
     Failed(String),
 }
 
-/// 由 `crates/desktop/src/main.rs` 在启动时注入的 macOS 原生登录项平台钩子。
+/// 由 `crates/zenpie/src/gui/macos_login_item.rs` 在启动时注入的 macOS 原生登录项平台钩子。
 #[derive(Debug, Clone, Copy)]
 pub struct MacOsLoginItemHooks {
     /// 查询 `SMAppService.mainApp.status`。

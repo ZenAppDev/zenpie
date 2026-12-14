@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use crate::client::AdminClient;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::oneshot;
 use zenpie_agent::LocalHost;
 use zenpie_x::dirs::Dirs;
 
@@ -17,12 +16,13 @@ use crate::tray_memory::{
 use crate::updater::DesktopUpdater;
 
 use super::snapshot::{
-    build_agent_items, build_quota_items, find_daemon_binary, open_local_host_refreshed,
-    probe_local_admin, pull_live_snapshot, stop_local_daemon_ipc, strip_http_scheme,
+    apply_inflight_phase_event, build_agent_items, build_quota_items, find_daemon_binary,
+    open_local_host_refreshed, probe_local_admin, pull_live_snapshot, stop_local_daemon_ipc,
 };
 use crate::agent_sync::{
     AgentOwnershipMode, load_agent_sync_policies, plan_agent_sync_with_policy,
 };
+use crate::federation::compact_host_port;
 
 use super::{
     QuitScope, TrayStore, format_endpoint_url, format_tray_context_cap, should_refresh_tray_quotas,
@@ -45,7 +45,7 @@ pub(super) enum SyncCommand {
     SetIdle(bool),
     GracefulShutdown {
         scope: QuitScope,
-        reply: oneshot::Sender<()>,
+        reply: std::sync::mpsc::SyncSender<()>,
     },
 }
 
@@ -111,7 +111,7 @@ impl TraySyncHandle {
     /// - [`QuitScope::All`]: stops local `zenpie` (spawned or attached) cleanly before returning.
     /// - [`QuitScope::OwnedOnly`]: stops `zenpie` only if desktop spawned it.
     pub fn shutdown_for_quit(&self, scope: QuitScope, timeout: Duration) {
-        let (reply_tx, mut reply_rx) = oneshot::channel();
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
         if self
             .tx
             .send(SyncCommand::GracefulShutdown {
@@ -122,13 +122,7 @@ impl TraySyncHandle {
         {
             return;
         }
-        let started = Instant::now();
-        while started.elapsed() < timeout {
-            if reply_rx.try_recv().is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let _ = reply_rx.recv_timeout(timeout);
     }
 }
 
@@ -295,7 +289,7 @@ impl SyncWorker {
                 && let Ok(ctl) = DaemonCtl::start(&DaemonOptions::new(bin)).await
             {
                 self.owned_daemon = !ctl.attached();
-                self.admin = Some((ctl.admin().clone(), strip_http_scheme(ctl.inference_url())));
+                self.admin = Some((ctl.admin().clone(), compact_host_port(ctl.inference_url())));
             }
         }
 
@@ -417,7 +411,21 @@ impl SyncWorker {
                         self.pull_throttled_event_snapshot().await;
                     }
                     Wake::Sse(Some(Ok(event))) => {
-                        if !should_process_tray_sse_event(&event.event) {
+                        if event.event.trim() == "request.phase" {
+                            if let Ok(req) =
+                                serde_json::from_value::<zenpie_api::InFlightRequest>(event.data)
+                            {
+                                let terminal = req.phase.is_terminal();
+                                if apply_inflight_phase_event(&self.store, req) {
+                                    (self.on_changed)();
+                                }
+                                if !terminal {
+                                    continue;
+                                }
+                            } else {
+                                continue;
+                            }
+                        } else if !should_process_tray_sse_event(&event.event) {
                             continue;
                         }
                         let now = Instant::now();
@@ -739,7 +747,7 @@ impl SyncWorker {
                     Ok(ctl) => {
                         self.owned_daemon = !ctl.attached();
                         let client = ctl.admin().clone();
-                        let addr = strip_http_scheme(ctl.inference_url());
+                        let addr = compact_host_port(ctl.inference_url());
                         let lightweight = self.is_idle();
                         let _ = pull_live_snapshot(
                             &client,
@@ -775,7 +783,11 @@ impl SyncWorker {
         (self.on_changed)();
     }
 
-    async fn handle_graceful_shutdown(&mut self, scope: QuitScope, reply: oneshot::Sender<()>) {
+    async fn handle_graceful_shutdown(
+        &mut self,
+        scope: QuitScope,
+        reply: std::sync::mpsc::SyncSender<()>,
+    ) {
         self.stream = None;
         self.host = None;
         if let Some(u) = self.updater.as_mut() {

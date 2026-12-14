@@ -16,26 +16,36 @@ use crate::gateway::protocol::InboundProtocol;
 use crate::gateway::provider_models::normalize_effort_list;
 use crate::gateway::routing::InboundRoutingFeatures;
 
-/// Zero-allocation fast pre-scan on raw inbound bytes to avoid control-op round-trips when
-/// the request mentions neither reasoning/thinking nor output_config.
-pub(super) fn body_mentions_reasoning(raw: &[u8]) -> bool {
-    contains_subslice(raw, b"reasoning")
-        || contains_subslice(raw, b"thinking")
-        || contains_subslice(raw, b"output_config")
-        || contains_subslice(raw, b"enable_thinking")
+/// Zero-allocation fast pre-scan on raw inbound bytes driven by `ProtocolCapabilities::reasoning_markers`
+/// (with a minimal protocol-agnostic fallback when no markers are declared).
+pub(super) fn body_mentions_reasoning(raw: &[u8], markers: &[String]) -> bool {
+    if !markers.is_empty() {
+        return markers
+            .iter()
+            .any(|m| !m.is_empty() && contains_subslice(raw, m.as_bytes()));
+    }
+    contains_subslice(raw, b"reasoning") || contains_subslice(raw, b"thinking")
 }
 
 /// Summary extracted once per inbound request via `Slot::Protocol::translate-request(op="inspect-inbound")`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct InboundInspection {
     pub(super) reasoning_effort: Option<String>,
     pub(super) web_search: Option<InboundWebSearchInfo>,
     pub(super) routing_features: Option<InboundRoutingFeatures>,
+    pub(super) context_breakdown: Option<Value>,
+    pub(super) preview_sections: Option<Value>,
 }
 
-/// Delegate inbound reasoning effort, native `web_search`, and routing feature inspection to the
-/// active `Slot::Protocol` plugin. Gracefully returns default when no protocol plugin is active or
-/// the active plugin does not implement `inspect-inbound`.
+/// Optional context-breakdown & redacted preview flags passed to `Slot::Protocol::inspect-inbound`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct InspectOptions {
+    pub(super) include_context: bool,
+    pub(super) include_preview: bool,
+}
+
+/// Delegate inbound reasoning effort, native `web_search`, routing features, and optional
+/// 8-part context breakdown / redacted prompt preview to the active `Slot::Protocol` plugin.
 pub(super) async fn inspect_inbound(
     s: &Shared,
     ctx: &CallContext,
@@ -43,11 +53,14 @@ pub(super) async fn inspect_inbound(
     url: &str,
     headers: &HeaderMap,
     body: &Bytes,
+    opts: InspectOptions,
 ) -> InboundInspection {
     let req_ctx = json!({
         "schema_version": 1,
         "protocol": protocol.as_str(),
         "from_protocol": protocol.as_str(),
+        "include_context": opts.include_context,
+        "include_preview": opts.include_preview,
     });
     let Ok(Some(out)) = s
         .protocol
@@ -80,10 +93,22 @@ pub(super) async fn inspect_inbound(
         .meta
         .get("routing_features")
         .and_then(|v| serde_json::from_value::<InboundRoutingFeatures>(v.clone()).ok());
+    let context_breakdown = out
+        .meta
+        .get("context_breakdown")
+        .filter(|v| !v.is_null())
+        .cloned();
+    let preview_sections = out
+        .meta
+        .get("preview_sections")
+        .filter(|v| !v.is_null())
+        .cloned();
     InboundInspection {
         reasoning_effort,
         web_search,
         routing_features,
+        context_breakdown,
+        preview_sections,
     }
 }
 

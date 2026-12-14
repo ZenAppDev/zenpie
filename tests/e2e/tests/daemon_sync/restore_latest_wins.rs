@@ -364,7 +364,10 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     .expect("json");
     assert_eq!(b_policies["policies"]["agent-claude"]["mode"], "merge");
     assert!(
-        pull_b.pending_sync_agents.iter().any(|a| a == "claude"),
+        pull_b
+            .pending_sync_agents
+            .iter()
+            .any(|a| a == "agent-claude"),
         "导入 agent-sync-policies.json 应标记 pending_sync_agents，实际 {:?}",
         pull_b.pending_sync_agents
     );

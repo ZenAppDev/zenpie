@@ -9,6 +9,7 @@
 
 mod middleware;
 mod observer;
+pub(crate) mod usage_plugin;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +17,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use axum::body::{Body as AxumBody, Bytes};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use futures_util::StreamExt;
@@ -44,13 +45,8 @@ pub(crate) const PROTECTED_HEADERS: &[&str] = &[
     federation_headers::AGENT,
 ];
 
-/// 不向中间件暴露的调用方敏感鉴权头。
-const SENSITIVE_REQUEST_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "x-goog-api-key",
-    "x-zenpie-admin-key",
-];
+/// 基础敏感鉴权头（协议专属鉴权头由 `CompiledProtocolTable::all_auth_headers` 动态叠加，不在此硬编码）。
+const SENSITIVE_REQUEST_HEADERS: &[&str] = &["authorization", "x-api-key", "x-zenpie-admin-key"];
 
 /// 响应回传给客户端时需剥离的逐跳头。
 pub(crate) const DROP_RESPONSE_HEADERS: &[&str] = &[
@@ -75,22 +71,93 @@ pub(crate) fn b64(v: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(v)
 }
 
+/// 零堆分配测量 `serde_json::Value` 序列化后的紧凑 JSON 字节数（替代 `serde_json::to_vec` 仅用于测长度）。
+pub(crate) fn json_byte_len(v: &Value) -> usize {
+    struct CountingWriter(usize);
+    impl std::io::Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut w = CountingWriter(0);
+    if serde_json::to_writer(&mut w, v).is_ok() {
+        w.0
+    } else {
+        usize::MAX
+    }
+}
+
+/// 统一将 Wasm 线缆格式头数组（`[{"name": ..., "value": "<b64>"}]`）解码为 `HeaderMap`（按谓词筛选保留头）。
+pub(crate) fn decode_wire_headers_where(
+    raw: Option<&Value>,
+    keep: impl Fn(&str) -> bool,
+) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    let Some(list) = raw.and_then(Value::as_array) else {
+        return out;
+    };
+    for h in list {
+        let (Some(name), Some(val_b64)) = (
+            h.get("name").and_then(Value::as_str),
+            h.get("value").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if !keep(name) {
+            continue;
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val_b64) else {
+            continue;
+        };
+        if let (Ok(n), Ok(v)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(&bytes),
+        ) {
+            out.append(n, v);
+        }
+    }
+    out
+}
+
+/// 统一将 Wasm 线缆格式头数组（`[{"name": ..., "value": "<b64>"}]`）解码为 `HeaderMap`，按 `drop_headers` 大小写不敏感过滤。
+pub(crate) fn decode_wire_headers_filtered(
+    raw: Option<&Value>,
+    drop_headers: &[&str],
+) -> HeaderMap {
+    decode_wire_headers_where(raw, |name| {
+        !drop_headers.iter().any(|d| d.eq_ignore_ascii_case(name))
+    })
+}
+
 fn is_protected_header(name: &str) -> bool {
     PROTECTED_HEADERS
         .iter()
         .any(|h| h.eq_ignore_ascii_case(name))
 }
 
-fn is_sensitive_request_header(name: &str) -> bool {
+pub(crate) fn is_sensitive_request_header(name: &str, extra_auth_headers: &[String]) -> bool {
     SENSITIVE_REQUEST_HEADERS
         .iter()
         .any(|h| h.eq_ignore_ascii_case(name))
+        || extra_auth_headers
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(name))
 }
 
-fn header_map_to_wire(headers: &HeaderMap, strip_sensitive: bool) -> Vec<Value> {
+pub(crate) fn header_map_to_wire(
+    headers: &HeaderMap,
+    strip_sensitive: bool,
+    extra_auth_headers: &[String],
+) -> Vec<Value> {
     headers
         .iter()
-        .filter(|(k, _)| !strip_sensitive || !is_sensitive_request_header(k.as_str()))
+        .filter(|(k, _)| {
+            !strip_sensitive || !is_sensitive_request_header(k.as_str(), extra_auth_headers)
+        })
         .map(|(k, v)| json!({"name": k.as_str(), "value": b64(v.as_bytes())}))
         .collect()
 }
@@ -145,10 +212,7 @@ fn check_protected_headers_unchanged(
 
 // ------------------------------------------------------------------ 强制宿主脱敏守门（10-middleware-and-observer.md）
 
-/// 对观察者事件文本执行强制凭据脱敏：
-/// 1) 抹除全部活跃 KeyPool 明文；
-/// 2) 抹除额外传入的敏感凭据明文；
-/// 3) 抹除常见密钥/令牌模式（`zpk_*`、`zpa_*`、`sk-*`、`Bearer *`）。
+/// 宿主侧强制脱敏（KeyPool 明文 + 额外传入密钥 + 常见静态凭据前缀 + URL 内联认证口令）。
 pub(crate) fn redact_observer_text(
     keypools: &HostKeyPools,
     extra_secrets: &[&str],
@@ -160,47 +224,120 @@ pub(crate) fn redact_observer_text(
             out = out.replace(*secret, "••••");
         }
     }
-    redact_token_patterns(&out)
+    let out = redact_static_secrets(&out);
+    redact_inline_url_credentials(&out)
+}
+
+/// 递归就地脱敏 JSON `Value` 中的所有字符串叶子（避免整棵树 `to_string` -> `from_str` 往返解析）。
+pub(crate) fn redact_value_in_place(
+    keypools: &HostKeyPools,
+    extra_secrets: &[&str],
+    val: &mut Value,
+) {
+    match val {
+        Value::String(s) => {
+            if !s.is_empty() {
+                let redacted = redact_observer_text(keypools, extra_secrets, s);
+                if redacted != *s {
+                    *s = redacted;
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                redact_value_in_place(keypools, extra_secrets, item);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                redact_value_in_place(keypools, extra_secrets, v);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn is_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
 }
 
-/// 纯 Rust 词法扫描脱敏 `zpk_*`、`zpa_*`、`sk-*`、`Bearer <token>`，零额外依赖。
-fn redact_token_patterns(input: &str) -> String {
+fn is_bearer_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b':' | b'-')
+}
+
+fn is_enc_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'.' | b'_' | b'-' | b':')
+}
+
+/// 统一零正则词法扫描脱敏：`Bearer <token>`、`enc:sync:v1:`、`enc:v1:`、
+/// `zpk_` / `zpa_` / `sk-` / `vela_ctrl_` / `ghp_` / `github_pat_` / `tvly-`。
+pub(crate) fn redact_static_secrets(input: &str) -> String {
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut out = String::with_capacity(len);
     let mut i = 0;
     while i < len {
-        // 匹配 "Bearer "（大小写不敏感；按字节切片比较，避免多字节 UTF-8 字符边界 panic）
-        if i + 7 < len && bytes[i..i + 7].eq_ignore_ascii_case(b"bearer ") {
-            let start = i + 7;
-            let mut end = start;
-            while end < len && is_token_char(bytes[end]) {
-                end += 1;
+        let prev_is_token = i > 0 && is_token_char(bytes[i - 1]);
+        if !prev_is_token {
+            // 1. 匹配 "Bearer "（大小写不敏感；按字节切片比较，避免多字节 UTF-8 边界 panic）
+            if i + 7 < len
+                && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+                && matches!(bytes[i + 6], b' ' | b'\t')
+            {
+                let mut start = i + 7;
+                while start < len && matches!(bytes[start], b' ' | b'\t') {
+                    start += 1;
+                }
+                let mut end = start;
+                while end < len && is_bearer_token_char(bytes[end]) {
+                    end += 1;
+                }
+                if end - start >= 4 {
+                    out.push_str(&input[i..start]);
+                    out.push_str("••••");
+                    i = end;
+                    continue;
+                }
             }
-            if end - start >= 4 {
-                out.push_str(&input[i..start]);
-                out.push_str("••••");
-                i = end;
-                continue;
+            let rest = &input[i..];
+            // 2. 匹配 enc:sync:v1: / enc:v1:
+            let enc_prefix_len = if rest.starts_with("enc:sync:v1:") {
+                Some("enc:sync:v1:".len())
+            } else if rest.starts_with("enc:v1:") {
+                Some("enc:v1:".len())
+            } else {
+                None
+            };
+            if let Some(plen) = enc_prefix_len {
+                let tok_start = i + plen;
+                let mut end = tok_start;
+                while end < len && is_enc_token_byte(bytes[end]) {
+                    end += 1;
+                }
+                if end - tok_start >= 4 {
+                    out.push_str("••••");
+                    i = end;
+                    continue;
+                }
             }
-        }
-        // 匹配 zpk_ / zpa_ / sk- / vela_ctrl_
-        let matched_prefix = if input[i..].starts_with("zpk_") || input[i..].starts_with("zpa_") {
-            Some(4)
-        } else if input[i..].starts_with("sk-") {
-            Some(3)
-        } else if input[i..].starts_with("vela_ctrl_") {
-            Some(10)
-        } else {
-            None
-        };
-        if let Some(plen) = matched_prefix {
-            let prev_is_token = i > 0 && is_token_char(bytes[i - 1]);
-            if !prev_is_token {
+            // 3. 匹配常见 API key / token 前缀
+            let matched_prefix = if rest.starts_with("github_pat_") {
+                Some(11)
+            } else if rest.starts_with("vela_ctrl_") {
+                Some(10)
+            } else if rest.starts_with("tvly-") {
+                Some(5)
+            } else if rest.starts_with("zpk_")
+                || rest.starts_with("zpa_")
+                || rest.starts_with("ghp_")
+            {
+                Some(4)
+            } else if rest.starts_with("sk-") {
+                Some(3)
+            } else {
+                None
+            };
+            if let Some(plen) = matched_prefix {
                 let mut end = i + plen;
                 while end < len && is_token_char(bytes[end]) {
                     end += 1;
@@ -217,6 +354,28 @@ fn redact_token_patterns(input: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// 遮盖文本中 URL 内联认证口令（`scheme://user:pass@host`）。
+pub(crate) fn redact_inline_url_credentials(text: &str) -> String {
+    if !(text.contains("://") && text.contains('@')) {
+        return text.to_string();
+    }
+    text.split_whitespace()
+        .map(|token| {
+            if token.contains("://") && token.contains('@') {
+                let trimmed = token.trim_matches(|c: char| {
+                    matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';')
+                });
+                let redacted = zenpie_x::proxy::redact_proxy_url(trimmed);
+                if redacted != trimmed {
+                    return token.replacen(trimmed, &redacted, 1);
+                }
+            }
+            token.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // ------------------------------------------------------------------ 管线请求与响应载体
@@ -242,9 +401,30 @@ pub(crate) struct PipelineResponse {
 }
 
 impl PipelineResponse {
-    /// 从普通 JSON / 字节响应构造（`Body::Bytes` 形态）。
-    pub(crate) fn from_axum(resp: Response) -> Self {
+    /// 从 axum `Response` 构造管线响应：已知小体积（`<= 4 MiB`）直接零任务缓冲为 `Body::Bytes`，大/未知体积再走通道流。
+    pub(crate) async fn from_axum(resp: Response) -> Self {
+        use axum::body::HttpBody as _;
+        const FAST_BUFFER_LIMIT: usize = 4 * 1024 * 1024;
         let (parts, axum_body) = resp.into_parts();
+        if let Some(exact) = axum_body.size_hint().exact()
+            && exact <= FAST_BUFFER_LIMIT as u64
+        {
+            let body = if exact == 0 {
+                Body::empty()
+            } else {
+                match axum::body::to_bytes(axum_body, FAST_BUFFER_LIMIT).await {
+                    Ok(bytes) => Body::from_bytes(bytes),
+                    Err(_) => Body::empty(),
+                }
+            };
+            return Self {
+                status: parts.status,
+                headers: parts.headers,
+                body,
+                hold: Vec::new(),
+                leases: Vec::new(),
+            };
+        }
         let (tx, body) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
         let mut stream = axum_body.into_data_stream();
         tokio::spawn(async move {
@@ -323,6 +503,8 @@ impl PipelineResponse {
 pub(crate) struct MiddlewareContext {
     pub(crate) request_id: String,
     pub(crate) surface: PipelineSurface,
+    pub(crate) protocol: Option<String>,
+    pub(crate) model_in_path: bool,
     pub(crate) agent_id: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) target_zone: Option<String>,
@@ -337,6 +519,7 @@ impl MiddlewareContext {
             "schema_version": 1,
             "request_id": self.request_id,
             "surface": self.surface.as_str(),
+            "protocol": self.protocol,
             "agent_id": self.agent_id,
             "model": self.model,
             "target_zone": self.target_zone,

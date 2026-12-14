@@ -185,27 +185,43 @@ fn commit_prepared_upsert_and_delete_encrypt_rotate_check_freshness_and_clean_po
 }
 
 #[test]
-fn loopback_http_policy_rejects_private_ips_localhost_and_loopback_https() {
-    assert!(validate_mcp_url("http://127.0.0.1:17321/mcp", false).is_ok());
-    assert!(validate_mcp_url("http://[::1]:17321/mcp", false).is_ok());
-    assert!(validate_mcp_url("https://mcp.example.com/mcp", false).is_ok());
-    for bad in [
+fn mcp_url_policy_allows_http_intranet_localhost_and_rejects_dangerous_targets() {
+    for ok in [
+        "http://127.0.0.1:17321/mcp",
+        "http://[::1]:17321/mcp",
+        "https://127.0.0.1:17321/mcp",
+        "https://[::1]:17321/mcp",
+        "http://localhost:17321/mcp",
+        "http://api.localhost:17321/mcp",
+        "http://mcp.corp.internal:8080/mcp",
         "http://192.168.1.2/mcp",
         "http://10.0.0.1/mcp",
         "http://172.16.0.1/mcp",
+        "http://100.64.0.5:8080/mcp",
+        "http://[fd12:3456::1]:8080/mcp",
+        "https://mcp.example.com/mcp",
+        "http://mcp.example.com/mcp",
+    ] {
+        assert!(
+            validate_mcp_url(ok, false).is_ok(),
+            "合法 HTTP/HTTPS 内网/回环/公网 MCP 地址应放行：{ok}"
+        );
+    }
+    for bad in [
         "http://169.254.169.254/latest/meta-data",
         "http://[::ffff:169.254.169.254]/mcp",
-        "http://[::ffff:127.0.0.1]:17321/mcp",
         "http://0.0.0.0:17321/mcp",
+        "http://224.0.0.1/mcp",
         "http://[fe80::1]:17321/mcp",
-        "http://localhost:17321/mcp",
-        "http://api.localhost:17321/mcp",
-        "https://127.0.0.1:17321/mcp",
-        "https://[::1]:17321/mcp",
+        "http://[ff02::1]:17321/mcp",
+        "http://user:pass@mcp.corp.internal/mcp",
+        "http://mcp.corp.internal/mcp#frag",
+        "http://mcp.corp.internal/{token}",
+        "ftp://mcp.corp.internal/mcp",
     ] {
         assert!(
             validate_mcp_url(bad, false).is_err(),
-            "非回环 IP 明文 HTTP 或回环 HTTPS 必须拒绝：{bad}"
+            "危险不可路由地址、内联凭据、占位符与非法协议必须拒绝：{bad}"
         );
     }
 }

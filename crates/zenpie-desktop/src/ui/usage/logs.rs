@@ -1,12 +1,17 @@
 //! `PageId::Logs` (`日志与调试`) workspace view: live stream & local rolling log file browser
 //! with fixed timestamp / level badge / source column widths and local-timezone timestamps.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{LogEntry, LogFileInfo};
 
 use super::format_unix_secs_short;
-use super::log_parser::{ParsedLogLevel, format_log_ts_hms, parse_and_filter_log_tail};
+use super::log_parser::{
+    ParsedLogLevel, ParsedLogLine, format_log_ts_hms, parse_and_filter_log_tail,
+};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
@@ -28,9 +33,33 @@ struct LogsWorkspaceState {
     log_tail_content: String,
     log_tail_loading: bool,
     copied_tail: bool,
+    cached_tail_key: Option<(u64, usize, usize, String)>,
+    cached_tail_lines: Vec<ParsedLogLine>,
 }
 
 impl LogsWorkspaceState {
+    fn parsed_tail_lines(&mut self, level_filter: usize) -> &[ParsedLogLine] {
+        let mut hasher = DefaultHasher::new();
+        self.log_tail_content.hash(&mut hasher);
+        let content_hash = hasher.finish();
+        let content_len = self.log_tail_content.len();
+        let needs_reparse = match &self.cached_tail_key {
+            Some((h, len, lvl, q)) => {
+                *h != content_hash
+                    || *len != content_len
+                    || *lvl != level_filter
+                    || q != &self.search
+            }
+            None => true,
+        };
+        if needs_reparse {
+            self.cached_tail_lines =
+                parse_and_filter_log_tail(&self.log_tail_content, level_filter, &self.search);
+            self.cached_tail_key =
+                Some((content_hash, content_len, level_filter, self.search.clone()));
+        }
+        &self.cached_tail_lines
+    }
     fn sync_from_live(
         &mut self,
         live_selected: Option<&str>,
@@ -338,8 +367,8 @@ fn render_file_browser(
     actions: &mut Vec<LogsAction>,
 ) {
     let hover_bg = state_layer_hover(p, false);
-    let visible_lines =
-        parse_and_filter_log_tail(&state.log_tail_content, level_filter, &state.search);
+    let _ = state.parsed_tail_lines(level_filter);
+    let visible_lines = state.cached_tail_lines.clone();
 
     ui.row().fill().gap(12.0).children(|ui| {
         // Left file list pane (272px fixed width)

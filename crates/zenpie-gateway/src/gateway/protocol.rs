@@ -18,25 +18,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arc_swap::ArcSwapOption;
 use axum::body::Bytes;
-use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use axum::http::HeaderMap;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use zenpie_api::{
-    PluginState, ProtocolCapabilities, ProtocolConfig, ProtocolEndpointSpec, ProtocolLossyMode,
-    ProtocolPair, ProtocolStatus, protocol_headers,
+    PluginState, ProtocolCapabilities, ProtocolEndpointSpec, ProtocolPair, ProtocolStatus,
 };
-use zenpie_core::config::ProtocolConfigRecord;
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, ExclusiveLease};
 use zenpie_host::wasm::{Body, CallOutput, unwrap_result};
 
 pub(crate) use self::table::{
-    EndpointLookup, ErrorStyle, InboundProtocol, PathModelTarget, advertised_endpoints,
-    lookup_endpoint, merge_endpoint_specs, normalize_endpoint_spec, sanitize_query_api_key,
-    validate_path_model,
+    CompiledProtocolTable, EndpointLookup, ErrorStyle, InboundProtocol, PathModelTarget,
+    attach_warning_header, config_from_api, config_to_api, normalize_endpoint_spec,
+    sanitize_query_api_key, sanitize_warnings, validate_path_model,
 };
+#[cfg(test)]
+pub(crate) use self::table::{lookup_endpoint, merge_endpoint_specs};
 use self::telemetry_spec::parse_telemetry_specs;
+#[cfg(test)]
+pub(crate) use self::telemetry_spec::parse_telemetry_specs as parse_telemetry_specs_for_test;
 pub(crate) use self::telemetry_spec::{
     InputNormalization, JsonMatchRule, MergeMode, TelemetrySpec, TokenExpr, ToolCallRule,
     WebSearchRule,
@@ -47,12 +50,6 @@ use super::{Shared, lock};
 const CAPS_BUDGET: Duration = Duration::from_secs(10);
 /// `translate-request-outcome.meta` 上限（64 KiB，12-protocol-translation.md）。
 const MAX_META_BYTES: usize = 64 * 1024;
-/// 单次转换最多保留的警告条数（12-protocol-translation.md）。
-const MAX_WARNINGS: usize = 32;
-/// 单条警告最大字节数（12-protocol-translation.md）。
-const MAX_WARNING_BYTES: usize = 256;
-/// `X-Zenpie-Translation-Warnings` 响应头长度上限（1 KiB，12-protocol-translation.md）。
-const MAX_WARNING_HEADER_BYTES: usize = 1024;
 
 /// 规范化协议名称：统一复用 [`zenpie_x::protocol::normalize_protocol`]（大小写不敏感，去除首尾空白）。
 pub(crate) use zenpie_x::protocol::normalize_protocol;
@@ -70,11 +67,18 @@ struct CachedCapabilities {
     telemetry_specs: BTreeMap<String, Arc<TelemetrySpec>>,
 }
 
+#[derive(Debug, Clone)]
+struct ProviderDeclaredMeta {
+    endpoints: Vec<ProtocolEndpointSpec>,
+    quota_exhausted_markers: Vec<String>,
+}
+
 /// 独占 `protocol` 槽位管理器（纯插件化：无内置 `protocol_codec` 兜底）。
 #[derive(Debug, Default)]
 pub(crate) struct ProtocolManager {
     cache: Mutex<Option<CachedCapabilities>>,
-    provider_endpoints: Mutex<Option<Vec<ProtocolEndpointSpec>>>,
+    provider_meta: Mutex<Option<ProviderDeclaredMeta>>,
+    compiled: ArcSwapOption<CompiledProtocolTable>,
     translations_ok: AtomicU64,
     translations_failed: AtomicU64,
 }
@@ -135,92 +139,6 @@ pub(crate) struct ControlRequestInput<'a> {
 pub(crate) struct ControlRequestOutput {
     pub(crate) body: Bytes,
     pub(crate) meta: Value,
-}
-
-fn sanitize_warnings(raw: Option<&Value>) -> Vec<String> {
-    let Some(arr) = raw.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in arr.iter().take(MAX_WARNINGS) {
-        let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let clipped = if s.len() > MAX_WARNING_BYTES {
-            let mut end = MAX_WARNING_BYTES;
-            while end > 0 && !s.is_char_boundary(end) {
-                end -= 1;
-            }
-            &s[..end]
-        } else {
-            s
-        };
-        if !out.iter().any(|existing| existing == clipped) {
-            out.push(clipped.to_string());
-        }
-    }
-    out
-}
-
-/// 把转换警告列表编码为 `X-Zenpie-Translation-Warnings` 响应头值（上限 1 KiB）。
-pub(crate) fn format_warning_header(warnings: &[String]) -> Option<HeaderValue> {
-    if warnings.is_empty() {
-        return None;
-    }
-    let mut joined = String::new();
-    for w in warnings {
-        let clean: String = w
-            .chars()
-            .filter(|c| c.is_ascii_graphic() && *c != ',')
-            .collect();
-        if clean.is_empty() {
-            continue;
-        }
-        let needed = if joined.is_empty() {
-            clean.len()
-        } else {
-            joined.len() + 1 + clean.len()
-        };
-        if needed > MAX_WARNING_HEADER_BYTES {
-            break;
-        }
-        if !joined.is_empty() {
-            joined.push(',');
-        }
-        joined.push_str(&clean);
-    }
-    if joined.is_empty() {
-        return None;
-    }
-    HeaderValue::from_str(&joined).ok()
-}
-
-pub(crate) fn attach_warning_header(headers: &mut HeaderMap, warnings: &[String], expose: bool) {
-    if !expose {
-        return;
-    }
-    if let Some(val) = format_warning_header(warnings) {
-        headers.insert(
-            HeaderName::from_static(protocol_headers::TRANSLATION_WARNINGS),
-            val,
-        );
-    }
-}
-
-pub(crate) fn config_to_api(rec: &ProtocolConfigRecord) -> ProtocolConfig {
-    ProtocolConfig {
-        lossy_mode: ProtocolLossyMode::parse(&rec.lossy_mode).unwrap_or_default(),
-        expose_warning_header: rec.expose_warning_header,
-        max_instances: rec.max_instances,
-    }
-}
-
-pub(crate) fn config_from_api(cfg: &ProtocolConfig) -> ProtocolConfigRecord {
-    ProtocolConfigRecord {
-        lossy_mode: cfg.lossy_mode.as_str().to_string(),
-        expose_warning_header: cfg.expose_warning_header,
-        max_instances: cfg.max_instances,
-    }
 }
 
 fn normalize_capabilities(mut caps: ProtocolCapabilities) -> ProtocolCapabilities {
@@ -316,17 +234,24 @@ impl ProtocolManager {
     /// 清空能力与端点缓存（插件停用/重载时主动调用，代数变化本身也会自动失效）。
     pub(crate) fn invalidate_cache(&self) {
         *lock(&self.cache) = None;
-        *lock(&self.provider_endpoints) = None;
+        *lock(&self.provider_meta) = None;
+        self.compiled.store(None);
     }
 
-    /// 清空已缓存的供应商动态端点描述。
+    /// 清空已缓存的供应商动态端点与配额短语描述。
     pub(crate) fn invalidate_provider_endpoints(&self) {
-        *lock(&self.provider_endpoints) = None;
+        *lock(&self.provider_meta) = None;
+        self.compiled.store(None);
     }
 
-    /// 收集活跃 `Slot::Provider` 插件显式声明的自定义入站端点（经磁盘元数据缓存，零强制唤醒休眠插件）。
-    async fn provider_declared_endpoints(&self, s: &Shared) -> Vec<ProtocolEndpointSpec> {
-        if let Some(cached) = lock(&self.provider_endpoints).as_ref() {
+    /// 同步无锁读取已编译的协议表（若尚未编译返回 `None`，热路径零锁零分配）。
+    pub(crate) fn cached_table(&self) -> Option<Arc<CompiledProtocolTable>> {
+        self.compiled.load_full()
+    }
+
+    /// 收集活跃 `Slot::Provider` 插件显式声明的自定义入站端点与 429 配额耗尽短语（经磁盘元数据缓存，零唤醒休眠插件）。
+    async fn provider_declared_meta(&self, s: &Shared) -> ProviderDeclaredMeta {
+        if let Some(cached) = lock(&self.provider_meta).as_ref() {
             return cached.clone();
         }
         let provider_ids: Vec<String> = s
@@ -338,7 +263,8 @@ impl ProtocolManager {
             })
             .map(|info| info.id)
             .collect();
-        let mut specs = Vec::new();
+        let mut endpoints = Vec::new();
+        let mut quota_exhausted_markers = Vec::new();
         for plugin_id in provider_ids {
             let Ok(Value::Array(items)) = s
                 .loader
@@ -359,35 +285,56 @@ impl ProtocolManager {
                         if let Ok(parsed) =
                             serde_json::from_value::<ProtocolEndpointSpec>(ep.clone())
                         {
-                            specs.push(normalize_endpoint_spec(parsed));
+                            endpoints.push(normalize_endpoint_spec(parsed));
+                        }
+                    }
+                }
+                if let Some(arr) = item
+                    .get("quota_exhausted_markers")
+                    .and_then(Value::as_array)
+                {
+                    for m in arr.iter().filter_map(Value::as_str) {
+                        let trimmed = m.trim().to_ascii_lowercase();
+                        if !trimmed.is_empty() && !quota_exhausted_markers.contains(&trimmed) {
+                            quota_exhausted_markers.push(trimmed);
                         }
                     }
                 }
             }
         }
-        *lock(&self.provider_endpoints) = Some(specs.clone());
-        specs
+        let meta = ProviderDeclaredMeta {
+            endpoints,
+            quota_exhausted_markers,
+        };
+        *lock(&self.provider_meta) = Some(meta.clone());
+        meta
     }
 
-    /// 解析当前生效的动态端点表与可跨协议转换的协议 ID 集合。
-    pub(crate) async fn active_endpoint_specs(
-        &self,
-        s: &Shared,
-    ) -> (Vec<ProtocolEndpointSpec>, Vec<String>) {
-        let caps = self.capabilities(s).await.map(|(_, _, c)| c);
-        let proto_specs = caps.as_ref().map(|c| c.endpoints.as_slice()).unwrap_or(&[]);
-        let translatable_ids = caps
-            .as_ref()
-            .map(|c| c.protocols.clone())
-            .unwrap_or_default();
-        let prov_specs = self.provider_declared_endpoints(s).await;
-        (
-            merge_endpoint_specs(proto_specs, &prov_specs),
-            translatable_ids,
-        )
+    /// 读取（必要时按当前激活插件代编译并缓存）不可变 [`CompiledProtocolTable`]。
+    pub(crate) async fn compiled_table(&self, s: &Shared) -> Arc<CompiledProtocolTable> {
+        let active = s.bus.active(Slot::Protocol);
+        let active_id = active.as_ref().map(|a| a.plugin_id.as_str());
+        let active_gen = active.as_ref().map(|a| a.generation);
+        if let Some(table) = self.compiled.load_full()
+            && table.protocol_plugin_id.as_deref() == active_id
+            && table.protocol_generation == active_gen
+        {
+            return table;
+        }
+        let cap_entry = self.capabilities_entry(s).await;
+        let prov_meta = self.provider_declared_meta(s).await;
+        let table = Arc::new(CompiledProtocolTable::build(
+            cap_entry.as_ref().map(|e| e.plugin_id.clone()),
+            cap_entry.as_ref().map(|e| e.generation),
+            cap_entry.as_ref().map(|e| &e.caps),
+            &prov_meta.endpoints,
+            &prov_meta.quota_exhausted_markers,
+        ));
+        self.compiled.store(Some(Arc::clone(&table)));
+        table
     }
 
-    /// 按动态协议路由表解析入站请求 `(method, path, raw_query)`。
+    /// 按动态协议路由表解析入站请求 `(method, path, raw_query)`（稳态下零锁零重编译）。
     pub(crate) async fn resolve_inbound_endpoint(
         &self,
         s: &Shared,
@@ -395,14 +342,35 @@ impl ProtocolManager {
         path: &str,
         raw_query: Option<&str>,
     ) -> EndpointLookup {
-        let (specs, translatable_ids) = self.active_endpoint_specs(s).await;
-        lookup_endpoint(&specs, &translatable_ids, method, path, raw_query)
+        let table = self.compiled_table(s).await;
+        table.lookup(method, path, raw_query)
     }
 
     /// 返回 `GET /` 对外宣称的动态推理端点清单。
     pub(crate) async fn advertised_endpoints(&self, s: &Shared) -> Vec<String> {
-        let (specs, _) = self.active_endpoint_specs(s).await;
-        advertised_endpoints(&specs)
+        self.compiled_table(s).await.advertised.clone()
+    }
+
+    /// 通过 `Slot::Protocol` 的 `format-models-catalog` 控制操作格式化非 OpenAI 协议的模型目录响应。
+    pub(crate) async fn format_models_catalog(
+        &self,
+        s: &Shared,
+        protocol: &str,
+        model_ids: &[String],
+    ) -> Option<Value> {
+        let items: Vec<Value> = model_ids.iter().map(|id| json!({ "id": id })).collect();
+        let body = Bytes::from(serde_json::to_vec(&json!({ "models": items })).ok()?);
+        let bytes = self
+            .call_response_control_op(
+                s,
+                &CallContext::host().with_budget(CAPS_BUDGET),
+                "format-models-catalog",
+                json!({ "protocol": protocol }),
+                body,
+            )
+            .await
+            .ok()??;
+        serde_json::from_slice::<Value>(&bytes).ok()
     }
 
     /// 读取（必要时按当前代刷新）已激活独占 `protocol` 插件的缓存能力项。
@@ -566,7 +534,7 @@ impl ProtocolManager {
             url.to_string()
         };
         if let Some(plugin) = lease.wasm_plugin() {
-            let out = plugin
+            let mut out = plugin
                 .call_with_bodies(
                     ctx,
                     "protocol",
@@ -591,7 +559,7 @@ impl ProtocolManager {
                     self.translations_failed.fetch_add(1, Ordering::Relaxed);
                     TranslationError::Failed(e.to_string())
                 })?;
-            let outcome = unwrap_result(out.value.clone().unwrap_or(Value::Null)).map_err(|e| {
+            let outcome = unwrap_result(out.value.take().unwrap_or(Value::Null)).map_err(|e| {
                 if e.code == ErrorCode::InvalidInput {
                     TranslationError::Rejected(e.message)
                 } else {
@@ -622,7 +590,7 @@ impl ProtocolManager {
             };
             let meta = outcome.get("meta").filter(|v| !v.is_null()).cloned();
             if let Some(m) = &meta
-                && serde_json::to_vec(m).map_or(0, |b| b.len()) > MAX_META_BYTES
+                && super::pipeline::json_byte_len(m) > MAX_META_BYTES
             {
                 self.translations_failed.fetch_add(1, Ordering::Relaxed);
                 return Err(TranslationError::Failed(format!(
@@ -720,7 +688,7 @@ impl ProtocolManager {
         } = input;
         let lease = lease.0;
         if let Some(plugin) = lease.wasm_plugin() {
-            let out = plugin
+            let mut out = plugin
                 .call_with_bodies(
                     ctx,
                     "protocol",
@@ -743,7 +711,7 @@ impl ProtocolManager {
                     self.translations_failed.fetch_add(1, Ordering::Relaxed);
                     TranslationError::Failed(e.to_string())
                 })?;
-            let outcome = unwrap_result(out.value.clone().unwrap_or(Value::Null)).map_err(|e| {
+            let outcome = unwrap_result(out.value.take().unwrap_or(Value::Null)).map_err(|e| {
                 self.translations_failed.fetch_add(1, Ordering::Relaxed);
                 TranslationError::Failed(e.message)
             })?;
@@ -850,7 +818,7 @@ impl ProtocolManager {
             url.to_string()
         };
         if let Some(plugin) = lease.wasm_plugin() {
-            let out = match plugin
+            let mut out = match plugin
                 .call_with_bodies(
                     ctx,
                     "protocol",
@@ -875,7 +843,7 @@ impl ProtocolManager {
                 Ok(o) => o,
                 Err(e) => return Err(TranslationError::Failed(e.to_string())),
             };
-            let outcome = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
+            let outcome = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
                 Ok(v) => v,
                 Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),
                 Err(e) => return Err(TranslationError::Failed(e.message)),
@@ -952,7 +920,7 @@ impl ProtocolManager {
             Err(_) => return Ok(None),
         };
         if let Some(plugin) = lease.wasm_plugin() {
-            let out = match plugin
+            let mut out = match plugin
                 .call_with_bodies(
                     ctx,
                     "protocol",
@@ -975,7 +943,7 @@ impl ProtocolManager {
                 Ok(o) => o,
                 Err(e) => return Err(TranslationError::Failed(e.to_string())),
             };
-            let outcome = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
+            let outcome = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
                 Ok(v) => v,
                 Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),
                 Err(e) => return Err(TranslationError::Failed(e.message)),
@@ -1049,28 +1017,5 @@ impl ProtocolManager {
 }
 
 fn decode_wire_response_headers(raw: Option<&Value>, drop_headers: &[&str]) -> HeaderMap {
-    let mut out_headers = HeaderMap::new();
-    if let Some(list) = raw.and_then(Value::as_array) {
-        for h in list {
-            let (Some(name), Some(val_b64)) = (
-                h.get("name").and_then(Value::as_str),
-                h.get("value").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            if drop_headers.iter().any(|d| d.eq_ignore_ascii_case(name)) {
-                continue;
-            }
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val_b64) else {
-                continue;
-            };
-            if let (Ok(n), Ok(v)) = (
-                HeaderName::from_bytes(name.as_bytes()),
-                HeaderValue::from_bytes(&bytes),
-            ) {
-                out_headers.append(n, v);
-            }
-        }
-    }
-    out_headers
+    super::pipeline::decode_wire_headers_filtered(raw, drop_headers)
 }

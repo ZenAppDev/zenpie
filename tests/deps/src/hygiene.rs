@@ -173,7 +173,7 @@ pub fn strip_rust_comments_and_strings(src: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-fn detect_raw_string_start(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+pub(crate) fn detect_raw_string_start(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
     let len = bytes.len();
     let r_pos = if bytes[start] == b'r' {
         start
@@ -201,7 +201,7 @@ fn detect_raw_string_start(bytes: &[u8], start: usize) -> Option<(usize, usize)>
     }
 }
 
-fn has_n_hashes(bytes: &[u8], pos: usize, hashes: usize) -> bool {
+pub(crate) fn has_n_hashes(bytes: &[u8], pos: usize, hashes: usize) -> bool {
     pos + hashes <= bytes.len() && bytes[pos..pos + hashes].iter().all(|b| *b == b'#')
 }
 

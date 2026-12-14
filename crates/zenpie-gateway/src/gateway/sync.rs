@@ -216,60 +216,61 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
     let sync_plugin_id = backend.as_ref().map(|b| b.plugin_id.clone());
     let sync_plugin_name = backend.as_ref().map(|b| b.label.clone());
 
-    let (local_ahead, remote_ahead, converged, conflicts) = if cfg.enabled {
-        let remote_full = match (backend.as_ref(), state.last_remote_commit.as_deref()) {
-            (Some(b), Some(c)) => plugin_transport::read_tree(s, b, &cfg, None, c, true)
-                .await
-                .unwrap_or_default(),
-            _ => BTreeMap::new(),
+    let (local_ahead, remote_ahead, converged, conflicts) =
+        if cfg.enabled && backend.as_ref().is_some_and(|b| b.plan_merge) {
+            let remote_full = match (backend.as_ref(), state.last_remote_commit.as_deref()) {
+                (Some(b), Some(c)) => plugin_transport::read_tree(s, b, &cfg, None, c, true)
+                    .await
+                    .unwrap_or_default(),
+                _ => BTreeMap::new(),
+            };
+            let include_local = has_local_domain_data(s, &cfg)
+                || remote_has_enabled_local_domain(&remote_full, &cfg);
+            let existing_secrets = parse_remote_secrets(&remote_full).ok().flatten();
+            let local_files = build_local_tree(
+                s,
+                &cfg,
+                key.as_ref(),
+                existing_secrets.as_ref(),
+                include_local,
+                &state.pending_agent_active,
+            )
+            .unwrap_or_default();
+            let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
+            let eff_base = effective_base_hashes(&state, &local_files, sync_plugin_id.as_deref());
+            let (plan, _) = plugin_transport::plan_merge(
+                s,
+                backend.as_ref(),
+                plugin_transport::MergeInputs {
+                    base_hashes: &eff_base,
+                    local_files: &local_files,
+                    remote_files: &remote_scoped,
+                    resolutions: &state.resolutions,
+                    policy: CoreSyncConflictPolicy::Manual,
+                    local_updated_at: &state.local_file_updated_at,
+                    remote_manifest: None,
+                },
+            )
+            .await?;
+            let conflicts = plan.conflicts.iter().map(conflict_to_api).collect();
+            (
+                plan.local_ahead,
+                plan.remote_ahead,
+                plan.converged,
+                conflicts,
+            )
+        } else {
+            (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                state
+                    .pending_conflicts
+                    .iter()
+                    .map(conflict_to_api)
+                    .collect(),
+            )
         };
-        let include_local =
-            has_local_domain_data(s, &cfg) || remote_has_enabled_local_domain(&remote_full, &cfg);
-        let existing_secrets = parse_remote_secrets(&remote_full).ok().flatten();
-        let local_files = build_local_tree(
-            s,
-            &cfg,
-            key.as_ref(),
-            existing_secrets.as_ref(),
-            include_local,
-            &state.pending_agent_active,
-        )
-        .unwrap_or_default();
-        let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
-        let eff_base = effective_base_hashes(&state, &local_files, sync_plugin_id.as_deref());
-        let (plan, _) = plugin_transport::plan_merge(
-            s,
-            backend.as_ref(),
-            plugin_transport::MergeInputs {
-                base_hashes: &eff_base,
-                local_files: &local_files,
-                remote_files: &remote_scoped,
-                resolutions: &state.resolutions,
-                policy: CoreSyncConflictPolicy::Manual,
-                local_updated_at: &state.local_file_updated_at,
-                remote_manifest: None,
-            },
-        )
-        .await?;
-        let conflicts = plan.conflicts.iter().map(conflict_to_api).collect();
-        (
-            plan.local_ahead,
-            plan.remote_ahead,
-            plan.converged,
-            conflicts,
-        )
-    } else {
-        (
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            state
-                .pending_conflicts
-                .iter()
-                .map(conflict_to_api)
-                .collect(),
-        )
-    };
 
     Ok(SyncStatus {
         enabled: cfg.enabled,

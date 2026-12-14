@@ -1,33 +1,50 @@
-//! 设置 -> 网络与代理（跟随系统代理 / 自定义代理 / 直连网络、连通性测试与 `network_config_seq` 确认保存）。
+//! 设置 -> 网络与代理（全局默认策略、命名多代理网关表、按功能/供应商/AI 工具分流、单行测速与 `network_config_seq` 确认保存）。
+
+use std::collections::BTreeMap;
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{NetworkConfigDto, NetworkTestResultDto};
-
-use super::{
-    DEFAULT_PROXY_TEST_URL, friendly_proxy_source, network_index_to_mode, network_mode_to_index,
+use zenpie_api::{
+    NetworkConfigDto, NetworkScopeRoutesDto, NetworkTestResultDto, ProxyProfileDto, ProxyTargetDto,
 };
+
+use super::network_routing::{
+    ProxyTableActions, render_proxy_gateways_card, render_proxy_target_pills,
+    render_scope_and_entity_routing_card,
+};
+use super::{DEFAULT_PROXY_TEST_URL, friendly_proxy_source};
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c_alpha, hairline_h, label, mono_text, padded_page, page_header_bar, scroll_column,
-    section_heading, segmented_control, tonal_section,
+    section_heading, tonal_section,
 };
 use crate::ui::state::LiveMatrix;
 
 const NETWORK_LOCAL_STATE_KEY: &str = "settings-network-page-state";
+
+struct PendingNetworkTest {
+    config: NetworkConfigDto,
+    test_url: Option<String>,
+    target: Option<ProxyTargetDto>,
+    proxy_url: Option<String>,
+}
 
 /// 持久化于 CPUI `local_mut` 中的网络代理草稿与确认序列状态。
 #[derive(Debug, Default)]
 pub(super) struct NetworkPageState {
     pub(super) initialized: bool,
     pub(super) saved_config: NetworkConfigDto,
-    pub(super) mode_idx: usize,
-    pub(super) http_proxy: String,
-    pub(super) https_proxy: String,
-    pub(super) all_proxy: String,
+    pub(super) default_target: ProxyTargetDto,
+    pub(super) proxies: Vec<ProxyProfileDto>,
+    pub(super) scopes: NetworkScopeRoutesDto,
+    pub(super) provider_routes: BTreeMap<String, ProxyTargetDto>,
+    pub(super) agent_routes: BTreeMap<String, ProxyTargetDto>,
     pub(super) no_proxy: String,
+    pub(super) new_proxy_name: String,
+    pub(super) new_proxy_url: String,
+    pub(super) new_proxy_no_proxy: String,
     pub(super) test_url: String,
     pub(super) dirty: bool,
     pub(super) seen_config_seq: u64,
@@ -42,8 +59,7 @@ impl NetworkPageState {
         if !self.initialized {
             self.initialized = true;
             self.saved_config = live.network_config.clone();
-            self.mode_idx = network_mode_to_index(&live.network_config.mode);
-            self.load_proxy_fields_from_saved();
+            self.load_fields_from_saved();
             self.test_url = DEFAULT_PROXY_TEST_URL.to_string();
             self.dirty = false;
             self.seen_config_seq = live.network_config_seq;
@@ -64,34 +80,37 @@ impl NetworkPageState {
             self.dirty = false;
             if self.saved_config != live.network_config {
                 self.saved_config = live.network_config.clone();
-                self.mode_idx = network_mode_to_index(&self.saved_config.mode);
-                self.load_proxy_fields_from_saved();
+                self.load_fields_from_saved();
             }
         } else if !self.dirty && self.saved_config != live.network_config {
             self.saved_config = live.network_config.clone();
-            self.mode_idx = network_mode_to_index(&self.saved_config.mode);
-            // 保留已输入的测试 URL，仅刷新代理表单字段。
-            self.load_proxy_fields_from_saved();
+            self.load_fields_from_saved();
         } else if self.saved_config.effective_source != live.network_config.effective_source
             || self.saved_config.effective_proxy != live.network_config.effective_proxy
         {
-            // 编辑过程中始终保持只读「当前生效」摘要最新。
             self.saved_config.effective_source = live.network_config.effective_source.clone();
             self.saved_config.effective_proxy = live.network_config.effective_proxy.clone();
         }
         self.seen_config_seq = live.network_config_seq;
     }
 
-    pub(super) fn load_proxy_fields_from_saved(&mut self) {
-        self.http_proxy = self.saved_config.http_proxy.clone().unwrap_or_default();
-        self.https_proxy = self.saved_config.https_proxy.clone().unwrap_or_default();
-        self.all_proxy = self.saved_config.all_proxy.clone().unwrap_or_default();
+    pub(super) fn load_fields_from_saved(&mut self) {
+        self.default_target = match &self.saved_config.default_target {
+            ProxyTargetDto::Inherit => ProxyTargetDto::System,
+            explicit => explicit.clone(),
+        };
+        self.proxies = self.saved_config.proxies.clone();
+        self.scopes = self.saved_config.scopes.clone();
+        self.provider_routes = self.saved_config.provider_routes.clone();
+        self.agent_routes = self.saved_config.agent_routes.clone();
         self.no_proxy = self.saved_config.no_proxy.clone();
     }
 
     pub(super) fn reset_to_saved(&mut self) {
-        self.mode_idx = network_mode_to_index(&self.saved_config.mode);
-        self.load_proxy_fields_from_saved();
+        self.load_fields_from_saved();
+        self.new_proxy_name.clear();
+        self.new_proxy_url.clear();
+        self.new_proxy_no_proxy.clear();
         self.dirty = false;
         self.save_requested_at_seq = None;
     }
@@ -106,16 +125,18 @@ impl NetworkPageState {
     }
 
     pub(super) fn build_draft_config(&self) -> NetworkConfigDto {
-        let opt_val = |raw: &str| -> Option<String> {
-            let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        let default_target = match &self.default_target {
+            ProxyTargetDto::Inherit => ProxyTargetDto::System,
+            explicit => explicit.clone(),
         };
         NetworkConfigDto {
-            mode: network_index_to_mode(self.mode_idx).to_string(),
-            http_proxy: opt_val(&self.http_proxy),
-            https_proxy: opt_val(&self.https_proxy),
-            all_proxy: opt_val(&self.all_proxy),
+            default_target,
+            proxies: self.proxies.clone(),
             no_proxy: self.no_proxy.trim().to_string(),
+            scopes: self.scopes.clone(),
+            provider_routes: self.provider_routes.clone(),
+            agent_routes: self.agent_routes.clone(),
+            plugin_routes: self.saved_config.plugin_routes.clone(),
             effective_source: self.saved_config.effective_source.clone(),
             effective_proxy: self.saved_config.effective_proxy.clone(),
         }
@@ -132,7 +153,7 @@ impl ShellView {
                     ui,
                     &p,
                     "网络与代理",
-                    Some("统一配置本地服务、模型供应商请求、插件下载与软件更新的网络代理"),
+                    Some("统一配置全局默认代理、多代理网关表，以及按功能、供应商与 AI 工具的分流策略"),
                     |_| {},
                 );
                 scroll_column(ui).gap(16.0).children(|ui| {
@@ -168,276 +189,272 @@ impl ShellView {
         };
 
         let mut save_cmd: Option<NetworkConfigDto> = None;
-        let mut test_cmd: Option<(NetworkConfigDto, Option<String>)> = None;
+        let mut test_cmd: Option<PendingNetworkTest> = None;
+        let mut table_actions = ProxyTableActions::default();
 
         padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(
                 ui,
                 &p,
                 "网络与代理",
-                Some("统一配置本地服务、模型供应商请求、插件下载与软件更新的网络代理"),
+                Some("统一配置全局默认代理、多代理网关表，以及按功能、供应商与 AI 工具的分流策略"),
                 |_| {},
             );
 
             scroll_column(ui).gap(16.0).children(|ui| {
-                tonal_section(ui, &p).p(20.0).gap(16.0).children(|ui| {
-                section_heading(ui, &p, IconName::Globe, "代理连接模式", |ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, &effective_summary);
-                });
+                // Card 1: Global default outbound strategy + NO_PROXY + save/test bar
+                tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+                    section_heading(ui, &p, IconName::Globe, "全局默认策略", |ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, &effective_summary);
+                    });
 
-                ui.row().children(|ui| {
-                    if let Some(next_idx) = segmented_control(
+                    if let Some(next_default) = render_proxy_target_pills(
                         ui,
                         &p,
-                        &["跟随系统代理", "自定义代理", "直连网络"],
-                        state.mode_idx,
+                        &state.default_target,
+                        &state.proxies,
+                        false,
                     ) {
-                        state.mode_idx = next_idx;
+                        state.default_target = next_default;
                         state.dirty = true;
                         state.save_requested_at_seq = None;
                     }
-                });
 
-                if state.mode_idx == 1 {
+                    let strategy_hint = match &state.default_target {
+                        ProxyTargetDto::Direct => {
+                            "忽略系统代理与环境变量，默认所有出站请求直接连接目标服务器。"
+                        }
+                        ProxyTargetDto::Profile(_) => {
+                            "默认所有未单独分流的出站请求都通过选中的命名代理网关转发。"
+                        }
+                        ProxyTargetDto::System | ProxyTargetDto::Inherit => {
+                            "自动读取系统网络代理或环境变量（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY），开箱即用。"
+                        }
+                    };
+                    label(ui, type_scale::SUB, p.text_secondary, strategy_hint);
+
+                    // Global NO_PROXY & test URL row
                     hairline_h(ui, &p);
-                    ui.column().w_fill().gap(12.0).children(|ui| {
-                        ui.row().w_fill().gap(12.0).children(|ui| {
-                            ui.column().w_fill().gap(5.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "HTTP 代理");
-                                let r = ui
-                                    .text_input(&mut state.http_proxy)
-                                    .placeholder("http://127.0.0.1:7897")
-                                    .mono()
-                                    .w_fill()
-                                    .response();
-                                if r.changed() {
-                                    state.dirty = true;
-                                    state.save_requested_at_seq = None;
-                                }
-                            });
-                            ui.column().w_fill().gap(5.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "HTTPS 代理");
-                                let r = ui
-                                    .text_input(&mut state.https_proxy)
-                                    .placeholder("http://127.0.0.1:7897")
-                                    .mono()
-                                    .w_fill()
-                                    .response();
-                                if r.changed() {
-                                    state.dirty = true;
-                                    state.save_requested_at_seq = None;
-                                }
-                            });
-                        });
-
-                        ui.row().w_fill().gap(12.0).children(|ui| {
-                            ui.column().w_fill().gap(5.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_primary,
-                                    "SOCKS / 全部代理（ALL_PROXY）",
-                                );
-                                let r = ui
-                                    .text_input(&mut state.all_proxy)
-                                    .placeholder("socks5://127.0.0.1:7890")
-                                    .mono()
-                                    .w_fill()
-                                    .response();
-                                if r.changed() {
-                                    state.dirty = true;
-                                    state.save_requested_at_seq = None;
-                                }
-                            });
-                            ui.column().w_fill().gap(5.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_primary,
-                                    "不走代理的地址（NO_PROXY）",
-                                );
-                                let r = ui
-                                    .text_input(&mut state.no_proxy)
-                                    .placeholder("localhost,127.0.0.1,::1,.local")
-                                    .mono()
-                                    .w_fill()
-                                    .response();
-                                if r.changed() {
-                                    state.dirty = true;
-                                    state.save_requested_at_seq = None;
-                                }
-                            });
-                        });
-                    });
-                } else if state.mode_idx == 0 {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "自动读取系统网络代理或环境变量（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY），适合日常开箱即用。",
-                    );
-                } else {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "忽略系统代理与环境变量，所有出站请求直接连接目标服务器。",
-                    );
-                }
-
-                // Connectivity test URL field
-                hairline_h(ui, &p);
-                ui.column().w_fill().gap(5.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_primary,
-                        "连通性测试地址（支持 http:// 与 https://）",
-                    );
-                    ui.text_input(&mut state.test_url)
-                        .placeholder(DEFAULT_PROXY_TEST_URL)
-                        .mono()
-                        .w_fill();
-                });
-
-                // Save / Test / Reset actions row
-                hairline_h(ui, &p);
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .gap(12.0)
-                    .children(|ui| {
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            if ui.button("保存并立即生效").primary().clicked() {
-                                state.save_requested_at_seq = Some(state.seen_config_seq);
-                                save_cmd = Some(state.build_draft_config());
-                            }
-                            if ui
-                                .button(if state.testing {
-                                    "正在测试连通性…"
-                                } else {
-                                    "测试代理连通性"
-                                })
-                                .icon(IconName::Refresh)
-                                .outline()
-                                .disabled(state.testing)
-                                .clicked()
-                            {
-                                state.testing = true;
-                                test_cmd =
-                                    Some((state.build_draft_config(), state.current_test_url()));
-                            }
-                            if state.dirty && ui.button("重置").ghost().clicked() {
-                                state.reset_to_saved();
-                            }
-                        });
-
-                        if state.dirty {
+                    ui.row().w_fill().gap(12.0).children(|ui| {
+                        ui.column().w_fill().gap(5.0).children(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
-                                p.warn,
-                                if state.save_requested_at_seq.is_some() {
-                                    "正在保存代理更改…"
-                                } else {
-                                    "有未保存的代理更改"
-                                },
+                                p.text_primary,
+                                "全局不走代理的地址（NO_PROXY，本机回环始终受保护）",
                             );
-                        }
+                            if ui
+                                .text_input(&mut state.no_proxy)
+                                .placeholder("localhost,127.0.0.1,::1,.local")
+                                .mono()
+                                .w_fill()
+                                .response()
+                                .changed()
+                            {
+                                state.dirty = true;
+                                state.save_requested_at_seq = None;
+                            }
+                        });
+                        ui.column().w_fill().gap(5.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                "连通性测试地址（支持 http:// 与 https://）",
+                            );
+                            ui.text_input(&mut state.test_url)
+                                .placeholder(DEFAULT_PROXY_TEST_URL)
+                                .mono()
+                                .w_fill();
+                        });
                     });
 
-                // Connectivity test result banner
-                if let Some(res) = &state.test_result {
-                    match res {
-                        Ok(ok) => {
-                            let proxy_note = ok
-                                .effective_proxy
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                                .map(|pr| format!(" · 经由 {pr}"))
-                                .unwrap_or_default();
-                            ui.row()
-                                .w_fill()
-                                .p(12.0)
-                                .rounded(size::CARD_RADIUS)
-                                .bg(c_alpha(p.ok, if p.is_dark() { 0.14 } else { 0.08 }))
-                                .items_center()
-                                .justify_between()
-                                .gap(12.0)
-                                .children(|ui| {
-                                    ui.row().items_center().gap(8.0).children(|ui| {
-                                        ui.icon(IconName::Success)
-                                            .size(15.0)
-                                            .text_color(c_alpha(p.ok, 1.0));
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.ok,
-                                            format!(
-                                                "代理连通正常 · HTTP {} · {} ms · {}{proxy_note}",
-                                                ok.status,
-                                                ok.latency_ms,
-                                                friendly_proxy_source(&ok.source)
-                                            ),
-                                        );
+                    // Save / Test / Reset bar
+                    hairline_h(ui, &p);
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(12.0)
+                        .children(|ui| {
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                if ui.button("保存并立即生效").primary().clicked() {
+                                    state.save_requested_at_seq = Some(state.seen_config_seq);
+                                    save_cmd = Some(state.build_draft_config());
+                                }
+                                if ui
+                                    .button(if state.testing {
+                                        "正在测试连通性…"
+                                    } else {
+                                        "测试默认策略"
+                                    })
+                                    .icon(IconName::Refresh)
+                                    .outline()
+                                    .disabled(state.testing)
+                                    .clicked()
+                                {
+                                    state.testing = true;
+                                    test_cmd = Some(PendingNetworkTest {
+                                        config: state.build_draft_config(),
+                                        test_url: state.current_test_url(),
+                                        target: None,
+                                        proxy_url: None,
                                     });
-                                    mono_text(ui, p.text_secondary, &ok.test_url).truncate();
-                                });
-                        }
-                        Err(err) => {
-                            ui.row()
-                                .w_fill()
-                                .p(12.0)
-                                .rounded(size::CARD_RADIUS)
-                                .bg(c_alpha(p.error, if p.is_dark() { 0.14 } else { 0.08 }))
-                                .items_center()
-                                .gap(8.0)
-                                .children(|ui| {
-                                    ui.icon(IconName::Warning)
-                                        .size(15.0)
-                                        .text_color(c_alpha(p.error, 1.0));
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.error,
-                                        format!("连通测试失败：{err}"),
-                                    )
-                                    .w_fill();
-                                });
-                        }
-                    }
-                }
-            });
+                                }
+                                if state.dirty && ui.button("重置").ghost().clicked() {
+                                    state.reset_to_saved();
+                                }
+                            });
 
-            ui.row().px(4.0).children(|ui| {
-                label(
+                            if state.dirty {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.warn,
+                                    if state.save_requested_at_seq.is_some() {
+                                        "正在保存代理更改…"
+                                    } else {
+                                        "有未保存的代理更改"
+                                    },
+                                );
+                            }
+                        });
+
+                    if let Some(res) = &state.test_result {
+                        render_network_test_banner(ui, &p, res);
+                    }
+                });
+
+                // Card 2: Named proxy gateways table (add / edit / delete / single-row test)
+                render_proxy_gateways_card(
                     ui,
-                    type_scale::SUB,
-                    p.text_secondary,
-                    "仅保存在本机 ~/.zenpie/config/network.toml，不会同步到其他电脑；保存后本地服务、更新检查与插件下载立即生效。",
+                    &p,
+                    &mut state.proxies,
+                    &mut state.default_target,
+                    &mut state.scopes,
+                    &mut state.provider_routes,
+                    &mut state.agent_routes,
+                    &mut state.new_proxy_name,
+                    &mut state.new_proxy_url,
+                    &mut state.new_proxy_no_proxy,
+                    state.testing,
+                    &mut state.dirty,
+                    &mut state.save_requested_at_seq,
+                    &mut table_actions,
                 );
-            });
+
+                // Card 3: System scopes + per-provider + per-agent routing
+                render_scope_and_entity_routing_card(
+                    ui,
+                    &p,
+                    live,
+                    &state.proxies,
+                    &mut state.scopes,
+                    &mut state.provider_routes,
+                    &mut state.agent_routes,
+                    &mut state.dirty,
+                    &mut state.save_requested_at_seq,
+                );
+
+                ui.row().px(4.0).children(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "仅保存在本机 ~/.zenpie/config/network.toml，不会同步到其他电脑；保存后网关客户端池、插件下载、Git 同步与更新检查立即生效。",
+                    );
+                });
             });
         });
+
+        if let Some(single_url) = table_actions.test_single_url {
+            state.testing = true;
+            test_cmd = Some(PendingNetworkTest {
+                config: state.build_draft_config(),
+                test_url: state.current_test_url(),
+                target: None,
+                proxy_url: Some(single_url),
+            });
+        }
 
         if let Some(cfg) = save_cmd
             && let Some(live) = &self.live
         {
             let _ = live.tx.send(Command::SaveNetworkConfig(cfg));
         }
-        if let Some((cfg, test_url)) = test_cmd
+        if let Some(req) = test_cmd
             && let Some(live) = &mut self.live
         {
             live.network_testing = true;
             let _ = live.tx.send(Command::TestNetworkProxy {
-                config: Some(cfg),
-                test_url,
+                config: Some(req.config),
+                test_url: req.test_url,
+                target: req.target,
+                proxy_url: req.proxy_url,
             });
         }
 
         ui.local_mut(NETWORK_LOCAL_STATE_KEY, NetworkPageState::default, |slot| {
             *slot = state;
         });
+    }
+}
+
+fn render_network_test_banner(
+    ui: &mut Ui<'_>,
+    p: &crate::tokens::Palette,
+    res: &Result<NetworkTestResultDto, String>,
+) {
+    match res {
+        Ok(ok) => {
+            let proxy_note = ok
+                .effective_proxy
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|pr| format!(" · 经由 {pr}"))
+                .unwrap_or_default();
+            ui.row()
+                .w_fill()
+                .p(12.0)
+                .rounded(size::CARD_RADIUS)
+                .bg(c_alpha(p.ok, if p.is_dark() { 0.14 } else { 0.08 }))
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .children(|ui| {
+                    ui.row().items_center().gap(8.0).children(|ui| {
+                        ui.icon(IconName::Success)
+                            .size(15.0)
+                            .text_color(c_alpha(p.ok, 1.0));
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.ok,
+                            format!(
+                                "代理连通正常 · HTTP {} · {} ms · {}{proxy_note}",
+                                ok.status,
+                                ok.latency_ms,
+                                friendly_proxy_source(&ok.source)
+                            ),
+                        );
+                    });
+                    mono_text(ui, p.text_secondary, &ok.test_url).truncate();
+                });
+        }
+        Err(err) => {
+            ui.row()
+                .w_fill()
+                .p(12.0)
+                .rounded(size::CARD_RADIUS)
+                .bg(c_alpha(p.error, if p.is_dark() { 0.14 } else { 0.08 }))
+                .items_center()
+                .gap(8.0)
+                .children(|ui| {
+                    ui.icon(IconName::Warning)
+                        .size(15.0)
+                        .text_color(c_alpha(p.error, 1.0));
+                    label(ui, type_scale::SUB, p.error, format!("连通测试失败：{err}")).w_fill();
+                });
+        }
     }
 }

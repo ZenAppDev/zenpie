@@ -38,10 +38,23 @@ pub struct UpdatePoolKeyRequest {
     pub priority: Option<u32>,
 }
 
+/// 供应商声明的一个结构化登录/认证方式（由 `Slot::Provider` 插件 `list-providers` 产出）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderAuthMethod {
+    /// 方法标识（如 `"device_code"`、`"oauth"`、`"bigmodel"`）。
+    pub id: String,
+    /// 人类可读展示标签。
+    #[serde(default)]
+    pub label: String,
+    /// 可选认证流类型提示（如 `"device_code"`、`"pkce"`、`"api_key"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+}
+
 /// 活跃供应商插件声明的一个可用供应商（`GET /api/v1/providers`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderDescriptorInfo {
-    /// 所属插件 id（如 `"provider-minimax"`、`"provider-copilot"`）。
+    /// 所属插件 id。
     pub plugin_id: String,
     /// 插件展示名称。
     #[serde(default)]
@@ -60,6 +73,60 @@ pub struct ProviderDescriptorInfo {
     /// 独立配额管理 KeyPool 提示（省略时默认同 `provider_id`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_pool: Option<String>,
+    /// 供应商类别提示（如 `"official"`、`"aggregator"`、`"custom"`、`"local"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// 品牌展示名（用于 UI 聚合展示）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_label: Option<String>,
+    /// 紧凑短展示名（用于托盘、画布节点等窄空间）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_label: Option<String>,
+    /// 匹配搜索或展示用的别名列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// 区域标签（如 `"cn"` / `"global"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// 计费方案标识（如 `"payg"` / `"coding_plan"` / `"subscription"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// 计费方案展示名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_label: Option<String>,
+    /// 预期 API Key 前缀提示（供 UI 校验与提示）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_prefixes: Vec<String>,
+    /// 获取或管理凭据的控制台链接。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
+    /// 结构化登录/认证方式列表（供 UI 直接渲染，无需硬编码登录选项）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_methods: Vec<ProviderAuthMethod>,
+    /// 额外声明的辅助 KeyPool（如独立管理 Key / 配额 Key）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_pools: Vec<KeyPoolSpec>,
+    /// 是否支持用户自定义兼容端点。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub supports_custom_endpoints: bool,
+    /// HTTP 429 响应体中确认该供应商配额/余额耗尽的短语列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_exhausted_markers: Vec<String>,
+    /// 用户显式覆盖的上游协议（省略或 `"auto"` 表示按模型能力原生优先自动匹配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_protocol: Option<String>,
+}
+
+/// `PUT /api/v1/providers/protocol` 请求体：更新单个供应商的优先上游协议。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateProviderProtocolRequest {
+    /// 目标插件 ID（如 `"provider-std"`）。
+    pub plugin_id: String,
+    /// 目标供应商 ID（如 `"openai"`）。
+    pub provider_id: String,
+    /// 期望的上游协议（`None` 或 `"auto"` 表示恢复自动匹配；支持 `"openai"` / `"openai_responses"` / `"anthropic"` / `"gemini"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 }
 
 /// Additional named KeyPool declared by a provider descriptor (e.g. a separate
@@ -88,15 +155,13 @@ pub struct KeyPoolSpec {
     pub console_url: Option<String>,
 }
 
-/// Extended provider descriptor with backward-compatible optional capability hints
-/// returned by `GET /api/v1/providers`.
-///
-/// Deserializers expecting [`ProviderDescriptorInfo`] silently ignore the extra fields, while
-/// callers using [`ProviderCapabilityInfo`] receive protocol & custom-instance metadata so Core
-/// never needs to hardcode `"provider-std"`.
+/// Alias for [`KeyPoolSpec`] when referenced as provider extra-pool metadata.
+pub type ProviderExtraPoolSpec = KeyPoolSpec;
+
+/// Extended provider descriptor with capability & UI metadata returned by `GET /api/v1/providers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderCapabilityInfo {
-    /// Owning plugin ID (e.g., `"provider-std"`, `"provider-minimax"`).
+    /// Owning plugin ID.
     pub plugin_id: String,
     /// Plugin display name.
     #[serde(default)]
@@ -121,12 +186,51 @@ pub struct ProviderCapabilityInfo {
     /// Whether this provider plugin supports user-defined custom upstream instances.
     #[serde(default, skip_serializing_if = "is_false")]
     pub supports_custom_instances: bool,
+    /// Whether this provider plugin supports custom endpoints.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub supports_custom_endpoints: bool,
     /// Optional default upstream API base URL hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_base_url: Option<String>,
+    /// Optional provider category hint (`"official"`, `"aggregator"`, `"custom"`, `"local"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Optional brand display label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_label: Option<String>,
+    /// Optional compact short display label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_label: Option<String>,
+    /// Optional display/search aliases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// Optional region tag (`"cn"` | `"global"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Optional billing plan identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Optional billing plan display label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_label: Option<String>,
+    /// Optional expected API key prefixes for UI hints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_prefixes: Vec<String>,
+    /// Optional console URL for obtaining or managing credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
+    /// Optional structured auth/login methods for UI rendering.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_methods: Vec<ProviderAuthMethod>,
     /// Optional additional KeyPools declared by the provider (e.g. separate management/quota keys).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_pools: Vec<KeyPoolSpec>,
+    /// Optional HTTP 429 quota-exhaustion body markers declared by the provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_exhausted_markers: Vec<String>,
+    /// User-configured preferred upstream wire protocol (`None` = automatic native-first matching).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_protocol: Option<String>,
 }
 
 impl From<ProviderCapabilityInfo> for ProviderDescriptorInfo {
@@ -139,11 +243,25 @@ impl From<ProviderCapabilityInfo> for ProviderDescriptorInfo {
             auth: info.auth,
             quota_supported: info.quota_supported,
             quota_pool: info.quota_pool,
+            kind: info.kind,
+            brand_label: info.brand_label,
+            short_label: info.short_label,
+            aliases: info.aliases,
+            region: info.region,
+            plan: info.plan,
+            plan_label: info.plan_label,
+            key_prefixes: info.key_prefixes,
+            console_url: info.console_url,
+            auth_methods: info.auth_methods,
+            extra_pools: info.extra_pools,
+            supports_custom_endpoints: info.supports_custom_endpoints,
+            quota_exhausted_markers: info.quota_exhausted_markers,
+            preferred_protocol: info.preferred_protocol,
         }
     }
 }
 
-/// Built-in router candidate DTO (`GET/PUT /api/v1/router`).
+/// 路由配置中的候选节点 DTO（`GET/PUT /api/v1/router`，由独占 `Slot::Router` 插件消费）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RouterCandidateDto {
     /// Optional stable candidate ID (preserved verbatim for external router plugins).
@@ -187,7 +305,7 @@ pub struct RouterCandidateDto {
     pub allow_protocol_translation: Option<bool>,
 }
 
-/// Built-in route group DTO (`GET/PUT /api/v1/router`).
+/// 路由组 DTO（`GET/PUT /api/v1/router`，由独占 `Slot::Router` 插件消费）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterRouteDto {
     /// Logical model name.
@@ -230,7 +348,7 @@ impl Default for RouterRouteDto {
     }
 }
 
-/// Built-in router configuration DTO (`GET/PUT /api/v1/router`).
+/// 路由器配置 DTO（`GET/PUT /api/v1/router`，由独占 `Slot::Router` 插件消费）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RouterConfigDto {
     /// Logical model route groups.
@@ -323,6 +441,9 @@ pub struct McpServerInfo {
     /// 来源元数据（如 `{"kind": "registry", ...}` 或 `{"kind": "manual"}`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Value>,
+    /// 由 `Slot::Mcp` 插件计算产出的规范核心标识（供黄页与已接入列表去重匹配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_slug: Option<String>,
 }
 
 impl McpServerInfo {
@@ -492,14 +613,17 @@ pub struct McpServerTestResult {
 /// 活跃 `Slot::Tools` 插件反射为标准 MCP 工具的描述条目（`GET /api/v1/mcp/tools`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ReflectedToolInfo {
-    /// 所属 `Slot::Tools` 插件 id（如 `"tools-web-search"`、`"tools-media-gen"`）。
+    /// 所属 `Slot::Tools` 插件 id。
     pub plugin_id: String,
     /// 所属插件展示名称。
     #[serde(default)]
     pub plugin_name: String,
+    /// 所属插件简介（来自 `plugin.toml` `description`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin_description: String,
     /// 规范化目录与三维矩阵分配 id（`"tool:<plugin_id>::<name>"`）。
     pub tool_id: String,
-    /// 工具原生名称（如 `"web_search"`、`"generate_image"`）。
+    /// 工具原生名称。
     pub name: String,
     /// 可选展示标题。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -507,9 +631,15 @@ pub struct ReflectedToolInfo {
     /// 工具说明。
     #[serde(default)]
     pub description: String,
-    /// 可选分类标签（如 `"search"` / `"media"`）。
+    /// 可选分类标识（如 `"search"` / `"media"`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// 可选分类展示标签（由插件声明，如 `"联网搜索"` / `"媒体生成"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_label: Option<String>,
+    /// 可选搜索与渐进式发现关键词列表（由插件声明）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
     /// 可选 MCP 工具注解（如 `readOnlyHint`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<Value>,

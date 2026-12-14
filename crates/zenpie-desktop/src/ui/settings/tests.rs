@@ -26,12 +26,6 @@ fn network_mode_roundtrip_and_snippets() {
     assert_eq!(network_zone_text(NetworkZone::Intranet), "局域网");
     assert_eq!(network_zone_text(NetworkZone::External), "公网");
 
-    assert_eq!(network_mode_to_index("system"), 0);
-    assert_eq!(network_mode_to_index("custom"), 1);
-    assert_eq!(network_mode_to_index("direct"), 2);
-    assert_eq!(network_index_to_mode(0), "system");
-    assert_eq!(network_index_to_mode(1), "custom");
-    assert_eq!(network_index_to_mode(2), "direct");
     assert_eq!(friendly_proxy_source("windows-wininet"), "Windows 系统代理");
     assert_eq!(friendly_proxy_source("fallback"), "配置文件默认代理");
     assert_eq!(friendly_proxy_source("direct"), "直连网络");
@@ -62,25 +56,32 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
     state.sync_from_live(&live);
 
     assert!(state.initialized);
-    assert_eq!(state.mode_idx, 0);
+    assert_eq!(state.default_target, zenpie_api::ProxyTargetDto::System);
     assert!(!state.dirty);
     assert_eq!(
         state.current_test_url().as_deref(),
         Some(DEFAULT_PROXY_TEST_URL)
     );
 
-    // Switch to custom mode and edit proxy + test URL.
-    state.mode_idx = 1;
-    state.http_proxy = "http://127.0.0.1:7897".into();
-    state.https_proxy = "http://127.0.0.1:7897".into();
+    // Switch to named proxy profile and edit no_proxy + test URL.
+    state.proxies.push(zenpie_api::ProxyProfileDto {
+        id: "local".into(),
+        name: "Local Proxy".into(),
+        url: "http://127.0.0.1:7897".into(),
+        no_proxy: None,
+    });
+    state.default_target = zenpie_api::ProxyTargetDto::Profile("local".into());
     state.no_proxy = "localhost,127.0.0.1".into();
     state.test_url = "https://example.com/healthz".into();
     state.dirty = true;
 
     let draft = state.build_draft_config();
-    assert_eq!(draft.mode, "custom");
-    assert_eq!(draft.http_proxy.as_deref(), Some("http://127.0.0.1:7897"));
-    assert_eq!(draft.https_proxy.as_deref(), Some("http://127.0.0.1:7897"));
+    assert_eq!(
+        draft.default_target,
+        zenpie_api::ProxyTargetDto::Profile("local".into())
+    );
+    assert_eq!(draft.proxies.len(), 1);
+    assert_eq!(draft.proxies[0].url, "http://127.0.0.1:7897");
     assert_eq!(draft.no_proxy, "localhost,127.0.0.1");
 
     // Request save at current seq: dirty must NOT clear optimistically before seq advances.
@@ -90,7 +91,7 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
         status: 200,
         latency_ms: 42,
         mode: "custom".into(),
-        source: "custom".into(),
+        source: "profile:local".into(),
         effective_proxy: Some("http://127.0.0.1:7897".into()),
     }));
     state.sync_from_live(&live);
@@ -102,13 +103,17 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
 
     // Simulate Update::NetworkConfig confirming save.
     live.network_config = NetworkConfigDto {
-        mode: "custom".into(),
-        http_proxy: Some("http://127.0.0.1:7897".into()),
-        https_proxy: Some("http://127.0.0.1:7897".into()),
-        all_proxy: None,
+        default_target: zenpie_api::ProxyTargetDto::Profile("local".into()),
+        proxies: vec![zenpie_api::ProxyProfileDto {
+            id: "local".into(),
+            name: "Local Proxy".into(),
+            url: "http://127.0.0.1:7897".into(),
+            no_proxy: None,
+        }],
         no_proxy: "localhost,127.0.0.1".into(),
-        effective_source: Some("custom".into()),
+        effective_source: Some("profile:local".into()),
         effective_proxy: Some("http://127.0.0.1:7897".into()),
+        ..NetworkConfigDto::default()
     };
     live.network_config_seq = live.network_config_seq.wrapping_add(1);
     state.sync_from_live(&live);
@@ -118,12 +123,54 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
     assert_eq!(state.test_url, "https://example.com/healthz");
 
     // Dirty edits can be cleanly discarded via reset_to_saved.
-    state.mode_idx = 2;
+    state.default_target = zenpie_api::ProxyTargetDto::Direct;
     state.dirty = true;
     state.reset_to_saved();
     assert!(!state.dirty);
-    assert_eq!(state.mode_idx, 1);
-    assert_eq!(state.http_proxy, "http://127.0.0.1:7897");
+    assert_eq!(
+        state.default_target,
+        zenpie_api::ProxyTargetDto::Profile("local".into())
+    );
+    assert_eq!(state.proxies[0].url, "http://127.0.0.1:7897");
+
+    // Multi-proxy profile ID slugging and dangling-reference pruning.
+    let mut proxies = vec![zenpie_api::ProxyProfileDto {
+        id: "corp".into(),
+        name: "Corp".into(),
+        url: "http://10.0.0.1:8080".into(),
+        no_proxy: None,
+    }];
+    assert_eq!(
+        super::network_routing::next_proxy_profile_id("Corp", &proxies),
+        "corp-2"
+    );
+    let mut def = zenpie_api::ProxyTargetDto::Profile("corp".into());
+    let mut scopes = zenpie_api::NetworkScopeRoutesDto {
+        ota_update: zenpie_api::ProxyTargetDto::Profile("corp".into()),
+        git_sync: zenpie_api::ProxyTargetDto::Direct,
+        ..Default::default()
+    };
+    let mut prov_routes = std::collections::BTreeMap::from([(
+        "provider-std/openai".into(),
+        zenpie_api::ProxyTargetDto::Profile("corp".into()),
+    )]);
+    let mut agent_routes = std::collections::BTreeMap::from([(
+        "demo-cli".into(),
+        zenpie_api::ProxyTargetDto::Profile("corp".into()),
+    )]);
+    proxies.clear();
+    super::network_routing::prune_deleted_profile(
+        "corp",
+        &mut def,
+        &mut scopes,
+        &mut prov_routes,
+        &mut agent_routes,
+    );
+    assert_eq!(def, zenpie_api::ProxyTargetDto::System);
+    assert_eq!(scopes.ota_update, zenpie_api::ProxyTargetDto::Inherit);
+    assert_eq!(scopes.git_sync, zenpie_api::ProxyTargetDto::Direct);
+    assert!(prov_routes.is_empty());
+    assert!(agent_routes.is_empty());
 }
 
 #[core::prelude::v1::test]
@@ -248,13 +295,17 @@ fn populated_live_matrix() -> LiveMatrix {
         live_body_handles: 0,
     };
     live.network_config = NetworkConfigDto {
-        mode: "custom".into(),
-        http_proxy: Some("http://127.0.0.1:7897".into()),
-        https_proxy: Some("http://127.0.0.1:7897".into()),
-        all_proxy: None,
+        default_target: zenpie_api::ProxyTargetDto::Profile("local".into()),
+        proxies: vec![zenpie_api::ProxyProfileDto {
+            id: "local".into(),
+            name: "Local Proxy".into(),
+            url: "http://127.0.0.1:7897".into(),
+            no_proxy: None,
+        }],
         no_proxy: "localhost,127.0.0.1".into(),
-        effective_source: Some("custom".into()),
+        effective_source: Some("profile:local".into()),
         effective_proxy: Some("http://127.0.0.1:7897".into()),
+        ..NetworkConfigDto::default()
     };
     live.network_test_result = Some(Ok(NetworkTestResultDto {
         test_url: DEFAULT_PROXY_TEST_URL.into(),

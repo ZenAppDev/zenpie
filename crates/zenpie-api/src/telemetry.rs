@@ -1,4 +1,8 @@
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{is_false, one};
 
@@ -238,29 +242,159 @@ pub struct RequestTrace {
     pub tool_calls: Vec<TraceToolCall>,
 }
 
-fn default_network_mode() -> String {
-    "system".to_string()
+fn default_proxy_target_system() -> ProxyTargetDto {
+    ProxyTargetDto::System
+}
+
+/// 命名代理网关条目 DTO（对应 `network.toml` `[[proxies]]`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProxyProfileDto {
+    /// 稳定标识（如 `"corp"`、`"us-edge"`）。
+    pub id: String,
+    /// 人类可读展示名。
+    #[serde(default)]
+    pub name: String,
+    /// 代理地址（支持 `http://` / `https://` / `socks5://` / `socks5h://` 及可选 `user:pass@`）。
+    pub url: String,
+    /// 可选条目级 `no_proxy` 规则。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_proxy: Option<String>,
+}
+
+/// 代理路由目标 DTO（序列化为 `"inherit"` / `"direct"` / `"system"` / `"profile:<id>"`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ProxyTargetDto {
+    /// 继承上一级目标。
+    #[default]
+    Inherit,
+    /// 强制直连（绕过环境变量与系统代理）。
+    Direct,
+    /// 跟随系统/环境变量代理。
+    System,
+    /// 指向 `proxies` 列表中的指定 `id`。
+    Profile(String),
+}
+
+impl ProxyTargetDto {
+    /// 是否为 `Inherit`。
+    #[must_use]
+    pub fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+
+    /// 转换为线上传输字符串。
+    #[must_use]
+    pub fn to_wire_string(&self) -> String {
+        match self {
+            Self::Inherit => "inherit".to_string(),
+            Self::Direct => "direct".to_string(),
+            Self::System => "system".to_string(),
+            Self::Profile(id) => format!("profile:{id}"),
+        }
+    }
+}
+
+impl fmt::Display for ProxyTargetDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_wire_string())
+    }
+}
+
+impl FromStr for ProxyTargetDto {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("inherit") {
+            return Ok(Self::Inherit);
+        }
+        if trimmed.eq_ignore_ascii_case("direct") {
+            return Ok(Self::Direct);
+        }
+        if trimmed.eq_ignore_ascii_case("system") {
+            return Ok(Self::System);
+        }
+        if let Some((prefix, rest)) = trimmed.split_once(':')
+            && prefix.eq_ignore_ascii_case("profile")
+        {
+            let id = rest.trim();
+            if id.is_empty() {
+                return Err("proxy target `profile:` missing profile id".to_string());
+            }
+            return Ok(Self::Profile(id.to_string()));
+        }
+        Err(format!(
+            "unsupported proxy target `{trimmed}` (expected inherit|direct|system|profile:<id>)"
+        ))
+    }
+}
+
+impl Serialize for ProxyTargetDto {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_wire_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProxyTargetDto {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// 按子系统划分的代理路由策略 DTO。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NetworkScopeRoutesDto {
+    /// OTA 更新检查与归档下载代理目标。
+    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    pub ota_update: ProxyTargetDto,
+    /// 跨设备同步插件出站代理目标。
+    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    pub git_sync: ProxyTargetDto,
+    /// 插件索引与市场包下载代理目标。
+    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    pub plugin_registry: ProxyTargetDto,
+    /// MCP / Skills / Tools / Observer 插件出站代理目标。
+    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    pub mcp_and_tools: ProxyTargetDto,
+}
+
+impl NetworkScopeRoutesDto {
+    /// 全部作用域均为 `Inherit` 时返回 `true`。
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.ota_update.is_inherit()
+            && self.git_sync.is_inherit()
+            && self.plugin_registry.is_inherit()
+            && self.mcp_and_tools.is_inherit()
+    }
 }
 
 /// 本机网络与代理配置 DTO（`GET/PUT /api/v1/network`，对应 `~/.zenpie/config/network.toml`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkConfigDto {
-    /// 代理模式：`"system"`（默认）/ `"custom"` / `"direct"`。
-    #[serde(default = "default_network_mode")]
-    pub mode: String,
-    /// 自定义 HTTP 代理 URL。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http_proxy: Option<String>,
-    /// 自定义 HTTPS 代理 URL。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub https_proxy: Option<String>,
-    /// 自定义全局代理 URL（支持 `http://` / `https://` / `socks5://` / `socks5h://`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub all_proxy: Option<String>,
-    /// 代理绕过规则（逗号或分号分隔）。
+    /// 全局默认出站策略（`System` 跟随系统代理 / `Direct` 强制直连 / `Profile(id)` 走指定代理网关）。
+    #[serde(default = "default_proxy_target_system")]
+    pub default_target: ProxyTargetDto,
+    /// 命名代理网关列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proxies: Vec<ProxyProfileDto>,
+    /// 全局代理绕过规则（逗号或分号分隔）。
     #[serde(default)]
     pub no_proxy: String,
-    /// 只读生效来源（`"direct"` / `"custom"` / `"env"` / `"windows-wininet"` / `"macos-scutil"` / `"none"`）。
+    /// 按子系统划分的作用域路由。
+    #[serde(default, skip_serializing_if = "NetworkScopeRoutesDto::is_default")]
+    pub scopes: NetworkScopeRoutesDto,
+    /// 按供应商覆盖的代理目标（键为 `"plugin_id/provider_id"` 或 `"plugin_id"`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_routes: BTreeMap<String, ProxyTargetDto>,
+    /// 按逻辑 Agent 覆盖的代理目标（键为 `"agent_id"`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_routes: BTreeMap<String, ProxyTargetDto>,
+    /// 按插件 ID 覆盖的代理目标。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_routes: BTreeMap<String, ProxyTargetDto>,
+    /// 只读生效来源（`"direct"` / `"profile:<id>"` / `"env"` / `"windows-wininet"` / `"macos-scutil"` / `"none"`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_source: Option<String>,
     /// 只读生效代理摘要（密码已脱敏）。
@@ -271,11 +405,13 @@ pub struct NetworkConfigDto {
 impl Default for NetworkConfigDto {
     fn default() -> Self {
         Self {
-            mode: default_network_mode(),
-            http_proxy: None,
-            https_proxy: None,
-            all_proxy: None,
+            default_target: ProxyTargetDto::System,
+            proxies: Vec::new(),
             no_proxy: String::new(),
+            scopes: NetworkScopeRoutesDto::default(),
+            provider_routes: BTreeMap::new(),
+            agent_routes: BTreeMap::new(),
+            plugin_routes: BTreeMap::new(),
             effective_source: None,
             effective_proxy: None,
         }
@@ -291,6 +427,12 @@ pub struct NetworkTestRequest {
     /// 探测目标 URL（省略时默认 `"https://api.github.com"`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_url: Option<String>,
+    /// 可选待测代理路由目标（如 `Direct` / `System` / `Profile("us")`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ProxyTargetDto>,
+    /// 可选待测临时代理地址（未保存的代理表草稿行可直接测连通性）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
 }
 
 /// `POST /api/v1/network/test` 响应体。

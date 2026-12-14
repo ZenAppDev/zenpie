@@ -21,7 +21,7 @@ mod tests_reasoning;
 #[cfg(test)]
 mod tests_sync;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -31,24 +31,25 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::{
-    PluginState, ProviderModelFetchStatus, ProviderModelsResponse, RefreshProviderModelsRequest,
-    UpdateProviderModelsSelectionRequest, paths,
+    ProviderModelFetchStatus, ProviderModelItem, ProviderModelsResponse,
+    RefreshProviderModelsRequest, UpdateProviderModelsSelectionRequest, paths,
 };
 use zenpie_core::config::{ModelSelectionMode, ProviderModelSelection};
 use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
+use zenpie_host::wasm::unwrap_result;
 use zenpie_x::now_unix_secs;
 
 pub(crate) use self::reasoning::{
     EFFORT_ORDER, clamp_effort, is_canonical_effort, normalize_effort_list,
 };
-use self::routes_sync::{
-    AUTO_ENABLE_MODEL_LIMIT, apply_initial_large_catalog_policy, classify_models_error,
-    sync_routes_for_entries, sync_routes_with_router_for_plugins, unwrap_plugin_result,
-};
 pub(crate) use self::routes_sync::{
     active_provider_plugins, effective_entry_pool, has_configured_key, normalize_provider_models,
-    prune_unconfigured_pool_routes,
+    prune_unconfigured_pool_routes, sync_cached_routes,
+};
+use self::routes_sync::{
+    apply_initial_catalog_policy, classify_models_error, sync_routes_for_entries,
+    sync_routes_with_router_for_plugins,
 };
 pub(crate) use self::store::{
     AUTO_REFRESH_POLL_INTERVAL, ProviderMeta, ProviderModelsStore, RefreshFilter,
@@ -69,29 +70,24 @@ pub(crate) async fn refresh_models(
     filter: RefreshFilter,
 ) -> ProviderModelsResponse {
     let cfg = s.config();
-    let mut provider_plugins: Vec<(String, String)> = s
-        .plugin_infos()
-        .into_iter()
-        .filter(|info| {
-            matches!(info.state, PluginState::Active { .. })
-                && info.slots.iter().any(|sl| sl.slot == "provider")
-        })
-        .map(|info| (info.id, info.name))
-        .collect();
-    provider_plugins.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let active_set: BTreeSet<String> = provider_plugins.iter().map(|(id, _)| id.clone()).collect();
+    let active_set = active_provider_plugins(s);
     store.retain_plugins(&active_set);
 
     let explicit_target = filter.plugin_id.is_some() && filter.provider_id.is_some();
 
-    let filtered_plugins: Vec<(String, String)> = provider_plugins
-        .into_iter()
-        .filter(|(id, _)| filter.plugin_id.as_deref().is_none_or(|want| want == id))
+    let filtered_plugins: Vec<String> = active_set
+        .iter()
+        .filter(|id| {
+            filter
+                .plugin_id
+                .as_deref()
+                .is_none_or(|want| want == id.as_str())
+        })
+        .cloned()
         .collect();
 
     // 1. 并发枚举各活跃 provider 插件导出的 provider 描述符（经磁盘元数据缓存，不唤醒未配置休眠插件）
-    let list_futs = filtered_plugins.into_iter().map(|(plugin_id, _)| {
+    let list_futs = filtered_plugins.into_iter().map(|plugin_id| {
         let s = Arc::clone(s);
         async move {
             let raw = s
@@ -119,11 +115,28 @@ pub(crate) async fn refresh_models(
             filter.force && !explicit_target,
         ),
     );
+    struct FetchedProvider {
+        plugin_id: String,
+        provider_id: String,
+        label: String,
+        pool: String,
+        is_aggregator: bool,
+        protocols: Vec<String>,
+        had_prior_models: bool,
+        latency_ms: u64,
+        outcome: Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
+    }
+    let mut aggregator_map: BTreeMap<(String, String), bool> = BTreeMap::new();
     let mut tasks = Vec::new();
     let mut refreshed_keys = BTreeSet::new();
     for item in listed.into_iter().flatten() {
         let (plugin_id, descriptors) = item;
         for desc in descriptors {
+            let is_aggregator = desc
+                .kind
+                .as_deref()
+                .is_some_and(|k| k.eq_ignore_ascii_case("aggregator"));
+            aggregator_map.insert((plugin_id.clone(), desc.id.clone()), is_aggregator);
             if filter
                 .provider_id
                 .as_deref()
@@ -146,7 +159,7 @@ pub(crate) async fn refresh_models(
             tasks.push(async move {
                 let model_protocols = desc.model_protocols();
                 let flight_key = format!("{plugin_id}/{}", desc.id);
-                let run_res = store
+                let res = store
                     .flights
                     .run_str(&flight_key, async {
                         let args = serde_json::to_vec(&json!({
@@ -159,7 +172,14 @@ pub(crate) async fn refresh_models(
                             Ok(plugin) => {
                                 plugin
                                     .call(
-                                        &CallContext::host().with_budget(PROVIDER_MODELS_BUDGET),
+                                        &s.call_ctx_for_scope(
+                                            PROVIDER_MODELS_BUDGET,
+                                            zenpie_x::proxy::ProxyScope::Inference {
+                                                agent_id: None,
+                                                plugin_id: &plugin_id,
+                                                provider_id: Some(&desc.id),
+                                            },
+                                        ),
                                         "provider",
                                         "models",
                                         args,
@@ -170,24 +190,12 @@ pub(crate) async fn refresh_models(
                         };
                         let latency_ms = t0.elapsed().as_millis() as u64;
                         let outcome = match call_res {
-                            Ok(out) => match unwrap_plugin_result(out.value.unwrap_or(Value::Null))
-                            {
-                                Ok(val) => {
-                                    let mut normalized =
-                                        normalize_provider_models(&val, &model_protocols);
-                                    catalog_plugin::enrich_provider_models(
-                                        &s,
-                                        &plugin_id,
-                                        &desc.id,
-                                        &model_protocols,
-                                        &mut normalized,
-                                    )
-                                    .await;
-                                    Ok(normalized)
-                                }
-                                Err((code, msg)) => {
-                                    let redacted = redact_observer_text(&s.keypools, &[], &msg);
-                                    let status = classify_models_error(code.as_deref(), &redacted);
+                            Ok(out) => match unwrap_result(out.value.unwrap_or(Value::Null)) {
+                                Ok(val) => Ok(normalize_provider_models(&val, &model_protocols)),
+                                Err(e) => {
+                                    let redacted =
+                                        redact_observer_text(&s.keypools, &[], &e.message);
+                                    let status = classify_models_error(Some(e.code.as_wit()));
                                     Err((status, redacted))
                                 }
                             },
@@ -197,71 +205,97 @@ pub(crate) async fn refresh_models(
                                 Err((ProviderModelFetchStatus::Error, redacted))
                             }
                         };
-                        let fetched_now = now_unix_secs();
-                        let (entry, changed) = store.record_result(
-                            ProviderMeta {
-                                plugin_id: &plugin_id,
-                                provider_id: &desc.id,
-                                label: &desc.name,
-                                pool: &desc.pool,
-                                protocols: &model_protocols,
-                            },
-                            outcome,
-                            latency_ms,
-                            fetched_now,
-                        );
-                        if changed {
-                            s.emit(
-                                "provider.models_updated",
-                                json!({
-                                    "plugin_id": entry.plugin_id,
-                                    "provider_id": entry.provider_id,
-                                    "count": entry.models.len(),
-                                    "added": entry.added,
-                                    "removed": entry.removed,
-                                    "fetched_at": entry.fetched_at,
-                                }),
-                            );
-                        }
-                        Ok(entry)
+                        Ok((latency_ms, outcome))
                     })
                     .await;
-                if !had_prior_models
-                    && let Ok(entry) = run_res
-                    && entry.status == ProviderModelFetchStatus::Ok
-                    && entry.models.len() > AUTO_ENABLE_MODEL_LIMIT
-                {
-                    return Some((plugin_id, desc.id, entry.models.len()));
+                let (latency_ms, outcome) = match res {
+                    Ok(pair) => pair,
+                    Err(msg) => (0, Err((ProviderModelFetchStatus::Error, msg))),
+                };
+                FetchedProvider {
+                    plugin_id,
+                    provider_id: desc.id,
+                    label: desc.name,
+                    pool: desc.pool,
+                    is_aggregator,
+                    protocols: model_protocols,
+                    had_prior_models,
+                    latency_ms,
+                    outcome,
                 }
-                None
             });
         }
     }
 
-    let newly_discovered: Vec<(String, String, usize)> = futures_util::future::join_all(tasks)
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
+    let mut fetched: Vec<FetchedProvider> = futures_util::future::join_all(tasks).await;
+
+    // 2. 单次批量模型目录富化（替代每供应商重复探测与 N 次 Wasm 调用）
+    {
+        let mut batch: Vec<catalog_plugin::EnrichRequest<'_>> = fetched
+            .iter_mut()
+            .filter_map(|fp| {
+                let models = fp.outcome.as_mut().ok()?;
+                (!models.is_empty()).then_some(catalog_plugin::EnrichRequest {
+                    plugin_id: &fp.plugin_id,
+                    provider_id: &fp.provider_id,
+                    is_aggregator: fp.is_aggregator,
+                    default_protocols: &fp.protocols,
+                    models: models.as_mut_slice(),
+                })
+            })
+            .collect();
+        if !batch.is_empty() {
+            catalog_plugin::enrich_batch(s, &mut batch).await;
+        }
+    }
+
+    let fetched_now = now_unix_secs();
+    let mut newly_discovered: Vec<(String, String, Vec<ProviderModelItem>)> = Vec::new();
+    for fp in fetched {
+        let (entry, changed) = store.record_result(
+            ProviderMeta {
+                plugin_id: &fp.plugin_id,
+                provider_id: &fp.provider_id,
+                label: &fp.label,
+                pool: &fp.pool,
+                protocols: &fp.protocols,
+            },
+            fp.outcome,
+            fp.latency_ms,
+            fetched_now,
+        );
+        if changed {
+            s.emit(
+                "provider.models_updated",
+                json!({
+                    "plugin_id": entry.plugin_id,
+                    "provider_id": entry.provider_id,
+                    "count": entry.models.len(),
+                    "added": entry.added,
+                    "removed": entry.removed,
+                    "fetched_at": entry.fetched_at,
+                }),
+            );
+        }
+        if !fp.had_prior_models && entry.status == ProviderModelFetchStatus::Ok {
+            newly_discovered.push((fp.plugin_id, fp.provider_id, entry.models));
+        }
+    }
 
     if !newly_discovered.is_empty() {
         let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
         let mut preview_cfg = s.config();
-        if apply_initial_large_catalog_policy(
+        if apply_initial_catalog_policy(
             &mut preview_cfg,
             active_router.as_deref(),
             &newly_discovered,
         ) > 0
             && let Err(e) = s.mutate_config("provider.models_initial_allowlist", |cfg| {
-                apply_initial_large_catalog_policy(
-                    cfg,
-                    active_router.as_deref(),
-                    &newly_discovered,
-                );
+                apply_initial_catalog_policy(cfg, active_router.as_deref(), &newly_discovered);
                 Ok(())
             })
         {
-            tracing::warn!(error = %e, "写入首次大目录供应商默认 allowlist 失败");
+            tracing::warn!(error = %e, "写入首次发现供应商默认 allowlist 失败");
         }
     }
 
@@ -270,11 +304,18 @@ pub(crate) async fn refresh_models(
         if !cached.is_empty() {
             let mut batch: Vec<catalog_plugin::EnrichRequest<'_>> = cached
                 .iter_mut()
-                .map(|entry| catalog_plugin::EnrichRequest {
-                    plugin_id: &entry.plugin_id,
-                    provider_id: &entry.provider_id,
-                    default_protocols: &entry.protocols,
-                    models: &mut entry.models,
+                .map(|entry| {
+                    let is_agg = aggregator_map
+                        .get(&(entry.plugin_id.clone(), entry.provider_id.clone()))
+                        .copied()
+                        .unwrap_or(false);
+                    catalog_plugin::EnrichRequest {
+                        plugin_id: &entry.plugin_id,
+                        provider_id: &entry.provider_id,
+                        is_aggregator: is_agg,
+                        default_protocols: &entry.protocols,
+                        models: &mut entry.models,
+                    }
                 })
                 .collect();
             catalog_plugin::enrich_batch(s, &mut batch).await;

@@ -5,7 +5,7 @@
 //! - `轮询 / 顺次优先` strategy dropdown & `>= 3` keys `批量管理` toolbar
 //! - Collapsible secondary/quota secret pools below
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -49,6 +49,7 @@ pub(super) struct KeysTabSnapshot {
     pub(super) active_name: String,
     pub(super) active_protocols: Vec<String>,
     pub(super) active_auth: Vec<String>,
+    pub(super) active_auth_labels: BTreeMap<String, String>,
     pub(super) default_base_url: Option<String>,
     pub(super) primary_pool: Option<PoolStatus>,
     pub(super) extra_specs: Vec<KeyPoolSpec>,
@@ -325,6 +326,7 @@ impl ProviderKeysTabState {
                                     provider_id: snap.active_provider_id.clone(),
                                     provider_name: snap.active_name.clone(),
                                     methods: oauth_methods.clone(),
+                                    method_labels: snap.active_auth_labels.clone(),
                                 }));
                             }
                         });
@@ -484,28 +486,43 @@ pub(super) fn build_keys_tab_snapshot(
         })
         .collect();
 
-    let (active_pid, active_name, active_protocols, active_auth, default_base_url) =
-        if let Some(v) = active_var {
-            (
-                v.cap.provider_id.clone(),
-                if v.cap.name.trim().is_empty() {
-                    v.cap.provider_id.clone()
-                } else {
-                    v.cap.name.clone()
-                },
-                v.cap.protocols.clone(),
-                v.cap.auth.clone(),
-                v.cap.default_base_url.clone(),
-            )
-        } else {
-            (
-                active_provider_id.to_string(),
-                group.title.clone(),
-                Vec::new(),
-                vec!["api_key".into()],
-                None,
-            )
-        };
+    let (
+        active_pid,
+        active_name,
+        active_protocols,
+        active_auth,
+        active_auth_labels,
+        default_base_url,
+    ) = if let Some(v) = active_var {
+        let auth_labels: BTreeMap<String, String> = v
+            .cap
+            .auth_methods
+            .iter()
+            .filter(|m| !m.id.trim().is_empty() && !m.label.trim().is_empty())
+            .map(|m| (m.id.trim().to_string(), m.label.trim().to_string()))
+            .collect();
+        (
+            v.cap.provider_id.clone(),
+            if v.cap.name.trim().is_empty() {
+                v.cap.provider_id.clone()
+            } else {
+                v.cap.name.clone()
+            },
+            v.cap.protocols.clone(),
+            v.cap.auth.clone(),
+            auth_labels,
+            v.cap.default_base_url.clone(),
+        )
+    } else {
+        (
+            active_provider_id.to_string(),
+            group.title.clone(),
+            Vec::new(),
+            vec!["api_key".into()],
+            BTreeMap::new(),
+            None,
+        )
+    };
 
     let primary_pool = live
         .keypools
@@ -535,6 +552,7 @@ pub(super) fn build_keys_tab_snapshot(
         active_name,
         active_protocols,
         active_auth,
+        active_auth_labels,
         default_base_url,
         primary_pool,
         extra_specs: group.extra_pools.clone(),

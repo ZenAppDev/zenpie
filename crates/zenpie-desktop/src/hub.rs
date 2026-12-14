@@ -73,7 +73,7 @@ pub(crate) enum Request {
     McpSearch(mcp::Search),
     McpPreview(mcp::PreviewRequest),
     McpConfirm(mcp::Confirm),
-    /// Manually add an HTTP (HTTPS or loopback HTTP) or stdio MCP server.
+    /// Manually add an HTTP/HTTPS or stdio MCP server.
     McpAddManual(AddMcpServerRequest),
     /// Batch-import MCP servers returned by `mcp-hub`'s `parse_mcp_import` plugin action.
     McpImportBatch(Vec<AddMcpServerRequest>),
@@ -251,40 +251,34 @@ pub(crate) fn normalize_mcp_url(raw: &str) -> String {
     format!("{scheme}://{clean_auth}{path}{query}")
 }
 
-pub(crate) use zenpie_api::mcp_registry::{canonical_mcp_slug, is_generic_mcp_slug};
-
-/// Find whether a candidate MCP server matches an already-installed entry by ID, normalized URL, registry name, or canonical slug.
+/// Find whether a candidate MCP server matches an already-installed entry by ID, normalized URL,
+/// registry name, or plugin-computed `canonical_slug`.
 pub(crate) fn find_installed_mcp_server<'a>(
     installed: &'a [McpServerInfo],
     candidate_id: Option<&str>,
     candidate_url: Option<&str>,
     registry_name: Option<&str>,
-    title: Option<&str>,
+    candidate_canonical_slug: Option<&str>,
 ) -> Option<&'a McpServerInfo> {
     let cand_id = candidate_id.map(str::trim).filter(|s| !s.is_empty());
-    let cand_id_slug = cand_id
-        .map(canonical_mcp_slug)
-        .filter(|s| s.len() >= 3 && !is_generic_mcp_slug(s));
     let cand_url = candidate_url
         .map(normalize_mcp_url)
         .filter(|s| !s.is_empty());
     let cand_reg = registry_name.map(str::trim).filter(|s| !s.is_empty());
-    let cand_reg_slug = cand_reg
-        .map(canonical_mcp_slug)
-        .filter(|s| s.len() >= 3 && !is_generic_mcp_slug(s));
-    let cand_title_slug = title
-        .map(canonical_mcp_slug)
-        .filter(|s| s.len() >= 3 && !is_generic_mcp_slug(s));
+    let cand_slug = candidate_canonical_slug
+        .map(str::trim)
+        .filter(|s| s.len() >= 3);
 
     installed.iter().find(|srv| {
-        let srv_id_slug = canonical_mcp_slug(&srv.id);
-        let srv_label_slug = canonical_mcp_slug(&srv.label);
+        let srv_slug = srv
+            .canonical_slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         if let Some(cid) = cand_id
             && (srv.id.eq_ignore_ascii_case(cid)
-                || cand_id_slug
-                    .as_deref()
-                    .is_some_and(|cs| !srv_id_slug.is_empty() && cs == srv_id_slug))
+                || srv_slug.is_some_and(|ss| ss.eq_ignore_ascii_case(cid)))
         {
             return true;
         }
@@ -305,18 +299,12 @@ pub(crate) fn find_installed_mcp_server<'a>(
             if srv_reg.is_some_and(|existing| existing.eq_ignore_ascii_case(reg)) {
                 return true;
             }
-            if cand_reg_slug.as_deref().is_some_and(|rs| {
-                (!srv_id_slug.is_empty() && rs == srv_id_slug)
-                    || (!srv_label_slug.is_empty() && rs == srv_label_slug)
-            }) {
-                return true;
-            }
-            if cand_title_slug.as_deref().is_some_and(|ts| {
-                (!srv_id_slug.is_empty() && ts == srv_id_slug)
-                    || (!srv_label_slug.is_empty() && ts == srv_label_slug)
-            }) {
-                return true;
-            }
+        }
+        if let Some(slug) = cand_slug
+            && (srv.id.eq_ignore_ascii_case(slug)
+                || srv_slug.is_some_and(|ss| ss.eq_ignore_ascii_case(slug)))
+        {
+            return true;
         }
         false
     })
@@ -331,7 +319,7 @@ pub(crate) async fn invoke_plugin_ui_action(
     module: &str,
     call: &Value,
 ) -> Result<Value, String> {
-    let is_local = host.plugins().iter().any(|p| p.id == plugin_id);
+    let is_local = host.has_plugin(plugin_id);
     if is_local {
         match host
             .ui_call(

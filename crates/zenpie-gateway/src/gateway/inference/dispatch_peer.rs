@@ -20,7 +20,6 @@ use super::route_resolve::{
     OutcomeArgs, RouteCandidate, ms_since, peer_hop, report_outcome, resolve_peer_forward_headers,
 };
 use super::validate_path_model;
-use crate::gateway::federation::build_peer_http;
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
 use crate::gateway::protocol::{
     TranslationError, attach_warning_header, normalize_protocol, same_protocol,
@@ -69,13 +68,8 @@ pub(super) async fn dispatch_peer_candidate(
     } = *state;
     let raw_body_model = raw_body_model.as_deref();
     let default_meta = DispatchMeta {
-        target_type: "provider",
-        target_id: None,
         zone: local_zone.as_str().to_string(),
-        cross_zone_fallback: false,
-        upstream_protocol: None,
-        translated: false,
-        stream: false,
+        ..DispatchMeta::default()
     };
     // 单跳非传递硬门禁（06-multi-instance-federation.md）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
     if fed.no_peer_forward {
@@ -169,11 +163,10 @@ pub(super) async fn dispatch_peer_candidate(
             DispatchMeta {
                 target_type: "peer",
                 target_id: Some(peer_id.to_string()),
+                provider_id: Some(peer_id.to_string()),
                 zone: peer_zone.as_str().to_string(),
-                cross_zone_fallback: false,
-                upstream_protocol: None,
-                translated: false,
                 stream,
+                ..DispatchMeta::default()
             },
         );
     }
@@ -463,12 +456,19 @@ pub(super) async fn dispatch_peer_candidate(
                     )
                 }
                 None => {
-                    let payload = if raw_body_model == Some(eff_model) || !request.is_object() {
+                    let payload = if raw_body_model == Some(eff_model) {
                         body.clone()
-                    } else {
+                    } else if request.is_object() {
                         let mut peer_req = request.clone();
                         peer_req["model"] = Value::String(eff_model.to_string());
                         Bytes::from(serde_json::to_vec(&peer_req).unwrap_or_default())
+                    } else if let Ok(mut peer_req @ Value::Object(_)) =
+                        serde_json::from_slice::<Value>(body)
+                    {
+                        peer_req["model"] = Value::String(eff_model.to_string());
+                        Bytes::from(serde_json::to_vec(&peer_req).unwrap_or_default())
+                    } else {
+                        body.clone()
                     };
                     (
                         format!("{}{path}", rec.inference_url.trim_end_matches('/')),
@@ -478,7 +478,10 @@ pub(super) async fn dispatch_peer_candidate(
             };
             (u, b, None, None)
         };
-    let client = match build_peer_http(&s.dirs, &cfg_snapshot.net, &rec) {
+    let client = match s
+        .peers
+        .get_or_build_client(&s.dirs, &cfg_snapshot.net, &rec)
+    {
         Ok(c) => c,
         Err(e) => {
             *had_target_failure = true;
@@ -519,7 +522,16 @@ pub(super) async fn dispatch_peer_candidate(
     if is_recursive_search {
         builder = builder.header(federation_headers::SEARCHING, "1");
     }
-    for (hn, hv) in resolve_peer_forward_headers(headers, peer_translated_headers.as_deref()) {
+    let extra_auth_headers: Vec<String> = s
+        .protocol
+        .cached_table()
+        .map(|t| t.all_auth_headers.clone())
+        .unwrap_or_default();
+    for (hn, hv) in resolve_peer_forward_headers(
+        headers,
+        peer_translated_headers.as_deref(),
+        &extra_auth_headers,
+    ) {
         builder = builder.header(hn, hv);
     }
     if crossing_zone {
@@ -723,11 +735,13 @@ pub(super) async fn dispatch_peer_candidate(
                             DispatchMeta {
                                 target_type: "peer",
                                 target_id: Some(peer_id.to_string()),
+                                provider_id: Some(peer_id.to_string()),
                                 zone: peer_zone.as_str().to_string(),
                                 cross_zone_fallback: crossing_zone,
                                 upstream_protocol: Some(peer_target_protocol),
                                 translated: true,
                                 stream,
+                                ..DispatchMeta::default()
                             },
                         );
                     }
@@ -776,11 +790,13 @@ pub(super) async fn dispatch_peer_candidate(
                 DispatchMeta {
                     target_type: "peer",
                     target_id: Some(peer_id.to_string()),
+                    provider_id: Some(peer_id.to_string()),
                     zone: peer_zone.as_str().to_string(),
                     cross_zone_fallback: crossing_zone,
                     upstream_protocol: Some(protocol_str.to_string()),
                     translated: false,
                     stream,
+                    ..DispatchMeta::default()
                 },
             )
         }

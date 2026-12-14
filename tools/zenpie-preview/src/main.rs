@@ -34,7 +34,7 @@ struct Cli {
     /// 兼容 `desktop-smoke.*` 演示模式标志。
     #[arg(long)]
     demo: bool,
-    /// 要无头渲染的桌面页面 key（如 `overview`、`capability:mcp-hub`、`settings:appearance`）。
+    /// 要无头渲染的桌面页面 key（如 `overview`、`mcp`、`skills`、`settings:appearance`）。
     #[arg(long)]
     page: Option<String>,
     /// 批量渲染全部 17 个稳定页面。

@@ -2,6 +2,7 @@
 //! secret-pool discovery & model formatting utilities.
 
 mod mcp_sheets;
+mod pool_modal;
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -14,7 +15,7 @@ use zenpie_api::{
     KeyPoolSpec, PluginUiDescribe, PoolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
     ProviderQuotaResponse, UpdateProviderModelsSelectionRequest,
 };
-use zenpie_decl::{DeclNode, FieldKind};
+use zenpie_decl::FieldKind;
 
 use crate::hub::{Request, Response};
 use crate::session::Command;
@@ -22,6 +23,7 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{c, c_alpha, label, weight};
 
 pub(in crate::ui) use mcp_sheets::KeySheetHost;
+pub(in crate::ui) use pool_modal::PoolKeyModalState;
 
 /// Lightweight non-blocking handle for an in-flight `Command::Hub` round-trip.
 ///
@@ -262,158 +264,12 @@ pub(in crate::ui) fn primary_pools_for_plugin(
     pools
 }
 
-fn extract_plugin_pool_tokens(plugin_id: &str, raw: &str) -> Vec<String> {
-    let prefix_plugin = plugin_id.trim();
-    if prefix_plugin.is_empty() || raw.is_empty() {
-        return Vec::new();
-    }
-    let needle = format!("{prefix_plugin}/");
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    while let Some(rel) = raw[offset..].find(&needle) {
-        let start = offset + rel;
-        let boundary_ok = if start == 0 {
-            true
-        } else {
-            raw[..start].chars().next_back().is_none_or(|ch| {
-                !ch.is_ascii_alphanumeric() && !matches!(ch, '-' | '_' | '.' | '/')
-            })
-        };
-        let after = start + needle.len();
-        if boundary_ok {
-            let pool_raw: String = raw[after..]
-                .chars()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-                .collect();
-            let pool = pool_raw.trim_end_matches(['.', '-']);
-            if !pool.is_empty()
-                && pool
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-                && !out.iter().any(|existing| existing == pool)
-            {
-                out.push(pool.to_string());
-            }
-        }
-        offset = after;
-    }
-    out
-}
-
 fn default_label_for_pool_purpose(purpose: Option<&str>, pool_name: &str) -> String {
     match purpose {
         Some("quota") => "用量与额度密钥".to_string(),
         Some("billing") => "账单与余额密钥".to_string(),
         Some("management") => "管理密钥".to_string(),
         _ => format!("附加密钥 ({pool_name})"),
-    }
-}
-
-struct DeclPoolContext<'a> {
-    plugin_id: &'a str,
-    section_title: &'a str,
-    excluded: &'a BTreeSet<String>,
-}
-
-fn record_decl_node_pool_token(
-    ctx: &DeclPoolContext<'_>,
-    pool_name: &str,
-    label_hint: &str,
-    value_text: &str,
-    seen: &mut BTreeSet<String>,
-    out: &mut Vec<KeyPoolSpec>,
-) {
-    if pool_name.is_empty() || ctx.excluded.contains(pool_name) {
-        return;
-    }
-    let purpose =
-        infer_secret_pool_purpose(pool_name, label_hint, ctx.section_title, Some(value_text));
-    let clean_label = label_hint.trim();
-    let token = format!("{}/{pool_name}", ctx.plugin_id);
-    let label_str = if !clean_label.is_empty()
-        && clean_label.chars().count() <= 36
-        && !clean_label.contains(&token)
-    {
-        clean_label.to_string()
-    } else {
-        default_label_for_pool_purpose(purpose.as_deref(), pool_name)
-    };
-    let description = {
-        let trimmed_val = value_text.trim();
-        if !trimmed_val.is_empty() {
-            Some(trimmed_val.to_string())
-        } else if !ctx.section_title.trim().is_empty() {
-            Some(ctx.section_title.trim().to_string())
-        } else {
-            None
-        }
-    };
-    push_or_enrich_pool(
-        seen,
-        out,
-        make_pool_spec(pool_name, label_str, description, purpose, true),
-    );
-}
-
-fn collect_decl_node_extra_pools(
-    plugin_id: &str,
-    nodes: &[DeclNode],
-    section_title: &str,
-    excluded: &BTreeSet<String>,
-    seen: &mut BTreeSet<String>,
-    out: &mut Vec<KeyPoolSpec>,
-) {
-    let ctx = DeclPoolContext {
-        plugin_id,
-        section_title,
-        excluded,
-    };
-    for node in nodes {
-        match node {
-            DeclNode::Section { title, children } => {
-                let next_title = if title.trim().is_empty() {
-                    section_title
-                } else {
-                    title.trim()
-                };
-                collect_decl_node_extra_pools(plugin_id, children, next_title, excluded, seen, out);
-            }
-            DeclNode::Form { children } => {
-                collect_decl_node_extra_pools(
-                    plugin_id,
-                    children,
-                    section_title,
-                    excluded,
-                    seen,
-                    out,
-                );
-            }
-            DeclNode::KeyValue { label: lbl, value } => {
-                for pool in extract_plugin_pool_tokens(plugin_id, value) {
-                    record_decl_node_pool_token(&ctx, &pool, lbl, value, seen, out);
-                }
-                for pool in extract_plugin_pool_tokens(plugin_id, lbl) {
-                    record_decl_node_pool_token(&ctx, &pool, section_title, value, seen, out);
-                }
-            }
-            DeclNode::Table { columns, rows } => {
-                for row in rows {
-                    let row_ctx = row.join(" ");
-                    for (col_idx, cell) in row.iter().enumerate() {
-                        let col_label = columns
-                            .get(col_idx)
-                            .map(String::as_str)
-                            .unwrap_or(section_title);
-                        for pool in extract_plugin_pool_tokens(plugin_id, cell) {
-                            record_decl_node_pool_token(
-                                &ctx, &pool, col_label, &row_ctx, seen, out,
-                            );
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 }
 
@@ -470,19 +326,6 @@ pub(in crate::ui) fn resolve_extra_pools(
                 ),
             );
         }
-    }
-
-    if let Some(ui_desc) = plugin_ui
-        && !ui_desc.nodes.is_empty()
-    {
-        collect_decl_node_extra_pools(
-            &cap.plugin_id,
-            &ui_desc.nodes,
-            "",
-            &excluded,
-            &mut seen,
-            &mut out,
-        );
     }
 
     let mut merge_quota_pool = |qp_opt: Option<&str>| {
@@ -676,21 +519,19 @@ mod tests {
             plugin_id: "provider-zenmux".into(),
             provider_id: "zenmux-builder".into(),
             name: "ZenMux Builder Plan".into(),
+            extra_pools: vec![KeyPoolSpec {
+                pool: "zenmux-management".into(),
+                label: "管理密钥".into(),
+                description: Some("用于查询余额与额度".into()),
+                purpose: Some("quota".into()),
+                optional: true,
+                prefixes: Vec::new(),
+                console_url: None,
+            }],
             ..ProviderCapabilityInfo::default()
         };
         let primary: BTreeSet<String> = ["zenmux-builder".into(), "zenmux-payg".into()].into();
-        let legacy_describe = PluginUiDescribe {
-            nodes: vec![DeclNode::Section {
-                title: "额度与管理".into(),
-                children: vec![DeclNode::KeyValue {
-                    label: "管理密钥".into(),
-                    value: "在密钥设置中添加 `provider-zenmux/zenmux-management` 后可查询余额"
-                        .into(),
-                }],
-            }],
-            ..PluginUiDescribe::default()
-        };
-        let extras = resolve_extra_pools(&cap, &primary, Some(&legacy_describe), None, &[]);
+        let extras = resolve_extra_pools(&cap, &primary, None, None, &[]);
         assert_eq!(extras.len(), 1);
         assert_eq!(extras[0].pool, "zenmux-management");
         assert_eq!(extras[0].purpose.as_deref(), Some("quota"));

@@ -14,18 +14,7 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, hairline_h, label, pointer_on_hover, state_layer_hover, status_pill, tonal_section, weight,
 };
-
-fn format_bytes_compact(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        let m = bytes as f64 / (1024.0 * 1024.0);
-        format!("{m:.1} MB")
-    } else if bytes >= 1024 {
-        let k = bytes as f64 / 1024.0;
-        format!("{k:.1} KB")
-    } else {
-        format!("{bytes} B")
-    }
-}
+use crate::ui::state::format_bytes;
 
 fn build_adopt_request(
     skill: &ExternalSkill,
@@ -280,7 +269,7 @@ impl MatrixWorkbenchState {
                                                             format!(
                                                                 "{} 个文件 · {}",
                                                                 skill.file_count,
-                                                                format_bytes_compact(
+                                                                format_bytes(
                                                                     skill.total_bytes
                                                                 )
                                                             ),

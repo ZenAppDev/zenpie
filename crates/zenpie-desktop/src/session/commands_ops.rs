@@ -706,15 +706,24 @@ pub(super) async fn dispatch_ops_command(
             match rt.host.apply(&preview, &digest) {
                 Ok(snap_id) => {
                     let mut notice = format!("{plugin_id} 配置已保存并写入");
-                    if plugin_id == "agent-zed" {
+                    if let Some(delivery) = crate::agent_labels::auth_delivery_for(&plugin_id)
+                        && delivery.kind == "desktop_key_store"
+                    {
                         let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
-                        if crate::agent_sync::ensure_agent_api_key(&rt.local_admin, &store, "zed")
-                            .await
-                            .is_ok()
+                        if crate::agent_sync::ensure_agent_api_key(
+                            &rt.local_admin,
+                            &store,
+                            &delivery.agent_key_id,
+                        )
+                        .await
+                        .is_ok()
                         {
-                            notice = format!(
-                                "{plugin_id} 配置已保存并写入（API Key 已保存在 .zenpie/data/desktop-agent-keys.json，如 Zed 提示认证请粘贴填入）"
-                            );
+                            let detail = if delivery.notice.trim().is_empty() {
+                                "API Key 已保存在 .zenpie/data/desktop-agent-keys.json"
+                            } else {
+                                delivery.notice.trim()
+                            };
+                            notice = format!("{plugin_id} 配置已保存并写入（{detail}）");
                         }
                     }
                     let _ = tx.send(Update::AgentSynced {
@@ -942,6 +951,54 @@ pub(super) async fn dispatch_ops_command(
                 }
             }
         }
+        Command::LoadTraceDetail { request_id } => {
+            let admin = rt.admin.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let result = admin
+                    .usage_trace_detail(&request_id)
+                    .await
+                    .map(Box::new)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Update::TraceDetail { request_id, result });
+            });
+        }
+        Command::LoadTracePreview {
+            request_id,
+            kind,
+            item_name,
+        } => {
+            let admin = rt.admin.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let result = admin
+                    .usage_trace_preview(&request_id, kind.as_deref(), item_name.as_deref())
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Update::TracePreview { request_id, result });
+            });
+        }
+        Command::ClearUsageHistory => match rt.admin.usage_clear().await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice("已清空历史用量与请求记录".into()));
+                let trace_nodes: &[crate::federation::DesktopNodeRecord] =
+                    if rt.active_workspace.is_local() {
+                        &rt.managed_nodes
+                    } else {
+                        &[]
+                    };
+                super::views::push_monitor_views(
+                    &rt.admin,
+                    rt.active_local_host(),
+                    trace_nodes,
+                    tx,
+                )
+                .await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("清空用量历史失败：{e}")));
+            }
+        },
         other => return Box::pin(dispatch_sync_and_io_command(rt, other, tx)).await,
     }
     CommandFlow::Continue

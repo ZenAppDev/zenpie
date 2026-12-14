@@ -1,7 +1,5 @@
 //! 跨平台路径清洗与展开、规范序列化及硬排除清单守门（docs/architecture/11-cross-device-sync.md 的「哪些内容不会同步」与「冲突怎么处理」两节）。
 
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 
 use super::SyncError;
@@ -315,6 +313,15 @@ pub fn is_hard_excluded(rel_path: &str) -> bool {
 
 /// 统一规范换行符为 LF 并保证非空文本末尾带单个 `\n`。
 pub fn normalize_lf(text: &str) -> Vec<u8> {
+    if !text.contains('\r') {
+        if text.is_empty() || text.ends_with('\n') {
+            return text.as_bytes().to_vec();
+        }
+        let mut out = Vec::with_capacity(text.len() + 1);
+        out.extend_from_slice(text.as_bytes());
+        out.push(b'\n');
+        return out;
+    }
     let mut s = text.replace("\r\n", "\n").replace('\r', "\n");
     if !s.is_empty() && !s.ends_with('\n') {
         s.push('\n');
@@ -323,26 +330,14 @@ pub fn normalize_lf(text: &str) -> Vec<u8> {
 }
 
 /// 递归按键名升序规范序列化 JSON（2 空格缩进、LF 换行、尾 `\n`，见 docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
+///
+/// 本工作区 `serde_json` 未启用 `preserve_order`，`serde_json::Map` 底层即为有序 `BTreeMap`，无需递归克隆重排。
 pub fn canonical_json_bytes(value: &Value) -> Vec<u8> {
-    let sorted = sort_json(value);
-    let text = serde_json::to_string_pretty(&sorted).unwrap_or_else(|_| "{}".into());
-    normalize_lf(&text)
-}
-
-fn sort_json(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let ordered: BTreeMap<&String, Value> =
-                map.iter().map(|(k, v)| (k, sort_json(v))).collect();
-            let mut out = serde_json::Map::with_capacity(ordered.len());
-            for (k, v) in ordered {
-                out.insert(k.clone(), v);
-            }
-            Value::Object(out)
-        }
-        Value::Array(arr) => Value::Array(arr.iter().map(sort_json).collect()),
-        other => other.clone(),
+    let mut bytes = serde_json::to_vec_pretty(value).unwrap_or_else(|_| b"{}".to_vec());
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
     }
+    bytes
 }
 
 #[cfg(test)]

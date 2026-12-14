@@ -7,9 +7,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use base64::Engine as _;
 use serde_json::Value;
 
-use super::auth::{error_payload, presented_api_key, presented_api_key_with_query};
+use super::auth::{error_payload, presented_api_key, presented_api_key_for};
 use super::mcp::matches_find_tools_query;
-use super::route_resolve::collect_forward_headers;
+use super::route_resolve::collect_forward_headers_with_extra;
 use super::telemetry::{StreamTelemetryTracker, count_offered_tools};
 use super::{InboundProtocol, sanitize_query_api_key};
 use crate::gateway::protocol::table::{ActionParseArgs, parse_action_path_target};
@@ -49,7 +49,15 @@ fn proto_anthropic() -> InboundProtocol {
 }
 
 fn proto_gemini() -> InboundProtocol {
-    InboundProtocol::gemini()
+    InboundProtocol {
+        id: "gemini".into(),
+        error_style: crate::gateway::protocol::ErrorStyle::GoogleRpc,
+        is_passthrough: false,
+        auth_headers: vec!["x-goog-api-key".into()],
+        allow_query_api_key: true,
+        supports_native_web_search_with_function_tools: false,
+        model_in_path: true,
+    }
 }
 
 #[test]
@@ -143,18 +151,20 @@ fn sanitize_query_strips_all_key_params_case_insensitively() {
 
 #[test]
 fn api_key_extraction_supports_bearer_x_api_key_x_goog_api_key_and_query() {
+    let gemini = proto_gemini();
     let mut h = HeaderMap::new();
     h.insert("x-goog-api-key", HeaderValue::from_static("zpk_goog"));
-    assert_eq!(presented_api_key(&h), Some("zpk_goog"));
+    assert_eq!(presented_api_key(&h), None);
+    assert_eq!(presented_api_key_for(&h, None, &gemini), Some("zpk_goog"));
     assert_eq!(
-        presented_api_key_with_query(&h, Some("zpk_query")),
+        presented_api_key_for(&h, Some("zpk_query"), &gemini),
         Some("zpk_goog"),
         "header takes precedence over query param"
     );
 
     let empty = HeaderMap::new();
     assert_eq!(
-        presented_api_key_with_query(&empty, Some("zpk_query")),
+        presented_api_key_for(&empty, Some("zpk_query"), &gemini),
         Some("zpk_query")
     );
 }
@@ -211,7 +221,8 @@ fn forward_headers_preserve_native_user_agent_and_strip_credentials_and_hop_head
     h.insert("accept-encoding", HeaderValue::from_static("gzip, br"));
     h.insert("x-zenpie-via", HeaderValue::from_static("inst_a"));
 
-    let forwarded = collect_forward_headers(&h);
+    let extra_auth = vec!["x-goog-api-key".to_string()];
+    let forwarded = collect_forward_headers_with_extra(&h, &extra_auth);
     let names: Vec<&str> = forwarded
         .iter()
         .filter_map(|v| v.get("name").and_then(Value::as_str))

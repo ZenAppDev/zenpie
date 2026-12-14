@@ -18,24 +18,12 @@ use crate::ui::components::{
 };
 use crate::ui::motion::motion_for;
 
-const OFFICIAL_SOURCE_DISPLAY_NAME: &str = "ZenPie Official Plugins @ ZenAppDev";
-
-fn is_official_plugins_source(src: &SourceInfo) -> bool {
-    let repo = src
-        .repository
-        .trim()
-        .trim_end_matches('/')
-        .trim_end_matches(".git");
-    src.id == "official" || repo.eq_ignore_ascii_case("https://github.com/ZenAppDev/zenpie-plugins")
-}
-
 fn format_source_display_title(src: &SourceInfo) -> String {
-    if is_official_plugins_source(src) {
-        return OFFICIAL_SOURCE_DISPLAY_NAME.to_string();
-    }
     let name = src.name.trim();
     if name.is_empty() || name == src.id {
         src.id.clone()
+    } else if src.id == "official" {
+        name.to_string()
     } else {
         format!("{} · {name}", src.id)
     }
@@ -363,7 +351,7 @@ impl ShellView {
                                             ui,
                                             type_scale::CAPTION,
                                             p.text_secondary,
-                                            "仓库地址（HTTPS）",
+                                            "仓库地址（HTTP / HTTPS）",
                                         );
                                         ui.text_input(&mut drawer.source_repo)
                                             .placeholder("https://github.com/org/zenpie-plugins")
@@ -390,7 +378,7 @@ impl ShellView {
                                                 let idx = drawer.source_index.trim().to_string();
                                                 if id.is_empty() || repository.is_empty() {
                                                     validation_error = Some(
-                                                        "请填写来源标识与 HTTPS 仓库地址".into(),
+                                                        "请填写来源标识与仓库地址".into(),
                                                     );
                                                 } else {
                                                     let index_url =
@@ -453,19 +441,7 @@ mod tests {
         };
         assert_eq!(
             format_source_display_title(&official_default),
-            "ZenPie Official Plugins @ ZenAppDev"
-        );
-
-        let official_by_repo = SourceInfo {
-            id: "zenpie-plugins".into(),
-            name: "zenpie-plugins".into(),
-            repository: "https://github.com/ZenAppDev/zenpie-plugins.git".into(),
-            index_url: String::new(),
-            enabled: true,
-        };
-        assert_eq!(
-            format_source_display_title(&official_by_repo),
-            "ZenPie Official Plugins @ ZenAppDev"
+            "ZenPie Official Plugins"
         );
 
         let custom_same_name = SourceInfo {

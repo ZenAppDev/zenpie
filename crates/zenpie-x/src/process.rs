@@ -29,9 +29,8 @@ pub fn read_unix_paths_files(paths_file: Option<&Path>, paths_dir: Option<&Path>
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let p = PathBuf::from(line);
-            if p.is_absolute() {
-                out.push(p);
+            if line.starts_with('/') {
+                out.push(PathBuf::from(line));
             }
         }
     };

@@ -12,7 +12,7 @@ mod tests;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use cpui::{Color, FillRule, LineCap, LineJoin, Path, StrokeStyle, Ui};
 use cpui_icons::IconName;
@@ -264,30 +264,57 @@ fn resolve_paint(paint: SvgPaint, current_color: Color, opacity: f32) -> Option<
 }
 
 /// 解析并缓存插件 SVG 图标；不合法、为空或未通过安全校验返回 `None`。
+///
+/// 先按 `(len, hash)` 查 `RwLock` 缓存，仅在缓存未命中时才执行 `validate_plugin_icon_svg` 与 XML 解析。
 pub(in crate::ui) fn parse_svg_icon(svg: &str) -> Option<Arc<ParsedSvgIcon>> {
-    if !validate_plugin_icon_svg(svg) {
+    if svg.is_empty() {
         return None;
     }
-    static CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<ParsedSvgIcon>>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    type SvgCache = RwLock<HashMap<(usize, u64), Option<Arc<ParsedSvgIcon>>>>;
+    static CACHE: OnceLock<SvgCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     let mut hasher = DefaultHasher::new();
     svg.hash(&mut hasher);
-    let key = hasher.finish();
+    let key = (svg.len(), hasher.finish());
 
-    if let Ok(guard) = cache.lock()
+    if let Ok(guard) = cache.read()
         && let Some(entry) = guard.get(&key)
     {
         return entry.clone();
     }
 
-    let parsed = parse_svg_document(svg).map(Arc::new);
-    if let Ok(mut guard) = cache.lock() {
+    let parsed = if validate_plugin_icon_svg(svg) {
+        parse_svg_document(svg).map(Arc::new)
+    } else {
+        None
+    };
+    if let Ok(mut guard) = cache.write() {
         if guard.len() >= SVG_CACHE_CAPACITY {
             guard.clear();
         }
         guard.insert(key, parsed.clone());
     }
     parsed
+}
+
+/// 使用已缓存的 `Arc<ParsedSvgIcon>` 渲染插件图标，避免克隆原始 SVG 字符串。
+pub(in crate::ui) fn render_parsed_plugin_icon(
+    ui: &mut Ui<'_>,
+    parsed: Option<Arc<ParsedSvgIcon>>,
+    fallback: IconName,
+    icon_size: f32,
+    color: u32,
+) {
+    let fg = c(color);
+    if let Some(icon) = parsed {
+        ui.canvas(icon_size, icon_size)
+            .pointer_events_none()
+            .paint(move |painter| {
+                icon.paint_into(painter, icon_size, fg);
+            });
+        return;
+    }
+    ui.icon(fallback).size(icon_size).text_color(fg);
 }
 
 /// 直接在 CPUI 画布中渲染安全校验后的 SVG 矢量图标；失败返回 `false`。

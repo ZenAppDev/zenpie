@@ -203,19 +203,6 @@ pub(crate) fn normalize_provider_models(
     out
 }
 
-fn normalize_web_search_protocol(raw: &str) -> String {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    match trimmed.as_str() {
-        "anthropic" | "messages" | "claude" => "anthropic".to_string(),
-        "openai_responses" | "openai-responses" | "responses" => "openai_responses".to_string(),
-        "openai_chat" | "openai-chat" | "chat.completions" | "chat_completions" | "openai" => {
-            "openai_chat".to_string()
-        }
-        "gemini" | "google" | "vertex" => "gemini".to_string(),
-        _ => zenpie_core::router::normalize_protocol(&trimmed),
-    }
-}
-
 pub(super) fn parse_model_web_search_capability(
     raw: Option<&Value>,
 ) -> Option<ModelWebSearchCapability> {
@@ -224,7 +211,7 @@ pub(super) fn parse_model_web_search_capability(
     if let Some(arr) = obj.get("protocols").and_then(Value::as_array) {
         for item in arr {
             if let Some(s) = item.as_str() {
-                let norm = normalize_web_search_protocol(s);
+                let norm = zenpie_x::protocol::normalize_protocol(s);
                 if !norm.is_empty() && !protocols.contains(&norm) {
                     protocols.push(norm);
                 }
@@ -235,7 +222,7 @@ pub(super) fn parse_model_web_search_capability(
     let with_function_tools = obj
         .get("with_function_tools")
         .and_then(Value::as_bool)
-        .unwrap_or_else(|| protocols.iter().any(|p| p != "gemini"));
+        .unwrap_or(true);
     let mut quirks = Vec::new();
     if let Some(arr) = obj.get("quirks").and_then(Value::as_array) {
         for item in arr {
@@ -255,33 +242,10 @@ pub(super) fn parse_model_web_search_capability(
     })
 }
 
-pub(super) fn unwrap_plugin_result(raw: Value) -> Result<Value, (Option<String>, String)> {
-    if let Some(ok) = raw.get("ok") {
-        return Ok(ok.clone());
-    }
-    if let Some(err) = raw.get("err") {
-        let code = err.get("code").and_then(Value::as_str).map(str::to_string);
-        let msg = err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("插件返回错误")
-            .to_string();
-        return Err((code, msg));
-    }
-    Ok(raw)
-}
-
-pub(super) fn classify_models_error(code: Option<&str>, message: &str) -> ProviderModelFetchStatus {
-    match code {
+pub(super) fn classify_models_error(code: Option<&str>) -> ProviderModelFetchStatus {
+    match code.map(str::trim) {
         Some("unsupported") => ProviderModelFetchStatus::Unsupported,
-        Some("invalid-input" | "not-found")
-            if message.contains("KeyPool")
-                || message.contains("尚未配置")
-                || message.contains("未配置")
-                || message.contains("尚未添加")
-                || message.contains("没有可用密钥")
-                || message.contains("为空") =>
-        {
+        Some("unconfigured" | "needs-reauth" | "auth-expired" | "invalid-input" | "not-found") => {
             ProviderModelFetchStatus::Unconfigured
         }
         _ => ProviderModelFetchStatus::Error,
@@ -409,10 +373,85 @@ pub(crate) fn active_provider_plugins(s: &Shared) -> BTreeSet<String> {
         .collect()
 }
 
-/// 首次获取到供应商模型列表时自动全部启用的数量上限：
-/// - `<= 10` 个模型：保持默认 `all`（全部自动启用）；
-/// - `> 10` 个模型：写入空 `allowlist`，不自动启用任何模型，由用户按需开启。
-pub(crate) const AUTO_ENABLE_MODEL_LIMIT: usize = 10;
+/// 首次发现新供应商时最多预选的最新代推荐模型数（其余交由用户在模型页自主勾选，绝不默认全开）。
+const INITIAL_RECOMMENDED_CAP: usize = 8;
+
+/// 判断模型 ID 是否带有日期快照后缀（如 `-20250514`、`-2025-04-14`、`-preview-04-17`）。
+fn is_dated_snapshot_id(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    // 末尾 `-20YYYYMMDD`（8 位数字）或 `-20YY-MM-DD`
+    if bytes.len() >= 9
+        && bytes[bytes.len() - 9] == b'-'
+        && bytes[bytes.len() - 8..].starts_with(b"20")
+        && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit)
+    {
+        return true;
+    }
+    if bytes.len() >= 11
+        && bytes[bytes.len() - 11] == b'-'
+        && bytes[bytes.len() - 10..].starts_with(b"20")
+        && bytes[bytes.len() - 6] == b'-'
+        && bytes[bytes.len() - 3] == b'-'
+        && bytes[bytes.len() - 10..bytes.len() - 6]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 5..bytes.len() - 3]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 2..].iter().all(u8::is_ascii_digit)
+    {
+        return true;
+    }
+    if let Some(pos) = lower.rfind("-preview-") {
+        let tail = &bytes[pos + "-preview-".len()..];
+        if tail.len() >= 5
+            && tail[..2].iter().all(u8::is_ascii_digit)
+            && tail[2] == b'-'
+            && tail[3..5].iter().all(u8::is_ascii_digit)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_model_recommended(item: &ProviderModelItem) -> bool {
+    item.capabilities
+        .as_ref()
+        .and_then(|c| {
+            c.get("recommended")
+                .or_else(|| c.get("is_latest"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
+/// 从新发现的供应商目录中挑选最新代推荐模型作为初始白名单；若无明确推荐标记则返回空集合交由用户自选。
+pub(crate) fn select_initial_latest_models(models: &[ProviderModelItem]) -> Vec<String> {
+    let mut non_dated: Vec<String> = Vec::new();
+    let mut dated: Vec<String> = Vec::new();
+    for m in models {
+        let id = m.id.trim();
+        if id.is_empty() || !is_model_recommended(m) {
+            continue;
+        }
+        if is_dated_snapshot_id(id) {
+            if !dated.iter().any(|x| x == id) {
+                dated.push(id.to_string());
+            }
+        } else if !non_dated.iter().any(|x| x == id) {
+            non_dated.push(id.to_string());
+        }
+    }
+    let mut picked = if !non_dated.is_empty() {
+        non_dated
+    } else {
+        dated
+    };
+    picked.truncate(INITIAL_RECOMMENDED_CAP);
+    picked
+}
 
 fn has_existing_routes_for_provider(
     cfg: &GatewayConfig,
@@ -439,33 +478,30 @@ fn has_existing_routes_for_provider(
         })
 }
 
-/// 针对首次获取到模型列表的供应商执行默认启用策略：
-/// - 模型数量 `<= AUTO_ENABLE_MODEL_LIMIT`（10）：保持默认 `all`（全部自动启用）；
-/// - 模型数量 `> AUTO_ENABLE_MODEL_LIMIT`（10）：写入空 `allowlist`，不做自动启用。
-///
-/// 已有显式 `model_visibility` 规则或已有路由候选项的存量供应商不受影响。
-pub(crate) fn apply_initial_large_catalog_policy(
+/// 针对所有首次发现模型列表的新供应商写入 `Allowlist` 策略（无论模型数量多少，绝不默认 `All` 全开）：
+/// - 优先预选标记为 `recommended == true`（且非过期日期快照）的最新代模型；
+/// - 若无明确推荐模型，则写入空 `Allowlist` 交由用户在模型页自主挑选；
+/// - 已有显式 `model_visibility` 规则或已有路由候选项的存量供应商不受影响。
+pub(crate) fn apply_initial_catalog_policy(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
-    newly_discovered: &[(String, String, usize)],
+    newly_discovered: &[(String, String, Vec<ProviderModelItem>)],
 ) -> usize {
     let mut updated = 0usize;
-    for (plugin_id, provider_id, model_count) in newly_discovered {
-        if *model_count <= AUTO_ENABLE_MODEL_LIMIT {
-            continue;
-        }
+    for (plugin_id, provider_id, models) in newly_discovered {
         if cfg.has_model_selection(plugin_id, provider_id) {
             continue;
         }
         if has_existing_routes_for_provider(cfg, router_plugin_id, plugin_id, provider_id) {
             continue;
         }
+        let enabled = select_initial_latest_models(models);
         cfg.set_model_selection(
             plugin_id,
             provider_id,
             ProviderModelSelection {
                 mode: ModelSelectionMode::Allowlist,
-                enabled: Vec::new(),
+                enabled,
                 disabled: Vec::new(),
             },
         );
@@ -492,6 +528,8 @@ pub(super) fn apply_visibility_and_configured_state(
         }
         let sel = cfg.model_selection(&entry.plugin_id, &entry.provider_id);
         entry.selection_mode = sel.mode.as_str().to_string();
+        entry.preferred_protocol =
+            cfg.provider_preferred_protocol(&entry.plugin_id, &entry.provider_id);
         for m in &mut entry.models {
             m.enabled = sel.is_model_enabled(&m.id);
         }
@@ -840,6 +878,19 @@ fn prune_media_only_auto_discovered_routes(
     removed
 }
 
+fn prioritize_preferred_protocol(protocols: &mut [String], preferred: Option<&str>) {
+    let Some(pref) = preferred else {
+        return;
+    };
+    if let Some(pos) = protocols
+        .iter()
+        .position(|p| crate::gateway::protocol::same_protocol(p, pref))
+        && pos > 0
+    {
+        protocols[..=pos].rotate_right(1);
+    }
+}
+
 pub(super) fn sync_routes_with_router_id(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
@@ -858,6 +909,9 @@ pub(super) fn sync_routes_with_router_id(
             && !(active_plugins.contains(&e.plugin_id)
                 && !has_configured_key(cfg, &e.plugin_id, effective_entry_pool(e)))
     }) {
+        let preferred = cfg.provider_preferred_protocol(&entry.plugin_id, &entry.provider_id);
+        let mut default_protocols = entry.protocols.clone();
+        prioritize_preferred_protocol(&mut default_protocols, preferred.as_deref());
         let enabled_models: Vec<ProviderModelItem> = entry
             .models
             .iter()
@@ -865,6 +919,7 @@ pub(super) fn sync_routes_with_router_id(
             .cloned()
             .map(|mut m| {
                 m.enabled = true;
+                prioritize_preferred_protocol(&mut m.protocols, preferred.as_deref());
                 m
             })
             .collect();
@@ -872,7 +927,7 @@ pub(super) fn sync_routes_with_router_id(
             &mut settings,
             &entry.plugin_id,
             &entry.provider_id,
-            &entry.protocols,
+            &default_protocols,
             &enabled_models,
         );
         added.extend(merge_discovered_models_into_router_settings(
@@ -880,7 +935,7 @@ pub(super) fn sync_routes_with_router_id(
             &entry.plugin_id,
             &entry.provider_id,
             &entry.pool,
-            &entry.protocols,
+            &default_protocols,
             &enabled_models,
         ));
     }
@@ -888,6 +943,18 @@ pub(super) fn sync_routes_with_router_id(
         cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
     }
     (added, pruned, healed)
+}
+
+/// 基于当前本地模型目录缓存重新同步自动发现路由（例如更新 `provider_protocols` 偏好后立即生效）。
+pub(crate) fn sync_cached_routes(s: &Shared) -> Result<Vec<String>, GatewayError> {
+    let active_plugins = active_provider_plugins(s);
+    let cfg = s.config();
+    let snap = s.provider_models.snapshot_for_active_plugins(
+        zenpie_x::now_unix_secs(),
+        &cfg,
+        &active_plugins,
+    );
+    sync_routes_for_entries(s, &snap.providers, &active_plugins)
 }
 
 pub(super) fn sync_routes_for_entries(

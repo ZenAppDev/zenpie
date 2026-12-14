@@ -35,19 +35,15 @@ use crate::prefs::DesktopPrefs;
 use crate::tokens::{Palette, WindowBackdrop, clamp_text_scale};
 use crate::tray::{
     POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT, POPUP_OUTSIDE_CLICK_GRACE,
-    PopoverAnchorEdge, PopupDismissDecision, PopupDismissTracker, TrayAnchor, TrayEvent,
-    TraySnapshot, TrayStore, compute_popover_placement, configure_popup_hwnd_with_bounds,
-    hide_popup_window, logical_rect_to_physical, sample_popup_focus,
+    PopoverAnchorEdge, PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher, TrayAnchor,
+    TrayEvent, TraySnapshot, TrayStore, compute_popover_placement,
+    configure_popup_hwnd_with_bounds, hide_popup_window, logical_rect_to_physical,
+    sample_popup_focus,
 };
-use crate::ui::apply_window_backdrop;
 use crate::ui::components::c_alpha;
+use crate::ui::{apply_window_backdrop, brand_icon_dark, brand_icon_light};
 
 pub use self::menu::{TrayMenuView, desired_quick_menu_height};
-
-const BRAND_ICON_LIGHT_PNG: &[u8] =
-    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
-const BRAND_ICON_DARK_PNG: &[u8] =
-    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-64.png");
 
 /// Max AI tool rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const AGENTS_PER_PAGE: usize = 4;
@@ -319,6 +315,7 @@ pub struct TrayPopoverView {
     popup_hwnd: isize,
     opened_at: Instant,
     dismiss_tracker: PopupDismissTracker,
+    focus_watcher: Option<PopupFocusWatcher>,
     applied_backdrop: Option<(WindowBackdrop, bool)>,
     on_event: PopoverEventCallback,
     on_dismiss: PopoverDismissCallback,
@@ -370,8 +367,8 @@ impl TrayPopoverView {
             quotas_page: 0,
             mcp_page: 0,
             context_picker_agent: None,
-            brand_light: Bitmap::from_png(BRAND_ICON_LIGHT_PNG).ok(),
-            brand_dark: Bitmap::from_png(BRAND_ICON_DARK_PNG).ok(),
+            brand_light: brand_icon_light(),
+            brand_dark: brand_icon_dark(),
             copied_endpoint: false,
             copied_until: None,
             was_focused: false,
@@ -380,6 +377,7 @@ impl TrayPopoverView {
             popup_hwnd: 0,
             opened_at: Instant::now(),
             dismiss_tracker: PopupDismissTracker::new(),
+            focus_watcher: None,
             applied_backdrop: None,
             on_event,
             on_dismiss,
@@ -430,6 +428,7 @@ impl TrayPopoverView {
         }
         self.dismissed = true;
         self.context_picker_agent = None;
+        self.focus_watcher = None;
         hide_popup_window(self.popup_hwnd);
         (self.on_dismiss)();
         ui.close_window();
@@ -487,6 +486,13 @@ impl TrayPopoverView {
                 if hwnd != 0 {
                     self.popup_hwnd = hwnd;
                 }
+                if self.focus_watcher.is_none() {
+                    self.focus_watcher = PopupFocusWatcher::start(
+                        self.popup_hwnd,
+                        self.opened_at,
+                        Arc::clone(&self.on_dismiss),
+                    );
+                }
             }
         }
 
@@ -512,7 +518,9 @@ impl TrayPopoverView {
                 .evaluate(self.opened_at.elapsed(), sample)
             {
                 PopupDismissDecision::KeepOpen => {
-                    ui.request_repaint_after(Duration::from_millis(60));
+                    if self.focus_watcher.is_none() {
+                        ui.request_repaint_after(Duration::from_millis(60));
+                    }
                 }
                 PopupDismissDecision::DismissForegroundLost
                 | PopupDismissDecision::DismissOutsideClick => {

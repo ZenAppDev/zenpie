@@ -10,7 +10,7 @@ use zenpie_host::bus::{CallContext, PluginError};
 use zenpie_host::wasm::{Body, CallOutput, WasmPlugin, unwrap_result};
 
 use super::{
-    InboundWebSearchInfo, MAX_EMULATED_ROUNDS, SearchHit, mint_synthetic_search_id, parse_str_list,
+    InboundWebSearchInfo, MAX_EMULATED_ROUNDS, mint_synthetic_search_id, parse_str_list,
     run_mcp_web_search,
 };
 use crate::gateway::Shared;
@@ -95,32 +95,10 @@ impl RoundUsage {
 }
 
 fn decode_wire_headers_filtered(headers: &[Value]) -> HeaderMap {
-    use base64::Engine as _;
-    let mut out = HeaderMap::new();
-    for h in headers {
-        let (Some(name), Some(val)) = (
-            h.get("name").and_then(Value::as_str),
-            h.get("value").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-        if DROP_RESPONSE_HEADERS
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(name))
-        {
-            continue;
-        }
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val) else {
-            continue;
-        };
-        if let (Ok(n), Ok(v)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_bytes(&bytes),
-        ) {
-            out.append(n, v);
-        }
-    }
-    out
+    crate::gateway::pipeline::decode_wire_headers_filtered(
+        Some(&Value::Array(headers.to_vec())),
+        DROP_RESPONSE_HEADERS,
+    )
 }
 
 async fn call_provider_round(
@@ -132,7 +110,7 @@ async fn call_provider_round(
     let pool = params.pool.clone();
     let path = params.upstream_path.clone();
     let headers = params.headers_json.clone();
-    let out = params
+    let mut out = params
         .plugin
         .call_with_bodies(
             &params.ctx,
@@ -153,7 +131,7 @@ async fn call_provider_round(
             let detail = e.to_string();
             EmulateDispatchError::Plugin(e.into_plugin_error(), detail)
         })?;
-    let resp = unwrap_result(out.value.clone().unwrap_or(Value::Null)).map_err(|e| {
+    let resp = unwrap_result(out.value.take().unwrap_or(Value::Null)).map_err(|e| {
         let detail = e.code.as_wit().to_string();
         EmulateDispatchError::Plugin(e, detail)
     })?;
@@ -339,7 +317,7 @@ async fn plugin_finish(
 async fn run_standin_searches(
     params: &EmulateParams,
     standin_calls: &[Value],
-) -> Vec<(String, String, Result<Vec<SearchHit>, String>)> {
+) -> Vec<(String, String, Result<Value, String>)> {
     let futs: Vec<_> = standin_calls
         .iter()
         .map(|tc| {
@@ -610,11 +588,11 @@ async fn run_emulated_rounds(
                     outcome.total_usage.web_search_requests.saturating_add(1);
                 let sid = mint_synthetic_search_id();
                 match result {
-                    Ok(hits) => {
+                    Ok(raw_tool_result) => {
                         search_items.push(json!({
                             "id": sid,
                             "query": query,
-                            "hits": hits.iter().map(SearchHit::to_json).collect::<Vec<_>>(),
+                            "raw_tool_result": raw_tool_result,
                         }));
                         meta_list.push((call_id, false));
                     }

@@ -16,8 +16,15 @@ use super::{
     MAX_META_BYTES, MAX_REWRITTEN_REQUEST_BYTES, MiddlewareContext, OnRequestOutcome,
     PassedMiddleware, PipelineManager, PipelineRequest, PipelineResponse, Shared,
     check_protected_headers_unchanged, fail_closed_response, header_map_to_wire,
-    is_protected_header, is_sensitive_request_header, parse_policy, parse_wire_headers,
+    is_protected_header, is_sensitive_request_header, json_byte_len, parse_policy,
+    parse_wire_headers,
 };
+
+#[derive(serde::Deserialize)]
+struct ModelOnlyEnvelope<'a> {
+    #[serde(default, borrow)]
+    model: Option<std::borrow::Cow<'a, str>>,
+}
 
 impl PipelineManager {
     /// 正序执行 `on-request` 链（`M1 → M2 → … → Mk`）。
@@ -48,6 +55,11 @@ impl PipelineManager {
             };
         }
 
+        let extra_auth_headers: Vec<String> = s
+            .protocol
+            .cached_table()
+            .map(|t| t.all_auth_headers.clone())
+            .unwrap_or_default();
         let mut passed: Vec<PassedMiddleware> = Vec::with_capacity(bindings.len());
         for binding in bindings {
             let policy = parse_policy(&binding.on_error);
@@ -72,7 +84,7 @@ impl PipelineManager {
             let call_ctx =
                 CallContext::host().with_budget(Duration::from_millis(binding.timeout_ms.max(1)));
             let wire_ctx = ctx.to_wire();
-            let wire_headers = header_map_to_wire(&req.headers, true);
+            let wire_headers = header_map_to_wire(&req.headers, true, &extra_auth_headers);
             let method = req.method.clone();
             let url = req.url.clone();
             let timeout_ms = binding.timeout_ms;
@@ -102,7 +114,7 @@ impl PipelineManager {
                 )
                 .await;
 
-            let out = match call_res {
+            let mut out = match call_res {
                 Ok(out) => out,
                 Err(e) => {
                     let msg = format!("中间件 {} on-request 失败：{e}", binding.plugin_id);
@@ -118,7 +130,7 @@ impl PipelineManager {
                 }
             };
 
-            let outcome = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
+            let outcome = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
                 Ok(v) => v,
                 Err(e) => {
                     let msg = format!("中间件 {} on-request 返回错误：{e}", binding.plugin_id);
@@ -159,7 +171,7 @@ impl PipelineManager {
 
             // 校验并写入 middleware_meta（单中间件上限 64 KiB）
             if let Some(meta) = outcome.get("meta").filter(|v| !v.is_null()) {
-                let meta_len = serde_json::to_vec(meta).map_or(usize::MAX, |b| b.len());
+                let meta_len = json_byte_len(meta);
                 if meta_len > MAX_META_BYTES {
                     let msg = format!(
                         "中间件 {} 写入的 meta 大小 {meta_len} 字节超过上限 {MAX_META_BYTES}",
@@ -280,14 +292,16 @@ impl PipelineManager {
                     // 保留原始鉴权头与受保护联邦头，合并中间件输出的其他业务头
                     let mut merged = HeaderMap::new();
                     for (k, v) in &req.headers {
-                        if is_sensitive_request_header(k.as_str())
+                        if is_sensitive_request_header(k.as_str(), &extra_auth_headers)
                             || is_protected_header(k.as_str())
                         {
                             merged.append(k.clone(), v.clone());
                         }
                     }
                     for (name, bytes) in parsed {
-                        if is_sensitive_request_header(&name) || is_protected_header(&name) {
+                        if is_sensitive_request_header(&name, &extra_auth_headers)
+                            || is_protected_header(&name)
+                        {
                             continue;
                         }
                         if let (Ok(n), Ok(v)) = (
@@ -307,11 +321,12 @@ impl PipelineManager {
                             Ok(bytes) if bytes.len() <= MAX_REWRITTEN_REQUEST_BYTES => {
                                 req.body = Bytes::from(bytes);
                                 if ctx.surface == PipelineSurface::Inference
-                                    && !original_url.starts_with("/v1beta/models/")
-                                    && let Ok(v) = serde_json::from_slice::<Value>(&req.body)
-                                    && let Some(m) = v.get("model").and_then(Value::as_str)
+                                    && !ctx.model_in_path
+                                    && let Ok(env) =
+                                        serde_json::from_slice::<ModelOnlyEnvelope<'_>>(&req.body)
+                                    && let Some(m) = env.model
                                 {
-                                    ctx.model = Some(m.to_string());
+                                    ctx.model = Some(m.into_owned());
                                 }
                             }
                             Ok(bytes) => {
@@ -374,7 +389,7 @@ impl PipelineManager {
             let body_backup = resp.body.try_clone_bytes();
             let orig_headers = resp.headers.clone();
             let orig_status = resp.status;
-            let wire_headers = header_map_to_wire(&resp.headers, false);
+            let wire_headers = header_map_to_wire(&resp.headers, false, &[]);
             let call_ctx =
                 CallContext::host().with_budget(Duration::from_millis(mw.timeout_ms.max(1)));
             let mut input_handle = 0u32;
@@ -398,7 +413,7 @@ impl PipelineManager {
                 })
                 .await;
 
-            let out = match call_res {
+            let mut out = match call_res {
                 Ok(out) => out,
                 Err(e) => {
                     let msg = format!("中间件 {} on-response 失败：{e}", mw.plugin_id);
@@ -416,7 +431,7 @@ impl PipelineManager {
                 }
             };
 
-            let val = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
+            let val = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
                 Ok(v) => v,
                 Err(e) => {
                     let msg = format!("中间件 {} on-response 返回错误：{e}", mw.plugin_id);

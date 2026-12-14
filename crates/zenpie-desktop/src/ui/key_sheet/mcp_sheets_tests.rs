@@ -104,6 +104,7 @@ fn sample_stdio_server() -> McpServerInfo {
         auth_pool: None,
         auth_headers: Vec::new(),
         source: None,
+        canonical_slug: None,
     }
 }
 

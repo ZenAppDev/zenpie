@@ -14,7 +14,7 @@ use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
 use zenpie_x::SingleFlight;
 
 use super::catalog_plugin::{
-    discover_catalog_plugin, enrich_provider_models, refresh_catalog_if_stale,
+    EnrichRequest, discover_catalog_plugin, enrich_batch, refresh_catalog_if_stale,
 };
 use super::reasoning::protocol_from_supported_api;
 use super::routes_sync::{
@@ -120,14 +120,15 @@ async fn catalog_plugin_discovery_and_enrichment_use_arbitrary_slot_tools_id() {
         capabilities: Some(json!({"reasoning": true})),
         ..Default::default()
     }];
-    enrich_provider_models(
-        &shared,
-        "provider-std",
-        "custom",
-        &["openai".into()],
-        &mut items,
-    )
-    .await;
+    let default_protocols = vec!["openai".to_string()];
+    let mut batch = vec![EnrichRequest {
+        plugin_id: "provider-std",
+        provider_id: "custom",
+        is_aggregator: false,
+        default_protocols: &default_protocols,
+        models: &mut items,
+    }];
+    enrich_batch(&shared, &mut batch).await;
     assert!(items[0].reasoning_efforts.is_empty());
     super::reasoning::sanitize_item_schema(&mut items[0], &["openai".into()]);
     assert_eq!(items[0].reasoning_efforts, vec!["low", "medium", "high"]);
@@ -156,14 +157,14 @@ async fn catalog_plugin_discovery_and_enrichment_use_arbitrary_slot_tools_id() {
     assert!(refresh_catalog_if_stale(&shared, &flight, 1_000, true).await);
     assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
 
-    enrich_provider_models(
-        &shared,
-        "provider-std",
-        "custom",
-        &["openai".into()],
-        &mut items,
-    )
-    .await;
+    let mut batch = vec![EnrichRequest {
+        plugin_id: "provider-std",
+        provider_id: "custom",
+        is_aggregator: false,
+        default_protocols: &default_protocols,
+        models: &mut items,
+    }];
+    enrich_batch(&shared, &mut batch).await;
     assert_eq!(enrich_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         items[0].reasoning_efforts,
@@ -219,13 +220,6 @@ fn supported_apis_derives_passthrough_protocols_strips_default_openai_and_clears
         ("rerank", "rerank"),
         ("/v1/reranking", "rerank"),
         ("openai_rerank", "rerank"),
-        ("COHERE_RERANK", "rerank"),
-        ("systemone", "systemone"),
-        ("/v1/system_one", "systemone"),
-        ("system-one", "systemone"),
-        ("decisions", "systemone"),
-        ("decision", "systemone"),
-        ("JEV", "systemone"),
         ("images", "images"),
         ("/v1/images/generations", "images"),
         ("images/edits", "images"),
@@ -250,13 +244,8 @@ fn supported_apis_derives_passthrough_protocols_strips_default_openai_and_clears
         },
         {
             "id": "bge-reranker-v2-m3",
-            "supported_apis": ["cohere_rerank", "reranking"],
+            "supported_apis": ["openai_rerank", "reranking"],
             "capabilities": {"reasoning": true}
-        },
-        {
-            "id": "jev-decision-v1",
-            "protocols": ["openai_chat"],
-            "supported_apis": ["/v1/decisions"]
         },
         {
             "id": "multi-rag",
@@ -294,9 +283,6 @@ fn supported_apis_derives_passthrough_protocols_strips_default_openai_and_clears
 
     assert_eq!(by_id["bge-reranker-v2-m3"].protocols, vec!["rerank"]);
     assert!(by_id["bge-reranker-v2-m3"].reasoning_efforts.is_empty());
-
-    assert_eq!(by_id["jev-decision-v1"].protocols, vec!["systemone"]);
-    assert!(by_id["jev-decision-v1"].reasoning_efforts.is_empty());
 
     assert_eq!(by_id["multi-rag"].protocols, vec!["embeddings", "rerank"]);
     assert!(by_id["multi-rag"].reasoning_efforts.is_empty());

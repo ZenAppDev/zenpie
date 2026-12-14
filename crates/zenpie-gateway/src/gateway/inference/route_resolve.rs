@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use crate::gateway::pipeline::b64;
 use crate::gateway::protocol::normalize_protocol;
 use crate::gateway::provider_models::active_provider_plugins;
 use crate::gateway::routing::{
-    RouteFeatures, RouterStepReply, build_prompt_digest, parse_router_reply,
+    RouteFeatures, RouterStepReply, build_prompt_digest, finalize_prompt_digest, parse_router_reply,
 };
 use crate::gateway::trace::hop;
 
@@ -105,6 +106,41 @@ pub(super) async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginEr
         .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
 }
 
+/// Resolve an explicit per-provider `preferred_protocol` override when supported by the
+/// target provider/model and reachable from `inbound_protocol` (either native or via an
+/// active `Slot::Protocol` translation target).
+pub(super) fn resolve_preferred_target_protocol(
+    preferred: Option<&str>,
+    inbound_protocol: &str,
+    supported_protocols: &[String],
+    translatable_protocols: &[String],
+    allow_protocol_translation: bool,
+) -> Option<String> {
+    let forced = normalize_protocol(preferred?);
+    if forced.is_empty() || zenpie_core::router::is_passthrough_only_protocol(&forced) {
+        return None;
+    }
+    let provider_supports = supported_protocols.is_empty()
+        || supported_protocols
+            .iter()
+            .any(|p| normalize_protocol(p) == forced);
+    if !provider_supports {
+        return None;
+    }
+    let inbound = normalize_protocol(inbound_protocol);
+    if inbound == forced {
+        return Some(forced);
+    }
+    if allow_protocol_translation
+        && translatable_protocols
+            .iter()
+            .any(|tp| normalize_protocol(tp) == forced)
+    {
+        return Some(forced);
+    }
+    None
+}
+
 /// Resolve unambiguous provider-qualified model IDs (`{provider_id}/{model_id}` or
 /// `{plugin_id}/{provider_id}/{model_id}`) directly from enabled discovered provider models.
 pub(super) fn resolve_provider_qualified_candidates(
@@ -136,14 +172,24 @@ pub(super) fn resolve_provider_qualified_candidates(
     }
     let inbound = normalize_protocol(inbound_protocol);
     let allow_tx = !zenpie_core::router::is_passthrough_only_protocol(&inbound);
-    let chosen_proto = if norm_protos.iter().any(|p| p == &inbound) {
-        Some(inbound)
-    } else {
-        translatable_protocols
-            .iter()
-            .map(|p| normalize_protocol(p))
-            .find(|tp| norm_protos.iter().any(|cp| cp == tp))
-    };
+    let preferred = cfg.provider_preferred_protocol(&entry.plugin_id, &entry.provider_id);
+    let chosen_proto = resolve_preferred_target_protocol(
+        preferred.as_deref(),
+        &inbound,
+        &norm_protos,
+        translatable_protocols,
+        allow_tx,
+    )
+    .or_else(|| {
+        if norm_protos.iter().any(|p| p == &inbound) {
+            Some(inbound)
+        } else {
+            translatable_protocols
+                .iter()
+                .map(|p| normalize_protocol(p))
+                .find(|tp| norm_protos.iter().any(|cp| cp == tp))
+        }
+    });
     let Some(target_proto) = chosen_proto else {
         return Vec::new();
     };
@@ -163,6 +209,8 @@ pub(super) fn resolve_provider_qualified_candidates(
 
 pub(super) struct RouteQuery<'a> {
     pub(super) request: &'a Value,
+    pub(super) body: &'a Bytes,
+    pub(super) url: &'a str,
     pub(super) protocol: &'a InboundProtocol,
     pub(super) translatable_protocols: &'a [String],
     pub(super) model: &'a str,
@@ -175,13 +223,15 @@ pub(super) struct RouteQuery<'a> {
 }
 
 /// 两步按需选路：Step 1 固定 `prompt_digest: null`；仅当插件返回 `{"need_prompt_digest": true}`
-/// 时构造一次脱敏摘要并重入，严格限制最多调用 2 次防止死循环。
+/// 时经 `Slot::Protocol` (`extract-prompt-texts`) 构造一次宿主脱敏摘要并重入，严格限制最多调用 2 次防止死循环。
 pub(super) async fn resolve_route_candidates(
     s: &Shared,
     q: RouteQuery<'_>,
 ) -> (Vec<RouteCandidate>, Option<RouteDecisionTrace>) {
     let RouteQuery {
         request,
+        body,
+        url,
         protocol,
         translatable_protocols,
         model,
@@ -227,7 +277,50 @@ pub(super) async fn resolve_route_candidates(
                 );
                 return (Vec::new(), None);
             }
-            let digest = build_prompt_digest(request, protocol_str, &s.keypools);
+            let digest = if let Ok(Some(out)) = s
+                .protocol
+                .call_request_control_op(
+                    s,
+                    &CallContext::host().with_budget(CONTROL_BUDGET),
+                    crate::gateway::protocol::ControlRequestInput {
+                        op: "extract-prompt-texts",
+                        req_ctx: json!({
+                            "schema_version": 1,
+                            "protocol": protocol_str,
+                            "from_protocol": protocol_str,
+                        }),
+                        url,
+                        headers: Vec::new(),
+                        body: body.clone(),
+                    },
+                )
+                .await
+            {
+                let first = out.meta.get("first_user").and_then(Value::as_str);
+                let last = out
+                    .meta
+                    .get("last_user")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let input_chars = out
+                    .meta
+                    .get("input_chars")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let stripped = out
+                    .meta
+                    .get("stripped_non_text")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || out
+                        .meta
+                        .get("truncated")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                finalize_prompt_digest(first, last, input_chars, stripped, &s.keypools)
+            } else {
+                build_prompt_digest(request, protocol_str, &s.keypools)
+            };
             route_ctx["prompt_digest"] = serde_json::to_value(&digest).unwrap_or(Value::Null);
             let Ok(step2) = ask_router(s, route_ctx).await else {
                 return (Vec::new(), None);
@@ -257,7 +350,6 @@ const STRIP_FORWARD_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "x-api-key",
-    "x-goog-api-key",
     "x-zenpie-admin-key",
     "cookie",
     "host",
@@ -273,17 +365,28 @@ const STRIP_FORWARD_HEADERS: &[&str] = &[
     "accept-encoding",
 ];
 
-fn should_forward_client_header(name: &str) -> bool {
+fn should_forward_client_header(name: &str, extra_auth_headers: &[String]) -> bool {
     let lower = name.to_ascii_lowercase();
-    !lower.starts_with("x-zenpie-") && !STRIP_FORWARD_HEADERS.contains(&lower.as_str())
+    !lower.starts_with("x-zenpie-")
+        && !STRIP_FORWARD_HEADERS.contains(&lower.as_str())
+        && !extra_auth_headers
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&lower))
+}
+
+pub(super) fn collect_forward_headers_with_extra(
+    headers: &HeaderMap,
+    extra_auth_headers: &[String],
+) -> Vec<Value> {
+    headers
+        .iter()
+        .filter(|(k, _)| should_forward_client_header(k.as_str(), extra_auth_headers))
+        .map(|(k, v)| json!({"name": k.as_str(), "value": b64(v.as_bytes())}))
+        .collect()
 }
 
 pub(super) fn collect_forward_headers(headers: &HeaderMap) -> Vec<Value> {
-    headers
-        .iter()
-        .filter(|(k, _)| should_forward_client_header(k.as_str()))
-        .map(|(k, v)| json!({"name": k.as_str(), "value": b64(v.as_bytes())}))
-        .collect()
+    collect_forward_headers_with_extra(headers, &[])
 }
 
 /// 组装转发给联邦对等节点的非保留请求头：
@@ -294,6 +397,7 @@ pub(super) fn collect_forward_headers(headers: &HeaderMap) -> Vec<Value> {
 pub(super) fn resolve_peer_forward_headers(
     inbound_headers: &HeaderMap,
     translated_headers: Option<&[Value]>,
+    extra_auth_headers: &[String],
 ) -> Vec<(HeaderName, HeaderValue)> {
     let mut out = Vec::new();
     match translated_headers {
@@ -305,7 +409,8 @@ pub(super) fn resolve_peer_forward_headers(
                 ) else {
                     continue;
                 };
-                if name.eq_ignore_ascii_case("content-type") || !should_forward_client_header(name)
+                if name.eq_ignore_ascii_case("content-type")
+                    || !should_forward_client_header(name, extra_auth_headers)
                 {
                     continue;
                 }
@@ -323,7 +428,8 @@ pub(super) fn resolve_peer_forward_headers(
         None => {
             for (k, val) in inbound_headers {
                 let name = k.as_str();
-                if !name.eq_ignore_ascii_case("content-type") && should_forward_client_header(name)
+                if !name.eq_ignore_ascii_case("content-type")
+                    && should_forward_client_header(name, extra_auth_headers)
                 {
                     out.push((k.clone(), val.clone()));
                 }
@@ -476,4 +582,67 @@ pub(super) fn provider_hop(c: &RouteCandidate, outcome: &str, detail: Option<Str
 
 pub(super) fn ms_since(t0: Instant) -> u64 {
     t0.elapsed().as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferred_protocol_override_enforces_support_and_translation_gates() {
+        let supported = vec!["openai_chat".to_string(), "openai_responses".to_string()];
+        let translatable = vec!["openai_responses".to_string(), "anthropic".to_string()];
+
+        // Cross-protocol override succeeds when provider supports target and Slot::Protocol can translate.
+        assert_eq!(
+            resolve_preferred_target_protocol(
+                Some("openai_responses"),
+                "openai",
+                &supported,
+                &translatable,
+                true
+            ),
+            Some("openai_responses".to_string())
+        );
+
+        // Same-protocol preference succeeds even without any active protocol translator.
+        assert_eq!(
+            resolve_preferred_target_protocol(Some("openai"), "openai_chat", &supported, &[], true),
+            Some("openai_chat".to_string())
+        );
+
+        // Preference not supported by provider falls back to automatic matching (`None`).
+        assert_eq!(
+            resolve_preferred_target_protocol(
+                Some("anthropic"),
+                "openai_chat",
+                &supported,
+                &translatable,
+                true
+            ),
+            None
+        );
+
+        // Cross-protocol preference when translation is disabled or Slot::Protocol inactive -> `None`.
+        assert_eq!(
+            resolve_preferred_target_protocol(
+                Some("openai_responses"),
+                "openai_chat",
+                &supported,
+                &translatable,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_preferred_target_protocol(
+                Some("openai_responses"),
+                "openai_chat",
+                &supported,
+                &[],
+                true
+            ),
+            None
+        );
+    }
 }

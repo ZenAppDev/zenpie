@@ -1,13 +1,13 @@
 //! 跨设备同步配置（`config/sync.toml`）、本机基线账本（`state/sync-state.json`）与三方哈希漂移状态机
 //! （docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」与「规则」两节）。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use super::SyncError;
-use super::paths::{canonical_json_bytes, sha256_hex};
+use super::paths::canonical_json_bytes;
 use crate::{atomic_write, load_json_or_quarantine};
 
 /// 同步配置与状态格式版本。
@@ -235,16 +235,6 @@ pub fn format_repo_slug(owner: &str, repo: &str) -> Option<String> {
     parse_repo_slug(&format!("{o}/{r}")).map(|(po, pr)| format!("{po}/{pr}"))
 }
 
-/// 向后兼容旧版导出名（委托通用 [`parse_repo_slug`]，不含特定托管商硬编码）。
-pub fn parse_github_owner_repo(raw: &str) -> Option<(String, String)> {
-    parse_repo_slug(raw)
-}
-
-/// 向后兼容旧版导出名（委托通用 [`format_repo_slug`]，不含特定托管商硬编码）。
-pub fn format_github_owner_repo(owner: &str, repo: &str) -> Option<String> {
-    format_repo_slug(owner, repo)
-}
-
 /// 同步仓库根目录 `manifest.json`（docs/architecture/11-cross-device-sync.md）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncManifest {
@@ -426,135 +416,24 @@ pub struct ThreeWayPlan {
     pub conflicts: Vec<ConflictEntry>,
 }
 
-fn preview_bytes(bytes: Option<&Vec<u8>>) -> String {
-    let Some(b) = bytes else {
-        return "<已删除 / 不存在>".into();
-    };
-    let text = String::from_utf8_lossy(b);
-    if text.len() <= 512 {
-        text.into_owned()
-    } else {
-        let mut end = 512;
-        while !text.is_char_boundary(end) && end > 0 {
-            end -= 1;
-        }
-        format!("{}…（共 {} 字节）", &text[..end], b.len())
-    }
-}
-
-/// 执行严格的 Base / Local / Remote 三方哈希比对（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
-///
-/// - 忽略 `manifest.json`（元数据由每次提交自动生成）；
-/// - 遵循 `resolutions`：若用户已显式裁决某冲突项为 `KeepLocal` 或 `AcceptRemote`，自动转化为对应方向的变更。
-pub fn compute_three_way(
-    base_hashes: &BTreeMap<String, String>,
-    local_files: &BTreeMap<String, Vec<u8>>,
-    remote_files: &BTreeMap<String, Vec<u8>>,
-    resolutions: &BTreeMap<String, ConflictResolution>,
-) -> ThreeWayPlan {
-    let mut all_paths: BTreeSet<String> = BTreeSet::new();
-    all_paths.extend(base_hashes.keys().cloned());
-    all_paths.extend(local_files.keys().cloned());
-    all_paths.extend(remote_files.keys().cloned());
-    all_paths.remove("manifest.json");
-
-    let mut plan = ThreeWayPlan::default();
-    for path in all_paths {
-        let base_h = base_hashes.get(&path).cloned();
-        let local_h = local_files.get(&path).map(|b| sha256_hex(b));
-        let remote_h = remote_files.get(&path).map(|b| sha256_hex(b));
-
-        let status = if local_h == base_h && remote_h == base_h {
-            FileStatus::Clean
-        } else if local_h == base_h && remote_h != base_h {
-            FileStatus::RemoteAhead
-        } else if local_h != base_h && remote_h == base_h {
-            FileStatus::LocalAhead
-        } else if local_h == remote_h {
-            FileStatus::Converged
-        } else {
-            // 命中三方并发冲突：检查是否已有用户逐项裁决
-            match resolutions.get(&path) {
-                Some(ConflictResolution::KeepLocal) => FileStatus::LocalAhead,
-                Some(ConflictResolution::AcceptRemote) => FileStatus::RemoteAhead,
-                None => FileStatus::Conflict,
-            }
-        };
-
-        plan.statuses.insert(path.clone(), status);
-        match status {
-            FileStatus::Clean => {}
-            FileStatus::RemoteAhead => plan.remote_ahead.push(path),
-            FileStatus::LocalAhead => plan.local_ahead.push(path),
-            FileStatus::Converged => plan.converged.push(path),
-            FileStatus::Conflict => {
-                let is_secret = path.starts_with("secrets/");
-                plan.conflicts.push(ConflictEntry {
-                    path: path.clone(),
-                    base_hash: base_h,
-                    local_hash: local_h,
-                    remote_hash: remote_h,
-                    local_preview: if is_secret {
-                        "<已加密凭据信封（不展示明文）>".into()
-                    } else {
-                        preview_bytes(local_files.get(&path))
-                    },
-                    remote_preview: if is_secret {
-                        "<已加密凭据信封（不展示明文）>".into()
-                    } else {
-                        preview_bytes(remote_files.get(&path))
-                    },
-                });
-            }
-        }
-    }
-    plan
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn three_way_detects_all_five_states_and_honors_resolutions() {
-        let v0 = b"{\"v\":0}\n".to_vec();
-        let v1_local = b"{\"v\":1}\n".to_vec();
-        let v2_remote = b"{\"v\":2}\n".to_vec();
-        let v_same = b"{\"v\":9}\n".to_vec();
-
-        let mut base = BTreeMap::new();
-        for k in ["a", "b", "c", "d", "e"] {
-            base.insert(k.to_string(), sha256_hex(&v0));
-        }
-
-        let mut local = BTreeMap::new();
-        local.insert("a".into(), v0.clone()); // Clean
-        local.insert("b".into(), v0.clone()); // RemoteAhead
-        local.insert("c".into(), v1_local.clone()); // LocalAhead
-        local.insert("d".into(), v_same.clone()); // Converged
-        local.insert("e".into(), v1_local.clone()); // Conflict
-
-        let mut remote = BTreeMap::new();
-        remote.insert("a".into(), v0.clone());
-        remote.insert("b".into(), v2_remote.clone());
-        remote.insert("c".into(), v0.clone());
-        remote.insert("d".into(), v_same);
-        remote.insert("e".into(), v2_remote);
-
-        let plan = compute_three_way(&base, &local, &remote, &BTreeMap::new());
-        assert_eq!(plan.statuses["a"], FileStatus::Clean);
-        assert_eq!(plan.remote_ahead, vec!["b"]);
-        assert_eq!(plan.local_ahead, vec!["c"]);
-        assert_eq!(plan.converged, vec!["d"]);
-        assert_eq!(plan.conflicts.len(), 1);
-        assert_eq!(plan.conflicts[0].path, "e");
-
-        // 逐项裁决 KeepLocal 后转为 LocalAhead
-        let mut res = BTreeMap::new();
-        res.insert("e".into(), ConflictResolution::KeepLocal);
-        let plan2 = compute_three_way(&base, &local, &remote, &res);
-        assert!(plan2.conflicts.is_empty());
-        assert!(plan2.local_ahead.iter().any(|i| i == "e"));
+    fn parse_and_format_generic_repo_slug() {
+        assert_eq!(
+            parse_repo_slug("alice/my-sync"),
+            Some(("alice".into(), "my-sync".into()))
+        );
+        assert_eq!(
+            parse_repo_slug("https://git.example.com/alice/my-sync.git"),
+            Some(("alice".into(), "my-sync".into()))
+        );
+        assert_eq!(
+            format_repo_slug("alice", "my-sync.git").as_deref(),
+            Some("alice/my-sync")
+        );
     }
 
     #[test]

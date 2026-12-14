@@ -67,6 +67,43 @@ pub(crate) async fn activate(admin: &AdminClient, id: &str) {
     admin.confirm(id, &sha).await.expect("confirm plugin");
 }
 
+pub(crate) fn install_usage_fixture(home: &Path) {
+    install_gateway_plugin(home, "fixture-usage", Slot::Observer, false);
+}
+
+pub(crate) async fn activate_usage_fixture(admin: &AdminClient) {
+    activate(admin, "fixture-usage").await;
+    admin
+        .put_settings(
+            "fixture-usage",
+            "default",
+            &json!({"mode": "usage_recorder"}),
+        )
+        .await
+        .expect("usage fixture settings");
+}
+
+pub(crate) async fn wait_requests(
+    admin: &AdminClient,
+    req_id: Option<&str>,
+    limit: usize,
+    min_len: usize,
+) -> Vec<zenpie_api::RequestTrace> {
+    let mut last = Vec::new();
+    for _ in 0..80 {
+        let _: Value = admin
+            .post("/api/v1/observers/fixture-usage/flush", &json!({}))
+            .await
+            .expect("flush usage fixture");
+        last = admin.requests(req_id, limit).await.expect("request traces");
+        if last.len() >= min_len {
+            return last;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    last
+}
+
 pub(crate) async fn issue_api_key(admin: &AdminClient, label: &str, agent: Option<&str>) -> String {
     admin
         .add_api_key(&NewKeyRequest {
@@ -173,12 +210,14 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
     install_gateway_plugin(home.path(), "e2e-router", Slot::Router, false);
     install_gateway_plugin(home.path(), "e2e-provider", Slot::Provider, true);
     install_protocol_plugin(home.path(), "e2e-protocol");
+    install_usage_fixture(home.path());
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
     activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
     activate(&admin, "e2e-protocol").await;
+    activate_usage_fixture(&admin).await;
 
     admin
         .put_settings(
@@ -444,7 +483,7 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
     );
     assert_eq!(proto_st.translations_failed, 0);
 
-    let traces = admin.requests(None, 10).await.expect("request traces");
+    let traces = wait_requests(&admin, None, 10, 6).await;
     assert_eq!(traces.len(), 6);
     for t in &traces {
         assert!(

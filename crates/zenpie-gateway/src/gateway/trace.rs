@@ -1,41 +1,329 @@
-//! 跨节点请求追踪（ 06-multi-instance-federation.md
+//! 瞬态在途请求注册表（`InFlightRegistry`）与单请求追踪构造器。
 //!
-//! 每次推理请求与 MCP 工具调用在本节点留下一条 [`RequestTrace`]：调用方、请求的模型/工具、
-//! 依次尝试的每一跳（本机 provider / 单跳 Peer / 本机 MCP）及其状态与耗时。跨节点转发时两端共用
-//! `X-Zenpie-Request-Id`，对端记录的 `via` 带入口节点 `instance_id`，桌面端据此把多台节点的记录
-//! 串成完整调用链并展示每跳延迟。
-//!
-//! 只保留内存环形缓冲（最近 [`CAPACITY`] 条），不落盘、不含任何凭据；
-//! JSONL 持久化随  09-persistence-and-caching.md 统一日志管线落地。
+//! 遵循严格 Core/Plugin 边界与零历史包袱原则：
+//! - 宿主不再维护 500 条历史请求环形缓冲（历史持久化与统计全部归属 `usage-recorder` 观察者插件）；
+//! - 宿主仅保留**纯瞬态内存**的 `InFlightRegistry`，追踪当前正在进行中的推理与 MCP 请求阶段
+//!   （`routing` → `thinking` / `tool_calling` / `answering` → `completed` / `failed`）；
+//! - 通过 RAII [`InFlightGuard`] 确保流式连接异常断开、取消（499）或任务 drop 时立即清理并广播终态，
+//!   彻底消除实时流转图的僵尸请求与硬编码 10s 滞留。
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use serde_json::{Value, json};
+pub(crate) use zenpie_api::{InFlightRequest, RequestPhase};
 use zenpie_api::{RequestTrace, TraceHop, TraceToolCall};
 
-use super::lock;
+/// 同阶段增量更新（如输出 Token 计数）的 SSE 节流最小间隔（毫秒）。
+pub(crate) const PHASE_THROTTLE_MS: u64 = 150;
+/// 在途表安全容量上限，防止极端异常导致内存无限增长。
+const MAX_INFLIGHT_ENTRIES: usize = 4_096;
 
-/// 环形缓冲容量。
-pub(crate) const CAPACITY: usize = 500;
-
-/// 单次查询最多返回的条数。
-pub(crate) const MAX_LIMIT: usize = 500;
-
-/// 内存环形缓冲。
-#[derive(Default)]
-pub(crate) struct TraceStore {
-    items: Mutex<VecDeque<RequestTrace>>,
-    on_push: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+struct InFlightEntry {
+    req: InFlightRequest,
+    last_emit_ms: u64,
 }
 
-impl std::fmt::Debug for TraceStore {
+type PhaseEmitSink = Arc<dyn Fn(Value) + Send + Sync>;
+
+/// 线程安全瞬态在途请求注册表。
+#[derive(Default)]
+pub(crate) struct InFlightRegistry {
+    entries: Mutex<BTreeMap<String, InFlightEntry>>,
+    emit_sink: Mutex<Option<PhaseEmitSink>>,
+}
+
+impl std::fmt::Debug for InFlightRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TraceStore").finish_non_exhaustive()
+        f.debug_struct("InFlightRegistry")
+            .field("active_count", &self.active_count())
+            .finish()
     }
 }
 
-/// 流式或非流式推理响应完成后回填到 [`RequestTrace`] 的增量遥测数据。
+fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl InFlightRegistry {
+    /// 绑定 `request.phase` SSE 广播回调（通常由 `Shared` 初始化时绑定 `s.emit("request.phase", payload)`）。
+    pub(crate) fn set_emit_sink(&self, sink: PhaseEmitSink) {
+        *lock_unpoison(&self.emit_sink) = Some(sink);
+    }
+
+    fn emit(&self, payload: Value) {
+        let sink = lock_unpoison(&self.emit_sink).clone();
+        if let Some(cb) = sink {
+            cb(payload);
+        }
+    }
+
+    /// 登记一条新进入网关的在途请求，立即发出初始阶段事件并返回 RAII 守卫。
+    pub(crate) fn register(self: &Arc<Self>, mut req: InFlightRequest) -> InFlightGuard {
+        let now_ms = req.started_at_ms;
+        if req.phase_since_ms == 0 {
+            req.phase_since_ms = now_ms;
+        }
+        let request_id = req.request_id.clone();
+        let payload = build_phase_payload(&req, None, None, now_ms);
+        {
+            let mut map = lock_unpoison(&self.entries);
+            if map.len() >= MAX_INFLIGHT_ENTRIES
+                && let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, e)| e.req.started_at_ms)
+                    .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+            map.insert(
+                request_id.clone(),
+                InFlightEntry {
+                    req,
+                    last_emit_ms: now_ms,
+                },
+            );
+        }
+        self.emit(payload);
+        InFlightGuard {
+            registry: Arc::clone(self),
+            request_id,
+            finished: false,
+        }
+    }
+
+    /// 更新路由目标（在选定 provider / model 后立刻回填，供流转图精准连线）。
+    pub(crate) fn set_target(
+        &self,
+        request_id: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+        now_ms: u64,
+    ) -> Option<Value> {
+        let payload = {
+            let mut map = lock_unpoison(&self.entries);
+            let entry = map.get_mut(request_id)?;
+            let mut changed = false;
+            if let Some(p) = provider
+                && entry.req.provider.as_deref() != Some(p)
+            {
+                entry.req.provider = Some(p.to_string());
+                changed = true;
+            }
+            if let Some(m) = model
+                && entry.req.model.as_deref() != Some(m)
+            {
+                entry.req.model = Some(m.to_string());
+                changed = true;
+            }
+            if !changed {
+                return None;
+            }
+            entry.last_emit_ms = now_ms;
+            build_phase_payload(&entry.req, None, None, now_ms)
+        };
+        self.emit(payload.clone());
+        Some(payload)
+    }
+
+    /// 推进在途请求的流式阶段；阶段切换、工具名变化或首次观测 TTFT 立即发送，同阶段更新按 150ms 节流。
+    pub(crate) fn update_phase(
+        &self,
+        request_id: &str,
+        phase: RequestPhase,
+        active_tool: Option<&str>,
+        ttft_ms: Option<u64>,
+        output_tokens_est: Option<u64>,
+        now_ms: u64,
+    ) -> Option<Value> {
+        let payload = {
+            let mut map = lock_unpoison(&self.entries);
+            let entry = map.get_mut(request_id)?;
+
+            let phase_changed = entry.req.phase != phase;
+            let tool_changed =
+                active_tool.is_some() && entry.req.active_tool.as_deref() != active_tool;
+            let ttft_first_seen = entry.req.ttft_ms.is_none() && ttft_ms.is_some();
+
+            if phase_changed {
+                entry.req.phase = phase;
+                entry.req.phase_since_ms = now_ms;
+                if phase != RequestPhase::ToolCalling {
+                    entry.req.active_tool = None;
+                }
+            }
+            if let Some(tool) = active_tool {
+                entry.req.active_tool = Some(tool.to_string());
+            }
+            if let Some(ttft) = ttft_ms {
+                entry.req.ttft_ms.get_or_insert(ttft);
+            }
+            if let Some(toks) = output_tokens_est {
+                entry.req.output_tokens_est = Some(
+                    entry
+                        .req
+                        .output_tokens_est
+                        .map_or(toks, |prev| prev.max(toks)),
+                );
+            }
+
+            let must_emit = phase_changed
+                || tool_changed
+                || ttft_first_seen
+                || phase.is_terminal()
+                || now_ms.saturating_sub(entry.last_emit_ms) >= PHASE_THROTTLE_MS;
+            if !must_emit {
+                return None;
+            }
+            entry.last_emit_ms = now_ms;
+            build_phase_payload(&entry.req, None, None, now_ms)
+        };
+        self.emit(payload.clone());
+        Some(payload)
+    }
+
+    /// 结束一条在途请求：立刻从表移除并广播终态（`completed` / `failed`），绝不滞留。
+    pub(crate) fn finish(
+        &self,
+        request_id: &str,
+        ok: bool,
+        status: u16,
+        total_ms: u64,
+        now_ms: u64,
+    ) -> Option<Value> {
+        let mut entry = lock_unpoison(&self.entries).remove(request_id)?;
+        entry.req.phase = if ok {
+            RequestPhase::Completed
+        } else {
+            RequestPhase::Failed
+        };
+        entry.req.phase_since_ms = now_ms;
+        entry.req.active_tool = None;
+        let payload = build_phase_payload(&entry.req, Some(status), Some(total_ms), now_ms);
+        self.emit(payload.clone());
+        Some(payload)
+    }
+
+    /// 返回当前全部在途请求快照（按开始时间升序，供 `GET /api/v1/requests/inflight`）。
+    pub(crate) fn snapshot(&self) -> Vec<InFlightRequest> {
+        let mut list: Vec<InFlightRequest> = lock_unpoison(&self.entries)
+            .values()
+            .map(|e| e.req.clone())
+            .collect();
+        list.sort_by_key(|r| r.started_at_ms);
+        list
+    }
+
+    /// 当前活跃在途请求数量。
+    pub(crate) fn active_count(&self) -> usize {
+        lock_unpoison(&self.entries).len()
+    }
+}
+
+/// 绑定单条请求生命周期的 RAII 守卫：未显式 `complete()` 而提前 drop 时自动上报 `failed`（499）。
+pub(crate) struct InFlightGuard {
+    registry: Arc<InFlightRegistry>,
+    request_id: String,
+    finished: bool,
+}
+
+impl InFlightGuard {
+    #[cfg(test)]
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    pub(crate) fn set_target(&self, provider: Option<&str>, model: Option<&str>, now_ms: u64) {
+        self.registry
+            .set_target(&self.request_id, provider, model, now_ms);
+    }
+
+    pub(crate) fn update_phase(
+        &self,
+        phase: RequestPhase,
+        active_tool: Option<&str>,
+        ttft_ms: Option<u64>,
+        output_tokens_est: Option<u64>,
+        now_ms: u64,
+    ) {
+        self.registry.update_phase(
+            &self.request_id,
+            phase,
+            active_tool,
+            ttft_ms,
+            output_tokens_est,
+            now_ms,
+        );
+    }
+
+    /// 显式结束在途请求并阻止 `Drop` 重复上报取消。
+    pub(crate) fn complete(mut self, ok: bool, status: u16, total_ms: u64, now_ms: u64) {
+        self.finished = true;
+        self.registry
+            .finish(&self.request_id, ok, status, total_ms, now_ms);
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let now_ms = zenpie_x::now_unix_ms();
+            let total_ms = lock_unpoison(&self.registry.entries)
+                .get(&self.request_id)
+                .map_or(0, |e| now_ms.saturating_sub(e.req.started_at_ms));
+            self.registry
+                .finish(&self.request_id, false, 499, total_ms, now_ms);
+        }
+    }
+}
+
+/// 构造 `request.phase` SSE 事件载荷。
+pub(crate) fn build_phase_payload(
+    req: &InFlightRequest,
+    status: Option<u16>,
+    total_ms: Option<u64>,
+    ts_ms: u64,
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("request_id".into(), Value::String(req.request_id.clone()));
+    obj.insert("instance_id".into(), Value::String(req.instance_id.clone()));
+    obj.insert("kind".into(), Value::String(req.kind.clone()));
+    obj.insert("phase".into(), Value::String(req.phase.as_str().into()));
+    obj.insert("started_at_ms".into(), json!(req.started_at_ms));
+    obj.insert("phase_since_ms".into(), json!(req.phase_since_ms));
+    obj.insert("ts_ms".into(), json!(ts_ms));
+    if let Some(a) = &req.agent {
+        obj.insert("agent".into(), Value::String(a.clone()));
+    }
+    if let Some(p) = &req.provider {
+        obj.insert("provider".into(), Value::String(p.clone()));
+    }
+    if let Some(m) = &req.model {
+        obj.insert("model".into(), Value::String(m.clone()));
+    }
+    if let Some(proto) = &req.protocol {
+        obj.insert("protocol".into(), Value::String(proto.clone()));
+    }
+    if let Some(ttft) = req.ttft_ms {
+        obj.insert("ttft_ms".into(), json!(ttft));
+    }
+    if let Some(tool) = &req.active_tool {
+        obj.insert("active_tool".into(), Value::String(tool.clone()));
+    }
+    if let Some(toks) = req.output_tokens_est {
+        obj.insert("output_tokens_est".into(), json!(toks));
+    }
+    if let Some(code) = status {
+        obj.insert("status".into(), json!(code));
+    }
+    if let Some(ms) = total_ms {
+        obj.insert("total_ms".into(), json!(ms));
+    }
+    Value::Object(obj)
+}
+
+/// 流式或非流式推理响应完成后汇总的增量遥测数据（仅在单请求生命周期内用于组装观察者事件）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TraceTelemetry {
     pub(crate) total_ms: Option<u64>,
@@ -53,111 +341,7 @@ pub(crate) struct TraceTelemetry {
     pub(crate) tool_calls: Vec<TraceToolCall>,
 }
 
-impl TraceStore {
-    /// 注册新追踪记录回调（供网关向已连接的桌面端推送实时监控 SSE 事件）。
-    pub(crate) fn set_on_push(&self, cb: Arc<dyn Fn() + Send + Sync>) {
-        *lock(&self.on_push) = Some(cb);
-    }
-
-    pub(crate) fn push(&self, trace: RequestTrace) {
-        {
-            let mut items = lock(&self.items);
-            if items.len() >= CAPACITY {
-                items.pop_front();
-            }
-            items.push_back(trace);
-        }
-        self.fire_on_push();
-    }
-
-    /// 回填流式/非流式响应观测到的 TTFT、Token、Cache 与完整耗时，并触发实时监控 SSE 推送。
-    pub(crate) fn update_telemetry(
-        &self,
-        request_id: &str,
-        instance_id: &str,
-        telemetry: TraceTelemetry,
-    ) -> bool {
-        let updated = {
-            let mut items = lock(&self.items);
-            if let Some(entry) = items
-                .iter_mut()
-                .rev()
-                .find(|t| t.request_id == request_id && t.instance_id == instance_id)
-            {
-                if let Some(ms) = telemetry.total_ms {
-                    entry.total_ms = entry.total_ms.max(ms);
-                }
-                if let Some(ttft) = telemetry.ttft_ms {
-                    entry.ttft_ms = Some(ttft);
-                }
-                if let Some(v) = telemetry.input_tokens {
-                    entry.input_tokens = Some(v);
-                }
-                if let Some(v) = telemetry.output_tokens {
-                    entry.output_tokens = Some(v);
-                }
-                if let Some(v) = telemetry.cache_read_tokens {
-                    entry.cache_read_tokens = Some(v);
-                }
-                if let Some(v) = telemetry.cache_write_tokens {
-                    entry.cache_write_tokens = Some(v);
-                }
-                if let Some(m) = telemetry.served_model {
-                    entry.served_model = Some(m);
-                }
-                if let Some(v) = telemetry.reasoning_tokens {
-                    entry.reasoning_tokens = Some(v);
-                }
-                if telemetry.reasoning_observed {
-                    entry.reasoning_observed = true;
-                }
-                if let Some(sr) = telemetry.stop_reason {
-                    entry.stop_reason = Some(sr);
-                }
-                if let Some(ws) = telemetry.web_search_requests
-                    && ws > 0
-                {
-                    entry.web_search_requests =
-                        Some(entry.web_search_requests.map_or(ws, |prev| prev.max(ws)));
-                }
-                if let Some(mode) = telemetry.web_search_mode {
-                    entry.web_search_mode = Some(mode);
-                }
-                if !telemetry.tool_calls.is_empty() {
-                    entry.tool_calls = telemetry.tool_calls;
-                }
-                true
-            } else {
-                false
-            }
-        };
-        if updated {
-            self.fire_on_push();
-        }
-        updated
-    }
-
-    fn fire_on_push(&self) {
-        let cb = lock(&self.on_push).clone();
-        if let Some(cb) = cb {
-            cb();
-        }
-    }
-
-    /// 最新在前；`request_id` 给定时只返回该 ID 的记录。
-    pub(crate) fn query(&self, request_id: Option<&str>, limit: usize) -> Vec<RequestTrace> {
-        let limit = limit.clamp(1, MAX_LIMIT);
-        lock(&self.items)
-            .iter()
-            .rev()
-            .filter(|t| request_id.is_none_or(|id| t.request_id == id))
-            .take(limit)
-            .cloned()
-            .collect()
-    }
-}
-
-/// 构造中的一条追踪（请求处理过程中逐步填充）。
+/// 单次请求的轻量追踪构造器（完成后交由观察者管线扇出，宿主不入内存历史环）。
 #[derive(Debug)]
 pub(crate) struct TraceBuilder {
     pub(crate) trace: RequestTrace,
@@ -186,16 +370,64 @@ impl TraceBuilder {
         self.trace.hops.push(hop);
     }
 
-    /// 收尾：填入最终状态与耗时；若此前没拿到请求 ID（如鉴权失败）则用响应头里的。
+    /// 收尾：填入最终状态与耗时；若此前未填充请求 ID 则使用响应头中的。
     pub(crate) fn finish(mut self, status: u16, request_id: Option<&str>) -> RequestTrace {
         self.trace.status = status;
-        self.trace.total_ms = self.started.elapsed().as_millis() as u64;
+        self.trace.total_ms = self
+            .trace
+            .total_ms
+            .max(self.started.elapsed().as_millis() as u64);
         if self.trace.request_id.is_empty()
             && let Some(id) = request_id
         {
             self.trace.request_id = id.to_string();
         }
         self.trace
+    }
+}
+
+/// 将流式或非流式响应汇总的遥测数据回填至单次追踪记录。
+pub(crate) fn apply_telemetry_to_trace(trace: &mut RequestTrace, tel: TraceTelemetry) {
+    if let Some(ms) = tel.total_ms {
+        trace.total_ms = trace.total_ms.max(ms);
+    }
+    if let Some(ttft) = tel.ttft_ms {
+        trace.ttft_ms = Some(ttft);
+    }
+    if let Some(v) = tel.input_tokens {
+        trace.input_tokens = Some(v);
+    }
+    if let Some(v) = tel.output_tokens {
+        trace.output_tokens = Some(v);
+    }
+    if let Some(v) = tel.cache_read_tokens {
+        trace.cache_read_tokens = Some(v);
+    }
+    if let Some(v) = tel.cache_write_tokens {
+        trace.cache_write_tokens = Some(v);
+    }
+    if let Some(m) = tel.served_model {
+        trace.served_model = Some(m);
+    }
+    if let Some(v) = tel.reasoning_tokens {
+        trace.reasoning_tokens = Some(v);
+    }
+    if tel.reasoning_observed {
+        trace.reasoning_observed = true;
+    }
+    if let Some(sr) = tel.stop_reason {
+        trace.stop_reason = Some(sr);
+    }
+    if let Some(ws) = tel.web_search_requests
+        && ws > 0
+    {
+        trace.web_search_requests = Some(trace.web_search_requests.map_or(ws, |prev| prev.max(ws)));
+    }
+    if let Some(mode) = tel.web_search_mode {
+        trace.web_search_mode = Some(mode);
+    }
+    if !tel.tool_calls.is_empty() {
+        trace.tool_calls = tel.tool_calls;
     }
 }
 
@@ -221,93 +453,97 @@ pub(crate) fn hop(target: &str, outcome: &str) -> TraceHop {
 mod tests {
     use super::*;
 
-    #[test]
-    fn ring_buffer_keeps_latest_and_filters_by_request_id() {
-        let store = TraceStore::default();
-        for i in 0..(CAPACITY + 3) {
-            let mut b = TraceBuilder::new("inst_a", "inference");
-            b.trace.request_id = format!("req_{}", i % 7);
-            store.push(b.finish(200, None));
+    fn sample_req(id: &str, started_at_ms: u64) -> InFlightRequest {
+        InFlightRequest {
+            request_id: id.into(),
+            instance_id: "inst_local".into(),
+            kind: "inference".into(),
+            agent: Some("claude-code".into()),
+            provider: None,
+            model: Some("claude-sonnet-4".into()),
+            protocol: Some("anthropic".into()),
+            phase: RequestPhase::Routing,
+            started_at_ms,
+            phase_since_ms: started_at_ms,
+            ttft_ms: None,
+            active_tool: None,
+            output_tokens_est: None,
         }
-        assert_eq!(store.query(None, 10_000).len(), CAPACITY);
-        let latest = store.query(None, 1);
-        assert_eq!(latest[0].request_id, format!("req_{}", (CAPACITY + 2) % 7));
-        assert!(
-            store
-                .query(Some("req_3"), 50)
-                .iter()
-                .all(|t| t.request_id == "req_3")
-        );
-        let b = TraceBuilder::new("inst_a", "mcp");
-        assert_eq!(b.finish(401, Some("req_x")).request_id, "req_x");
     }
 
     #[test]
-    fn update_telemetry_backfills_tokens_cache_ttft_and_triggers_callback() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let store = TraceStore::default();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let hits_cb = Arc::clone(&hits);
-        store.set_on_push(Arc::new(move || {
-            hits_cb.fetch_add(1, Ordering::Relaxed);
+    fn phase_transitions_bypass_throttle_and_same_phase_throttles_150ms() {
+        let reg = Arc::new(InFlightRegistry::default());
+        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink_buf = Arc::clone(&emitted);
+        reg.set_emit_sink(Arc::new(move |val| {
+            lock_unpoison(&sink_buf).push(val);
         }));
 
-        let mut b = TraceBuilder::new("inst_a", "inference");
-        b.trace.request_id = "req_tel_1".into();
-        b.trace.model = Some("claude-sonnet-4".into());
-        store.push(b.finish(200, None));
-        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        let guard = reg.register(sample_req("req_1", 1_000));
+        assert_eq!(reg.active_count(), 1);
+        assert_eq!(lock_unpoison(&emitted).len(), 1);
+        assert_eq!(lock_unpoison(&emitted)[0]["phase"], "routing");
 
-        assert!(store.update_telemetry(
-            "req_tel_1",
-            "inst_a",
-            TraceTelemetry {
-                total_ms: Some(2_400),
-                ttft_ms: Some(400),
-                input_tokens: Some(1_000),
-                output_tokens: Some(200),
-                cache_read_tokens: Some(750),
-                cache_write_tokens: Some(100),
-                served_model: Some("claude-sonnet-4-20260201".into()),
-                reasoning_tokens: Some(80),
-                reasoning_observed: true,
-                stop_reason: Some("end_turn".into()),
-                web_search_requests: Some(2),
-                web_search_mode: Some("emulated".into()),
-                tool_calls: vec![TraceToolCall {
-                    name: "read".into(),
-                    kind: "function".into(),
-                    count: 2,
-                }],
-            },
-        ));
-        assert_eq!(hits.load(Ordering::Relaxed), 2);
+        // 路由解析完成立即回填 provider
+        guard.set_target(Some("anthropic-main"), Some("claude-sonnet-4-6"), 1_020);
+        assert_eq!(lock_unpoison(&emitted).len(), 2);
+        assert_eq!(lock_unpoison(&emitted)[1]["provider"], "anthropic-main");
 
-        let latest = store.query(Some("req_tel_1"), 1);
-        assert_eq!(latest.len(), 1);
-        assert_eq!(latest[0].total_ms, 2_400);
-        assert_eq!(latest[0].ttft_ms, Some(400));
-        assert_eq!(latest[0].input_tokens, Some(1_000));
-        assert_eq!(latest[0].output_tokens, Some(200));
-        assert_eq!(latest[0].cache_read_tokens, Some(750));
-        assert_eq!(latest[0].cache_write_tokens, Some(100));
-        assert_eq!(
-            latest[0].served_model.as_deref(),
-            Some("claude-sonnet-4-20260201")
-        );
-        assert_eq!(latest[0].reasoning_tokens, Some(80));
-        assert!(latest[0].reasoning_observed);
-        assert_eq!(latest[0].stop_reason.as_deref(), Some("end_turn"));
-        assert_eq!(latest[0].web_search_requests, Some(2));
-        assert_eq!(latest[0].web_search_mode.as_deref(), Some("emulated"));
-        assert_eq!(
-            latest[0].tool_calls,
-            vec![TraceToolCall {
-                name: "read".into(),
-                kind: "function".into(),
-                count: 2,
-            }]
-        );
+        // 切换到 thinking 绕过 150ms 节流立即广播
+        guard.update_phase(RequestPhase::Thinking, None, Some(220), Some(12), 1_050);
+        assert_eq!(lock_unpoison(&emitted).len(), 3);
+        assert_eq!(lock_unpoison(&emitted)[2]["phase"], "thinking");
+        assert_eq!(lock_unpoison(&emitted)[2]["ttft_ms"], 220);
+
+        // 同阶段 50ms 内更新被节流丢弃
+        guard.update_phase(RequestPhase::Thinking, None, None, Some(24), 1_100);
+        assert_eq!(lock_unpoison(&emitted).len(), 3);
+
+        // 同阶段超过 150ms 后正常推送
+        guard.update_phase(RequestPhase::Thinking, None, None, Some(64), 1_210);
+        assert_eq!(lock_unpoison(&emitted).len(), 4);
+        assert_eq!(lock_unpoison(&emitted)[3]["output_tokens_est"], 64);
+
+        // 切换到 tool_calling 立即推送，切到新工具名也立即推送
+        guard.update_phase(RequestPhase::ToolCalling, Some("Read"), None, None, 1_230);
+        assert_eq!(lock_unpoison(&emitted).len(), 5);
+        assert_eq!(lock_unpoison(&emitted)[4]["active_tool"], "Read");
+
+        guard.update_phase(RequestPhase::ToolCalling, Some("Bash"), None, None, 1_240);
+        assert_eq!(lock_unpoison(&emitted).len(), 6);
+        assert_eq!(lock_unpoison(&emitted)[5]["active_tool"], "Bash");
+
+        // 正常完成立即清空并广播终态
+        guard.complete(true, 200, 1_500, 2_500);
+        assert_eq!(reg.active_count(), 0);
+        assert_eq!(lock_unpoison(&emitted).len(), 7);
+        assert_eq!(lock_unpoison(&emitted)[6]["phase"], "completed");
+        assert_eq!(lock_unpoison(&emitted)[6]["status"], 200);
+        assert_eq!(lock_unpoison(&emitted)[6]["total_ms"], 1_500);
+    }
+
+    #[test]
+    fn raii_drop_guard_auto_cleans_and_emits_499_failed() {
+        let reg = Arc::new(InFlightRegistry::default());
+        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink_buf = Arc::clone(&emitted);
+        reg.set_emit_sink(Arc::new(move |val| {
+            lock_unpoison(&sink_buf).push(val);
+        }));
+
+        {
+            let guard = reg.register(sample_req("req_abort", 5_000));
+            assert_eq!(guard.request_id(), "req_abort");
+            assert_eq!(reg.snapshot().len(), 1);
+            // 模拟客户端中途断开，guard 未调用 complete 即 drop
+        }
+
+        assert_eq!(reg.active_count(), 0);
+        let events = lock_unpoison(&emitted);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["request_id"], "req_abort");
+        assert_eq!(events[1]["phase"], "failed");
+        assert_eq!(events[1]["status"], 499);
     }
 }

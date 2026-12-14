@@ -9,7 +9,6 @@ use super::components::{
     state_layer_hover, weight,
 };
 use super::motion::motion_for;
-use super::svg_icon::render_plugin_icon;
 use super::{ShellView, state};
 use crate::federation::zone_label;
 use crate::pages::Status;
@@ -509,7 +508,7 @@ impl ShellView {
         let nav_svg = self
             .nav_plugin_id(&item.page)
             .and_then(|pid| self.live.as_ref().and_then(|l| l.plugin_icon_svg(pid)))
-            .map(str::to_string);
+            .and_then(crate::ui::svg_icon::parse_svg_icon);
         let update_count = if item.page == PageId::Plugins {
             self.live
                 .as_ref()
@@ -551,7 +550,13 @@ impl ShellView {
             .children_with_response(|ui| {
                 ui.row().items_center().gap(10.0).children(|ui| {
                     if !is_child || collapsed {
-                        render_plugin_icon(ui, nav_svg.as_deref(), icon, 16.0, icon_fg);
+                        crate::ui::svg_icon::render_parsed_plugin_icon(
+                            ui,
+                            nav_svg.clone(),
+                            icon,
+                            16.0,
+                            icon_fg,
+                        );
                     }
                     if !collapsed {
                         let scale = if is_child {

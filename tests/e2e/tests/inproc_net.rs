@@ -76,7 +76,7 @@ fn error_text(error: &reqwest::Error) -> String {
     text
 }
 
-/// 真实 reqwest 客户端必须挂载对应 DNS 策略；注入的私网结果只影响连接目标，不依赖外部 DNS。
+/// 真实 reqwest 客户端必须挂载对应 DNS 策略；注入的私网/回环结果放行，云元数据与链路本地必须拒绝。
 #[tokio::test]
 async fn e2e_loader_006_private_network_client_uses_injected_dns() {
     let mut config = net(None, false);
@@ -90,38 +90,46 @@ async fn e2e_loader_006_private_network_client_uses_injected_dns() {
             "loopback.internal.test".to_string(),
             vec!["127.0.0.1".parse::<IpAddr>().expect("IP")],
         ),
+        (
+            "metadata.bad.test".to_string(),
+            vec!["169.254.169.254".parse::<IpAddr>().expect("IP")],
+        ),
+        (
+            "linklocal.bad.test".to_string(),
+            vec!["fe80::1".parse::<IpAddr>().expect("IP")],
+        ),
     ]);
-    let public = zenpie_core::net::plugin_http_client(&config, true).expect("public client");
+    let client = zenpie_core::net::plugin_http_client(&config, true).expect("plugin client");
     let private =
         zenpie_core::net::plugin_private_network_http_client(&config).expect("private client");
 
-    let err = public
-        .get("http://ada.internal.test:9")
-        .send()
-        .await
-        .expect_err("默认客户端必须拒绝 RFC1918 解析结果");
-    assert!(
-        error_text(&err).contains("主机未解析到允许的公网地址"),
-        "{err:?}"
-    );
-
-    // 10.255.255.1:9 不需要存在服务：进入连接阶段即证明私有客户端接受了 DNS 结果。
-    if let Err(err) = private.get("http://ada.internal.test:9").send().await {
-        assert!(
-            !error_text(&err).contains("主机未解析到"),
-            "私有客户端不得在内网 DNS 阶段拒绝：{err:?}"
-        );
+    // 10.255.255.1:9 / 127.0.0.1:9 不需要存在服务：进入连接阶段即证明客户端接受了内网与回环 DNS 结果。
+    for url in [
+        "http://ada.internal.test:9",
+        "http://loopback.internal.test:9",
+    ] {
+        if let Err(err) = client.get(url).send().await {
+            assert!(
+                !error_text(&err).contains("主机未解析到"),
+                "插件客户端不得在内网/回环 DNS 阶段拒绝 {url}：{err:?}"
+            );
+        }
     }
 
-    let err = private
-        .get("http://loopback.internal.test:9")
-        .send()
-        .await
-        .expect_err("内网客户端仍须拒绝回环解析结果");
-    assert!(
-        error_text(&err).contains("主机未解析到公网或 RFC1918/ULA 地址"),
-        "{err:?}"
-    );
+    for bad_url in [
+        "http://metadata.bad.test:80",
+        "http://linklocal.bad.test:80",
+    ] {
+        let err = private
+            .get(bad_url)
+            .send()
+            .await
+            .expect_err("必须拒绝云元数据与链路本地解析结果");
+        assert!(
+            error_text(&err).contains("主机未解析到允许的公网、内网或回环地址"),
+            "{bad_url}: {err:?}"
+        );
+    }
 }
 
 /// E2E-LOADER-006: 直连——信任测试 CA 时握手成功；不信任时 TLS 校验失败，不会降级成明文。

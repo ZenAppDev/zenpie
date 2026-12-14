@@ -68,22 +68,35 @@ fn make_shared_with_keys() -> (tempfile::TempDir, Arc<Shared>, String, String) {
 
 #[test]
 fn quota_exhaustion_detector_separates_billing_quota_from_transient_rate_limit() {
+    let markers: Vec<String> = [
+        "insufficient_quota",
+        "credit balance is too low",
+        "余额不足",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
     assert!(is_confirmed_quota_exhaustion(
-        br#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#
+        br#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+        &markers,
     ));
     assert!(is_confirmed_quota_exhaustion(
-        "账户余额不足，请充值".as_bytes()
+        "账户余额不足，请充值".as_bytes(),
+        &markers,
     ));
     assert!(is_confirmed_quota_exhaustion(
-        br#"{"error":{"message":"Your credit balance is too low to access the API"}}"#
+        br#"{"error":{"message":"Your credit balance is too low to access the API"}}"#,
+        &markers,
     ));
     assert!(!is_confirmed_quota_exhaustion(
-        br#"{"error":{"code":"rate_limit_exceeded","message":"Too many requests per minute, try again in 5s"}}"#
+        br#"{"error":{"code":"rate_limit_exceeded","message":"Too many requests per minute, try again in 5s"}}"#,
+        &markers,
     ));
     assert!(!is_confirmed_quota_exhaustion(
-        br#"{"error":{"message":"TPM limit reached, please retry"}}"#
+        br#"{"error":{"message":"TPM limit reached, please retry"}}"#,
+        &markers,
     ));
-    assert!(!is_confirmed_quota_exhaustion(b"Bad Gateway"));
+    assert!(!is_confirmed_quota_exhaustion(b"Bad Gateway", &markers));
 }
 
 #[test]
@@ -651,11 +664,14 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
     .await
     .expect("second cached search");
     assert_eq!(hub_builtin.upstream_hits.load(Ordering::SeqCst), 1);
-    assert_eq!(h1.len(), 1);
-    assert_eq!(h1[0].url, "https://searx.test/1");
-    assert_eq!(h2[0].title, "Cached Hit");
+    let h1_inner: Value =
+        serde_json::from_str(h1["content"][0]["text"].as_str().expect("h1 text")).expect("h1 json");
+    let h2_inner: Value =
+        serde_json::from_str(h2["content"][0]["text"].as_str().expect("h2 text")).expect("h2 json");
+    assert_eq!(h1_inner["results"][0]["url"], "https://searx.test/1");
+    assert_eq!(h2_inner["results"][0]["title"], "Cached Hit");
 
-    // Mode 3: User-configured 3rd-party MCP server delegation returning formatted text
+    // Mode 3: User-configured 3rd-party MCP server delegation returning raw MCP tool payload
     let hub_delegated = Arc::new(MockMcpHub {
         upstream_hits: AtomicUsize::new(0),
         cache: Mutex::new(BTreeMap::new()),
@@ -669,11 +685,7 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
         super::web_search::run_mcp_web_search(&shared, Some("claude"), "mcp docs", None, &[], &[])
             .await
             .expect("delegated search");
-    assert_eq!(h3.len(), 2);
-    assert_eq!(h3[0].title, "MCP Doc");
-    assert_eq!(h3[0].url, "https://mcp.example.test/doc");
-    assert_eq!(h3[0].snippet, "Delegated result");
-    assert_eq!(h3[1].title, "MCP Ref");
-    assert_eq!(h3[1].url, "https://mcp.example.test/ref");
-    assert_eq!(h3[1].snippet, "Reference guide");
+    let text = h3["content"][0]["text"].as_str().expect("raw text content");
+    assert!(text.contains("https://mcp.example.test/doc"));
+    assert!(text.contains("https://mcp.example.test/ref"));
 }

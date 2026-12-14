@@ -87,9 +87,15 @@ async fn inspect_inbound_and_effort_refusal_delegate_to_protocol_plugin_and_degr
     let raw_req = Bytes::from_static(
         br#"{"model":"gpt-5","reasoning_effort":"xhigh","tools":[{"type":"web_search"}]}"#,
     );
-    assert!(body_mentions_reasoning(&raw_req));
+    let reasoning_markers = vec![
+        "reasoning_effort".to_string(),
+        "thinking".to_string(),
+        "reasoning".to_string(),
+    ];
+    assert!(body_mentions_reasoning(&raw_req, &reasoning_markers));
     assert!(!body_mentions_reasoning(
-        br#"{"model":"gpt-5","messages":[]}"#
+        br#"{"model":"gpt-5","messages":[]}"#,
+        &reasoning_markers,
     ));
 
     // Without Slot::Protocol active, both control ops degrade gracefully to empty / None.
@@ -101,6 +107,7 @@ async fn inspect_inbound_and_effort_refusal_delegate_to_protocol_plugin_and_degr
         "/v1/chat/completions",
         &headers,
         &raw_req,
+        super::reasoning::InspectOptions::default(),
     )
     .await;
     assert_eq!(empty.reasoning_effort, None);
@@ -128,6 +135,7 @@ async fn inspect_inbound_and_effort_refusal_delegate_to_protocol_plugin_and_degr
         "/v1/chat/completions",
         &headers,
         &raw_req,
+        super::reasoning::InspectOptions::default(),
     )
     .await;
     assert_eq!(info.reasoning_effort.as_deref(), Some("xhigh"));
@@ -271,7 +279,7 @@ fn peer_forward_headers_use_translated_headers_when_present_and_fallback_when_no
         json!({"name": "x-zenpie-hops-remaining", "value": b64(b"9")}),
         json!({"name": "content-type", "value": b64(b"application/json")}),
     ];
-    let resolved = resolve_peer_forward_headers(&inbound, Some(&translated_wire));
+    let resolved = resolve_peer_forward_headers(&inbound, Some(&translated_wire), &[]);
     let map: BTreeMap<String, String> = resolved
         .into_iter()
         .map(|(k, v)| {
@@ -297,7 +305,7 @@ fn peer_forward_headers_use_translated_headers_when_present_and_fallback_when_no
     assert!(!map.contains_key("x-zenpie-hops-remaining"));
     assert!(!map.contains_key("content-type"));
 
-    let passthrough = resolve_peer_forward_headers(&inbound, None);
+    let passthrough = resolve_peer_forward_headers(&inbound, None, &[]);
     let pt_map: BTreeMap<String, String> = passthrough
         .into_iter()
         .map(|(k, v)| {
@@ -318,4 +326,72 @@ fn peer_forward_headers_use_translated_headers_when_present_and_fallback_when_no
     assert!(!pt_map.contains_key("authorization"));
     assert!(!pt_map.contains_key("x-zenpie-via"));
     assert!(!pt_map.contains_key("content-type"));
+}
+
+#[test]
+fn telemetry_phase_rules_and_any_bool_not_true_guard_distinguish_gemini_thoughts() {
+    use std::time::Instant;
+
+    use zenpie_api::RequestPhase;
+
+    use super::telemetry::StreamTelemetryTracker;
+    use crate::gateway::protocol::InboundProtocol;
+
+    let raw = json!({
+        "telemetry_specs": {
+            "gemini": {
+                "ttft_rules": [
+                    {"each_at": ["/candidates", "/content/parts"], "any_non_empty_str": ["/text"], "any_non_null": ["/functionCall"]}
+                ],
+                "phase_rules": {
+                    "thinking_rules": [
+                        {"each_at": ["/candidates", "/content/parts"], "any_bool_true": ["/thought"]}
+                    ],
+                    "tool_calling_rules": [
+                        {"each_at": ["/candidates", "/content/parts"], "any_non_null": ["/functionCall"]}
+                    ],
+                    "answering_rules": [
+                        {"each_at": ["/candidates", "/content/parts"], "any_bool_not_true": ["/thought"], "any_non_empty_str": ["/text"]}
+                    ]
+                },
+                "tool_call_rules": [
+                    {"each_at": ["/candidates", "/content/parts"], "object_paths": ["/functionCall"], "name_paths": ["/name"], "dedup_group": "gm_fc", "dedup_fallback_pos": true}
+                ],
+                "model_paths": ["/modelVersion"]
+            }
+        }
+    });
+    let spec = crate::gateway::protocol::parse_telemetry_specs_for_test(&raw)
+        .remove("gemini")
+        .expect("gemini spec");
+    let mut tracker = StreamTelemetryTracker::with_spec(
+        InboundProtocol::from_id("gemini"),
+        Some(spec),
+        true,
+        Instant::now(),
+    );
+
+    // 1. thought: true with text must classify as Thinking, NEVER Answering
+    tracker.feed_at(
+        b"data: {\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"let me plan\"}]}}]}\n\n",
+        100,
+    );
+    assert_eq!(tracker.current_phase, Some(RequestPhase::Thinking));
+    assert_eq!(tracker.active_tool, None);
+
+    // 2. functionCall must transition to ToolCalling and capture active_tool
+    tracker.feed_at(
+        b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"Read\",\"args\":{}}}]}}]}\n\n",
+        150,
+    );
+    assert_eq!(tracker.current_phase, Some(RequestPhase::ToolCalling));
+    assert_eq!(tracker.active_tool.as_deref(), Some("Read"));
+
+    // 3. normal text (thought absent or false) transitions cleanly to Answering
+    tracker.feed_at(
+        b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Here is the answer.\"}]}}]}\n\n",
+        200,
+    );
+    assert_eq!(tracker.current_phase, Some(RequestPhase::Answering));
+    assert_eq!(tracker.active_tool, None);
 }

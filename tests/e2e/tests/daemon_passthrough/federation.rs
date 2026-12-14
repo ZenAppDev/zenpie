@@ -13,8 +13,8 @@ use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_host::Slot;
 
 use crate::{
-    activate, install_gateway_plugin, issue_api_key, post_bearer_json, post_raw,
-    provider_candidate, resp_json,
+    activate, activate_usage_fixture, install_gateway_plugin, install_usage_fixture, issue_api_key,
+    post_bearer_json, post_raw, provider_candidate, resp_json, wait_requests,
 };
 
 fn peer_candidate(
@@ -155,6 +155,7 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
         if with_provider {
             install_gateway_plugin(home, "e2e-provider", Slot::Provider, true);
         }
+        install_usage_fixture(home);
         let mut opts = DaemonOptions::default();
         opts.extra_args
             .extend(["--zone".into(), zone.into(), "--env".into(), env.into()]);
@@ -179,12 +180,25 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
     activate(&admin_a, "e2e-provider").await;
     activate(&admin_b, "e2e-provider").await;
     activate(&admin_c, "e2e-provider").await;
+    activate_usage_fixture(&admin_a).await;
+    activate_usage_fixture(&admin_b).await;
 
     admin_a
         .put_settings(
             "e2e-provider",
             "default",
             &json!({
+                "providers": [{
+                    "id": "local_emb",
+                    "endpoints": [{
+                        "id": "systemone",
+                        "method": "POST",
+                        "path": "/v1/systemone",
+                        "error_style": "openai",
+                        "is_passthrough": true,
+                        "aliases": ["jev", "decisions"]
+                    }]
+                }],
                 "providers_map": {
                     "local_emb": format!("{}/local_emb", up.base_url()),
                 }
@@ -198,6 +212,17 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
             "e2e-provider",
             "default",
             &json!({
+                "providers": [{
+                    "id": "b_sys1",
+                    "endpoints": [{
+                        "id": "systemone",
+                        "method": "POST",
+                        "path": "/v1/systemone",
+                        "error_style": "openai",
+                        "is_passthrough": true,
+                        "aliases": ["jev", "decisions"]
+                    }]
+                }],
                 "providers_map": {
                     "b_emb": format!("{}/b_emb", up.base_url()),
                     "b_rrk": format!("{}/b_rrk", up.base_url()),
@@ -435,7 +460,7 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
     }
 
     // 校验节点 B RequestTrace 记录了入口节点 A 的 instance_id（via 链）
-    let traces_b = admin_b.requests(None, 10).await.expect("traces b");
+    let traces_b = wait_requests(&admin_b, None, 10, 6).await;
     assert!(
         traces_b.iter().any(|t| {
             t.protocol.as_deref() == Some("embeddings") && t.via == vec![inst_a.clone()]
@@ -518,10 +543,8 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
         up.hits("/cloud/v1/embeddings").is_empty(),
         "未开启 allow_cross_zone_fallback 时绝不得将私域透传请求泄露到公网节点 C"
     );
-    let blocked_trace = admin_a
-        .requests(Some(&blocked_rid), 5)
+    let blocked_trace = wait_requests(&admin_a, Some(&blocked_rid), 5, 1)
         .await
-        .expect("blocked trace")
         .into_iter()
         .next()
         .expect("blocked trace item");
@@ -575,10 +598,8 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
         resp_json(allowed_resp).await["data"][0]["embedding"],
         json!([0.99, -0.99])
     );
-    let allowed_trace = admin_a
-        .requests(Some(&allowed_rid), 5)
+    let allowed_trace = wait_requests(&admin_a, Some(&allowed_rid), 5, 1)
         .await
-        .expect("allowed trace")
         .into_iter()
         .next()
         .expect("allowed trace item");

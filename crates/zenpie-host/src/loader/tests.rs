@@ -519,3 +519,52 @@ async fn cold_eviction_releases_long_idle_lazy_module_and_recompiles_on_next_cal
     assert!(bus.active(Slot::Mcp).expect("mcp route").instantiated);
     assert_eq!(loader.cached_modules(), 2);
 }
+
+#[tokio::test]
+async fn wasm_plugin_skips_crash_probe_and_auto_heals_stale_quarantine() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let state_dir = tmp.path().join("state");
+    let (dir, cand) = write_plugin_dir(
+        tmp.path(),
+        "provider-healed",
+        "provider",
+        "eager",
+        &provider_wasm(r#"{"ok":[{"id":"healed"}]}"#, 0),
+    );
+
+    // Simulate a poisoned quarantine entry left over from an older release.
+    let guard = Arc::new(crate::probe::CrashGuard::open(&state_dir).expect("open guard"));
+    let leaked = guard
+        .begin_loading(&cand.manifest.id, &cand.manifest.version, &cand.sha256)
+        .expect("probe");
+    std::mem::forget(leaked);
+    guard
+        .startup(std::time::UNIX_EPOCH + Duration::from_secs(1_765_000_000))
+        .expect("startup");
+    assert!(guard.is_quarantined(&cand.manifest.id, &cand.sha256));
+
+    let bus = Arc::new(SlotBus::new());
+    let loader = Loader::new(WasmRuntime::default(), bus, HostServices::default())
+        .with_crash_guard(Arc::clone(&guard));
+
+    // Pure-Rust Wasm plugin must self-heal the stale quarantine entry and activate cleanly.
+    let loaded = loader
+        .activate(&dir, &cand)
+        .await
+        .expect("wasm plugin auto-heals stale quarantine");
+    assert_eq!(loaded.id, "provider-healed");
+    assert!(
+        !guard.is_quarantined(&cand.manifest.id, &cand.sha256),
+        "stale Wasm quarantine entry must be released automatically"
+    );
+    // And activating a Wasm plugin must not leave any loading-probe-*.json behind.
+    let has_probe = std::fs::read_dir(&state_dir)
+        .expect("read state dir")
+        .flatten()
+        .any(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("loading-probe"))
+        });
+    assert!(!has_probe, "Wasm build must never write loading probes");
+}

@@ -152,9 +152,8 @@ fn normalize_protocol_reuses_core_canonical_aliases() {
         ("responses", "openai_responses"),
         ("OPENAI_RESPONSES", "openai_responses"),
         ("anthropic", "anthropic"),
-        ("Claude", "anthropic"),
+        ("Messages", "anthropic"),
         ("gemini", "gemini"),
-        ("google", "gemini"),
         ("embeddings", "embeddings"),
         (" Embedding ", "embeddings"),
         ("openai_embeddings", "embeddings"),
@@ -162,13 +161,6 @@ fn normalize_protocol_reuses_core_canonical_aliases() {
         ("rerank", "rerank"),
         ("reranking", "rerank"),
         ("openai_rerank", "rerank"),
-        ("cohere_rerank", "rerank"),
-        ("systemone", "systemone"),
-        ("system_one", "systemone"),
-        ("system-one", "systemone"),
-        ("decisions", "systemone"),
-        ("decision", "systemone"),
-        ("JEV", "systemone"),
         ("images", "images"),
         ("images/generations", "images"),
         ("videos", "videos"),
@@ -176,26 +168,49 @@ fn normalize_protocol_reuses_core_canonical_aliases() {
         assert_eq!(normalize_protocol(raw), expected, "alias `{raw}`");
     }
     assert!(same_protocol("OPENAI-EMBEDDINGS", "embedding"));
-    assert!(same_protocol("cohere_rerank", "reranking"));
-    assert!(same_protocol("JEV", "decisions"));
+    assert!(same_protocol("openai_rerank", "reranking"));
     assert!(!same_protocol("embeddings", "openai_chat"));
 }
 
 #[test]
 fn dynamic_protocol_table_matches_builtin_passthrough_and_custom_plugin_endpoints() {
-    let custom = vec![ProtocolEndpointSpec {
-        id: "acme_chat".into(),
-        aliases: vec!["acme".into()],
-        method: "POST".into(),
-        path: "/v1/acme/complete".into(),
-        stream_path: None,
-        path_prefixes: Vec::new(),
-        stream_action_suffix: None,
-        error_style: "openai".into(),
-        supports_native_web_search_with_function_tools: true,
-    }];
+    let custom = vec![
+        ProtocolEndpointSpec {
+            id: "acme_chat".into(),
+            aliases: vec!["acme".into()],
+            method: "POST".into(),
+            path: "/v1/acme/complete".into(),
+            error_style: "openai".into(),
+            supports_native_web_search_with_function_tools: Some(true),
+            ..Default::default()
+        },
+        ProtocolEndpointSpec {
+            id: "systemone".into(),
+            aliases: vec!["decisions".into(), "jev".into()],
+            method: "POST".into(),
+            path: "/v1/systemone".into(),
+            error_style: "openai".into(),
+            is_passthrough: Some(true),
+            supports_native_web_search_with_function_tools: Some(false),
+            ..Default::default()
+        },
+    ];
     let specs = merge_endpoint_specs(&custom, &[]);
     let translatable = vec!["acme_chat".to_string(), "openai_chat".to_string()];
+
+    let compiled = super::CompiledProtocolTable::build(
+        None,
+        None,
+        Some(&zenpie_api::ProtocolCapabilities {
+            protocols: translatable.clone(),
+            endpoints: custom,
+            ..Default::default()
+        }),
+        &[],
+        &[],
+    );
+    assert_eq!(compiled.normalize_protocol("JEV"), "systemone");
+    assert_eq!(compiled.normalize_protocol("decisions"), "systemone");
 
     match lookup_endpoint(&specs, &translatable, "POST", "/v1/acme/complete", None) {
         EndpointLookup::Matched {
@@ -274,25 +289,23 @@ fn generic_path_template_matches_custom_action_and_publisher_endpoints_without_h
     let custom = vec![
         ProtocolEndpointSpec {
             id: "acme_gen".into(),
-            aliases: Vec::new(),
             method: "POST".into(),
             path: "/v2/engines/{model}:infer".into(),
             stream_path: Some("/v2/engines/{model}:streamInfer".into()),
-            path_prefixes: Vec::new(),
             stream_action_suffix: Some(":streamInfer".into()),
             error_style: "openai".into(),
-            supports_native_web_search_with_function_tools: true,
+            supports_native_web_search_with_function_tools: Some(true),
+            ..Default::default()
         },
         ProtocolEndpointSpec {
             id: "vertex_like".into(),
-            aliases: Vec::new(),
             method: "POST".into(),
             path: "/v3/publishers/{publisher}/models/{model}:predict".into(),
             stream_path: Some("/v3/publishers/{publisher}/models/{model}:streamPredict".into()),
-            path_prefixes: Vec::new(),
             stream_action_suffix: Some(":streamPredict".into()),
             error_style: "google_rpc".into(),
-            supports_native_web_search_with_function_tools: false,
+            supports_native_web_search_with_function_tools: Some(false),
+            ..Default::default()
         },
     ];
     let specs = merge_endpoint_specs(&custom, &[]);

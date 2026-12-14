@@ -1,6 +1,5 @@
 //! 页面跳转、插件管理双轴深链（`PluginSection` × `PluginCategory`）与动态导航栏可见性状态。
 
-use crate::pages::{PageContent, demo_page};
 use crate::session::Command;
 use crate::shell::{NavModel, PageId, PluginCategory, PluginSection, SettingsSection};
 use crate::ui::ShellView;
@@ -19,6 +18,12 @@ impl ShellView {
             live.pending_focus_agent = Some(plugin_id);
         }
         self.navigate_to(PageId::Agents);
+    }
+
+    /// Navigate directly to `PageId::Requests` and open the right-side trace detail drawer for `request_id`.
+    pub fn navigate_to_trace(&mut self, request_id: String) {
+        self.navigate_to(PageId::Requests);
+        self.select_trace(Some(request_id));
     }
 
     /// Current active Plugin Center primary section (`Installed` vs `Marketplace`).
@@ -160,11 +165,6 @@ impl ShellView {
             PageId::Skills if overview_hydrated && !self.is_skills_enabled() => PageId::Overview,
             other => other,
         };
-        if let PageContent::MasterDetail(md) = demo_page(&page, false) {
-            self.load_mode = md.detail.load_mode;
-            self.targets_specific = md.detail.targets_specific;
-            self.agents = md.detail.agents.clone();
-        }
         if let Some(parent) = page.parent_group() {
             self.expanded_groups.insert(parent);
         }

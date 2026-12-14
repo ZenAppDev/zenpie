@@ -47,9 +47,21 @@ pub struct ActiveRoute {
     pub instantiated: bool,
 }
 
+const EXCLUSIVE_SLOTS: [Slot; 4] = [Slot::Router, Slot::Mcp, Slot::Skills, Slot::Protocol];
+
+const fn exclusive_slot_index(slot: Slot) -> Option<usize> {
+    match slot {
+        Slot::Router => Some(0),
+        Slot::Mcp => Some(1),
+        Slot::Skills => Some(2),
+        Slot::Protocol => Some(3),
+        Slot::Provider | Slot::Agent | Slot::Middleware | Slot::Observer | Slot::Tools => None,
+    }
+}
+
 /// 能力槽位总线。
 pub struct SlotBus {
-    routes: BTreeMap<Slot, ArcSwapOption<Route>>,
+    routes: [ArcSwapOption<Route>; EXCLUSIVE_SLOTS.len()],
     multi_routes: RwLock<BTreeMap<(Slot, String), Arc<Route>>>,
     grants: RwLock<BTreeMap<String, BTreeSet<Slot>>>,
     entities: EntityRegistry,
@@ -59,10 +71,9 @@ pub struct SlotBus {
 
 impl fmt::Debug for SlotBus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let active: BTreeMap<Slot, Option<ActiveRoute>> = self
-            .routes
-            .keys()
-            .map(|slot| (*slot, self.active(*slot)))
+        let active: BTreeMap<Slot, Option<ActiveRoute>> = EXCLUSIVE_SLOTS
+            .into_iter()
+            .map(|slot| (slot, self.active(slot)))
             .collect();
         f.debug_struct("SlotBus")
             .field("active", &active)
@@ -85,13 +96,8 @@ impl SlotBus {
 
     /// 指定最大跳数的总线。
     pub fn with_max_hops(max_hops: usize) -> Self {
-        let routes = Slot::ALL
-            .into_iter()
-            .filter(|slot| slot.cardinality() == Cardinality::Exclusive)
-            .map(|slot| (slot, ArcSwapOption::empty()))
-            .collect();
         Self {
-            routes,
+            routes: std::array::from_fn(|_| ArcSwapOption::empty()),
             multi_routes: RwLock::new(BTreeMap::new()),
             grants: RwLock::new(BTreeMap::new()),
             entities: EntityRegistry::default(),
@@ -188,7 +194,7 @@ impl SlotBus {
 
     /// 某个独占槽位当前生效的路由。
     pub fn active(&self, slot: Slot) -> Option<ActiveRoute> {
-        let cell = self.routes.get(&slot)?;
+        let cell = self.routes.get(exclusive_slot_index(slot)?)?;
         let route = cell.load_full()?;
         Some(ActiveRoute {
             plugin_id: route.plugin_id.clone(),
@@ -392,8 +398,8 @@ impl SlotBus {
     }
 
     fn route_cell(&self, slot: Slot) -> Result<&ArcSwapOption<Route>, BusError> {
-        self.routes
-            .get(&slot)
+        exclusive_slot_index(slot)
+            .and_then(|idx| self.routes.get(idx))
             .ok_or(BusError::MultiSlotNotRoutable(slot))
     }
 

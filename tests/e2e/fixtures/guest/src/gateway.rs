@@ -127,6 +127,80 @@ fn handle_standard_observer_event(event_type: &str, payload: &Value) -> Option<V
             existing.push(b'\n');
             result(host::storage_write("events.ndjson", &existing).map(|()| Value::Null))
         }
+        "usage_recorder" => {
+            if !matches!(
+                event_type,
+                "request.completed" | "request.failed" | "mcp.tool_called"
+            ) {
+                return result(Ok(Value::Null));
+            }
+            let mut list: Vec<Value> = host::storage_read("usage_traces.json")
+                .ok()
+                .flatten()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let usage = payload.get("usage").unwrap_or(&Value::Null);
+            let surface = str_of(payload, "surface");
+            let kind = if event_type == "mcp.tool_called" || surface == "mcp" {
+                "mcp"
+            } else {
+                "inference"
+            };
+            let req_id = payload
+                .get("request_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let rec = json!({
+                "request_id": req_id,
+                "instance_id": payload.get("instance_id").and_then(Value::as_str).unwrap_or_default(),
+                "started_at_ms": payload.get("started_at_ms").and_then(Value::as_u64).unwrap_or(0),
+                "kind": kind,
+                "agent": payload.get("agent_id").or_else(|| payload.get("agent")),
+                "key_id": payload.get("key_id"),
+                "model": payload.get("model").or_else(|| payload.get("tool")),
+                "actual_model": payload.get("actual_model"),
+                "served_model": payload.get("served_model"),
+                "protocol": payload.get("inbound_protocol").or_else(|| payload.get("protocol")),
+                "status": payload.get("status").and_then(Value::as_u64).unwrap_or(if event_type == "request.failed" { 500 } else { 200 }),
+                "total_ms": payload.get("latency_ms").or_else(|| payload.get("total_ms")).and_then(Value::as_u64).unwrap_or(0),
+                "ttft_ms": payload.get("ttft_ms"),
+                "input_tokens": usage.get("input_tokens").or_else(|| payload.get("input_tokens")),
+                "output_tokens": usage.get("output_tokens").or_else(|| payload.get("output_tokens")),
+                "cache_read_tokens": usage.get("cache_read_tokens").or_else(|| payload.get("cache_read_tokens")),
+                "cache_write_tokens": usage.get("cache_write_tokens").or_else(|| payload.get("cache_write_tokens")),
+                "reasoning_effort": payload.get("reasoning_effort"),
+                "reasoning_tokens": usage.get("reasoning_tokens").or_else(|| payload.get("reasoning_tokens")),
+                "reasoning_observed": payload.get("reasoning_observed").and_then(Value::as_bool).unwrap_or(false),
+                "stop_reason": payload.get("stop_reason"),
+                "error_summary": payload.get("error_summary"),
+                "web_search_requests": payload.get("web_search_requests"),
+                "web_search_mode": payload.get("web_search_mode"),
+                "tools_offered": payload.get("tools_offered"),
+                "tool_calls": payload.get("tool_calls").cloned().unwrap_or_else(|| json!([])),
+                "hops": payload.get("hops").cloned().unwrap_or_else(|| json!([])),
+                "via": payload.get("via").cloned().unwrap_or_else(|| json!([])),
+                "decision": payload.get("decision"),
+                "cross_zone_fallback": payload.get("cross_zone_fallback").and_then(Value::as_bool).unwrap_or(false),
+            });
+            if !req_id.is_empty() {
+                list.retain(|item| {
+                    item.get("request_id").and_then(Value::as_str) != Some(req_id.as_str())
+                });
+            }
+            list.push(rec);
+            if list.len() > 200 {
+                let drop_n = list.len() - 200;
+                list.drain(..drop_n);
+            }
+            result(
+                host::storage_write(
+                    "usage_traces.json",
+                    &serde_json::to_vec(&list).unwrap_or_default(),
+                )
+                .map(|()| Value::Null),
+            )
+        }
         "slow" => {
             let ms = cfg["ms"].as_u64().unwrap_or(500);
             host::sleep_ms(ms);
@@ -568,11 +642,50 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
     let action = str_of(call, "action");
     let base = str_of(call, "remote_url");
     match action {
+        "usage-recorder-info" => result(Ok(json!({
+            "capability": "usage-recorder",
+            "label": "E2E Usage Fixture",
+            "capture_prompt_preview": false,
+        }))),
+        "usage-list-traces" => {
+            let list: Vec<Value> = host::storage_read("usage_traces.json")
+                .ok()
+                .flatten()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let req_id = call
+                .get("request_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let limit = call
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            let items: Vec<Value> = list
+                .into_iter()
+                .rev()
+                .filter(|item| {
+                    req_id
+                        .is_none_or(|id| item.get("request_id").and_then(Value::as_str) == Some(id))
+                })
+                .take(limit)
+                .collect();
+            result(Ok(json!({
+                "total": items.len(),
+                "offset": 0,
+                "limit": limit,
+                "items": items,
+            })))
+        }
         "sync-backend-info" => result(Ok(json!({
             "capability": "remote-sync",
             "backend": "mock-http",
             "label": "E2E Mock Sync",
+            "plan_merge": true,
         }))),
+        "sync-plan-merge" => result(Ok(plan_mock_sync_merge(call))),
         "sync-remote-check" => result(post_mock_sync(base, "/check", call)),
         "sync-remote-fetch" => result(post_mock_sync(base, "/fetch", call)),
         "sync-remote-read-tree" => {
@@ -596,10 +709,8 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
             if let Ok(ref v) = res
                 && let Some(files) = v.get("files")
             {
-                let _ = host::storage_write(
-                    &cache_key,
-                    &serde_json::to_vec(files).unwrap_or_default(),
-                );
+                let _ =
+                    host::storage_write(&cache_key, &serde_json::to_vec(files).unwrap_or_default());
             }
             result(res)
         }
@@ -610,15 +721,138 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
                 && let Some(files) = call.get("files")
             {
                 let cache_key = format!("e2e_tree_{commit}");
-                let _ = host::storage_write(
-                    &cache_key,
-                    &serde_json::to_vec(files).unwrap_or_default(),
-                );
+                let _ =
+                    host::storage_write(&cache_key, &serde_json::to_vec(files).unwrap_or_default());
             }
             result(res)
         }
         _ => crate::unsupported(args),
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn plan_mock_sync_merge(call: &Value) -> Value {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let read_str_map = |key: &str| -> BTreeMap<String, String> {
+        call.get(key)
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let read_u64_map = |key: &str| -> BTreeMap<String, u64> {
+        call.get(key)
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_u64().map(|n| (k.clone(), n)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let base = read_str_map("base_hashes");
+    let local = read_str_map("local_hashes");
+    let remote = read_str_map("remote_hashes");
+    let local_ts = read_u64_map("local_updated_at");
+    let remote_ts = read_u64_map("remote_updated_at");
+    let remote_default_ts = call
+        .get("remote_default_updated_at")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let policy = str_of(call, "policy").trim();
+    let resolutions = read_str_map("resolutions");
+
+    let mut all_paths = BTreeSet::new();
+    all_paths.extend(base.keys().cloned());
+    all_paths.extend(local.keys().cloned());
+    all_paths.extend(remote.keys().cloned());
+    all_paths.remove("manifest.json");
+
+    let mut statuses = serde_json::Map::new();
+    let mut remote_ahead = Vec::new();
+    let mut local_ahead = Vec::new();
+    let mut converged = Vec::new();
+    let mut auto_resolutions = serde_json::Map::new();
+    let mut conflicts = Vec::new();
+
+    for path in all_paths {
+        let base_h = base.get(&path);
+        let local_h = local.get(&path);
+        let remote_h = remote.get(&path);
+        let st = if local_h == base_h && remote_h == base_h {
+            "clean"
+        } else if local_h == base_h && remote_h != base_h {
+            remote_ahead.push(path.clone());
+            "remote_ahead"
+        } else if local_h != base_h && remote_h == base_h {
+            local_ahead.push(path.clone());
+            "local_ahead"
+        } else if local_h == remote_h {
+            converged.push(path.clone());
+            "converged"
+        } else if let Some(res) = resolutions.get(&path).map(String::as_str) {
+            if res == "keep_local" {
+                local_ahead.push(path.clone());
+                "local_ahead"
+            } else {
+                remote_ahead.push(path.clone());
+                "remote_ahead"
+            }
+        } else {
+            let auto = match policy {
+                "local_wins" => Some("keep_local"),
+                "remote_wins" => Some("accept_remote"),
+                "latest_wins" => {
+                    let l_ts = local_ts.get(&path).copied().unwrap_or(0);
+                    let r_ts = remote_ts.get(&path).copied().unwrap_or(remote_default_ts);
+                    let accept_remote = if r_ts != l_ts {
+                        r_ts > l_ts
+                    } else {
+                        remote_h.map(String::as_str).unwrap_or("")
+                            >= local_h.map(String::as_str).unwrap_or("")
+                    };
+                    Some(if accept_remote {
+                        "accept_remote"
+                    } else {
+                        "keep_local"
+                    })
+                }
+                _ => None,
+            };
+            if let Some(choice) = auto {
+                auto_resolutions.insert(path.clone(), Value::String(choice.into()));
+                if choice == "keep_local" {
+                    local_ahead.push(path.clone());
+                    "local_ahead"
+                } else {
+                    remote_ahead.push(path.clone());
+                    "remote_ahead"
+                }
+            } else {
+                conflicts.push(json!({
+                    "path": path,
+                    "base_hash": base_h,
+                    "local_hash": local_h,
+                    "remote_hash": remote_h,
+                }));
+                "conflict"
+            }
+        };
+        statuses.insert(path, Value::String(st.into()));
+    }
+
+    json!({
+        "statuses": statuses,
+        "remote_ahead": remote_ahead,
+        "local_ahead": local_ahead,
+        "converged": converged,
+        "conflicts": conflicts,
+        "auto_resolutions": auto_resolutions,
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

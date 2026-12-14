@@ -416,7 +416,7 @@ impl MatrixWorkbenchState {
                             "还没有添加任何 MCPs"
                         },
                         if cap == Capability::Skills {
-                            "前往「技能市场」一键浏览精选开源技能与 skills.sh，或点击「手动添加」粘贴 owner/repo 仓库地址。"
+                            "前往「技能市场」一键浏览精选开源技能与社区目录，或点击「手动添加」粘贴 owner/repo 仓库地址。"
                         } else {
                             "默认不预装任何 MCPs。可在「MCP市场」按需添加远程 MCPs、点击「手动添加」粘贴 HTTP/stdio 配置，或在「插件管理」安装工具插件自动反射到此矩阵。"
                         },

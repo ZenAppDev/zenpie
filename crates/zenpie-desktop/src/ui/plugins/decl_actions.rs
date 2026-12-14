@@ -1,14 +1,12 @@
 //! `zenpie-decl 1.1` `ActionSpec` 动作面板、强类型参数构建与通用结果面板渲染层（CPUI 即时模式）。
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use serde_json::{Map, Value};
-use zenpie_decl::{ActionSpec, ActionStyle, DeclNode, FieldKind, FieldSpec};
+use serde_json::Value;
+use zenpie_decl::{ActionSpec, ActionStyle, DeclNode};
 
-use super::decl_merge::{is_field_visible, parse_string_list};
 use super::decl_nodes::render_decl_key_value_row;
 use super::inspector::PluginInspectorState;
 use super::search::record_debug_bounds;
@@ -21,212 +19,6 @@ use crate::ui::components::{
 
 const ACTION_RESULT_ARRAY_LIMIT: usize = 12;
 const ACTION_RESULT_JSON_MAX_CHARS: usize = 1600;
-
-fn build_action_inputs_preview(
-    inputs: &[FieldSpec],
-    text_inputs: &BTreeMap<String, String>,
-    bool_inputs: &BTreeMap<String, bool>,
-    select_inputs: &BTreeMap<String, String>,
-) -> Map<String, Value> {
-    let mut preview = Map::new();
-    for field in inputs {
-        match &field.kind {
-            FieldKind::Bool => {
-                if let Some(&v) = bool_inputs.get(&field.key) {
-                    preview.insert(field.key.clone(), Value::Bool(v));
-                }
-            }
-            FieldKind::Select { .. } => {
-                if let Some(v) = select_inputs.get(&field.key) {
-                    preview.insert(field.key.clone(), Value::String(v.trim().to_string()));
-                }
-            }
-            FieldKind::Integer { .. } => {
-                if let Some(v) = text_inputs.get(&field.key) {
-                    let trimmed = v.trim();
-                    if let Ok(n) = trimmed.parse::<i64>() {
-                        preview.insert(field.key.clone(), Value::from(n));
-                    } else {
-                        preview.insert(field.key.clone(), Value::String(trimmed.to_string()));
-                    }
-                }
-            }
-            FieldKind::Number { .. } => {
-                if let Some(v) = text_inputs.get(&field.key) {
-                    let trimmed = v.trim();
-                    if let Ok(n) = trimmed.parse::<f64>()
-                        && n.is_finite()
-                    {
-                        preview.insert(field.key.clone(), Value::from(n));
-                    } else {
-                        preview.insert(field.key.clone(), Value::String(trimmed.to_string()));
-                    }
-                }
-            }
-            FieldKind::StringList => {
-                if let Some(v) = text_inputs.get(&field.key) {
-                    let items = parse_string_list(v);
-                    preview.insert(
-                        field.key.clone(),
-                        Value::Array(items.into_iter().map(Value::String).collect()),
-                    );
-                }
-            }
-            FieldKind::JsonObject => {
-                if let Some(v) = text_inputs.get(&field.key)
-                    && let Ok(parsed) = serde_json::from_str::<Value>(v.trim())
-                    && parsed.is_object()
-                {
-                    preview.insert(field.key.clone(), parsed);
-                }
-            }
-            _ => {
-                if let Some(v) = text_inputs.get(&field.key) {
-                    preview.insert(field.key.clone(), Value::String(v.trim().to_string()));
-                }
-            }
-        }
-    }
-    preview
-}
-
-pub(super) fn build_typed_action_payload(
-    inputs: &[FieldSpec],
-    text_inputs: &BTreeMap<String, String>,
-    bool_inputs: &BTreeMap<String, bool>,
-    select_inputs: &BTreeMap<String, String>,
-) -> Result<Value, String> {
-    let preview = build_action_inputs_preview(inputs, text_inputs, bool_inputs, select_inputs);
-    let mut map = Map::new();
-    for field in inputs {
-        if !is_field_visible(field, &preview) {
-            continue;
-        }
-        let flabel = if field.label.trim().is_empty() {
-            field.key.as_str()
-        } else {
-            field.label.as_str()
-        };
-        match &field.kind {
-            FieldKind::Bool => {
-                let v = bool_inputs.get(&field.key).copied().unwrap_or(false);
-                map.insert(field.key.clone(), Value::Bool(v));
-            }
-            FieldKind::Select { .. } => {
-                let v = select_inputs
-                    .get(&field.key)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                if field.required && v.is_empty() {
-                    return Err(format!("请选择「{flabel}」"));
-                }
-                if !v.is_empty() {
-                    map.insert(field.key.clone(), Value::String(v));
-                }
-            }
-            FieldKind::Integer { min, max } => {
-                let raw = text_inputs
-                    .get(&field.key)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                if raw.is_empty() {
-                    if field.required {
-                        return Err(format!("请填写「{flabel}」"));
-                    }
-                    continue;
-                }
-                let n = raw
-                    .parse::<i64>()
-                    .map_err(|_| format!("「{flabel}」需要填写整数"))?;
-                if let Some(lo) = min
-                    && n < *lo
-                {
-                    return Err(format!("「{flabel}」不能小于 {lo}"));
-                }
-                if let Some(hi) = max
-                    && n > *hi
-                {
-                    return Err(format!("「{flabel}」不能大于 {hi}"));
-                }
-                map.insert(field.key.clone(), Value::from(n));
-            }
-            FieldKind::Number { min, max } => {
-                let raw = text_inputs
-                    .get(&field.key)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                if raw.is_empty() {
-                    if field.required {
-                        return Err(format!("请填写「{flabel}」"));
-                    }
-                    continue;
-                }
-                let n = raw
-                    .parse::<f64>()
-                    .map_err(|_| format!("「{flabel}」需要填写数字"))?;
-                if !n.is_finite() {
-                    return Err(format!("「{flabel}」必须是有效数字"));
-                }
-                if let Some(lo) = min
-                    && n < *lo
-                {
-                    return Err(format!("「{flabel}」不能小于 {lo}"));
-                }
-                if let Some(hi) = max
-                    && n > *hi
-                {
-                    return Err(format!("「{flabel}」不能大于 {hi}"));
-                }
-                map.insert(field.key.clone(), Value::from(n));
-            }
-            FieldKind::StringList => {
-                let raw = text_inputs
-                    .get(&field.key)
-                    .map(String::as_str)
-                    .unwrap_or_default();
-                let items = parse_string_list(raw);
-                if field.required && items.is_empty() {
-                    return Err(format!("请至少填写一项「{flabel}」"));
-                }
-                map.insert(
-                    field.key.clone(),
-                    Value::Array(items.into_iter().map(Value::String).collect()),
-                );
-            }
-            FieldKind::JsonObject => {
-                let raw = text_inputs
-                    .get(&field.key)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                if raw.is_empty() {
-                    if field.required {
-                        return Err(format!("请填写「{flabel}」"));
-                    }
-                    continue;
-                }
-                let parsed: Value = serde_json::from_str(&raw)
-                    .map_err(|e| format!("「{flabel}」JSON 格式有误：{e}"))?;
-                if !parsed.is_object() {
-                    return Err(format!("「{flabel}」需要填写 JSON 对象（{{ ... }}）"));
-                }
-                map.insert(field.key.clone(), parsed);
-            }
-            _ => {
-                let raw = text_inputs
-                    .get(&field.key)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                if field.required && raw.is_empty() {
-                    return Err(format!("请填写「{flabel}」"));
-                }
-                if !raw.is_empty() || field.required {
-                    map.insert(field.key.clone(), Value::String(raw));
-                }
-            }
-        }
-    }
-    Ok(Value::Object(map))
-}
 
 fn parse_action_decl_nodes(value: &Value) -> Vec<DeclNode> {
     let Some(decl) = value.get("decl") else {
@@ -424,12 +216,6 @@ impl PluginInspectorState {
                     .confirm
                     .clone()
                     .unwrap_or_else(|| format!("确认执行「{}」？", pending.action.label));
-                let preview = build_action_inputs_preview(
-                    &pending.action.inputs,
-                    &pending.text_inputs,
-                    &pending.bool_inputs,
-                    &pending.select_inputs,
-                );
 
                 let (_, panel_resp) = ui
                     .column()
@@ -441,80 +227,13 @@ impl PluginInspectorState {
                     .children_with_response(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, &confirm_msg).w_fill();
 
-                        for field in &pending.action.inputs {
-                            if !is_field_visible(field, &preview) {
-                                continue;
-                            }
-                            let flabel = if field.label.trim().is_empty() {
-                                field.key.as_str()
-                            } else {
-                                field.label.as_str()
-                            };
-                            let ph = field.placeholder.as_deref().unwrap_or("");
-                            ui.key(format!("act-in-{}", field.key), |ui| {
-                                if let Some(val) = pending.text_inputs.get_mut(&field.key) {
-                                    ui.column().w_fill().gap(4.0).children(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, flabel)
-                                            .w_fill();
-                                        if matches!(
-                                            field.kind,
-                                            FieldKind::MultilineText
-                                                | FieldKind::StringList
-                                                | FieldKind::JsonObject
-                                        ) {
-                                            ui.textarea(val).h(72.0).placeholder(ph).w_fill();
-                                        } else {
-                                            ui.text_input(val).placeholder(ph).w_fill();
-                                        }
-                                    });
-                                } else if let Some(checked) =
-                                    pending.bool_inputs.get_mut(&field.key)
-                                {
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(8.0)
-                                        .children(|ui| {
-                                            label(ui, type_scale::SUB, p.text_secondary, flabel)
-                                                .w_fill();
-                                            ui.switch(checked, "");
-                                        });
-                                } else if let (FieldKind::Select { options }, Some(cur_val)) =
-                                    (&field.kind, pending.select_inputs.get_mut(&field.key))
-                                {
-                                    ui.column().w_fill().gap(4.0).children(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, flabel)
-                                            .w_fill();
-                                        ui.flow().w_fill().gap(6.0).children(|ui| {
-                                            for opt in options {
-                                                let active = cur_val.as_str() == opt.value.as_str();
-                                                let opt_label = if opt.label.trim().is_empty() {
-                                                    opt.value.as_str()
-                                                } else {
-                                                    opt.label.as_str()
-                                                };
-                                                if super::decl_form::decl_option_chip(
-                                                    ui,
-                                                    &p,
-                                                    format!("act-sel-{}-{}", field.key, opt.value),
-                                                    opt_label,
-                                                    active,
-                                                    super::decl_form::DeclChipStyle {
-                                                        height: 32.0,
-                                                        px: 12.0,
-                                                        inactive_bg: p.surface_container,
-                                                        show_check: false,
-                                                    },
-                                                ) {
-                                                    *cur_val = opt.value.clone();
-                                                }
-                                            }
-                                        });
-                                    });
-                                }
-                            });
-                        }
+                        pending.form.render(
+                            ui,
+                            &p,
+                            "act-in",
+                            &pending.action.inputs,
+                            self.busy_saving || any_running,
+                        );
 
                         ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
                             if ui.button("取消").ghost().clicked() {
@@ -540,12 +259,7 @@ impl PluginInspectorState {
         } else if cancel_pending {
             self.pending_action = None;
         } else if confirm_pending && let Some(pa) = self.pending_action.as_ref() {
-            match build_typed_action_payload(
-                &pa.action.inputs,
-                &pa.text_inputs,
-                &pa.bool_inputs,
-                &pa.select_inputs,
-            ) {
+            match pa.form.build_values(&pa.action.inputs).map(Value::Object) {
                 Ok(payload) => {
                     let pa = self.pending_action.take().expect("checked");
                     let action_label = if pa.action.label.trim().is_empty() {
@@ -759,11 +473,11 @@ impl PluginInspectorState {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use serde_json::{Map, json};
+    use zenpie_decl::{DeclNode, FieldKind, FieldSpec, VisibleWhen};
 
-    use zenpie_decl::{FieldKind, FieldSpec, VisibleWhen};
-
-    use super::build_typed_action_payload;
+    use super::super::decl_action_form::DeclActionFormState;
+    use super::parse_action_decl_nodes;
 
     #[core::prelude::v1::test]
     fn build_typed_action_payload_preserves_json_types_and_obeys_visible_when() {
@@ -797,39 +511,35 @@ mod tests {
                 required: true,
                 visible_when: Some(VisibleWhen {
                     field: "strict".into(),
-                    equals: serde_json::json!(true),
+                    equals: json!(true),
                 }),
                 ..Default::default()
             },
         ];
 
-        let mut text = BTreeMap::new();
-        text.insert("query".into(), "rust wasm".into());
-        text.insert("limit".into(), "5".into());
-        text.insert("strict_domain".into(), "".into());
-        let mut bools = BTreeMap::new();
-        bools.insert("strict".into(), false);
+        let mut form = DeclActionFormState::from_inputs(&inputs, &Map::new(), Map::new());
+        form.text.insert("query".into(), "rust wasm".into());
+        form.text.insert("limit".into(), "5".into());
+        form.text.insert("strict_domain".into(), String::new());
+        form.bools.insert("strict".into(), false);
 
-        let payload = build_typed_action_payload(&inputs, &text, &bools, &BTreeMap::new())
+        let payload = form
+            .build_values(&inputs)
             .expect("hidden required field should not block submit");
         assert_eq!(payload["query"], "rust wasm");
-        assert_eq!(payload["limit"], serde_json::json!(5));
-        assert_eq!(payload["strict"], serde_json::json!(false));
+        assert_eq!(payload["limit"], json!(5));
+        assert_eq!(payload["strict"], json!(false));
         assert!(payload.get("strict_domain").is_none());
 
-        bools.insert("strict".into(), true);
-        let err = build_typed_action_payload(&inputs, &text, &bools, &BTreeMap::new())
+        form.bools.insert("strict".into(), true);
+        let err = form
+            .build_values(&inputs)
             .expect_err("visible required field must fail when empty");
         assert!(err.contains("限定域名"));
     }
 
     #[core::prelude::v1::test]
     fn parses_optional_decl_node_from_action_result_and_ignores_plain_json() {
-        use serde_json::json;
-        use zenpie_decl::DeclNode;
-
-        use super::parse_action_decl_nodes;
-
         assert!(parse_action_decl_nodes(&json!({ "ok": true, "message": "ok" })).is_empty());
 
         let with_decl = json!({

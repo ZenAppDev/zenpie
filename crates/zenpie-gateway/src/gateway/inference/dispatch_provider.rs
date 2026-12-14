@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use zenpie_api::{TraceHop, federation_headers};
@@ -27,34 +27,20 @@ use crate::gateway::routing::should_break_affinity;
 const MAX_TRANSIENT_RETRIES: usize = 2;
 
 /// Detect whether an upstream HTTP 429 error body explicitly signals account quota / billing /
-/// balance exhaustion (as opposed to transient RPM/TPM rate limiting). Only confirmed quota
-/// exhaustion triggers KeyPool cooldown so a transient 429 never locks out a healthy key.
-pub(super) fn is_confirmed_quota_exhaustion(body: &[u8]) -> bool {
+/// balance exhaustion (as opposed to transient RPM/TPM rate limiting). Markers are dynamically
+/// supplied by `ProtocolCapabilities` & `ProviderDescriptor` (minimal `"insufficient_quota"`
+/// fallback when no markers are declared).
+pub(super) fn is_confirmed_quota_exhaustion(body: &[u8], markers: &[String]) -> bool {
     let Ok(text) = std::str::from_utf8(body) else {
         return false;
     };
     let lower = text.to_ascii_lowercase();
-    const QUOTA_MARKERS: &[&str] = &[
-        "insufficient_quota",
-        "insufficient_balance",
-        "insufficient balance",
-        "quota_exceeded",
-        "quota exceeded",
-        "exceeded your current quota",
-        "billing_hard_limit",
-        "billing limit",
-        "out of credits",
-        "credit balance is too low",
-        "balance is insufficient",
-        "account balance",
-        "payment_required",
-        "余额不足",
-        "额度不足",
-        "额度已用尽",
-        "配额已用尽",
-        "欠费",
-    ];
-    QUOTA_MARKERS.iter().any(|m| lower.contains(m))
+    if !markers.is_empty() {
+        return markers
+            .iter()
+            .any(|m| !m.is_empty() && lower.contains(m.as_str()));
+    }
+    lower.contains("insufficient_quota")
 }
 
 fn parse_retry_after_header(headers: &[Value]) -> Option<Duration> {
@@ -146,6 +132,7 @@ pub(super) async fn dispatch_provider_candidate(
         is_private_local,
         model_max_output,
         effective_context_cap,
+        model_pricing,
         mut sent_effort,
         upstream_path,
         req_headers,
@@ -199,6 +186,13 @@ pub(super) async fn dispatch_provider_candidate(
         .pool
         .clone()
         .unwrap_or_else(|| candidate.provider.clone());
+    let provider_ctx = ctx.clone().with_proxy_override(s.proxy_for_scope(
+        zenpie_x::proxy::ProxyScope::Inference {
+            agent_id: effective_agent,
+            plugin_id: &candidate.plugin,
+            provider_id: Some(&candidate.provider),
+        },
+    ));
     if let Some((round0_req_json, standin_tool_name)) = emulated_round0
         && let Some(inb_ws) = inbound_web_search.as_ref()
     {
@@ -206,7 +200,7 @@ pub(super) async fn dispatch_provider_candidate(
         match web_search::execute_emulated_web_search(web_search::EmulateParams {
             shared: Arc::clone(s),
             plugin: Arc::clone(&plugin),
-            ctx: ctx.clone(),
+            ctx: provider_ctx.clone(),
             provider: candidate.provider.clone(),
             pool: pool.clone(),
             upstream_path: upstream_path.clone(),
@@ -256,11 +250,15 @@ pub(super) async fn dispatch_provider_candidate(
                     DispatchMeta {
                         target_type: "provider",
                         target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                        provider_id: Some(candidate.provider.clone()),
                         zone: local_zone.as_str().to_string(),
                         cross_zone_fallback: false,
                         upstream_protocol: Some(target_protocol),
                         translated: needs_translation,
                         stream,
+                        pricing: model_pricing.clone(),
+                        context_window: effective_context_cap,
+                        ..DispatchMeta::default()
                     },
                 );
             }
@@ -356,7 +354,12 @@ pub(super) async fn dispatch_provider_candidate(
         let call_provider = provider.clone();
         let call_pool = pool.clone();
         let call = plugin
-            .call_with_bodies(ctx, "provider", "call", vec![attempt_body], move |h| {
+            .call_with_bodies(
+                &provider_ctx,
+                "provider",
+                "call",
+                vec![attempt_body],
+                move |h| {
                 serde_json::to_vec(&json!({
                     "provider-id": call_provider,
                     "cred": {"pool": call_pool},
@@ -365,7 +368,7 @@ pub(super) async fn dispatch_provider_candidate(
                 .unwrap_or_default()
             })
             .await;
-        let out = match call {
+        let mut out = match call {
             Ok(out) => out,
             Err(e) => {
                 let detail = e.to_string();
@@ -405,7 +408,7 @@ pub(super) async fn dispatch_provider_candidate(
                 return CandidateStep::Next;
             }
         };
-        let resp = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
+        let resp = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
             Ok(r) => r,
             Err(e) => {
                 let aff_break = should_break_affinity(None, Some(e.code));
@@ -472,7 +475,12 @@ pub(super) async fn dispatch_provider_candidate(
         if status == 429 {
             let err_bytes = upstream.collect().await.unwrap_or_default();
             let retry_after = parse_retry_after_header(&upstream_headers_wire);
-            if is_confirmed_quota_exhaustion(&err_bytes) {
+            let quota_markers = s
+                .protocol
+                .cached_table()
+                .map(|t| t.quota_exhausted_markers.clone())
+                .unwrap_or_default();
+            if is_confirmed_quota_exhaustion(&err_bytes, &quota_markers) {
                 s.keypools
                     .report_last_quota_exhausted(&candidate.plugin, &pool, retry_after);
                 if quota_rotations == 0
@@ -586,7 +594,7 @@ pub(super) async fn dispatch_provider_candidate(
                         let retry_pool = pool.clone();
                         let retry_path = upstream_path.clone();
                         let retry_headers = headers_json.clone();
-                        if let Ok(retry_out) = plugin
+                        if let Ok(mut retry_out) = plugin
                             .call_with_bodies(
                                 ctx,
                                 "provider",
@@ -603,7 +611,7 @@ pub(super) async fn dispatch_provider_candidate(
                             )
                             .await
                             && let Ok(retry_resp) =
-                                unwrap_result(retry_out.value.clone().unwrap_or(Value::Null))
+                                unwrap_result(retry_out.value.take().unwrap_or(Value::Null))
                         {
                             out = retry_out;
                             status = retry_resp
@@ -724,11 +732,15 @@ pub(super) async fn dispatch_provider_candidate(
                     DispatchMeta {
                         target_type: "provider",
                         target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                        provider_id: Some(candidate.provider.clone()),
                         zone: local_zone.as_str().to_string(),
                         cross_zone_fallback: false,
                         upstream_protocol: Some(target_protocol),
                         translated: true,
                         stream,
+                        pricing: model_pricing.clone(),
+                        context_window: effective_context_cap,
+                        ..DispatchMeta::default()
                     },
                 );
             }
@@ -795,30 +807,10 @@ pub(super) async fn dispatch_provider_candidate(
         },
     )
     .await;
-    let mut resp_headers = HeaderMap::new();
-    for h in &upstream_headers_wire {
-        let (Some(name), Some(value)) = (
-            h.get("name").and_then(Value::as_str),
-            h.get("value").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(value) else {
-            continue;
-        };
-        if DROP_RESPONSE_HEADERS
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(name))
-        {
-            continue;
-        }
-        if let (Ok(n), Ok(v)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_bytes(&bytes),
-        ) {
-            resp_headers.append(n, v);
-        }
-    }
+    let mut resp_headers = crate::gateway::pipeline::decode_wire_headers_filtered(
+        Some(&Value::Array(upstream_headers_wire)),
+        DROP_RESPONSE_HEADERS,
+    );
     if status == 429 || status >= 500 {
         resp_headers.insert(
             HeaderName::from_static(federation_headers::EXHAUSTED),
@@ -838,11 +830,15 @@ pub(super) async fn dispatch_provider_candidate(
         DispatchMeta {
             target_type: "provider",
             target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+            provider_id: Some(candidate.provider.clone()),
             zone: local_zone.as_str().to_string(),
             cross_zone_fallback: false,
             upstream_protocol: Some(protocol_str.to_string()),
             translated: false,
             stream,
+            pricing: model_pricing,
+            context_window: effective_context_cap,
+            ..DispatchMeta::default()
         },
     )
 }

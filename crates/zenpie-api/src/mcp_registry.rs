@@ -42,6 +42,9 @@ pub struct Listing {
     /// 可选来源署名文本或链接（如 Glama 要求标注 `glama.ai`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
+    /// 由 `Slot::Mcp` 插件计算产出的规范核心标识（供与已接入列表去重匹配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_slug: Option<String>,
 }
 
 /// 单个 MCP 黄页源的状态描述（`GET /api/v1/mcp/registries/sources`）。
@@ -163,74 +166,4 @@ pub struct Added {
     pub id: String,
     /// 成功读取的工具数量。
     pub tool_count: Option<usize>,
-}
-
-fn slug_core(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in raw.trim().chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_alphanumeric() {
-            out.push(lower);
-            prev_dash = false;
-        } else if !out.is_empty() && !prev_dash {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    let mut s = out.trim_matches('-').to_string();
-    loop {
-        let next = if let Some(rest) = s.strip_prefix("mcp-") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-mcp-server") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-mcp") {
-            rest.to_string()
-        } else if let Some(rest) = s.strip_suffix("-server") {
-            rest.to_string()
-        } else {
-            break;
-        };
-        let trimmed = next.trim_matches('-').to_string();
-        if trimmed.is_empty() || trimmed == s {
-            break;
-        }
-        s = trimmed;
-    }
-    s
-}
-
-/// 判定提取出的 MCP 标识是否过于宽泛（不能单独作为去重依据）。
-pub fn is_generic_mcp_slug(slug: &str) -> bool {
-    matches!(
-        slug,
-        "" | "mcp"
-            | "server"
-            | "remote"
-            | "api"
-            | "http"
-            | "sse"
-            | "docs"
-            | "client"
-            | "official"
-            | "app"
-    )
-}
-
-/// 从服务 ID、展示名或 Registry 名称（如 `io.github.upstash/context7`、`com.notion/mcp`）提取规范核心标识。
-pub fn canonical_mcp_slug(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some((ns, tail)) = trimmed.rsplit_once('/') {
-        let tail_core = slug_core(tail);
-        if !is_generic_mcp_slug(&tail_core) {
-            return tail_core;
-        }
-        let ns_tail = ns.rsplit('.').next().unwrap_or(ns);
-        let ns_core = slug_core(ns_tail);
-        if !is_generic_mcp_slug(&ns_core) {
-            return ns_core;
-        }
-        return tail_core;
-    }
-    slug_core(trimmed)
 }

@@ -144,6 +144,14 @@ struct DesktopApp {
 impl DesktopApp {
     fn create_shell(&mut self, target_page: Option<PageId>) -> ShellView {
         let prefs = self.load_prefs();
+        self.create_shell_with_prefs(target_page, &prefs)
+    }
+
+    fn create_shell_with_prefs(
+        &mut self,
+        target_page: Option<PageId>,
+        prefs: &DesktopPrefs,
+    ) -> ShellView {
         let theme = if self.shell.is_none() && self.resume_page.is_none() {
             self.initial_theme
         } else {
@@ -164,7 +172,9 @@ impl DesktopApp {
         if let Some(ver) = self.applied_notice.take() {
             view.set_ota_hint(Some(format!("已更新到 v{ver}")));
         }
-        if !self.demo {
+        if self.demo {
+            view = view.with_preview_live();
+        } else {
             view.connect_local();
         }
         if let Ok(guard) = self.waker_slot.read()
@@ -188,7 +198,7 @@ impl DesktopApp {
     fn open_or_focus_main(&mut self, target_page: Option<PageId>, app: &mut AppControl<'_>) {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         if let Some(tray) = self.tray.as_mut() {
-            tray.close_popups(app);
+            tray.dismiss_for_main(app);
             tray.lifecycle.on_main_window_opening();
             tray.set_idle(false);
         }
@@ -211,7 +221,7 @@ impl DesktopApp {
         } else {
             prefs.window.clone()
         };
-        let view = self.create_shell(target_page);
+        let view = self.create_shell_with_prefs(target_page, &prefs);
         self.shell = Some(view);
         let opts = build_main_window_options(&prefs, &win_prefs, self.explicit_size, true);
         app.open_window(Window::MAIN, opts);
@@ -459,6 +469,12 @@ impl App for DesktopApp {
                     self.open_or_focus_main(Some(PageId::Agents), app);
                     if let Some(shell) = self.shell.as_mut() {
                         shell.navigate_to_agent(agent_id);
+                    }
+                }
+                TrayAction::OpenTrace(request_id) => {
+                    self.open_or_focus_main(Some(PageId::Requests), app);
+                    if let Some(shell) = self.shell.as_mut() {
+                        shell.navigate_to_trace(request_id);
                     }
                 }
                 TrayAction::QuitUiOnly => {

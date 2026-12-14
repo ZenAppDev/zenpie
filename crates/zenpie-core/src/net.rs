@@ -49,6 +49,8 @@ pub struct NetConfig {
     /// - `None`：若 `self.proxy` 为 `Some` 则优先使用显式 `self.proxy`（兼容旧调用与单 Peer 覆写）；
     ///   否则自动加载默认实例的 `config/network.toml`（缺失时按 `System` 解析环境变量与系统代理）。
     pub network: Option<zenpie_x::proxy::NetworkConfig>,
+    /// 可选已按作用域解析完成的代理覆写（优先级高于 `network` 与 `proxy`，仅在 `no_proxy == false` 时生效）。
+    pub resolved_proxy: Option<zenpie_x::proxy::ResolvedProxy>,
     /// 额外信任的根证书（PEM，可含多张），用于企业自签 CA。
     pub extra_roots_pem: Vec<Vec<u8>>,
     /// 是否加载系统根证书。
@@ -73,6 +75,7 @@ impl Default for NetConfig {
             proxy: None,
             no_proxy: false,
             network: None,
+            resolved_proxy: None,
             extra_roots_pem: Vec::new(),
             native_roots: true,
             webpki_roots: true,
@@ -112,29 +115,38 @@ pub fn public_destination(ip: IpAddr) -> bool {
     }
 }
 
-/// 判断是否属于允许显式授权访问的内网：仅 RFC1918 与 IPv6 ULA（`fc00::/7`）。
-/// 回环、链路本地、CGNAT 与云元数据地址均不属于此范围。
+/// 判断是否属于允许访问的内网或本机回环地址：RFC1918（`10/8`、`172.16/12`、`192.168/16`）、
+/// CGNAT/Tailscale（`100.64/10`）、IPv6 ULA（`fc00::/7`）与回环（`127.0.0.0/8`、`::1`）。
+/// 云元数据（`169.254.0.0/16`）、链路本地（`fe80::/10`）、多播与 `0.0.0.0` 均不属于此范围。
 pub fn private_network_destination(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => {
             let [a, b, ..] = ip.octets();
-            a == 10 || a == 172 && (16..=31).contains(&b) || a == 192 && b == 168
+            a == 10
+                || a == 127
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
         }
-        IpAddr::V6(ip) => ip.segments()[0] & 0xfe00 == 0xfc00,
+        IpAddr::V6(ip) => ip.is_loopback() || ip.segments()[0] & 0xfe00 == 0xfc00,
     }
 }
 
+/// 判断目标地址是否属于允许出站访问的网络范围（公网、RFC1918、CGNAT/Tailscale、IPv6 ULA 与回环）。
+/// 继续阻止云元数据（`169.254.0.0/16`）、链路本地（`fe80::/10`）、多播与 `0.0.0.0`/`::`。
+pub fn allowed_outbound_destination(ip: IpAddr) -> bool {
+    public_destination(ip) || private_network_destination(ip)
+}
+
 #[derive(Debug)]
-struct PublicDns {
-    allow_private_networks: bool,
+struct OutboundDns {
     #[cfg(any(test, feature = "test-dns"))]
     overrides: Arc<BTreeMap<String, Vec<IpAddr>>>,
 }
 
-impl reqwest::dns::Resolve for PublicDns {
+impl reqwest::dns::Resolve for OutboundDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
-        let allow_private_networks = self.allow_private_networks;
         #[cfg(any(test, feature = "test-dns"))]
         let overrides = self.overrides.clone();
         Box::pin(async move {
@@ -152,18 +164,10 @@ impl reqwest::dns::Resolve for PublicDns {
                 tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
             let addrs: Vec<_> = resolved
                 .into_iter()
-                .filter(|address| {
-                    public_destination(address.ip())
-                        || allow_private_networks && private_network_destination(address.ip())
-                })
+                .filter(|address| allowed_outbound_destination(address.ip()))
                 .collect();
             if addrs.is_empty() {
-                let message = if allow_private_networks {
-                    "主机未解析到公网或 RFC1918/ULA 地址"
-                } else {
-                    "主机未解析到允许的公网地址"
-                };
-                return Err(std::io::Error::other(message).into());
+                return Err(std::io::Error::other("主机未解析到允许的公网、内网或回环地址").into());
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
@@ -172,29 +176,29 @@ impl reqwest::dns::Resolve for PublicDns {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DnsPolicy {
-    PublicOnly,
-    PrivateNetworks,
+    Filtered,
     Unrestricted,
 }
 
-/// 构建网关插件的出站客户端。直连时由连接器使用复核过的 DNS 地址。代理代解析的目标由代理策略约束。
+/// 构建网关插件的出站客户端。直连时由连接器过滤危险不可路由地址（云元数据、链路本地、多播与 `0.0.0.0`），
+/// 放行公网、RFC1918、CGNAT/Tailscale、IPv6 ULA 与回环地址。
 pub fn plugin_http_client(
     config: &NetConfig,
-    public_only: bool,
+    filter_dangerous: bool,
 ) -> Result<reqwest::Client, NetError> {
     build_http_client(
         config,
-        if public_only {
-            DnsPolicy::PublicOnly
+        if filter_dangerous {
+            DnsPolicy::Filtered
         } else {
             DnsPolicy::Unrestricted
         },
     )
 }
 
-/// 构建已确认 provider 的内网客户端：额外放行 RFC1918 与 IPv6 ULA，继续拒绝回环和链路本地地址。
+/// 构建内网出站客户端（与 [`plugin_http_client`] 保持一致的公网/内网/回环放行策略，继续拒绝云元数据、链路本地、多播与 `0.0.0.0`）。
 pub fn plugin_private_network_http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
-    build_http_client(config, DnsPolicy::PrivateNetworks)
+    build_http_client(config, DnsPolicy::Filtered)
 }
 
 /// 构建出站 `reqwest` 客户端。
@@ -239,6 +243,8 @@ fn build_http_client(
         });
     let resolved = if config.no_proxy {
         zenpie_x::proxy::ResolvedProxy::direct()
+    } else if let Some(explicit) = &config.resolved_proxy {
+        explicit.clone()
     } else if let Some(net_cfg) = &config.network {
         zenpie_x::proxy::resolve_proxy(net_cfg, config.proxy.as_deref())
     } else if let Some(url) = config
@@ -247,21 +253,22 @@ fn build_http_client(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        zenpie_x::proxy::resolve_proxy(&zenpie_x::proxy::NetworkConfig::default(), Some(url))
+        let explicit_cfg = zenpie_x::proxy::NetworkConfig {
+            no_proxy: String::new(),
+            ..zenpie_x::proxy::NetworkConfig::default()
+        };
+        zenpie_x::proxy::resolve_proxy(&explicit_cfg, Some(url))
     } else {
         let net_cfg = zenpie_x::proxy::load_default_network_config();
         zenpie_x::proxy::resolve_proxy(&net_cfg, None)
     };
-    let (mut builder, has_effective_proxy) =
-        zenpie_x::proxy::try_apply_proxy_to_reqwest(builder, &resolved).map_err(|e| {
-            NetError::Proxy {
-                url: e.url,
-                reason: e.reason,
-            }
+    let (mut builder, _) = zenpie_x::proxy::try_apply_proxy_to_reqwest(builder, &resolved)
+        .map_err(|e| NetError::Proxy {
+            url: e.url,
+            reason: e.reason,
         })?;
-    if !has_effective_proxy && dns_policy != DnsPolicy::Unrestricted {
-        builder = builder.dns_resolver(Arc::new(PublicDns {
-            allow_private_networks: dns_policy == DnsPolicy::PrivateNetworks,
+    if dns_policy != DnsPolicy::Unrestricted {
+        builder = builder.dns_resolver(Arc::new(OutboundDns {
             #[cfg(any(test, feature = "test-dns"))]
             overrides: Arc::new(config.dns_overrides.clone()),
         }));
@@ -299,11 +306,11 @@ mod tests {
         };
         assert!(matches!(http_client(&bad_pem), Err(NetError::RootCert(_))));
 
-        // 显式传入 NetworkConfig：Direct 压过旧 proxy 字段，Custom 校验非法 URL
+        // 显式传入 NetworkConfig：Direct 压过旧 proxy 字段，命名代理校验非法 URL
         let direct_over_legacy = NetConfig {
             proxy: Some("::not a url::".into()),
             network: Some(zenpie_x::proxy::NetworkConfig {
-                mode: zenpie_x::proxy::ProxyMode::Direct,
+                default_target: zenpie_x::proxy::ProxyTarget::Direct,
                 ..zenpie_x::proxy::NetworkConfig::default()
             }),
             ..cfg.clone()
@@ -312,20 +319,29 @@ mod tests {
 
         let custom_ok = NetConfig {
             network: Some(zenpie_x::proxy::NetworkConfig {
-                mode: zenpie_x::proxy::ProxyMode::Custom,
-                http_proxy: Some("http://127.0.0.1:7897".into()),
-                https_proxy: Some("http://127.0.0.1:7897".into()),
-                all_proxy: None,
+                default_target: zenpie_x::proxy::ProxyTarget::Profile("corp".into()),
+                proxies: vec![zenpie_x::proxy::ProxyProfile {
+                    id: "corp".into(),
+                    name: "Corp".into(),
+                    url: "http://127.0.0.1:7897".into(),
+                    no_proxy: None,
+                }],
                 no_proxy: "localhost,127.0.0.1".into(),
+                ..zenpie_x::proxy::NetworkConfig::default()
             }),
             ..cfg.clone()
         };
-        plugin_http_client(&custom_ok, true).expect("Custom 代理客户端可构建");
+        plugin_http_client(&custom_ok, true).expect("命名代理客户端可构建");
 
         let custom_bad = NetConfig {
             network: Some(zenpie_x::proxy::NetworkConfig {
-                mode: zenpie_x::proxy::ProxyMode::Custom,
-                all_proxy: Some("::bad::".into()),
+                default_target: zenpie_x::proxy::ProxyTarget::Profile("bad".into()),
+                proxies: vec![zenpie_x::proxy::ProxyProfile {
+                    id: "bad".into(),
+                    name: "Bad".into(),
+                    url: "::bad::".into(),
+                    no_proxy: None,
+                }],
                 ..zenpie_x::proxy::NetworkConfig::default()
             }),
             ..cfg
@@ -337,7 +353,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn private_dns_accepts_only_rfc1918_and_ula() {
+    async fn outbound_dns_allows_public_intranet_loopback_and_blocks_metadata_link_local() {
         use reqwest::dns::Resolve as _;
 
         let injected = [
@@ -345,26 +361,34 @@ mod tests {
             "10.58.131.197",
             "172.16.1.10",
             "192.168.1.10",
+            "100.64.0.1",
             "fd12:3456::1",
             "127.0.0.1",
             "::1",
             "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "0.0.0.0",
+            "224.0.0.1",
             "fe80::1",
-            "100.64.0.1",
+            "ff02::1",
         ]
         .map(|ip| ip.parse::<IpAddr>().expect("IP"));
-        let overrides = Arc::new(BTreeMap::from([(
-            "ada.internal.test".to_string(),
-            injected.to_vec(),
-        )]));
-        let resolver = PublicDns {
-            allow_private_networks: true,
-            overrides: Arc::clone(&overrides),
-        };
+        let overrides = Arc::new(BTreeMap::from([
+            ("ada.internal.test".to_string(), injected.to_vec()),
+            (
+                "meta.bad.test".to_string(),
+                vec![
+                    "169.254.169.254".parse::<IpAddr>().expect("IP"),
+                    "fe80::1".parse::<IpAddr>().expect("IP"),
+                    "0.0.0.0".parse::<IpAddr>().expect("IP"),
+                ],
+            ),
+        ]));
+        let resolver = OutboundDns { overrides };
         let resolved: Vec<_> = resolver
             .resolve("ada.internal.test".parse().expect("DNS name"))
             .await
-            .expect("private DNS")
+            .expect("outbound DNS")
             .map(|address| address.ip())
             .collect();
         assert_eq!(
@@ -374,21 +398,56 @@ mod tests {
                 "10.58.131.197",
                 "172.16.1.10",
                 "192.168.1.10",
+                "100.64.0.1",
                 "fd12:3456::1",
+                "127.0.0.1",
+                "::1",
             ]
             .map(|ip| ip.parse::<IpAddr>().expect("IP"))
         );
 
-        let strict = PublicDns {
-            allow_private_networks: false,
-            overrides,
+        assert!(
+            resolver
+                .resolve("meta.bad.test".parse().expect("DNS name"))
+                .await
+                .is_err(),
+            "云元数据、链路本地与 0.0.0.0 必须继续拒绝"
+        );
+    }
+
+    #[tokio::test]
+    async fn outbound_dns_blocks_metadata_even_when_proxy_is_active_and_bypassed_by_no_proxy() {
+        let net_cfg = zenpie_x::proxy::NetworkConfig {
+            default_target: zenpie_x::proxy::ProxyTarget::Profile("corp".into()),
+            proxies: vec![zenpie_x::proxy::ProxyProfile {
+                id: "corp".into(),
+                name: "Corp".into(),
+                url: "http://127.0.0.1:9".into(),
+                no_proxy: None,
+            }],
+            no_proxy: "meta.bypass.test".into(),
+            ..zenpie_x::proxy::NetworkConfig::default()
+        }
+        .normalized();
+        let cfg = NetConfig {
+            native_roots: false,
+            network: Some(net_cfg),
+            dns_overrides: BTreeMap::from([(
+                "meta.bypass.test".to_string(),
+                vec!["169.254.169.254".parse::<IpAddr>().expect("IP")],
+            )]),
+            ..NetConfig::default()
         };
-        let resolved: Vec<_> = strict
-            .resolve("ada.internal.test".parse().expect("DNS name"))
+        let client = plugin_http_client(&cfg, true).expect("plugin client with proxy");
+        let err = client
+            .get("http://meta.bypass.test:80/latest/meta-data/")
+            .send()
             .await
-            .expect("public DNS")
-            .map(|address| address.ip())
-            .collect();
-        assert_eq!(resolved, ["8.8.8.8".parse::<IpAddr>().expect("IP")]);
+            .expect_err("no_proxy 旁路主机解析到 169.254.169.254 必须被 OutboundDns 拦截");
+        let chain = format!("{err:?}");
+        assert!(
+            chain.contains("主机未解析到允许的公网、内网或回环地址"),
+            "期望 OutboundDns 拦截，实得：{chain}"
+        );
     }
 }

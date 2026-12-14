@@ -343,7 +343,7 @@ impl MatrixWorkbenchState {
                                             let resp = ui
                                                 .text_input(&mut self.skills_directory.query)
                                                 .placeholder(
-                                                    "搜索精选或 skills.sh，或输入 owner/repo…",
+                                                    "搜索精选技能或社区目录，或输入 owner/repo…",
                                                 )
                                                 .icon(IconName::Search)
                                                 .clearable()

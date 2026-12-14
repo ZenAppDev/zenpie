@@ -44,6 +44,25 @@ impl Dirs {
         }
     }
 
+    /// 从 `data/` 目录路径反推完整标准目录（当末段非 `data` 时兼容自定义数据根目录）。
+    pub fn from_data_dir(data_dir: &Path) -> Self {
+        let data_dir = dunce::simplified(data_dir);
+        if data_dir.file_name().and_then(|n| n.to_str()) == Some("data")
+            && let Some(parent) = data_dir.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            return Self::under(parent);
+        }
+        Self {
+            config: data_dir.to_path_buf(),
+            state: data_dir.to_path_buf(),
+            cache: data_dir.join("cache"),
+            logs: data_dir.join("logs"),
+            runtime: data_dir.join("run"),
+            data: data_dir.to_path_buf(),
+        }
+    }
+
     /// 推导实例根目录（`data/` 的父目录）。
     pub fn root_dir(&self) -> PathBuf {
         self.data
@@ -116,11 +135,6 @@ impl Dirs {
         self.config.join("profiles")
     }
 
-    /// 跨设备同步仓库目录：`<data>/sync-repo`（ADR-0025 之后宿主不再维护 Git 工作副本，目前无调用方）。
-    pub fn sync_repo_dir(&self) -> PathBuf {
-        self.data.join("sync-repo")
-    }
-
     /// 跨设备同步加密密钥文件（`0600`）：`<data>/sync.key`（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
     pub fn sync_key_path(&self) -> PathBuf {
         self.data.join("sync.key")
@@ -139,11 +153,6 @@ impl Dirs {
     /// 跨设备同步进程独占锁：`<runtime>/sync.lock`（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
     pub fn sync_lock_path(&self) -> PathBuf {
         self.runtime.join("sync.lock")
-    }
-
-    /// 同步用的空钩子目录：`<runtime>/empty-hooks`（宿主已不再调用系统 `git`，见 ADR-0025；目前无调用方）。
-    pub fn sync_empty_hooks_dir(&self) -> PathBuf {
-        self.runtime.join("empty-hooks")
     }
 
     /// 订阅源已读基线：`<state>/discovery-seen.json`（与 `cache/` 物理分离）。

@@ -21,7 +21,7 @@ pub const QUICK_MENU_WIDTH: f32 = 248.0;
 pub const QUICK_MENU_MIN_HEIGHT: f32 = 220.0;
 /// Maximum height of the frosted right-click quick menu (logical pixels).
 pub const QUICK_MENU_MAX_HEIGHT: f32 = 340.0;
-/// Gap between the tray icon / taskbar edge and the popup border (`6px`, Magpie pattern).
+/// Gap between the tray icon / taskbar edge and the popup border (`6px`).
 pub const POPOVER_EDGE_GAP: f32 = 6.0;
 /// Safe breathing margin from screen edges so popups never clip off-screen.
 pub const POPOVER_SCREEN_MARGIN: f32 = 8.0;

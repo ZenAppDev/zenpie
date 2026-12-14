@@ -8,8 +8,9 @@ use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::upstream::Reply;
 
 use crate::{
-    activate, install_gateway_plugin, install_protocol_plugin, issue_api_key, raw_sse, resp_json,
-    send_protocol_request, start_four_protocol_upstream,
+    activate, activate_usage_fixture, install_gateway_plugin, install_protocol_plugin,
+    install_usage_fixture, issue_api_key, raw_sse, resp_json, send_protocol_request,
+    start_four_protocol_upstream, wait_requests,
 };
 
 /// E2E-PROTO-005：多实例对等联邦单跳入口节点兜底转换 + 安全域防外泄门禁优先于转换。
@@ -49,10 +50,12 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
         zenpie_host::Slot::Provider,
         true,
     );
+    install_usage_fixture(home_b.path());
     let daemon_b = Daemon::start(home_b.path(), &DaemonOptions::default());
     let admin_b = daemon_b.admin_client();
     activate(&admin_b, "e2e-router").await;
     activate(&admin_b, "e2e-provider").await;
+    activate_usage_fixture(&admin_b).await;
     admin_b
         .put_settings(
             "e2e-provider",
@@ -185,7 +188,7 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
         "Hello from peer-b anthropic!"
     );
 
-    let traces_b = admin_b.requests(None, 5).await.expect("traces b");
+    let traces_b = wait_requests(&admin_b, None, 5, 1).await;
     assert!(!traces_b.is_empty());
     assert_eq!(traces_b[0].via.len(), 1, "Peer B 应记录单跳 via");
 
@@ -475,7 +478,7 @@ async fn e2e_proto_007_concurrent_sse_streams_cancellation_and_handle_leak_check
     }
 }
 
-/// 官方 `protocol-bridge` + `router-core` + `provider-std` 联合实测冒烟：
+/// 官方 `protocol-bridge` + `router-core` + `provider-custom` 联合实测冒烟：
 /// 当旁路 `zenpie-plugins` 仓已包含 `core/protocol-bridge/plugin.toml` 时执行，CI 若检出旧版 `zenpie-plugins@main` 则优雅跳过。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_proto_official_protocol_bridge_and_router_core_smoke() {
@@ -492,23 +495,23 @@ async fn e2e_proto_official_protocol_bridge_and_router_core_smoke() {
     let home = tempfile::tempdir().expect("home");
     zenpie_e2e::official::install_official(home.path(), "core/router-core");
     zenpie_e2e::official::install_official(home.path(), "core/protocol-bridge");
-    zenpie_e2e::official::install_official(home.path(), "providers/std");
+    zenpie_e2e::official::install_official(home.path(), "providers/custom");
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
     activate(&admin, "router-core").await;
     activate(&admin, "protocol-bridge").await;
-    activate(&admin, "provider-std").await;
+    activate(&admin, "provider-custom").await;
     let _: Value = admin
         .put(
-            "/api/v1/plugins/provider-std/granted-hosts",
+            "/api/v1/plugins/provider-custom/granted-hosts",
             &json!({"hosts": ["127.0.0.1"]}),
         )
         .await
         .expect("grant host");
     admin
         .put_settings(
-            "provider-std",
+            "provider-custom",
             "default",
             &json!({
                 "instances": {
@@ -518,11 +521,11 @@ async fn e2e_proto_official_protocol_bridge_and_router_core_smoke() {
             }),
         )
         .await
-        .expect("provider-std settings");
+        .expect("provider-custom settings");
     for (pool, secret) in [("claude", "sk-ant-test"), ("gemini", "sk-gem-test")] {
         admin
             .add_pool_key(
-                "provider-std",
+                "provider-custom",
                 pool,
                 &zenpie_api::AddPoolKeyRequest {
                     label: pool.into(),
@@ -541,10 +544,10 @@ async fn e2e_proto_official_protocol_bridge_and_router_core_smoke() {
             &json!({
                 "routes": [
                     {"name": "claude-official", "candidates": [
-                        {"plugin": "provider-std", "provider": "claude", "model": "claude-up", "protocol": "anthropic"}
+                        {"plugin": "provider-custom", "provider": "claude", "model": "claude-up", "protocol": "anthropic"}
                     ]},
                     {"name": "gemini-official", "candidates": [
-                        {"plugin": "provider-std", "provider": "gemini", "model": "gemini-up", "protocol": "gemini"}
+                        {"plugin": "provider-custom", "provider": "gemini", "model": "gemini-up", "protocol": "gemini"}
                     ]}
                 ]
             }),

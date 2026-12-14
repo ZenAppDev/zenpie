@@ -405,7 +405,7 @@ impl ShellView {
                                         status_pill(ui, &p, Status::Ok, "新上架");
                                     }
                                     if is_official {
-                                        info_pill(ui, &p, "ZenAppDev社区");
+                                        info_pill(ui, &p, "官方源");
                                     } else {
                                         subtle_pill(ui, &p, src);
                                     }

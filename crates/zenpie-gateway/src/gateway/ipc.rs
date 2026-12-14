@@ -230,7 +230,11 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .map(|v| json!(v))
                 .map_err(|e| e.to_string()),
             "plugins.apply" => s
-                .apply_staged(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
+                .apply_staged_with_options(
+                    str_arg(&req, "id")?,
+                    str_arg(&req, "sha256")?,
+                    req.get("enable").and_then(Value::as_bool),
+                )
                 .await
                 .map_err(|e| e.to_string()),
             "plugins.update-unchanged" => {

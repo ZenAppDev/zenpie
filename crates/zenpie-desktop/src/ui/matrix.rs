@@ -16,6 +16,7 @@ pub(super) mod paste_import;
 mod paste_skill_steps;
 mod shell_entry;
 mod skill_meta;
+pub(crate) use skill_meta::refresh_skill_meta_cache;
 mod skills_directory;
 mod skills_repo_sheet;
 #[cfg(test)]
@@ -152,6 +153,11 @@ pub(super) struct MatrixWorkbenchState {
     pending_delete_skill: Option<String>,
     auto_tested_mcp_servers: BTreeMap<String, bool>,
     skill_md_page: usize,
+    skill_md_loaded_key: Option<(String, String)>,
+    skill_md_content: Option<String>,
+    skill_md_pending: Option<tokio::sync::oneshot::Receiver<Option<String>>>,
+    skill_md_review_key: Option<(String, usize)>,
+    skill_md_review_cached: String,
     external_skills_collapsed: bool,
     paste_sheet: Option<paste_import::PasteImportState>,
     mcp_sources_open: bool,

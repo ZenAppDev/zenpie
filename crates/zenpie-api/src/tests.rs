@@ -25,6 +25,7 @@ fn plugin_state_wire_shape() {
         ui: None,
         capabilities: Value::Null,
         icon_svg: Some("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"/>".into()),
+        ..Default::default()
     };
     let v = serde_json::to_value(&info).expect("ser");
     assert_eq!(v["state"], "active");
@@ -136,18 +137,6 @@ fn effort_ladder_and_mcp_slug_helpers_are_consistent() {
     assert_eq!(
         clamp_effort("off", &["none".to_string()]).as_deref(),
         Some("none")
-    );
-
-    assert!(mcp_registry::is_generic_mcp_slug("mcp"));
-    assert!(!mcp_registry::is_generic_mcp_slug("context7"));
-    assert_eq!(
-        mcp_registry::canonical_mcp_slug("io.github.upstash/context7"),
-        "context7"
-    );
-    assert_eq!(mcp_registry::canonical_mcp_slug("com.notion/mcp"), "notion");
-    assert_eq!(
-        mcp_registry::canonical_mcp_slug("mcp-filesystem-server"),
-        "filesystem"
     );
 }
 
@@ -336,6 +325,7 @@ fn provider_and_mcp_server_dtos_roundtrip() {
         auth: vec!["device_code".into()],
         quota_supported: Some(true),
         quota_pool: None,
+        ..Default::default()
     };
     assert_eq!(
         serde_json::from_str::<ProviderDescriptorInfo>(
@@ -369,6 +359,7 @@ fn provider_and_mcp_server_dtos_roundtrip() {
             }],
         }],
         source: None,
+        canonical_slug: Some("context7".into()),
     };
     assert_eq!(
         serde_json::from_str::<McpServerInfo>(&serde_json::to_string(&server).expect("ser server"))
@@ -435,13 +426,13 @@ fn route_b_hub_and_provider_capability_dtos_roundtrip() {
     assert_eq!(paths::ROUTER, "/api/v1/router");
     assert_eq!(paths::PROTOCOL, "/api/v1/protocol");
     assert_eq!(
-        paths::plugin_ui("provider-std", "describe"),
-        "/api/v1/plugins/provider-std/ui/describe"
+        paths::plugin_ui("provider-openai", "describe"),
+        "/api/v1/plugins/provider-openai/ui/describe"
     );
 
     let cap = ProviderCapabilityInfo {
-        plugin_id: "provider-std".into(),
-        plugin_name: "Standard Providers".into(),
+        plugin_id: "provider-openai".into(),
+        plugin_name: "OpenAI".into(),
         provider_id: "openai".into(),
         name: "OpenAI".into(),
         auth: vec!["api_key".into()],
@@ -449,6 +440,7 @@ fn route_b_hub_and_provider_capability_dtos_roundtrip() {
         quota_pool: None,
         protocols: vec!["openai_chat".into(), "openai_responses".into()],
         supports_custom_instances: true,
+        supports_custom_endpoints: false,
         default_base_url: Some("https://api.openai.com/v1".into()),
         extra_pools: vec![KeyPoolSpec {
             pool: "openai-admin".into(),
@@ -461,6 +453,7 @@ fn route_b_hub_and_provider_capability_dtos_roundtrip() {
                 "https://platform.openai.com/settings/organization/admin-keys".into(),
             ),
         }],
+        ..Default::default()
     };
     let wire = serde_json::to_string(&cap).expect("ser cap");
     let cap_back: ProviderCapabilityInfo = serde_json::from_str(&wire).expect("de cap");
@@ -620,13 +613,33 @@ fn wave2_model_selection_policy_trace_network_and_log_dtos_roundtrip() {
     );
 
     let net = NetworkConfigDto {
-        mode: "custom".into(),
-        http_proxy: Some("http://127.0.0.1:7897".into()),
-        https_proxy: Some("http://127.0.0.1:7897".into()),
-        all_proxy: None,
         no_proxy: "localhost,127.0.0.1".into(),
-        effective_source: Some("custom".into()),
-        effective_proxy: Some("http=http://127.0.0.1:7897".into()),
+        effective_source: Some("profile:us".into()),
+        effective_proxy: Some("socks5h://127.0.0.1:1080".into()),
+        default_target: ProxyTargetDto::Profile("us".into()),
+        proxies: vec![ProxyProfileDto {
+            id: "us".into(),
+            name: "US Gateway".into(),
+            url: "socks5h://127.0.0.1:1080".into(),
+            no_proxy: Some(".internal".into()),
+        }],
+        scopes: NetworkScopeRoutesDto {
+            ota_update: ProxyTargetDto::Direct,
+            git_sync: ProxyTargetDto::Profile("us".into()),
+            ..Default::default()
+        },
+        provider_routes: std::collections::BTreeMap::from([(
+            "provider-std/openai".into(),
+            ProxyTargetDto::Profile("us".into()),
+        )]),
+        agent_routes: std::collections::BTreeMap::from([(
+            "claude-code".into(),
+            ProxyTargetDto::Direct,
+        )]),
+        plugin_routes: std::collections::BTreeMap::from([(
+            "tools-git-sync".into(),
+            ProxyTargetDto::System,
+        )]),
     };
     assert_eq!(
         serde_json::from_str::<NetworkConfigDto>(&serde_json::to_string(&net).expect("ser net"))
@@ -634,9 +647,37 @@ fn wave2_model_selection_policy_trace_network_and_log_dtos_roundtrip() {
         net
     );
 
+    let net_test = NetworkTestRequest {
+        config: Some(net.clone()),
+        test_url: Some("https://api.github.com".into()),
+        target: Some(ProxyTargetDto::Profile("us".into())),
+        proxy_url: None,
+    };
+    assert_eq!(
+        serde_json::from_str::<NetworkTestRequest>(
+            &serde_json::to_string(&net_test).expect("ser net_test")
+        )
+        .expect("de net_test"),
+        net_test
+    );
+
+    let proto_req = UpdateProviderProtocolRequest {
+        plugin_id: "provider-std".into(),
+        provider_id: "openai".into(),
+        protocol: Some("openai_responses".into()),
+    };
+    assert_eq!(
+        serde_json::from_str::<UpdateProviderProtocolRequest>(
+            &serde_json::to_string(&proto_req).expect("ser proto_req")
+        )
+        .expect("de proto_req"),
+        proto_req
+    );
+    assert_eq!(paths::PROVIDER_PROTOCOL, "/api/v1/providers/protocol");
+
     let log_file = LogFileInfo {
-        name: "zenpied-runtime.2026-12-09.log".into(),
-        path: "/tmp/logs/zenpied-runtime.2026-12-09.log".into(),
+        name: "zenpie-runtime.2026-12-09.log".into(),
+        path: "/tmp/logs/zenpie-runtime.2026-12-09.log".into(),
         size_bytes: 1024,
         modified_at: 1_700_000_000,
     };
@@ -788,5 +829,105 @@ fn web_search_and_mcp_registry_source_dtos_roundtrip() {
         )
         .expect("de preview req"),
         preview_req
+    );
+}
+
+#[test]
+fn inflight_and_usage_dtos_roundtrip() {
+    assert_eq!(paths::REQUESTS_INFLIGHT, "/api/v1/requests/inflight");
+    assert_eq!(paths::USAGE_STATUS, "/api/v1/usage/status");
+    assert_eq!(paths::USAGE_SUMMARY, "/api/v1/usage/summary");
+    assert_eq!(paths::USAGE_TRACES, "/api/v1/usage/traces");
+    assert_eq!(paths::USAGE_FLOW_METRICS, "/api/v1/usage/flow-metrics");
+    assert_eq!(paths::USAGE_CLEAR, "/api/v1/usage/clear");
+    assert_eq!(paths::usage_trace("req_1"), "/api/v1/usage/traces/req_1");
+    assert_eq!(
+        paths::usage_trace_preview("req_1"),
+        "/api/v1/usage/traces/req_1/preview"
+    );
+
+    let flight = InFlightRequest {
+        request_id: "req_live_1".into(),
+        instance_id: "inst_a".into(),
+        kind: "inference".into(),
+        agent: Some("claude".into()),
+        provider: Some("anthropic".into()),
+        model: Some("claude-sonnet-4-6".into()),
+        protocol: Some("anthropic".into()),
+        phase: RequestPhase::ToolCalling,
+        started_at_ms: 1_700_000_000_000,
+        phase_since_ms: 1_700_000_000_500,
+        ttft_ms: Some(280),
+        active_tool: Some("Read".into()),
+        output_tokens_est: Some(42),
+    };
+    assert_eq!(
+        serde_json::from_str::<InFlightRequest>(&serde_json::to_string(&flight).expect("ser"))
+            .expect("de"),
+        flight
+    );
+    assert!(!RequestPhase::Thinking.is_terminal());
+    assert!(RequestPhase::Completed.is_terminal());
+    assert!(RequestPhase::Failed.is_terminal());
+
+    let detail = TraceDetailDto {
+        available: true,
+        plugin_id: Some("usage-observer".into()),
+        found: true,
+        has_preview: true,
+        trace: Some(UsageTraceSummaryDto {
+            request_id: "req_live_1".into(),
+            kind: "inference".into(),
+            status: 200,
+            context_breakdown: Some(ContextBreakdownDto {
+                tokens: 12_000,
+                counted: true,
+                held: false,
+                turns: 3,
+                parts: vec![ContextPartDto {
+                    kind: "system".into(),
+                    tokens: 2_000,
+                    items: vec![ContextItemDto {
+                        name: "System Prompt".into(),
+                        tag: "prompt".into(),
+                        n: 1,
+                        tokens: 2_000,
+                    }],
+                }],
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::from_str::<TraceDetailDto>(&serde_json::to_string(&detail).expect("ser"))
+            .expect("de"),
+        detail
+    );
+
+    let summary = UsageSummaryDto {
+        available: true,
+        range: "today".into(),
+        requests: 5,
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::from_str::<UsageSummaryDto>(&serde_json::to_string(&summary).expect("ser"))
+            .expect("de"),
+        summary
+    );
+
+    let flow = FlowMetricsDto {
+        available: true,
+        tok_per_sec: 42.5,
+        p50_ttft_ms: Some(310),
+        requests_last_min: 4,
+        recent_edges: vec![("claude".into(), "anthropic".into())],
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::from_str::<FlowMetricsDto>(&serde_json::to_string(&flow).expect("ser"))
+            .expect("de"),
+        flow
     );
 }

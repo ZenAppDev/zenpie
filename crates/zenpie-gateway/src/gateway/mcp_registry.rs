@@ -11,20 +11,19 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::Url;
-use serde_json::{Value, json};
-use zenpie_api::{PluginState, mcp_registry as api, paths};
-use zenpie_core::config::{GatewayConfig, NewPoolKey};
-use zenpie_core::crypto::MasterKey;
-use zenpie_decl::{Assignment, LoadMode, Targets};
-use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
-use zenpie_host::wasm::unwrap_result;
+use serde_json::json;
+use zenpie_api::{McpAuthHeaderInput, mcp_registry as api, paths};
+use zenpie_host::bus::ErrorCode;
 use zenpie_host::{Capabilities, wasm::HttpPolicy};
 
+use super::Shared;
 use super::admin::AdminError;
-use super::mcp_servers::invalid;
-use super::{GatewayError, Shared};
+use super::mcp_servers::{
+    MODULE, RegistryUpsertCommit, active_mcp_plugin_id, commit_registry_upsert,
+    extract_registry_header_secrets_and_meta, invalid, invoke_mcp_ui_action, map_action_err,
+    map_plan_rejection, pool_snapshot_lists, safe_header_name as safe_header,
+};
 
-const MODULE: &str = "default";
 const MAX_PREVIEW_CACHE: usize = 64;
 const MAX_ENDPOINTS: usize = 16;
 const MAX_HEADERS: usize = 16;
@@ -94,46 +93,11 @@ fn valid_record(name: &str, version: &str) -> bool {
         && server_path_part(version, 128)
 }
 
-use super::mcp_servers::safe_header_name as safe_header;
-
-fn active_mcp_plugin_id(s: &Shared) -> Option<String> {
-    s.plugin_infos()
-        .into_iter()
-        .find(|p| {
-            matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|slot| slot.slot == "mcp")
-        })
-        .map(|p| p.id)
-}
-
-async fn invoke_mcp_action(
-    s: &Shared,
-    plugin_id: &str,
-    payload: Value,
-    budget: Duration,
-) -> Result<Value, PluginError> {
-    let plugin = s
-        .loader
-        .plugin(plugin_id)
-        .await
-        .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-    let out = plugin
-        .call(
-            &CallContext::host().with_budget(budget),
-            "ui-decl",
-            "invoke-action",
-            serde_json::to_vec(&payload).unwrap_or_default(),
-        )
-        .await
-        .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-    unwrap_result(out.value.unwrap_or(Value::Null))
-}
-
 async fn sources(State(s): State<Arc<Shared>>) -> ResultJson<Vec<api::SourceDescriptor>> {
     let Some(plugin_id) = active_mcp_plugin_id(&s) else {
         return Ok(Json(Vec::new()));
     };
-    let val = match invoke_mcp_action(
+    let val = match invoke_mcp_ui_action(
         &s,
         &plugin_id,
         json!({"action": "registry-sources"}),
@@ -211,7 +175,7 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
         "force": req.force,
         "now_unix_secs": zenpie_x::now_unix_secs(),
     });
-    let val = invoke_mcp_action(s, &plugin_id, payload, REGISTRY_CALL_BUDGET)
+    let val = invoke_mcp_ui_action(s, &plugin_id, payload, REGISTRY_CALL_BUDGET)
         .await
         .map_err(|e| {
             if e.code == ErrorCode::Unsupported {
@@ -251,6 +215,9 @@ fn validate_endpoint(raw: &api::Endpoint) -> Option<api::Endpoint> {
         || (!declared_host.is_empty() && !declared_host.eq_ignore_ascii_case(&host))
         || host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
         || host.trim_end_matches('.').ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| !zenpie_core::net::public_destination(ip))
     {
         return None;
     }
@@ -330,6 +297,12 @@ fn validate_and_seal_preview(
         .map(|a| clean_text(a, 160))
         .filter(|a| !a.is_empty())
         .or_else(|| listing_attribution.clone());
+    let canonical_slug = raw
+        .listing
+        .canonical_slug
+        .as_deref()
+        .map(|s| clean_text(s, 64))
+        .filter(|s| !s.is_empty());
     let listing = api::Listing {
         name: raw.listing.name,
         version: raw.listing.version,
@@ -345,6 +318,7 @@ fn validate_and_seal_preview(
         streamable_http: !endpoints.is_empty(),
         source,
         attribution: listing_attribution,
+        canonical_slug,
     };
     let unavailable: Vec<String> = unavailable_set.into_iter().collect();
     let bytes = serde_json::to_vec(&(&listing, &endpoints, &unavailable, &attribution))
@@ -410,7 +384,7 @@ async fn preview(
         "source": req.source,
         "now_unix_secs": zenpie_x::now_unix_secs(),
     });
-    let val = invoke_mcp_action(&s, &plugin_id, payload, REGISTRY_CALL_BUDGET)
+    let val = invoke_mcp_ui_action(&s, &plugin_id, payload, REGISTRY_CALL_BUDGET)
         .await
         .map_err(|e| {
             if e.code == ErrorCode::Unsupported {
@@ -428,31 +402,6 @@ async fn preview(
     let sealed = validate_and_seal_preview(&req, raw)?;
     cache_preview(&s, &sealed);
     Ok(Json(sealed))
-}
-
-fn service_id(name: &str, used: impl Fn(&str) -> bool) -> String {
-    let slug: String = name
-        .rsplit('/')
-        .next()
-        .unwrap_or(name)
-        .chars()
-        .take(28)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let base = format!("mcp-{}", slug.trim_matches('-'));
-    if !used(&base) {
-        return base;
-    }
-    (2..)
-        .map(|n| format!("{base}-{n}"))
-        .find(|candidate| !used(candidate))
-        .expect("有可用 ID")
 }
 
 async fn confirm(
@@ -496,21 +445,15 @@ async fn confirm(
     } else if req.plugin_id != active_id {
         return Err(invalid("MCP 工具核心组件已切换，请重新打开在线目录"));
     }
-    let plugin = s
-        .loader
-        .plugin(&req.plugin_id)
-        .await
-        .map_err(|_| invalid("MCP 工具核心组件当前不可用"))?;
-    let capabilities = plugin
-        .call(
-            &CallContext::host().with_budget(Duration::from_secs(5)),
-            "ui-decl",
-            "invoke-action",
-            br#"{"action":"registry-capabilities"}"#.to_vec(),
-        )
-        .await
-        .ok()
-        .and_then(|out| unwrap_result(out.value.unwrap_or(Value::Null)).ok());
+
+    let capabilities = invoke_mcp_ui_action(
+        &s,
+        &req.plugin_id,
+        json!({"action": "registry-capabilities"}),
+        Duration::from_secs(5),
+    )
+    .await
+    .ok();
     let supports_registry = capabilities
         .as_ref()
         .is_some_and(|value| value["registry_http"] == true);
@@ -519,139 +462,9 @@ async fn confirm(
             "请更新 MCP 工具核心组件，以使用在线目录声明的请求头",
         ));
     }
-    let settings_snapshot = s.config().settings(&req.plugin_id, MODULE);
-    if let Ok(dup_out) = plugin
-        .call(
-            &CallContext::host().with_budget(Duration::from_secs(5)),
-            "ui-decl",
-            "invoke-action",
-            json!({
-                "action": "mcp-server-check-duplicate",
-                "settings": settings_snapshot,
-                "candidate_url": endpoint.url,
-                "candidate_registry_name": req.record.name,
-            })
-            .to_string()
-            .into_bytes(),
-        )
-        .await
-        && let Ok(dup_val) = unwrap_result(dup_out.value.unwrap_or(Value::Null))
-        && dup_val.get("duplicate").and_then(Value::as_bool) == Some(true)
-    {
-        let msg = dup_val
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("相同的 MCP 服务已存在，请在列表中直接编辑");
-        return Err(super::mcp_servers::conflict_error(msg));
-    }
-    let mut conflict: Option<String> = None;
-    let id = s
-        .mutate_config("mcp.registry_added", |cfg| {
-            add_server(cfg, &s.key, &req, &reviewed, endpoint).map_err(|e| match e {
-                super::mcp_servers::McpMutateError::Conflict(msg) => {
-                    conflict = Some(msg.clone());
-                    GatewayError::Invalid(msg)
-                }
-                super::mcp_servers::McpMutateError::Other(err) => err,
-            })
-        })
-        .map_err(|e| match conflict {
-            Some(msg) => super::mcp_servers::conflict_error(msg),
-            None => AdminError::from(e),
-        })?;
-    if !req.headers.is_empty() {
-        let cfg = s.config();
-        for (idx, field) in endpoint.headers.iter().enumerate() {
-            if req.headers.contains_key(&field.name) {
-                s.replace_keypool(&cfg, &req.plugin_id, &registry_pool(&id, idx))?;
-            }
-        }
-    }
-    s.emit(
-        "plugin.settings_changed",
-        json!({"id": req.plugin_id, "module": MODULE}),
-    );
-    let tool_count = if supports_registry {
-        plugin
-            .call(
-                &CallContext::host().with_budget(Duration::from_secs(10)),
-                "ui-decl",
-                "invoke-action",
-                json!({"action":"test-server", "server_id": id})
-                    .to_string()
-                    .into_bytes(),
-            )
-            .await
-            .ok()
-            .and_then(|out| unwrap_result(out.value.unwrap_or(Value::Null)).ok())
-            .and_then(|value| value["tool_count"].as_u64())
-            .and_then(|n| usize::try_from(n).ok())
-    } else {
-        None
-    };
-    Ok(Json(api::Added { id, tool_count }))
-}
 
-fn registry_pool(id: &str, idx: usize) -> String {
-    format!("registry-{id}-{idx}")
-}
-
-fn add_server(
-    cfg: &mut GatewayConfig,
-    master_key: &MasterKey,
-    req: &api::Confirm,
-    reviewed: &api::Preview,
-    endpoint: &api::Endpoint,
-) -> Result<String, super::mcp_servers::McpMutateError> {
-    if !cfg.active_plugins.contains(&req.plugin_id) {
-        return Err(GatewayError::Invalid("MCP 工具核心组件已切换".into()).into());
-    }
-    let mut settings = cfg.settings(&req.plugin_id, MODULE);
-    if !settings.is_object() {
-        return Err(GatewayError::Invalid("MCP 设置必须是 JSON 对象".into()).into());
-    }
-    for key in ["servers", "assignments"] {
-        if settings.get(key).is_none() {
-            settings[key] = json!([]);
-        }
-        if !settings[key].is_array() {
-            return Err(GatewayError::Invalid(format!("MCP 设置 {key} 格式无效")).into());
-        }
-    }
-    if let Some(existing) = settings["servers"].as_array().and_then(|arr| {
-        arr.iter().find(|rec| {
-            let rec_url = rec
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default();
-            let rec_reg = rec
-                .get("source")
-                .and_then(|s| s.get("registry_name"))
-                .and_then(Value::as_str)
-                .map(str::trim);
-            (!rec_url.is_empty() && rec_url.eq_ignore_ascii_case(endpoint.url.trim()))
-                || rec_reg.is_some_and(|r| r.eq_ignore_ascii_case(req.record.name.trim()))
-        })
-    }) {
-        let rec_id = existing.get("id").and_then(Value::as_str).unwrap_or("");
-        return Err(super::mcp_servers::McpMutateError::Conflict(format!(
-            "相同的 MCP 服务（{rec_id}）已存在，请在列表中直接编辑"
-        )));
-    }
-    let servers = settings["servers"].as_array().expect("已验证数组");
-    let id = service_id(&req.record.name, |candidate| {
-        servers.iter().any(|e| e["id"] == candidate)
-            || settings["assignments"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|e| e["id"] == candidate))
-            || cfg.keypools.get(&req.plugin_id).is_some_and(|p| {
-                p.keys()
-                    .any(|pool| pool.starts_with(&format!("registry-{candidate}-")))
-            })
-    });
-    let mut auth_headers = Vec::new();
-    for (idx, field) in endpoint.headers.iter().enumerate() {
+    let mut header_inputs = Vec::new();
+    for field in &endpoint.headers {
         let Some(raw_value) = req.headers.get(&field.name) else {
             continue;
         };
@@ -665,66 +478,95 @@ fn add_server(
         } else {
             raw_value.trim()
         };
-        let pool = registry_pool(&id, idx);
-        cfg.add_pool_key(
-            master_key,
-            &req.plugin_id,
-            &pool,
-            NewPoolKey {
-                label: &field.name,
-                secret: value,
-                priority: 0,
-                weight: 1,
-            },
-        )
-        .map_err(|e| GatewayError::Config(e.to_string()))?;
-        auth_headers.push(json!({"name": field.name, "pool": pool, "bearer": field.bearer}));
+        header_inputs.push(McpAuthHeaderInput {
+            name: field.name.clone(),
+            bearer: field.bearer,
+            pool: None,
+            secret: Some(value.to_string()),
+            label: Some(field.name.clone()),
+        });
     }
+    let (header_slots, header_meta) = extract_registry_header_secrets_and_meta(&header_inputs)?;
+
+    let cfg0 = s.config();
+    let settings0 = cfg0.settings(&req.plugin_id, MODULE);
+    let (existing_pools, pools_with_keys) = pool_snapshot_lists(&cfg0, &req.plugin_id);
     let registry_source = reviewed
         .listing
         .source
         .as_deref()
         .or(req.record.source.as_deref())
         .unwrap_or("official");
-    settings["servers"]
-        .as_array_mut()
-        .expect("已验证数组")
-        .push(json!({
-            "id": id,
+
+    let plan = invoke_mcp_ui_action(
+        &s,
+        &req.plugin_id,
+        json!({
+            "action": "mcp-server-prepare-upsert",
+            "mode": "add",
+            "settings": settings0,
+            "existing_pools": existing_pools,
+            "pools_with_keys": pools_with_keys,
+            "allow_local": false,
             "label": reviewed.listing.title,
             "url": endpoint.url,
-            "auth_headers": auth_headers,
+            "auth_headers": header_meta,
+            "agents": req.agents,
+            "load_mode": "dynamic",
             "source": {
                 "kind": "registry",
                 "registry": registry_source,
                 "registry_name": req.record.name,
-                "version": req.record.version
+                "version": req.record.version,
             },
-        }));
-    settings["assignments"]
-        .as_array_mut()
-        .expect("已验证数组")
-        .push(json!(Assignment {
-            id: id.clone(),
-            label: reviewed.listing.title.clone(),
-            enabled: true,
-            targets: Targets::Specific {
-                agents: req.agents.clone()
+        }),
+        REGISTRY_CALL_BUDGET,
+    )
+    .await
+    .map_err(map_action_err)?;
+    map_plan_rejection(&plan)?;
+
+    let master_key = s.key.clone();
+    let plugin_id = req.plugin_id.clone();
+    let host = endpoint.host.as_str();
+    let res = s.mutate_config("mcp.registry_added", |cfg| {
+        commit_registry_upsert(
+            cfg,
+            &RegistryUpsertCommit {
+                master_key: &master_key,
+                plugin_id: &plugin_id,
+                expected_settings: &settings0,
+                plan: &plan,
+                header_slots: &header_slots,
+                env_slots: &[],
+                validated_host: Some(host),
             },
-            load_mode: LoadMode::Dynamic,
-        }));
-    let hosts = cfg.granted_hosts.entry(req.plugin_id.clone()).or_default();
-    if !hosts
-        .iter()
-        .any(|host| host.eq_ignore_ascii_case(&endpoint.host))
-    {
-        hosts.push(endpoint.host.clone());
+        )
+    })?;
+    let id = res.id;
+    s.rebuild_keypools()?;
+    s.emit(
+        "plugin.settings_changed",
+        json!({"id": plugin_id, "module": MODULE}),
+    );
+    if !header_slots.is_empty() {
+        s.emit("keypool.changed", json!({"plugin": plugin_id}));
     }
-    cfg.plugin_settings
-        .entry(req.plugin_id.clone())
-        .or_default()
-        .insert(MODULE.into(), settings);
-    Ok(id)
+    let tool_count = if supports_registry {
+        invoke_mcp_ui_action(
+            &s,
+            &plugin_id,
+            json!({"action": "test-server", "server_id": id}),
+            Duration::from_secs(10),
+        )
+        .await
+        .ok()
+        .and_then(|value| value["tool_count"].as_u64())
+        .and_then(|n| usize::try_from(n).ok())
+    } else {
+        None
+    };
+    Ok(Json(api::Added { id, tool_count }))
 }
 
 #[cfg(test)]
@@ -746,6 +588,7 @@ mod tests {
                 streamable_http: true,
                 source: Some("official".into()),
                 attribution: None,
+                canonical_slug: Some("docs".into()),
             },
             endpoints: vec![
                 api::Endpoint {
@@ -811,65 +654,5 @@ mod tests {
         // Version mismatch from plugin must be rejected
         raw.listing.version = "1.2.4".into();
         assert!(validate_and_seal_preview(&req, raw).is_err());
-    }
-
-    #[test]
-    fn confirmed_configuration_pins_source_encrypts_headers_and_limits_agents() {
-        let (record, raw) = fixture_preview();
-        let reviewed = validate_and_seal_preview(&record, raw).expect("preview");
-        let endpoint = &reviewed.endpoints[0];
-        let mut cfg = GatewayConfig::default();
-        let pid = "sample-mcp-plugin";
-        cfg.active_plugins.push(pid.into());
-        let key = MasterKey::from_bytes([7; 32]);
-        let req = api::Confirm {
-            plugin_id: pid.into(),
-            record,
-            sha256: reviewed.sha256.clone(),
-            url: endpoint.url.clone(),
-            agents: vec!["claude".into()],
-            headers: [("x-docs-key".into(), "fixture-secret-value".into())].into(),
-        };
-        let id = add_server(&mut cfg, &key, &req, &reviewed, endpoint).expect("confirm");
-        assert_eq!(cfg.granted_hosts[pid], ["example.com"]);
-        let settings = cfg.settings(pid, "default");
-        assert_eq!(settings["servers"][0]["id"], id);
-        assert_eq!(settings["servers"][0]["source"]["registry"], "official");
-        assert_eq!(settings["servers"][0]["source"]["version"], "1.2.3");
-        let assignment = zenpie_decl::assignments_of(&settings).remove(0);
-        assert!(assignment.visible_to(Some("claude")));
-        assert!(!assignment.visible_to(Some("codex")));
-        assert!(!assignment.visible_to(None));
-        let pool = settings["servers"][0]["auth_headers"][0]["pool"]
-            .as_str()
-            .expect("pool reference");
-        assert!(
-            cfg.keypools[pid][pool].keys[0]
-                .secret
-                .starts_with("enc:v1:")
-        );
-        assert_eq!(
-            cfg.pool_keys(&key, pid, pool).expect("decrypt")[0].secret,
-            "fixture-secret-value"
-        );
-        assert!(
-            !serde_json::to_string(&cfg)
-                .expect("serialize")
-                .contains("fixture-secret-value")
-        );
-
-        let dup = add_server(&mut cfg, &key, &req, &reviewed, endpoint);
-        assert!(matches!(
-            dup,
-            Err(super::super::mcp_servers::McpMutateError::Conflict(_))
-        ));
-
-        let mut v2 = req.clone();
-        v2.record.version = "2.0.0".into();
-        let dup_v2 = add_server(&mut cfg, &key, &v2, &reviewed, endpoint);
-        assert!(matches!(
-            dup_v2,
-            Err(super::super::mcp_servers::McpMutateError::Conflict(_))
-        ));
     }
 }

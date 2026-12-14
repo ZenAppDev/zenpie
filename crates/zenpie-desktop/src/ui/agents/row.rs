@@ -4,7 +4,7 @@ use cpui::Ui;
 use zenpie_api::ModelPolicyDto;
 
 use super::{canonical_agent_id, format_context_tokens, with_agents_ui};
-use crate::agent_sync::AgentSyncPolicy;
+use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
@@ -96,18 +96,33 @@ impl ShellView {
     }
 
     pub(super) fn apply_agent_policy(&mut self, plugin_id: &str, policy: AgentSyncPolicy) {
+        let mut rollback_snapshot: Option<String> = None;
         if let Some(live) = &mut self.live {
+            let is_local = live.active_workspace.is_local();
             if let Some(row) = live
                 .agent_rows
                 .iter_mut()
                 .find(|r| r.plugin_id == plugin_id)
             {
+                let leaving_takeover = row.policy.mode == AgentOwnershipMode::FullTakeover
+                    && policy.mode == AgentOwnershipMode::Private;
+                if leaving_takeover && is_local {
+                    rollback_snapshot = row.last_snapshot.clone();
+                }
                 row.policy = policy.clone();
             }
             let _ = live.tx.send(Command::SaveAgentSyncPolicy {
                 plugin_id: plugin_id.to_string(),
                 policy,
             });
+            if let Some(snapshot) = rollback_snapshot {
+                live.agent_pending_changes.remove(plugin_id);
+                let _ = live.tx.send(Command::RollbackAgentSync {
+                    plugin_id: plugin_id.to_string(),
+                    snapshot,
+                });
+                live.message = Some("已取消完全接管，正在从备份快照恢复原有配置…".into());
+            }
         }
     }
 

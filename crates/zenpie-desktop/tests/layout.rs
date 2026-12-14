@@ -3,7 +3,7 @@
 //! typography scaling, and standard page template invariants (zero GPU required).
 
 use zenpie_decl::{DeclNode, PageLayout, validate_layout, validate_tree};
-use zenpie_desktop::pages::{DeclRender, PageContent, decl_render, demo_capabilities, demo_page};
+use zenpie_desktop::pages::{DeclRender, decl_render};
 use zenpie_desktop::shell::{
     CapabilityPlugin, NavGroupId, NavModel, NavSection, PageId, PluginCategory, PluginSection,
     SettingsSection, template_for,
@@ -14,15 +14,32 @@ use zenpie_desktop::tokens::{
     step_text_scale, type_scale,
 };
 
+fn sample_capabilities() -> Vec<CapabilityPlugin> {
+    vec![
+        CapabilityPlugin {
+            plugin_id: "sample-mcp".into(),
+            slot: "mcp".into(),
+            label: "MCPs".into(),
+            layout: PageLayout::MasterDetail,
+        },
+        CapabilityPlugin {
+            plugin_id: "sample-skills".into(),
+            slot: "skills".into(),
+            label: "技能库".into(),
+            layout: PageLayout::MasterDetail,
+        },
+    ]
+}
+
 fn all_pages() -> Vec<PageId> {
-    let nav = NavModel::build(&demo_capabilities());
+    let nav = NavModel::build(&sample_capabilities());
     nav.items.into_iter().map(|i| i.page).collect()
 }
 
 /// 2-level collapsible Google navigation structure and strict omission of disabled MCP / Skills.
 #[test]
 fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
-    let nav = NavModel::build(&demo_capabilities());
+    let nav = NavModel::build(&sample_capabilities());
 
     // Top-level Overview
     let top: Vec<_> = nav
@@ -90,7 +107,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     );
 
     // STRICT OMISSION: disabled MCP / Skills are omitted while built-in GlobalRules stays visible
-    let hidden_both = NavModel::build_with_visibility(&demo_capabilities(), false, false);
+    let hidden_both = NavModel::build_with_visibility(&sample_capabilities(), false, false);
     let cap_hidden = hidden_both
         .group(NavGroupId::Capabilities)
         .expect("Capabilities group remains visible for built-in GlobalRules");
@@ -110,7 +127,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     );
 
     // STRICT OMISSION: MCP only (+ built-in GlobalRules)
-    let mcp_only = NavModel::build_with_visibility(&demo_capabilities(), true, false);
+    let mcp_only = NavModel::build_with_visibility(&sample_capabilities(), true, false);
     let cap_mcp = mcp_only
         .group(NavGroupId::Capabilities)
         .expect("capabilities group when mcp_enabled");
@@ -120,7 +137,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     );
 
     // STRICT OMISSION: Skills only (+ built-in GlobalRules)
-    let skills_only = NavModel::build_with_visibility(&demo_capabilities(), false, true);
+    let skills_only = NavModel::build_with_visibility(&sample_capabilities(), false, true);
     let cap_skills = skills_only
         .group(NavGroupId::Capabilities)
         .expect("capabilities group when skills_enabled");
@@ -134,7 +151,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     );
 
     // Community exclusive capability plugins still appear dynamically under Capabilities
-    let mut caps = demo_capabilities();
+    let mut caps = sample_capabilities();
     caps.push(CapabilityPlugin {
         plugin_id: "translate-hub".into(),
         slot: "translate".into(),
@@ -155,48 +172,30 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
 /// Every page maps cleanly to one of the 4 standard templates.
 #[test]
 fn e2e_desktop_001_every_page_uses_a_standard_template() {
-    let caps = demo_capabilities();
+    let caps = sample_capabilities();
     let mut used = std::collections::BTreeSet::new();
     for page in all_pages() {
         let layout = template_for(&page, &caps);
         validate_layout(&layout).unwrap_or_else(|e| panic!("{page:?}: {e}"));
-        let content = demo_page(&page, false);
-        assert_eq!(content.layout(), layout, "{page:?}");
         used.insert(format!("{layout:?}"));
     }
     assert_eq!(
         used.len(),
         4,
-        "demo pages must cover all 4 standard templates: {used:?}"
-    );
-    assert_eq!(
-        demo_page(&PageId::Capability("nope".into()), false),
-        PageContent::Unsupported
+        "desktop pages must cover all 4 standard templates: {used:?}"
     );
 }
 
 /// Declarative plugin nodes validate within thresholds and degrade per-node on unknown variants.
 #[test]
 fn e2e_desktop_001_decl_nodes_degrade_per_node() {
-    for page in all_pages() {
-        if let PageContent::MasterDetail(md) = demo_page(&page, false) {
-            let root = DeclNode::Section {
-                title: "plugin".into(),
-                children: md.detail.decl.clone(),
-            };
-            validate_tree(&root).unwrap_or_else(|e| panic!("{page:?}: {e}"));
-        }
-    }
-    let md = match demo_page(&PageId::Mcp, false) {
-        PageContent::MasterDetail(md) => md,
-        other => panic!("{other:?}"),
-    };
-    let kinds: Vec<DeclRender> = md.detail.decl.iter().map(decl_render).collect();
-    assert!(matches!(kinds[0], DeclRender::KeyValue(..)));
-    assert_eq!(kinds.last(), Some(&DeclRender::Unsupported));
-
     let json = r#"[{"type":"key_value","label":"a","value":"b"},{"type":"hologram","depth":3}]"#;
     let nodes: Vec<DeclNode> = serde_json::from_str(json).expect("valid JSON");
+    let root = DeclNode::Section {
+        title: "plugin".into(),
+        children: vec![nodes[0].clone()],
+    };
+    validate_tree(&root).expect("valid decl tree");
     assert_eq!(decl_render(&nodes[1]), DeclRender::Unsupported);
     assert!(matches!(decl_render(&nodes[0]), DeclRender::KeyValue(..)));
 }

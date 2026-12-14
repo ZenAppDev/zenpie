@@ -201,6 +201,7 @@ fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>, Vec<ReflectedTo
             auth_pool: None,
             auth_headers: Vec::new(),
             source: Some(json!({ "kind": "registry" })),
+            canonical_slug: Some(s("context7")),
         },
         McpServerInfo {
             plugin_id: s("mcp-hub"),
@@ -213,6 +214,7 @@ fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>, Vec<ReflectedTo
             auth_pool: Some(s("github")),
             auth_headers: Vec::new(),
             source: Some(json!({ "kind": "manual" })),
+            canonical_slug: Some(s("github")),
         },
     ];
     let reflected_tools = vec![
@@ -226,6 +228,7 @@ fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>, Vec<ReflectedTo
             category: Some(s("search")),
             input_schema: None,
             annotations: Some(json!({ "readOnlyHint": true, "openWorldHint": true })),
+            ..ReflectedToolInfo::default()
         },
         ReflectedToolInfo {
             tool_id: s("tool:tools-media::generate_image"),
@@ -237,6 +240,7 @@ fn preview_matrix_rows() -> (Vec<MatrixRow>, Vec<McpServerInfo>, Vec<ReflectedTo
             category: Some(s("media")),
             input_schema: None,
             annotations: Some(json!({ "openWorldHint": true })),
+            ..ReflectedToolInfo::default()
         },
     ];
     (rows, servers, reflected_tools)
@@ -374,6 +378,7 @@ impl ShellView {
                 ..zenpie_api::RouterStatus::default()
             }),
             provider_std_settings: serde_json::Value::Null,
+            usage: super::usage_state::LiveUsageState::default(),
             peers,
             api_keys,
             admin_keys,
@@ -386,10 +391,7 @@ impl ShellView {
             log_tail_loading: false,
             traces: tel.traces,
             selected_trace_id,
-            network_config: NetworkConfigDto {
-                mode: s("system"),
-                ..NetworkConfigDto::default()
-            },
+            network_config: NetworkConfigDto::default(),
             network_config_seq: 1,
             network_test_result: None,
             network_testing: false,
@@ -481,6 +483,20 @@ impl ShellView {
             message: None,
         };
 
+        self.capabilities = vec![
+            crate::shell::CapabilityPlugin {
+                plugin_id: s("preview-mcp"),
+                slot: s("mcp"),
+                label: s("MCPs"),
+                layout: zenpie_decl::PageLayout::MasterDetail,
+            },
+            crate::shell::CapabilityPlugin {
+                plugin_id: s("preview-skills"),
+                slot: s("skills"),
+                label: s("技能库"),
+                layout: zenpie_decl::PageLayout::MasterDetail,
+            },
+        ];
         self.live = Some(live);
         self.rebuild_nav();
         self

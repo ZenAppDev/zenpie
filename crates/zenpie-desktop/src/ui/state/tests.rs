@@ -48,6 +48,7 @@ impl LiveMatrix {
             log_tail_loading: false,
             traces: vec![],
             selected_trace_id: None,
+            usage: usage_state::LiveUsageState::default(),
             network_config: Default::default(),
             network_config_seq: 0,
             network_test_result: None,

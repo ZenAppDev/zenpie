@@ -1,12 +1,9 @@
 //! `PageId::Usage` (`用量与额度`): 4-metric KPI strip, provider quota cards with progress bars,
 //! inline management-key dialog, and usage observer plugin controls.
 
-use std::sync::{Arc, Mutex};
-
 use cpui::{Align, Ui};
 use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedReceiver;
-use zenpie_api::{AddPoolKeyRequest, ObserverCircuitState, ProviderQuotaStatus};
+use zenpie_api::{ObserverCircuitState, ProviderQuotaStatus};
 
 use super::{
     UsageTelemetrySummary, actionable_unconfigured_quotas, format_duration_ms,
@@ -14,10 +11,10 @@ use super::{
     format_quota_window_detail, format_token_count, primary_quota_max_ratio, quota_window_ratio,
     visible_quota_entries,
 };
-use crate::hub::{Request as HubRequest, Response as HubResponse};
 use crate::pages::Status;
+use crate::prefs::quota_provider_key;
 use crate::session::Command;
-use crate::shell::PageId;
+use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
@@ -25,25 +22,8 @@ use crate::ui::components::{
     page_header_bar_with_title_slot, scroll_column, section_heading, status_pill, tonal_section,
     weight,
 };
+use crate::ui::key_sheet::PoolKeyModalState;
 use crate::ui::state::{format_synced_ago, pipeline_status_to_config};
-
-const QUOTA_KEY_DIALOG_KEY: &str = "usage-add-quota-key";
-
-type KeyReplyRx = Arc<Mutex<UnboundedReceiver<(bool, Result<HubResponse, String>)>>>;
-
-#[derive(Clone, Default)]
-struct QuotaKeyModalState {
-    open: bool,
-    opened_in_ui: bool,
-    title: String,
-    plugin_id: String,
-    pool: String,
-    label_input: String,
-    secret_input: String,
-    saving: bool,
-    error: Option<String>,
-    reply_rx: Option<KeyReplyRx>,
-}
 
 enum QuotaSetupAction {
     OpenPoolDialog {
@@ -63,8 +43,16 @@ impl ShellView {
 
         let p = self.palette;
         let hide_accounts = self.hide_accounts();
+        let mut manage_quota_mode = ui.local("usage-quota-manage-mode", || false);
         let now_secs = zenpie_x::now_unix_secs();
-        let tel = UsageTelemetrySummary::from_traces(&live.traces);
+        let usage_unavailable = live.usage.is_plugin_unavailable();
+        let tel = live
+            .usage
+            .summary
+            .as_ref()
+            .filter(|s| s.available)
+            .map(UsageTelemetrySummary::from_plugin_summary)
+            .unwrap_or_else(|| UsageTelemetrySummary::from_traces(&live.traces));
 
         let subtitle = match live.usage_last_refreshed {
             Some(ts) => format!(
@@ -193,6 +181,21 @@ impl ShellView {
             );
 
             scroll_column(ui).gap(20.0).children(|ui| {
+                if usage_unavailable {
+                    empty_state_card(
+                        ui,
+                        &p,
+                        IconName::FileText,
+                        "未启用「用量记录与上下文分析」插件",
+                        "安装并启用该观察者插件后，即可持久化统计历史请求、Token 费用、缓存命中率与 8 分区上下文窗口拆解；下方供应商实时额度仍可正常使用。",
+                        |ui| {
+                            if ui.button("前往插件市场安装").primary().clicked() {
+                                actions.open_usage_marketplace = true;
+                            }
+                        },
+                    );
+                }
+
                 // Equal-width 4-column KPI strip with locked baseline & tabular numerals
                 tonal_section(ui, &p).py(16.0).px(4.0).children(|ui| {
                     ui.grid_cols(4).w_fill().items_stretch().children(|ui| {
@@ -232,7 +235,15 @@ impl ShellView {
                 });
 
                 // Provider quota section
-                render_provider_quota_section(ui, &p, live, hide_accounts, now_secs, &mut actions);
+                render_provider_quota_section(
+                    ui,
+                    &p,
+                    live,
+                    hide_accounts,
+                    manage_quota_mode,
+                    now_secs,
+                    &mut actions,
+                );
 
                 // Pipeline observers section (when configured)
                 if !live.pipeline.observers.is_empty() {
@@ -269,24 +280,63 @@ impl ShellView {
                     plugin_id,
                     pool,
                 } => {
-                    ui.local_mut("usage-quota-modal", QuotaKeyModalState::default, |st| {
-                        st.open = true;
-                        st.opened_in_ui = false;
-                        st.title = title;
-                        st.plugin_id = plugin_id;
-                        st.pool = pool;
-                        st.label_input.clear();
-                        st.secret_input.clear();
-                        st.saving = false;
-                        st.error = None;
-                        st.reply_rx = None;
-                    });
+                    let desc = format!(
+                        "密钥将安全写入本地加密池 `{plugin_id}/{pool}`，仅用于查询套餐用量与账户余额。"
+                    );
+                    self.quota_key_modal = Some(
+                        PoolKeyModalState::new_add(plugin_id, pool, title)
+                            .with_description(desc)
+                            .with_secret_placeholder("粘贴管理密钥（API Key / Token）"),
+                    );
                 }
                 QuotaSetupAction::GotoProvider(provider_id) => {
                     self.models_ui.selected_group = Some(provider_id);
                     actions.nav_target = Some(PageId::Providers);
                 }
             }
+        }
+        if let Some(next_manage) = actions.set_manage_quota_mode {
+            manage_quota_mode = next_manage;
+            ui.local_mut(
+                "usage-quota-manage-mode",
+                || false,
+                |slot| {
+                    *slot = manage_quota_mode;
+                },
+            );
+        }
+        if let Some(qact) = actions.quota_display_action {
+            let mut changed = false;
+            if let Some(live) = &mut self.live {
+                match qact {
+                    QuotaDisplayAction::Move {
+                        all_keys,
+                        key,
+                        delta,
+                    } => {
+                        changed = live.prefs.move_quota_provider(&all_keys, &key, delta);
+                    }
+                    QuotaDisplayAction::ToggleHide {
+                        plugin_id,
+                        provider_id,
+                    } => {
+                        let _ = live
+                            .prefs
+                            .toggle_quota_provider_hidden(&plugin_id, &provider_id);
+                        changed = true;
+                    }
+                    QuotaDisplayAction::Reset => {
+                        live.prefs.reset_quota_provider_prefs();
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.persist_prefs();
+            }
+        }
+        if actions.open_usage_marketplace {
+            self.open_plugins(PluginSection::Marketplace, PluginCategory::Observer);
         }
         if let Some(target) = actions.nav_target {
             self.goto(target);
@@ -297,148 +347,50 @@ impl ShellView {
     }
 
     fn render_quota_key_dialog(&mut self, ui: &mut Ui<'_>) {
-        let mut state = ui.local("usage-quota-modal", QuotaKeyModalState::default);
-        if !state.open {
+        let Some(tx) = self.live.as_ref().map(|l| l.tx.clone()) else {
             return;
-        }
-
-        let mut finished_ok = false;
-        let received = state
-            .reply_rx
-            .as_ref()
-            .and_then(|rx| rx.lock().ok().and_then(|mut guard| guard.try_recv().ok()));
-        if let Some((_, res)) = received {
-            state.saving = false;
-            state.reply_rx = None;
-            match res {
-                Ok(_) => {
-                    state.open = false;
-                    finished_ok = true;
-                }
-                Err(err) => {
-                    state.error = Some(err);
-                }
-            }
-        }
-
-        if finished_ok {
-            ui.close_dialog(QUOTA_KEY_DIALOG_KEY);
-            ui.local_mut("usage-quota-modal", QuotaKeyModalState::default, |slot| {
-                *slot = QuotaKeyModalState::default();
-            });
-            if let Some(live) = &mut self.live {
-                live.provider_quotas_loading = true;
-                let _ = live.tx.send(Command::RefreshProviderQuotas);
-            }
-            self.push_toast("管理密钥已保存，正在刷新额度", false);
-            return;
-        }
-
-        if !state.opened_in_ui {
-            ui.open_dialog(QUOTA_KEY_DIALOG_KEY);
-            state.opened_in_ui = true;
-        }
-
+        };
         let p = self.palette;
-        let mut submit = false;
-        let mut cancel = false;
-
-        ui.dialog(QUOTA_KEY_DIALOG_KEY)
-            .title(&state.title)
-            .children(|ui| {
-                ui.column().w(420.0).gap(12.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        format!(
-                            "密钥将安全写入本地加密池 `{}/{}`，仅用于查询套餐用量与账户余额。",
-                            state.plugin_id, state.pool
-                        ),
-                    );
-                    ui.text_input(&mut state.label_input)
-                        .w_fill()
-                        .placeholder("备注名称（可选，例如：主账号管理密钥）");
-                    let secret_resp = ui
-                        .text_input(&mut state.secret_input)
-                        .w_fill()
-                        .password()
-                        .revealable()
-                        .placeholder("粘贴管理密钥（API Key / Token）")
-                        .response();
-                    if secret_resp.submitted()
-                        && !state.saving
-                        && !state.secret_input.trim().is_empty()
-                    {
-                        submit = true;
-                    }
-                    if let Some(err) = &state.error {
-                        label(ui, type_scale::SUB, p.error, err);
-                    }
-                    ui.row()
-                        .w_fill()
-                        .pt(4.0)
-                        .justify_end()
-                        .gap(8.0)
-                        .children(|ui| {
-                            if ui.button("取消").ghost().disabled(state.saving).clicked() {
-                                cancel = true;
-                            }
-                            if ui
-                                .button(if state.saving {
-                                    "保存中…"
-                                } else {
-                                    "保存密钥"
-                                })
-                                .primary()
-                                .disabled(state.saving || state.secret_input.trim().is_empty())
-                                .clicked()
-                            {
-                                submit = true;
-                            }
-                        });
-                });
-            });
-
-        if cancel || ui.dialog_dismissed(QUOTA_KEY_DIALOG_KEY) {
-            ui.close_dialog(QUOTA_KEY_DIALOG_KEY);
-            state = QuotaKeyModalState::default();
-        } else if submit && let Some(live) = &self.live {
-            let (reply_tx, reply_rx) = tokio::sync::mpsc::unbounded_channel();
-            let req = AddPoolKeyRequest {
-                label: state.label_input.trim().to_string(),
-                secret: state.secret_input.trim().to_string(),
-                weight: 1,
-                priority: 0,
-            };
-            let _ = live.tx.send(Command::Hub {
-                request: Box::new(HubRequest::AddPoolKey {
-                    plugin: state.plugin_id.clone(),
-                    pool: state.pool.clone(),
-                    req,
-                }),
-                reply: reply_tx,
-            });
-            state.saving = true;
-            state.error = None;
-            state.reply_rx = Some(Arc::new(Mutex::new(reply_rx)));
+        let outcome = self
+            .quota_key_modal
+            .as_mut()
+            .map(|modal| modal.render(ui, &p, &tx));
+        if let Some(outcome) = outcome
+            && outcome.closed
+        {
+            self.quota_key_modal = None;
+            if outcome.added_pool.is_some() || outcome.updated_pool.is_some() {
+                if let Some(live) = &mut self.live {
+                    live.provider_quotas_loading = true;
+                    let _ = live.tx.send(Command::RefreshProviderQuotas);
+                }
+                self.push_toast("管理密钥已保存，正在刷新额度", false);
+            }
         }
-
-        if state.saving {
-            ui.request_repaint_after(std::time::Duration::from_millis(80));
-        }
-
-        ui.local_mut("usage-quota-modal", QuotaKeyModalState::default, |slot| {
-            *slot = state;
-        });
     }
+}
+
+enum QuotaDisplayAction {
+    Move {
+        all_keys: Vec<String>,
+        key: String,
+        delta: isize,
+    },
+    ToggleHide {
+        plugin_id: String,
+        provider_id: String,
+    },
+    Reset,
 }
 
 #[derive(Default)]
 struct UsageOverviewActions {
     nav_target: Option<PageId>,
+    open_usage_marketplace: bool,
     refresh_quotas: bool,
     quota_setup_action: Option<QuotaSetupAction>,
+    quota_display_action: Option<QuotaDisplayAction>,
+    set_manage_quota_mode: Option<bool>,
     flush_observer_id: Option<String>,
     toggle_observer: Option<(usize, bool)>,
 }
@@ -493,6 +445,7 @@ fn render_provider_quota_section(
     p: &crate::tokens::Palette,
     live: &crate::ui::state::LiveMatrix,
     hide_accounts: bool,
+    manage_mode: bool,
     now_secs: u64,
     actions: &mut UsageOverviewActions,
 ) {
@@ -523,10 +476,37 @@ fn render_provider_quota_section(
         return;
     };
 
-    let visible = visible_quota_entries(resp);
+    let raw_visible = visible_quota_entries(resp);
+    let ordered_all = live
+        .prefs
+        .order_and_filter_quota_items(raw_visible, true, |e| (&e.plugin_id, &e.provider_id));
+    let all_keys: Vec<String> = ordered_all
+        .iter()
+        .map(|e| quota_provider_key(&e.plugin_id, &e.provider_id))
+        .collect();
+    let hidden_count = ordered_all
+        .iter()
+        .filter(|e| {
+            live.prefs
+                .is_quota_provider_hidden(&e.plugin_id, &e.provider_id)
+        })
+        .count();
+    let visible: Vec<_> = if manage_mode {
+        ordered_all.clone()
+    } else {
+        ordered_all
+            .iter()
+            .copied()
+            .filter(|e| {
+                !live
+                    .prefs
+                    .is_quota_provider_hidden(&e.plugin_id, &e.provider_id)
+            })
+            .collect()
+    };
     let unconfigured = actionable_unconfigured_quotas(resp, &live.keypools);
 
-    if visible.is_empty() && unconfigured.is_empty() {
+    if ordered_all.is_empty() && unconfigured.is_empty() {
         empty_state_card(
             ui,
             p,
@@ -547,18 +527,80 @@ fn render_provider_quota_section(
     } else {
         format_synced_ago(Some(resp.fetched_at))
     };
-    let heading_title = if visible.is_empty() {
+    let shown_count = ordered_all.len().saturating_sub(hidden_count);
+    let heading_title = if ordered_all.is_empty() {
         "供应商额度与余额".to_string()
+    } else if hidden_count > 0 {
+        format!("供应商额度与余额（{shown_count}/{}）", ordered_all.len())
     } else {
-        format!("供应商额度与余额（{}）", visible.len())
+        format!("供应商额度与余额（{shown_count}）")
     };
+    let has_custom_prefs = !live.prefs.quota_provider_order.is_empty()
+        || !live.prefs.hidden_quota_providers.is_empty();
 
     tonal_section(ui, p).p(20.0).gap(14.0).children(|ui| {
         section_heading(ui, p, IconName::Diagram, heading_title, |ui| {
-            label(ui, type_scale::SUB, p.text_secondary, &sync_note);
+            ui.row().items_center().gap(8.0).children(|ui| {
+                label(ui, type_scale::SUB, p.text_secondary, &sync_note);
+                if !ordered_all.is_empty() {
+                    if manage_mode && has_custom_prefs && ui.button("恢复默认").ghost().clicked()
+                    {
+                        actions.quota_display_action = Some(QuotaDisplayAction::Reset);
+                    }
+                    let manage_label = if manage_mode {
+                        "完成排序".to_string()
+                    } else if hidden_count > 0 {
+                        format!("管理显示（已隐藏 {hidden_count}）")
+                    } else {
+                        "管理显示 / 排序".to_string()
+                    };
+                    let btn = ui.button(&manage_label);
+                    let clicked = if manage_mode {
+                        btn.primary().clicked()
+                    } else {
+                        btn.outline().clicked()
+                    };
+                    if clicked {
+                        actions.set_manage_quota_mode = Some(!manage_mode);
+                    }
+                }
+            });
         });
 
-        for entry in visible {
+        if !manage_mode && visible.is_empty() && hidden_count > 0 {
+            hairline_h(ui, p);
+            ui.row()
+                .w_fill()
+                .py(8.0)
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .children(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!(
+                            "已隐藏 {hidden_count} 个供应商额度卡片（主窗口与托盘小窗同步生效）"
+                        ),
+                    );
+                    ui.row().items_center().gap(8.0).children(|ui| {
+                        if ui.button("管理显示").outline().clicked() {
+                            actions.set_manage_quota_mode = Some(true);
+                        }
+                        if ui.button("全部恢复显示").primary().clicked() {
+                            actions.quota_display_action = Some(QuotaDisplayAction::Reset);
+                        }
+                    });
+                });
+        }
+
+        let visible_len = visible.len();
+        for (idx, entry) in visible.into_iter().enumerate() {
+            let entry_key = quota_provider_key(&entry.plugin_id, &entry.provider_id);
+            let is_hidden = live
+                .prefs
+                .is_quota_provider_hidden(&entry.plugin_id, &entry.provider_id);
             let raw_title = if entry.label.trim().is_empty() {
                 entry.provider_id.clone()
             } else {
@@ -595,7 +637,7 @@ fn render_provider_quota_section(
                 ("quota-entry", &entry.plugin_id, &entry.provider_id),
                 |ui| {
                     ui.column().w_fill().pt(4.0).gap(10.0).children(|ui| {
-                        // Header row: status dot + title + optional tier | right balance / status pill
+                        // Header row: status dot + title + optional tier | controls + balance / status pill
                         ui.row()
                             .w_fill()
                             .items_center()
@@ -603,8 +645,21 @@ fn render_provider_quota_section(
                             .gap(12.0)
                             .children(|ui| {
                                 ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                    dot(ui, p, status_dot);
-                                    label(ui, type_scale::GROUP, p.text_primary, &title).truncate();
+                                    dot(ui, p, if is_hidden { Status::Idle } else { status_dot });
+                                    label(
+                                        ui,
+                                        type_scale::GROUP,
+                                        if is_hidden {
+                                            p.text_secondary
+                                        } else {
+                                            p.text_primary
+                                        },
+                                        &title,
+                                    )
+                                    .truncate();
+                                    if is_hidden {
+                                        status_pill(ui, p, Status::Idle, "已隐藏");
+                                    }
                                     if let Some(tier) = &tier_label {
                                         label(
                                             ui,
@@ -616,39 +671,85 @@ fn render_provider_quota_section(
                                     }
                                 });
 
-                                match entry.status {
-                                    ProviderQuotaStatus::Ok => {
-                                        if let Some(snap) = &entry.quota {
-                                            if let Some(bal) = format_quota_balance(snap) {
-                                                let color = if snap.balance.is_some_and(|b| b < 0.0)
-                                                {
-                                                    p.error
-                                                } else {
-                                                    p.text_primary
-                                                };
-                                                label(ui, (18.0, 600, 24.0), color, bal)
-                                                    .font_weight(weight(600))
-                                                    .tabular_nums(true);
-                                            } else if let Some(acc) = snap
-                                                .account_status
-                                                .as_deref()
-                                                .map(str::trim)
-                                                .filter(|v| !v.is_empty())
-                                            {
-                                                status_pill(
-                                                    ui,
-                                                    p,
-                                                    status_dot,
-                                                    mask_account(acc, hide_accounts),
-                                                );
+                                ui.row().items_center().gap(8.0).children(|ui| {
+                                    if manage_mode {
+                                        if ui.button("上移").ghost().disabled(idx == 0).clicked()
+                                        {
+                                            actions.quota_display_action =
+                                                Some(QuotaDisplayAction::Move {
+                                                    all_keys: all_keys.clone(),
+                                                    key: entry_key.clone(),
+                                                    delta: -1,
+                                                });
+                                        }
+                                        if ui
+                                            .button("下移")
+                                            .ghost()
+                                            .disabled(idx + 1 >= visible_len)
+                                            .clicked()
+                                        {
+                                            actions.quota_display_action =
+                                                Some(QuotaDisplayAction::Move {
+                                                    all_keys: all_keys.clone(),
+                                                    key: entry_key.clone(),
+                                                    delta: 1,
+                                                });
+                                        }
+                                        let hide_btn = ui.button(if is_hidden {
+                                            "恢复显示"
+                                        } else {
+                                            "隐藏"
+                                        });
+                                        let toggled = if is_hidden {
+                                            hide_btn.outline().clicked()
+                                        } else {
+                                            hide_btn.ghost().clicked()
+                                        };
+                                        if toggled {
+                                            actions.quota_display_action =
+                                                Some(QuotaDisplayAction::ToggleHide {
+                                                    plugin_id: entry.plugin_id.clone(),
+                                                    provider_id: entry.provider_id.clone(),
+                                                });
+                                        }
+                                    } else {
+                                        match entry.status {
+                                            ProviderQuotaStatus::Ok => {
+                                                if let Some(snap) = &entry.quota {
+                                                    if let Some(bal) = format_quota_balance(snap) {
+                                                        let color = if snap
+                                                            .balance
+                                                            .is_some_and(|b| b < 0.0)
+                                                        {
+                                                            p.error
+                                                        } else {
+                                                            p.text_primary
+                                                        };
+                                                        label(ui, (18.0, 600, 24.0), color, bal)
+                                                            .font_weight(weight(600))
+                                                            .tabular_nums(true);
+                                                    } else if let Some(acc) = snap
+                                                        .account_status
+                                                        .as_deref()
+                                                        .map(str::trim)
+                                                        .filter(|v| !v.is_empty())
+                                                    {
+                                                        status_pill(
+                                                            ui,
+                                                            p,
+                                                            status_dot,
+                                                            mask_account(acc, hide_accounts),
+                                                        );
+                                                    }
+                                                }
                                             }
+                                            ProviderQuotaStatus::Error => {
+                                                status_pill(ui, p, Status::Error, "查询失败");
+                                            }
+                                            _ => {}
                                         }
                                     }
-                                    ProviderQuotaStatus::Error => {
-                                        status_pill(ui, p, Status::Error, "查询失败");
-                                    }
-                                    _ => {}
-                                }
+                                });
                             });
 
                         // Body details

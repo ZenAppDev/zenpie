@@ -151,13 +151,25 @@ impl LocalHost {
             }
             let id = dir.manifest.id.clone();
             let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
+            let install_state = InstallState::load(&self.data_dir, &id);
+            let pinned = install_state.as_ref().is_some_and(|s| s.pinned);
+            let can_rollback = self.has_rollback(&id);
             match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
                 Ok((sha256, hit)) => {
                     if !hit {
                         scan_index_dirty = true;
                     }
-                    let source = InstallState::load(&self.data_dir, &id)
-                        .map(|s| s.source_label())
+                    // 当 `plugin-state/<id>.json` 缺失（如同步或迁移）但信任账本已信任相同 sha256 时，
+                    // 复用已信任来源，避免误报 `PendingConfirmation(SourceChanged)`。
+                    let source = install_state
+                        .as_ref()
+                        .map(InstallState::source_label)
+                        .or_else(|| {
+                            lock(&self.ledger)
+                                .get(&id)
+                                .filter(|trusted| trusted.sha256 == sha256)
+                                .map(|trusted| trusted.source.clone())
+                        })
                         .unwrap_or_else(|| dir.manifest.repository.clone());
                     let c = Candidate {
                         manifest: dir.manifest,
@@ -175,11 +187,13 @@ impl LocalHost {
                             dir: dir.path,
                             state: LocalState::Inactive,
                             icon_svg,
+                            pinned,
+                            can_rollback,
                         },
                     );
                 }
                 Err(e) => {
-                    let source = InstallState::load(&self.data_dir, &id)
+                    let source = install_state
                         .map(|s| s.source_label())
                         .unwrap_or_else(|| dir.manifest.repository.clone());
                     records.insert(
@@ -193,6 +207,8 @@ impl LocalHost {
                                 reason: e.to_string(),
                             },
                             icon_svg,
+                            pinned,
+                            can_rollback,
                         },
                     );
                 }
@@ -214,7 +230,10 @@ impl LocalHost {
             }
             let id = dir.manifest.id.clone();
             let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
-            let source = InstallState::load(&self.data_dir, &id)
+            let install_state = InstallState::load(&self.data_dir, &id);
+            let pinned = install_state.as_ref().is_some_and(|s| s.pinned);
+            let can_rollback = self.has_rollback(&id);
+            let source = install_state
                 .map(|s| s.source_label())
                 .unwrap_or_else(|| dir.manifest.repository.clone());
             records.insert(
@@ -228,6 +247,8 @@ impl LocalHost {
                         reason: err.to_string(),
                     },
                     icon_svg,
+                    pinned,
+                    can_rollback,
                 },
             );
         }
@@ -327,7 +348,17 @@ impl LocalHost {
                         .or_else(|| r.rejected_source.clone())
                         .unwrap_or_default(),
                     enabled: active.contains(id),
-                    can_rollback: self.has_rollback(id),
+                    pinned: r.pinned,
+                    can_rollback: r.can_rollback,
+                    ui_label: m
+                        .and_then(|m| m.ui.as_ref())
+                        .and_then(|u| u.label.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned),
+                    agent_paths: m
+                        .map(|m| m.capabilities.agent_paths.clone())
+                        .unwrap_or_default(),
                     capabilities: m
                         .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
                         .unwrap_or(Value::Null),
@@ -604,5 +635,72 @@ impl LocalHost {
     /// 查询全部 Agent 插件的持久化同步快照状态。
     pub fn agent_sync_states(&self) -> BTreeMap<String, AgentSyncRecord> {
         lock(&self.sync_state).agents.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn missing_install_state_with_matching_sha256_preserves_trusted_source() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = zenpie_x::dirs::Dirs::under(tmp.path());
+        dirs.ensure().expect("dirs ensure");
+
+        let plugin_id = "agent-test-preserve";
+        let plugin_dir = dirs.plugins().join(plugin_id);
+        std::fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            crate::host::tests::decl_manifest(plugin_id, "agent", "multi"),
+        )
+        .expect("write plugin.toml");
+
+        // Record a tagged registry install state (`<repo>@<tag>` != raw `manifest.repository`),
+        // confirm it into the trust ledger, and enable it.
+        let expected_source = format!("https://github.com/example/{plugin_id}@{plugin_id}-v1.0.0");
+        InstallState {
+            source_id: Some("official".into()),
+            repository: format!("https://github.com/example/{plugin_id}"),
+            installed_version: "1.0.0".into(),
+            installed_tag: Some(format!("{plugin_id}-v1.0.0")),
+            package_sha256: None,
+            combined_sha256: String::new(),
+            pinned: false,
+            origin_kind: "registry".into(),
+        }
+        .save(&dirs.data, plugin_id)
+        .expect("save install state");
+
+        let host = LocalHost::open_for_current_user_dirs(dirs.clone()).expect("open host");
+        host.refresh().await.expect("initial refresh");
+        let sha = host
+            .plugins()
+            .into_iter()
+            .find(|p| p.id == plugin_id)
+            .and_then(|p| p.sha256)
+            .expect("sha256");
+        host.confirm(plugin_id, &sha).await.expect("confirm plugin");
+        host.set_enabled(plugin_id, true)
+            .await
+            .expect("enable plugin");
+
+        // Simulate sync/migration losing `plugin-state/<id>.json` while trust ledger still matches sha256.
+        let state_path = dirs
+            .data
+            .join("plugin-state")
+            .join(format!("{plugin_id}.json"));
+        let _ = std::fs::remove_file(&state_path);
+        assert!(!state_path.exists());
+
+        host.refresh().await.expect("refresh after state deletion");
+        let row = host
+            .plugins()
+            .into_iter()
+            .find(|p| p.id == plugin_id)
+            .expect("plugin row");
+        assert_eq!(row.state, LocalState::Active);
+        assert_eq!(row.source, expected_source);
     }
 }

@@ -281,6 +281,21 @@ pub(super) fn render_agent_detail_card(
                         };
                         ui.row().items_center().gap(8.0).children(|ui| match mode {
                             AgentOwnershipMode::Private => {
+                                if let Some(snap) = &row.last_snapshot
+                                    && is_local
+                                    && ui
+                                        .button("恢复原配置")
+                                        .icon(IconName::Undo)
+                                        .primary()
+                                        .tooltip("从接管/同步前的备份快照一键还原原有配置")
+                                        .clicked()
+                                {
+                                    actions.push(AgentUiAction::RollbackSync {
+                                        plugin_id: pid.clone(),
+                                        snapshot: snap.clone(),
+                                        close_preview: false,
+                                    });
+                                }
                                 if ui
                                     .button("解除同步")
                                     .outline()

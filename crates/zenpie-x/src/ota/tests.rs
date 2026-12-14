@@ -575,7 +575,7 @@ where
 
 fn direct_ota_client() -> reqwest::Client {
     let cfg = crate::proxy::NetworkConfig {
-        mode: crate::proxy::ProxyMode::Direct,
+        default_target: crate::proxy::ProxyTarget::Direct,
         ..crate::proxy::NetworkConfig::default()
     };
     http_client_with_network_config(&[], &cfg).expect("direct client")

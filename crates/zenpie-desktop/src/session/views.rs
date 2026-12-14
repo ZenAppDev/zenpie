@@ -3,31 +3,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::client::{AdminClient, InstanceConfig, InstanceManager};
+use crate::client::AdminClient;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     AgentPoliciesDto, AgentRulesDto, AgentSyncPolicyDto, LogFileInfo, ModelPolicyDto, PluginState,
-    PluginUiDescribe, ProviderDescriptorInfo, ProviderModelsResponse, StatusView,
+    PluginUiDescribe, StatusView,
 };
 use zenpie_decl::PageLayout;
 use zenpie_x::ota::UpdateState;
 
-use super::models::{
-    DetailedModelsQuery, fetch_detailed_models, synthesize_detailed_models_for_router,
+pub(super) use super::runtime_views::{
+    push_monitor_views, push_runtime_views, push_traces, spawn_external_skills_scan,
 };
-use super::{LiveAgentRow, LiveOverview, OtaSnapshot, Update};
-use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
+use super::{LiveAgentRow, OtaSnapshot, Update};
+use crate::federation::{DesktopNodeRecord, DesktopNodeStore};
 use crate::matrix::{Capability, Matrix, MatrixRow};
 use crate::shell::CapabilityPlugin;
 use crate::updater::DesktopUpdater;
 
-/// 「用量与日志」最多展示的入口请求数。
-const TRACE_ROWS: usize = 60;
-/// 最多向受管远程服务器追查调用链的条数。
-const TRACE_LINK_LOOKUPS: usize = 20;
-
-fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String> {
+pub(super) fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String> {
     plugins
         .iter()
         .find(|p| {
@@ -90,7 +85,11 @@ pub(super) async fn snapshot(
     let gw_plugins = admin.plugins().await.map_err(|e| e.to_string())?;
     let active_mcp_id = active_mcp_plugin_id(&gw_plugins);
     let active_skills_id = if let Some(host) = local_host {
-        host.active_skills_plugin()
+        let id = host.active_skills_plugin();
+        if let Some(pid) = id.as_deref() {
+            crate::ui::matrix::refresh_skill_meta_cache(host.data_dir(), pid);
+        }
+        id
     } else if let Some(active) = gw_plugins
         .iter()
         .find(|p| {
@@ -291,7 +290,7 @@ pub(super) async fn fetch_plugin_ui(
     local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> (Option<PluginUiDescribe>, Option<StatusView>, Option<String>) {
-    let is_local = local_host.is_some_and(|h| h.plugins().iter().any(|p| p.id == plugin_id));
+    let is_local = local_host.is_some_and(|h| h.has_plugin(plugin_id));
     let describe_res: Result<PluginUiDescribe, String> = if is_local {
         let host = local_host.expect("checked is_local");
         match host
@@ -644,422 +643,4 @@ pub(super) async fn load_managed_nodes(data_dir: PathBuf) -> Vec<DesktopNodeReco
     })
     .await
     .unwrap_or_default()
-}
-
-pub(super) async fn federated_traces(
-    admin: &AdminClient,
-    nodes: &[DesktopNodeRecord],
-) -> Vec<TraceRow> {
-    let entries: Vec<_> = admin
-        .requests(None, TRACE_ROWS * 2)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| t.via.is_empty())
-        .take(TRACE_ROWS)
-        .collect();
-    let mut remotes = InstanceManager::new();
-    for n in nodes {
-        let (Some(url), Some(key)) = (&n.admin_url, &n.admin_key) else {
-            continue;
-        };
-        if let Ok(client) = AdminClient::new(url.clone(), key.clone()) {
-            remotes.register_managed(
-                InstanceConfig {
-                    id: n.id.clone(),
-                    name: n.name.clone(),
-                    zone: n.zone,
-                    env: n.env.clone(),
-                    inference_url: n.inference_url.clone(),
-                    admin_url: n.admin_url.clone(),
-                    is_local: false,
-                },
-                client,
-            );
-        }
-    }
-    let mut lookups = 0;
-    let mut rows = Vec::with_capacity(entries.len());
-    for e in &entries {
-        let forwarded = e
-            .hops
-            .iter()
-            .any(|h| h.target == "peer" && h.status.is_some());
-        let linked = if forwarded && !nodes.is_empty() && lookups < TRACE_LINK_LOOKUPS {
-            lookups += 1;
-            remotes.trace_request(&e.request_id).await
-        } else {
-            Vec::new()
-        };
-        rows.push(trace_row(e, &linked));
-    }
-    rows
-}
-
-pub(super) async fn push_traces(
-    admin: &AdminClient,
-    nodes: &[DesktopNodeRecord],
-    tx: &UnboundedSender<Update>,
-) {
-    let _ = tx.send(Update::Traces(federated_traces(admin, nodes).await));
-}
-
-fn build_live_overview(
-    mut status: super::GatewayStatus,
-    local_host: Option<&LocalHost>,
-    pools: &[zenpie_api::PoolStatus],
-) -> LiveOverview {
-    status.skills_enabled = match local_host {
-        Some(h) => h.active_skills_plugin().is_some(),
-        None => true,
-    };
-    let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
-    let healthy_keys: usize = pools
-        .iter()
-        .flat_map(|p| &p.keys)
-        .filter(|k| k.health == "healthy")
-        .count();
-    LiveOverview {
-        status,
-        agent_count: local_host
-            .map(|h| h.detected_agent_ids().len())
-            .unwrap_or(0),
-        pool_count: pools.len(),
-        key_count,
-        healthy_keys,
-    }
-}
-
-pub(super) async fn push_runtime_views(
-    admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    data_dir: &Path,
-    tx: &UnboundedSender<Update>,
-) {
-    let pools = admin.keypools().await.unwrap_or_default();
-    let peers = admin.peers().await.unwrap_or_default();
-    let logs = admin.logs().await.unwrap_or_default();
-    let plugins = admin.plugins().await.unwrap_or_default();
-    let mut inference_url: Option<String> = None;
-    if let Ok(status) = admin.status().await {
-        inference_url = Some(
-            if status.inference_addr.starts_with("http://")
-                || status.inference_addr.starts_with("https://")
-            {
-                status.inference_addr.clone()
-            } else {
-                format!("http://{}", status.inference_addr)
-            },
-        );
-        let _ = tx.send(Update::Overview(build_live_overview(
-            status, local_host, &pools,
-        )));
-    }
-    let _ = tx.send(Update::KeyPools(pools));
-    let mut custom_instances_pid: Option<String> = None;
-    let mut listed_provider_plugins: BTreeSet<String> = BTreeSet::new();
-    if let Ok(caps) = admin.provider_capabilities().await {
-        for cap in &caps {
-            listed_provider_plugins.insert(cap.plugin_id.clone());
-        }
-        custom_instances_pid = caps
-            .iter()
-            .find(|c| c.supports_custom_instances)
-            .map(|c| c.plugin_id.clone());
-        let descriptors: Vec<ProviderDescriptorInfo> = caps
-            .iter()
-            .cloned()
-            .map(ProviderDescriptorInfo::from)
-            .collect();
-        let _ = tx.send(Update::Providers(descriptors));
-        let _ = tx.send(Update::ProviderCapabilities(caps));
-    } else if let Ok(providers) = admin.providers().await {
-        let _ = tx.send(Update::Providers(providers));
-    }
-    let provider_models = match admin.provider_models().await {
-        Ok(models) => {
-            let _ = tx.send(Update::ProviderModels(models.clone()));
-            models
-        }
-        Err(_) => ProviderModelsResponse::default(),
-    };
-    if let Ok(policy) = admin.web_search_policy().await {
-        let _ = tx.send(Update::WebSearchPolicy(policy));
-    }
-    if let Ok(servers) = admin.mcp_servers().await {
-        let _ = tx.send(Update::McpServers(servers));
-    }
-    if let Ok(reflected) = admin.mcp_tools().await {
-        let _ = tx.send(Update::ReflectedTools(reflected.tools));
-    }
-    let active_mcp = active_mcp_plugin_id(&plugins);
-    if let Some(mcp_id) = active_mcp.as_deref() {
-        if let Ok(mcp_settings) = admin.settings(mcp_id, "default").await {
-            let _ = tx.send(Update::McpSettings(mcp_settings));
-        }
-    } else {
-        let _ = tx.send(Update::McpSettings(serde_json::Value::Null));
-    }
-    let active_skills = local_host
-        .and_then(|h| h.active_skills_plugin())
-        .or_else(|| {
-            plugins
-                .iter()
-                .find(|p| {
-                    matches!(p.state, PluginState::Active { .. })
-                        && p.slots.iter().any(|s| s.slot == "skills")
-                })
-                .map(|p| p.id.clone())
-        });
-    let router_cfg_opt = admin.router_config().await.ok();
-    if let Some(router_cfg) = &router_cfg_opt {
-        let _ = tx.send(Update::RouterConfig(router_cfg.clone()));
-    }
-    let router_status_opt = admin.router_status().await.ok();
-    if let Some(router_status) = &router_status_opt {
-        let _ = tx.send(Update::RouterStatus(router_status.clone()));
-    }
-    let active_router_id = plugins
-        .iter()
-        .find(|p| {
-            matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|s| s.slot == "router")
-        })
-        .map(|p| p.id.as_str())
-        .or_else(|| {
-            router_status_opt
-                .as_ref()
-                .and_then(|rs| rs.plugin_id.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let router_active = active_router_id.is_some();
-    let router_settings = if let Some(active_router) = active_router_id {
-        match admin.settings(active_router, "default").await {
-            Ok(val) if val.as_object().is_some_and(|o| !o.is_empty()) => val,
-            Ok(val) => router_cfg_opt
-                .as_ref()
-                .and_then(|c| serde_json::to_value(c).ok())
-                .unwrap_or(val),
-            Err(_) => router_cfg_opt
-                .as_ref()
-                .and_then(|c| serde_json::to_value(c).ok())
-                .unwrap_or(serde_json::Value::Null),
-        }
-    } else {
-        serde_json::Value::Null
-    };
-    let _ = tx.send(Update::RouterSettings(router_settings.clone()));
-    let mut custom_pid = custom_instances_pid.or_else(|| {
-        plugins
-            .iter()
-            .find(|p| {
-                matches!(p.state, PluginState::Active { .. })
-                    && p.capabilities
-                        .get("supports_custom_instances")
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true)
-            })
-            .map(|p| p.id.clone())
-    });
-    if custom_pid.is_none() {
-        for p in plugins.iter().filter(|p| {
-            matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|s| s.slot == "provider")
-                && !listed_provider_plugins.contains(&p.id)
-        }) {
-            let (desc, status_view, _) = fetch_plugin_ui(admin, local_host, &p.id).await;
-            if let Some(desc) = desc {
-                let supports_custom = crate::hub::describe_supports_custom_instances(&desc);
-                let _ = tx.send(Update::PluginUiLoaded {
-                    plugin_id: p.id.clone(),
-                    describe: Some(desc),
-                    status_view,
-                    error: None,
-                });
-                if supports_custom {
-                    custom_pid = Some(p.id.clone());
-                    break;
-                }
-            }
-        }
-    }
-    if let Some(std_plugin_id) = custom_pid.as_deref()
-        && let Ok(std_settings) = admin.settings(std_plugin_id, "default").await
-    {
-        let _ = tx.send(Update::ProviderStdSettings(std_settings));
-    }
-    let _ = tx.send(Update::Peers(peers));
-    let api_keys = match admin.api_keys().await {
-        Ok(keys) => {
-            let _ = tx.send(Update::ApiKeys(keys.clone()));
-            keys
-        }
-        Err(_) => Vec::new(),
-    };
-    if let Ok(keys) = admin.admin_keys().await {
-        let _ = tx.send(Update::AdminKeys(keys));
-    }
-    if let Ok(profiles) = admin.zone_profiles().await {
-        let _ = tx.send(Update::ZoneProfiles(profiles));
-    }
-    let model_policy = match admin.model_policy().await {
-        Ok(policy) => {
-            let _ = tx.send(Update::ModelPolicy(policy.clone()));
-            policy
-        }
-        Err(_) => ModelPolicyDto::default(),
-    };
-    let detailed_models = if let Some(inf_url) = inference_url.as_deref() {
-        fetch_detailed_models(DetailedModelsQuery {
-            admin,
-            local_host,
-            data_dir,
-            inference_url: inf_url,
-            api_keys: &api_keys,
-            provider_models: &provider_models,
-            router_settings: &router_settings,
-            model_policy: &model_policy,
-            router_active,
-        })
-        .await
-    } else {
-        synthesize_detailed_models_for_router(
-            &provider_models,
-            &router_settings,
-            &model_policy,
-            router_active,
-        )
-    };
-    let _ = tx.send(Update::DetailedModels(detailed_models));
-    if let Ok(net_cfg) = admin.network_config().await {
-        let _ = tx.send(Update::NetworkConfig(net_cfg));
-    }
-    let _ = tx.send(Update::Logs(logs));
-    if let Ok(pipeline) = admin.pipeline().await {
-        let _ = tx.send(Update::Pipeline(pipeline));
-    }
-    let protocol_opt = admin.protocol().await.ok();
-    if let Some(protocol) = &protocol_opt {
-        let _ = tx.send(Update::Protocol(protocol.clone()));
-    }
-    let active_proto_pid = protocol_opt
-        .as_ref()
-        .and_then(|p| p.active_plugin.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "builtin")
-        .map(str::to_string);
-    let base_url_for_meta = inference_url.as_deref().unwrap_or("http://127.0.0.1:3625");
-
-    let (mcp_meta, skills_meta, proto_meta, custom_presets) = tokio::join!(
-        async {
-            match active_mcp.as_deref() {
-                Some(pid) => super::plugin_ui::fetch_mcp_curated_meta(admin, local_host, pid).await,
-                None => Default::default(),
-            }
-        },
-        async {
-            match active_skills.as_deref() {
-                Some(pid) => {
-                    super::plugin_ui::fetch_skills_curated_meta(admin, local_host, pid).await
-                }
-                None => Default::default(),
-            }
-        },
-        async {
-            match active_proto_pid.as_deref() {
-                Some(pid) => {
-                    super::plugin_ui::fetch_protocol_meta(admin, local_host, pid, base_url_for_meta)
-                        .await
-                }
-                None => (None, None),
-            }
-        },
-        async {
-            match custom_pid.as_deref() {
-                Some(pid) => {
-                    super::plugin_ui::fetch_custom_provider_presets(admin, local_host, pid).await
-                }
-                None => None,
-            }
-        }
-    );
-    let _ = tx.send(Update::McpCuratedMeta {
-        plugin_id: active_mcp,
-        meta: mcp_meta,
-    });
-    let _ = tx.send(Update::SkillsCuratedMeta {
-        plugin_id: active_skills,
-        meta: skills_meta,
-    });
-    let _ = tx.send(Update::ProtocolMeta {
-        plugin_id: active_proto_pid,
-        catalog: proto_meta.0,
-        snippets: proto_meta.1,
-    });
-    let _ = tx.send(Update::CustomProviderPresets {
-        plugin_id: custom_pid,
-        meta: custom_presets,
-    });
-
-    if let Ok(stats) = admin.storage_stats().await {
-        let _ = tx.send(Update::Storage(stats));
-    }
-    if let Ok(sync) = admin.sync_status().await {
-        let _ = tx.send(Update::Sync(sync));
-    }
-}
-
-pub(super) async fn push_monitor_views(
-    admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    nodes: &[DesktopNodeRecord],
-    tx: &UnboundedSender<Update>,
-) {
-    let (pools, logs, status, pipeline, traces) = tokio::join!(
-        admin.keypools(),
-        admin.logs(),
-        admin.status(),
-        admin.pipeline(),
-        federated_traces(admin, nodes),
-    );
-    if let Ok(pools) = pools {
-        if let Ok(status) = status {
-            let _ = tx.send(Update::Overview(build_live_overview(
-                status, local_host, &pools,
-            )));
-        }
-        let _ = tx.send(Update::KeyPools(pools));
-    }
-    if let Ok(logs) = logs {
-        let _ = tx.send(Update::Logs(logs));
-    }
-    let _ = tx.send(Update::Traces(traces));
-    if let Ok(pipeline) = pipeline {
-        let _ = tx.send(Update::Pipeline(pipeline));
-    }
-}
-
-pub(super) fn spawn_external_skills_scan(
-    host: &std::sync::Arc<LocalHost>,
-    tx: &UnboundedSender<Update>,
-) {
-    let host = std::sync::Arc::clone(host);
-    let tx = tx.clone();
-    let _ = tx.send(Update::ExternalSkillsLoading(true));
-    tokio::spawn(async move {
-        let res = tokio::task::spawn_blocking(move || host.scan_external_skills())
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.map_err(|e| e.to_string()));
-        match res {
-            Ok(skills) => {
-                let _ = tx.send(Update::ExternalSkills(skills));
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "scan external global skills failed");
-            }
-        }
-        let _ = tx.send(Update::ExternalSkillsLoading(false));
-    });
 }

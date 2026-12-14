@@ -1,13 +1,17 @@
-use zenpie_api::{PoolKeyStatus, PoolStatus, ProviderDescriptorInfo, Status as GatewayStatus};
+use std::collections::VecDeque;
+
+use zenpie_api::{
+    FlowMetricsDto, InFlightRequest, PoolKeyStatus, PoolStatus, ProviderDescriptorInfo,
+    RequestPhase, Status as GatewayStatus,
+};
 
 use super::engine::{
-    AnimationCadence, FlightStage, FlowEngine, RippleKind, hub_charge_from_flights,
-    socket_flashes_from_flights,
+    AnimationCadence, FlowEngine, RippleKind, agent_state_from_flights, hub_charge_from_flights,
+    provider_state_from_flights, socket_flashes_from_flights,
 };
 use super::snapshot::{
     FlowSnapshotInput, build_snapshot_from_parts, canonical_agent_key, compute_telemetry,
-    format_duration_ms_compact, format_duration_ms_hud, friendly_agent_label,
-    resolve_trace_model_label, resolve_trace_provider_key, short_model_label, trace_activity_at_ms,
+    format_duration_ms_compact, format_duration_ms_hud, friendly_agent_label, short_model_label,
 };
 use super::*;
 use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
@@ -34,6 +38,30 @@ fn sample_trace(
         ttft_ms: timings.1,
         output_tokens: timings.2,
         ..TraceRow::default()
+    }
+}
+
+fn sample_inflight(
+    id: &str,
+    agent: &str,
+    provider: &str,
+    model: &str,
+    phase: RequestPhase,
+    started_at_ms: u64,
+    phase_since_ms: u64,
+) -> InFlightRequest {
+    InFlightRequest {
+        request_id: id.into(),
+        kind: "inference".into(),
+        agent: Some(agent.into()),
+        provider: Some(provider.into()),
+        model: Some(model.into()),
+        phase,
+        active_tool: (phase == RequestPhase::ToolCalling).then(|| "read_file".into()),
+        started_at_ms,
+        phase_since_ms,
+        output_tokens_est: (phase == RequestPhase::Answering).then_some(128),
+        ..InFlightRequest::default()
     }
 }
 
@@ -125,7 +153,7 @@ fn symmetric_layout_respects_bounds_and_hit_testing_across_viewports() {
 }
 
 #[core::prelude::v1::test]
-fn telemetry_computes_real_tps_ttft_latency_and_key_ratios() {
+fn telemetry_computes_real_tps_ttft_latency_and_prefers_flow_metrics() {
     let now_ms = 1_760_000_100_000u64;
     let traces = vec![
         sample_trace(
@@ -196,10 +224,28 @@ fn telemetry_computes_real_tps_ttft_latency_and_key_ratios() {
     assert_eq!(tel.requests_last_min, 2);
     assert_eq!(tel.configured_providers, 2);
 
-    let idle_tel = compute_telemetry(&traces, None, &pools, &[], now_ms + 300_000);
-    assert_eq!(idle_tel.tok_per_sec, 0.0);
-    assert_eq!(idle_tel.lit_ticks, 0);
-    assert_eq!(idle_tel.requests_last_min, 0);
+    // When `FlowMetricsDto` from usage plugin is present, snapshot HUD telemetry prefers it directly.
+    let fm = FlowMetricsDto {
+        available: true,
+        tok_per_sec: 84.5,
+        p50_ttft_ms: Some(320),
+        requests_last_min: 7,
+        ..FlowMetricsDto::default()
+    };
+    let snap_fm = build_snapshot_from_parts(FlowSnapshotInput {
+        traces: &traces,
+        flow_metrics: Some(&fm),
+        active_flights: &[],
+        agent_rows: &[],
+        providers: &[],
+        keypools: &pools,
+        overview: None,
+        gateway_online: true,
+        now_ms,
+    });
+    assert!((snap_fm.telemetry.tok_per_sec - 84.5).abs() < 1e-4);
+    assert_eq!(snap_fm.telemetry.ttft_ms, Some(320));
+    assert_eq!(snap_fm.telemetry.requests_last_min, 7);
 
     let ov = LiveOverview {
         status: GatewayStatus {
@@ -224,7 +270,7 @@ fn telemetry_computes_real_tps_ttft_latency_and_key_ratios() {
 }
 
 #[core::prelude::v1::test]
-fn snapshot_anchors_retention_on_completion_and_routes_model_backed_mcp_traces() {
+fn snapshot_only_shows_live_flights_and_returns_to_standby_when_idle() {
     let now_ms = 1_760_000_100_000u64;
 
     assert_eq!(canonical_agent_key("OpenCode Adapter"), "opencode");
@@ -233,54 +279,12 @@ fn snapshot_anchors_retention_on_completion_and_routes_model_backed_mcp_traces()
     assert_eq!(friendly_agent_label("Claude Code adapter"), "Claude Code");
     assert_eq!(canonical_agent_key("agent-my-tool"), "my-tool");
     assert_eq!(friendly_agent_label("agent-my-tool"), "My Tool");
-
-    // Regression: a 15-second request that finished 2 seconds ago MUST stay visible for 8s more!
-    // Also verifies dynamic alias normalization from `agent_rows` ("Claude Code adapter" -> "claude").
-    let long_req = sample_trace(
-        "long_1",
-        now_ms - 17_000,
-        "Claude Code adapter",
-        "anthropic",
-        200,
-        (15_000, Some(600), Some(420)),
-    );
-    assert_eq!(trace_activity_at_ms(&long_req), now_ms - 2_000);
-
-    // Model-backed MCP tool (e.g. tools-media-gen) routes to its real upstream provider & model!
-    let mut media_mcp = sample_trace(
-        "mcp_media_1",
-        now_ms - 4_000,
-        "opencode",
-        "zenmux-builder",
-        200,
-        (2_500, None, None),
-    );
-    media_mcp.kind = "mcp".into();
-    media_mcp.target = "generate_image".into();
-    media_mcp.actual_model = Some("google/gemini-nano-banana-3".into());
-    assert_eq!(resolve_trace_provider_key(&media_mcp), "zenmux");
     assert_eq!(
-        resolve_trace_model_label(&media_mcp).as_deref(),
-        Some("gemini-nano-banana-3")
+        short_model_label("anthropic/claude-sonnet-4").as_deref(),
+        Some("claude-sonnet-4")
     );
-
-    // Plain MCP server trace with internal `tool:` actual_model falls back cleanly to "mcp" & target
-    let mut plain_mcp = sample_trace(
-        "mcp_plain_1",
-        now_ms - 1_000,
-        "OpenCode Adapter",
-        "mcp-hub",
-        200,
-        (18, None, None),
-    );
-    plain_mcp.kind = "mcp".into();
-    plain_mcp.target = "context7/query-docs".into();
-    plain_mcp.actual_model = Some("tool:tools-web-search::web_search".into());
-    assert_eq!(resolve_trace_provider_key(&plain_mcp), "mcp");
-    assert_eq!(
-        resolve_trace_model_label(&plain_mcp).as_deref(),
-        Some("query-docs")
-    );
+    assert_eq!(format_duration_ms_compact(29), "29ms");
+    assert_eq!(format_duration_ms_hud(1_450), "1.45 s");
 
     let agent_rows = vec![LiveAgentRow {
         plugin_id: "agent-claude".into(),
@@ -320,9 +324,18 @@ fn snapshot_anchors_retention_on_completion_and_routes_model_backed_mcp_traces()
         ..Default::default()
     }];
 
-    // Idle standby check
+    // Even with recent completed traces, if no flights are active/exiting, canvas stays cleanly in standby.
+    let finished_trace = sample_trace(
+        "done_1",
+        now_ms - 2_000,
+        "Claude Code adapter",
+        "anthropic",
+        200,
+        (900, Some(150), Some(200)),
+    );
     let standby = build_snapshot_from_parts(FlowSnapshotInput {
-        traces: &[],
+        traces: std::slice::from_ref(&finished_trace),
+        flow_metrics: None,
         active_flights: &[],
         agent_rows: &agent_rows,
         providers: &provider_descs,
@@ -336,10 +349,22 @@ fn snapshot_anchors_retention_on_completion_and_routes_model_backed_mcp_traces()
     assert!(standby.providers.is_empty());
     assert_eq!(standby.telemetry.detected_agents, 1);
 
-    let traces = vec![plain_mcp, media_mcp, long_req];
+    // Live flights populate active agent & provider nodes immediately with real pool health & model name.
+    let mut engine = FlowEngine::new();
+    let live = vec![sample_inflight(
+        "req_live_1",
+        "Claude Code adapter",
+        "zenmux-builder",
+        "google/gemini-2.5-pro",
+        RequestPhase::Thinking,
+        now_ms - 3_000,
+        now_ms - 2_000,
+    )];
+    engine.sync_inflight(&live, &VecDeque::new(), 10.0, now_ms);
     let snap = build_snapshot_from_parts(FlowSnapshotInput {
-        traces: &traces,
-        active_flights: &[],
+        traces: &[finished_trace],
+        flow_metrics: None,
+        active_flights: engine.flights(),
         agent_rows: &agent_rows,
         providers: &provider_descs,
         keypools: &pools,
@@ -348,234 +373,148 @@ fn snapshot_anchors_retention_on_completion_and_routes_model_backed_mcp_traces()
         now_ms,
     });
     assert!(!snap.is_standby());
-    let prov_keys: Vec<&str> = snap.providers.iter().map(|p| p.key.as_str()).collect();
-    assert_eq!(prov_keys, vec!["anthropic", "mcp", "zenmux"]);
-    let zenmux = snap
-        .providers
-        .iter()
-        .find(|p| p.key == "zenmux")
-        .expect("zenmux");
-    assert_eq!(zenmux.healthy_keys, 2);
-    assert_eq!(zenmux.total_keys, 3);
-    assert_eq!(zenmux.latest_model.as_deref(), Some("gemini-nano-banana-3"));
+    assert_eq!(snap.agents.len(), 1);
+    assert_eq!(snap.providers.len(), 1);
+    assert_eq!(snap.providers[0].key, "zenmux-builder");
+    assert_eq!(snap.providers[0].healthy_keys, 2);
+    assert_eq!(snap.providers[0].total_keys, 3);
     assert_eq!(
-        snap.next_expiry_at_ms,
-        Some((now_ms - 2_000) + LIVE_RETENTION_WINDOW_MS)
+        snap.providers[0].latest_model.as_deref(),
+        Some("gemini-2.5-pro")
     );
-    assert_eq!(
-        short_model_label("anthropic/claude-sonnet-4").as_deref(),
-        Some("claude-sonnet-4")
-    );
-    assert_eq!(format_duration_ms_compact(29), "29ms");
-    assert_eq!(format_duration_ms_hud(1_450), "1.45 s");
-
-    // Once LIVE_RETENTION_WINDOW_MS (10s) elapses after all completions, nodes return cleanly to standby.
-    let expired = build_snapshot_from_parts(FlowSnapshotInput {
-        traces: &traces,
-        active_flights: &[],
-        agent_rows: &agent_rows,
-        providers: &provider_descs,
-        keypools: &pools,
-        overview: None,
-        gateway_online: true,
-        now_ms: now_ms + LIVE_RETENTION_WINDOW_MS + 1_000,
-    });
-    assert!(expired.is_standby());
-    assert!(expired.agents.is_empty());
-    assert!(expired.providers.is_empty());
-    assert_eq!(expired.next_expiry_at_ms, None);
 }
 
 #[core::prelude::v1::test]
-fn flow_engine_holds_10s_after_completion_and_refreshes_on_streaming_update() {
+fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
     let now_ms = 1_760_000_100_000u64;
     let mut engine = FlowEngine::new();
+    let empty_term = VecDeque::new();
 
-    // Cold-open with an old trace -> stays strictly idle (0% CPU)
-    let old = sample_trace(
-        "old_req",
-        now_ms - 600_000,
-        "claude",
-        "anthropic",
-        200,
-        (800, Some(90), Some(120)),
-    );
-    engine.ingest_traces(std::slice::from_ref(&old), 0.0, now_ms);
+    // Idle at startup (0% CPU)
+    engine.sync_inflight(&[], &empty_term, 0.0, now_ms);
     engine.advance(0.0);
-    assert!(!engine.has_active_transit(0.0));
-    assert!(!engine.has_live_activity(0.0));
+    assert!(!engine.has_live_flights());
     assert_eq!(engine.repaint_cadence(0.0), AnimationCadence::Idle);
     assert_eq!(engine.halo_angle_deg(), 0.0);
 
-    // Live request arrives at t = 1.0s
-    let mut live_ok = sample_trace(
+    // 1. Routing phase arrives -> ActiveLive + Outbound ripple
+    let mut req = sample_inflight(
         "live_1",
-        now_ms + 1_000,
         "opencode",
         "zenmux",
-        200,
-        (1_100, Some(42), Some(140)),
+        "anthropic/claude-sonnet-4",
+        RequestPhase::Routing,
+        now_ms + 1_000,
+        now_ms + 1_000,
     );
-    engine.ingest_traces(&[live_ok.clone(), old.clone()], 1.0, now_ms + 1_000);
-    engine.advance(1.0);
+    engine.sync_inflight(std::slice::from_ref(&req), &empty_term, 1.0, now_ms + 1_000);
+    engine.advance(1.2);
     assert_eq!(engine.flights().len(), 1);
-    assert_eq!(engine.repaint_cadence(1.0), AnimationCadence::ActiveTransit);
-
-    // Phase 1 outbound (`Agent -> Hub`, 0..0.65s -> t = 1.40s)
-    engine.advance(1.40);
-    let f = &engine.flights()[0];
-    assert!(f.phase1_t(1.40).is_some());
-    assert!(f.is_outbound(1.40) && !f.is_returning(1.40));
-    assert_eq!(f.stage(1.40), FlightStage::Active);
-    assert!(engine.halo_angle_deg() > 0.0);
-    assert!(engine.agent_state("opencode", 1.40).active_intensity > 0.5);
-
-    // Phase 2 outbound (`Hub -> Provider`, 0.65..1.30s -> t = 1.95s) triggers Outbound ripple
-    engine.advance(1.95);
+    assert_eq!(engine.repaint_cadence(1.2), AnimationCadence::ActiveLive);
     assert!(
         engine
             .ripples()
             .iter()
             .any(|r| r.kind == RippleKind::Outbound)
     );
-    assert!(engine.flights()[0].phase2_t(1.95).is_some());
-    assert!(engine.provider_state("zenmux", 1.95).active_intensity > 0.5);
-    let (hub_out, _) = hub_charge_from_flights(engine.flights(), 1.95);
-    assert!(hub_out > 0.0);
+    assert!(engine.halo_angle_deg() > 0.0);
+    assert!(engine.flights()[0].routing_ingress_t(1.2).is_some());
 
-    // Provider dwell (`1.30..1.50s` -> t = 2.40s)
-    engine.advance(2.40);
-    assert!(engine.flights()[0].provider_dwell_t(2.40).is_some());
+    // 2. Transitions to Thinking -> violet breathing glow on Provider
+    req.phase = RequestPhase::Thinking;
+    req.phase_since_ms = now_ms + 2_000;
+    engine.sync_inflight(std::slice::from_ref(&req), &empty_term, 2.0, now_ms + 2_000);
+    engine.advance(2.5);
+    let prov_think = provider_state_from_flights(engine.flights(), "zenmux", 2.5);
+    assert!(prov_think.thinking_intensity > 0.4);
+    assert!(
+        prov_think
+            .phase_badge
+            .as_deref()
+            .is_some_and(|b| b.contains("思考中"))
+    );
 
-    // Phase 3 return (`1.50..2.15s` -> t = 2.80s)
-    engine.advance(2.80);
-    let f = &engine.flights()[0];
-    assert!(f.phase3_return_t(2.80).is_some());
-    assert!(f.is_returning(2.80));
+    // 3. Transitions to ToolCalling -> amber tool badge & bidirectional egress pulse
+    req.phase = RequestPhase::ToolCalling;
+    req.active_tool = Some("read_file".into());
+    req.phase_since_ms = now_ms + 4_000;
+    engine.sync_inflight(std::slice::from_ref(&req), &empty_term, 4.0, now_ms + 4_000);
+    engine.advance(4.2);
+    assert!(engine.flights()[0].tool_egress_t(4.2).is_some());
+    let prov_tool = provider_state_from_flights(engine.flights(), "zenmux", 4.2);
+    assert!(prov_tool.tool_intensity > 0.8);
+    assert_eq!(prov_tool.phase_badge.as_deref(), Some("调用 read_file"));
 
-    // Phase 4 return (`2.15..2.80s` -> t = 3.45s) triggers Return ripple
-    engine.advance(3.45);
+    // 4. Transitions to Answering -> Return ripple + return pulses + hub return charge
+    req.phase = RequestPhase::Answering;
+    req.active_tool = None;
+    req.output_tokens_est = Some(240);
+    req.phase_since_ms = now_ms + 5_000;
+    engine.sync_inflight(std::slice::from_ref(&req), &empty_term, 5.0, now_ms + 5_000);
+    engine.advance(5.2);
     assert!(
         engine
             .ripples()
             .iter()
             .any(|r| r.kind == RippleKind::Return)
     );
-    assert!(engine.flights()[0].phase4_return_t(3.45).is_some());
-    let flashes = socket_flashes_from_flights(engine.flights(), 3.45);
-    assert!(flashes.ingress_return > 0.0);
+    let (_, hub_ret) = hub_charge_from_flights(engine.flights(), 5.2);
+    assert!(hub_ret > 0.5);
+    let flashes = socket_flashes_from_flights(engine.flights(), 5.2);
+    assert!(flashes.ingress_return > 0.5);
 
-    // Round trip ends at 1.0 + 2.80 = 3.80s; enters exact 10-second retention (`3.80..13.80s`).
-    // At t = 5.80s (2s into retention -> 8s left): steady hold (opacity == 1.0, RetentionHold cadence).
-    engine.advance(5.80);
-    assert!(!engine.has_active_transit(5.80));
-    assert!(engine.has_live_activity(5.80));
-    assert_eq!(
-        engine.repaint_cadence(5.80),
-        AnimationCadence::RetentionHold
-    );
-    match engine.flights()[0].stage(5.80) {
-        FlightStage::Retained {
-            remaining_secs,
-            opacity,
-        } => {
-            assert!((remaining_secs - 8.0).abs() < 0.05);
-            assert!((opacity - 1.0).abs() < 1e-4);
-        }
-        other => panic!("expected steady Retained hold, got {other:?}"),
-    }
+    // 5. Request finishes (disappears from inflight) -> short 0.8s Exiting fade, then strict Idle!
+    engine.sync_inflight(&[], &empty_term, 6.0, now_ms + 6_000);
+    engine.advance(6.4);
+    assert!(!engine.has_live_flights());
+    assert_eq!(engine.flights().len(), 1);
+    let mid_op = engine.flights()[0].opacity(6.4);
+    assert!(mid_op > 0.05 && mid_op < 0.95);
+    assert!(matches!(
+        engine.repaint_cadence(6.4),
+        AnimationCadence::Exiting | AnimationCadence::ActiveLive
+    ));
 
-    // Streaming completion arrives at t = 6.50s with updated tokens/duration -> refreshes 10s retention clock!
-    live_ok.total_ms = 5_500;
-    live_ok.output_tokens = Some(520);
-    engine.ingest_traces(&[live_ok.clone(), old.clone()], 6.50, now_ms + 6_500);
-    engine.advance(6.50);
-    let refreshed_rem = engine.flights()[0]
-        .retention_remaining_secs(6.50)
-        .expect("refreshed retention");
-    assert!(
-        (refreshed_rem - FLOW_RETENTION_SECS).abs() < 0.05,
-        "streaming completion should reset retention to 10s, got {refreshed_rem}"
-    );
-
-    // At t = 15.0s (8.5s after 6.50s refresh -> 1.5s left): inside final 3s fade (RetentionFade cadence)
-    engine.advance(15.0);
-    assert_eq!(
-        engine.repaint_cadence(15.0),
-        AnimationCadence::RetentionFade
-    );
-    let fade_op = engine.flights()[0].retention_opacity(15.0);
-    assert!(fade_op > 0.05 && fade_op < 0.95);
-
-    // After full 10s (`6.50 + 10.0 = 16.50s`) expires cleanly to Idle with zero flights and stopped halo
-    engine.advance(16.60);
-    assert!(!engine.has_live_activity(16.60));
+    // After 0.8s exit + ripple expiry -> strictly empty and Idle (0% CPU)
+    engine.advance(7.0);
     assert!(engine.flights().is_empty());
-    assert_eq!(engine.repaint_cadence(16.60), AnimationCadence::Idle);
+    assert_eq!(engine.repaint_cadence(7.0), AnimationCadence::Idle);
     let rested_angle = engine.halo_angle_deg();
-    engine.advance(17.50);
+    engine.advance(8.0);
     assert_eq!(engine.halo_angle_deg(), rested_angle);
 }
 
 #[core::prelude::v1::test]
-fn cold_open_restores_recently_finished_trace_directly_into_retained_hold() {
+fn error_flight_emits_error_ripple_and_exits_in_800ms() {
     let now_ms = 1_760_000_100_000u64;
     let mut engine = FlowEngine::new();
-    // Finished 5.2 seconds ago -> should open calmly in Retained state with ~4.8s left
-    let finished_5s_ago = sample_trace(
-        "cold_retained",
-        now_ms - 6_200,
-        "codex",
-        "openai",
-        200,
-        (1_000, Some(200), Some(90)),
-    );
-    assert!(engine.ingest_traces(&[finished_5s_ago], 0.0, now_ms));
-    engine.advance(0.0);
-    assert_eq!(engine.flights().len(), 1);
-    assert!(!engine.has_active_transit(0.0));
-    assert_eq!(engine.repaint_cadence(0.0), AnimationCadence::RetentionHold);
-    let rem = engine.flights()[0]
-        .retention_remaining_secs(0.0)
-        .expect("retained remaining");
-    assert!((rem - 4.8).abs() < 0.1, "expected ~4.8s left, got {rem}");
-}
-
-#[core::prelude::v1::test]
-fn error_flight_bounces_and_holds_10s_in_error_state() {
-    let now_ms = 1_760_000_100_000u64;
-    let mut engine = FlowEngine::new();
-    engine.ingest_traces(&[], 0.0, now_ms);
-
-    let err = sample_trace(
+    let req = sample_inflight(
         "err_1",
-        now_ms + 1_000,
         "codex",
         "openai",
-        429,
-        (180, None, None),
+        "gpt-5",
+        RequestPhase::Routing,
+        now_ms + 1_000,
+        now_ms + 1_000,
     );
-    engine.ingest_traces(&[err], 1.0, now_ms + 1_000);
-    engine.advance(1.30);
-    assert!(engine.flights()[0].error_pulse_t(1.30).is_some());
+    engine.sync_inflight(&[req], &VecDeque::new(), 1.0, now_ms + 1_000);
+    engine.advance(1.2);
 
-    engine.advance(1.95);
+    let mut term = VecDeque::new();
+    term.push_back(("err_1".to_string(), true));
+    engine.sync_inflight(&[], &term, 1.5, now_ms + 1_500);
+    engine.advance(1.7);
     assert!(engine.ripples().iter().any(|r| r.kind == RippleKind::Error));
-    assert!(engine.flights()[0].error_return_t(1.95).is_some());
-    assert!(engine.agent_state("codex", 1.95).error_intensity > 0.7);
+    assert!(agent_state_from_flights(engine.flights(), "codex", 1.7).error_intensity > 0.2);
 
-    // Retained after error transit (`1.0 + 1.40 = 2.40s` -> until `12.40s`)
-    engine.advance(5.0);
-    assert!(engine.flights()[0].retention_remaining_secs(5.0).is_some());
-    assert!(engine.agent_state("codex", 5.0).error_intensity > 0.5);
-
-    engine.advance(12.6);
+    // After 0.8s fade + 1.1s error ripple window (`1.5 + 1.1 = 2.6s`) -> completely settled to Idle
+    engine.advance(2.7);
     assert!(engine.flights().is_empty());
-    assert_eq!(engine.repaint_cadence(12.6), AnimationCadence::Idle);
+    assert_eq!(engine.repaint_cadence(2.7), AnimationCadence::Idle);
 }
 
 #[core::prelude::v1::test]
-fn cpui_offscreen_flow_canvas_renders_standby_and_active_retained_flights() {
+fn cpui_offscreen_flow_canvas_renders_standby_and_live_phase_flights() {
     use cpui::{App, Context, Offscreen, Theme, Ui};
 
     use crate::tokens::{DARK, LIGHT};
@@ -609,32 +548,35 @@ fn cpui_offscreen_flow_canvas_renders_standby_and_active_retained_flights() {
     let standby_pixels = target.snapshot().pixels.clone();
     assert!(!standby_pixels.is_empty());
 
-    // 2. Active + 10s-retained + error flights on dark canvas produce distinct non-blank pixels
+    // 2. Live Thinking + ToolCalling + Answering flights on dark canvas produce distinct non-blank pixels
     let (mut live_active, _rx2) = LiveMatrix::new_for_test();
-    live_active.traces = vec![
-        sample_trace(
-            "off_ok_1",
-            now_ms.saturating_sub(1_200),
+    live_active.usage.inflight = vec![
+        sample_inflight(
+            "off_think_1",
             "claude",
             "zenmux",
-            200,
-            (820, Some(120), Some(160)),
+            "claude-sonnet-4",
+            RequestPhase::Thinking,
+            now_ms.saturating_sub(3_000),
+            now_ms.saturating_sub(2_000),
         ),
-        sample_trace(
-            "off_ret_2",
-            now_ms.saturating_sub(5_500),
+        sample_inflight(
+            "off_tool_2",
             "opencode",
             "anthropic",
-            200,
-            (900, Some(150), Some(210)),
+            "claude-opus-4",
+            RequestPhase::ToolCalling,
+            now_ms.saturating_sub(2_000),
+            now_ms.saturating_sub(800),
         ),
-        sample_trace(
-            "off_err_3",
-            now_ms.saturating_sub(350),
+        sample_inflight(
+            "off_ans_3",
             "codex",
             "openai",
-            429,
-            (180, None, None),
+            "gpt-5",
+            RequestPhase::Answering,
+            now_ms.saturating_sub(1_200),
+            now_ms.saturating_sub(400),
         ),
     ];
     let mut active_app = Harness {

@@ -19,8 +19,8 @@ use crate::sync::SKILL_MANIFEST;
 
 use super::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
-    AgentSkillRoot, ExternalSkillRoot, MAX_RETURNED_WARNINGS, err, external_skill_roots, io_err,
-    is_link_entry, normalize_skill_slug, read_bounded_file,
+    AgentSkillRoot, ExternalSkillRoot, MAX_RETURNED_WARNINGS, canonical_or_self, err,
+    external_skill_roots, io_err, is_link_entry, normalize_skill_slug, read_bounded_file,
 };
 
 pub(crate) struct CollectedExternalSkill {
@@ -77,7 +77,7 @@ fn collect_external_skill_dir(
         let meta = fs::metadata(&path)
             .map_err(|e| err(format!("读取 {} 元数据失败: {e}", path.display())))?;
         if meta.is_dir() {
-            let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let canon = canonical_or_self(&path);
             if !visited.insert(canon.clone()) {
                 continue;
             }
@@ -396,10 +396,6 @@ fn write_staged_skill_dir(
         let _ = zenpie_x::remove_dir_all_resilient(&backup_root);
     }
     Ok(())
-}
-
-fn canonical_or_self(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn strip_prefix_posix(path: &Path, base: &Path) -> Option<String> {

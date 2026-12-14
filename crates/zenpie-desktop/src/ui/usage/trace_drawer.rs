@@ -2,8 +2,9 @@
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::TraceHop;
+use zenpie_api::{TraceDetailDto, TraceHop};
 
+use super::context_card::{ContextCardInput, ContextCardState, render_context_card};
 use super::requests::{
     format_effort_label, format_protocol_name, format_trace_protocol, trace_cache_hit_pct,
     trace_output_tps, trace_status_kind,
@@ -22,6 +23,15 @@ use crate::ui::components::{
 pub(in crate::ui) struct TraceDrawerOutcome {
     pub(in crate::ui) close_clicked: bool,
     pub(in crate::ui) copy_request_id: Option<String>,
+    pub(in crate::ui) fetch_preview: Option<(String, Option<String>, Option<String>)>,
+}
+
+/// Optional plugin-backed detail & context breakdown inputs for [`render_trace_drawer`].
+pub(in crate::ui) struct TraceDrawerContext<'a> {
+    pub(in crate::ui) detail: Option<&'a TraceDetailDto>,
+    pub(in crate::ui) detail_loading: bool,
+    pub(in crate::ui) context_window: Option<u64>,
+    pub(in crate::ui) card_state: &'a mut ContextCardState,
 }
 
 fn format_stop_reason(reason: &str) -> String {
@@ -86,6 +96,7 @@ pub(in crate::ui) fn render_trace_drawer(
     p: &Palette,
     t: &TraceRow,
     hide_accounts: bool,
+    mut extra: Option<TraceDrawerContext<'_>>,
 ) -> TraceDrawerOutcome {
     let mut out = TraceDrawerOutcome::default();
     let st = trace_status_kind(t);
@@ -446,6 +457,39 @@ pub(in crate::ui) fn render_trace_drawer(
                         )
                         .tabular_nums(true);
                     });
+
+                    // Section 2b: 上下文窗口构成分析卡片（来自活跃 usage-recorder 插件）
+                    if let Some(ctx) = extra.as_mut() {
+                        ctx.card_state.reset_for_request(&t.request_id);
+                        if let Some(breakdown) = ctx
+                            .detail
+                            .and_then(|d| d.trace.as_ref())
+                            .and_then(|tr| tr.context_breakdown.as_ref())
+                            .filter(|b| b.tokens > 0 || !b.parts.is_empty())
+                        {
+                            let card_in = ContextCardInput {
+                                request_id: &t.request_id,
+                                breakdown,
+                                context_window: ctx.context_window,
+                                input_tokens: t.input_tokens,
+                                cache_read_tokens: t.cache_read_tokens,
+                                cache_write_tokens: t.cache_write_tokens,
+                            };
+                            let card_out = render_context_card(ui, p, &card_in, ctx.card_state);
+                            if card_out.fetch_preview.is_some() {
+                                out.fetch_preview = card_out.fetch_preview;
+                            }
+                        } else if ctx.detail_loading {
+                            tonal_section(ui, p).p(14.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    "正在加载上下文窗口构成与明细…",
+                                );
+                            });
+                        }
+                    }
 
                     // Section 3: 工具调用 (optional)
                     if has_tool_section {

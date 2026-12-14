@@ -650,6 +650,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             auth_pool: None,
             auth_headers: Vec::new(),
             source: None,
+            canonical_slug: None,
         },
         McpServerInfo {
             id: "context7".into(),
@@ -662,6 +663,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             auth_pool: None,
             auth_headers: Vec::new(),
             source: None,
+            canonical_slug: None,
         },
     ];
     let peers = vec![("corp-gpu".to_string(), "Corp GPU".to_string())];
@@ -676,6 +678,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             category: Some("media".into()),
             input_schema: None,
             annotations: None,
+            ..ReflectedToolInfo::default()
         },
         ReflectedToolInfo {
             tool_id: "tool:tools-media-gen::generate_video".into(),
@@ -687,6 +690,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             category: Some("media".into()),
             input_schema: None,
             annotations: None,
+            ..ReflectedToolInfo::default()
         },
         ReflectedToolInfo {
             tool_id: "tool:tools-web-search::web_search".into(),
@@ -698,6 +702,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             category: Some("search".into()),
             input_schema: None,
             annotations: None,
+            ..ReflectedToolInfo::default()
         },
         ReflectedToolInfo {
             tool_id: "tool:tools-web-search::fetch".into(),
@@ -709,6 +714,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             category: Some("search".into()),
             input_schema: None,
             annotations: None,
+            ..ReflectedToolInfo::default()
         },
     ];
 
@@ -798,6 +804,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             auth_pool: None,
             auth_headers: Vec::new(),
             source: None,
+            canonical_slug: None,
         })
         .collect();
     let clamped = build_agent_mcp_description("pi", "mcp-hub", &json!({}), &many_servers, &[], &[])

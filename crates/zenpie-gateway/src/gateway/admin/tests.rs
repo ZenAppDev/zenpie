@@ -120,11 +120,7 @@ fn adaptive_quota_pool_check_distinguishes_configured_regions() {
         pool: "minimax-cn".into(),
         auth: vec!["api_key".into()],
         quota_supported: Some(true),
-        quota_pool: None,
-        protocols: Vec::new(),
-        supports_custom_instances: None,
-        default_base_url: None,
-        extra_pools: Vec::new(),
+        ..Default::default()
     };
     let global = ProviderDescriptor {
         id: "minimax-global".into(),
@@ -132,11 +128,7 @@ fn adaptive_quota_pool_check_distinguishes_configured_regions() {
         pool: "minimax-global".into(),
         auth: vec!["api_key".into()],
         quota_supported: Some(true),
-        quota_pool: None,
-        protocols: Vec::new(),
-        supports_custom_instances: None,
-        default_base_url: None,
-        extra_pools: Vec::new(),
+        ..Default::default()
     };
     let zenmux = ProviderDescriptor {
         id: "zenmux-builder".into(),
@@ -145,10 +137,7 @@ fn adaptive_quota_pool_check_distinguishes_configured_regions() {
         auth: vec!["api_key".into()],
         quota_supported: Some(true),
         quota_pool: Some("zenmux-management".into()),
-        protocols: Vec::new(),
-        supports_custom_instances: None,
-        default_base_url: None,
-        extra_pools: Vec::new(),
+        ..Default::default()
     };
 
     assert!(provider_quota_pool_configured(
@@ -352,10 +341,7 @@ fn configured_quota_plan_and_retain_surface_dedicated_management_pool_v1_0_2() {
         auth: vec!["api_key".into()],
         quota_supported: Some(true),
         quota_pool: Some("zenmux-management".into()),
-        protocols: Vec::new(),
-        supports_custom_instances: None,
-        default_base_url: None,
-        extra_pools: Vec::new(),
+        ..Default::default()
     };
     let payg = ProviderDescriptor {
         id: "zenmux-payg".into(),
@@ -364,10 +350,7 @@ fn configured_quota_plan_and_retain_surface_dedicated_management_pool_v1_0_2() {
         auth: vec!["api_key".into()],
         quota_supported: Some(true),
         quota_pool: Some("zenmux-management".into()),
-        protocols: Vec::new(),
-        supports_custom_instances: None,
-        default_base_url: None,
-        extra_pools: Vec::new(),
+        ..Default::default()
     };
 
     // Builder has inference key but lacks management key -> actionable prompt!
@@ -452,11 +435,8 @@ fn canonical_quota_schema_parses_statuses_quota_pool_and_summary_fields() {
         pool: "zenmux-builder".into(),
         auth: vec!["api_key".into()],
         quota_supported: Some(true),
-        quota_pool: None,
-        protocols: Vec::new(),
         supports_custom_instances: Some(true),
-        default_base_url: None,
-        extra_pools: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(desc.supports_custom_instances, Some(true));
 

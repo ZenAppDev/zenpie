@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use serde_json::Value;
 
 use crate::bus::{ErrorCode, PluginError};
@@ -90,10 +91,11 @@ pub struct PersistedKeyHealth {
     pub consecutive_failures: u32,
 }
 
-/// 基于 [`zenpie_core::KeyPool`] 的注册表。
+/// 基于 [`zenpie_core::KeyPool`] 的注册表（脱敏明文表经 `ArcSwap` 无锁快照维护）。
 #[derive(Default)]
 pub struct HostKeyPools {
     pools: Mutex<BTreeMap<(String, String), Arc<PoolEntry>>>,
+    redact_secrets: ArcSwap<Vec<String>>,
     on_report: Mutex<Option<KeyPoolReportHook>>,
     on_change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -127,6 +129,18 @@ impl HostKeyPools {
         }
     }
 
+    fn refresh_redact_snapshot(&self, pools: &BTreeMap<(String, String), Arc<PoolEntry>>) {
+        let mut secrets: Vec<String> = pools
+            .values()
+            .flat_map(|entry| entry.secrets.values())
+            .filter(|s| s.len() >= 4)
+            .cloned()
+            .collect();
+        secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        secrets.dedup();
+        self.redact_secrets.store(Arc::new(secrets));
+    }
+
     /// 为插件登记一个池。`keys` 为 `(配置, 明文)`，配置里的 `KeyId` 作为对外 `key-id`。
     pub fn insert(
         &self,
@@ -146,22 +160,24 @@ impl HostKeyPools {
             secrets,
             last_leased: Mutex::new(None),
         };
-        self.pools
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                (plugin_id.to_string(), pool_id.to_string()),
-                Arc::new(entry),
-            );
+        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        pools.insert(
+            (plugin_id.to_string(), pool_id.to_string()),
+            Arc::new(entry),
+        );
+        self.refresh_redact_snapshot(&pools);
     }
 
     /// 移除一个 KeyPool（立即释放内存中的明文缓存），返回该池是否存在。
     pub fn remove(&self, plugin_id: &str, pool_id: &str) -> bool {
-        self.pools
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let removed = pools
             .remove(&(plugin_id.to_string(), pool_id.to_string()))
-            .is_some()
+            .is_some();
+        if removed {
+            self.refresh_redact_snapshot(&pools);
+        }
+        removed
     }
 
     /// 仅保留满足条件的池，用于配置变更后清理已删除池的内存明文。
@@ -169,10 +185,12 @@ impl HostKeyPools {
     where
         F: FnMut(&str, &str) -> bool,
     {
-        self.pools
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(plugin_id, pool_id), _| keep(plugin_id, pool_id));
+        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = pools.len();
+        pools.retain(|(plugin_id, pool_id), _| keep(plugin_id, pool_id));
+        if pools.len() != before {
+            self.refresh_redact_snapshot(&pools);
+        }
     }
 
     /// 将指定 Key 的运行态健康状态重置为健康（例如凭据轮换后清除 `invalid`/`cooldown`）。
@@ -365,13 +383,14 @@ impl KeyPoolRegistry for HostKeyPools {
     }
 
     fn redact(&self, text: &str) -> String {
-        let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let secrets = self.redact_secrets.load();
+        if secrets.is_empty() {
+            return text.to_string();
+        }
         let mut out = text.to_string();
-        for entry in pools.values() {
-            for secret in entry.secrets.values() {
-                if secret.len() >= 4 && out.contains(secret.as_str()) {
-                    out = out.replace(secret.as_str(), "••••");
-                }
+        for secret in secrets.iter() {
+            if out.contains(secret.as_str()) {
+                out = out.replace(secret.as_str(), "••••");
             }
         }
         out

@@ -74,6 +74,16 @@ fn capabilities(_: Value) -> Option<Value> {
         "schema_version": 1,
         "protocols": PROTOCOLS,
         "pairs": pairs,
+        "endpoints": [
+            {
+                "id": "systemone",
+                "method": "POST",
+                "path": "/v1/systemone",
+                "error_style": "openai",
+                "is_passthrough": true,
+                "aliases": ["jev", "decisions"]
+            }
+        ],
         "supports_strict": true,
     })))
 }
@@ -156,6 +166,12 @@ fn translate_response(args: Value) -> Option<Value> {
         panic!("protocol fixture trap before response headers");
     }
     let ctx = &args["ctx"];
+    let op = str_of(ctx, "op").trim();
+    if !op.is_empty() && op != "translate" {
+        return result(Err(PluginError::unsupported(format!(
+            "fixture: unsupported protocol response op `{op}`"
+        ))));
+    }
     let resp = &args["resp"];
     let from = norm_proto(str_of(ctx, "from_protocol"));
     let to = norm_proto(str_of(ctx, "to_protocol"));

@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use crate::dirs::Dirs;
 
 use super::detect::{ProxyEndpoints, parse_macos_scutil_proxy, parse_windows_internet_settings};
@@ -12,15 +10,19 @@ fn network_config_load_save_roundtrip_and_0600_on_unix() {
     dirs.ensure().expect("ensure");
 
     let initial = load_network_config(&dirs).expect("default load");
-    assert_eq!(initial.mode, ProxyMode::System);
+    assert_eq!(initial.default_target, ProxyTarget::System);
     assert!(load_network_config_if_exists(&dirs).expect("opt").is_none());
 
     let cfg = NetworkConfig {
-        mode: ProxyMode::Custom,
-        http_proxy: Some(" http://127.0.0.1:7897 ".into()),
-        https_proxy: Some("http://user:secret@127.0.0.1:7897".into()),
-        all_proxy: Some("   ".into()),
+        default_target: ProxyTarget::Profile("local".into()),
+        proxies: vec![ProxyProfile {
+            id: " local ".into(),
+            name: " Local Proxy ".into(),
+            url: " http://user:secret@127.0.0.1:7897 ".into(),
+            no_proxy: Some("   ".into()),
+        }],
         no_proxy: "localhost, 127.0.0.1, .local".into(),
+        ..NetworkConfig::default()
     };
     save_network_config(&dirs, &cfg).expect("save");
     let path = dirs.network_config_path();
@@ -34,19 +36,23 @@ fn network_config_load_save_roundtrip_and_0600_on_unix() {
     }
 
     let loaded = load_network_config(&dirs).expect("reload");
-    assert_eq!(loaded.mode, ProxyMode::Custom);
-    assert_eq!(loaded.http_proxy.as_deref(), Some("http://127.0.0.1:7897"));
-    assert_eq!(
-        loaded.https_proxy.as_deref(),
-        Some("http://user:secret@127.0.0.1:7897")
-    );
-    assert_eq!(loaded.all_proxy, None);
+    assert_eq!(loaded.default_target, ProxyTarget::Profile("local".into()));
+    assert_eq!(loaded.proxies.len(), 1);
+    assert_eq!(loaded.proxies[0].id, "local");
+    assert_eq!(loaded.proxies[0].name, "Local Proxy");
+    assert_eq!(loaded.proxies[0].url, "http://user:secret@127.0.0.1:7897");
+    assert_eq!(loaded.proxies[0].no_proxy, None);
     assert_eq!(loaded.no_proxy, "localhost, 127.0.0.1, .local");
     assert!(load_network_config_if_exists(&dirs).expect("opt").is_some());
 
     let bad = NetworkConfig {
-        mode: ProxyMode::Custom,
-        all_proxy: Some("::not a url::".into()),
+        default_target: ProxyTarget::Profile("bad".into()),
+        proxies: vec![ProxyProfile {
+            id: "bad".into(),
+            name: "Bad".into(),
+            url: "::not a url::".into(),
+            no_proxy: None,
+        }],
         ..NetworkConfig::default()
     };
     assert!(save_network_config(&dirs, &bad).is_err());
@@ -151,11 +157,15 @@ fn precedence_direct_over_custom_over_system_and_no_proxy_rules() {
     );
 
     let direct_cfg = NetworkConfig {
-        mode: ProxyMode::Direct,
-        http_proxy: Some("http://custom:8080".into()),
-        https_proxy: None,
-        all_proxy: Some("socks5h://127.0.0.1:1080".into()),
+        default_target: ProxyTarget::Direct,
+        proxies: vec![ProxyProfile {
+            id: "socks".into(),
+            name: "Socks".into(),
+            url: "socks5h://127.0.0.1:1080".into(),
+            no_proxy: None,
+        }],
         no_proxy: "localhost".into(),
+        ..NetworkConfig::default()
     };
     let r_direct =
         resolve_proxy_with_sources(&direct_cfg, Some("http://legacy:9000"), &env, Some(&os));
@@ -164,22 +174,26 @@ fn precedence_direct_over_custom_over_system_and_no_proxy_rules() {
     assert_eq!(r_direct.source, "direct");
 
     let custom_cfg = NetworkConfig {
-        mode: ProxyMode::Custom,
-        http_proxy: Some("http://custom-http:8080".into()),
-        https_proxy: Some("http://user:pw@custom-https:8443".into()),
-        all_proxy: None,
-        no_proxy: "localhost;*.corp.local;10.*".into(),
+        default_target: ProxyTarget::Profile("corp".into()),
+        proxies: vec![ProxyProfile {
+            id: "corp".into(),
+            name: "Corp".into(),
+            url: "http://user:pw@custom-https:8443".into(),
+            no_proxy: Some("localhost;*.corp.local".into()),
+        }],
+        no_proxy: "10.*".into(),
+        ..NetworkConfig::default()
     };
     let r_custom =
         resolve_proxy_with_sources(&custom_cfg, Some("http://legacy:9000"), &env, Some(&os));
     assert_eq!(r_custom.mode, ProxyMode::Custom);
-    assert_eq!(r_custom.source, "custom");
-    assert_eq!(r_custom.http.as_deref(), Some("http://custom-http:8080"));
+    assert_eq!(r_custom.source, "profile:corp");
+    assert_eq!(r_custom.http, None);
+    assert_eq!(r_custom.https, None);
     assert_eq!(
-        r_custom.https.as_deref(),
+        r_custom.all.as_deref(),
         Some("http://user:pw@custom-https:8443")
     );
-    assert_eq!(r_custom.all, None);
     assert_eq!(
         r_custom.no_proxy.as_deref(),
         Some("localhost,.corp.local,10.0.0.0/8")
@@ -189,7 +203,7 @@ fn precedence_direct_over_custom_over_system_and_no_proxy_rules() {
     assert!(summary.contains("user:***@custom-https:8443"));
 
     let sys_cfg = NetworkConfig {
-        mode: ProxyMode::System,
+        default_target: ProxyTarget::System,
         no_proxy: ".extra.local".into(),
         ..NetworkConfig::default()
     };
@@ -214,68 +228,6 @@ fn precedence_direct_over_custom_over_system_and_no_proxy_rules() {
     assert!(!r_none.has_proxy());
 }
 
-#[test]
-fn git_cmd_proxy_env_injection_and_direct_clearing() {
-    let mut cmd = Command::new("git");
-    let resolved = ResolvedProxy {
-        mode: ProxyMode::Custom,
-        source: "custom".into(),
-        http: Some("http://127.0.0.1:7897".into()),
-        https: None,
-        all: Some("socks5h://127.0.0.1:1080".into()),
-        no_proxy: Some("localhost,127.0.0.1".into()),
-    };
-    apply_proxy_to_git_cmd(&mut cmd, &resolved);
-    let envs: std::collections::BTreeMap<String, Option<String>> = cmd
-        .get_envs()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.map(|s| s.to_string_lossy().into_owned()),
-            )
-        })
-        .collect();
-    assert_eq!(
-        envs.get("HTTP_PROXY").and_then(|v| v.as_deref()),
-        Some("http://127.0.0.1:7897")
-    );
-    assert_eq!(
-        envs.get("HTTPS_PROXY").and_then(|v| v.as_deref()),
-        Some("socks5h://127.0.0.1:1080")
-    );
-    assert_eq!(
-        envs.get("ALL_PROXY").and_then(|v| v.as_deref()),
-        Some("socks5h://127.0.0.1:1080")
-    );
-    assert_eq!(
-        envs.get("NO_PROXY").and_then(|v| v.as_deref()),
-        Some("localhost,127.0.0.1")
-    );
-
-    let mut direct_cmd = Command::new("git");
-    apply_proxy_to_git_cmd(&mut direct_cmd, &ResolvedProxy::direct());
-    for key in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        assert!(
-            direct_cmd.get_envs().any(|(k, v)| {
-                let matched = if cfg!(windows) {
-                    k.to_string_lossy().eq_ignore_ascii_case(key)
-                } else {
-                    k == key
-                };
-                matched && v.is_none()
-            }),
-            "Direct 模式必须显式移除 {key}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn test_proxy_connectivity_against_local_http_server() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -294,7 +246,7 @@ async fn test_proxy_connectivity_against_local_http_server() {
     });
 
     let cfg = NetworkConfig {
-        mode: ProxyMode::Direct,
+        default_target: ProxyTarget::Direct,
         ..NetworkConfig::default()
     };
     let res = test_proxy_connectivity(&cfg, &format!("http://{addr}/ping"))
@@ -336,18 +288,22 @@ async fn test_proxy_connectivity_covers_proxy_pass_407_502_custom_mismatch_and_d
 
     let proxy_200 = spawn_one_shot_http("HTTP/1.1 200 OK").await;
     let ok_cfg = NetworkConfig {
-        mode: ProxyMode::Custom,
-        http_proxy: Some(format!("http://alice:topsecret@{proxy_200}")),
-        https_proxy: Some("http://127.0.0.1:9".into()),
-        all_proxy: None,
+        default_target: ProxyTarget::Profile("main".into()),
+        proxies: vec![ProxyProfile {
+            id: "main".into(),
+            name: "Main".into(),
+            url: format!("http://alice:topsecret@{proxy_200}"),
+            no_proxy: None,
+        }],
         no_proxy: "localhost,127.0.0.1".into(),
+        ..NetworkConfig::default()
     };
     let ok_res = test_proxy_connectivity(&ok_cfg, "http://probe.example.test/health")
         .await
         .expect("200 via mock proxy must pass");
     assert_eq!(ok_res.status, 200);
     assert_eq!(ok_res.mode, ProxyMode::Custom);
-    assert_eq!(ok_res.source, "custom");
+    assert_eq!(ok_res.source, "profile:main");
     assert_eq!(
         ok_res.effective_proxy,
         Some(format!("http://alice:***@{proxy_200}"))
@@ -355,8 +311,13 @@ async fn test_proxy_connectivity_covers_proxy_pass_407_502_custom_mismatch_and_d
 
     let proxy_407 = spawn_one_shot_http("HTTP/1.1 407 Proxy Authentication Required").await;
     let cfg_407 = NetworkConfig {
-        mode: ProxyMode::Custom,
-        http_proxy: Some(format!("http://{proxy_407}")),
+        default_target: ProxyTarget::Profile("auth".into()),
+        proxies: vec![ProxyProfile {
+            id: "auth".into(),
+            name: "Auth".into(),
+            url: format!("http://{proxy_407}"),
+            no_proxy: None,
+        }],
         ..NetworkConfig::default()
     };
     let err_407 = test_proxy_connectivity(&cfg_407, "http://probe.example.test/auth")
@@ -366,8 +327,13 @@ async fn test_proxy_connectivity_covers_proxy_pass_407_502_custom_mismatch_and_d
 
     let proxy_502 = spawn_one_shot_http("HTTP/1.1 502 Bad Gateway").await;
     let cfg_502 = NetworkConfig {
-        mode: ProxyMode::Custom,
-        http_proxy: Some(format!("http://{proxy_502}")),
+        default_target: ProxyTarget::Profile("badgw".into()),
+        proxies: vec![ProxyProfile {
+            id: "badgw".into(),
+            name: "BadGw".into(),
+            url: format!("http://{proxy_502}"),
+            no_proxy: None,
+        }],
         ..NetworkConfig::default()
     };
     let err_502 = test_proxy_connectivity(&cfg_502, "http://probe.example.test/badgw")
@@ -375,38 +341,14 @@ async fn test_proxy_connectivity_covers_proxy_pass_407_502_custom_mismatch_and_d
         .expect_err("HTTP 502 must fail");
     assert!(err_502.contains("502"), "unexpected 502 msg: {err_502}");
 
-    let empty_custom = NetworkConfig {
-        mode: ProxyMode::Custom,
-        ..NetworkConfig::default()
-    };
-    let err_empty = test_proxy_connectivity(&empty_custom, "https://api.github.com")
-        .await
-        .expect_err("empty Custom must fail");
-    assert!(
-        err_empty.contains("未填写任何代理地址"),
-        "unexpected empty msg: {err_empty}"
-    );
-
-    let http_only_custom = NetworkConfig {
-        mode: ProxyMode::Custom,
-        http_proxy: Some(format!("http://{proxy_200}")),
-        https_proxy: None,
-        all_proxy: None,
-        no_proxy: String::new(),
-    };
-    let err_scheme = test_proxy_connectivity(&http_only_custom, "https://api.github.com")
-        .await
-        .expect_err("http_proxy-only against https:// must fail");
-    assert!(
-        err_scheme.contains("http_proxy")
-            && err_scheme.contains("https_proxy")
-            && err_scheme.contains("all_proxy"),
-        "unexpected scheme mismatch msg: {err_scheme}"
-    );
-
     let bypass_custom = NetworkConfig {
-        mode: ProxyMode::Custom,
-        http_proxy: Some(format!("http://{proxy_200}")),
+        default_target: ProxyTarget::Profile("bypass".into()),
+        proxies: vec![ProxyProfile {
+            id: "bypass".into(),
+            name: "Bypass".into(),
+            url: format!("http://{proxy_200}"),
+            no_proxy: None,
+        }],
         no_proxy: "localhost,127.0.0.1,.internal.test".into(),
         ..NetworkConfig::default()
     };
@@ -424,8 +366,13 @@ async fn test_proxy_connectivity_covers_proxy_pass_407_502_custom_mismatch_and_d
     let dead_addr = closed_listener.local_addr().expect("dead addr");
     drop(closed_listener);
     let dead_cfg = NetworkConfig {
-        mode: ProxyMode::Custom,
-        all_proxy: Some(format!("http://{dead_addr}")),
+        default_target: ProxyTarget::Profile("dead".into()),
+        proxies: vec![ProxyProfile {
+            id: "dead".into(),
+            name: "Dead".into(),
+            url: format!("http://{dead_addr}"),
+            no_proxy: None,
+        }],
         ..NetworkConfig::default()
     };
     let err_dead = test_proxy_connectivity(&dead_cfg, "http://probe.example.test/dead")
@@ -437,10 +384,7 @@ async fn test_proxy_connectivity_covers_proxy_pass_407_502_custom_mismatch_and_d
     );
 
     let fallback_proxy = spawn_one_shot_http("HTTP/1.1 200 OK").await;
-    let sys_cfg = NetworkConfig {
-        mode: ProxyMode::System,
-        ..NetworkConfig::default()
-    };
+    let sys_cfg = NetworkConfig::default();
     let fb_res = test_proxy_connectivity_with_fallback(
         &sys_cfg,
         Some(&format!("http://bob:pw123@{fallback_proxy}")),
@@ -454,4 +398,264 @@ async fn test_proxy_connectivity_covers_proxy_pass_407_502_custom_mismatch_and_d
         fb_res.effective_proxy,
         Some(format!("http://bob:***@{fallback_proxy}"))
     );
+}
+
+#[test]
+fn multi_proxy_table_toml_roundtrip_validation_and_scope_precedence() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(tmp.path());
+    dirs.ensure().expect("ensure");
+
+    let cfg = NetworkConfig {
+        no_proxy: DEFAULT_NO_PROXY.into(),
+        default_target: ProxyTarget::Profile("corp".into()),
+        proxies: vec![
+            ProxyProfile {
+                id: "corp".into(),
+                name: "Company Gateway".into(),
+                url: "http://corp-user:secret1@10.0.0.10:8080".into(),
+                no_proxy: Some(".corp.internal".into()),
+            },
+            ProxyProfile {
+                id: "us-edge".into(),
+                name: "Overseas SOCKS5".into(),
+                url: "socks5h://edge:secret2@127.0.0.1:7898".into(),
+                no_proxy: None,
+            },
+        ],
+        scopes: NetworkScopeRoutes {
+            ota_update: ProxyTarget::Profile("us-edge".into()),
+            git_sync: ProxyTarget::Direct,
+            plugin_registry: ProxyTarget::Profile("us-edge".into()),
+            mcp_and_tools: ProxyTarget::Inherit,
+        },
+        provider_routes: BTreeMap::from([
+            (
+                "provider-std/openai".into(),
+                ProxyTarget::Profile("us-edge".into()),
+            ),
+            ("provider-std".into(), ProxyTarget::Direct),
+            ("ollama".into(), ProxyTarget::Direct),
+        ]),
+        agent_routes: BTreeMap::from([("claude-code".into(), ProxyTarget::Direct)]),
+        plugin_routes: BTreeMap::from([(
+            "tools-git-sync".into(),
+            ProxyTarget::Profile("us-edge".into()),
+        )]),
+    };
+
+    save_network_config(&dirs, &cfg).expect("save multi-proxy network.toml");
+    let loaded = load_network_config(&dirs).expect("reload multi-proxy network.toml");
+    assert_eq!(loaded, cfg.normalized());
+
+    // Precedence: Inference (agent > plugin/provider > plugin > provider > default_target)
+    let r_agent = loaded.resolve_for_scope(ProxyScope::Inference {
+        agent_id: Some("claude-code"),
+        plugin_id: "provider-std",
+        provider_id: Some("openai"),
+    });
+    assert!(r_agent.is_direct());
+    assert_eq!(r_agent.source, "direct");
+
+    let r_composite = loaded.resolve_for_scope(ProxyScope::Inference {
+        agent_id: Some("codex"),
+        plugin_id: "provider-std",
+        provider_id: Some("openai"),
+    });
+    assert_eq!(r_composite.source, "profile:us-edge");
+    assert_eq!(
+        r_composite.all.as_deref(),
+        Some("socks5h://edge:secret2@127.0.0.1:7898")
+    );
+    let summary = r_composite.summary_redacted().expect("redacted summary");
+    assert!(!summary.contains("secret2"));
+    assert!(summary.contains("edge:***@127.0.0.1:7898"));
+
+    let r_plugin = loaded.resolve_for_scope(ProxyScope::Inference {
+        agent_id: None,
+        plugin_id: "provider-std",
+        provider_id: Some("anthropic"),
+    });
+    assert!(r_plugin.is_direct());
+
+    let r_provider_only = loaded.resolve_for_scope(ProxyScope::Inference {
+        agent_id: None,
+        plugin_id: "provider-custom",
+        provider_id: Some("ollama"),
+    });
+    assert!(r_provider_only.is_direct());
+
+    let r_default = loaded.resolve_for_scope(ProxyScope::Inference {
+        agent_id: None,
+        plugin_id: "provider-deepseek",
+        provider_id: Some("deepseek"),
+    });
+    assert_eq!(r_default.source, "profile:corp");
+    assert!(
+        r_default
+            .no_proxy
+            .as_deref()
+            .is_some_and(|np| np.contains(".corp.internal") && np.contains("127.0.0.1"))
+    );
+
+    // Scopes: GitSync (plugin_routes > scopes.git_sync), OTA, PluginRegistry, McpAndTools
+    let r_sync_override = loaded.resolve_for_scope(ProxyScope::GitSync {
+        plugin_id: Some("tools-git-sync"),
+    });
+    assert_eq!(r_sync_override.source, "profile:us-edge");
+
+    let r_sync_scope = loaded.resolve_for_scope(ProxyScope::GitSync {
+        plugin_id: Some("other-sync"),
+    });
+    assert!(r_sync_scope.is_direct());
+
+    let r_ota = loaded.resolve_for_scope(ProxyScope::OtaUpdate);
+    assert_eq!(r_ota.source, "profile:us-edge");
+
+    let r_reg = loaded.resolve_for_scope(ProxyScope::PluginRegistry);
+    assert_eq!(r_reg.source, "profile:us-edge");
+
+    let r_mcp = loaded.resolve_for_scope(ProxyScope::McpAndTools {
+        plugin_id: Some("mcp-hub"),
+    });
+    assert_eq!(r_mcp.source, "profile:corp");
+
+    // Validation errors: duplicate id, invalid id, dangling profile ref
+    let dup = NetworkConfig {
+        proxies: vec![
+            ProxyProfile {
+                id: "dup".into(),
+                name: "A".into(),
+                url: "http://127.0.0.1:7897".into(),
+                no_proxy: None,
+            },
+            ProxyProfile {
+                id: "dup".into(),
+                name: "B".into(),
+                url: "http://127.0.0.1:7898".into(),
+                no_proxy: None,
+            },
+        ],
+        ..NetworkConfig::default()
+    };
+    assert!(dup.validate().is_err());
+
+    let bad_id = NetworkConfig {
+        proxies: vec![ProxyProfile {
+            id: "bad:id".into(),
+            name: "Bad".into(),
+            url: "http://127.0.0.1:7897".into(),
+            no_proxy: None,
+        }],
+        ..NetworkConfig::default()
+    };
+    assert!(bad_id.validate().is_err());
+
+    let dangling = NetworkConfig {
+        scopes: NetworkScopeRoutes {
+            ota_update: ProxyTarget::Profile("missing".into()),
+            ..NetworkScopeRoutes::default()
+        },
+        ..NetworkConfig::default()
+    };
+    assert!(dangling.validate().is_err());
+}
+
+#[tokio::test]
+async fn test_proxy_target_connectivity_supports_profile_and_ad_hoc_url() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn spawn_ok_proxy() -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+        addr
+    }
+
+    let p1 = spawn_ok_proxy().await;
+    let p2 = spawn_ok_proxy().await;
+    let cfg = NetworkConfig {
+        proxies: vec![ProxyProfile {
+            id: "office".into(),
+            name: "Office".into(),
+            url: format!("http://u:pw@{p1}"),
+            no_proxy: None,
+        }],
+        ..NetworkConfig::default()
+    };
+
+    let res_profile = test_proxy_target_connectivity(
+        &cfg,
+        Some(&ProxyTarget::Profile("office".into())),
+        None,
+        "http://probe.example.test/ok",
+    )
+    .await
+    .expect("profile target passes");
+    assert_eq!(res_profile.status, 200);
+    assert_eq!(res_profile.source, "profile:office");
+    assert_eq!(
+        res_profile.effective_proxy,
+        Some(format!("http://u:***@{p1}"))
+    );
+
+    let res_adhoc = test_proxy_target_connectivity(
+        &cfg,
+        None,
+        Some(&format!("http://{p2}")),
+        "http://probe.example.test/adhoc",
+    )
+    .await
+    .expect("ad-hoc proxy passes");
+    assert_eq!(res_adhoc.status, 200);
+    assert_eq!(res_adhoc.source, "custom");
+
+    let missing_err = test_proxy_target_connectivity(
+        &cfg,
+        Some(&ProxyTarget::Profile("ghost".into())),
+        None,
+        "http://probe.example.test/ghost",
+    )
+    .await
+    .expect_err("missing profile must fail");
+    assert!(missing_err.contains("ghost"));
+}
+
+#[test]
+fn default_no_proxy_protects_loopback_while_honoring_explicit_empty() {
+    let fresh = NetworkConfig::default();
+    assert_eq!(fresh.no_proxy, DEFAULT_NO_PROXY);
+
+    let from_empty_toml: NetworkConfig =
+        toml_edit::de::from_str("").expect("parse empty network.toml");
+    assert_eq!(from_empty_toml.no_proxy, DEFAULT_NO_PROXY);
+
+    let with_profile = NetworkConfig {
+        default_target: ProxyTarget::Profile("corp".into()),
+        proxies: vec![ProxyProfile {
+            id: "corp".into(),
+            name: "Corp".into(),
+            url: "http://proxy.corp.local:8080".into(),
+            no_proxy: None,
+        }],
+        ..NetworkConfig::default()
+    };
+    let resolved = with_profile.resolve_for_scope(ProxyScope::PluginRegistry);
+    assert_eq!(resolved.no_proxy.as_deref(), Some(DEFAULT_NO_PROXY));
+
+    let explicit_empty: NetworkConfig =
+        toml_edit::de::from_str("no_proxy = \"\"\n").expect("parse explicit empty no_proxy");
+    assert!(explicit_empty.no_proxy.is_empty());
 }

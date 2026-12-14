@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（14 条）
+## ADR（15 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -20,6 +20,7 @@
 - [ADR-0023](adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) Pluginize gateway routing and protocol codecs with dynamic table · 重查：local stdio MCP subprocess pool requires new host RPC primitives, ABI 2.0 splits protocol control ops into dedicated WIT exports, or Windows adopts MSI/MSIX signing
 - [ADR-0024](adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md) Pluginize gateway catalog, telemetry, mcp, and sync planning · 重查：ABI 2.0 moves catalog, telemetry, or sync merge into dedicated WIT exports, or models.dev / upstream provider schemas require host-side native parsing
 - [ADR-0025](adr/0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md) Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · 重查：GitHub Git Data API cannot carry the needed sync semantics, or the plugin sandbox gains unrestricted outbound network access
+- [ADR-0026](adr/0026-pluginize-usage-recording-and-live-flow-phases.md) Pluginize usage recording and replace host trace ring with live InFlight phases · 重查：ABI 2.0 introduces dedicated usage-query WIT exports, or real-time phase tracking exceeds 150ms SSE budget under high concurrency
 
 ## 按代码位置
 
@@ -39,6 +40,7 @@
   - `skills_discovery.rs`：ADR-0023
   - `skills_external.rs`：ADR-0024
   - `skills_library.rs`：ADR-0023
+- `crates/zenpie-api/src/usage.rs`：ADR-0026
 - `crates/zenpie-core/src/`
   - `config.rs`：ADR-0023
   - `router.rs`：ADR-0023
@@ -61,15 +63,18 @@
   - `routing.rs`：ADR-0024
   - `state.rs`：ADR-0024
   - `sync.rs`：ADR-0022
+  - `trace.rs`：ADR-0026
 - `crates/zenpie-gateway/src/gateway/discovery/stage.rs`：ADR-0023
 - `crates/zenpie-gateway/src/gateway/inference/`
   - `mcp.rs`：ADR-0024
   - `reasoning.rs`：ADR-0023
   - `telemetry.rs`：ADR-0024
   - `web_search.rs`：ADR-0023
+- `crates/zenpie-gateway/src/gateway/inference/telemetry/stream.rs`：ADR-0026
+- `crates/zenpie-gateway/src/gateway/pipeline/usage_plugin.rs`：ADR-0026
 - `crates/zenpie-gateway/src/gateway/protocol/`
   - `table.rs`：ADR-0023
-  - `telemetry_spec.rs`：ADR-0024
+  - `telemetry_spec.rs`：ADR-0024、ADR-0026
 - `crates/zenpie-gateway/src/gateway/provider_models/catalog_plugin.rs`：ADR-0024
 - `crates/zenpie-gateway/src/gateway/sync/`
   - `**`：ADR-0025
@@ -96,7 +101,7 @@
   - `07-mcp-hub.md`：ADR-0023、ADR-0024
   - `08-skills-hub.md`：ADR-0023、ADR-0024
   - `09-persistence-and-caching.md`：ADR-0023、ADR-0024、ADR-0025
-  - `10-middleware-and-observer.md`：ADR-0017、ADR-0024
+  - `10-middleware-and-observer.md`：ADR-0017、ADR-0024、ADR-0026
   - `11-cross-device-sync.md`：ADR-0022、ADR-0024、ADR-0025
   - `12-protocol-translation.md`：ADR-0010、ADR-0023、ADR-0024
 - `scripts/release/`

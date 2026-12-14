@@ -173,7 +173,7 @@ fn protocol_constants_and_normalization_aliases() {
     );
     assert_eq!(
         PASSTHROUGH_PROTOCOLS,
-        &["embeddings", "rerank", "systemone", "images", "videos"]
+        &["embeddings", "rerank", "images", "videos"]
     );
     assert_eq!(
         STANDARD_PROTOCOLS,
@@ -184,7 +184,6 @@ fn protocol_constants_and_normalization_aliases() {
             "gemini",
             "embeddings",
             "rerank",
-            "systemone",
             "images",
             "videos",
         ]
@@ -211,12 +210,12 @@ fn protocol_constants_and_normalization_aliases() {
         assert!(is_chat_protocol(alias));
         assert!(!is_passthrough_only_protocol(alias));
     }
-    for alias in ["anthropic", "claude", " Claude "] {
+    for alias in ["anthropic", "messages", " Messages "] {
         assert_eq!(normalize_protocol(alias), "anthropic");
         assert!(is_chat_protocol(alias));
         assert!(!is_passthrough_only_protocol(alias));
     }
-    for alias in ["gemini", "google", " GOOGLE "] {
+    for alias in ["gemini", " GEMINI "] {
         assert_eq!(normalize_protocol(alias), "gemini");
         assert!(is_chat_protocol(alias));
         assert!(!is_passthrough_only_protocol(alias));
@@ -232,27 +231,8 @@ fn protocol_constants_and_normalization_aliases() {
         assert!(is_passthrough_only_protocol(alias));
         assert!(!is_chat_protocol(alias));
     }
-    for alias in [
-        "rerank",
-        "reranking",
-        "openai_rerank",
-        "cohere_rerank",
-        " Cohere_Rerank ",
-    ] {
+    for alias in ["rerank", "reranking", "openai_rerank", " OpenAI_Rerank "] {
         assert_eq!(normalize_protocol(alias), "rerank");
-        assert!(is_passthrough_only_protocol(alias));
-        assert!(!is_chat_protocol(alias));
-    }
-    for alias in [
-        "systemone",
-        "system_one",
-        "system-one",
-        "decisions",
-        "decision",
-        "jev",
-        " JEV ",
-    ] {
-        assert_eq!(normalize_protocol(alias), "systemone");
         assert!(is_passthrough_only_protocol(alias));
         assert!(!is_chat_protocol(alias));
     }
@@ -311,7 +291,7 @@ fn effective_protocols_provider_vs_peer_defaults() {
         .map(|s| (*s).to_string())
         .collect();
     assert_eq!(untagged_peer.effective_protocols(), expected_standard);
-    assert_eq!(untagged_peer.effective_protocols().len(), 9);
+    assert_eq!(untagged_peer.effective_protocols().len(), 8);
 
     let explicit_peer = RouteCandidateConfig {
         target: Some("peer".into()),
@@ -341,7 +321,7 @@ fn route_group_native_protocols_aggregates_standard_order() {
                 ..Default::default()
             },
             RouteCandidateConfig {
-                protocols: vec!["openai-embeddings".into(), "cohere_rerank".into()],
+                protocols: vec!["openai-embeddings".into(), "reranking".into()],
                 ..Default::default()
             },
         ],

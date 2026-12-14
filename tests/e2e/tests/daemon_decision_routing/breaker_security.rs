@@ -438,7 +438,7 @@ async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
                         "name": "static-route",
                         "strategy": "failover",
                         "candidates": [
-                            {"plugin": "provider-std", "provider": "an-sonnet", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
+                            {"plugin": "provider-custom", "provider": "an-sonnet", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
                         ]
                     }
                 ]

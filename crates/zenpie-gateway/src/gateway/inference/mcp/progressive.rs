@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use zenpie_decl::LoadMode;
 use zenpie_host::Slot;
-use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::unwrap_result;
 
 use super::CatalogEntry;
@@ -58,7 +57,12 @@ fn entry_refs_to_json(entries: &[&CatalogEntry]) -> Vec<Value> {
 
 async fn invoke_mcp_progressive_action(s: &Shared, call: Value) -> Option<Value> {
     let plugin_id = s.bus.active(Slot::Mcp)?.plugin_id;
-    let call_ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+    let call_ctx = s.call_ctx_for_scope(
+        CONTROL_BUDGET,
+        zenpie_x::proxy::ProxyScope::McpAndTools {
+            plugin_id: Some(&plugin_id),
+        },
+    );
     let payload = serde_json::to_vec(&json!({
         "module": "default",
         "call": call,

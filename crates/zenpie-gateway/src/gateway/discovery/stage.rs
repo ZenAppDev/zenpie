@@ -246,6 +246,7 @@ impl Shared {
             cfg.active_plugins.sort();
             Ok(())
         })?;
+        let _ = self.guard.release(id);
         self.refresh_plugins().await?;
         self.emit(
             "plugin.exclusive_switched",
@@ -333,6 +334,7 @@ impl Shared {
         cleanup_staging_dirs(&plugins_dir, id);
         lock(&self.ledger).revoke(id);
         self.save_ledger()?;
+        let _ = self.guard.release(id);
         remove_dir_all_resilient(&dir).map_err(de)?;
         if let Some(rec_dir) = record_dir
             && rec_dir != dir
@@ -355,6 +357,16 @@ impl Shared {
         self: &Arc<Self>,
         id: &str,
         confirmed_sha256: &str,
+    ) -> Result<Value, GatewayError> {
+        self.apply_staged_with_options(id, confirmed_sha256, None)
+            .await
+    }
+
+    pub async fn apply_staged_with_options(
+        self: &Arc<Self>,
+        id: &str,
+        confirmed_sha256: &str,
+        enable: Option<bool>,
     ) -> Result<Value, GatewayError> {
         let staged = lock(&self.staged)
             .remove(id)
@@ -387,22 +399,25 @@ impl Shared {
             lock(&self.ledger).confirm(&candidate);
         }
         self.save_ledger()?;
-        // 首次安装多例 Provider / Tools 插件，或首次安装当前尚无激活插件的独占核心槽位
-        // （Router / Protocol / Mcp）时默认加入 active_plugins，使 CLI / API / 桌面端一致即装即用；
-        // 若同独占槽位已有其它激活插件则保持未启用，由用户显式执行独占切换。
-        let should_auto_enable = !was_installed
-            && staged.manifest.modules.iter().any(|m| {
-                matches!(
-                    m.slot,
-                    zenpie_host::Slot::Provider | zenpie_host::Slot::Tools
-                ) || (matches!(
-                    m.slot,
-                    zenpie_host::Slot::Router
-                        | zenpie_host::Slot::Protocol
-                        | zenpie_host::Slot::Mcp
-                ) && self.bus.active(m.slot).is_none())
-            });
-        if should_auto_enable {
+        // 安装启用策略：
+        // - `enable == Some(true)`：用户显式选择「安装并启用」；
+        // - `enable == Some(false)`：用户显式选择「仅安装」；
+        // - `enable == None`：仅当首次安装空独占核心槽位（Router / Protocol / Mcp）时自动启用；
+        //   Provider / Tools 等插件绝不背着用户自动启用，交由用户自主选择。
+        let should_enable = !was_installed
+            && match enable {
+                Some(true) => true,
+                Some(false) => false,
+                None => staged.manifest.modules.iter().any(|m| {
+                    matches!(
+                        m.slot,
+                        zenpie_host::Slot::Router
+                            | zenpie_host::Slot::Protocol
+                            | zenpie_host::Slot::Mcp
+                    ) && self.bus.active(m.slot).is_none()
+                }),
+            };
+        if should_enable {
             self.mutate_config("plugin.auto_enable", |cfg| {
                 if !cfg.active_plugins.iter().any(|p| p == id) {
                     cfg.active_plugins.push(id.to_string());
@@ -410,6 +425,7 @@ impl Shared {
                 Ok(())
             })?;
         }
+        let _ = self.guard.release(id);
         self.refresh_plugins().await?;
         let state = lock(&self.plugins).get(id).map(|r| r.state.clone());
         if let Some(zenpie_api::PluginState::Failed { reason }) = &state
@@ -659,6 +675,8 @@ async fn update_preview(
 #[derive(Deserialize)]
 struct ApplyReq {
     expected_combined_sha256: String,
+    #[serde(default)]
+    enable: Option<bool>,
 }
 
 async fn update_apply(
@@ -667,7 +685,8 @@ async fn update_apply(
     Json(r): Json<ApplyReq>,
 ) -> R<Value> {
     Ok(Json(
-        s.apply_staged(&id, &r.expected_combined_sha256).await?,
+        s.apply_staged_with_options(&id, &r.expected_combined_sha256, r.enable)
+            .await?,
     ))
 }
 

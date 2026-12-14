@@ -13,7 +13,7 @@ mod preview;
 pub use preview::*;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::client::AdminClient;
@@ -508,42 +508,14 @@ impl PluginCenter {
         }
     }
 
-    fn has_rollback(data_dir: &Path, id: &str) -> bool {
-        let root = data_dir.join("plugins").join(".rollback").join(id);
-        std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| e.path().is_dir() && e.path().join("plugin.toml").is_file())
-    }
-
-    fn is_pinned(data_dir: &Path, id: &str, update: Option<&PluginUpdateStatus>) -> bool {
-        if matches!(update, Some(PluginUpdateStatus::Pinned { .. })) {
-            return true;
-        }
-        let path = data_dir.join("plugin-state").join(format!("{id}.json"));
-        std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v.get("pinned").and_then(Value::as_bool))
-            .unwrap_or(false)
-    }
-
     /// 纯本地秒读双宿主已安装插件、核心组件与基于本地共享缓存的更新比对（严禁发起外网请求）。
     pub async fn local_snapshot(&self) -> Result<LocalPluginsSnapshot, PluginCenterError> {
-        let gw_plugins = self
-            .admin
-            .plugins()
-            .await
-            .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+        let (gw_plugins_res, gw_updates_res) =
+            tokio::join!(self.admin.plugins(), self.admin.plugin_updates());
+        let gw_plugins = gw_plugins_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
 
         let mut updates: BTreeMap<String, PluginUpdateStatus> = BTreeMap::new();
-        for st in self
-            .admin
-            .plugin_updates()
-            .await
-            .map_err(|e| PluginCenterError::Gateway(e.to_string()))?
-        {
+        for st in gw_updates_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))? {
             updates.insert(st.id().to_string(), st);
         }
         if let Some(agent) = &self.agent {
@@ -577,8 +549,8 @@ impl PluginCenter {
                 _ => Vec::new(),
             };
             let update = updates.get(&p.id).cloned();
-            let can_rollback = Self::has_rollback(&self.data_dir, &p.id);
-            let pinned = Self::is_pinned(&self.data_dir, &p.id, update.as_ref());
+            let can_rollback = p.can_rollback;
+            let pinned = p.pinned || matches!(update, Some(PluginUpdateStatus::Pinned { .. }));
             let trimmed_desc = p.description.trim();
             if !trimmed_desc.is_empty() {
                 descriptions.insert(p.id.clone(), trimmed_desc.to_string());
@@ -622,7 +594,7 @@ impl PluginCenter {
                     _ => Vec::new(),
                 };
                 let update = updates.get(&p.id).cloned();
-                let pinned = Self::is_pinned(&self.data_dir, &p.id, update.as_ref());
+                let pinned = p.pinned || matches!(update, Some(PluginUpdateStatus::Pinned { .. }));
                 let trimmed_desc = p.description.trim();
                 if !trimmed_desc.is_empty() {
                     descriptions.insert(p.id.clone(), trimmed_desc.to_string());

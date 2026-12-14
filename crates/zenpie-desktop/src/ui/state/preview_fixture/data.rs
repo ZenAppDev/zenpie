@@ -327,6 +327,7 @@ pub(super) fn preview_router_and_protocol() -> (RouterConfigDto, ProtocolStatus,
             pairs,
             supports_strict: true,
             endpoints: Vec::new(),
+            ..ProtocolCapabilities::default()
         }),
     };
 

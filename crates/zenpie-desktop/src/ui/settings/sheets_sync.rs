@@ -10,7 +10,7 @@ use zenpie_api::{
     SyncConfigDto, SyncConflictItem, SyncConflictPolicy, SyncResolutionChoice, SyncTestRequest,
     SyncTestResult,
 };
-use zenpie_x::sync::{format_github_owner_repo, parse_github_owner_repo};
+use zenpie_x::sync::{format_repo_slug, parse_repo_slug};
 
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
@@ -82,7 +82,7 @@ impl SyncSheetsState {
             if !base.github_owner.trim().is_empty() || !base.github_repo.trim().is_empty() {
                 (base.github_owner.clone(), base.github_repo.clone())
             } else {
-                parse_github_owner_repo(&base.remote_url).unwrap_or_default()
+                parse_repo_slug(&base.remote_url).unwrap_or_default()
             };
         let branch = if base.branch.trim().is_empty() {
             "main".to_string()
@@ -187,10 +187,10 @@ fn render_sync_config_sheet(
     }
 
     // 支持粘贴 `owner/repo` 或 GitHub URL 自动拆成用户名 + 仓库名
-    if let Some((po, pr)) = parse_github_owner_repo(&state.github_owner) {
+    if let Some((po, pr)) = parse_repo_slug(&state.github_owner) {
         state.github_owner = po;
         state.github_repo = pr;
-    } else if let Some((po, pr)) = parse_github_owner_repo(&state.github_repo) {
+    } else if let Some((po, pr)) = parse_repo_slug(&state.github_repo) {
         state.github_owner = po;
         state.github_repo = pr;
     }
@@ -501,8 +501,8 @@ fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, Strin
     let remote_url = if owner.is_empty() && repo.is_empty() {
         String::new()
     } else {
-        format_github_owner_repo(&owner, &repo)
-            .ok_or_else(|| "请填写有效的 GitHub 用户名和私有仓库名".to_string())?
+        format_repo_slug(&owner, &repo)
+            .ok_or_else(|| "请填写有效的用户名和私有仓库名".to_string())?
     };
     let branch_raw = state.branch.trim().to_string();
     let branch = if branch_raw.is_empty() {
@@ -527,7 +527,7 @@ fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, Strin
     let mut next = state.base.clone();
     let was_empty = next.remote_url.trim().is_empty();
     next.remote_url = remote_url.clone();
-    if let Some((po, pr)) = parse_github_owner_repo(&remote_url) {
+    if let Some((po, pr)) = parse_repo_slug(&remote_url) {
         next.github_owner = po;
         next.github_repo = pr;
     } else {

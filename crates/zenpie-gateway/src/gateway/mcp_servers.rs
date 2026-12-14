@@ -9,7 +9,6 @@
 
 mod config;
 
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,13 +24,17 @@ use zenpie_api::{
 };
 use zenpie_core::config::GatewayConfig;
 use zenpie_decl::{Targets, assignments_of};
-use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
+use zenpie_host::bus::{ErrorCode, PluginError};
 use zenpie_host::wasm::{HttpPolicy, unwrap_result};
 use zenpie_host::{Capabilities, Slot};
 
 use self::config::{
     PreparedUpsertCommit, commit_prepared_delete, commit_prepared_upsert,
     extract_env_secrets_and_meta, extract_header_secrets_and_meta, normalized_record_to_info,
+};
+pub(super) use self::config::{
+    PreparedUpsertCommit as RegistryUpsertCommit, commit_prepared_upsert as commit_registry_upsert,
+    extract_header_secrets_and_meta as extract_registry_header_secrets_and_meta,
 };
 use super::admin::{AdminError, AdminResult, redact_quota_message};
 use super::{GatewayError, Shared};
@@ -58,19 +61,6 @@ pub(super) fn conflict_error(msg: impl Into<String>) -> AdminError {
     AdminError::new(StatusCode::CONFLICT, "conflict", msg)
 }
 
-/// 远程 MCP 写入错误（区分 `409 Conflict` 重复冲突与普通校验/系统错误）。
-#[derive(Debug)]
-pub(super) enum McpMutateError {
-    Conflict(String),
-    Other(GatewayError),
-}
-
-impl From<GatewayError> for McpMutateError {
-    fn from(err: GatewayError) -> Self {
-        Self::Other(err)
-    }
-}
-
 pub(super) fn safe_header_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
@@ -94,7 +84,8 @@ pub(super) fn safe_header_name(name: &str) -> bool {
         )
 }
 
-/// 宿主侧 `HttpPolicy` + `dev_network` 端点 URL 安全校验。
+/// 宿主侧 `HttpPolicy` + `dev_network` 端点 URL 安全校验：允许公网、内网与本机回环的 `http://` / `https://`，
+/// 继续拒绝未替换占位符、`#fragment`、内联凭据与云元数据/链路本地/多播/`0.0.0.0`。
 pub(super) fn validate_mcp_url(
     raw: &str,
     dev_network: bool,
@@ -116,20 +107,6 @@ pub(super) fn validate_mcp_url(
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_ascii_lowercase();
-    if !dev_network
-        && (host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
-            || host.trim_end_matches('.').ends_with(".localhost"))
-    {
-        return Err(invalid(
-            "localhost 端点请改用回环 IP：http://127.0.0.1 或 http://[::1]",
-        ));
-    }
-    if !dev_network && url.scheme() == "http" {
-        let loopback = host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        if !loopback {
-            return Err(invalid("明文 HTTP 仅允许回环 IP（127.0.0.1 或 ::1）"));
-        }
-    }
     let policy = if dev_network {
         HttpPolicy::permissive_for_tests()
     } else {
@@ -145,14 +122,24 @@ pub(super) fn validate_mcp_url(
     Ok((url.to_string(), host))
 }
 
+/// 返回当前激活的 `Slot::Mcp` 插件 ID（若未启用返回 `None`）。
+pub(super) fn active_mcp_plugin_id(s: &Shared) -> Option<String> {
+    s.plugin_infos()
+        .into_iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|slot| slot.slot == "mcp")
+        })
+        .map(|p| p.id)
+}
+
 /// 动态解析当前激活的 `Slot::Mcp` 插件 ID（绝不硬编码特定插件 ID）。
 pub(super) fn resolve_mcp_plugin_id(
     s: &Shared,
     requested: Option<&str>,
 ) -> Result<String, AdminError> {
-    let plugins = s.plugin_infos();
     if let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) {
-        let active = plugins.iter().any(|p| {
+        let active = s.plugin_infos().iter().any(|p| {
             p.id == id
                 && matches!(p.state, PluginState::Active { .. })
                 && p.slots.iter().any(|slot| slot.slot == "mcp")
@@ -162,15 +149,8 @@ pub(super) fn resolve_mcp_plugin_id(
         }
         return Err(invalid(format!("MCP 工具核心组件 `{id}` 未处于启用状态")));
     }
-    if let Some(p) = plugins.into_iter().find(|p| {
-        matches!(p.state, PluginState::Active { .. })
-            && p.slots.iter().any(|slot| slot.slot == "mcp")
-    }) {
-        return Ok(p.id);
-    }
-    Err(invalid(
-        "尚未启用 MCP 工具核心组件，请先在插件市场安装并启用",
-    ))
+    active_mcp_plugin_id(s)
+        .ok_or_else(|| invalid("尚未启用 MCP 工具核心组件，请先在插件市场安装并启用"))
 }
 
 pub(super) fn find_mcp_plugin_id_readonly(s: &Shared, cfg: &GatewayConfig) -> Option<String> {
@@ -211,7 +191,12 @@ pub(super) async fn invoke_mcp_ui_action(
     call: Value,
     budget: Duration,
 ) -> Result<Value, PluginError> {
-    let call_ctx = CallContext::host().with_budget(budget);
+    let call_ctx = s.call_ctx_for_scope(
+        budget,
+        zenpie_x::proxy::ProxyScope::McpAndTools {
+            plugin_id: Some(plugin_id),
+        },
+    );
     let payload = serde_json::to_vec(&json!({
         "module": MODULE,
         "call": call,
@@ -245,7 +230,7 @@ pub(super) async fn invoke_mcp_ui_action(
     ))
 }
 
-fn map_plan_rejection(plan: &Value) -> Result<(), AdminError> {
+pub(super) fn map_plan_rejection(plan: &Value) -> Result<(), AdminError> {
     if plan.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(());
     }
@@ -262,7 +247,7 @@ fn map_plan_rejection(plan: &Value) -> Result<(), AdminError> {
     Err(invalid(msg))
 }
 
-fn map_action_err(e: PluginError) -> AdminError {
+pub(super) fn map_action_err(e: PluginError) -> AdminError {
     if e.code == ErrorCode::Unsupported {
         return invalid("当前 MCP 工具核心组件版本暂不支持此操作，请更新插件");
     }
@@ -277,7 +262,10 @@ fn map_action_err(e: PluginError) -> AdminError {
     }
 }
 
-fn pool_snapshot_lists(cfg: &GatewayConfig, plugin_id: &str) -> (Vec<String>, Vec<String>) {
+pub(super) fn pool_snapshot_lists(
+    cfg: &GatewayConfig,
+    plugin_id: &str,
+) -> (Vec<String>, Vec<String>) {
     let existing_pools: Vec<String> = cfg
         .keypools
         .get(plugin_id)
@@ -631,7 +619,7 @@ async fn fetch_server_tools_via_catalog(
     let Ok(raw) = s
         .bus
         .invoke(
-            &CallContext::host().with_budget(TEST_SERVER_BUDGET),
+            &s.mcp_call_ctx(TEST_SERVER_BUDGET),
             Slot::Mcp,
             "discover-catalog",
             &payload,

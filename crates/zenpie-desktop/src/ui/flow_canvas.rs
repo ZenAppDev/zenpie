@@ -2,9 +2,9 @@
 //! Overview (`总览`) and Request Logs (`请求记录`).
 //!
 //! Pure 2D geometry (`Vec2`, `CubicBezier`, `FlowLayout`) and shared timing constants live here;
-//! completion-anchored snapshots, 4-phase transit + 10-second post-completion retention, CPUI
-//! `Painter` vector primitives, and the interactive tonal card view live in child modules under
-//! `ui/flow_canvas/`.
+//! real-time `RequestPhase` flights (`routing` / `thinking` / `tool_calling` / `answering` + crisp
+//! `0.8s` completion exit), CPUI `Painter` vector primitives, and the interactive tonal card view
+//! live in child modules under `ui/flow_canvas/`.
 
 mod engine;
 mod paint;
@@ -28,51 +28,20 @@ pub(super) const MAX_AGENT_NODES: usize = 5;
 /// Maximum right-column Provider pill nodes displayed simultaneously.
 pub(super) const MAX_PROVIDER_NODES: usize = 5;
 
-/// Active window (milliseconds) for real-time `tok/s` calculation.
+/// Active window (milliseconds) for real-time `tok/s` fallback calculation.
 pub(super) const LIVE_TPS_WINDOW_MS: u64 = 90_000;
 
-/// Exact post-completion retention duration (seconds) before a finished flow fades back to standby.
-pub(super) const FLOW_RETENTION_SECS: f32 = 10.0;
+/// Crisp fade-out duration (seconds) after a live request completes or fails (zero fake 10s hold).
+pub(super) const COMPLETION_EXIT_SECS: f32 = 0.8;
 
-/// Exact post-completion retention window (milliseconds) matching [`FLOW_RETENTION_SECS`].
-pub(super) const LIVE_RETENTION_WINDOW_MS: u64 = 10_000;
-
-/// Smooth ease-out fade duration at the tail end of the 10-second retention period.
-pub(super) const RETENTION_FADE_SECS: f32 = 3.0;
-
-/// Traces finished within this window on initial page load play a brief live transit before holding.
-pub(super) const INITIAL_ANIMATED_WINDOW_MS: u64 = 2_500;
-
-/// Duration of Phase 1 (`Agent -> ZenPie Hub` outbound pulse) in seconds.
-pub(super) const PHASE1_SECS: f32 = 0.65;
-
-/// Duration of Phase 2 (`ZenPie Hub -> Provider` outbound pulse) in seconds.
-pub(super) const PHASE2_SECS: f32 = 0.65;
-
-/// Brief processing charge peak at the Provider node before the return stream launches.
-pub(super) const PROVIDER_DWELL_SECS: f32 = 0.20;
-
-/// Duration of Phase 3 (`Provider -> ZenPie Hub` return pulse) in seconds.
-pub(super) const PHASE3_SECS: f32 = 0.65;
-
-/// Duration of Phase 4 (`ZenPie Hub -> Agent` return pulse) in seconds.
-pub(super) const PHASE4_SECS: f32 = 0.65;
-
-/// Total active 4-phase round-trip transit duration (`Agent -> Hub -> Provider -> Hub -> Agent`).
-pub(super) const ROUND_TRIP_SECS: f32 =
-    PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS + PHASE3_SECS + PHASE4_SECS;
-
-/// Active outbound + rejection bounce duration for an error flight in seconds.
-pub(super) const ERROR_TRANSIT_SECS: f32 = 1.40;
+/// Cycle duration (seconds) for continuous live transit pulses while a request is in flight.
+pub(super) const LIVE_PULSE_CYCLE_SECS: f32 = 1.15;
 
 /// Lifetime of a subtle radial hub pulse ring in seconds.
-pub(super) const HUB_RIPPLE_SECS: f32 = 1.15;
+pub(super) const HUB_RIPPLE_SECS: f32 = 1.05;
 
 /// Number of compact horizontal meter bars in the integrated header telemetry strip.
 pub(super) const METER_TICK_COUNT: usize = 12;
-
-/// Maximum number of tracked request IDs for duplicate suppression and telemetry refresh tracking.
-pub(super) const SEEN_ID_CAPACITY: usize = 256;
 
 /// Maximum concurrent flights kept in memory (protects GPU frame budget during bursts).
 pub(super) const MAX_CONCURRENT_FLIGHTS: usize = 18;

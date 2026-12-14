@@ -165,15 +165,13 @@ fn is_safe_repo_rel_path(rel: &str) -> bool {
 /// 根据订阅源 `index_url` 与索引条目 `path` 推导同源 `icon.svg` 下载地址。
 pub(crate) fn catalog_icon_url(index_url: &str, entry_path: &str) -> Option<String> {
     let url = index_url.trim();
-    let allowed_scheme = url.starts_with("https://")
-        || url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost");
+    let allowed_scheme = url.starts_with("https://") || url.starts_with("http://");
     if !allowed_scheme || !is_safe_repo_rel_path(entry_path) {
         return None;
     }
     let without_query = url.split(['?', '#']).next()?;
     let (base, _) = without_query.rsplit_once('/')?;
-    if base.len() <= "https://".len() {
+    if base.len() <= "http://".len() {
         return None;
     }
     let clean_path = entry_path.trim().trim_matches('/');
@@ -227,13 +225,7 @@ pub(crate) fn load_cached_catalog_icons(
 }
 
 fn build_icon_http_client(data_dir: &Path) -> Option<HttpClient> {
-    let dirs = if data_dir.file_name().and_then(|n| n.to_str()) == Some("data")
-        && let Some(root) = data_dir.parent()
-    {
-        Dirs::under(root)
-    } else {
-        Dirs::under(data_dir)
-    };
+    let dirs = Dirs::from_data_dir(data_dir);
     let net_cfg = load_network_config(&dirs).unwrap_or_else(|_| NetworkConfig::default());
     http_client_with_network_config(&[], &net_cfg)
         .or_else(|_| http_client_with_network_config(&[], &NetworkConfig::default()))
@@ -368,7 +360,12 @@ mod tests {
             None
         );
         assert_eq!(
-            catalog_icon_url("http://evil.example/registry.json", "core/mcp-hub"),
+            catalog_icon_url("http://plugins.corp.internal/registry.json", "core/mcp-hub")
+                .as_deref(),
+            Some("http://plugins.corp.internal/core/mcp-hub/icon.svg")
+        );
+        assert_eq!(
+            catalog_icon_url("file:///tmp/registry.json", "core/mcp-hub"),
             None
         );
     }

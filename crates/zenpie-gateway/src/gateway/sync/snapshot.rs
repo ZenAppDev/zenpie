@@ -106,13 +106,31 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         String::from_utf8_lossy(&canonical_json_bytes(&desired_val)).into_owned(),
     );
 
-    // 分类收集各业务域 plugin_settings
+    // 分类收集各业务域 plugin_settings：优先运行时已加载槽位，缺省时从磁盘清单解析，不按插件 ID 猜测
     let mut slot_by_plugin: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for info in &infos {
         slot_by_plugin.insert(
             info.id.clone(),
             info.slots.iter().map(|sl| sl.slot.clone()).collect(),
         );
+    }
+    let missing_any = cfg
+        .plugin_settings
+        .keys()
+        .any(|pid| !slot_by_plugin.contains_key(pid));
+    if missing_any {
+        let disk_scan = scan_root(&s.dirs.plugins(), &zenpie_host::HostPolicy::default());
+        for cand in disk_scan.plugins {
+            slot_by_plugin
+                .entry(cand.manifest.id.clone())
+                .or_insert_with(|| {
+                    cand.manifest
+                        .modules
+                        .iter()
+                        .map(|m| m.slot.as_str().to_string())
+                        .collect()
+                });
+        }
     }
     let mut router_settings = BTreeMap::new();
     let mut provider_settings = BTreeMap::new();
@@ -122,17 +140,13 @@ pub(crate) fn export_gateway_snapshot_with_pending(
 
     for (pid, mods) in &cfg.plugin_settings {
         let slots = slot_by_plugin.get(pid);
-        let is_router = slots.is_some_and(|v| v.iter().any(|x| x == Slot::Router.as_str()))
-            || pid.contains("router");
-        let is_mcp =
-            slots.is_some_and(|v| v.iter().any(|x| x == Slot::Mcp.as_str())) || pid.contains("mcp");
-        let is_protocol = slots.is_some_and(|v| v.iter().any(|x| x == Slot::Protocol.as_str()))
-            || pid.starts_with("protocol-");
+        let is_router = slots.is_some_and(|v| v.iter().any(|x| x == Slot::Router.as_str()));
+        let is_mcp = slots.is_some_and(|v| v.iter().any(|x| x == Slot::Mcp.as_str()));
+        let is_protocol = slots.is_some_and(|v| v.iter().any(|x| x == Slot::Protocol.as_str()));
         let is_pipeline = slots.is_some_and(|v| {
             v.iter()
                 .any(|x| x == Slot::Middleware.as_str() || x == Slot::Observer.as_str())
-        }) || pid.starts_with("middleware-")
-            || pid.starts_with("observer-");
+        });
 
         if is_router {
             router_settings.insert(pid.clone(), mods.clone());

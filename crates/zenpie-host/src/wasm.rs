@@ -805,7 +805,7 @@ async fn invoke_provider_call_over_bus(
             has_body = true;
         }
     }
-    let out = plugin
+    let mut out = plugin
         .call_with_bodies(ctx, core::PROVIDER.name, "call", inputs, move |handles| {
             if has_body
                 && let Some(&handle) = handles.first()
@@ -819,7 +819,7 @@ async fn invoke_provider_call_over_bus(
         .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
 
     let mut value =
-        unwrap_result(out.value.clone().unwrap_or(Value::Null)).map_err(BusError::Plugin)?;
+        unwrap_result(out.value.take().unwrap_or(Value::Null)).map_err(BusError::Plugin)?;
     if let Some(map) = value.as_object_mut()
         && let Some(handle) = map.get("body").and_then(Value::as_u64)
     {
@@ -842,14 +842,21 @@ async fn invoke_provider_call_over_bus(
                 map.insert("body".into(), Value::Null);
             } else if let Ok(json_body) = serde_json::from_slice::<Value>(&raw) {
                 map.insert("body".into(), json_body);
-            } else if let Ok(text) = String::from_utf8(raw.clone()) {
-                map.insert("body".into(), Value::String(text));
             } else {
-                map.remove("body");
-                map.insert(
-                    "body_b64".into(),
-                    Value::String(base64::engine::general_purpose::STANDARD.encode(raw)),
-                );
+                match String::from_utf8(raw) {
+                    Ok(text) => {
+                        map.insert("body".into(), Value::String(text));
+                    }
+                    Err(err) => {
+                        map.remove("body");
+                        map.insert(
+                            "body_b64".into(),
+                            Value::String(
+                                base64::engine::general_purpose::STANDARD.encode(err.into_bytes()),
+                            ),
+                        );
+                    }
+                }
             }
         } else {
             map.insert("body".into(), Value::Null);

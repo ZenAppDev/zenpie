@@ -724,7 +724,7 @@ cardinality = "multi"
     let no_proxy_client = zenpie_x::ota::http_client_with_network_config(
         &[],
         &zenpie_x::proxy::NetworkConfig {
-            mode: zenpie_x::proxy::ProxyMode::Direct,
+            default_target: zenpie_x::proxy::ProxyTarget::Direct,
             ..zenpie_x::proxy::NetworkConfig::default()
         },
     )
@@ -733,11 +733,11 @@ cardinality = "multi"
         .expect("open host")
         .with_http_client(no_proxy_client);
 
-    let plain_err = host
-        .preview_repo_json(&dirs.cache, "http://github.com/community/agent-demo", None)
+    let bad_scheme_err = host
+        .preview_repo_json(&dirs.cache, "ftp://github.com/community/agent-demo", None)
         .await
-        .expect_err("plain http without release_api_url must fail");
-    assert!(plain_err.to_string().contains("https"));
+        .expect_err("non-http scheme must fail");
+    assert!(bad_scheme_err.to_string().contains("http:// 或 https://"));
 
     let diff_v1 = host
         .preview_repo_json(

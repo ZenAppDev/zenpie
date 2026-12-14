@@ -18,7 +18,7 @@ shot() {
 }
 
 status=0
-for spec in "overview" "capability:mcp-hub" "agents --drawer" "settings"; do
+for spec in "overview" "mcp" "agents --drawer" "settings"; do
   read -r page extra <<<"$spec"
   name="${PLATFORM}-${page//:/-}"
   # shellcheck disable=SC2086

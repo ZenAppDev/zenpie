@@ -369,7 +369,7 @@ pub fn resolve_mcp_auth_badge(
     }
 }
 
-/// 解析请求头对应的「去官网获取密钥 ↗」安全 HTTPS 地址（优先消费显式 URL 与 `mcp-curated-meta` 条目）。
+/// 解析请求头对应的「去官网获取密钥 ↗」安全 HTTP(S) 地址（优先消费显式 URL 与 `mcp-curated-meta` 条目）。
 pub fn resolve_header_console_url(
     meta: &McpCuratedCatalogMeta,
     explicit_console_url: Option<&str>,
@@ -378,7 +378,7 @@ pub fn resolve_header_console_url(
     field: &mcp::HeaderField,
 ) -> Option<String> {
     if let Some(raw) = explicit_console_url.map(str::trim)
-        && is_safe_https_url(raw)
+        && is_safe_http_url(raw)
     {
         return Some(raw.to_string());
     }
@@ -389,7 +389,7 @@ pub fn resolve_header_console_url(
             .find(|h| h.name.eq_ignore_ascii_case(&field.name))
             .and_then(|h| h.console_url.as_deref())
             .map(str::trim)
-            .filter(|u| is_safe_https_url(u))
+            .filter(|u| is_safe_http_url(u))
         {
             return Some(hdr_url.to_string());
         }
@@ -397,24 +397,24 @@ pub fn resolve_header_console_url(
             .console_url
             .as_deref()
             .map(str::trim)
-            .filter(|u| is_safe_https_url(u))
+            .filter(|u| is_safe_http_url(u))
         {
             return Some(entry_url.to_string());
         }
     }
     for token in field.description.split_whitespace() {
         let trimmed = token.trim_matches(['(', ')', '（', '）', ',', '，', ';', '。']);
-        if is_safe_https_url(trimmed) {
+        if is_safe_http_url(trimmed) {
             return Some(trimmed.to_string());
         }
     }
     None
 }
 
-fn is_safe_https_url(raw: &str) -> bool {
-    raw.starts_with("https://")
-        && raw.len() > "https://a.b".len()
-        && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
+fn is_safe_http_url(raw: &str) -> bool {
+    let valid_scheme = (raw.starts_with("https://") && raw.len() > "https://a".len())
+        || (raw.starts_with("http://") && raw.len() > "http://a".len());
+    valid_scheme && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 /// 格式化 MCP 黄页来源徽标（消费 `mcp-curated-meta` 的 `sources[].badge_label`）。
@@ -565,6 +565,7 @@ mod tests {
             streamable_http: true,
             source: Some("curated".into()),
             attribution: None,
+            canonical_slug: None,
         };
         assert_eq!(resolve_mcp_category(&meta, Some("dev"), &gh), "dev");
         assert_eq!(resolve_mcp_category(&meta, None, &gh), "dev");
@@ -589,6 +590,7 @@ mod tests {
             streamable_http: true,
             source: Some("curated".into()),
             attribution: None,
+            canonical_slug: None,
         };
         assert_eq!(resolve_mcp_category(&meta, None, &cf), "docs");
         let cf_badge = resolve_mcp_auth_badge(&meta, None, &cf);
@@ -611,6 +613,17 @@ mod tests {
             )
             .as_deref(),
             Some("https://custom.example.com/tokens")
+        );
+        assert_eq!(
+            resolve_header_console_url(
+                &meta,
+                Some("http://mcp.internal.corp/tokens"),
+                &gh.name,
+                "mcp.internal.corp",
+                &hdr
+            )
+            .as_deref(),
+            Some("http://mcp.internal.corp/tokens")
         );
         assert_eq!(
             resolve_header_console_url(&meta, None, &gh.name, "api.githubcopilot.com", &hdr)

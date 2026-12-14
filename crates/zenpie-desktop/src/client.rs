@@ -5,6 +5,7 @@
 mod discovery_sync;
 pub mod manager;
 mod sse;
+mod usage;
 
 pub use manager::{
     DiscoveredPeerHint, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
@@ -529,6 +530,14 @@ impl AdminClient {
         req: &NetworkTestRequest,
     ) -> Result<NetworkTestResultDto, ClientError> {
         self.post(paths::NETWORK_TEST, req).await
+    }
+
+    /// 更新单个模型供应商的优先上游协议（`PUT /api/v1/providers/protocol`）。
+    pub async fn set_provider_protocol(
+        &self,
+        req: &zenpie_api::UpdateProviderProtocolRequest,
+    ) -> Result<Value, ClientError> {
+        self.put(paths::PROVIDER_PROTOCOL, req).await
     }
 
     /// 订阅/OAuth 供应商登录第一步（返回验证地址、设备码或引导说明）。

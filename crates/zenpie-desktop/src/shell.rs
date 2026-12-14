@@ -271,20 +271,20 @@ impl PageId {
         }
     }
 
-    /// Parse [`PageId::as_key`] with backward-compatible aliases for legacy persisted keys.
+    /// Parse [`PageId::as_key`] into a [`PageId`].
     pub fn parse(key: &str) -> Option<Self> {
         Some(match key {
             "overview" => PageId::Overview,
             "agents" => PageId::Agents,
-            "mcp" | "capability:mcp-hub" => PageId::Mcp,
-            "skills" | "capability:skills-hub" => PageId::Skills,
-            "rules" | "global_rules" | "global-rules" => PageId::GlobalRules,
-            "providers" | "models" => PageId::Providers,
+            "mcp" => PageId::Mcp,
+            "skills" => PageId::Skills,
+            "rules" => PageId::GlobalRules,
+            "providers" => PageId::Providers,
             "routing" => PageId::Routing,
             "gateway" => PageId::Gateway,
             "usage" => PageId::Usage,
             "requests" => PageId::Requests,
-            "logs" | "settings:logs" => PageId::Logs,
+            "logs" => PageId::Logs,
             "plugins" => PageId::Plugins,
             "settings" => PageId::Settings(SettingsSection::Appearance),
             other => {
@@ -736,14 +736,16 @@ mod tests {
         ] {
             assert_eq!(PageId::parse(&p.as_key()), Some(p));
         }
-        assert_eq!(PageId::parse("models"), Some(PageId::Providers));
         assert_eq!(
             PageId::parse("settings"),
             Some(PageId::Settings(SettingsSection::Appearance))
         );
-        assert_eq!(PageId::parse("capability:mcp-hub"), Some(PageId::Mcp));
-        assert_eq!(PageId::parse("capability:skills-hub"), Some(PageId::Skills));
-        assert_eq!(PageId::parse("settings:logs"), Some(PageId::Logs));
+        assert_eq!(
+            PageId::parse("capability:custom-hub"),
+            Some(PageId::Capability("custom-hub".into()))
+        );
+        assert_eq!(PageId::parse("models"), None);
+        assert_eq!(PageId::parse("settings:logs"), None);
         assert_eq!(PageId::Logs.parent_group(), Some(NavGroupId::Settings));
         assert_eq!(PageId::parse("nope"), None);
     }

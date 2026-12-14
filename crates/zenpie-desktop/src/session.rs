@@ -11,6 +11,7 @@ mod plugin_sync;
 mod plugin_ui;
 pub(crate) mod quota_cache;
 mod remote;
+mod runtime_views;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -21,14 +22,15 @@ use std::path::PathBuf;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{AdoptExternalSkillRequest, ExternalSkill, Preview};
 use zenpie_api::{
-    AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo,
-    McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo,
-    PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
-    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse,
-    ReflectedToolInfo, RouterConfigDto, RouterStatus, Status as GatewayStatus, StatusView,
-    StorageStats, SyncConfigDto, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
-    UpdatePeerRequest, UpdateProviderModelsSelectionRequest, WebSearchMode, WebSearchPolicyDto,
-    ZoneProfile,
+    AddPeerRequest, FlowMetricsDto, InFlightRequest, InferenceModelItem, KeySummary, LogEntry,
+    LogFileInfo, McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone,
+    NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus,
+    ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
+    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto,
+    RouterStatus, Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto,
+    SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult, TraceDetailDto,
+    TracePreviewDto, UpdatePeerRequest, UpdateProviderModelsSelectionRequest, UsageStatusDto,
+    UsageSummaryDto, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
@@ -224,6 +226,11 @@ pub(crate) enum Command {
     DeleteRemoteSkill {
         id: String,
     },
+    ReadSkillMarkdown {
+        skill_id: String,
+        rel_path_hint: Option<String>,
+        reply: tokio::sync::oneshot::Sender<Option<String>>,
+    },
     RefreshProviderQuotas,
     /// 按 60 秒缓存策略确保配额数据新鲜（缓存未过期时不触发上游刷新）。
     EnsureProviderQuotasFresh,
@@ -290,6 +297,18 @@ pub(crate) enum Command {
         request: Box<PluginDrawerRequest>,
         reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
     },
+    /// 读取单条请求的完整追踪详情（含 8 分区上下文构成）。
+    LoadTraceDetail {
+        request_id: String,
+    },
+    /// 按需读取单条请求的脱敏提示词预览片段。
+    LoadTracePreview {
+        request_id: String,
+        kind: Option<String>,
+        item_name: Option<String>,
+    },
+    /// 清空用量记录插件中的历史汇总与追踪记录。
+    ClearUsageHistory,
     ProbePeer {
         id: String,
     },
@@ -404,6 +423,7 @@ pub(crate) enum Command {
     },
     SaveRouterConfig(RouterConfigDto),
     UpdateProviderModelsSelection(UpdateProviderModelsSelectionRequest),
+    SetProviderProtocol(zenpie_api::UpdateProviderProtocolRequest),
     SaveModelPolicy(ModelPolicyDto),
     SetWebSearchMode(WebSearchMode),
     LoadNetworkConfig,
@@ -411,6 +431,8 @@ pub(crate) enum Command {
     TestNetworkProxy {
         config: Option<NetworkConfigDto>,
         test_url: Option<String>,
+        target: Option<zenpie_api::ProxyTargetDto>,
+        proxy_url: Option<String>,
     },
     LoadLogFiles,
     LoadLogTail {
@@ -527,6 +549,19 @@ pub(crate) enum Update {
     IssuedKey(IssuedKeyBanner),
     Logs(Vec<LogEntry>),
     Traces(Vec<TraceRow>),
+    InFlightSnapshot(Vec<InFlightRequest>),
+    RequestPhaseEvent(InFlightRequest),
+    UsageStatus(UsageStatusDto),
+    UsageSummary(UsageSummaryDto),
+    FlowMetrics(FlowMetricsDto),
+    TraceDetail {
+        request_id: String,
+        result: Result<Box<TraceDetailDto>, String>,
+    },
+    TracePreview {
+        request_id: String,
+        result: Result<TracePreviewDto, String>,
+    },
     ProviderQuotas(ProviderQuotaResponse),
     ProviderQuotasLoading(bool),
     Pipeline(PipelineStatus),

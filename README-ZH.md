@@ -38,7 +38,7 @@
 
 ### 接入第一款 AI 编程工具
 
-1. **装好你要用的工具适配器。** 打开「插件管理 → 插件市场」，选择你正在用的工具：**OpenCode、Claude Code、Codex、Pi、omp、DSH、Zed**。看清它申请的权限再安装。
+1. **装好你要用的工具适配器。** 打开「插件管理 → 插件市场」，按需选择你正在用的 AI 编程工具适配器。看清它申请的权限再安装。
 2. **先预览，再写入。** 打开「AI 工具」，确认配置改动后再写入磁盘。ZenPie 会备份原文件，并保留你原有的注释和格式，随时可以还原。
 
 ## 连接远程 Docker 服务器
@@ -67,17 +67,17 @@ zenpie key add --api --label laptop
 ### 共用模型供应商、轮换密钥、提供工具认得的接口
 
 - **供应商与多把密钥。** 按品牌分组，在同一页里添加并测试密钥。ZenPie 会轮流使用这些密钥，或按优先级先用靠前的；某把密钥被限流就先冷却。模型目录按需由 `tools-model-catalog` 插件加载，订阅额度和按量余额在同一处对比查看。
-- **一套接口对接所有工具。** 宿主提供 OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）和 Gemini（`/v1beta/models/...`）。请求格式和上游一致时，宿主不改动内容，把上游返回的数据直接转给调用方。选路线和转换格式交给 `router-core` 与 `protocol-bridge` 插件（[ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](docs/adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。没装这两个插件，`{provider}/{model}` 直连照样能用。其余接口（`/v1/embeddings`、`/v1/rerank`、`/v1/systemone`）原样转发。
+- **一套接口对接所有工具。** 宿主提供 OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）、Gemini（`/v1beta/models/...`）以及标准透传接口（`/v1/embeddings`、`/v1/rerank`），协议插件也可动态声明额外的厂商端点。请求格式和上游一致时，宿主不改动内容，把上游返回的数据直接转给调用方。选路线和转换格式交给 `router` 与 `protocol` 槽位插件（[ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](docs/adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)）。没装这两个插件，`{provider}/{model}` 直连照样能用。
 
 ### 按工具开关 MCP 服务与技能
 
-- **一张表，一个格子管一个工具。** 装上 `mcp-hub` 与 `skills-hub` 这两个核心组件后，在一张全宽表格里操作。一行是一个 MCP 服务（远程 HTTP 或 stdio），或一项技能，例如联网搜索（`web_search` / `fetch`）、媒体生成、`SKILL.md` 技能。每一列是一款你装好的 AI 编程工具，点一格就是给这款工具开关这一项。点列头一次开关整列。两个 hub 会把同类的工具归到一起，并去掉重复登记的服务。
+- **一张表，一个格子管一个工具。** 装上 `mcp` 与 `skills` 核心组件后，在一张全宽表格里操作。一行是一个 MCP 服务（远程 HTTP 或 stdio）、一个自动反射的 `tools` 扩展插件，或一项 `SKILL.md` 技能。每一列是一款你装好的 AI 编程工具，点一格就是给这款工具开关这一项。点列头一次开关整列。两个 hub 会按插件元数据归并工具并依据规范标识去重服务。
 - **用到时才给 AI 看完整列表。** 每一项要么一直开着，要么等某个工具用到时才加载。后一种模式下，ZenPie 先给 AI 工具名和简介，再给一个 `zenpie-skills` 路由技能，需要时去取完整定义。搜索同时匹配中英文名。
-- **逛目录，或者直接粘贴。** 同一页里能看到 `mcp-hub` 自带的元数据、Official Registry、Glama 和 Smithery 提供的 MCP 服务，也能看到 `skills-hub`、`skills.sh` 和放了多个技能的 GitHub 仓库。你也可以直接粘 `mcpServers` JSON、MCP 地址或 `owner/repo` 链接。粘贴的 JSON 里的密钥会被打码，安装前还会核对提交。
+- **逛目录，或者直接粘贴。** 同一页里能浏览当前活跃 `mcp` / `skills` 插件声明的目录与社区来源，以及包含多个技能的 Git 仓库。你也可以直接粘 `mcpServers` JSON、MCP 地址或 `owner/repo` 链接。粘贴的 JSON 里的密钥会被打码，安装前还会核对提交。
 
 ### 安静的石墨界面、托盘图标与私密同步
 
-- **石墨界面、实时请求流、托盘图标。** 默认是 `GraphiteLight` 和 `GraphiteDark` 两套配色，还能换别的主题，强调色按 WCAG AA 对比度检查过。总览页把你正在跑的请求画成流向图，跑完的请求会留一会儿让你看清。字体方案随时切换，不用重启；系统默认排在最前，开源字体点了才下载。关掉窗口后 ZenPie 留在托盘里，占用很小；更新只发一个程序文件。[桌面端界面规则](docs/architecture/02-layout.md)
+- **石墨界面、实时阶段流向图、上下文拆解、托盘图标。** 默认是 `GraphiteLight` 和 `GraphiteDark` 两套配色，还能换别的主题，强调色按 WCAG AA 对比度检查过。总览页实时绘制每次请求的执行阶段（连接、思考、调用工具、回答），完成后顺滑退出且空闲零占用。装上可选的用量统计观察者插件后，点开请求详情即可用交互式面积图 / 20×20 华夫格查看上下文窗口构成与按需加载的脱敏提示词预览；在托盘小窗里点任意请求记录也会直接跳到主窗口打开详情抽屉。字体方案随时切换，不用重启；系统默认排在最前，开源字体点了才下载。关掉窗口后 ZenPie 留在托盘里，占用很小；更新只发一个程序文件。[桌面端界面规则](docs/architecture/02-layout.md)
 - **用自己的私有 GitHub 仓库同步多台电脑。** 路线、供应商布局和配置方案在你的 Mac 与 Windows 电脑之间同步，密钥可以端到端加密。`tools-git-sync` Wasm 插件通过 HTTPS 访问 `api.github.com`，先算出三方合并，有冲突先给你看再动手。不需要系统里装 `git`，也不需要第三方的云账号。[多设备同步](docs/architecture/11-cross-device-sync.md)
 
 ## 总体架构
@@ -93,7 +93,7 @@ zenpie key add --api --label laptop
 
 | 运行模式 | 它做什么 |
 | --- | --- |
-| **`zenpie --gui`**（`zenpie-desktop`） | 运行 `zenpie-agent`，加载本机的 `skills` 与 `agent.*` 插件。它只读 `$ZENPIE_SKILLS/**`，不改里面的文件；装技能前会核对它锁定的提交；写配置文件时不动你原有的格式。声明式插件声明的设置项由它画出来。顶栏能在「本机」和「远程服务器」两个工作区之间切换，同一份程序会拉起本地 `zenpie serve`。 |
+| **`zenpie --gui`**（`zenpie-desktop`） | 运行 `zenpie-agent`，加载本机的 `skills` 与 `agent` 插件。它负责管理 `$ZENPIE_SKILLS/**` 下按提交锁定的远端技能并保护用户本地技能，写配置文件时不动原有格式；并按 `zenpie-decl` 声明渲染插件的设置表单、状态视图与快捷动作。顶栏能在「本机」和「远程服务器」两个工作区之间切换，同一份程序会拉起本地 `zenpie serve`。 |
 | **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 接口与 `/mcp`，在 `:3626` 提供要密钥的管理接口。宿主只留基础部分：协议表、`{provider}/{model}` 直连、每个供应商一把加密的密钥池、格式已经对得上时原样转发请求体。选路线、转换格式、补齐模型目录、算同步三方合并都交给插件；缺 `router` 或 `protocol` 插件时，这些请求会被拒绝。宿主的代码里不写死任何官方插件 ID，[`tests/deps`](tests/deps/src/plugin_boundary.rs) 里的检查会盯住这一点。`zenpie-core`、`zenpie-host` 和 `zenpie-gateway` 里没有 C 代码。`zenpie` 程序另外启用审计过的 `mimalloc`（Windows MSVC 还启用 `vc-ltl`），加 `--no-default-features` 就只构建无界面版本。[ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) · [ADR-0024](docs/adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md) · [ADR-0021](docs/adr/0021-Use-CPUI-with-zero-C-guard.md) · [ADR-0020](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 ## 插件生态
@@ -107,7 +107,7 @@ zenpie key add --api --label laptop
 
 各平台的开发配置、端到端测试夹具和文档检查见[开发环境搭建](docs/guides/dev-environment.md)与[协作指南](CONTRIBUTING.md)。
 
-PR 必须通过的检查只有 `fmt`、`deps`、`gateway-zero-c`、`publishable` 和 `check-release`。`clippy` 与全量测试只是本地建议，不要求 PR 通过；那个作业只在手动 `workflow_dispatch` 且 `release_mode=none` 时运行。
+PR 必须通过的检查包括 `fmt`、`deps`、`gateway-zero-c`、`publishable`、`check-release` 与 `Project Harness`（`npm run context:check`）。`clippy` 与全量测试建议本地运行，也会在手动 `workflow_dispatch` 且 `release_mode=none` 时执行。
 
 本地构建用 `cargo run --locked -p zenpie -- --gui`；只想跑后台服务，用 `cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve`。
 

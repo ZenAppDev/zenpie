@@ -20,10 +20,10 @@ pub(super) use self::env::extract_env_secrets_and_meta;
 use self::env::extract_server_env_refs;
 
 #[derive(Debug, Clone)]
-pub(super) struct SecretSlot {
-    pub(super) secret: Option<String>,
-    pub(super) label: Option<String>,
-    pub(super) fallback_name: String,
+pub(crate) struct SecretSlot {
+    pub(crate) secret: Option<String>,
+    pub(crate) label: Option<String>,
+    pub(crate) fallback_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ fn extract_server_header_refs(record: &Value) -> Vec<HeaderRef> {
 }
 
 /// 校验请求头明文密钥（HTTP header 合法性与长度），返回宿主密钥槽与零明文插件元数据。
-pub(super) fn extract_header_secrets_and_meta(
+pub(crate) fn extract_header_secrets_and_meta(
     inputs: &[McpAuthHeaderInput],
 ) -> Result<(Vec<SecretSlot>, Vec<Value>), GatewayError> {
     if inputs.len() > MAX_HEADERS {
@@ -200,6 +200,12 @@ pub(super) fn normalized_record_to_info(
             keys,
         });
     }
+    let canonical_slug = record
+        .get("canonical_slug")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     Ok(Some(McpServerInfo {
         plugin_id: plugin_id.to_string(),
         id: id.to_string(),
@@ -211,6 +217,7 @@ pub(super) fn normalized_record_to_info(
         auth_pool,
         auth_headers,
         source: record.get("source").cloned().filter(|v| !v.is_null()),
+        canonical_slug,
     }))
 }
 
@@ -274,23 +281,23 @@ fn apply_pool_secret_op(
     Ok(())
 }
 
-pub(super) struct PreparedUpsertCommit<'a> {
-    pub(super) master_key: &'a MasterKey,
-    pub(super) plugin_id: &'a str,
-    pub(super) expected_settings: &'a Value,
-    pub(super) plan: &'a Value,
-    pub(super) header_slots: &'a [SecretSlot],
-    pub(super) env_slots: &'a [SecretSlot],
-    pub(super) validated_host: Option<&'a str>,
+pub(crate) struct PreparedUpsertCommit<'a> {
+    pub(crate) master_key: &'a MasterKey,
+    pub(crate) plugin_id: &'a str,
+    pub(crate) expected_settings: &'a Value,
+    pub(crate) plan: &'a Value,
+    pub(crate) header_slots: &'a [SecretSlot],
+    pub(crate) env_slots: &'a [SecretSlot],
+    pub(crate) validated_host: Option<&'a str>,
 }
 
-pub(super) struct CommittedUpsert {
-    pub(super) id: String,
-    pub(super) rotated: Vec<(String, String, u64)>,
+pub(crate) struct CommittedUpsert {
+    pub(crate) id: String,
+    pub(crate) rotated: Vec<(String, String, u64)>,
 }
 
 /// 在配置写锁内校验快照新鲜度、落盘 `settings`、写入/轮换 KeyPool 密钥并清理孤立池。
-pub(super) fn commit_prepared_upsert(
+pub(crate) fn commit_prepared_upsert(
     cfg: &mut GatewayConfig,
     input: &PreparedUpsertCommit<'_>,
 ) -> Result<CommittedUpsert, GatewayError> {

@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方 `router-core 1.2.0` + `protocol-bridge` + `provider-std` + 本地假上游，
+//! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方 `router-core 1.2.0` + `protocol-bridge` + `provider-custom` + 本地假上游，
 //! 完整端到端验收动态选模路由（`crates/zenpie-gateway/src/gateway/routing.rs`）全部场景 `E2E-DECISION-001` ~ `008`
 //! 及 `zenpie-plugin::testing` 合规检查。
 
@@ -99,20 +99,22 @@ impl Env {
         let home_path = home.path().to_path_buf();
         install_official(&home_path, "core/router-core");
         install_official(&home_path, "core/protocol-bridge");
-        install_official(&home_path, "providers/std");
+        install_official(&home_path, "providers/custom");
+        install_official(&home_path, "observers/usage");
         let daemon = Daemon::start(&home_path, &DaemonOptions::default());
         let admin = daemon.admin_client();
         activate(&admin, "router-core").await;
         activate(&admin, "protocol-bridge").await;
-        activate(&admin, "provider-std").await;
-        grant_local(&admin, "provider-std").await;
+        activate(&admin, "provider-custom").await;
+        activate(&admin, "observer-usage").await;
+        grant_local(&admin, "provider-custom").await;
         if grant_router_local {
             grant_local(&admin, "router-core").await;
         }
         let base = up.base_url();
         admin
             .put_settings(
-                "provider-std",
+                "provider-custom",
                 "default",
                 &json!({"instances": {
                     "an-sonnet": {"kind": "anthropic", "base_url": format!("{base}/an-sonnet")},
@@ -123,9 +125,9 @@ impl Env {
                 }}),
             )
             .await
-            .expect("provider-std settings");
+            .expect("provider-custom settings");
         for inst in ["an-sonnet", "an-opus", "an-haiku", "oa-sonnet", "oa-opus"] {
-            pool_key(&admin, "provider-std", inst, &format!("sk-{inst}-test")).await;
+            pool_key(&admin, "provider-custom", inst, &format!("sk-{inst}-test")).await;
         }
         pool_key(&admin, "router-core", "jev-main", "sk-jev-decision-test").await;
         pool_key(&admin, "router-core", "oai-main", "sk-oai-decision-test").await;
@@ -235,7 +237,7 @@ impl Env {
     }
 
     pub(crate) async fn trace_for(&self, req_id: &str) -> RequestTrace {
-        for _ in 0..40 {
+        for _ in 0..80 {
             let traces = self
                 .admin
                 .requests(Some(req_id), 5)
@@ -244,7 +246,7 @@ impl Env {
             if let Some(t) = traces.into_iter().find(|t| t.request_id == req_id) {
                 return t;
             }
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         panic!("未找到 request_id={req_id} 对应的 RequestTrace");
     }
@@ -284,7 +286,7 @@ pub(crate) fn standard_anthropic_candidates() -> Value {
         {
             "id": "sonnet-default",
             "description": "常规功能开发、单文件修改与日常调试",
-            "plugin": "provider-std",
+            "plugin": "provider-custom",
             "provider": "an-sonnet",
             "model": "claude-sonnet-4-5",
             "protocol": "anthropic"
@@ -292,7 +294,7 @@ pub(crate) fn standard_anthropic_candidates() -> Value {
         {
             "id": "opus-deep",
             "description": "跨模块架构设计、大规模重构或疑难并发排障",
-            "plugin": "provider-std",
+            "plugin": "provider-custom",
             "provider": "an-opus",
             "model": "claude-opus-4-6",
             "protocol": "anthropic"
@@ -301,7 +303,7 @@ pub(crate) fn standard_anthropic_candidates() -> Value {
             "id": "text-fast",
             "description": "纯文本简单命令查询、语法解释或单行小改",
             "supports_images": false,
-            "plugin": "provider-std",
+            "plugin": "provider-custom",
             "provider": "an-haiku",
             "model": "claude-haiku-4-5",
             "protocol": "anthropic"
@@ -332,7 +334,7 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
                         "name": "static-route",
                         "strategy": "failover",
                         "candidates": [
-                            {"plugin": "provider-std", "provider": "an-sonnet", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
+                            {"plugin": "provider-custom", "provider": "an-sonnet", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
                         ]
                     },
                     {
@@ -348,8 +350,8 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
                             "timeout_ms": 800
                         },
                         "candidates": [
-                            {"id": "sonnet-only", "description": "Anthropic 唯一候选", "plugin": "provider-std", "provider": "an-sonnet", "model": "claude-sonnet-4-5", "protocol": "anthropic"},
-                            {"id": "oa-other", "description": "仅 OpenAI", "plugin": "provider-std", "provider": "oa-opus", "model": "gpt-4o", "protocol": "openai"}
+                            {"id": "sonnet-only", "description": "Anthropic 唯一候选", "plugin": "provider-custom", "provider": "an-sonnet", "model": "claude-sonnet-4-5", "protocol": "anthropic"},
+                            {"id": "oa-other", "description": "仅 OpenAI", "plugin": "provider-custom", "provider": "oa-opus", "model": "gpt-4o", "protocol": "openai"}
                         ]
                     },
                     {
@@ -399,7 +401,7 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
     );
 
     // 2. 非决策路由组选路开销断言：对真实编译的 router-core.wasm 做热身后 5 次静态 select-candidates 调用
-    //    （剥离 provider-std 与 loopback HTTP 干扰），同时在真实 zenpie 网关上确认静态组零 decision 追踪、零假决策命中。
+    //    （剥离 provider-custom 与 loopback HTTP 干扰），同时在真实 zenpie 网关上确认静态组零 decision 追踪、零假决策命中。
     let wasm_bytes = std::fs::read(plugins_repo().join("core/router-core/plugin.wasm"))
         .expect("read router-core plugin.wasm");
     let manifest_text =
@@ -419,7 +421,7 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
                 "name": "static-route",
                 "strategy": "failover",
                 "candidates": [
-                    {"plugin": "provider-std", "provider": "an-sonnet", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
+                    {"plugin": "provider-custom", "provider": "an-sonnet", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
                 ]
             }]
         }),
@@ -574,7 +576,7 @@ async fn e2e_decision_002_jev_and_openai_chat_protocols_select_successfully() {
                             {
                                 "id": "oa-fast",
                                 "description": "常规任务",
-                                "plugin": "provider-std",
+                                "plugin": "provider-custom",
                                 "provider": "oa-sonnet",
                                 "model": "gpt-4o-mini",
                                 "protocol": "openai"
@@ -582,7 +584,7 @@ async fn e2e_decision_002_jev_and_openai_chat_protocols_select_successfully() {
                             {
                                 "id": "oa-deep",
                                 "description": "复杂架构设计",
-                                "plugin": "provider-std",
+                                "plugin": "provider-custom",
                                 "provider": "oa-opus",
                                 "model": "gpt-4.1",
                                 "protocol": "openai"

@@ -1,8 +1,9 @@
 //! Borderless Win32 popup style helpers, outside-click / foreground-loss dismissal tracker,
 //! and platform popup window hook registry.
 
-use std::sync::RwLock;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use super::geometry::point_in_physical_rect;
 
@@ -39,16 +40,16 @@ pub const fn strip_popup_noactivate_ex_style(ex_style: u32) -> u32 {
     ex_style & !WIN32_WS_EX_NOACTIVATE
 }
 
-/// Returns `true` when an HWND's `GWL_EXSTYLE` matches GPUI's `WindowKind::PopUp` signature
+/// Returns `true` when an HWND's `GWL_EXSTYLE` matches a tray popup window signature
 /// (`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`), distinguishing tray popups from the main window.
-pub const fn is_gpui_popup_ex_style(ex_style: u32) -> bool {
+pub const fn is_popup_ex_style(ex_style: u32) -> bool {
     let required = WIN32_WS_EX_TOOLWINDOW | WIN32_WS_EX_TOPMOST;
     (ex_style & required) == required
 }
 
-/// Returns `true` when a Win32 window class name belongs to GPUI (`gpui-pre` or `gpui-fast`).
-pub fn is_gpui_window_class(class_name: &str) -> bool {
-    matches!(class_name, "Zed::Window" | "GpuiFast::Window")
+/// Returns `true` when a Win32 window class name belongs to CPUI/winit popup windows.
+pub fn is_popup_window_class(class_name: &str) -> bool {
+    class_name == "Window Class" || class_name.starts_with("winit")
 }
 
 /// Validate a screen-space client rect `(x, y, width, height)` for preserving exact popup
@@ -111,7 +112,6 @@ pub enum PopupDismissDecision {
 pub struct PopupDismissTracker {
     initialized: bool,
     ever_foreground: bool,
-    initial_foreground_hwnd: isize,
     prev_mouse_down: bool,
     saw_mouse_released: bool,
 }
@@ -122,7 +122,6 @@ impl PopupDismissTracker {
         Self {
             initialized: false,
             ever_foreground: false,
-            initial_foreground_hwnd: 0,
             prev_mouse_down: false,
             saw_mouse_released: false,
         }
@@ -145,9 +144,6 @@ impl PopupDismissTracker {
             self.saw_mouse_released = !sample.any_mouse_down;
             if sample.popup_hwnd != 0 && sample.foreground_hwnd == sample.popup_hwnd {
                 self.ever_foreground = true;
-                self.initial_foreground_hwnd = sample.popup_hwnd;
-            } else {
-                self.initial_foreground_hwnd = sample.foreground_hwnd;
             }
             return PopupDismissDecision::KeepOpen;
         }
@@ -167,18 +163,10 @@ impl PopupDismissTracker {
             return PopupDismissDecision::KeepOpen;
         }
 
-        if self.ever_foreground
-            && sample.popup_hwnd != 0
-            && sample.foreground_hwnd != sample.popup_hwnd
-        {
-            return PopupDismissDecision::DismissForegroundLost;
-        }
-
-        if !self.ever_foreground
-            && sample.foreground_hwnd != 0
-            && sample.foreground_hwnd != self.initial_foreground_hwnd
-            && sample.foreground_hwnd != sample.popup_hwnd
-        {
+        // Unconditional focus-loss dismissal: once the opening grace period passes, any time the
+        // popup is not the OS foreground window (even if Windows foreground lock initially blocked
+        // activation), it has lost focus and must close immediately.
+        if sample.popup_hwnd != 0 && sample.foreground_hwnd != sample.popup_hwnd {
             return PopupDismissDecision::DismissForegroundLost;
         }
 
@@ -190,6 +178,68 @@ impl PopupDismissTracker {
         }
 
         PopupDismissDecision::KeepOpen
+    }
+}
+
+/// Polling interval used by [`PopupFocusWatcher`] while a tray popup is visible on Windows.
+const POPUP_FOCUS_WATCH_INTERVAL: Duration = Duration::from_millis(35);
+
+/// Lightweight background focus watcher active only while a tray popup HWND is open.
+///
+/// Samples OS foreground and mouse state without triggering any CPUI repaints while focused,
+/// and immediately hides the popup HWND and invokes `on_dismiss` as soon as focus is lost or
+/// an outside click occurs (even when the cursor never enters the popup).
+#[derive(Debug)]
+pub struct PopupFocusWatcher {
+    stop: Arc<AtomicBool>,
+}
+
+impl PopupFocusWatcher {
+    /// Start watching `popup_hwnd` if platform focus hooks are registered; returns `None` on
+    /// platforms/tests without native focus hooks.
+    pub fn start(
+        popup_hwnd: isize,
+        opened_at: Instant,
+        on_dismiss: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Self> {
+        if popup_hwnd == 0 {
+            return None;
+        }
+        let hooks = current_popup_hooks()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let spawned = std::thread::Builder::new()
+            .name("zenpie-popup-focus".into())
+            .spawn(move || {
+                let mut tracker = PopupDismissTracker::new();
+                while !stop_bg.load(Ordering::Relaxed) {
+                    let sample = (hooks.sample_focus)(popup_hwnd);
+                    match tracker.evaluate(opened_at.elapsed(), sample) {
+                        PopupDismissDecision::KeepOpen => {}
+                        PopupDismissDecision::DismissForegroundLost
+                        | PopupDismissDecision::DismissOutsideClick => {
+                            if !stop_bg.swap(true, Ordering::Relaxed) {
+                                (hooks.hide_hwnd)(popup_hwnd);
+                                on_dismiss();
+                            }
+                            break;
+                        }
+                    }
+                    std::thread::sleep(POPUP_FOCUS_WATCH_INTERVAL);
+                }
+            });
+        spawned.ok().map(|_| Self { stop })
+    }
+
+    /// Stop the watcher promptly (idempotent).
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for PopupFocusWatcher {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

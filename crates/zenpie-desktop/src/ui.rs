@@ -12,9 +12,7 @@ use std::time::{Duration, Instant};
 use cpui::{App, AppControl, Bitmap, Key, Shortcut, Ui};
 use tokio::sync::mpsc::UnboundedReceiver;
 use zenpie_agent::ExternalSkill;
-use zenpie_decl::LoadMode;
 
-use crate::pages::demo_capabilities;
 use crate::session::{SessionWakeSlot, Update};
 use crate::shell::{CapabilityPlugin, NavGroupId, NavModel, PageId};
 use crate::tokens::{
@@ -30,7 +28,7 @@ mod font_store;
 mod global_rules;
 mod hub_drawer;
 mod key_sheet;
-mod matrix;
+pub(crate) mod matrix;
 mod models;
 pub mod motion;
 mod overlays;
@@ -65,6 +63,20 @@ const BRAND_ICON_LIGHT_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
 const BRAND_ICON_DARK_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-64.png");
+
+/// Cached process-wide decoded light brand icon (`64x64`), shared across ShellView, Tray, and Window options.
+pub fn brand_icon_light() -> Option<Bitmap> {
+    static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| Bitmap::from_png(BRAND_ICON_LIGHT_PNG).ok())
+        .clone()
+}
+
+/// Cached process-wide decoded dark brand icon (`64x64`), shared across ShellView and Tray popover.
+pub fn brand_icon_dark() -> Option<Bitmap> {
+    static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| Bitmap::from_png(BRAND_ICON_DARK_PNG).ok())
+        .clone()
+}
 
 /// Main window shell view: integrated TopBar + 2-level collapsible drawer + rounded workspace sheet.
 pub struct ShellView {
@@ -101,10 +113,6 @@ pub struct ShellView {
     expanded_groups: BTreeSet<NavGroupId>,
     page: PageId,
     drawer: bool,
-    load_mode: LoadMode,
-    targets_specific: bool,
-    agents: Vec<(String, bool)>,
-    filter: usize,
     live: Option<LiveMatrix>,
     updates_rx: Option<UnboundedReceiver<Update>>,
     wake_slot: SessionWakeSlot,
@@ -130,6 +138,7 @@ pub struct ShellView {
     flow_canvas_state: flow_canvas::FlowCanvasView,
     models_ui: models::ModelsWindowState,
     matrix_search: matrix::MatrixSearchStore,
+    quota_key_modal: Option<key_sheet::PoolKeyModalState>,
 }
 
 impl std::fmt::Debug for ShellView {
@@ -144,12 +153,12 @@ impl std::fmt::Debug for ShellView {
 }
 
 impl ShellView {
-    /// Construct the shell with initial page, theme polarity (`ADR-0008` Graphite default), and demo drawer state.
+    /// Construct the shell with initial page, theme polarity (`ADR-0008` Graphite default), and preview drawer flag.
     pub fn new(page: PageId, mode: ThemeMode, drawer: bool) -> Self {
-        let capabilities = demo_capabilities();
+        let capabilities = Vec::new();
         let nav = NavModel::build(&capabilities);
-        let brand_light = Bitmap::from_png(BRAND_ICON_LIGHT_PNG).ok();
-        let brand_dark = Bitmap::from_png(BRAND_ICON_DARK_PNG).ok();
+        let brand_light = brand_icon_light();
+        let brand_dark = brand_icon_dark();
         let theme_preset = mode.default_preset();
         let appearance_mode = mode.appearance_mode();
         let accent = AccentPreset::Graphite;
@@ -204,10 +213,6 @@ impl ShellView {
             expanded_groups,
             page: PageId::Overview,
             drawer,
-            load_mode: LoadMode::Static,
-            targets_specific: true,
-            agents: Vec::new(),
-            filter: 0,
             live: None,
             updates_rx: None,
             wake_slot: Arc::new(RwLock::new(None)),
@@ -233,6 +238,7 @@ impl ShellView {
             flow_canvas_state: flow_canvas::FlowCanvasView::default(),
             models_ui: models::ModelsWindowState::default(),
             matrix_search: matrix::MatrixSearchStore::default(),
+            quota_key_modal: None,
         };
         view.goto(page);
         view

@@ -9,8 +9,9 @@ use zenpie_e2e::daemon::{Daemon, DaemonOptions};
 use zenpie_e2e::upstream::Reply;
 
 use crate::{
-    activate, install_gateway_plugin, install_protocol_plugin, issue_api_key, resp_json,
-    send_protocol_request, start_four_protocol_upstream,
+    activate, activate_usage_fixture, install_gateway_plugin, install_protocol_plugin,
+    install_usage_fixture, issue_api_key, resp_json, send_protocol_request,
+    start_four_protocol_upstream, wait_requests,
 };
 
 /// E2E-PROTO-003：`best_effort`（Trace + 告警头）vs `strict`（400 unsupported_feature）与非 2xx 错误体规范化。
@@ -36,12 +37,14 @@ async fn e2e_proto_003_lossy_modes_and_error_envelope_normalization() {
         true,
     );
     install_protocol_plugin(home.path(), "e2e-protocol");
+    install_usage_fixture(home.path());
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
     activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
     activate(&admin, "e2e-protocol").await;
+    activate_usage_fixture(&admin).await;
 
     admin
         .put_settings(
@@ -96,7 +99,7 @@ async fn e2e_proto_003_lossy_modes_and_error_envelope_normalization() {
         warn_hdr.contains("dropped:logprobs"),
         "应暴露 X-Zenpie-Translation-Warnings，实得：{warn_hdr:?}"
     );
-    let traces = admin.requests(None, 5).await.expect("traces");
+    let traces = wait_requests(&admin, None, 5, 1).await;
     let latest = &traces[0];
     let hop = latest.hops.first().expect("hop");
     assert!(hop.translated);
@@ -221,12 +224,14 @@ async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
         true,
     );
     install_protocol_plugin(home.path(), "e2e-protocol");
+    install_usage_fixture(home.path());
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
     activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
     activate(&admin, "e2e-protocol").await;
+    activate_usage_fixture(&admin).await;
 
     admin
         .put_settings(
@@ -279,7 +284,7 @@ async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
         body_fo.contains("from-openai!"),
         "回退至 openai_chat 后应返回其内容：{body_fo}"
     );
-    let traces = admin.requests(None, 5).await.expect("traces");
+    let traces = wait_requests(&admin, None, 5, 1).await;
     assert_eq!(traces[0].hops.len(), 2, "应记录 2 跳（429 + 200）");
     assert_eq!(traces[0].hops[0].status, Some(429));
     assert_eq!(traces[0].hops[1].status, Some(200));

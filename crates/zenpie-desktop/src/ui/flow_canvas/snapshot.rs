@@ -3,13 +3,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use zenpie_api::{PoolStatus, ProviderDescriptorInfo};
+use zenpie_api::{FlowMetricsDto, PoolStatus, ProviderDescriptorInfo};
 
 use super::engine::FlowFlight;
-use super::{
-    LIVE_RETENTION_WINDOW_MS, LIVE_TPS_WINDOW_MS, MAX_AGENT_NODES, MAX_PROVIDER_NODES,
-    METER_TICK_COUNT,
-};
+use super::{LIVE_TPS_WINDOW_MS, MAX_AGENT_NODES, MAX_PROVIDER_NODES, METER_TICK_COUNT};
 use crate::agent_labels::{canonical_agent_key as registry_canonical_agent_key, snapshot_registry};
 use crate::federation::TraceRow;
 use crate::session::{LiveAgentRow, LiveOverview};
@@ -116,10 +113,8 @@ pub(crate) struct FlowSnapshot {
     pub(crate) providers: Vec<ProviderNode>,
     pub(crate) telemetry: FlowTelemetry,
     pub(crate) ticker: Vec<TickerItem>,
-    /// Most recent observed `(agent_key, provider_key)` pairs for hover route previews & standby.
+    /// Active `(agent_key, provider_key)` pairs for hover route previews.
     pub(crate) recent_edges: Vec<(String, String)>,
-    /// Earliest Unix timestamp (ms) when a currently visible retained trace exits `LIVE_RETENTION_WINDOW_MS`.
-    pub(crate) next_expiry_at_ms: Option<u64>,
 }
 
 impl FlowSnapshot {
@@ -149,7 +144,8 @@ pub(crate) fn friendly_agent_label(raw: &str) -> String {
     }
 }
 
-/// Canonicalize a provider or trace upstream label into a stable grouping key.
+/// Canonicalize a provider or trace upstream label into a stable grouping key
+/// without hardcoding any vendor brand list.
 pub(crate) fn canonical_provider_key(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "—" || trimmed == "-" {
@@ -162,64 +158,25 @@ pub(crate) fn canonical_provider_key(raw: &str) -> String {
     if lower == "mcp" || lower.starts_with("mcp:") || lower.starts_with("mcp-") {
         return "mcp".into();
     }
-    if lower.starts_with("zenmux") {
-        return "zenmux".into();
-    }
-    if lower.starts_with("glm") || lower.contains("zhipu") || lower.contains("bigmodel") {
-        return "glm".into();
-    }
-    if lower.starts_with("minimax") {
-        return "minimax".into();
-    }
-    if lower.starts_with("xiaomi") || lower.contains("mimo") {
-        return "xiaomi".into();
-    }
-    if lower.starts_with("anthropic") || lower.starts_with("claude") {
-        return "anthropic".into();
-    }
-    if lower.starts_with("openai") {
-        return "openai".into();
-    }
-    if lower.starts_with("deepseek") {
-        return "deepseek".into();
-    }
-    if lower.starts_with("gemini") || lower.starts_with("google") {
-        return "gemini".into();
-    }
-    if lower.contains("opendesign")
-        || lower.contains("open-design")
-        || lower.contains("open design")
-    {
-        return "opendesign".into();
-    }
     lower
 }
 
-/// Concise, readable display label for a right-lane Provider node.
+/// Concise, readable display label for a right-lane Provider node (driven by plugin metadata
+/// with generic fallback when no provider descriptor is loaded yet).
 pub(crate) fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> String {
-    match key {
-        "anthropic" => "Anthropic".into(),
-        "openai" => "OpenAI".into(),
-        "zenmux" => "ZenMux".into(),
-        "deepseek" => "DeepSeek".into(),
-        "glm" => "Zhipu GLM".into(),
-        "minimax" => "MiniMax".into(),
-        "xiaomi" => "小米 MiMo".into(),
-        "gemini" => "Gemini".into(),
-        "opendesign" => "Open Design".into(),
-        "mcp" => "MCPs".into(),
-        "upstream" => "模型供应商".into(),
-        _ => {
-            if let Some(name) = raw_name.map(str::trim).filter(|s| !s.is_empty()) {
-                name.split('(').next().unwrap_or(name).trim().to_string()
-            } else {
-                let mut chars = key.chars();
-                match chars.next() {
-                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-                    None => "模型供应商".into(),
-                }
-            }
-        }
+    if key == "mcp" {
+        return "MCPs".into();
+    }
+    if key == "upstream" {
+        return "模型供应商".into();
+    }
+    if let Some(name) = raw_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.split('(').next().unwrap_or(name).trim().to_string();
+    }
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => "模型供应商".into(),
     }
 }
 
@@ -384,6 +341,7 @@ pub(crate) fn compute_telemetry(
 pub(crate) struct FlowSnapshotInput<'a> {
     pub(crate) traces: &'a [TraceRow],
     pub(crate) active_flights: &'a [FlowFlight],
+    pub(crate) flow_metrics: Option<&'a FlowMetricsDto>,
     pub(crate) agent_rows: &'a [LiveAgentRow],
     pub(crate) providers: &'a [ProviderDescriptorInfo],
     pub(crate) keypools: &'a [PoolStatus],
@@ -392,11 +350,12 @@ pub(crate) struct FlowSnapshotInput<'a> {
     pub(crate) now_ms: u64,
 }
 
-/// Build the pure topology & telemetry snapshot from real desktop state (never fabricating traffic).
+/// Build the pure topology & telemetry snapshot from real in-flight state and plugin flow metrics.
 pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
     let FlowSnapshotInput {
         traces,
         active_flights,
+        flow_metrics,
         agent_rows,
         providers,
         keypools,
@@ -423,79 +382,76 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         }
     };
 
-    // Completion-anchored 10-second retention window: traces finished within the last 10s
-    // (or still held in active_flights) remain visible on the topology stage.
-    let active_cutoff = now_ms.saturating_sub(LIVE_RETENTION_WINDOW_MS);
-    let mut live_traces: Vec<&TraceRow> = Vec::new();
-    let mut next_expiry_at_ms: Option<u64> = None;
-    for tr in traces.iter().take(60) {
-        let activity_ms = trace_activity_at_ms(tr);
-        if tr.started_at_ms > 0 && activity_ms >= active_cutoff {
-            live_traces.push(tr);
-            let expires_at = activity_ms.saturating_add(LIVE_RETENTION_WINDOW_MS);
-            next_expiry_at_ms = Some(match next_expiry_at_ms {
-                Some(cur) => cur.min(expires_at),
-                None => expires_at,
-            });
-        }
-    }
+    let active_metrics = flow_metrics.filter(|m| m.available);
 
     let mut agent_map: BTreeMap<String, AgentNode> = BTreeMap::new();
-    let mut agent_recency: BTreeMap<String, u64> = BTreeMap::new();
-    for tr in &live_traces {
-        let key = canon_agent(&tr.agent);
-        let entry = agent_map.entry(key.clone()).or_insert_with(|| AgentNode {
-            key: key.clone(),
-            label: label_agent(&tr.agent),
-            detected: true,
-            recent_requests: 0,
-        });
-        entry.recent_requests += 1;
-        let ts = agent_recency.entry(key).or_insert(0);
-        *ts = (*ts).max(trace_activity_at_ms(tr));
-    }
     for fl in active_flights {
         let key = canon_agent(&fl.agent_key);
+        let today_count = active_metrics
+            .and_then(|m| m.by_agent.get(&key))
+            .map_or(0, |n| n.today_requests as usize);
         let entry = agent_map.entry(key.clone()).or_insert_with(|| AgentNode {
             key: key.clone(),
             label: label_agent(&key),
             detected: true,
-            recent_requests: 0,
+            recent_requests: today_count,
         });
-        if entry.recent_requests == 0 {
-            entry.recent_requests = 1;
-        }
-        let ts = agent_recency.entry(key).or_insert(0);
-        *ts = (*ts).max(now_ms);
+        entry.recent_requests = entry.recent_requests.max(1);
     }
 
     let mut agents: Vec<AgentNode> = agent_map.into_values().collect();
-    agents.sort_by(|a, b| {
-        let ra = agent_recency.get(&a.key).copied().unwrap_or(0);
-        let rb = agent_recency.get(&b.key).copied().unwrap_or(0);
-        rb.cmp(&ra).then_with(|| a.label.cmp(&b.label))
-    });
-    agents.truncate(MAX_AGENT_NODES);
     agents.sort_by(|a, b| a.label.cmp(&b.label));
+    agents.truncate(MAX_AGENT_NODES);
 
     let mut descriptor_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut aux_pool_keys: HashSet<(String, String)> = HashSet::new();
     for desc in providers {
         let key = canonical_provider_key(if desc.provider_id.trim().is_empty() {
             &desc.plugin_id
         } else {
             &desc.provider_id
         });
+        let preferred_label = desc
+            .short_label
+            .as_deref()
+            .or(desc.brand_label.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&desc.name);
+        let display = friendly_provider_label(&key, Some(preferred_label));
         descriptor_labels
             .entry(key.clone())
-            .or_insert_with(|| friendly_provider_label(&key, Some(&desc.name)));
+            .or_insert_with(|| display.clone());
+        let plugin_key = canonical_provider_key(&desc.plugin_id);
+        descriptor_labels
+            .entry(plugin_key)
+            .or_insert_with(|| display.clone());
+        for alias in &desc.aliases {
+            let ak = canonical_provider_key(alias);
+            descriptor_labels
+                .entry(ak)
+                .or_insert_with(|| display.clone());
+        }
+        if let Some(qp) = desc
+            .quota_pool
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            aux_pool_keys.insert((desc.plugin_id.clone(), qp.to_ascii_lowercase()));
+        }
+        for ep in &desc.extra_pools {
+            let p = ep.pool.trim();
+            if !p.is_empty() {
+                aux_pool_keys.insert((desc.plugin_id.clone(), p.to_ascii_lowercase()));
+            }
+        }
     }
 
     let mut pool_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut aux_pool_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for pool in keypools {
-        let is_aux_pool = pool.pool.eq_ignore_ascii_case("mgr")
-            || pool.pool.eq_ignore_ascii_case("quota")
-            || pool.pool.eq_ignore_ascii_case("management");
+        let is_aux_pool =
+            aux_pool_keys.contains(&(pool.plugin.clone(), pool.pool.trim().to_ascii_lowercase()));
         let raw_id = if pool.pool.trim().is_empty() || is_aux_pool {
             &pool.plugin
         } else {
@@ -515,50 +471,20 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
     }
 
     let mut provider_map: BTreeMap<String, ProviderNode> = BTreeMap::new();
-    let mut provider_recency: BTreeMap<String, u64> = BTreeMap::new();
     let mut recent_edges: Vec<(String, String)> = Vec::new();
     let mut seen_edges: HashSet<(String, String)> = HashSet::new();
 
-    for tr in &live_traces {
-        let pkey = resolve_trace_provider_key(tr);
-        let model_label = resolve_trace_model_label(tr);
-        let entry = provider_map.entry(pkey.clone()).or_insert_with(|| {
-            let label = descriptor_labels
-                .get(&pkey)
-                .cloned()
-                .unwrap_or_else(|| friendly_provider_label(&pkey, Some(&tr.provider)));
-            let (healthy_keys, total_keys) = pool_counts
-                .get(&pkey)
-                .or_else(|| aux_pool_counts.get(&pkey))
-                .copied()
-                .unwrap_or((0, 0));
-            ProviderNode {
-                key: pkey.clone(),
-                label,
-                latest_model: model_label.clone(),
-                healthy_keys,
-                total_keys,
-                recent_requests: 0,
-            }
-        });
-        let act_ms = trace_activity_at_ms(tr);
-        let ts = provider_recency.entry(pkey.clone()).or_insert(0);
-        if act_ms >= *ts {
-            *ts = act_ms;
-            if model_label.is_some() {
-                entry.latest_model = model_label;
-            }
-        }
-        entry.recent_requests += 1;
-
-        let akey = canon_agent(&tr.agent);
-        if seen_edges.insert((akey.clone(), pkey.clone())) {
-            recent_edges.push((akey, pkey));
-        }
-    }
     for fl in active_flights {
         let pkey = fl.provider_key.clone();
-        let model_label = short_model_label(&fl.model_label);
+        let model_label = short_model_label(&fl.model_label).or_else(|| {
+            active_metrics
+                .and_then(|m| m.by_provider.get(&pkey))
+                .and_then(|n| n.latest_model.as_deref())
+                .and_then(short_model_label)
+        });
+        let today_count = active_metrics
+            .and_then(|m| m.by_provider.get(&pkey))
+            .map_or(0, |n| n.today_requests as usize);
         let entry = provider_map.entry(pkey.clone()).or_insert_with(|| {
             let label = descriptor_labels
                 .get(&pkey)
@@ -575,61 +501,87 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
                 latest_model: model_label.clone(),
                 healthy_keys,
                 total_keys,
-                recent_requests: 0,
+                recent_requests: today_count,
             }
         });
-        if entry.recent_requests == 0 {
-            entry.recent_requests = 1;
-        }
+        entry.recent_requests = entry.recent_requests.max(1);
         if entry.latest_model.is_none() && model_label.is_some() {
             entry.latest_model = model_label;
         }
-        let ts = provider_recency.entry(pkey.clone()).or_insert(0);
-        *ts = (*ts).max(now_ms);
 
-        let akey = fl.agent_key.clone();
+        let akey = canon_agent(&fl.agent_key);
         if seen_edges.insert((akey.clone(), pkey.clone())) {
             recent_edges.push((akey, pkey));
         }
     }
 
     let mut provider_nodes: Vec<ProviderNode> = provider_map.into_values().collect();
-    provider_nodes.sort_by(|a, b| {
-        let ra = provider_recency.get(&a.key).copied().unwrap_or(0);
-        let rb = provider_recency.get(&b.key).copied().unwrap_or(0);
-        rb.cmp(&ra)
-            .then_with(|| (b.total_keys > 0).cmp(&(a.total_keys > 0)))
-            .then_with(|| b.healthy_keys.cmp(&a.healthy_keys))
-            .then_with(|| a.label.cmp(&b.label))
-    });
-    provider_nodes.truncate(MAX_PROVIDER_NODES);
     provider_nodes.sort_by(|a, b| a.label.cmp(&b.label));
+    provider_nodes.truncate(MAX_PROVIDER_NODES);
 
-    let telemetry = compute_telemetry(traces, overview, keypools, agent_rows, now_ms);
+    let mut telemetry = compute_telemetry(traces, overview, keypools, agent_rows, now_ms);
+    if let Some(fm) = active_metrics {
+        if fm.tok_per_sec > 0.0 {
+            telemetry.tok_per_sec = fm.tok_per_sec;
+            telemetry.meter_ratio = meter_fill_ratio(fm.tok_per_sec);
+            telemetry.lit_ticks = lit_tick_count(fm.tok_per_sec, METER_TICK_COUNT);
+        }
+        if let Some(p50) = fm.p50_ttft_ms {
+            telemetry.ttft_ms = Some(p50);
+            telemetry.is_ttft = true;
+        }
+        telemetry.requests_last_min = telemetry
+            .requests_last_min
+            .max(fm.requests_last_min as usize);
+    }
 
-    let ticker: Vec<TickerItem> = traces
-        .iter()
-        .take(3)
-        .map(|tr| {
-            let time_hms =
-                format_timestamp_hms(tr.started_at_ms).unwrap_or_else(|| "--:--:--".into());
-            let pkey = resolve_trace_provider_key(tr);
-            let provider_label = descriptor_labels
-                .get(&pkey)
-                .cloned()
-                .unwrap_or_else(|| friendly_provider_label(&pkey, Some(&tr.provider)));
-            let target_label = resolve_trace_model_label(tr).unwrap_or_else(|| tr.target.clone());
-            TickerItem {
-                request_id: tr.request_id.clone(),
-                time_hms,
-                agent_label: label_agent(&tr.agent),
-                provider_label,
-                target_label,
-                latency_label: format_duration_ms_compact(tr.total_ms),
-                is_error: tr.status >= 400 || tr.error_summary.is_some(),
-            }
-        })
-        .collect();
+    let mut ticker: Vec<TickerItem> = Vec::with_capacity(3);
+    for fl in active_flights.iter().rev() {
+        if ticker.len() >= 3 {
+            break;
+        }
+        let provider_label = descriptor_labels
+            .get(&fl.provider_key)
+            .cloned()
+            .unwrap_or_else(|| friendly_provider_label(&fl.provider_key, None));
+        ticker.push(TickerItem {
+            request_id: fl.request_id.clone(),
+            time_hms: "实时".into(),
+            agent_label: label_agent(&fl.agent_key),
+            provider_label,
+            target_label: if fl.model_label.is_empty() {
+                "—".into()
+            } else {
+                fl.model_label.clone()
+            },
+            latency_label: "进行中".into(),
+            is_error: fl.is_error,
+        });
+    }
+    for tr in traces.iter().take(6) {
+        if ticker.len() >= 3 {
+            break;
+        }
+        if ticker.iter().any(|t| t.request_id == tr.request_id) {
+            continue;
+        }
+        let time_hms = format_timestamp_hms(tr.started_at_ms).unwrap_or_else(|| "--:--:--".into());
+        let pkey = resolve_trace_provider_key(tr);
+        let provider_label = descriptor_labels
+            .get(&pkey)
+            .cloned()
+            .unwrap_or_else(|| friendly_provider_label(&pkey, Some(&tr.provider)));
+        let target_label = resolve_trace_model_label(tr).unwrap_or_else(|| tr.target.clone());
+        ticker.push(TickerItem {
+            request_id: tr.request_id.clone(),
+            time_hms,
+            agent_label: label_agent(&tr.agent),
+            provider_label,
+            target_label,
+            latency_label: format_duration_ms_compact(tr.total_ms),
+            is_error: tr.status >= 400 || tr.error_summary.is_some(),
+        });
+    }
 
     FlowSnapshot {
         gateway_online,
@@ -638,7 +590,6 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         telemetry,
         ticker,
         recent_edges,
-        next_expiry_at_ms,
     }
 }
 
@@ -651,6 +602,7 @@ pub(super) fn build_snapshot(
     build_snapshot_from_parts(FlowSnapshotInput {
         traces: &live.traces,
         active_flights,
+        flow_metrics: live.usage.flow_metrics.as_ref(),
         agent_rows: &live.agent_rows,
         providers: &live.providers,
         keypools: &live.keypools,

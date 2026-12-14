@@ -277,7 +277,7 @@ pub async fn align_running_daemon_version(
                 running_version = %running,
                 expected_version = %expected,
                 bin = %bin.display(),
-                "detected stale local zenpied on startup; draining so desktop spawns updated version"
+                "detected stale local zenpie on startup; draining so desktop spawns updated version"
             );
             drain_stale_daemon_for_upgrade(&endpoint, &running_status, &dirs.data, bin, deadline)
                 .await?;
@@ -290,7 +290,7 @@ pub async fn align_running_daemon_version(
             tracing::warn!(
                 decision = ?other,
                 bin = %bin.display(),
-                "skipping automatic local zenpied restart"
+                "skipping automatic local zenpie restart"
             );
             Ok(AlignOutcome::Skipped(other))
         }

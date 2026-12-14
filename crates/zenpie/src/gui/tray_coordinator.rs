@@ -43,6 +43,7 @@ struct CachedDesktopPrefs {
 pub(super) enum TrayAction {
     OpenMain(Option<PageId>),
     OpenAgent(String),
+    OpenTrace(String),
     QuitAll,
     QuitUiOnly,
     QuitForUpdate,
@@ -201,6 +202,15 @@ impl TrayCoordinator {
         }
         #[cfg(windows)]
         win_tray_anchor::hide_visible_popups();
+    }
+
+    /// Close all open tray popups because the main window is opening/focusing, and stamp the
+    /// dismissal debounce so any trailing tray click never re-opens the popover over `Window::MAIN`.
+    pub(super) fn dismiss_for_main(&mut self, app: &mut AppControl<'_>) {
+        self.close_popups(app);
+        self.dismiss_popover.store(false, Ordering::SeqCst);
+        self.dismiss_quick_menu.store(false, Ordering::SeqCst);
+        self.last_dismissed = Some((TrayPopupKind::Popover, Instant::now()));
     }
 
     fn toggle_popover(&mut self, opt_anchor: Option<TrayAnchor>, app: &mut AppControl<'_>) {
@@ -399,7 +409,7 @@ impl TrayCoordinator {
                 }
                 #[cfg(windows)]
                 NativeTrayEvent::OpenMain => {
-                    self.close_popups(app);
+                    self.dismiss_for_main(app);
                     actions.push(TrayAction::OpenMain(None));
                 }
             }
@@ -409,8 +419,18 @@ impl TrayCoordinator {
             match ev {
                 TrayEvent::TogglePopover(anchor) => self.toggle_popover(anchor, app),
                 TrayEvent::ToggleQuickMenu(anchor) => self.toggle_quick_menu(anchor, app),
-                TrayEvent::OpenMainWindow(page) => actions.push(TrayAction::OpenMain(page)),
-                TrayEvent::OpenAgentInMainWindow(id) => actions.push(TrayAction::OpenAgent(id)),
+                TrayEvent::OpenMainWindow(page) => {
+                    self.dismiss_for_main(app);
+                    actions.push(TrayAction::OpenMain(page));
+                }
+                TrayEvent::OpenAgentInMainWindow(id) => {
+                    self.dismiss_for_main(app);
+                    actions.push(TrayAction::OpenAgent(id));
+                }
+                TrayEvent::OpenTraceInMainWindow(request_id) => {
+                    self.dismiss_for_main(app);
+                    actions.push(TrayAction::OpenTrace(request_id));
+                }
                 TrayEvent::SetAgentContextCap { agent_id, cap } => {
                     self.sync.set_agent_context_cap(agent_id, cap);
                 }

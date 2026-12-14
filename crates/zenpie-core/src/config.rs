@@ -268,6 +268,11 @@ pub struct GatewayConfig {
     /// Optional per-provider WebSearch mode overrides (`"{plugin_id}/{provider_id}"` or `"{provider_id}"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_web_search_modes: BTreeMap<String, WebSearchMode>,
+    /// Optional per-provider preferred upstream wire protocol (`"{plugin_id}/{provider_id}"` or `"{plugin_id}"`).
+    /// Absent or `"auto"` selects native-first automatically; explicit values (`"openai"`, `"openai_responses"`,
+    /// `"anthropic"`, `"gemini"`, etc.) force that upstream protocol when supported by the provider.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_protocols: BTreeMap<String, String>,
     /// Per-provider model visibility (`"{plugin_id}/{provider_id}" -> selection`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_visibility: BTreeMap<String, ProviderModelSelection>,
@@ -299,9 +304,78 @@ impl Default for GatewayConfig {
             router: RouterConfig::default(),
             web_search_mode: WebSearchMode::default(),
             provider_web_search_modes: BTreeMap::new(),
+            provider_protocols: BTreeMap::new(),
             model_visibility: BTreeMap::new(),
             model_policy: ModelPolicyConfig::default(),
             net: NetSettings::default(),
+        }
+    }
+}
+
+/// Normalize a provider preferred-protocol string: trims whitespace, lowercases,
+/// and maps empty/`"auto"` to `None`.
+#[must_use]
+pub fn normalize_preferred_protocol(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed == "auto" {
+        return None;
+    }
+    Some(trimmed)
+}
+
+impl GatewayConfig {
+    /// Look up the user-configured preferred upstream wire protocol for `(plugin_id, provider_id)`.
+    ///
+    /// Precedence: `"{plugin_id}/{provider_id}"` -> `"{plugin_id}"`. Empty or `"auto"` values
+    /// resolve to `None` (automatic native-first matching).
+    #[must_use]
+    pub fn provider_preferred_protocol(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+    ) -> Option<String> {
+        let plugin = plugin_id.trim();
+        let provider = provider_id.trim();
+        if !plugin.is_empty() && !provider.is_empty() {
+            let composite = format!("{plugin}/{provider}");
+            if let Some(raw) = self.provider_protocols.get(&composite) {
+                return normalize_preferred_protocol(Some(raw));
+            }
+        }
+        if !plugin.is_empty()
+            && let Some(raw) = self.provider_protocols.get(plugin)
+        {
+            return normalize_preferred_protocol(Some(raw));
+        }
+        None
+    }
+
+    /// Set or clear the preferred upstream wire protocol for `(plugin_id, provider_id)`.
+    ///
+    /// Passing `None`, `Some("")`, or `Some("auto")` removes the override and restores automatic matching.
+    pub fn set_provider_preferred_protocol(
+        &mut self,
+        plugin_id: &str,
+        provider_id: &str,
+        protocol: Option<&str>,
+    ) {
+        let plugin = plugin_id.trim();
+        let provider = provider_id.trim();
+        if plugin.is_empty() {
+            return;
+        }
+        let key = if provider.is_empty() {
+            plugin.to_string()
+        } else {
+            format!("{plugin}/{provider}")
+        };
+        match normalize_preferred_protocol(protocol) {
+            Some(norm) => {
+                self.provider_protocols.insert(key, norm);
+            }
+            None => {
+                self.provider_protocols.remove(&key);
+            }
         }
     }
 }
@@ -311,39 +385,34 @@ pub fn peer_key_context(peer_id: &str) -> String {
     format!("peers/{peer_id}/api_key")
 }
 
-/// 校验 Peer URL 传输安全（06-multi-instance-federation.md 的「网络范围」一节）：
-/// 非回环地址默认强制 HTTPS；`external` 公网严禁明文 HTTP；仅 `intranet` 在 `allow_insecure_http = true` 时放行 HTTP。
-pub fn validate_peer_url(url: &str, zone: &str, allow_insecure_http: bool) -> Result<(), String> {
+/// 校验用户配置的 Peer 节点 URL：允许 `https://` 与 `http://`（覆盖公网、内网与本机回环节点），
+/// 继续拒绝非法格式、内联凭据、`#fragment` 与云元数据/链路本地/多播/`0.0.0.0` 等不可路由目标。
+pub fn validate_peer_url(url: &str, _zone: &str, _allow_insecure_http: bool) -> Result<(), String> {
     let trimmed = url.trim();
-    if trimmed.starts_with("https://") {
-        return Ok(());
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| format!("节点地址 `{url}` 必须以 https:// 或 http:// 开头且格式合法"))?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err(format!("节点地址 `{url}` 必须以 https:// 或 http:// 开头"));
     }
-    if let Some(rest) = trimmed.strip_prefix("http://") {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        let host = if host.starts_with('[') {
-            host.trim_start_matches('[')
-                .split(']')
-                .next()
-                .unwrap_or_default()
-        } else {
-            host.split(':').next().unwrap_or_default()
-        }
-        .to_ascii_lowercase();
-        let is_loopback = host == "localhost" || host == "127.0.0.1" || host == "::1";
-        if is_loopback {
-            return Ok(());
-        }
-        if zone == "external" {
-            return Err("公网节点（external）禁止明文 HTTP，必须使用 https://".into());
-        }
-        if allow_insecure_http {
-            return Ok(());
-        }
-        return Err(
-            "非回环节点默认强制 HTTPS；若确为受信内网节点，请显式开启 allow_insecure_http".into(),
-        );
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("节点地址不允许携带用户名或密码".into());
     }
-    Err(format!("节点地址 `{url}` 必须以 https:// 或 http:// 开头"))
+    if parsed.fragment().is_some() {
+        return Err("节点地址不能包含 `#` 片段".into());
+    }
+    let Some(raw_host) = parsed.host_str() else {
+        return Err(format!("节点地址 `{url}` 缺少主机名"));
+    };
+    let unbracketed = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>()
+        && !crate::net::allowed_outbound_destination(ip)
+    {
+        return Err(format!("节点地址目标 `{ip}` 不在允许的网络范围内"));
+    }
+    Ok(())
 }
 
 /// KeyPool 凭据的加密上下文。

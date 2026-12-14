@@ -5,8 +5,12 @@ use cpui_icons::IconName;
 
 use crate::shell::PageId;
 use crate::tokens::Palette;
-use crate::tray::{TrayEvent, TrayQuotaItem, TrayRequestItem, TraySnapshot, format_compact_tokens};
+use crate::tray::{
+    TrayEvent, TrayInFlightItem, TrayQuotaItem, TrayRequestItem, TraySnapshot,
+    format_compact_tokens,
+};
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
+use zenpie_api::RequestPhase;
 
 use super::chrome::PagerAction;
 use super::{
@@ -43,12 +47,20 @@ impl TrayPopoverView {
             .map(|ms| format!("{ms} ms"))
             .unwrap_or_else(|| "—".into());
 
+        let ordered_quotas =
+            self.prefs
+                .order_and_filter_quota_items(snap.quotas.clone(), false, |q| {
+                    (&q.plugin_id, &q.provider_id)
+                });
+        let all_hidden_by_prefs = !snap.quotas.is_empty() && ordered_quotas.is_empty();
         let (page_quotas, quota_page, quota_total_pages) =
-            paginate_slice(&snap.quotas, self.quotas_page, QUOTAS_PER_PAGE);
+            paginate_slice(&ordered_quotas, self.quotas_page, QUOTAS_PER_PAGE);
         self.quotas_page = quota_page;
 
         let mut pager_action = PagerAction::None;
         let mut refresh_quotas = false;
+        let mut open_plugins = false;
+        let mut open_usage = false;
 
         ui.column().w_fill().gap(8.0).children(|ui| {
             // 3-column KPI strip
@@ -72,6 +84,44 @@ impl TrayPopoverView {
                 });
             });
 
+            if !snap.usage_available && !snap.demo_mode {
+                Self::tonal_panel(ui, p).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .px(12.0)
+                        .py(8.0)
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            ui.text("安装用量统计插件后可持久化记录今日用量与明细")
+                                .w_fill()
+                                .text_size(11.5)
+                                .line_height(15.0)
+                                .text_color(c(p.text_secondary))
+                                .truncate();
+                            let (_, install_resp) = ui
+                                .row()
+                                .px(8.0)
+                                .py(2.0)
+                                .rounded_full()
+                                .hover(|s| s.bg(hover_bg))
+                                .items_center()
+                                .children_with_response(|ui| {
+                                    ui.text("去安装 →")
+                                        .text_size(11.5)
+                                        .font_weight(weight(500))
+                                        .text_color(c(p.accent_text))
+                                        .truncate();
+                                });
+                            pointer_on_hover(ui, &install_resp);
+                            if install_resp.clicked() {
+                                open_plugins = true;
+                            }
+                        });
+                });
+            }
+
             // Provider quota header
             ui.row()
                 .w_fill()
@@ -90,6 +140,9 @@ impl TrayPopoverView {
 
                     ui.row().items_center().gap(6.0).children(|ui| {
                         pager_action = Self::render_pager(ui, p, quota_page, quota_total_pages);
+                        if render_manage_link(ui, p, hover_bg) {
+                            open_usage = true;
+                        }
                         let (_, ref_resp) = ui
                             .row()
                             .h(24.0)
@@ -122,7 +175,7 @@ impl TrayPopoverView {
 
             // Quota rows or empty state
             Self::tonal_panel(ui, p).children(|ui| {
-                if snap.quotas.is_empty() {
+                if ordered_quotas.is_empty() {
                     ui.column()
                         .w_fill()
                         .px(14.0)
@@ -132,6 +185,8 @@ impl TrayPopoverView {
                         .children(|ui| {
                             ui.text(if snap.quotas_loading {
                                 "正在查询供应商额度…"
+                            } else if all_hidden_by_prefs {
+                                "已隐藏全部供应商额度"
                             } else {
                                 "暂无额度进度数据"
                             })
@@ -139,10 +194,14 @@ impl TrayPopoverView {
                             .font_weight(weight(500))
                             .line_height(18.0)
                             .text_color(c(p.text_primary));
-                            ui.text("点击右侧「刷新」按需获取各模型供应商剩余额度")
-                                .text_size(12.0)
-                                .line_height(16.0)
-                                .text_color(c(p.text_secondary));
+                            ui.text(if all_hidden_by_prefs {
+                                "点击右侧「管理 →」可在用量页恢复显示或调整顺序"
+                            } else {
+                                "点击右侧「刷新」按需获取各模型供应商剩余额度"
+                            })
+                            .text_size(12.0)
+                            .line_height(16.0)
+                            .text_color(c(p.text_secondary));
                         });
                 } else {
                     for (offset, quota) in page_quotas.iter().enumerate() {
@@ -162,6 +221,13 @@ impl TrayPopoverView {
         }
         if refresh_quotas {
             self.emit(TrayEvent::RefreshQuotas);
+        }
+        if open_usage {
+            self.emit(TrayEvent::OpenMainWindow(Some(PageId::Usage)));
+            self.dismiss(ui);
+        } else if open_plugins {
+            self.emit(TrayEvent::OpenMainWindow(Some(PageId::Plugins)));
+            self.dismiss(ui);
         }
     }
 
@@ -259,11 +325,16 @@ impl TrayPopoverView {
         snap: &TraySnapshot,
     ) {
         let hover_bg = state_layer_hover(p, false);
-        let visible_count = snap.recent_requests.len().min(REQUESTS_VISIBLE_COUNT);
+        let live_items: &[TrayInFlightItem] = &snap.in_flight[..snap.in_flight.len().min(3)];
+        let remaining_slots = REQUESTS_VISIBLE_COUNT.saturating_sub(live_items.len());
+        let visible_count = snap.recent_requests.len().min(remaining_slots);
         let visible_reqs = &snap.recent_requests[..visible_count];
-        let fill_full_panel = visible_reqs.len() == REQUESTS_VISIBLE_COUNT;
+        let total_visible = live_items.len() + visible_reqs.len();
+        let fill_full_panel = live_items.is_empty() && visible_reqs.len() == REQUESTS_VISIBLE_COUNT;
         let row_h = recent_request_row_height(self.prefs.text_scale);
         let mut open_requests = false;
+        let mut open_trace_id: Option<String> = None;
+        let mut open_plugins = false;
 
         ui.column().w_fill().h_fill().gap(6.0).children(|ui| {
             // Section header (no pagination controls — fills panel cleanly)
@@ -274,12 +345,33 @@ impl TrayPopoverView {
                 .items_center()
                 .justify_between()
                 .children(|ui| {
-                    ui.text("最近请求")
-                        .text_size(12.5)
-                        .font_weight(weight(600))
-                        .line_height(16.0)
-                        .text_color(c(p.text_primary))
-                        .truncate();
+                    ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.text("最近请求")
+                            .text_size(12.5)
+                            .font_weight(weight(600))
+                            .line_height(16.0)
+                            .text_color(c(p.text_primary))
+                            .truncate();
+                        if !snap.in_flight.is_empty() {
+                            ui.row()
+                                .h(18.0)
+                                .px(6.0)
+                                .rounded_full()
+                                .bg(c_alpha(
+                                    p.primary_container,
+                                    if p.is_dark() { 0.78 } else { 0.90 },
+                                ))
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(format_args!("进行中 {}", snap.in_flight.len()))
+                                        .text_size(10.5)
+                                        .font_weight(weight(600))
+                                        .tabular_nums(true)
+                                        .text_color(c(p.on_primary_container))
+                                        .truncate();
+                                });
+                        }
+                    });
 
                     let (_, all_resp) = ui
                         .row()
@@ -312,30 +404,72 @@ impl TrayPopoverView {
             let (_, panel_resp) = Self::tonal_panel(ui, p)
                 .h_fill()
                 .children_with_response(|ui| {
-                    if visible_reqs.is_empty() {
+                    if total_visible == 0 {
                         ui.column()
                             .w_fill()
                             .h_fill()
                             .px(14.0)
                             .items_center()
                             .justify_center()
-                            .gap(4.0)
+                            .gap(6.0)
                             .children(|ui| {
-                                ui.text("暂无请求记录")
-                                    .text_size(13.0)
-                                    .font_weight(weight(500))
-                                    .line_height(18.0)
-                                    .text_color(c(p.text_primary));
-                                ui.text("AI 工具经本地网关发起请求后会实时显示在这里")
-                                    .text_size(12.0)
-                                    .line_height(16.0)
-                                    .text_color(c(p.text_secondary));
+                                if !snap.usage_available && !snap.demo_mode {
+                                    ui.text("未安装用量与记录插件")
+                                        .text_size(13.0)
+                                        .font_weight(weight(500))
+                                        .line_height(18.0)
+                                        .text_color(c(p.text_primary));
+                                    ui.text("安装后即可记录历史请求与完整上下文组成")
+                                        .text_size(12.0)
+                                        .line_height(16.0)
+                                        .text_color(c(p.text_secondary));
+                                    let (_, go_resp) = ui
+                                        .row()
+                                        .mt(2.0)
+                                        .px(10.0)
+                                        .py(4.0)
+                                        .rounded_full()
+                                        .bg(c_alpha(p.primary_container, 0.85))
+                                        .hover(|s| s.bg(hover_bg))
+                                        .items_center()
+                                        .children_with_response(|ui| {
+                                            ui.text("前往插件市场 →")
+                                                .text_size(12.0)
+                                                .font_weight(weight(500))
+                                                .text_color(c(p.on_primary_container));
+                                        });
+                                    pointer_on_hover(ui, &go_resp);
+                                    if go_resp.clicked() {
+                                        open_plugins = true;
+                                    }
+                                } else {
+                                    ui.text("暂无请求记录")
+                                        .text_size(13.0)
+                                        .font_weight(weight(500))
+                                        .line_height(18.0)
+                                        .text_color(c(p.text_primary));
+                                    ui.text("AI 工具经本地网关发起请求后会实时显示在这里")
+                                        .text_size(12.0)
+                                        .line_height(16.0)
+                                        .text_color(c(p.text_secondary));
+                                }
                             });
                     } else {
-                        for (offset, req) in visible_reqs.iter().enumerate() {
-                            if offset > 0 {
+                        let mut rendered_any = false;
+                        for live in live_items {
+                            if rendered_any {
                                 ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
                             }
+                            rendered_any = true;
+                            if Self::render_inflight_row(ui, p, live, row_h) {
+                                open_requests = true;
+                            }
+                        }
+                        for req in visible_reqs {
+                            if rendered_any {
+                                ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
+                            }
+                            rendered_any = true;
                             let (clicked, row_rect) =
                                 Self::render_request_row(ui, p, req, row_h, fill_full_panel);
                             #[cfg(test)]
@@ -343,7 +477,11 @@ impl TrayPopoverView {
                             #[cfg(not(test))]
                             let _ = row_rect;
                             if clicked {
-                                open_requests = true;
+                                if !req.request_id.trim().is_empty() {
+                                    open_trace_id = Some(req.request_id.clone());
+                                } else {
+                                    open_requests = true;
+                                }
                             }
                         }
                     }
@@ -357,10 +495,92 @@ impl TrayPopoverView {
             let _ = panel_resp;
         });
 
-        if open_requests {
+        if let Some(req_id) = open_trace_id {
+            self.emit(TrayEvent::OpenTraceInMainWindow(req_id));
+            self.dismiss(ui);
+        } else if open_plugins {
+            self.emit(TrayEvent::OpenMainWindow(Some(PageId::Plugins)));
+            self.dismiss(ui);
+        } else if open_requests {
             self.emit(TrayEvent::OpenMainWindow(Some(PageId::Requests)));
             self.dismiss(ui);
         }
+    }
+
+    fn render_inflight_row(
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        live: &TrayInFlightItem,
+        row_h: f32,
+    ) -> bool {
+        let hover_bg = state_layer_hover(p, false);
+        let (dot_hex, pill_bg, pill_fg) = match live.phase {
+            RequestPhase::Thinking => (
+                0x8B5CF6,
+                c_alpha(0x8B5CF6, if p.is_dark() { 0.24 } else { 0.14 }),
+                c(if p.is_dark() { 0xC4B5FD } else { 0x6D28D9 }),
+            ),
+            RequestPhase::ToolCalling => (
+                p.warn,
+                c_alpha(p.warn, if p.is_dark() { 0.22 } else { 0.14 }),
+                c(p.warn),
+            ),
+            RequestPhase::Answering => (
+                p.ok,
+                c_alpha(p.ok, if p.is_dark() { 0.22 } else { 0.14 }),
+                c(p.ok),
+            ),
+            _ => (
+                p.accent,
+                c_alpha(p.accent, if p.is_dark() { 0.22 } else { 0.14 }),
+                c(p.accent_text),
+            ),
+        };
+        let (_, resp) = ui
+            .row()
+            .w_fill()
+            .h(row_h)
+            .px(12.0)
+            .hover(|s| s.bg(hover_bg))
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .children_with_response(|ui| {
+                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                    Self::render_status_dot(ui, dot_hex);
+                    ui.column().w_fill().gap(1.0).children(|ui| {
+                        ui.text(&live.target)
+                            .w_fill()
+                            .text_size(12.5)
+                            .font_weight(weight(600))
+                            .line_height(15.0)
+                            .text_color(c(p.text_primary))
+                            .truncate();
+                        ui.text(&live.agent_label)
+                            .w_fill()
+                            .text_size(11.5)
+                            .line_height(14.0)
+                            .text_color(c(p.text_secondary))
+                            .truncate();
+                    });
+                });
+                ui.row()
+                    .h(20.0)
+                    .px(8.0)
+                    .rounded_full()
+                    .bg(pill_bg)
+                    .items_center()
+                    .children(|ui| {
+                        ui.text(&live.phase_label)
+                            .text_size(11.0)
+                            .font_weight(weight(600))
+                            .tabular_nums(true)
+                            .text_color(pill_fg)
+                            .truncate();
+                    });
+            });
+        pointer_on_hover(ui, &resp);
+        resp.clicked()
     }
 
     fn render_request_row(

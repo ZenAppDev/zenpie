@@ -191,10 +191,11 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             download_base,
         } => {
             let cfg = make_cfg(channel, prerelease, api_base, download_base);
-            let offer = match runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
-                Ok(o) => o,
-                Err(e) => return fail(e),
-            };
+            let offer =
+                match super::cli_runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
+                    Ok(o) => o,
+                    Err(e) => return fail(e),
+                };
             if json {
                 return print_json(&serde_json::json!({
                     "current_version": cfg.current_version,
@@ -242,14 +243,15 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             let Some(target_dir) = exe.parent().map(PathBuf::from) else {
                 return fail("无法确定安装目录");
             };
-            let offer = match runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
-                Ok(Some(o)) => o,
-                Ok(None) => {
-                    println!("当前已是最新版本（v{}）", cfg.current_version);
-                    return ExitCode::SUCCESS;
-                }
-                Err(e) => return fail(e),
-            };
+            let offer =
+                match super::cli_runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
+                    Ok(Some(o)) => o,
+                    Ok(None) => {
+                        println!("当前已是最新版本（v{}）", cfg.current_version);
+                        return ExitCode::SUCCESS;
+                    }
+                    Err(e) => return fail(e),
+                };
             if !yes {
                 let suffix = if offer.is_prerelease {
                     "（预发布）"
@@ -265,13 +267,9 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             if let Err(e) = zenpie_x::ota::replace::ensure_target_writable(&target_dir) {
                 return fail(e);
             }
-            let mut prepared = match runtime().block_on(zenpie_x::ota::download_and_stage(
-                &client,
-                &cfg,
-                &offer,
-                &d.data,
-                &target_dir,
-            )) {
+            let mut prepared = match super::cli_runtime().block_on(
+                zenpie_x::ota::download_and_stage(&client, &cfg, &offer, &d.data, &target_dir),
+            ) {
                 Ok(p) => p,
                 Err(e) => return fail(e),
             };

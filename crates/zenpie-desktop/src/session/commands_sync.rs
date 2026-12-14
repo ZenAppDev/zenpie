@@ -304,12 +304,42 @@ pub(super) async fn dispatch_sync_and_io_command(
                 let _ = tx.send(Update::Error(format!("保存网络与代理配置失败：{e}")));
             }
         },
-        Command::TestNetworkProxy { config, test_url } => {
+        Command::SetProviderProtocol(req) => match rt.admin.set_provider_protocol(&req).await {
+            Ok(_) => {
+                let label = req
+                    .protocol
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("auto"))
+                    .unwrap_or("自动匹配");
+                let _ = tx.send(Update::Notice(format!("已更新上游协议：{label}")));
+                super::views::push_runtime_views(
+                    &rt.admin,
+                    rt.active_local_host(),
+                    &rt.data_dir,
+                    tx,
+                )
+                .await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("更新上游协议失败：{e}")));
+            }
+        },
+        Command::TestNetworkProxy {
+            config,
+            test_url,
+            target,
+            proxy_url,
+        } => {
             let _ = tx.send(Update::NetworkTesting(true));
             let t_admin = rt.admin.clone();
             let t_tx = tx.clone();
             tokio::spawn(async move {
-                let req = NetworkTestRequest { config, test_url };
+                let req = NetworkTestRequest {
+                    config,
+                    test_url,
+                    target,
+                    proxy_url,
+                };
                 match t_admin.test_network_proxy(&req).await {
                     Ok(res) => {
                         let msg = format!(

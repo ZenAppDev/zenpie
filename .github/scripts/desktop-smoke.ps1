@@ -5,7 +5,7 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $status = 0
-$specs = @(@("overview"), @("capability:mcp-hub"), @("agents", "--drawer"), @("settings"))
+$specs = @(@("overview"), @("mcp"), @("agents", "--drawer"), @("settings"))
 foreach ($spec in $specs) {
   $page = $spec[0]
   $name = "windows-" + ($page -replace ":", "-")

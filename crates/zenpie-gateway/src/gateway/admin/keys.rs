@@ -15,7 +15,6 @@ use zenpie_api::{
 use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, GatewayConfig, NewPoolKey, UpdatePoolKey};
 use zenpie_core::crypto::{generate_secret, hash_secret};
 use zenpie_core::{Health, Strategy};
-use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::unwrap_result;
 
 use super::{AdminError, AdminResult};
@@ -388,6 +387,7 @@ pub(super) async fn set_strategy(
 async fn call_provider(
     s: &Arc<Shared>,
     plugin: &str,
+    provider: &str,
     function: &str,
     args: Value,
 ) -> Result<Value, AdminError> {
@@ -396,7 +396,14 @@ async fn call_provider(
     })?;
     let out = p
         .call(
-            &CallContext::host().with_budget(Duration::from_secs(30)),
+            &s.call_ctx_for_scope(
+                Duration::from_secs(30),
+                zenpie_x::proxy::ProxyScope::Inference {
+                    agent_id: None,
+                    plugin_id: plugin,
+                    provider_id: Some(provider),
+                },
+            ),
             "provider",
             function,
             serde_json::to_vec(&args).unwrap_or_default(),
@@ -423,6 +430,7 @@ pub(super) async fn authorize(
         call_provider(
             &s,
             &plugin,
+            &provider,
             "authorize",
             json!({"provider-id": provider, "method": req.method}),
         )
@@ -448,6 +456,7 @@ pub(super) async fn finish(
     let cred = call_provider(
         &s,
         &plugin,
+        &provider,
         "finish",
         json!({"provider-id": provider, "auth-id": req.auth_id, "input": req.input}),
     )

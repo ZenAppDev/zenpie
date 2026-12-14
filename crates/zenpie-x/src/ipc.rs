@@ -1,7 +1,7 @@
 //! 本机 IPC 与单实例（docs/architecture/01-architecture.md 的「本地服务、桌面端与远程服务器」一节）。
 //!
-//! - Unix：`<runtime>/zenpied.sock`，权限 `0600`，所在目录 `0700`；
-//! - Windows：命名管道 `\\.\pipe\zenpied-<目录摘要>`，`FIRST_PIPE_INSTANCE` 抢占单实例、拒绝远程客户端。
+//! - Unix：`<runtime>/zenpie.sock`，权限 `0600`，所在目录 `0700`；
+//! - Windows：命名管道 `\\.\pipe\zenpie-<目录摘要>`，`FIRST_PIPE_INSTANCE` 抢占单实例、拒绝远程客户端。
 //!
 //! 协议：一次连接一个请求，请求与响应各为一行 UTF-8 JSON（以 `\n` 结尾）。
 //! 绑定成功即持有单实例：已有实例在监听时 [`IpcServer::bind`] 返回 `AddrInUse`。
@@ -31,9 +31,9 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// 某个运行期目录对应的默认 `zenpied` 端点（每个实例一个）。
+    /// 某个运行期目录对应的默认 `zenpie` 端点（每个实例一个）。
     pub fn for_runtime(runtime: &Path) -> Self {
-        Self::for_named(runtime, "zenpied")
+        Self::for_named(runtime, "zenpie")
     }
 
     /// 某个运行期目录下指定名称的命名端点（例如桌面端使用 `"zenpie-desktop"`）。
@@ -147,7 +147,7 @@ impl IpcServer {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
-                        "已有 zenpied 实例在运行",
+                        "已有 zenpie 实例在运行",
                     ));
                 }
                 std::fs::remove_file(&endpoint.path)?;
@@ -172,7 +172,7 @@ impl IpcServer {
                 .create(&endpoint.name)
                 .map_err(|e| {
                     if e.raw_os_error() == Some(5) {
-                        io::Error::new(io::ErrorKind::AddrInUse, "已有 zenpied 实例在运行")
+                        io::Error::new(io::ErrorKind::AddrInUse, "已有 zenpie 实例在运行")
                     } else {
                         e
                     }

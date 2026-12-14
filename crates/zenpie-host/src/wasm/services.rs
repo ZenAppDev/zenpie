@@ -47,6 +47,8 @@ pub struct OutboundRequest {
     pub body: Option<Body>,
     /// 单次超时。
     pub timeout: Option<Duration>,
+    /// 可选宿主作用域代理覆写（由 [`crate::bus::CallContext`] 透传，不经过 WIT）。
+    pub proxy_override: Option<zenpie_x::proxy::ResolvedProxy>,
 }
 
 /// 上游响应（WIT `http-response`，响应体以流交付）。
@@ -87,7 +89,8 @@ impl HttpPolicy {
         }
     }
 
-    /// 核验普通插件 URL：HTTPS、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
+    /// 核验普通插件 URL：`http://` / `https://`、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）
+    /// 与目标地址安全策略（允许公网、RFC1918、CGNAT/Tailscale、IPv6 ULA 与回环，阻止云元数据、链路本地、多播与 `0.0.0.0`）。
     ///
     /// 字面量在此复核，网关直连的域名由出站客户端在建立连接前复核。
     pub fn check(
@@ -96,17 +99,17 @@ impl HttpPolicy {
         caps: &Capabilities,
         granted: &[String],
     ) -> Result<(), PluginError> {
-        self.check_inner(url, caps, granted, false)
+        self.check_inner(url, caps, granted)
     }
 
-    /// 核验 provider 插件 URL：额外允许白名单内的 HTTP；仅声明 `allow_private_network` 时放行内网。
+    /// 核验 provider 插件 URL：与 [`Self::check`] 保持一致的 `http://` / `https://`、白名单与危险地址防护策略。
     pub fn check_provider(
         &self,
         url: &str,
         caps: &Capabilities,
         granted: &[String],
     ) -> Result<(), PluginError> {
-        self.check_inner(url, caps, granted, true)
+        self.check_inner(url, caps, granted)
     }
 
     fn check_inner(
@@ -114,29 +117,14 @@ impl HttpPolicy {
         url: &str,
         caps: &Capabilities,
         granted: &[String],
-        provider: bool,
     ) -> Result<(), PluginError> {
-        let allow_private = provider && caps.allow_private_network;
         let parsed = reqwest::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
-        let local_http = !provider
-            && caps.allow_local_http
-            && parsed.scheme() == "http"
-            && parsed
-                .host_str()
-                .and_then(|h| {
-                    h.trim_start_matches('[')
-                        .trim_end_matches(']')
-                        .parse::<IpAddr>()
-                        .ok()
-                })
-                .is_some_and(|ip| ip.is_loopback());
         match parsed.scheme() {
-            "https" => {}
-            "http" if self.allow_plain_http || provider || local_http => {}
+            "https" | "http" => {}
             other => {
                 return Err(PluginError::capability_denied(format!(
-                    "只允许 https，当前为 `{other}`"
+                    "只允许 http 或 https，当前为 `{other}`"
                 )));
             }
         }
@@ -151,9 +139,7 @@ impl HttpPolicy {
             .and_then(|s| s.strip_suffix(']'))
             .unwrap_or(raw_host);
         let host = if let Ok(ip) = unbracketed.parse::<IpAddr>() {
-            if !local_http {
-                self.check_ip(ip, allow_private)?;
-            }
+            self.check_ip(ip)?;
             ip.to_string()
         } else {
             raw_host.to_ascii_lowercase()
@@ -172,10 +158,8 @@ impl HttpPolicy {
         }
     }
 
-    fn check_ip(&self, ip: IpAddr, allow_private: bool) -> Result<(), PluginError> {
-        let allowed = self.allow_private_ip
-            || zenpie_core::net::public_destination(ip)
-            || allow_private && zenpie_core::net::private_network_destination(ip);
+    fn check_ip(&self, ip: IpAddr) -> Result<(), PluginError> {
+        let allowed = self.allow_private_ip || zenpie_core::net::allowed_outbound_destination(ip);
         if allowed {
             Ok(())
         } else {

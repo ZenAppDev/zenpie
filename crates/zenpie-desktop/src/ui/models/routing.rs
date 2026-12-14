@@ -200,44 +200,58 @@ impl ShellView {
             resolve_routing_section(self.models_ui.routing_section, has_middlewares);
         self.models_ui.routing_section = active_section;
 
-        let mut sections: Vec<(RoutingSection, &'static str)> = vec![
-            (RoutingSection::Routes, "自动备用路线"),
-            (RoutingSection::ModelPolicy, "思考强度"),
-            (RoutingSection::Protocol, "接口协议兼容 (4×4)"),
+        let proto_count = live
+            .protocol
+            .capabilities
+            .as_ref()
+            .map(|c| c.protocols.len())
+            .filter(|&n| n > 0);
+        let proto_tab_label = match proto_count {
+            Some(n) => format!("接口协议兼容 ({n}×{n})"),
+            None => "接口协议兼容".to_string(),
+        };
+        let mut sections: Vec<(RoutingSection, String)> = vec![
+            (RoutingSection::Routes, "自动备用路线".to_string()),
+            (RoutingSection::ModelPolicy, "思考强度".to_string()),
+            (RoutingSection::Protocol, proto_tab_label),
         ];
         if has_middlewares {
-            sections.push((RoutingSection::Pipeline, "请求处理顺序"));
+            sections.push((RoutingSection::Pipeline, "请求处理顺序".to_string()));
         }
 
         let selected_idx = sections
             .iter()
             .position(|(sec, _)| *sec == active_section)
             .unwrap_or(0);
-        let labels: Vec<&'static str> = sections.iter().map(|(_, l)| *l).collect();
+        let labels: Vec<&str> = sections.iter().map(|(_, l)| l.as_str()).collect();
+        let subtitle = match proto_count {
+            Some(n) => format!(
+                "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考强度，以及 {n}×{n} 接口协议互转"
+            ),
+            None => {
+                "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考强度，以及接口协议互转"
+                    .to_string()
+            }
+        };
 
         padded_page(ui).gap(14.0).children(|ui| {
-            page_header_bar(
-                ui,
-                &p,
-                "路由与转发",
-                Some(
-                    "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考强度，以及 4×4 接口协议互转",
-                ),
-                |_| {},
-            );
+            page_header_bar(ui, &p, "路由与转发", Some(&subtitle), |_| {});
 
             ui.row().items_center().children(|ui| {
                 if let Some(idx) = segmented_control(ui, &p, &labels, selected_idx)
-                    && let Some(&(chosen, _)) = sections.get(idx)
+                    && let Some((chosen, _)) = sections.get(idx)
                 {
-                    self.models_ui.routing_section = chosen;
+                    self.models_ui.routing_section = *chosen;
                 }
             });
 
             let current_section = self.models_ui.routing_section;
             scroll_column(ui).children(|ui| {
-                ui.column().w_fill().pb(24.0).gap(16.0).children(|ui| {
-                    match current_section {
+                ui.column()
+                    .w_fill()
+                    .pb(24.0)
+                    .gap(16.0)
+                    .children(|ui| match current_section {
                         RoutingSection::Routes => {
                             let availability = self
                                 .live
@@ -269,13 +283,9 @@ impl ShellView {
                                     let snap =
                                         RouteEditorState::build_snapshot(live, &caps, &router_cfg);
                                     let tx = live.tx.clone();
-                                    self.models_ui.route_editor.render(
-                                        ui,
-                                        &p,
-                                        &tx,
-                                        &snap,
-                                        false,
-                                    );
+                                    self.models_ui
+                                        .route_editor
+                                        .render(ui, &p, &tx, &snap, false);
                                 }
                             }
                         }
@@ -290,8 +300,7 @@ impl ShellView {
                         RoutingSection::Pipeline => {
                             self.middleware_order_section(ui);
                         }
-                    }
-                });
+                    });
             });
         });
     }

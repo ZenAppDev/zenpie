@@ -481,7 +481,9 @@ impl ProviderStdOverlayState {
                                     });
                                 });
                             ui.text_input(&mut self.base_url_text)
-                                .placeholder("https://api.example.com/v1")
+                                .placeholder(
+                                    "https://api.example.com/v1 或 http://192.168.1.50:8000/v1",
+                                )
                                 .w_fill();
                         });
 

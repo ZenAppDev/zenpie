@@ -207,7 +207,7 @@ pub(super) fn import_local_files(
             let dest = s.dirs.profiles_dir().join("global.json");
             atomic_write(&dest, &canonical_json_bytes(&resolved))
                 .map_err(|e| SyncError::Io(e.to_string()))?;
-            collect_profile_agents(&resolved, &mut pending_agents);
+            collect_profile_agents(s, &resolved, &mut pending_agents);
             applied.push(rel.clone());
         } else if let Some(fname) = rel.strip_prefix("local/profiles/projects/") {
             if !fname.ends_with(".json") || fname.contains('/') || fname.contains("..") {
@@ -219,14 +219,14 @@ pub(super) fn import_local_files(
             let dest = s.dirs.profiles_dir().join("projects").join(fname);
             atomic_write(&dest, &canonical_json_bytes(&resolved))
                 .map_err(|e| SyncError::Io(e.to_string()))?;
-            collect_profile_agents(&resolved, &mut pending_agents);
+            collect_profile_agents(s, &resolved, &mut pending_agents);
             applied.push(rel.clone());
         } else if rel == "local/agents-md/AGENTS.md" {
             let text = std::str::from_utf8(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是有效 UTF-8 文本：{e}")))?;
             atomic_write(&s.dirs.global_agents_md_path(), &normalize_lf(text))
                 .map_err(|e| SyncError::Io(e.to_string()))?;
-            collect_installed_or_default_agents(s, &mut pending_agents);
+            collect_installed_agents(s, &mut pending_agents);
             applied.push(rel.clone());
         } else if let Some(fname) = rel.strip_prefix("local/agents-md/") {
             if fname.is_empty()
@@ -242,7 +242,7 @@ pub(super) fn import_local_files(
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是有效 UTF-8 文本：{e}")))?;
             atomic_write(&s.dirs.agents_md_dir().join(fname), &normalize_lf(text))
                 .map_err(|e| SyncError::Io(e.to_string()))?;
-            collect_installed_or_default_agents(s, &mut pending_agents);
+            collect_installed_agents(s, &mut pending_agents);
             applied.push(rel.clone());
         } else if rel == SKILLS_MANIFEST_PATH {
             import_skills_manifest(s, bytes, path_ctx, &mut pending_agents)?;
@@ -323,31 +323,27 @@ pub(super) fn import_local_files(
     Ok((applied, pending_agents.into_iter().collect()))
 }
 
-fn collect_installed_or_default_agents(s: &Shared, out: &mut BTreeSet<String>) {
-    let mut found = false;
-    if let Ok(entries) = fs::read_dir(s.dirs.plugins()) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if !p.is_dir() || !p.join("plugin.toml").is_file() {
-                continue;
-            }
-            if let Some(name) = p.file_name().and_then(|n| n.to_str())
-                && let Some(agent_id) = name.strip_prefix("agent-")
-                && !agent_id.is_empty()
-            {
-                out.insert(agent_id.to_string());
-                found = true;
-            }
+fn collect_installed_agents(s: &Shared, out: &mut BTreeSet<String>) {
+    let scan = zenpie_host::scan_root(&s.dirs.plugins(), &zenpie_host::HostPolicy::default());
+    for plugin in scan.plugins {
+        if plugin
+            .manifest
+            .modules
+            .iter()
+            .any(|m| m.slot == zenpie_host::Slot::Agent)
+        {
+            out.insert(plugin.manifest.id);
         }
     }
-    if !found {
-        for default_agent in ["claude", "codex"] {
-            out.insert(default_agent.to_string());
-        }
+    if let Ok(raw) = fs::read_to_string(agent_sync_policies_path(s))
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        collect_policy_agents(&val, out);
     }
 }
 
-fn collect_profile_agents(profile: &Value, out: &mut BTreeSet<String>) {
+fn collect_profile_agents(s: &Shared, profile: &Value, out: &mut BTreeSet<String>) {
+    let before = out.len();
     if let Some(arr) = profile.get("agents").and_then(Value::as_array) {
         for a in arr {
             if let Some(id) = a.as_str()
@@ -357,11 +353,8 @@ fn collect_profile_agents(profile: &Value, out: &mut BTreeSet<String>) {
             }
         }
     }
-    if out.is_empty() {
-        // 默认通知常见受管 Agent 待审阅 SyncPlan Diff
-        for default_agent in ["claude", "codex"] {
-            out.insert(default_agent.to_string());
-        }
+    if out.len() == before {
+        collect_installed_agents(s, out);
     }
 }
 
@@ -414,8 +407,7 @@ fn agent_sync_policies_path(s: &Shared) -> PathBuf {
 fn collect_policy_agents(policies_doc: &Value, out: &mut BTreeSet<String>) {
     if let Some(map) = policies_doc.get("policies").and_then(Value::as_object) {
         for raw_id in map.keys() {
-            let trimmed = raw_id.trim();
-            let agent_id = trimmed.strip_prefix("agent-").unwrap_or(trimmed);
+            let agent_id = raw_id.trim();
             if !agent_id.is_empty() {
                 out.insert(agent_id.to_string());
             }
@@ -423,40 +415,10 @@ fn collect_policy_agents(policies_doc: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
-use crate::gateway::remote_agent::{agent_settings_path, skills_local_dir, skills_lock_path};
-
-fn is_valid_skill_id(id: &str) -> bool {
-    !id.is_empty()
-        && id != "."
-        && id != ".."
-        && !id.starts_with('.')
-        && !id.contains('/')
-        && !id.contains('\\')
-        && !id.contains('\0')
-        && !id.contains("..")
-}
-
-fn is_valid_skill_rel_path(rel: &str) -> bool {
-    if rel.is_empty()
-        || rel.starts_with('/')
-        || rel.ends_with('/')
-        || rel.contains('\\')
-        || rel.contains('\0')
-    {
-        return false;
-    }
-    for seg in rel.split('/') {
-        if seg.is_empty()
-            || seg == "."
-            || seg == ".."
-            || seg == SKILL_MANAGED_MARKER
-            || seg == ".git"
-        {
-            return false;
-        }
-    }
-    true
-}
+use crate::gateway::remote_agent::{
+    agent_settings_path, is_valid_rel_file as is_valid_skill_rel_path, is_valid_skill_id,
+    skills_local_dir, skills_lock_path,
+};
 
 fn has_skills_hub_settings(s: &Shared) -> bool {
     let Some(pid) = skills_plugin_id(s) else {
@@ -671,7 +633,7 @@ fn import_skills_manifest(
         .map_err(|e| SyncError::Io(e.to_string()))?;
     }
 
-    collect_installed_or_default_agents(s, pending_agents);
+    collect_installed_agents(s, pending_agents);
     Ok(())
 }
 
@@ -707,7 +669,7 @@ fn import_local_skill_file(
         dest.push(seg);
     }
     atomic_write(&dest, bytes).map_err(|e| SyncError::Io(e.to_string()))?;
-    collect_installed_or_default_agents(s, pending_agents);
+    collect_installed_agents(s, pending_agents);
     Ok(())
 }
 
@@ -1063,9 +1025,10 @@ mod tests {
             "local/skills-manifest.json",
             br#"{"schema_version":1,"skills_lock":{"schema_version":1,"skills":{}}}"#
         ));
-        assert!(check(
+        assert!(check("local/desktop-prefs.json", br#"{}"#));
+        assert!(!check(
             "local/desktop-prefs.json",
-            br#"{"theme_preset":"graphite_light","appearance_mode":"light","text_scale":1.0}"#
+            br#"{"theme_preset":"custom","text_scale":1.2}"#
         ));
         assert!(is_empty_default_local_file(
             "gateway/plugins-desired.json",

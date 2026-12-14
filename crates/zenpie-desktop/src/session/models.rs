@@ -375,19 +375,20 @@ pub(super) async fn fetch_detailed_models(q: DetailedModelsQuery<'_>) -> Vec<Inf
         let keys_snapshot = q.api_keys.to_vec();
         let per_agent_caps = q.model_policy.per_agent_max_context_tokens.clone();
         let cached_secret = tokio::task::spawn_blocking(move || {
+            let all_keys = store.load_all().ok()?;
             for agent_id in candidate_agents {
                 if per_agent_caps.contains_key(&agent_id) {
                     continue;
                 }
-                if let Ok(Some((key_id, secret))) = store.get(&agent_id)
+                if let Some((key_id, secret)) = all_keys.get(&agent_id)
                     && keys_snapshot.iter().any(|k| {
-                        k.id == key_id
+                        k.id == *key_id
                             && k.allowed_zones.is_empty()
                             && k.allowed_envs.is_empty()
                             && k.profile.is_none()
                     })
                 {
-                    return Some(secret);
+                    return Some(secret.clone());
                 }
             }
             None

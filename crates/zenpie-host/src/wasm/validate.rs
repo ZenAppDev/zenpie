@@ -155,23 +155,27 @@ impl AbiSection {
     }
 }
 
-fn core_types(sig: CoreSig) -> (Vec<ValType>, Vec<ValType>) {
-    let map = |t: &CoreType| match t {
+fn core_val_type(t: &CoreType) -> ValType {
+    match t {
         CoreType::I32 => ValType::I32,
         CoreType::I64 => ValType::I64,
-    };
-    (
-        sig.params.iter().map(map).collect(),
-        sig.results.iter().map(map).collect(),
-    )
+    }
 }
 
 fn func_matches(ty: &ExternType, sig: CoreSig) -> bool {
     let ExternType::Func(f) = ty else {
         return false;
     };
-    let (params, results) = core_types(sig);
-    f.params() == params.as_slice() && f.results() == results.as_slice()
+    f.params().len() == sig.params.len()
+        && f.results().len() == sig.results.len()
+        && f.params()
+            .iter()
+            .zip(sig.params)
+            .all(|(actual, expected)| *actual == core_val_type(expected))
+        && f.results()
+            .iter()
+            .zip(sig.results)
+            .all(|(actual, expected)| *actual == core_val_type(expected))
 }
 
 /// 清单槽位要求的 world。
@@ -315,12 +319,15 @@ pub fn validate_module(
         }
     }
 
-    // 第 4 项：start 段（wasmi 不暴露，用 wasmparser 预扫）
+    // 第 4 项：start 段（wasmi 不暴露，用 wasmparser 预扫；规范保证 start 段必在 code/data 之前，遇 code/data 即可提前终止）
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload {
             Ok(wasmparser::Payload::StartSection { .. }) => {
                 return Err(LoadError::StartSectionForbidden);
             }
+            Ok(
+                wasmparser::Payload::CodeSectionStart { .. } | wasmparser::Payload::DataSection(_),
+            ) => break,
             Ok(_) => {}
             Err(e) => return Err(LoadError::Compile(e.to_string())),
         }

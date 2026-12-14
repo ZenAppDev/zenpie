@@ -5,10 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{
-    InstallRemoteSkillRequest, ProviderModelFetchStatus, ProviderModelsResponse,
-    RefreshProviderModelsRequest, UpdateProviderModelsSelectionRequest,
-};
+use zenpie_api::{InstallRemoteSkillRequest, RefreshProviderModelsRequest};
 use zenpie_decl::{LoadMode, Targets};
 
 use super::agent_autosync::{
@@ -120,42 +117,6 @@ pub(super) fn hub_model_refresh_target(
     None
 }
 
-/// 返回可能首次配置好一个供应商的 Hub 请求目标 `(plugin_id, optional_pool_or_provider_id)`。
-pub(super) fn hub_new_provider_target(
-    request: &crate::hub::Request,
-) -> Option<(String, Option<String>)> {
-    use crate::hub::Request;
-    match request {
-        Request::AddPoolKey { plugin, pool, .. } => Some((plugin.clone(), Some(pool.clone()))),
-        Request::ProviderFinish {
-            plugin, provider, ..
-        } => Some((plugin.clone(), Some(provider.clone()))),
-        Request::SaveProviderStdInstance { plugin_id, id, .. } => {
-            Some((plugin_id.clone(), Some(id.clone())))
-        }
-        _ => None,
-    }
-}
-
-/// 找出新配置供应商中已拉到模型但当前启用数为 0 的条目（例如历史残留空 allowlist），以便默认自动打开模型。
-pub(super) fn providers_needing_default_models_enabled(
-    resp: &ProviderModelsResponse,
-    target_plugin: &str,
-    target_pool_or_provider: Option<&str>,
-) -> Vec<(String, String)> {
-    resp.providers
-        .iter()
-        .filter(|entry| {
-            entry.plugin_id == target_plugin
-                && target_pool_or_provider.is_none_or(|t| entry.provider_id == t || entry.pool == t)
-                && entry.status == ProviderModelFetchStatus::Ok
-                && !entry.models.is_empty()
-                && entry.enabled_count == 0
-        })
-        .map(|entry| (entry.plugin_id.clone(), entry.provider_id.clone()))
-        .collect()
-}
-
 struct PostProviderRefreshSpec {
     admin: crate::client::AdminClient,
     active_host: Option<Arc<zenpie_agent::LocalHost>>,
@@ -163,7 +124,6 @@ struct PostProviderRefreshSpec {
     tx: UnboundedSender<Update>,
     plugin_id: Option<String>,
     provider_id: Option<String>,
-    ensure_default_enabled: Option<(String, Option<String>)>,
     autosync_ctx: Option<AutoResyncContext>,
 }
 
@@ -174,26 +134,7 @@ fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
             provider_id: spec.provider_id,
             sync_routes: true,
         };
-        if let Ok(mut resp) = spec.admin.refresh_provider_models(&req).await {
-            if let Some((target_plugin, target_pool)) = spec.ensure_default_enabled {
-                let to_enable = providers_needing_default_models_enabled(
-                    &resp,
-                    &target_plugin,
-                    target_pool.as_deref(),
-                );
-                for (plugin_id, provider_id) in to_enable {
-                    let sel_req = UpdateProviderModelsSelectionRequest {
-                        plugin_id,
-                        provider_id,
-                        mode: "all".into(),
-                        enabled: Vec::new(),
-                        disabled: Vec::new(),
-                    };
-                    if let Ok(updated) = spec.admin.put_provider_models_selection(&sel_req).await {
-                        resp = updated;
-                    }
-                }
-            }
+        if let Ok(resp) = spec.admin.refresh_provider_models(&req).await {
             let _ = spec.tx.send(Update::ProviderModels(resp));
             push_runtime_views(
                 &spec.admin,
@@ -345,12 +286,7 @@ pub(super) async fn dispatch_command(
             let is_mut = crate::hub::is_mutating(&request);
             let cred_mut = crate::hub::mutates_credentials(&request);
             let refresh_target = hub_model_refresh_target(&request);
-            let new_provider_target = hub_new_provider_target(&request);
             let resync_scope = AutoResyncScope::for_hub_request(&request);
-            let is_save_std = matches!(
-                *request,
-                crate::hub::Request::SaveProviderStdInstance { .. }
-            );
             let mutated_keypool_plugin: Option<String> = match &*request {
                 crate::hub::Request::AddPoolKey { plugin, .. }
                 | crate::hub::Request::UpdatePoolKey { plugin, .. } => Some(plugin.clone()),
@@ -420,28 +356,6 @@ pub(super) async fn dispatch_command(
                 let quota_stamp = Arc::clone(&rt.last_quota_fetch);
                 let tx = tx.clone();
                 tokio::spawn(async move {
-                    let was_unconfigured = if let Some((ref plugin, ref pool_or_prov)) =
-                        new_provider_target
-                    {
-                        if is_save_std {
-                            admin.provider_models().await.ok().is_none_or(|pm| {
-                                !pm.providers.iter().any(|e| {
-                                    e.plugin_id == *plugin
-                                        && pool_or_prov.as_deref() == Some(e.provider_id.as_str())
-                                })
-                            })
-                        } else {
-                            admin.keypools().await.ok().is_none_or(|pools| {
-                                !pools.iter().any(|kp| {
-                                    kp.plugin == *plugin
-                                        && pool_or_prov.as_deref().is_none_or(|p| kp.pool == p)
-                                        && !kp.keys.is_empty()
-                                })
-                            })
-                        }
-                    } else {
-                        false
-                    };
                     if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
                         if is_mut {
                             if let Ok(update) =
@@ -476,9 +390,6 @@ pub(super) async fn dispatch_command(
                                     tx: tx.clone(),
                                     plugin_id,
                                     provider_id,
-                                    ensure_default_enabled: was_unconfigured
-                                        .then_some(new_provider_target)
-                                        .flatten(),
                                     autosync_ctx,
                                 });
                             } else if let Some(scope) = resync_scope
@@ -539,17 +450,76 @@ pub(super) async fn dispatch_command(
                 let _ = tx.send(Update::Error(format!("移除条目失败：{e}")));
             }
         },
-        Command::DeleteRemoteSkill { id } => match rt.admin.delete_remote_skill(&id).await {
-            Ok(_) => {
-                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
-                    let _ = tx.send(update);
+        Command::ReadSkillMarkdown {
+            skill_id,
+            rel_path_hint,
+            reply,
+        } => {
+            let content = rt.active_local_host().and_then(|h| {
+                h.read_skill_markdown(&skill_id, rel_path_hint.as_deref())
+                    .ok()
+                    .flatten()
+            });
+            let _ = reply.send(content);
+        }
+        Command::DeleteRemoteSkill { id } => {
+            if rt.active_workspace.is_local() {
+                let res: Result<(), String> = if let Some(host) = rt.active_local_host() {
+                    host.delete_remote_skill(&id)
+                        .map_err(|e| e.to_string())
+                        .map(|_| {
+                            if let Some(pid) = host
+                                .plugins()
+                                .into_iter()
+                                .find(|p| p.enabled && p.slots.iter().any(|s| s == "skills"))
+                                .map(|p| p.id)
+                            {
+                                let mut settings = host.settings(&pid, "default");
+                                if let Some(arr) = settings
+                                    .get_mut("assignments")
+                                    .and_then(serde_json::Value::as_array_mut)
+                                {
+                                    arr.retain(|a| {
+                                        a.get("id").and_then(serde_json::Value::as_str)
+                                            != Some(id.as_str())
+                                    });
+                                    let _ = host.set_settings(&pid, "default", settings);
+                                }
+                                crate::ui::matrix::refresh_skill_meta_cache(host.data_dir(), &pid);
+                            }
+                        })
+                } else {
+                    Err("本地插件宿主未就绪".into())
+                };
+                match res {
+                    Ok(()) => {
+                        if let Ok(update) =
+                            snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
+                        {
+                            let _ = tx.send(update);
+                        }
+                        let _ = tx.send(Update::Notice(format!("已删除技能 {id}")));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("删除技能 {id} 失败：{e}")));
+                    }
                 }
-                let _ = tx.send(Update::Notice(format!("已从远程服务器删除技能 {id}")));
+            } else {
+                match rt.admin.delete_remote_skill(&id).await {
+                    Ok(_) => {
+                        if let Ok(update) =
+                            snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
+                        {
+                            let _ = tx.send(update);
+                        }
+                        let _ = tx.send(Update::Notice(format!("已从远程服务器删除技能 {id}")));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("删除远程技能 {id} 失败：{e}")));
+                    }
+                }
             }
-            Err(e) => {
-                let _ = tx.send(Update::Error(format!("删除远程技能 {id} 失败：{e}")));
-            }
-        },
+        }
         Command::RefreshProviderQuotas => {
             spawn_quota_refresh(
                 rt.admin.clone(),
@@ -647,114 +617,119 @@ pub(super) async fn dispatch_command(
             dialog,
             confirmed_sha256,
             enable_after_install,
-        } => match rt
-            .plugins
-            .confirm_and_apply(&dialog, &confirmed_sha256)
-            .await
-        {
-            Ok(res) => {
-                let is_first_install = dialog.from_version.is_none();
-                let mut enabled_provider = false;
-                let mut activation_err: Option<String> = None;
-                if res.applied
-                    && is_first_install
-                    && let Ok(local) = rt.plugins.local_snapshot().await
-                {
-                    match plan_post_install_activation(
-                        &local,
-                        &dialog.plugin_id,
-                        enable_after_install,
-                    ) {
-                        PostInstallActivationPlan::SwitchExclusive { slot } => {
-                            if let Err(err) = rt
-                                .plugins
-                                .switch_exclusive(&dialog.plugin_id, &slot, dialog.host)
-                                .await
-                            {
-                                activation_err = Some(err.to_string());
+        } => {
+            let apply_enable = dialog
+                .from_version
+                .is_none()
+                .then_some(enable_after_install);
+            match rt
+                .plugins
+                .confirm_and_apply_with_enable(&dialog, &confirmed_sha256, apply_enable)
+                .await
+            {
+                Ok(res) => {
+                    let is_first_install = dialog.from_version.is_none();
+                    let mut enabled_provider = false;
+                    let mut activation_err: Option<String> = None;
+                    if res.applied
+                        && is_first_install
+                        && let Ok(local) = rt.plugins.local_snapshot().await
+                    {
+                        match plan_post_install_activation(
+                            &local,
+                            &dialog.plugin_id,
+                            enable_after_install,
+                        ) {
+                            PostInstallActivationPlan::SwitchExclusive { slot } => {
+                                if let Err(err) = rt
+                                    .plugins
+                                    .switch_exclusive(&dialog.plugin_id, &slot, dialog.host)
+                                    .await
+                                {
+                                    activation_err = Some(err.to_string());
+                                }
                             }
-                        }
-                        PostInstallActivationPlan::Enable { is_provider } => {
-                            enabled_provider = is_provider;
-                            if let Err(err) = rt
-                                .plugins
-                                .set_enabled(&dialog.plugin_id, dialog.host, true)
-                                .await
-                            {
-                                activation_err = Some(err.to_string());
+                            PostInstallActivationPlan::Enable { is_provider } => {
+                                enabled_provider = is_provider;
+                                if let Err(err) = rt
+                                    .plugins
+                                    .set_enabled(&dialog.plugin_id, dialog.host, true)
+                                    .await
+                                {
+                                    activation_err = Some(err.to_string());
+                                }
                             }
-                        }
-                        PostInstallActivationPlan::Disable => {
-                            if let Err(err) = rt
-                                .plugins
-                                .set_enabled(&dialog.plugin_id, dialog.host, false)
-                                .await
-                            {
-                                activation_err = Some(err.to_string());
+                            PostInstallActivationPlan::Disable => {
+                                if let Err(err) = rt
+                                    .plugins
+                                    .set_enabled(&dialog.plugin_id, dialog.host, false)
+                                    .await
+                                {
+                                    activation_err = Some(err.to_string());
+                                }
                             }
-                        }
-                        PostInstallActivationPlan::Noop { is_provider } => {
-                            enabled_provider = enable_after_install && is_provider;
+                            PostInstallActivationPlan::Noop { is_provider } => {
+                                enabled_provider = enable_after_install && is_provider;
+                            }
                         }
                     }
-                }
-                refresh_after_plugin_mutation(rt, tx).await;
-                if enabled_provider && activation_err.is_none() {
-                    let _ = tx.send(Update::ProviderPluginInstalled {
-                        plugin_id: dialog.plugin_id.clone(),
-                    });
-                    spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
-                        admin: rt.admin.clone(),
-                        active_host: rt.active_local_host_arc(),
-                        data_dir: rt.data_dir.clone(),
-                        tx: tx.clone(),
-                        plugin_id: Some(dialog.plugin_id.clone()),
-                        provider_id: None,
-                        ensure_default_enabled: Some((dialog.plugin_id.clone(), None)),
-                        autosync_ctx: rt.make_auto_resync_ctx(tx),
-                    });
-                }
-                let msg = if res.applied {
-                    if let Some(err) = activation_err {
-                        if enable_after_install {
+                    refresh_after_plugin_mutation(rt, tx).await;
+                    if enabled_provider && activation_err.is_none() {
+                        let _ = tx.send(Update::ProviderPluginInstalled {
+                            plugin_id: dialog.plugin_id.clone(),
+                        });
+                        spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
+                            admin: rt.admin.clone(),
+                            active_host: rt.active_local_host_arc(),
+                            data_dir: rt.data_dir.clone(),
+                            tx: tx.clone(),
+                            plugin_id: Some(dialog.plugin_id.clone()),
+                            provider_id: None,
+                            autosync_ctx: rt.make_auto_resync_ctx(tx),
+                        });
+                    }
+                    let msg = if res.applied {
+                        if let Some(err) = activation_err {
+                            if enable_after_install {
+                                format!(
+                                    "{} 已安装 v{}，但启用失败：{err}",
+                                    dialog.plugin_id, dialog.to_version
+                                )
+                            } else {
+                                format!(
+                                    "{} 已安装 v{}，但保持未启用状态失败：{err}",
+                                    dialog.plugin_id, dialog.to_version
+                                )
+                            }
+                        } else if enabled_provider {
                             format!(
-                                "{} 已安装 v{}，但启用失败：{err}",
+                                "{} 已安装并启用，请填写 API 密钥或完成账号登录",
+                                dialog.plugin_id
+                            )
+                        } else if is_first_install && enable_after_install {
+                            format!("{} 已安装并启用 v{}", dialog.plugin_id, dialog.to_version)
+                        } else if is_first_install {
+                            format!(
+                                "{} 已安装 v{}（未启用）",
                                 dialog.plugin_id, dialog.to_version
                             )
                         } else {
-                            format!(
-                                "{} 已安装 v{}，但保持未启用状态失败：{err}",
-                                dialog.plugin_id, dialog.to_version
-                            )
+                            format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
                         }
-                    } else if enabled_provider {
-                        format!(
-                            "{} 已安装并启用，请填写 API 密钥或完成账号登录",
-                            dialog.plugin_id
-                        )
-                    } else if is_first_install && enable_after_install {
-                        format!("{} 已安装并启用 v{}", dialog.plugin_id, dialog.to_version)
-                    } else if is_first_install {
-                        format!(
-                            "{} 已安装 v{}（未启用）",
-                            dialog.plugin_id, dialog.to_version
-                        )
                     } else {
-                        format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
-                    }
-                } else {
-                    format!(
-                        "{} 更新失败已回退至 v{}",
-                        dialog.plugin_id,
-                        res.rolled_back.unwrap_or_default()
-                    )
-                };
-                let _ = tx.send(Update::Notice(msg));
+                        format!(
+                            "{} 更新失败已回退至 v{}",
+                            dialog.plugin_id,
+                            res.rolled_back.unwrap_or_default()
+                        )
+                    };
+                    let _ = tx.send(Update::Notice(msg));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
             }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        },
+        }
         Command::Rollback { id, host: h } => match rt.plugins.rollback(&id, h).await {
             Ok(ver) => {
                 let _ = tx.send(Update::Notice(format!("{id} 已回退至 v{ver}")));
@@ -792,9 +767,8 @@ pub(super) async fn dispatch_command(
                         active_host: rt.active_local_host_arc(),
                         data_dir: rt.data_dir.clone(),
                         tx: tx.clone(),
-                        plugin_id: Some(id.clone()),
+                        plugin_id: Some(id),
                         provider_id: None,
-                        ensure_default_enabled: Some((id, None)),
                         autosync_ctx: rt.make_auto_resync_ctx(tx),
                     });
                 }

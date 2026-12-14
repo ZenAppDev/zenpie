@@ -14,17 +14,23 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
     let home = tempfile::tempdir().expect("home");
     let d = start(
         home.path(),
-        &["core/router-core", "core/protocol-bridge", "providers/std"],
+        &[
+            "core/router-core",
+            "core/protocol-bridge",
+            "providers/custom",
+            "observers/usage",
+        ],
     );
     let admin = d.admin_client();
     activate(&admin, "router-core").await;
-    activate(&admin, "provider-std").await;
-    grant_local(&admin, "provider-std").await;
+    activate(&admin, "provider-custom").await;
+    activate(&admin, "observer-usage").await;
+    grant_local(&admin, "provider-custom").await;
     let base = up.base_url();
 
     admin
         .put_settings(
-            "provider-std",
+            "provider-custom",
             "default",
             &json!({"instances": {
                 "openai": {"kind": "openai", "base_url": format!("{base}/oa")},
@@ -41,27 +47,34 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
             "default",
             &json!({"routes": [
                 {"name": "gpt", "candidates": [
-                    {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o-mini"}
+                    {"plugin": "provider-custom", "provider": "openai", "model": "gpt-4o-mini"}
                 ]},
                 {"name": "claude", "candidates": [
-                    {"plugin": "provider-std", "provider": "claude", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
+                    {"plugin": "provider-custom", "provider": "claude", "model": "claude-sonnet-4-5", "protocol": "anthropic"}
                 ]},
                 {"name": "gemini-pro", "strategy": "failover", "candidates": [
-                    {"plugin": "provider-std", "provider": "gemini", "model": "gemini-2.5-pro", "protocol": "gemini"},
-                    {"plugin": "provider-std", "provider": "gemini-backup", "model": "gemini-2.5-flash", "protocol": "gemini"}
+                    {"plugin": "provider-custom", "provider": "gemini", "model": "gemini-2.5-pro", "protocol": "gemini"},
+                    {"plugin": "provider-custom", "provider": "gemini-backup", "model": "gemini-2.5-flash", "protocol": "gemini"}
                 ]},
                 {"name": "google/gemini-2.5-pro", "candidates": [
-                    {"plugin": "provider-std", "provider": "gemini", "model": "google/gemini-2.5-pro", "protocols": ["gemini", "openai"]}
+                    {"plugin": "provider-custom", "provider": "gemini", "model": "google/gemini-2.5-pro", "protocols": ["gemini", "openai"]}
                 ]}
             ]}),
         )
         .await
         .expect("router settings");
 
-    pool_key(&admin, "provider-std", "openai", "sk-oa-1", 0).await;
-    pool_key(&admin, "provider-std", "claude", "sk-an-1", 0).await;
-    pool_key(&admin, "provider-std", "gemini", "AIza-primary-1", 0).await;
-    pool_key(&admin, "provider-std", "gemini-backup", "AIza-backup-2", 0).await;
+    pool_key(&admin, "provider-custom", "openai", "sk-oa-1", 0).await;
+    pool_key(&admin, "provider-custom", "claude", "sk-an-1", 0).await;
+    pool_key(&admin, "provider-custom", "gemini", "AIza-primary-1", 0).await;
+    pool_key(
+        &admin,
+        "provider-custom",
+        "gemini-backup",
+        "AIza-backup-2",
+        0,
+    )
+    .await;
     let key = api_key(&admin, Some("opencode")).await;
     let inf = d.inference_url();
 
@@ -119,7 +132,7 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
     );
     assert!(
         gm_hits[0].header("authorization").is_none(),
-        "provider-std 原生 Gemini 走 x-goog-api-key 而非 Bearer"
+        "provider-custom 原生 Gemini 走 x-goog-api-key 而非 Bearer"
     );
     assert_eq!(
         gm_hits[0].header("user-agent").as_deref(),
@@ -145,7 +158,15 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
     );
 
     // 追踪记录必须标明 protocol = "gemini"
-    let traces = admin.requests(None, 5).await.expect("traces");
+    let mut traces = Vec::new();
+    for _ in 0..80 {
+        traces = admin.requests(None, 5).await.expect("traces");
+        if !traces.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!traces.is_empty(), "expected gemini trace");
     assert_eq!(traces[0].protocol.as_deref(), Some("gemini"));
     assert_eq!(traces[0].model.as_deref(), Some("gemini-pro"));
 

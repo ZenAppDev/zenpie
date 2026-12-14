@@ -75,7 +75,7 @@ pub fn reflected_tool_plugin_id(tool: &ReflectedToolInfo) -> &str {
     }
 }
 
-/// 根据当前反射工具集推导指定插件对应的历史裸工具名（用于兼容旧版 `assignments` 迁移与清理）。
+/// 根据当前反射工具集推导指定插件对应的历史裸工具名（用于清理旧版单工具分配记录）。
 pub(crate) fn legacy_bare_names_for_plugin_tools(
     plugin_id: &str,
     reflected_tools: &[ReflectedToolInfo],
@@ -92,9 +92,6 @@ pub(crate) fn legacy_bare_names_for_plugin_tools(
         let n = t.name.trim();
         if !n.is_empty() && !names.iter().any(|existing| existing == n) {
             names.push(n.to_string());
-        }
-        if n == "fetch" && !names.iter().any(|existing| existing == "web_fetch") {
-            names.push("web_fetch".to_string());
         }
     }
     names
@@ -171,44 +168,37 @@ pub fn parse_tool_groups_normalize_response(val: &Value) -> Option<NormalizedToo
 }
 
 fn friendly_single_tool_name(tool: &ReflectedToolInfo) -> String {
-    match tool.name.trim() {
-        "web_search" => "实时网页搜索".to_string(),
-        "fetch" => "网页正文抓取".to_string(),
-        "generate_image" => "AI 图像生成".to_string(),
-        "generate_video" => "AI 视频生成".to_string(),
-        "generation_result" => "生成结果查询".to_string(),
-        other => tool
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(other)
-            .to_string(),
-    }
+    tool.title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| tool.name.trim())
+        .to_string()
 }
 
-/// 生成工具插件在矩阵与托盘中的自然中文展示名（基于能力特征与插件名推导）。
+/// 生成工具插件在矩阵与托盘中的展示名（完全由插件反射元数据 `category_label`/`plugin_name`/`title` 驱动）。
 pub fn friendly_tool_plugin_label(
     plugin_id: &str,
     plugin_name: &str,
     tools: &[&ReflectedToolInfo],
 ) -> String {
-    let has_search = tools.iter().any(|t| t.name == "web_search");
-    let has_fetch = tools.iter().any(|t| t.name == "fetch");
-    if has_search && has_fetch {
-        return "联网搜索与网页抓取".to_string();
-    }
     let cleaned_plugin = strip_detached_plugin_suffix(plugin_name);
-    let has_image = tools.iter().any(|t| t.name == "generate_image");
-    let has_video = tools.iter().any(|t| t.name == "generate_video");
-    if !cleaned_plugin.is_empty()
-        && cleaned_plugin != plugin_id
-        && !is_legacy_single_tool_label(cleaned_plugin)
-    {
+    if !cleaned_plugin.is_empty() && cleaned_plugin != plugin_id {
         return cleaned_plugin.to_string();
     }
-    if has_image && has_video {
-        return "图像与视频生成".to_string();
+    if let Some(cat_label) = tools.iter().find_map(|t| {
+        t.category_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }) {
+        return cat_label.to_string();
+    }
+    if let Some(pname) = tools.iter().find_map(|t| {
+        let s = strip_detached_plugin_suffix(&t.plugin_name);
+        (!s.is_empty() && s != plugin_id).then_some(s)
+    }) {
+        return pname.to_string();
     }
     if let [single] = tools {
         return friendly_single_tool_name(single);
@@ -219,20 +209,15 @@ pub fn friendly_tool_plugin_label(
         .to_string()
 }
 
-/// 生成工具插件的一句话平实中文能力摘要（MCP 矩阵行副标题与托盘小窗共用）。
+/// 生成工具插件的一句话能力摘要（优先使用插件声明的 `plugin_description`，其次按反射工具标题聚合）。
 pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) -> String {
     if tools.is_empty() {
         return "所属扩展工具插件当前未启用，可在右侧详情中打开插件配置或移除旧条目".to_string();
     }
-    let has_search = tools.iter().any(|t| t.name == "web_search");
-    let has_fetch = tools.iter().any(|t| t.name == "fetch");
-    if has_search && has_fetch {
-        return "包含实时网页搜索与网页正文抓取两项能力，一次开关同步生效".to_string();
-    }
-    let has_image = tools.iter().any(|t| t.name == "generate_image");
-    let has_video = tools.iter().any(|t| t.name == "generate_video");
-    if has_image && has_video {
-        return "包含 AI 图像生成、AI 视频生成与异步结果查询，一次分配同步生效".to_string();
+    if let Some(pdesc) = tools.iter().find_map(|t| {
+        (!t.plugin_description.trim().is_empty()).then_some(t.plugin_description.trim())
+    }) {
+        return pdesc.to_string();
     }
     match tools {
         [single] => {
@@ -254,27 +239,6 @@ pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) ->
             )
         }
     }
-}
-
-pub(crate) fn is_legacy_single_tool_label(label: &str) -> bool {
-    matches!(
-        strip_detached_plugin_suffix(label)
-            .to_ascii_lowercase()
-            .as_str(),
-        "" | "web search"
-            | "web_search"
-            | "fetch"
-            | "web fetch"
-            | "web_fetch"
-            | "fetch web page"
-            | "fetch_web_page"
-            | "generate image"
-            | "generate_image"
-            | "generate video"
-            | "generate_video"
-            | "generation result"
-            | "generation_result"
-    )
 }
 
 /// 将同一工具插件的一条或多条历史分配记录合并为单一统一 [`Assignment`]。
@@ -305,9 +269,7 @@ pub fn merge_tool_assignments(
         && let Some(exact) = exact
     {
         let cleaned = strip_detached_plugin_suffix(&exact.label);
-        let label = if cleaned.is_empty()
-            || (prefer_unified_label && is_legacy_single_tool_label(cleaned))
-        {
+        let label = if cleaned.is_empty() || prefer_unified_label {
             default_label.to_string()
         } else {
             cleaned.to_string()
@@ -369,12 +331,12 @@ pub fn merge_tool_assignments(
     } else {
         exact
             .map(|a| strip_detached_plugin_suffix(&a.label))
-            .filter(|s| !s.is_empty() && !is_legacy_single_tool_label(s))
+            .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| {
                 active_iter.iter().find_map(|a| {
                     let t = strip_detached_plugin_suffix(&a.label);
-                    (!t.is_empty() && !is_legacy_single_tool_label(t)).then(|| t.to_string())
+                    (!t.is_empty()).then(|| t.to_string())
                 })
             })
             .unwrap_or_else(|| default_label.to_string())
@@ -460,7 +422,7 @@ pub fn active_mcp_capabilities(
                 .find_map(|t| (!t.plugin_name.trim().is_empty()).then_some(t.plugin_name.trim()))
                 .unwrap_or("");
             let cleaned = strip_detached_plugin_suffix(&row.assignment.label);
-            let label = if cleaned.is_empty() || is_legacy_single_tool_label(cleaned) {
+            let label = if cleaned.is_empty() {
                 friendly_tool_plugin_label(t_pid, plugin_name, &plugin_tools)
             } else {
                 cleaned.to_string()
@@ -535,24 +497,26 @@ mod tests {
             ReflectedToolInfo {
                 tool_id: "tool:tools-web-search::web_search".into(),
                 plugin_id: "tools-web-search".into(),
-                plugin_name: "联网搜索".into(),
+                plugin_name: "联网搜索与网页抓取".into(),
                 name: "web_search".into(),
                 title: Some("Web Search".into()),
                 description: "Search the web".into(),
                 category: Some("search".into()),
                 input_schema: None,
                 annotations: None,
+                ..ReflectedToolInfo::default()
             },
             ReflectedToolInfo {
                 tool_id: "tool:tools-web-search::fetch".into(),
                 plugin_id: "tools-web-search".into(),
-                plugin_name: "联网搜索".into(),
+                plugin_name: "联网搜索与网页抓取".into(),
                 name: "fetch".into(),
                 title: Some("Web Fetch".into()),
                 description: "Fetch web page content".into(),
                 category: Some("search".into()),
                 input_schema: None,
                 annotations: None,
+                ..ReflectedToolInfo::default()
             },
             ReflectedToolInfo {
                 tool_id: "tool:tools-media::generate_image".into(),
@@ -564,6 +528,7 @@ mod tests {
                 category: Some("media".into()),
                 input_schema: None,
                 annotations: None,
+                ..ReflectedToolInfo::default()
             },
         ];
         let rows = rows_with_peers_and_tools(Capability::Mcp, "mcp-hub", &s, &[], &tools);
@@ -655,6 +620,7 @@ mod tests {
                 auth_pool: None,
                 auth_headers: Vec::new(),
                 source: None,
+                canonical_slug: None,
             }],
             &[],
             &tools,
@@ -694,17 +660,21 @@ mod tests {
             .iter()
             .find(|r| r.assignment.id == "tool:tools-media-gen")
             .expect("detached media-gen row");
-        assert_eq!(
-            detached_media.assignment.label,
-            format!("media-gen{DETACHED_PLUGIN_SUFFIX}")
+        assert!(
+            detached_media
+                .assignment
+                .label
+                .ends_with(DETACHED_PLUGIN_SUFFIX)
         );
         let detached_search = detached_rows
             .iter()
             .find(|r| r.assignment.id == "tool:tools-web-search")
             .expect("detached web-search row");
-        assert_eq!(
-            detached_search.assignment.label,
-            format!("web-search{DETACHED_PLUGIN_SUFFIX}")
+        assert!(
+            detached_search
+                .assignment
+                .label
+                .ends_with(DETACHED_PLUGIN_SUFFIX)
         );
         assert!(
             reflected_tool_summary("tools-web-search", &[]).contains("未启用"),
@@ -723,6 +693,7 @@ mod tests {
                 category: Some("media".into()),
                 input_schema: None,
                 annotations: None,
+                ..ReflectedToolInfo::default()
             },
             ReflectedToolInfo {
                 tool_id: "tool:tools-media-gen::generate_video".into(),
@@ -734,6 +705,7 @@ mod tests {
                 category: Some("media".into()),
                 input_schema: None,
                 annotations: None,
+                ..ReflectedToolInfo::default()
             },
             ReflectedToolInfo {
                 tool_id: "tool:tools-media-gen::generation_result".into(),
@@ -745,6 +717,7 @@ mod tests {
                 category: Some("media".into()),
                 input_schema: None,
                 annotations: None,
+                ..ReflectedToolInfo::default()
             },
         ];
         let active_rows = rows_with_peers_and_tools(
@@ -814,24 +787,26 @@ mod tests {
             ReflectedToolInfo {
                 tool_id: "tool:tools-web-search::web_search".into(),
                 plugin_id: "tools-web-search".into(),
-                plugin_name: "联网搜索".into(),
+                plugin_name: "联网搜索与网页抓取".into(),
                 name: "web_search".into(),
                 title: Some("Web Search".into()),
                 description: "Search the web".into(),
                 category: Some("search".into()),
                 input_schema: None,
                 annotations: None,
+                ..ReflectedToolInfo::default()
             },
             ReflectedToolInfo {
                 tool_id: "tool:tools-web-search::fetch".into(),
                 plugin_id: "tools-web-search".into(),
-                plugin_name: "联网搜索".into(),
+                plugin_name: "联网搜索与网页抓取".into(),
                 name: "fetch".into(),
                 title: Some("Web Fetch".into()),
                 description: "Fetch web page".into(),
                 category: Some("search".into()),
                 input_schema: None,
                 annotations: None,
+                ..ReflectedToolInfo::default()
             },
         ];
         let bare_rows =
