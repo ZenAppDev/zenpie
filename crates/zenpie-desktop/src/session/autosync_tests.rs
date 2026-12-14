@@ -10,8 +10,7 @@ use zenpie_api::{
 use super::agent_autosync::{AutoResyncScope, select_auto_resync_candidates};
 use super::commands::{
     PostInstallActivationPlan, ProviderInstallAction, classify_installed_provider,
-    hub_model_refresh_target, hub_new_provider_target, plan_post_install_activation,
-    providers_needing_default_models_enabled,
+    hub_model_refresh_target, plan_post_install_activation,
 };
 use super::models::synthesize_detailed_models;
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
@@ -62,7 +61,7 @@ fn provider_install_classification_and_new_provider_default_models_enable_work()
         ProviderInstallAction::NotProvider
     );
 
-    // Custom-std endpoint save triggers model refresh and default-model enable check.
+    // Custom-std endpoint save triggers model refresh without forcing mode="all".
     let std_req = crate::hub::Request::SaveProviderStdInstance {
         plugin_id: "provider-std".into(),
         id: "ollama-lan".into(),
@@ -73,52 +72,6 @@ fn provider_install_classification_and_new_provider_default_models_enable_work()
     assert_eq!(
         hub_model_refresh_target(&std_req),
         Some((Some("provider-std".into()), Some("ollama-lan".into())))
-    );
-    assert_eq!(
-        hub_new_provider_target(&std_req),
-        Some(("provider-std".into(), Some("ollama-lan".into())))
-    );
-
-    // Newly configured provider with 0 enabled models (e.g. stale allowlist: []) is selected for enabling.
-    let resp = ProviderModelsResponse {
-        providers: vec![
-            ProviderModelsEntry {
-                plugin_id: "provider-mimo".into(),
-                provider_id: "mimo".into(),
-                pool: "mimo".into(),
-                status: ProviderModelFetchStatus::Ok,
-                selection_mode: "allowlist".into(),
-                enabled_count: 0,
-                models: vec![ProviderModelItem {
-                    id: "mimo-v2.6-pro".into(),
-                    enabled: false,
-                    ..ProviderModelItem::default()
-                }],
-                ..ProviderModelsEntry::default()
-            },
-            ProviderModelsEntry {
-                plugin_id: "provider-glm".into(),
-                provider_id: "glm-bigmodel-coding".into(),
-                pool: "glm-bigmodel-coding".into(),
-                status: ProviderModelFetchStatus::Ok,
-                enabled_count: 1,
-                models: vec![ProviderModelItem {
-                    id: "glm-5.4".into(),
-                    enabled: true,
-                    ..ProviderModelItem::default()
-                }],
-                ..ProviderModelsEntry::default()
-            },
-        ],
-        ..ProviderModelsResponse::default()
-    };
-    assert_eq!(
-        providers_needing_default_models_enabled(&resp, "provider-mimo", Some("mimo")),
-        vec![("provider-mimo".into(), "mimo".into())]
-    );
-    assert!(
-        providers_needing_default_models_enabled(&resp, "provider-glm", None).is_empty(),
-        "already-enabled provider must not be overridden"
     );
 }
 
@@ -223,9 +176,12 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_and_skip_private_or_unsync
         sha256: None,
         source: String::new(),
         enabled: active,
+        pinned: false,
         can_rollback: false,
         capabilities: serde_json::Value::Null,
         icon_svg: None,
+        ui_label: None,
+        agent_paths: Vec::new(),
         state: if active {
             LocalState::Active
         } else {

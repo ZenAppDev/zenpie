@@ -13,9 +13,8 @@ use super::app_grid::{AGENT_COL_W, TABLE_LOAD_MODE_COL_W, TABLE_ROW_PX, TABLE_SW
 use super::paste_import::PasteImportState;
 use crate::hub::Request;
 use crate::matrix::{Capability, MatrixRow, apply_column_bulk_toggle, toggle_agent_on_assignment};
-use crate::pages::demo_capabilities;
 use crate::session::Command;
-use crate::shell::PageId;
+use crate::shell::{CapabilityPlugin, PageId};
 use crate::tokens::{ThemeMode, size};
 use crate::ui::ShellView;
 use crate::ui::state::LiveMatrix;
@@ -49,6 +48,7 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
         auth_pool: None,
         auth_headers: vec![],
         source: Some(serde_json::json!({ "registry": "curated" })),
+        canonical_slug: None,
     }];
     live.reflected_tools = vec![
         ReflectedToolInfo {
@@ -61,6 +61,7 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
             category: Some("search".into()),
             input_schema: None,
             annotations: Some(serde_json::json!({"readOnlyHint": true})),
+            ..ReflectedToolInfo::default()
         },
         ReflectedToolInfo {
             tool_id: "tool:tools-web-search::fetch".into(),
@@ -72,6 +73,7 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
             category: Some("search".into()),
             input_schema: None,
             annotations: Some(serde_json::json!({"readOnlyHint": true})),
+            ..ReflectedToolInfo::default()
         },
         ReflectedToolInfo {
             tool_id: "tool:tools-media::generate_image".into(),
@@ -83,6 +85,7 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
             category: Some("media".into()),
             input_schema: None,
             annotations: None,
+            ..ReflectedToolInfo::default()
         },
     ];
     live.mcp_curated_meta_plugin = Some("mcp-hub".into());
@@ -179,10 +182,27 @@ fn sample_live_matrix() -> (LiveMatrix, UnboundedReceiver<Command>) {
     (live, rx)
 }
 
+fn test_capabilities() -> Vec<CapabilityPlugin> {
+    vec![
+        CapabilityPlugin {
+            plugin_id: "mcp-hub".into(),
+            slot: "mcp".into(),
+            label: "MCPs".into(),
+            layout: zenpie_decl::PageLayout::MasterDetail,
+        },
+        CapabilityPlugin {
+            plugin_id: "skills-hub".into(),
+            slot: "skills".into(),
+            label: "技能库".into(),
+            layout: zenpie_decl::PageLayout::MasterDetail,
+        },
+    ]
+}
+
 fn make_shell(page: PageId, live: LiveMatrix) -> ShellView {
     let mut shell = ShellView::new(page, ThemeMode::Light, false);
     shell.reduce_motion = true;
-    shell.capabilities = demo_capabilities();
+    shell.capabilities = test_capabilities();
     shell.live = Some(live);
     shell
 }
@@ -451,7 +471,7 @@ fn matrix_missing_core_module_and_hide_to_tray_reset_cleanly_offscreen() {
     assert!(!off.snapshot().pixels.is_empty());
 
     // Enable MCP hub, render active workbench, then hide to tray and reopen cleanly.
-    shell.capabilities = demo_capabilities();
+    shell.capabilities = test_capabilities();
     if let Some(live) = &mut shell.live {
         live.mcp_enabled = true;
     }
@@ -797,6 +817,7 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
         auth_pool: None,
         auth_headers: Vec::new(),
         source: None,
+        canonical_slug: None,
     });
     live.mcp_servers.push(McpServerInfo {
         plugin_id: "mcp-hub".into(),
@@ -813,6 +834,7 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
         auth_pool: None,
         auth_headers: Vec::new(),
         source: None,
+        canonical_slug: None,
     });
     live.rows.push(MatrixRow {
         capability: Capability::Mcp,

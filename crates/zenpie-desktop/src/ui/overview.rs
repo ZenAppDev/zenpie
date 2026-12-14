@@ -248,6 +248,19 @@ impl ShellView {
             .as_deref()
             .and_then(|id| live.traces.iter().find(|t| t.request_id == id))
             .cloned();
+        let selected_context_window = selected_trace.as_ref().and_then(|tr| {
+            let model_id = tr.actual_model.as_deref().unwrap_or(tr.target.as_str());
+            live.detailed_models
+                .iter()
+                .find(|m| m.id == model_id || m.id.ends_with(&format!("/{model_id}")))
+                .and_then(|m| m.limit.as_ref())
+                .and_then(|l| l.context)
+        });
+        let detail_snapshot = live.usage.detail.clone();
+        let detail_loading = live.usage.detail_loading;
+        let mut card_state = live.usage.context_card.clone();
+        let mut card_state_updated = false;
+        let mut fetch_preview: Option<(String, Option<String>, Option<String>)> = None;
 
         let mut nav_target: Option<PageId> = None;
         let mut next_selected: Option<Option<String>> = None;
@@ -668,16 +681,46 @@ impl ShellView {
             // Right-side 520px floating trace detail drawer (overlaps page without squeezing)
             if let Some(trace) = &selected_trace {
                 let drawer = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
-                    super::usage::trace_drawer::render_trace_drawer(ui, &p, trace, hide_accounts)
+                    super::usage::trace_drawer::render_trace_drawer(
+                        ui,
+                        &p,
+                        trace,
+                        hide_accounts,
+                        Some(super::usage::trace_drawer::TraceDrawerContext {
+                            detail: detail_snapshot.as_ref(),
+                            detail_loading,
+                            context_window: selected_context_window,
+                            card_state: &mut card_state,
+                        }),
+                    )
                 });
+                card_state_updated = true;
                 if drawer.inner.close_clicked || drawer.outside_clicked {
                     next_selected = Some(None);
                 }
                 if let Some(id) = drawer.inner.copy_request_id {
                     copy_req_id = Some(id);
                 }
+                if let Some(req) = drawer.inner.fetch_preview {
+                    fetch_preview = Some(req);
+                }
             }
         });
+
+        if card_state_updated && let Some(live) = &mut self.live {
+            live.usage.context_card = card_state;
+        }
+        if let Some((request_id, kind, item_name)) = fetch_preview
+            && let Some(live) = &mut self.live
+        {
+            live.usage.context_card.preview =
+                super::usage::context_card::ContextPreviewState::Loading;
+            let _ = live.tx.send(Command::LoadTracePreview {
+                request_id,
+                kind,
+                item_name,
+            });
+        }
 
         if copy_endpoint {
             self.copy_gateway_endpoint(ui);

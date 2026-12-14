@@ -18,6 +18,7 @@ mod providers;
 mod telemetry;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use std::collections::BTreeMap;
 
@@ -30,6 +31,7 @@ pub use models::*;
 pub use pipeline::*;
 pub use providers::*;
 pub use telemetry::*;
+pub use usage::*;
 pub use zenpie_decl::{
     ActionSpec, ActionStyle, Assignment, ConfigSchema, FieldKind, FieldSpec, LoadMode,
     PluginUiDescribe, SelectOption, StatusItem, StatusTone, StatusView, Targets, VisibleWhen,
@@ -94,6 +96,8 @@ pub mod paths {
     pub const KEYPOOLS: &str = "/api/v1/keypools";
     /// 全部活跃模型供应商插件声明的供应商列表（不触发上游配额查询）。
     pub const PROVIDERS: &str = "/api/v1/providers";
+    /// 更新单个供应商的优先上游协议（`None` / `"auto"` 恢复自动原生匹配）。
+    pub const PROVIDER_PROTOCOL: &str = "/api/v1/providers/protocol";
     /// 全部活跃模型供应商的配额与余额聚合快照（按需查询，见 03-plugin-abi.md 的「槽位与跨插件调用」一节）。
     pub const PROVIDERS_QUOTA: &str = "/api/v1/providers/quota";
     /// 供应商模型目录缓存快照（纯本地零阻塞读取，含各供应商拉取状态与 stale 标记）。
@@ -156,8 +160,20 @@ pub mod paths {
     pub const FEDERATION_CATALOG: &str = "/v1/federation/catalog";
     /// 安全域 Profile（06-multi-instance-federation.md 的「网络范围」一节）：API Key 绑定后按 Key ∩ Profile 收窄可用安全域。
     pub const ZONE_PROFILES: &str = "/api/v1/zone-profiles";
-    /// 跨节点请求追踪记录（06-multi-instance-federation.md 的「转发规则与防环」一节，按 `X-Zenpie-Request-Id` 关联）。
+    /// 跨节点请求追踪记录（代理至活跃 `usage-recorder` 插件，无插件时返回空列表）。
     pub const REQUESTS: &str = "/api/v1/requests";
+    /// 当前瞬态在途请求快照（纯内存实时阶段，供流转图与托盘冷启动水合）。
+    pub const REQUESTS_INFLIGHT: &str = "/api/v1/requests/inflight";
+    /// 用量记录插件可用状态与能力清单。
+    pub const USAGE_STATUS: &str = "/api/v1/usage/status";
+    /// 按时间范围与维度汇总的用量、费用与缓存命中率。
+    pub const USAGE_SUMMARY: &str = "/api/v1/usage/summary";
+    /// 分页筛选历史请求追踪列表。
+    pub const USAGE_TRACES: &str = "/api/v1/usage/traces";
+    /// 实时流转图近期窗口吞吐、延迟与节点累计指标。
+    pub const USAGE_FLOW_METRICS: &str = "/api/v1/usage/flow-metrics";
+    /// 清空用量记录插件中存储的历史汇总与追踪记录。
+    pub const USAGE_CLEAR: &str = "/api/v1/usage/clear";
     /// 中间件与观察者执行管线配置与运行态（10-middleware-and-observer.md 的「界面在哪」一节）。
     pub const PIPELINE: &str = "/api/v1/pipeline";
     /// 独占 `protocol` 协议转换槽位配置与运行态（12-protocol-translation.md）。
@@ -196,6 +212,16 @@ pub mod paths {
     /// `/api/v1/skills/{id}`。
     pub fn skill(id: &str) -> String {
         format!("/api/v1/skills/{id}")
+    }
+
+    /// `/api/v1/usage/traces/{id}`。
+    pub fn usage_trace(id: &str) -> String {
+        format!("/api/v1/usage/traces/{id}")
+    }
+
+    /// `/api/v1/usage/traces/{id}/preview`。
+    pub fn usage_trace_preview(id: &str) -> String {
+        format!("/api/v1/usage/traces/{id}/preview")
     }
 
     /// `/api/v1/observers/{id}/flush`（10-middleware-and-observer.md 的「界面在哪」一节）。
@@ -598,6 +624,12 @@ pub struct PluginInfo {
     /// 插件自带的 SVG 图标源码（经宿主安全校验，<= 32 KiB，不含脚本与外链）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_svg: Option<String>,
+    /// 是否锁定版本（跳过自动更新检查提示）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    /// 是否存在可回退的旧版本快照。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_rollback: bool,
 }
 
 /// `POST /api/v1/plugins/{id}/confirm`：确认当前摘要（防止确认的不是用户看到的那一版）。

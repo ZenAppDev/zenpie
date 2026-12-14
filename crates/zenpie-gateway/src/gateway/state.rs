@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 use zenpie_api::{Event, PluginState};
@@ -29,12 +29,20 @@ use zenpie_x::dirs::Dirs;
 use super::GatewayError;
 use super::logs::PersistentLogSink;
 
+pub(crate) struct CachedRouterSettings {
+    revision: u64,
+    plugin_id: String,
+    value: Value,
+}
+
 /// 设置提供者：直接读网关配置；对当前活跃 `Slot::Router` 插件的 `"default"` 模块，
 /// 直接从一等 `cfg.router` 合成路由/别名/默认路由并与 `cfg.plugin_settings[id]["default"]` 中的插件私有键合并，
-/// 使任意 `Slot::Router` 路由插件不再依赖 `sync_router_legacy_mirror()` 镜像副本。
+/// 并按配置版本号 `revision` 缓存合成结果以避免每次推理请求重复序列化 `cfg.router`。
 pub(crate) struct ConfigSettings {
     pub(crate) config: Arc<RwLock<GatewayConfig>>,
     pub(crate) bus: Arc<SlotBus>,
+    pub(crate) revision: Option<Arc<AtomicU64>>,
+    pub(crate) router_cache: ArcSwapOption<CachedRouterSettings>,
 }
 
 /// 读取生效路由配置（优先一等 `cfg.router`，否则回退当前活跃或已声明 `Slot::Router` 插件的遗留 `default` 设置）。
@@ -107,6 +115,31 @@ impl SettingsProvider for ConfigSettings {
         module_id: &str,
         _scope: Option<&str>,
     ) -> Result<Value, PluginError> {
+        if module_id == "default"
+            && let Some(rev_atom) = &self.revision
+        {
+            let rev = rev_atom.load(Ordering::Acquire);
+            if let Some(hit) = self.router_cache.load_full()
+                && hit.revision == rev
+                && hit.plugin_id == plugin_id
+            {
+                return Ok(hit.value.clone());
+            }
+            let is_active_router = self
+                .bus
+                .active(Slot::Router)
+                .is_some_and(|route| route.plugin_id == plugin_id);
+            let cfg = self.config.read().unwrap_or_else(PoisonError::into_inner);
+            let val = synthesize_router_settings(&cfg, &self.bus, plugin_id, module_id);
+            if is_active_router && !cfg.router.is_empty() {
+                self.router_cache.store(Some(Arc::new(CachedRouterSettings {
+                    revision: rev,
+                    plugin_id: plugin_id.to_string(),
+                    value: val.clone(),
+                })));
+            }
+            return Ok(val);
+        }
         let cfg = self.config.read().unwrap_or_else(PoisonError::into_inner);
         Ok(synthesize_router_settings(
             &cfg, &self.bus, plugin_id, module_id,
@@ -152,6 +185,10 @@ pub(crate) struct PluginRecord {
     pub(crate) state: PluginState,
     /// 插件目录内经安全校验的 `icon.svg` 内容（扫描时缓存，避免管理面频繁读盘）。
     pub(crate) icon_svg: Option<String>,
+    /// 是否在安装状态中锁定版本（扫描时缓存）。
+    pub(crate) pinned: bool,
+    /// 是否存在可回退的旧版本快照（扫描时缓存）。
+    pub(crate) can_rollback: bool,
 }
 
 /// 网关统一时钟源：生产模式下偏移恒为 0，仅在显式开启 `--dev-allow-private-network` 时可由本机 IPC 推进。
@@ -245,9 +282,10 @@ impl LazyPrivateTransport {
         if let Some(existing) = &guard.transport {
             return Ok(Arc::clone(existing));
         }
-        let client = zenpie_core::net::plugin_private_network_http_client(&guard.net)
-            .map_err(|e| PluginError::internal(format!("初始化内网 HTTP 客户端失败：{e}")))?;
-        let transport = Arc::new(ReqwestTransport::new(client));
+        let transport = Arc::new(
+            ReqwestTransport::from_plugin_config(&guard.net, true)
+                .map_err(|e| PluginError::internal(format!("初始化内网 HTTP 客户端失败：{e}")))?,
+        );
         guard.transport = Some(Arc::clone(&transport));
         Ok(transport)
     }
@@ -280,7 +318,8 @@ pub struct Shared {
     pub(crate) instance_id: String,
     pub(crate) key: MasterKey,
     pub(crate) config: Arc<RwLock<GatewayConfig>>,
-    pub(crate) revision: AtomicU64,
+    pub(crate) network: RwLock<zenpie_x::proxy::NetworkConfig>,
+    pub(crate) revision: Arc<AtomicU64>,
     pub(crate) events: broadcast::Sender<Event>,
     /// 实时监控（日志 / 追踪 / KeyPool 健康）SSE 合并节流：上次广播的相对毫秒戳。
     monitor_last_emit_ms: AtomicU64,
@@ -290,8 +329,8 @@ pub struct Shared {
     pub(crate) bus: Arc<SlotBus>,
     pub(crate) keypools: Arc<HostKeyPools>,
     pub(crate) peers: Arc<super::federation::PeerManager>,
-    /// 跨节点请求追踪环形缓冲（06-multi-instance-federation.md）。
-    pub(crate) traces: super::trace::TraceStore,
+    /// 瞬态在途请求阶段注册表（纯内存，实时广播 `request.phase` SSE；宿主零历史环形缓冲）。
+    pub(crate) inflight: Arc<super::trace::InFlightRegistry>,
     /// 中间件洋葱拦截链与异步只读观察者执行管线（10-middleware-and-observer.md）。
     pub(crate) pipeline: super::pipeline::PipelineManager,
     /// 独占 `protocol` 协议转换槽位协调器与动态协议端点路由表（12-protocol-translation.md）。
@@ -384,9 +423,15 @@ fn build_outbound_clients_from_net(
     allow_private_ip: bool,
 ) -> Result<OutboundClients, GatewayError> {
     // 宿主自发现与插件包下载需要跟随 GitHub Releases → CDN 的 302 重定向（URL 已经白名单校验且归档强制核验 SHA-256）；
-    // 插件出站 `transport` 仍严格保持 `max_redirects = 0`（防 302 绕过 `http_allow_hosts`）。
+    // 路由遵循 `scopes.plugin_registry -> default_target`；插件出站 `transport` 仍严格保持 `max_redirects = 0`。
+    let discovery_resolved = net.network.as_ref().and_then(|nc| {
+        let target = nc.select_target(zenpie_x::proxy::ProxyScope::PluginRegistry);
+        (!target.is_inherit()).then(|| nc.resolve_target(&target))
+    });
     let discovery_net = zenpie_core::net::NetConfig {
         max_redirects: 5,
+        no_proxy: net.no_proxy || discovery_resolved.as_ref().is_some_and(|p| p.is_direct()),
+        resolved_proxy: discovery_resolved.or_else(|| net.resolved_proxy.clone()),
         ..net.clone()
     };
     let discovery_http = zenpie_core::net::http_client(&discovery_net)
@@ -440,18 +485,24 @@ impl Shared {
         ));
         let net_override = zenpie_x::proxy::load_network_config_if_exists(&dirs)
             .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
+        let active_network = net_override.clone().unwrap_or_default();
         let net = {
             let cfg = config.read().unwrap_or_else(PoisonError::into_inner);
             build_net_config(&cfg.net, net_override)?
         };
         let clients = build_outbound_clients_from_net(&net, http_policy.allow_private_ip)?;
-        let plugin_transport = Arc::new(ReqwestTransport::new(clients.plugin_http));
+        let plugin_transport = Arc::new(
+            ReqwestTransport::from_plugin_config(&net, !http_policy.allow_private_ip)
+                .map_err(|e| GatewayError::Config(e.to_string()))?,
+        );
+        plugin_transport.swap_network_config(net.clone(), clients.plugin_http);
         let plugin_private_transport = Arc::new(LazyPrivateTransport::new(
             net,
             http_policy.allow_private_ip,
             Arc::clone(&plugin_transport),
         ));
         let discovery_http = clients.discovery_http;
+        let revision = Arc::new(AtomicU64::new(1));
         let services = HostServices {
             http: Some(Arc::clone(&plugin_transport) as Arc<dyn HttpTransport>),
             http_private: Some(Arc::clone(&plugin_private_transport) as Arc<dyn HttpTransport>),
@@ -460,6 +511,8 @@ impl Shared {
             settings: Some(Arc::new(ConfigSettings {
                 config: Arc::clone(&config),
                 bus: Arc::clone(&bus),
+                revision: Some(Arc::clone(&revision)),
+                router_cache: ArcSwapOption::empty(),
             })),
             events: Some(logs.clone()),
             logs: Some(logs.clone()),
@@ -501,7 +554,8 @@ impl Shared {
             instance_id,
             key,
             config,
-            revision: AtomicU64::new(1),
+            network: RwLock::new(active_network),
+            revision,
             events,
             monitor_last_emit_ms: AtomicU64::new(0),
             monitor_pending: AtomicBool::new(false),
@@ -509,7 +563,7 @@ impl Shared {
             bus,
             keypools,
             peers: Arc::new(super::federation::PeerManager::default()),
-            traces: super::trace::TraceStore::default(),
+            inflight: Arc::new(super::trace::InFlightRegistry::default()),
             pipeline: super::pipeline::PipelineManager::default(),
             protocol: super::protocol::ProtocolManager::default(),
             quota_cache: super::admin::ProviderQuotaCache::default(),
@@ -545,10 +599,19 @@ impl Shared {
                     s.notify_monitor("log");
                 }
             }));
-            let weak_trace = Arc::downgrade(&shared);
-            shared.traces.set_on_push(Arc::new(move || {
-                if let Some(s) = weak_trace.upgrade() {
-                    s.notify_monitor("trace");
+            let weak_phase = Arc::downgrade(&shared);
+            shared.inflight.set_emit_sink(Arc::new(move |payload| {
+                if let Some(s) = weak_phase.upgrade() {
+                    let is_terminal = matches!(
+                        payload.get("phase").and_then(Value::as_str),
+                        Some("completed" | "failed")
+                    );
+                    if s.events.receiver_count() > 0 {
+                        s.emit("request.phase", payload);
+                    }
+                    if is_terminal {
+                        s.notify_monitor("trace");
+                    }
                 }
             }));
         }
@@ -687,6 +750,51 @@ impl Shared {
         self.http.load_full()
     }
 
+    /// 读取当前内存中的单机代理配置快照。
+    pub(crate) fn network_config(&self) -> zenpie_x::proxy::NetworkConfig {
+        self.network
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 按出站作用域解析最终代理（`Inherit` 回退兼容 `GatewayConfig.net.proxy` 兜底）。
+    pub(crate) fn proxy_for_scope(
+        &self,
+        scope: zenpie_x::proxy::ProxyScope<'_>,
+    ) -> zenpie_x::proxy::ResolvedProxy {
+        let net = self.network_config();
+        let target = net.select_target(scope);
+        if target.is_inherit() {
+            let fallback = self.config().net.proxy;
+            zenpie_x::proxy::resolve_proxy(&net, fallback.as_deref())
+        } else {
+            net.resolve_target(&target)
+        }
+    }
+
+    /// 构造带超时预算与作用域代理覆写的宿主总线调用上下文。
+    pub(crate) fn call_ctx_for_scope(
+        &self,
+        budget: Duration,
+        scope: zenpie_x::proxy::ProxyScope<'_>,
+    ) -> zenpie_host::bus::CallContext {
+        zenpie_host::bus::CallContext::host()
+            .with_budget(budget)
+            .with_proxy_override(self.proxy_for_scope(scope))
+    }
+
+    /// 构造指向当前活跃 `Slot::Mcp` 插件的作用域代理调用上下文。
+    pub(crate) fn mcp_call_ctx(&self, budget: Duration) -> zenpie_host::bus::CallContext {
+        let active_mcp = self.bus.active(Slot::Mcp).map(|r| r.plugin_id);
+        self.call_ctx_for_scope(
+            budget,
+            zenpie_x::proxy::ProxyScope::McpAndTools {
+                plugin_id: active_mcp.as_deref(),
+            },
+        )
+    }
+
     /// Persist `network.toml` atomically and hot-swap `http` and plugin `ReqwestTransport`
     /// without restarting the daemon.
     pub(crate) fn apply_network_config(
@@ -703,13 +811,19 @@ impl Shared {
             build_outbound_clients_from_net(&core_net, self.http_policy.allow_private_ip)?;
         zenpie_x::proxy::save_network_config(&self.dirs, &normalized)
             .map_err(|e| GatewayError::Config(format!("保存 network.toml 失败：{e}")))?;
+        *self.network.write().unwrap_or_else(PoisonError::into_inner) = normalized.clone();
         self.http.store(Arc::new(clients.discovery_http));
-        self.plugin_transport.swap_client(clients.plugin_http);
+        self.plugin_transport
+            .swap_network_config(core_net.clone(), clients.plugin_http);
         self.plugin_private_transport.update_config(core_net);
+        self.peers.clear_http_clients();
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit(
             "network.updated",
-            json!({ "mode": format!("{:?}", normalized.mode).to_ascii_lowercase() }),
+            json!({
+                "mode": format!("{:?}", normalized.mode).to_ascii_lowercase(),
+                "default_target": normalized.default_target.to_wire_string(),
+            }),
         );
         Ok(normalized)
     }

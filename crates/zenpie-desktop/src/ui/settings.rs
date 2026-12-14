@@ -11,6 +11,7 @@ mod gateway;
 mod general_storage;
 mod keys_zones;
 mod network;
+mod network_routing;
 mod remote_peers;
 mod sheets_keys;
 mod sheets_sync;
@@ -20,7 +21,9 @@ mod tests;
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{NetworkZone, WebSearchMode};
+use zenpie_api::WebSearchMode;
+
+pub(super) use crate::federation::{normalize_http_url, zone_label as network_zone_text};
 
 use crate::shell::SettingsSection;
 use crate::tokens::{Palette, size, type_scale};
@@ -31,15 +34,6 @@ use crate::ui::components::{
 
 const DEFAULT_PROXY_TEST_URL: &str = "https://api.github.com";
 const ZENPIE_HOMEPAGE_URL: &str = "https://zenappdev.com/";
-
-pub(super) fn network_zone_text(zone: NetworkZone) -> &'static str {
-    match zone {
-        NetworkZone::Local => "本机",
-        NetworkZone::Intranet => "局域网",
-        NetworkZone::External => "公网",
-        _ => crate::federation::zone_label(zone),
-    }
-}
 
 pub(super) fn truncating_mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl std::fmt::Display) {
     let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
@@ -52,18 +46,6 @@ pub(super) fn truncating_mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl std:
         .children(|ui| {
             mono_text(ui, p.text_secondary, text).truncate();
         });
-}
-
-pub(super) fn normalize_http_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "http://127.0.0.1:3625".into();
-    }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.trim_end_matches('/').to_string()
-    } else {
-        format!("http://{}", trimmed.trim_end_matches('/'))
-    }
 }
 
 pub(super) fn network_mode_to_index(mode: &str) -> usize {
@@ -113,16 +95,23 @@ pub(super) fn web_search_mode_description(mode: WebSearchMode) -> &'static str {
     }
 }
 
-pub(super) fn friendly_proxy_source(source: &str) -> &'static str {
-    match source.trim().to_ascii_lowercase().as_str() {
-        "direct" => "直连网络",
-        "custom" => "自定义代理",
-        "env" => "环境变量代理",
-        "windows-wininet" => "Windows 系统代理",
-        "macos-scutil" => "macOS 系统代理",
-        "fallback" => "配置文件默认代理",
-        "none" => "无代理（直连）",
-        _ => "系统默认",
+pub(super) fn friendly_proxy_source(source: &str) -> String {
+    let trimmed = source.trim();
+    if let Some(rest) = trimmed.strip_prefix("profile:") {
+        let id = rest.trim();
+        if !id.is_empty() {
+            return format!("代理网关（{id}）");
+        }
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "direct" => "直连网络".into(),
+        "custom" => "自定义代理".into(),
+        "env" => "环境变量代理".into(),
+        "windows-wininet" => "Windows 系统代理".into(),
+        "macos-scutil" => "macOS 系统代理".into(),
+        "fallback" => "配置文件默认代理".into(),
+        "none" => "无代理（直连）".into(),
+        _ => "系统默认".into(),
     }
 }
 

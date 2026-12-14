@@ -38,9 +38,9 @@ pub struct ParsedRemoteConnect {
     pub admin_url: String,
     /// Normalized AI inference base URL (e.g. `http://192.168.1.50:3625`).
     pub inference_url: String,
-    /// Extracted management key (`zp_adm_...`), if present.
+    /// Extracted management key (`zpa_...`), if present.
     pub admin_key: Option<String>,
-    /// Extracted AI invocation key (`zp_sk_...`), if present.
+    /// Extracted AI invocation key (`zpk_...`), if present.
     pub api_key: Option<String>,
     /// Whether `http://` should be permitted for trusted LAN connections.
     pub allow_insecure_http: bool,
@@ -98,13 +98,36 @@ pub fn looks_like_pairing_uri(input: &str) -> bool {
     action.eq_ignore_ascii_case("connect") || action.eq_ignore_ascii_case("pair")
 }
 
-/// Format a secret key as a compact non-reversible preview (e.g. `zp_adm_••••9f2a`).
+/// Normalize a gateway listen address (`host:port` or `http(s)://...`) into a clean base URL
+/// without trailing slash (defaults to `http://127.0.0.1:3625` when blank).
+pub fn normalize_http_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return format!("http://127.0.0.1:{}", zenpie_api::DEFAULT_INFERENCE_PORT);
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        format!("http://{}", trimmed.trim_end_matches('/'))
+    }
+}
+
+/// Strip `http://` / `https://` scheme and trailing slash for compact host:port badge display.
+pub fn compact_host_port(url: &str) -> String {
+    url.trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Format a secret key as a compact non-reversible preview (e.g. `zpa_••••9f2a`).
 pub fn mask_secret_preview(secret: &str) -> String {
     let s = secret.trim();
     if s.is_empty() {
         return String::new();
     }
-    for prefix in ["zp_adm_", "zp_sk_"] {
+    for prefix in ["zpa_", "zpk_"] {
         if let Some(rest) = s.strip_prefix(prefix) {
             let tail: String = rest
                 .chars()
@@ -439,11 +462,11 @@ pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriErro
     let parsed_host = parse_http_url(&admin_url)?.host;
     let zone = zone_param.unwrap_or_else(|| NetworkZone::classify_host(&parsed_host));
 
-    // Classify `key=` cleanly: `zp_sk_...` without explicit `api_key=` is an AI invocation key;
+    // Classify `key=` cleanly: `zpk_...` without explicit `api_key=` is an AI invocation key;
     // otherwise `admin_key=` or `key=` is the management key (`X-Zenpie-Admin-Key`).
     let (admin_key, api_key) = match (admin_key_param, key_param, api_key_param) {
         (Some(adm), _, api) => (Some(adm), api),
-        (None, Some(k), None) if k.starts_with("zp_sk_") => (None, Some(k)),
+        (None, Some(k), None) if k.starts_with("zpk_") => (None, Some(k)),
         (None, Some(k), api) => (Some(k), api),
         (None, None, api) => (None, api),
     };
@@ -460,7 +483,7 @@ pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriErro
         }),
     };
     let is_http = admin_url.starts_with("http://") || inference_url.starts_with("http://");
-    let allow_insecure_http = insecure_param.unwrap_or(is_http && zone != NetworkZone::External);
+    let allow_insecure_http = insecure_param.unwrap_or(is_http);
 
     Ok(ParsedRemoteConnect {
         id,
@@ -499,7 +522,7 @@ pub fn parse_connect_input(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriEr
         inference_url,
         admin_key: None,
         api_key: None,
-        allow_insecure_http: is_http && zone != NetworkZone::External,
+        allow_insecure_http: is_http,
         from_pairing_uri: false,
     })
 }
@@ -534,7 +557,7 @@ mod tests {
 
     #[test]
     fn parses_full_docker_pairing_uri_with_utf8_name_and_derives_ports() {
-        let uri = "zenpie://connect?url=http%3A%2F%2F192.168.1.50%3A3626&key=zp_adm_secret1234&api_key=zp_sk_call5678&name=%E5%AE%B6%E9%87%8C+NAS";
+        let uri = "zenpie://connect?url=http%3A%2F%2F192.168.1.50%3A3626&key=zpa_secret1234&api_key=zpk_call5678&name=%E5%AE%B6%E9%87%8C+NAS";
         assert!(looks_like_pairing_uri(uri));
         let parsed = parse_connect_input(uri).expect("valid pairing uri");
         assert!(parsed.from_pairing_uri);
@@ -543,27 +566,34 @@ mod tests {
         assert_eq!(parsed.zone, NetworkZone::Intranet);
         assert_eq!(parsed.admin_url, "http://192.168.1.50:3626");
         assert_eq!(parsed.inference_url, "http://192.168.1.50:3625");
-        assert_eq!(parsed.admin_key.as_deref(), Some("zp_adm_secret1234"));
-        assert_eq!(parsed.api_key.as_deref(), Some("zp_sk_call5678"));
+        assert_eq!(parsed.admin_key.as_deref(), Some("zpa_secret1234"));
+        assert_eq!(parsed.api_key.as_deref(), Some("zpk_call5678"));
         assert!(parsed.allow_insecure_http);
 
         // Debug output MUST redact both secrets!
         let dbg = format!("{parsed:?}");
-        assert!(!dbg.contains("zp_adm_secret1234"));
-        assert!(!dbg.contains("zp_sk_call5678"));
-        assert!(dbg.contains("zp_adm_••••1234"));
+        assert!(!dbg.contains("zpa_secret1234"));
+        assert!(!dbg.contains("zpk_call5678"));
+        assert!(dbg.contains("zpa_••••1234"));
+
+        // Bare `key=zpk_...` without `api_key=` must classify as AI invocation key.
+        let api_only =
+            parse_connect_input("zenpie://connect?url=http://192.168.1.50:3626&key=zpk_only9999")
+                .expect("api-only pairing uri");
+        assert_eq!(api_only.admin_key, None);
+        assert_eq!(api_only.api_key.as_deref(), Some("zpk_only9999"));
     }
 
     #[test]
     fn extracts_pairing_uri_directly_from_docker_logs_box_line_or_backticks() {
-        let log_line = "│ 配对串: `zenpie://connect?url=https://ai.example.com&key=zp_adm_9988aabb&id=cloud-hk` │";
+        let log_line = "│ 配对串: `zenpie://connect?url=https://ai.example.com&key=zpa_9988aabb&id=cloud-hk` │";
         assert!(looks_like_pairing_uri(log_line));
         let parsed = parse_connect_input(log_line).expect("extract from log box");
         assert_eq!(parsed.id, "cloud-hk");
         assert_eq!(parsed.zone, NetworkZone::External);
         assert_eq!(parsed.admin_url, "https://ai.example.com");
         assert_eq!(parsed.inference_url, "https://ai.example.com");
-        assert_eq!(parsed.admin_key.as_deref(), Some("zp_adm_9988aabb"));
+        assert_eq!(parsed.admin_key.as_deref(), Some("zpa_9988aabb"));
         assert!(!parsed.allow_insecure_http);
     }
 
@@ -585,6 +615,12 @@ mod tests {
         assert_eq!(v6.zone, NetworkZone::Intranet);
         assert_eq!(v6.admin_url, "http://[fd12:3456::1]:3626");
         assert_eq!(v6.inference_url, "http://[fd12:3456::1]:3625");
+
+        let corp_http =
+            parse_connect_input("http://ai.corp.example.com:3626").expect("http domain");
+        assert_eq!(corp_http.admin_url, "http://ai.corp.example.com:3626");
+        assert_eq!(corp_http.inference_url, "http://ai.corp.example.com:3625");
+        assert!(corp_http.allow_insecure_http);
     }
 
     #[test]
@@ -595,7 +631,7 @@ mod tests {
             Err(RemoteUriError::UnsupportedAction(_))
         ));
         assert_eq!(
-            parse_connect_input("zenpie://connect?key=zp_adm_123"),
+            parse_connect_input("zenpie://connect?key=zpa_123"),
             Err(RemoteUriError::MissingUrl)
         );
         assert_ne!(sanitize_server_id("local"), "local");

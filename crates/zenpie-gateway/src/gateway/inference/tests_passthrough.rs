@@ -179,9 +179,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                                     ps.iter()
                                         .any(|p| crate::gateway::protocol::same_protocol(p, proto))
                                 } else {
-                                    ps.iter().any(|p| {
-                                        !zenpie_core::router::is_passthrough_only_protocol(p)
-                                    })
+                                    ps.iter().any(|p| zenpie_core::router::is_chat_protocol(p))
                                 }
                         })
                         .cloned()
@@ -208,7 +206,26 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
             _payload: &'a [u8],
         ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
             let out = if method == "capabilities" {
-                json!({"schema_version":1,"protocols":["openai_chat","openai_responses","anthropic","gemini"],"pairs":[{"from":"openai_chat","to":"anthropic","streaming":true},{"from":"anthropic","to":"openai_chat","streaming":true},{"from":"gemini","to":"anthropic","streaming":true},{"from":"gemini","to":"openai_chat","streaming":true}],"supports_strict":true})
+                json!({
+                    "schema_version": 1,
+                    "protocols": ["openai_chat", "openai_responses", "anthropic", "gemini"],
+                    "pairs": [
+                        {"from": "openai_chat", "to": "anthropic", "streaming": true},
+                        {"from": "anthropic", "to": "openai_chat", "streaming": true},
+                        {"from": "gemini", "to": "anthropic", "streaming": true},
+                        {"from": "gemini", "to": "openai_chat", "streaming": true}
+                    ],
+                    "endpoints": [
+                        {
+                            "id": "systemone",
+                            "method": "POST",
+                            "path": "/v1/systemone",
+                            "error_style": "openai",
+                            "is_passthrough": true
+                        }
+                    ],
+                    "supports_strict": true
+                })
             } else {
                 json!({"err":{"code":"unsupported","message":"unsupported"}})
             };
@@ -777,11 +794,17 @@ async fn web_search_prescan_and_telemetry_track_server_tool_use() {
             {"type": "web_search_20250305", "name": "web_search"}
         ]
     });
+    let ws_markers = vec![
+        "web_search".to_string(),
+        "google_search".to_string(),
+        "googleSearch".to_string(),
+    ];
     let raw = serde_json::to_vec(&anth).expect("json");
-    assert!(web_search::body_mentions_web_search(&raw));
+    assert!(web_search::body_mentions_web_search(&raw, &ws_markers));
     assert!(web_search::body_mentions_synthetic_search(&raw));
     assert!(!web_search::body_mentions_web_search(
-        br#"{"model":"claude","messages":[]}"#
+        br#"{"model":"claude","messages":[]}"#,
+        &ws_markers,
     ));
     assert!(!web_search::body_mentions_synthetic_search(
         br#"{"model":"claude","messages":[]}"#
@@ -812,42 +835,7 @@ async fn web_search_prescan_and_telemetry_track_server_tool_use() {
 
 #[tokio::test]
 async fn web_search_text_hit_extraction_and_can_emulate_gates() {
-    // 1. Markdown [title](url) extraction (including Wikipedia-style parens + snippets)
-    let md_resp = json!({
-        "content": [{
-            "type": "text",
-            "text": "1. [Rust Lang](https://www.rust-lang.org/) - Systems programming language\n   Fast and memory-safe.\n2. [Rust (Wikipedia)](https://en.wikipedia.org/wiki/Rust_(programming_language))\n"
-        }]
-    });
-    let md_hits = web_search::parse_mcp_search_hits(&md_resp).expect("markdown hits");
-    assert_eq!(md_hits.len(), 2, "{md_hits:?}");
-    assert_eq!(md_hits[0].title, "Rust Lang");
-    assert_eq!(md_hits[0].url, "https://www.rust-lang.org/");
-    assert!(md_hits[0].snippet.contains("Systems programming language"));
-    assert!(md_hits[0].snippet.contains("Fast and memory-safe."));
-    assert_eq!(md_hits[1].title, "Rust (Wikipedia)");
-    assert_eq!(
-        md_hits[1].url,
-        "https://en.wikipedia.org/wiki/Rust_(programming_language)"
-    );
-
-    // 2. Plain `URL:` lines extraction
-    let url_resp = json!({
-        "content": [{
-            "type": "text",
-            "text": "[1] ZenPie Docs\nURL: https://zenpie.dev/docs\nPure Rust plugin gateway.\n[2] ZenPie API\nURL: https://zenpie.dev/api\nAdmin and inference endpoints."
-        }]
-    });
-    let url_hits = web_search::parse_mcp_search_hits(&url_resp).expect("url hits");
-    assert_eq!(url_hits.len(), 2, "{url_hits:?}");
-    assert_eq!(url_hits[0].title, "ZenPie Docs");
-    assert_eq!(url_hits[0].url, "https://zenpie.dev/docs");
-    assert_eq!(url_hits[0].snippet, "Pure Rust plugin gateway.");
-    assert_eq!(url_hits[1].title, "ZenPie API");
-    assert_eq!(url_hits[1].url, "https://zenpie.dev/api");
-    assert_eq!(url_hits[1].snippet, "Admin and inference endpoints.");
-
-    // 3. `can_emulate_web_search` checks generically via reflected `Slot::Tools` or `Slot::Mcp` `web_search`
+    // `can_emulate_web_search` checks generically via reflected `Slot::Tools` or `Slot::Mcp` `web_search`
     use super::dispatch_provider_prep::can_emulate_web_search;
     use zenpie_host::Slot;
     use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};

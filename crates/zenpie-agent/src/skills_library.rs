@@ -282,18 +282,31 @@ impl LocalSettings {
             if !portable_part(&id) || id != source.name {
                 return Err(err("技能锁文件包含非法 ID"));
             }
+            let source_kind = source
+                .source_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("github");
+            let mut source_obj = serde_json::Map::new();
+            source_obj.insert("kind".into(), json!(source_kind));
+            if let Some(lbl) = source
+                .source_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                source_obj.insert("label".into(), json!(lbl));
+            }
+            source_obj.insert("repository".into(), json!(source.repository));
+            source_obj.insert("subpath".into(), json!(source.subpath));
+            source_obj.insert("commit_sha".into(), json!(source.commit_sha));
             let skill = json!({
                 "id": id,
                 "name": source.name,
                 "summary": source.summary,
                 "origin": "remote",
                 "path": rel_path,
-                "source": {
-                    "kind": if source.from_skills_sh { "skills_sh" } else { "github" },
-                    "repository": source.repository,
-                    "subpath": source.subpath,
-                    "commit_sha": source.commit_sha,
-                },
+                "source": Value::Object(source_obj),
                 "content_sha256": source.content_sha256,
             });
             let skills = list(&mut value, "skills")?;
@@ -444,12 +457,12 @@ impl LocalSettings {
             .map_err(err)?;
         install_lock.lock().map_err(err)?;
         let mut library = self.library()?;
-        let current = self.view(plugin, MODULE)?;
+        let mem_current = self.memory.settings(plugin, MODULE, None).map_err(err)?;
         let local_conflict = root.join(LOCAL_SKILLS_SUBDIR).join(id).exists();
         if local_conflict
-            || library.skills.contains_key(id)
+            || library.skills.keys().any(|k| k.eq_ignore_ascii_case(id))
             || ["skills", "assignments"].iter().any(|key| {
-                current[key].as_array().is_some_and(|items| {
+                mem_current[key].as_array().is_some_and(|items| {
                     items.iter().any(|item| {
                         item["id"]
                             .as_str()
@@ -514,6 +527,111 @@ impl LocalSettings {
         Ok(id.clone())
     }
 
+    pub(crate) fn delete_remote_skill(&self, id: &str) -> Result<bool, HostError> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let root = self.skills_root();
+        if !root.exists() {
+            return Ok(false);
+        }
+        ensure_directory(&root)?;
+        let install_lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(".install.lock"))
+            .map_err(err)?;
+        install_lock.lock().map_err(err)?;
+
+        let mut library = self.library()?;
+        let Some(matched_key) = library
+            .skills
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(trimmed))
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let removed = library
+            .skills
+            .remove(&matched_key)
+            .ok_or_else(|| err(format!("技能 {trimmed} 不存在")))?;
+        let bytes = serde_json::to_vec_pretty(&library).map_err(err)?;
+        zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
+
+        if let Ok(rel_path) = removed.rel_path() {
+            let mut target = root.clone();
+            for part in rel_path.split('/') {
+                target.push(part);
+            }
+            if target.exists() {
+                let _ = zenpie_x::remove_dir_all_resilient(&target);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn read_skill_markdown(
+        &self,
+        skill_id: &str,
+        rel_path_hint: Option<&str>,
+    ) -> Result<Option<String>, HostError> {
+        let root = self.skills_root();
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(hint) = rel_path_hint
+            && let Ok(norm) = normalize_skill_rel_path(hint)
+        {
+            candidates.push(norm);
+        }
+        if let Ok(library) = self.library()
+            && let Some(entry) = library
+                .skills
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(skill_id))
+                .map(|(_, v)| v)
+            && let Ok(norm) = entry.rel_path()
+            && !candidates.contains(&norm)
+        {
+            candidates.push(norm);
+        }
+        if let Ok(norm) = normalize_skill_rel_path(&format!("{LOCAL_SKILLS_SUBDIR}/{skill_id}"))
+            && !candidates.contains(&norm)
+        {
+            candidates.push(norm);
+        }
+        if let Ok(norm) = normalize_skill_rel_path(skill_id)
+            && !candidates.contains(&norm)
+        {
+            candidates.push(norm);
+        }
+        for rel in candidates {
+            let mut dir = root.clone();
+            for part in rel.split('/') {
+                dir.push(part);
+            }
+            let md = dir.join("SKILL.md");
+            if let Ok(meta) = fs::symlink_metadata(&md)
+                && meta.file_type().is_file()
+            {
+                let mut buf = Vec::new();
+                if let Ok(file) = File::open(&md)
+                    && file
+                        .take(MAX_BYTES as u64 + 1)
+                        .read_to_end(&mut buf)
+                        .is_ok()
+                    && buf.len() <= MAX_BYTES
+                    && let Ok(text) = String::from_utf8(buf)
+                {
+                    return Ok(Some(text));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn is_remote_locked(&self, id: &str) -> Result<bool, HostError> {
         let library = self.library()?;
         Ok(library
@@ -531,7 +649,7 @@ impl LocalSettings {
         for key in library.skills.keys() {
             ids.insert(key.to_ascii_lowercase());
         }
-        let current = self.view(plugin, MODULE)?;
+        let current = self.memory.settings(plugin, MODULE, None).map_err(err)?;
         for section in ["skills", "assignments"] {
             if let Some(items) = current.get(section).and_then(Value::as_array) {
                 for item in items {

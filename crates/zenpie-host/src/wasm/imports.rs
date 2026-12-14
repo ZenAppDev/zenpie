@@ -144,11 +144,11 @@ fn unsupported(what: &str) -> PluginError {
     PluginError::new(ErrorCode::Unsupported, format!("宿主未提供 {what}"))
 }
 
-pub(crate) fn read_mem(
-    caller: &Caller<'_, HostState>,
+pub(crate) fn read_mem_slice<'a>(
+    caller: &'a Caller<'_, HostState>,
     ptr: i32,
     len: i32,
-) -> Result<Vec<u8>, Error> {
+) -> Result<&'a [u8], Error> {
     let len = len as u32 as usize;
     if len > MAX_MESSAGE_BYTES {
         return Err(violation(format!(
@@ -159,19 +159,33 @@ pub(crate) fn read_mem(
         .data()
         .memory
         .ok_or_else(|| violation("缺少 memory 导出"))?;
-    let mut buf = vec![0u8; len];
-    mem.read(caller, ptr as u32 as usize, &mut buf)
-        .map_err(|e| violation(format!("越界读：{e}")))?;
-    Ok(buf)
+    let start = ptr as u32 as usize;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| violation("越界读：偏移溢出"))?;
+    mem.data(caller)
+        .get(start..end)
+        .ok_or_else(|| violation("越界读：超出线性内存范围"))
+}
+
+pub(crate) fn read_mem(
+    caller: &Caller<'_, HostState>,
+    ptr: i32,
+    len: i32,
+) -> Result<Vec<u8>, Error> {
+    Ok(read_mem_slice(caller, ptr, len)?.to_vec())
 }
 
 fn read_json(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Result<Value, Error> {
-    let bytes = read_mem(caller, ptr, len)?;
-    serde_json::from_slice(&bytes).map_err(|e| violation(format!("参数不是合法 JSON：{e}")))
+    let bytes = read_mem_slice(caller, ptr, len)?;
+    serde_json::from_slice(bytes).map_err(|e| violation(format!("参数不是合法 JSON：{e}")))
 }
 
 fn read_str(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Result<String, Error> {
-    String::from_utf8(read_mem(caller, ptr, len)?).map_err(|_| violation("参数不是合法 UTF-8"))
+    let bytes = read_mem_slice(caller, ptr, len)?;
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| violation("参数不是合法 UTF-8"))
 }
 
 fn field<'a>(args: &'a Value, name: &str) -> Result<&'a Value, Error> {
@@ -375,6 +389,11 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                 }
                 None => None,
             };
+            let proxy_override = c
+                .data()
+                .scope
+                .as_ref()
+                .and_then(|s| s.ctx.proxy_override().cloned());
             suspend(
                 &mut c,
                 Op::Http(OutboundRequest {
@@ -383,6 +402,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                     headers,
                     body,
                     timeout,
+                    proxy_override,
                 }),
             )
         },
@@ -472,7 +492,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         HOST_MODULE,
         "body-from-bytes",
         |c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i32, Error> {
-            let data = read_mem(&c, p, n)?;
+            let data = Bytes::copy_from_slice(read_mem_slice(&c, p, n)?);
             let table = c.data().bodies()?;
             let h = lock(&table)
                 .insert(Body::from_bytes(data))
@@ -513,7 +533,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         HOST_MODULE,
         "body-write-chunk",
         |mut c: Caller<'_, HostState>, w: i32, p: i32, n: i32| -> Result<i64, Error> {
-            let data = Bytes::from(read_mem(&c, p, n)?);
+            let data = Bytes::copy_from_slice(read_mem_slice(&c, p, n)?);
             let table = c.data().bodies()?;
             let Some(tx) = lock(&table).writer(w as u32) else {
                 let err = PluginError::invalid_input(format!("未知写句柄 {w}"));
@@ -582,14 +602,15 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         "storage-write",
         |mut c: Caller<'_, HostState>, kp: i32, kl: i32, dp: i32, dl: i32| -> Result<i64, Error> {
             let key = read_str(&c, kp, kl)?;
-            let data = read_mem(&c, dp, dl)?;
             let env = Arc::clone(&c.data().env);
-            Ok(
-                match storage_guard(&env, &key).and_then(|s| s.write(&env.plugin_id, &key, &data)) {
-                    Ok(()) => 0,
-                    Err(e) => c.data_mut().put_err(&e),
-                },
-            )
+            let outcome = {
+                let data = read_mem_slice(&c, dp, dl)?;
+                storage_guard(&env, &key).and_then(|s| s.write(&env.plugin_id, &key, data))
+            };
+            Ok(match outcome {
+                Ok(()) => 0,
+                Err(e) => c.data_mut().put_err(&e),
+            })
         },
     )?;
 

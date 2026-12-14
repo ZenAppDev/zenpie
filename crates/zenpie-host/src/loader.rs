@@ -220,14 +220,14 @@ impl Shared {
         volatile_active: Arc<RwLock<bool>>,
     ) -> Result<Arc<WasmPlugin>, LoadError> {
         let probe = match &self.guard {
-            Some(g) => Some(
+            Some(g) if matches!(manifest.kind, PluginKind::RustDylib) => Some(
                 g.begin_loading(&manifest.id, &manifest.version, sha256)
                     .map_err(|e| LoadError::Io {
                         path: g.dir().display().to_string(),
                         reason: e.to_string(),
                     })?,
             ),
-            None => None,
+            _ => None,
         };
         let key = (manifest.id.clone(), sha256.to_string());
         let cached = self
@@ -276,14 +276,14 @@ impl Shared {
         settings_override: Option<Arc<dyn SettingsProvider>>,
     ) -> Result<Arc<WasmPlugin>, LoadError> {
         let probe = match &self.guard {
-            Some(g) => Some(
+            Some(g) if matches!(manifest.kind, PluginKind::RustDylib) => Some(
                 g.begin_loading(&manifest.id, &manifest.version, sha256)
                     .map_err(|e| LoadError::Io {
                         path: g.dir().display().to_string(),
                         reason: e.to_string(),
                     })?,
             ),
-            None => None,
+            _ => None,
         };
         let bytes = read_entry(dir, "plugin.wasm")?;
         let module = self.runtime.compile(&bytes, manifest)?;
@@ -442,7 +442,12 @@ impl Loader {
                 return Err(LoadError::SafeMode);
             }
             if guard.is_quarantined(&manifest.id, &candidate.sha256) {
-                return Err(LoadError::Quarantined(manifest.id.clone()));
+                if matches!(manifest.kind, PluginKind::RustDylib) {
+                    return Err(LoadError::Quarantined(manifest.id.clone()));
+                }
+                // 纯 Rust `wasmi` Wasm 与声明式插件运行在内存安全沙箱内，不会导致宿主进程崩溃；
+                // 自动释放旧版本残留的误隔离记录，避免升级后仍长期卡死在异常停用状态。
+                let _ = guard.release(&manifest.id);
             }
         }
         match manifest.kind {

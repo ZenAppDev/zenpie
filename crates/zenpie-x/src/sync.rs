@@ -3,11 +3,11 @@
 //! 职责边界（位于 L0 `zenpie-x`，供 `zenpie-gateway` 与 `zenpie-desktop` / `zenpie-agent` 共享且严格零 C 编译）：
 //! - [`crypto`]：独立 `SyncKey`（`zp-sync-v1-<base32>`）与 `enc:sync:v1:` `AES-256-GCM` 逐条 AAD 加密 + 未变零 Diff；
 //! - [`paths`]：跨 OS 路径清洗/展开（`$HOME` / `$ZENPIE_HOME` / `$REPO_ROOT`）、规范 JSON/LF 序列化与硬排除守门；
-//! - [`git`]：跨进程同步独占锁（远端传输由外部同步插件承担，内核零外部 `git` 子进程）；
-//! - [`plan`]：`config/sync.toml`、`state/sync-state.json` 与三方哈希漂移状态机（`Clean`/`RemoteAhead`/`LocalAhead`/`Converged`/`Conflict`）。
+//! - [`lock`]：跨进程同步独占锁（远端传输由外部同步插件承担，内核零外部 `git` 子进程）；
+//! - [`plan`]：`config/sync.toml`、`state/sync-state.json` 与三方哈希同步契约类型。
 
 pub mod crypto;
-pub mod git;
+pub mod lock;
 pub mod paths;
 pub mod plan;
 
@@ -16,14 +16,14 @@ use thiserror::Error;
 pub use crypto::{
     SYNC_ENVELOPE_PREFIX, SYNC_KEY_PREFIX, SecretsEnvelope, SyncCryptoError, SyncKey,
 };
-pub use git::SyncLock;
+pub use lock::SyncLock;
 pub use paths::{
     PathContext, canonical_json_bytes, is_hard_excluded, normalize_lf, resolve_path,
     resolve_value_paths, sanitize_path, sanitize_value_paths, sha256_hex,
 };
 pub use plan::{
     ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncConflictPolicy, SyncManifest,
-    SyncState, ThreeWayPlan, compute_three_way, format_github_owner_repo, parse_github_owner_repo,
+    SyncState, ThreeWayPlan, format_repo_slug, parse_repo_slug,
 };
 
 /// 跨设备同步统一错误。

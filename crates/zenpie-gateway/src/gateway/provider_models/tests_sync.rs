@@ -15,9 +15,9 @@ use zenpie_x::SingleFlight;
 
 use super::reasoning::{clamp_effort, sanitize_item_schema};
 use super::routes_sync::{
-    AUTO_ENABLE_MODEL_LIMIT, apply_initial_large_catalog_policy,
-    merge_discovered_models_into_router_settings, normalize_provider_models,
-    prune_unconfigured_pool_routes, sync_routes_with_config, sync_routes_with_router_for_plugins,
+    apply_initial_catalog_policy, merge_discovered_models_into_router_settings,
+    normalize_provider_models, prune_unconfigured_pool_routes, sync_routes_with_config,
+    sync_routes_with_router_for_plugins,
 };
 use super::store::{CACHE_FILENAME, ProviderMeta, ProviderModelsStore};
 
@@ -781,22 +781,23 @@ fn plugin_declared_web_search_and_media_only_models_drive_catalog_without_hardco
 }
 
 #[test]
-fn initial_discovery_auto_enables_up_to_ten_models_and_disables_over_ten() {
-    assert_eq!(AUTO_ENABLE_MODEL_LIMIT, 10);
-
+fn initial_discovery_uses_allowlist_for_all_new_providers_and_picks_only_latest_recommended() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
     let protocols = vec!["openai".to_string()];
 
-    let small_models: Vec<ProviderModelItem> = (1..=10)
-        .map(|i| item(&format!("small-model-{i}"), &["openai"]))
-        .collect();
-    let large_models: Vec<ProviderModelItem> = (1..=11)
-        .map(|i| item(&format!("large-model-{i}"), &["openai"]))
-        .collect();
+    // Provider A: small catalog (3 models), 1 latest recommended + 1 dated recommended + 1 plain
+    let mut rec_latest = item("claude-sonnet-4-6", &["openai"]);
+    rec_latest.capabilities = Some(json!({"recommended": true}));
+    let mut rec_dated = item("claude-sonnet-4-6-20260301", &["openai"]);
+    rec_dated.capabilities = Some(json!({"recommended": true}));
+    let plain = item("claude-haiku-3", &["openai"]);
+    let small_models = vec![rec_latest, rec_dated, plain];
 
-    assert!(!store.has_cached_models("provider-small", "small"));
-    assert!(!store.has_cached_models("provider-large", "large"));
+    // Provider B: uncurated catalog (no recommended/is_latest markers) -> allowlist with 0 enabled
+    let uncurated_models: Vec<ProviderModelItem> = (1..=5)
+        .map(|i| item(&format!("custom-model-{i}"), &["openai"]))
+        .collect();
 
     store.record_result(
         ProviderMeta {
@@ -806,44 +807,45 @@ fn initial_discovery_auto_enables_up_to_ten_models_and_disables_over_ten() {
             pool: "small",
             protocols: &protocols,
         },
-        Ok(small_models),
+        Ok(small_models.clone()),
         50,
         1_000,
     );
     store.record_result(
         ProviderMeta {
-            plugin_id: "provider-large",
-            provider_id: "large",
-            label: "Large Provider",
-            pool: "large",
+            plugin_id: "provider-uncurated",
+            provider_id: "uncurated",
+            label: "Uncurated Provider",
+            pool: "uncurated",
             protocols: &protocols,
         },
-        Ok(large_models),
+        Ok(uncurated_models.clone()),
         50,
         1_000,
     );
 
-    assert!(store.has_cached_models("provider-small", "small"));
-    assert!(store.has_cached_models("provider-large", "large"));
-
     let mut cfg = GatewayConfig::default();
     let newly = vec![
-        ("provider-small".into(), "small".into(), 10),
-        ("provider-large".into(), "large".into(), 11),
+        ("provider-small".into(), "small".into(), small_models),
+        (
+            "provider-uncurated".into(),
+            "uncurated".into(),
+            uncurated_models,
+        ),
     ];
-    let updated = apply_initial_large_catalog_policy(&mut cfg, None, &newly);
-    assert_eq!(updated, 1);
+    let updated = apply_initial_catalog_policy(&mut cfg, None, &newly);
+    assert_eq!(updated, 2);
 
     assert_eq!(
         cfg.model_selection("provider-small", "small"),
         ProviderModelSelection {
-            mode: ModelSelectionMode::All,
-            enabled: Vec::new(),
+            mode: ModelSelectionMode::Allowlist,
+            enabled: vec!["claude-sonnet-4-6".into()],
             disabled: Vec::new(),
         }
     );
     assert_eq!(
-        cfg.model_selection("provider-large", "large"),
+        cfg.model_selection("provider-uncurated", "uncurated"),
         ProviderModelSelection {
             mode: ModelSelectionMode::Allowlist,
             enabled: Vec::new(),
@@ -858,24 +860,20 @@ fn initial_discovery_auto_enables_up_to_ten_models_and_disables_over_ten() {
         .iter()
         .find(|e| e.provider_id == "small")
         .expect("small entry");
-    let large_entry = snap
+    let uncurated_entry = snap
         .providers
         .iter()
-        .find(|e| e.provider_id == "large")
-        .expect("large entry");
+        .find(|e| e.provider_id == "uncurated")
+        .expect("uncurated entry");
 
-    assert_eq!(small_entry.selection_mode, "all");
-    assert_eq!(small_entry.enabled_count, 10);
-    assert!(small_entry.models.iter().all(|m| m.enabled));
-
-    assert_eq!(large_entry.selection_mode, "allowlist");
-    assert_eq!(large_entry.enabled_count, 0);
-    assert!(large_entry.models.iter().all(|m| !m.enabled));
+    assert_eq!(small_entry.selection_mode, "allowlist");
+    assert_eq!(small_entry.enabled_count, 1);
+    assert_eq!(uncurated_entry.selection_mode, "allowlist");
+    assert_eq!(uncurated_entry.enabled_count, 0);
 
     let (added, _) =
         sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active_plugins);
-    assert_eq!(added.len(), 10);
-    assert!(added.iter().all(|id| id.starts_with("small-model-")));
+    assert_eq!(added, vec!["claude-sonnet-4-6".to_string()]);
 
     // Existing routes for a provider without explicit `model_visibility` must NOT be overridden.
     let mut legacy_cfg = GatewayConfig {
@@ -894,11 +892,75 @@ fn initial_discovery_auto_enables_up_to_ten_models_and_disables_over_ten() {
         })),
         ..GatewayConfig::default()
     };
-    let updated_legacy = apply_initial_large_catalog_policy(
+    let updated_legacy = apply_initial_catalog_policy(
         &mut legacy_cfg,
         None,
-        &[("provider-legacy".into(), "legacy".into(), 25)],
+        &[(
+            "provider-legacy".into(),
+            "legacy".into(),
+            vec![item("existing-model", &["openai"])],
+        )],
     );
     assert_eq!(updated_legacy, 0);
     assert!(!legacy_cfg.has_model_selection("provider-legacy", "legacy"));
+}
+
+#[test]
+fn preferred_protocol_prioritizes_synced_route_protocols_and_populates_snapshot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProviderModelsStore::open(dir.path());
+    store.record_result(
+        ProviderMeta {
+            plugin_id: "provider-std",
+            provider_id: "openai",
+            label: "OpenAI",
+            pool: "openai",
+            protocols: &["openai".into(), "openai_responses".into()],
+        },
+        Ok(vec![item("gpt-5", &["openai", "openai_responses"])]),
+        12,
+        1000,
+    );
+
+    let key = zenpie_core::crypto::MasterKey::generate().expect("key");
+    let mut cfg = GatewayConfig::default();
+    cfg.add_pool_key(
+        &key,
+        "provider-std",
+        "openai",
+        zenpie_core::config::NewPoolKey {
+            label: "k",
+            secret: "sk-test",
+            weight: 1,
+            priority: 0,
+        },
+    )
+    .expect("add key");
+    cfg.set_provider_preferred_protocol("provider-std", "openai", Some("openai_responses"));
+
+    let active = BTreeSet::from(["provider-std".to_string()]);
+    let snap = store.snapshot_for_active_plugins(1001, &cfg, &active);
+    let entry = snap
+        .providers
+        .iter()
+        .find(|e| e.provider_id == "openai")
+        .expect("openai entry");
+    assert_eq!(
+        entry.preferred_protocol.as_deref(),
+        Some("openai_responses")
+    );
+
+    let (added, _) = sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active);
+    assert_eq!(added, vec!["gpt-5".to_string()]);
+    let route = cfg
+        .router
+        .routes
+        .iter()
+        .find(|r| r.name == "gpt-5")
+        .expect("gpt-5 route");
+    assert_eq!(
+        route.candidates[0].protocols.first().map(String::as_str),
+        Some("openai_responses"),
+        "preferred_protocol must be prioritized first on synced route candidates"
+    );
 }

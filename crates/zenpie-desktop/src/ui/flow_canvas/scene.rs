@@ -131,7 +131,7 @@ pub(super) fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) 
                 layout.hub_center.x,
                 (h - 14.0).max(layout.hub_center.y + layout.halo_radius + 16.0),
             ),
-            "等待实时请求 · 触发流转后保留展示 10 秒",
+            "等待实时请求 · 发起对话或工具调用后实时呈现各阶段流转",
             CanvasLabelStyle {
                 mono: false,
                 size_px: 11.5,
@@ -255,72 +255,39 @@ fn paint_active_and_retained_conduits(
         if !flight.is_alive(now_secs) {
             continue;
         }
-        let is_retained = flight.retention_remaining_secs(now_secs).is_some();
+        let op = flight.opacity(now_secs);
+        let exiting = !flight.is_active();
 
         if let Some(&agent_pt) = agent_port_map.get(flight.agent_key.as_str()) {
             let in_curve = CubicBezier::agent_to_hub(agent_pt, layout.ingress);
             if flight.is_error {
-                let err_int = flight.ingress_intensity(now_secs);
-                if err_int > 0.01 {
-                    paint_bezier_stroke(
-                        painter,
-                        in_curve,
-                        5.2,
-                        signal.error_halo.alpha(0.14 * err_int),
-                        None,
-                    );
-                    paint_bezier_stroke(
-                        painter,
-                        in_curve,
-                        1.75,
-                        signal.error_line.alpha(0.80 * err_int),
-                        Some(&dash_error),
-                    );
-                }
-                if let Some(t) = flight.error_pulse_t(now_secs) {
-                    paint_signal_pulse(
-                        painter,
-                        in_curve,
-                        t,
-                        FlowDirection::Forward,
-                        signal.error(),
-                    );
-                } else if let Some(t) = flight.error_return_t(now_secs) {
-                    paint_signal_pulse(
-                        painter,
-                        in_curve,
-                        t,
-                        FlowDirection::Reverse,
-                        signal.error(),
-                    );
-                }
+                paint_bezier_stroke(
+                    painter,
+                    in_curve,
+                    5.2,
+                    signal.error_halo.alpha(0.14 * op),
+                    None,
+                );
+                paint_bezier_stroke(
+                    painter,
+                    in_curve,
+                    1.75,
+                    signal.error_line.alpha(0.80 * op),
+                    Some(&dash_error),
+                );
             } else {
-                let out_int = flight.outbound_ingress_intensity(now_secs);
-                let ret_int = flight.return_ingress_intensity(now_secs);
-                let p1_t = flight.phase1_t(now_secs);
-                let p4_t = flight.phase4_return_t(now_secs);
-
-                if out_int > 0.01 {
-                    paint_signal_rail(
-                        painter,
-                        in_curve,
-                        (0.0, p1_t.unwrap_or(1.0)),
-                        out_int,
-                        false,
-                        signal.outbound(),
-                    );
-                }
-                if ret_int > 0.01 {
-                    paint_signal_rail(
-                        painter,
-                        in_curve,
-                        (p4_t.unwrap_or(0.0), 1.0),
-                        ret_int,
-                        is_retained,
-                        signal.returning(),
-                    );
-                }
-                if let Some(t) = p1_t {
+                let (style, intensity) = match flight.phase {
+                    zenpie_api::RequestPhase::Answering | zenpie_api::RequestPhase::Completed => {
+                        (signal.returning(), op)
+                    }
+                    zenpie_api::RequestPhase::Thinking => {
+                        (signal.thinking(), 0.55 * flight.thinking_breath(now_secs))
+                    }
+                    zenpie_api::RequestPhase::ToolCalling => (signal.tool_calling(), 0.65 * op),
+                    _ => (signal.outbound(), op),
+                };
+                paint_signal_rail(painter, in_curve, (0.0, 1.0), intensity, exiting, style);
+                if let Some(t) = flight.routing_ingress_t(now_secs) {
                     paint_signal_pulse(
                         painter,
                         in_curve,
@@ -328,7 +295,7 @@ fn paint_active_and_retained_conduits(
                         FlowDirection::Forward,
                         signal.outbound(),
                     );
-                } else if let Some(t) = p4_t {
+                } else if let Some(t) = flight.answering_ingress_t(now_secs) {
                     paint_signal_pulse(
                         painter,
                         in_curve,
@@ -344,32 +311,18 @@ fn paint_active_and_retained_conduits(
             && let Some(&provider_pt) = provider_port_map.get(flight.provider_key.as_str())
         {
             let out_curve = CubicBezier::hub_to_provider(layout.egress, provider_pt);
-            let out_int = flight.outbound_egress_intensity(now_secs);
-            let ret_int = flight.return_egress_intensity(now_secs);
-            let p2_t = flight.phase2_t(now_secs);
-            let p3_t = flight.phase3_return_t(now_secs);
-
-            if out_int > 0.01 {
-                paint_signal_rail(
-                    painter,
-                    out_curve,
-                    (0.0, p2_t.unwrap_or(1.0)),
-                    out_int,
-                    false,
-                    signal.outbound(),
-                );
-            }
-            if ret_int > 0.01 {
-                paint_signal_rail(
-                    painter,
-                    out_curve,
-                    (p3_t.unwrap_or(0.0), 1.0),
-                    ret_int,
-                    is_retained,
-                    signal.returning(),
-                );
-            }
-            if let Some(t) = p2_t {
+            let (style, intensity) = match flight.phase {
+                zenpie_api::RequestPhase::Thinking => {
+                    (signal.thinking(), flight.thinking_breath(now_secs))
+                }
+                zenpie_api::RequestPhase::ToolCalling => (signal.tool_calling(), op),
+                zenpie_api::RequestPhase::Answering | zenpie_api::RequestPhase::Completed => {
+                    (signal.returning(), op)
+                }
+                _ => (signal.outbound(), op),
+            };
+            paint_signal_rail(painter, out_curve, (0.0, 1.0), intensity, exiting, style);
+            if let Some(t) = flight.routing_egress_t(now_secs) {
                 paint_signal_pulse(
                     painter,
                     out_curve,
@@ -377,7 +330,15 @@ fn paint_active_and_retained_conduits(
                     FlowDirection::Forward,
                     signal.outbound(),
                 );
-            } else if let Some(t) = p3_t {
+            } else if let Some(t) = flight.tool_egress_t(now_secs) {
+                paint_signal_pulse(
+                    painter,
+                    out_curve,
+                    t,
+                    FlowDirection::Forward,
+                    signal.tool_calling(),
+                );
+            } else if let Some(t) = flight.answering_egress_t(now_secs) {
                 paint_signal_pulse(
                     painter,
                     out_curve,

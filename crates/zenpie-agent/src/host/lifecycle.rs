@@ -151,12 +151,15 @@ impl LocalHost {
             }
             let id = dir.manifest.id.clone();
             let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
+            let install_state = InstallState::load(&self.data_dir, &id);
+            let pinned = install_state.as_ref().is_some_and(|s| s.pinned);
+            let can_rollback = self.has_rollback(&id);
             match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
                 Ok((sha256, hit)) => {
                     if !hit {
                         scan_index_dirty = true;
                     }
-                    let source = InstallState::load(&self.data_dir, &id)
+                    let source = install_state
                         .map(|s| s.source_label())
                         .unwrap_or_else(|| dir.manifest.repository.clone());
                     let c = Candidate {
@@ -175,11 +178,13 @@ impl LocalHost {
                             dir: dir.path,
                             state: LocalState::Inactive,
                             icon_svg,
+                            pinned,
+                            can_rollback,
                         },
                     );
                 }
                 Err(e) => {
-                    let source = InstallState::load(&self.data_dir, &id)
+                    let source = install_state
                         .map(|s| s.source_label())
                         .unwrap_or_else(|| dir.manifest.repository.clone());
                     records.insert(
@@ -193,6 +198,8 @@ impl LocalHost {
                                 reason: e.to_string(),
                             },
                             icon_svg,
+                            pinned,
+                            can_rollback,
                         },
                     );
                 }
@@ -214,7 +221,10 @@ impl LocalHost {
             }
             let id = dir.manifest.id.clone();
             let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
-            let source = InstallState::load(&self.data_dir, &id)
+            let install_state = InstallState::load(&self.data_dir, &id);
+            let pinned = install_state.as_ref().is_some_and(|s| s.pinned);
+            let can_rollback = self.has_rollback(&id);
+            let source = install_state
                 .map(|s| s.source_label())
                 .unwrap_or_else(|| dir.manifest.repository.clone());
             records.insert(
@@ -228,6 +238,8 @@ impl LocalHost {
                         reason: err.to_string(),
                     },
                     icon_svg,
+                    pinned,
+                    can_rollback,
                 },
             );
         }
@@ -327,7 +339,17 @@ impl LocalHost {
                         .or_else(|| r.rejected_source.clone())
                         .unwrap_or_default(),
                     enabled: active.contains(id),
-                    can_rollback: self.has_rollback(id),
+                    pinned: r.pinned,
+                    can_rollback: r.can_rollback,
+                    ui_label: m
+                        .and_then(|m| m.ui.as_ref())
+                        .and_then(|u| u.label.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned),
+                    agent_paths: m
+                        .map(|m| m.capabilities.agent_paths.clone())
+                        .unwrap_or_default(),
                     capabilities: m
                         .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
                         .unwrap_or(Value::Null),

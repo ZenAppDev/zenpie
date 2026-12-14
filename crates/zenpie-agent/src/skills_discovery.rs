@@ -44,6 +44,12 @@ pub struct SearchPage {
     pub stale: bool,
     /// 刷新失败时回退至缓存。
     pub offline: bool,
+    /// 技能目录来源标识（由活跃 `Slot::Skills` 插件返回）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    /// 技能目录来源展示名（由活跃 `Slot::Skills` 插件返回）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
 }
 
 fn bad(message: impl Into<String>) -> HostError {
@@ -174,11 +180,25 @@ pub(super) fn parse_plugin_search_page(value: Value) -> Result<Option<SearchPage
         .get("offline")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let source_id = value
+        .get("source_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let source_label = value
+        .get("source_label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     Ok(Some(SearchPage {
         data,
         fetched_at,
         stale,
         offline,
+        source_id,
+        source_label,
     }))
 }
 
@@ -208,7 +228,9 @@ struct PluginDiscoverPayload {
     repo: String,
     commit_sha: String,
     #[serde(default)]
-    from_skills_sh: bool,
+    source_id: Option<String>,
+    #[serde(default)]
+    source_label: Option<String>,
     candidates: Vec<PluginCandidate>,
 }
 
@@ -226,7 +248,8 @@ pub struct RepositorySkills {
     owner: String,
     repo: String,
     sha: String,
-    from_skills_sh: bool,
+    source_id: Option<String>,
+    source_label: Option<String>,
     candidates: Vec<String>,
     blobs_by_candidate: BTreeMap<String, Vec<CandidateBlob>>,
 }
@@ -245,6 +268,16 @@ impl RepositorySkills {
     /// 各候选包含 `SKILL.md` 的子目录，空字符串表示仓库根目录。
     pub fn candidates(&self) -> &[String] {
         &self.candidates
+    }
+
+    /// 发现来源标识（由活跃 `Slot::Skills` 插件声明）。
+    pub fn source_id(&self) -> Option<&str> {
+        self.source_id.as_deref()
+    }
+
+    /// 发现来源展示名（由活跃 `Slot::Skills` 插件声明）。
+    pub fn source_label(&self) -> Option<&str> {
+        self.source_label.as_deref()
     }
 }
 
@@ -299,7 +332,14 @@ pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, Ho
         owner: payload.owner,
         repo: payload.repo,
         sha: payload.commit_sha,
-        from_skills_sh: payload.from_skills_sh,
+        source_id: payload
+            .source_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        source_label: payload
+            .source_label
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
         candidates,
         blobs_by_candidate,
     })
@@ -327,7 +367,10 @@ pub struct Finding {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Metadata {
     pub(super) name: String,
-    pub(super) from_skills_sh: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_label: Option<String>,
     pub(super) summary: String,
     pub(super) repository: String,
     pub(super) subpath: String,
@@ -600,7 +643,8 @@ pub(super) async fn review(
         findings,
         metadata: Metadata {
             name: data.name,
-            from_skills_sh: repo.from_skills_sh,
+            source_id: repo.source_id.clone(),
+            source_label: repo.source_label.clone(),
             summary: data.description,
             repository: repo.repository(),
             subpath: subpath.into(),
@@ -657,7 +701,8 @@ mod tests {
             findings,
             metadata: Metadata {
                 name: "demo-skill".into(),
-                from_skills_sh: true,
+                source_id: Some("directory".into()),
+                source_label: Some("Skill Directory".into()),
                 summary: frontmatter(body).expect("valid YAML").description,
                 repository: "https://github.com/example/skills".into(),
                 subpath: "skills/demo-skill".into(),
@@ -767,12 +812,15 @@ mod tests {
             "repo": "skills",
             "repository_url": "https://evil.invalid/spoof",
             "commit_sha": "a".repeat(40),
-            "from_skills_sh": true,
+            "source_id": "directory",
+            "source_label": "Skill Directory",
             "candidates": [{"subpath": ".", "blobs": [{"path": "SKILL.md", "size": 10, "executable": false}]}]
         }))
         .expect("valid discover");
         assert_eq!(discovered.repository(), "https://github.com/example/skills");
         assert_eq!(discovered.candidates(), &[String::new()]);
+        assert_eq!(discovered.source_id(), Some("directory"));
+        assert_eq!(discovered.source_label(), Some("Skill Directory"));
     }
 
     #[tokio::test]
@@ -790,7 +838,6 @@ mod tests {
             "owner": "example",
             "repo": "skills",
             "commit_sha": "1".repeat(40),
-            "from_skills_sh": false,
             "candidates": [{
                 "subpath": "a",
                 "blobs": [{

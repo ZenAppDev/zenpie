@@ -119,24 +119,6 @@ impl RouteCandidateConfig {
             vec!["openai_chat".to_string()]
         }
     }
-
-    /// Stable circuit-breaker key (`plugin/provider/model` or `peer:<peer_id>/model`).
-    pub fn breaker_key(&self) -> String {
-        if self.is_peer() {
-            format!(
-                "peer:{}/{}",
-                self.resolved_peer_id().unwrap_or_default(),
-                self.model
-            )
-        } else {
-            format!(
-                "{}/{}/{}",
-                self.plugin.as_deref().unwrap_or_default(),
-                self.provider.as_deref().unwrap_or_default(),
-                self.model
-            )
-        }
-    }
 }
 
 /// Named logical model route group.

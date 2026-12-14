@@ -10,13 +10,17 @@ use super::{
 };
 use crate::federation::TraceRow;
 use crate::pages::Status;
+use crate::session::Command;
+use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, dot, empty_state_card, floating_page_drawer, hairline_h, label, mono_text,
     padded_page, page_header_bar, pointer_on_hover, scroll_column, segmented_control,
-    state_layer_hover, tonal_section, weight,
+    state_layer_hover, status_pill, tonal_section, weight,
 };
+use crate::ui::usage::context_card::ContextPreviewState;
+use crate::ui::usage::trace_drawer::TraceDrawerContext;
 
 pub(super) fn trace_output_tps(t: &TraceRow) -> Option<f64> {
     let out = t.output_tokens?;
@@ -214,9 +218,24 @@ impl ShellView {
             .as_deref()
             .and_then(|id| live.traces.iter().find(|t| t.request_id == id))
             .cloned();
+        let selected_context_window = selected_trace.as_ref().and_then(|tr| {
+            let model_id = tr.actual_model.as_deref().unwrap_or(tr.target.as_str());
+            live.detailed_models
+                .iter()
+                .find(|m| m.id == model_id || m.id.ends_with(&format!("/{model_id}")))
+                .and_then(|m| m.limit.as_ref())
+                .and_then(|l| l.context)
+        });
+        let usage_unavailable = live.usage.is_plugin_unavailable();
+        let inflight_count = live.usage.inflight.len();
 
         let mut next_selected: Option<Option<String>> = None;
         let mut copy_req_id: Option<String> = None;
+        let mut open_usage_marketplace = false;
+        let mut clear_usage_clicked = false;
+        let mut fetch_preview: Option<(String, Option<String>, Option<String>)> = None;
+        let mut updated_card_state = None;
+        let has_traces = !live.traces.is_empty();
 
         ui.column().fill().overflow_hidden().children(|ui| {
             // Full-width page body: header + scrollable trace table
@@ -225,33 +244,117 @@ impl ShellView {
                     ui,
                     &p,
                     "请求记录",
-                    Some("点击任意一条请求，在右侧查看完整模型路线、Token 明细与转发路径"),
+                    Some("点击任意一条请求，在右侧查看完整模型路线、上下文构成、Token 明细与转发路径"),
                     |ui| {
-                        if let Some(picked) = segmented_control(ui, &p, &filter_options, req_filter)
-                        {
-                            req_filter = picked;
-                        }
+                        ui.row().items_center().gap(8.0).children(|ui| {
+                            if let Some(picked) =
+                                segmented_control(ui, &p, &filter_options, req_filter)
+                            {
+                                req_filter = picked;
+                            }
+                            if has_traces
+                                && !usage_unavailable
+                                && ui.button("清空记录").ghost().clicked()
+                            {
+                                clear_usage_clicked = true;
+                            }
+                        });
                     },
                 );
 
                 scroll_column(ui).gap(14.0).children(|ui| {
+                    if inflight_count > 0 {
+                        tonal_section(ui, &p).p(12.0).gap(6.0).children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .items_center()
+                                .justify_between()
+                                .gap(8.0)
+                                .children(|ui| {
+                                    status_pill(
+                                        ui,
+                                        &p,
+                                        Status::Ok,
+                                        format!("实时处理中 · {inflight_count} 条"),
+                                    );
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        "完成后将自动归档至下方请求列表",
+                                    );
+                                });
+                            for fl in live.usage.inflight.iter().take(4) {
+                                let phase_lbl = match fl.phase {
+                                    zenpie_api::RequestPhase::Routing => "连接中",
+                                    zenpie_api::RequestPhase::Thinking => "思考中",
+                                    zenpie_api::RequestPhase::ToolCalling => "调用工具",
+                                    zenpie_api::RequestPhase::Answering => "回答中",
+                                    _ => "处理中",
+                                };
+                                let agent = fl.agent.as_deref().unwrap_or("直接调用");
+                                let model = fl.model.as_deref().unwrap_or("—");
+                                let detail_txt = match &fl.active_tool {
+                                    Some(tool) => format!("{phase_lbl} · {tool}"),
+                                    None => match fl.output_tokens_est {
+                                        Some(toks) if toks > 0 => {
+                                            format!("{phase_lbl} · {toks} tok")
+                                        }
+                                        _ => phase_lbl.to_string(),
+                                    },
+                                };
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(8.0)
+                                    .children(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::SUB,
+                                            p.text_primary,
+                                            format!("{agent} → {model}"),
+                                        )
+                                        .truncate();
+                                        label(ui, type_scale::CAPTION, p.accent_text(), detail_txt)
+                                            .tabular_nums(true);
+                                    });
+                            }
+                        });
+                    }
+
                     if filtered_indices.is_empty() {
-                        empty_state_card(
-                            ui,
-                            &p,
-                            IconName::FileText,
-                            if live.traces.is_empty() {
-                                "暂无请求记录"
-                            } else {
-                                "当前筛选下暂无匹配请求"
-                            },
-                            if live.traces.is_empty() {
-                                "当 AI 工具通过 ZenPie 发起对话或工具调用时，记录会实时出现在这里。"
-                            } else {
-                                "切换上方筛选条件即可查看其余请求记录。"
-                            },
-                            |_| {},
-                        );
+                        if usage_unavailable && live.traces.is_empty() {
+                            empty_state_card(
+                                ui,
+                                &p,
+                                IconName::FileText,
+                                "未启用用量与请求记录插件",
+                                "安装并启用「用量记录与上下文分析」插件，即可持久化查看历史请求追踪、8 分区上下文窗口拆解与费用统计。",
+                                |ui| {
+                                    if ui.button("前往插件市场安装").primary().clicked() {
+                                        open_usage_marketplace = true;
+                                    }
+                                },
+                            );
+                        } else {
+                            empty_state_card(
+                                ui,
+                                &p,
+                                IconName::FileText,
+                                if live.traces.is_empty() {
+                                    "暂无请求记录"
+                                } else {
+                                    "当前筛选下暂无匹配请求"
+                                },
+                                if live.traces.is_empty() {
+                                    "当 AI 工具通过 ZenPie 发起对话或工具调用时，记录会实时出现在这里。"
+                                } else {
+                                    "切换上方筛选条件即可查看其余请求记录。"
+                                },
+                                |_| {},
+                            );
+                        }
                     } else {
                         tonal_section(ui, &p).children(|ui| {
                             for (row_idx, trace_idx) in
@@ -274,8 +377,20 @@ impl ShellView {
 
             // Right-side 520px floating trace detail drawer (overlaps page without squeezing)
             if let Some(trace) = &selected_trace {
+                let mut card_state = live.usage.context_card.clone();
                 let drawer = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
-                    super::trace_drawer::render_trace_drawer(ui, &p, trace, hide_accounts)
+                    super::trace_drawer::render_trace_drawer(
+                        ui,
+                        &p,
+                        trace,
+                        hide_accounts,
+                        Some(TraceDrawerContext {
+                            detail: live.usage.detail.as_ref(),
+                            detail_loading: live.usage.detail_loading,
+                            context_window: selected_context_window,
+                            card_state: &mut card_state,
+                        }),
+                    )
                 });
                 if drawer.inner.close_clicked || drawer.outside_clicked {
                     next_selected = Some(None);
@@ -283,11 +398,39 @@ impl ShellView {
                 if let Some(id) = drawer.inner.copy_request_id {
                     copy_req_id = Some(id);
                 }
+                if let Some(req) = drawer.inner.fetch_preview {
+                    fetch_preview = Some(req);
+                }
+                updated_card_state = Some(card_state);
             }
         });
 
         ui.local_mut("requests-filter", || 0usize, |slot| *slot = req_filter);
 
+        if let Some(card_state) = updated_card_state
+            && let Some(live) = &mut self.live
+        {
+            live.usage.context_card = card_state;
+        }
+
+        if open_usage_marketplace {
+            self.open_plugins(PluginSection::Marketplace, PluginCategory::Observer);
+        }
+        if clear_usage_clicked && let Some(live) = &mut self.live {
+            live.selected_trace_id = None;
+            live.usage.clear_trace_detail();
+            let _ = live.tx.send(Command::ClearUsageHistory);
+        }
+        if let Some((request_id, kind, item_name)) = fetch_preview
+            && let Some(live) = &mut self.live
+        {
+            live.usage.context_card.preview = ContextPreviewState::Loading;
+            let _ = live.tx.send(Command::LoadTracePreview {
+                request_id,
+                kind,
+                item_name,
+            });
+        }
         if let Some(sel) = next_selected {
             self.select_trace(sel);
         }

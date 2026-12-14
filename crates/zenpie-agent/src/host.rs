@@ -134,8 +134,17 @@ pub struct LocalPlugin {
     pub source: String,
     /// 是否启用。
     pub enabled: bool,
+    /// 是否锁定版本。
+    #[serde(default)]
+    pub pinned: bool,
     /// 是否存在上一版本回退快照。
     pub can_rollback: bool,
+    /// 清单 `[ui].label` 展示短名（若有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_label: Option<String>,
+    /// 清单 `[capabilities].agent_paths` 列表（已解析清单，无需宿主再手工文本扫描 `plugin.toml`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_paths: Vec<String>,
     /// 声明的能力（权限审批与插件详情展示用）。
     pub capabilities: Value,
     /// 插件自带的 SVG 图标源码（经安全校验，<= 32 KiB，不含脚本与外链）。
@@ -204,22 +213,8 @@ pub(super) struct Record {
     pub(super) dir: PathBuf,
     pub(super) state: LocalState,
     pub(super) icon_svg: Option<String>,
-}
-
-fn derive_dirs(data_dir: PathBuf) -> Dirs {
-    if data_dir.file_name().and_then(|n| n.to_str()) == Some("data")
-        && let Some(parent) = data_dir.parent()
-    {
-        return Dirs::under(parent);
-    }
-    Dirs {
-        config: data_dir.clone(),
-        state: data_dir.clone(),
-        cache: data_dir.join("cache"),
-        logs: data_dir.join("logs"),
-        runtime: data_dir.join("run"),
-        data: data_dir,
-    }
+    pub(super) pinned: bool,
+    pub(super) can_rollback: bool,
 }
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -248,6 +243,7 @@ pub struct LocalHost {
     pub(super) plugin_transport: Arc<ReqwestTransport>,
     pub(super) http_policy: HttpPolicy,
     pub(super) saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
+    pub(super) settings_io_lock: Mutex<()>,
     pub(super) sync_state: Mutex<AgentSyncStateFile>,
     pub(super) http: RwLock<zenpie_x::ota::HttpClient>,
     pub(super) staged: Mutex<BTreeMap<String, Staged>>,
@@ -281,7 +277,8 @@ impl LocalHost {
     /// 打开 `<data>`：插件在 `<data>/plugins`，账本、启用集合与回滚快照也放在 `<data>` 下。
     /// `probe` 决定 `$HOME` / `$CONFIG_DIR` / `$WORKSPACE`（测试传沙箱目录）。
     pub fn open(data_dir: impl Into<PathBuf>, probe: FsLocalProbe) -> Result<Self, HostError> {
-        let dirs = derive_dirs(data_dir.into());
+        let data_dir = data_dir.into();
+        let dirs = Dirs::from_data_dir(&data_dir);
         Self::open_with_dirs(dirs, probe)
     }
 
@@ -352,6 +349,7 @@ impl LocalHost {
             refresh_lock: tokio::sync::Mutex::new(()),
             settings,
             saved_settings: Mutex::new(saved),
+            settings_io_lock: Mutex::new(()),
             sync_state: Mutex::new(sync_state),
             http: RwLock::new(http),
             staged: Mutex::new(staged),
@@ -407,16 +405,19 @@ impl LocalHost {
             self.settings
                 .compact_for_persistence(plugin_id, module_id, &mut value)?;
         }
-        let mut saved = lock(&self.saved_settings);
-        let mut next = saved.clone();
-        next.entry(plugin_id.to_string())
-            .or_default()
-            .insert(module_id.to_string(), value.clone());
-        let bytes = serde_json::to_vec_pretty(&next).map_err(io)?;
+        let _io_guard = lock(&self.settings_io_lock);
+        let (next, bytes) = {
+            let saved = lock(&self.saved_settings);
+            let mut next = saved.clone();
+            next.entry(plugin_id.to_string())
+                .or_default()
+                .insert(module_id.to_string(), value.clone());
+            let bytes = serde_json::to_vec_pretty(&next).map_err(io)?;
+            (next, bytes)
+        };
         zenpie_x::atomic_write_restricted(&self.data_dir.join(SETTINGS_FILE), &bytes)
             .map_err(io)?;
-        *saved = next;
-        drop(saved);
+        *lock(&self.saved_settings) = next;
         self.settings.memory.set(plugin_id, module_id, value);
         Ok(())
     }
@@ -439,7 +440,7 @@ impl LocalHost {
             .ok_or_else(|| HostError::Skill("未激活 Skills 插件".into()))
     }
 
-    /// 秒读活跃 `Slot::Skills` 插件内缓存的同一 `skills.sh` 查询（`cache_only = true`，零外网请求）。
+    /// 秒读活跃 `Slot::Skills` 插件内缓存的默认目录查询（`cache_only = true`，零外网请求）。
     pub async fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
         let id = self.require_active_skills_plugin()?;
         let raw = self
@@ -449,7 +450,6 @@ impl LocalHost {
                 json!({
                     "action": "skills-search",
                     "query": query,
-                    "source": "skills_sh",
                     "cache_only": true,
                     "force": false,
                     "now_unix_secs": zenpie_x::now_unix_secs(),
@@ -459,7 +459,7 @@ impl LocalHost {
         skills_discovery::parse_plugin_search_page(raw)
     }
 
-    /// 委托活跃 `Slot::Skills` 插件执行 `skills.sh` 搜索与 SWR 缓存校验。
+    /// 委托活跃 `Slot::Skills` 插件执行默认目录搜索与 SWR 缓存校验。
     pub async fn search_skills(
         &self,
         query: &str,
@@ -473,7 +473,6 @@ impl LocalHost {
                 json!({
                     "action": "skills-search",
                     "query": query,
-                    "source": "skills_sh",
                     "cache_only": false,
                     "force": force,
                     "now_unix_secs": zenpie_x::now_unix_secs(),
@@ -526,6 +525,25 @@ impl LocalHost {
             return Err(HostError::Skill("Skills 总控插件已切换，请重新审阅".into()));
         }
         self.settings.install(plugin, review, agents)
+    }
+
+    /// 安全删除由 `skills-lock.json` 登记的远程受管技能及其目录。
+    pub fn delete_remote_skill(&self, id: &str) -> Result<bool, HostError> {
+        self.settings.delete_remote_skill(id)
+    }
+
+    /// 按需读取受管技能的 `SKILL.md` 正文（在后台会话线程中调用，避免渲染线程同步 I/O）。
+    pub fn read_skill_markdown(
+        &self,
+        skill_id: &str,
+        rel_path_hint: Option<&str>,
+    ) -> Result<Option<String>, HostError> {
+        self.settings.read_skill_markdown(skill_id, rel_path_hint)
+    }
+
+    /// 检查给定本机插件 ID 是否已扫描登记（纯内存 $O(\log N)$ 查询，零磁盘 I/O）。
+    pub fn has_plugin(&self, id: &str) -> bool {
+        lock(&self.records).contains_key(id)
     }
 
     fn resolve_external_skill_dirs(&self) -> Result<(PathBuf, Option<PathBuf>), HostError> {
@@ -757,7 +775,6 @@ impl LocalHost {
     /// 调用活跃 `Slot::Skills` 插件的 `skills-hub` 接口（`list-index` / `load-skill` / `load-asset`）。
     pub async fn call_skills(&self, function: &str, args: Value) -> Result<Value, HostError> {
         let id = self.require_active_skills_plugin()?;
-        self.settings.view(&id, "default")?;
         let plugin = self
             .loader
             .plugin(&id)

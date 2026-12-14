@@ -246,14 +246,14 @@ fn admin_keys_persist_directly_in_0600_file_and_upsert_remove_work_cleanly() {
             env: None,
             inference_url: "http://192.168.1.50:3625".into(),
             admin_url: Some("http://192.168.1.50:3626".into()),
-            admin_key: Some("zp_adm_home".into()),
+            admin_key: Some("zpa_home".into()),
         })
         .expect("upsert");
     assert_eq!(after_upsert.len(), 2);
-    assert_eq!(after_upsert[1].admin_key.as_deref(), Some("zp_adm_home"));
+    assert_eq!(after_upsert[1].admin_key.as_deref(), Some("zpa_home"));
 
     let after_rm = store.remove("corp-gpu").expect("remove");
     assert_eq!(after_rm.len(), 1);
     assert_eq!(after_rm[0].id, "home-nas");
-    assert_eq!(after_rm[0].admin_key.as_deref(), Some("zp_adm_home"));
+    assert_eq!(after_rm[0].admin_key.as_deref(), Some("zpa_home"));
 }

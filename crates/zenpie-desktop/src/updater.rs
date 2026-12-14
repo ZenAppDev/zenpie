@@ -180,20 +180,7 @@ impl DesktopUpdater {
         data_dir: PathBuf,
         current_exe: PathBuf,
     ) -> Result<Self, OtaError> {
-        let dirs = if data_dir.file_name().and_then(|n| n.to_str()) == Some("data")
-            && let Some(parent) = data_dir.parent()
-        {
-            Dirs::under(parent)
-        } else {
-            Dirs {
-                config: data_dir.clone(),
-                state: data_dir.clone(),
-                cache: data_dir.join("cache"),
-                logs: data_dir.join("logs"),
-                runtime: data_dir.join("run"),
-                data: data_dir,
-            }
-        };
+        let dirs = Dirs::from_data_dir(&data_dir);
         Self::new_with_dirs(config, dirs, current_exe)
     }
 
@@ -696,33 +683,5 @@ pub fn drain_local_daemon_blocking(
             runtime = %runtime_dir.display(),
             "best-effort local zenpie service stop did not complete cleanly before OTA swap: {err}"
         );
-    }
-}
-
-/// Derive the instance `<root>/run` directory and target `zenpie` binary path from
-/// `<root>/data/update/manifest.json` for `--zenpie-apply-update` defense-in-depth stopping.
-pub fn manifest_daemon_drain_targets(manifest_path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
-    let update_dir = manifest_path.parent()?;
-    let data_dir = update_dir.parent()?;
-    let root_dir = data_dir.parent()?;
-    let runtime_dir = root_dir.join("run");
-    let bin_name = format!("zenpie{}", std::env::consts::EXE_SUFFIX);
-    let bin_target = std::fs::read(manifest_path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<zenpie_x::ota::PendingManifest>(&raw).ok())
-        .and_then(|m| {
-            m.entries
-                .into_iter()
-                .find(|e| e.name == bin_name)
-                .map(|e| e.target_path)
-        });
-    Some((runtime_dir, bin_target))
-}
-
-/// Best-effort stop of any lingering local `zenpie serve` right before `--zenpie-apply-update`
-/// swaps binaries and relaunches the new desktop binary.
-pub fn drain_daemon_for_manifest(manifest_path: &Path) {
-    if let Some((runtime_dir, daemon_target)) = manifest_daemon_drain_targets(manifest_path) {
-        drain_local_daemon_blocking(&runtime_dir, daemon_target.as_deref(), DEFAULT_STOP_TIMEOUT);
     }
 }

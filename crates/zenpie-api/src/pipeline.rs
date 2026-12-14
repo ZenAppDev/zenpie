@@ -330,8 +330,13 @@ impl ProtocolLossyMode {
     }
 }
 
+/// 默认 `protocol` 槽位并发实例池上限。
+pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
+/// `protocol` 槽位并发实例池最大允许值。
+pub const MAX_PROTOCOL_INSTANCES: usize = 128;
+
 fn default_protocol_max_instances() -> usize {
-    32
+    DEFAULT_PROTOCOL_MAX_INSTANCES
 }
 
 /// 协议转换配置（`PUT /api/v1/protocol`，对应 `gateway.json` `protocol` 段）。
@@ -370,11 +375,14 @@ pub struct ProtocolPair {
     pub streaming: bool,
 }
 
-/// 独占 `protocol` 插件声明的一条入站协议端点描述（用于网关动态路由与 UI 展示）。
+/// 独占 `protocol` 插件或供应商插件声明的一条入站协议端点描述（用于网关动态路由与 UI 展示）。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProtocolEndpointSpec {
     /// 规范化协议 ID（如 `openai_chat`、`anthropic`、`gemini`）。
     pub id: String,
+    /// 可选人类可读展示标签（如 `"OpenAI Chat"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// 该协议支持的别名列表。
     #[serde(default)]
     pub aliases: Vec<String>,
@@ -387,7 +395,7 @@ pub struct ProtocolEndpointSpec {
     /// 流式独立 HTTP 路径（若有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_path: Option<String>,
-    /// 动态动作前缀路由（如 Gemini 的 `"/v1beta/models/"`）。
+    /// 动态动作前缀路由（如 `"/v1beta/models/"`）。
     #[serde(default)]
     pub path_prefixes: Vec<String>,
     /// 动态动作路径上的流式后缀（如 `":streamGenerateContent"`）。
@@ -396,9 +404,21 @@ pub struct ProtocolEndpointSpec {
     /// 错误体封装风格（`"openai"` | `"google_rpc"`）。
     #[serde(default)]
     pub error_style: String,
-    /// 当请求同时携带 function tools 时，该协议原生是否允许并存原生 `web_search`（默认 `true`）。
-    #[serde(default = "default_true")]
-    pub supports_native_web_search_with_function_tools: bool,
+    /// 是否属于同协议透传端点（不参与跨协议转换；`None` 表示对话协议）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_passthrough: Option<bool>,
+    /// 模型目录 `supported_apis` 映射到本协议的别名路径列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_api_aliases: Vec<String>,
+    /// 协议专属鉴权请求头名称（小写，如 `["x-goog-api-key"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_headers: Vec<String>,
+    /// 是否允许通过查询参数 `?key=` 传入推理面 API Key。
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub allow_query_api_key: bool,
+    /// 当请求同时携带 function tools 时，该协议原生是否允许并存原生 `web_search`（省略时默认 `true`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_native_web_search_with_function_tools: Option<bool>,
 }
 
 /// 独占 `protocol` 插件通过 `capabilities()` 声明的转换矩阵。
@@ -419,6 +439,15 @@ pub struct ProtocolCapabilities {
     /// 是否支持 `strict` 降级模式。
     #[serde(default)]
     pub supports_strict: bool,
+    /// HTTP 429 上游响应体中用于确认配额/额度耗尽的特征短语（大小写不敏感子串）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_exhausted_markers: Vec<String>,
+    /// 入站请求体预扫描标记：命中其一时才调用 `Slot::Protocol` 检测原生 `web_search`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_search_markers: Vec<String>,
+    /// 入站请求体预扫描标记：命中其一时才调用 `Slot::Protocol` 检测推理强度参数。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_markers: Vec<String>,
 }
 
 /// `GET /api/v1/protocol` 响应：返回当前激活的独占协议转换插件、能力矩阵、配置与实时运行指标。

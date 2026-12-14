@@ -459,17 +459,17 @@ fn strips_win32_caption_frame_bits_and_enables_ws_popup() {
 }
 
 #[test]
-fn identifies_gpui_popup_ex_style_and_validates_client_screen_rect() {
+fn identifies_popup_ex_style_and_validates_client_screen_rect() {
     const WS_EX_APPWINDOW: u32 = 0x0004_0000;
     const WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
-    assert!(is_gpui_popup_ex_style(
+    assert!(is_popup_ex_style(
         WIN32_WS_EX_TOOLWINDOW | WIN32_WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP
     ));
-    assert!(!is_gpui_popup_ex_style(
+    assert!(!is_popup_ex_style(
         WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP
     ));
-    assert!(!is_gpui_popup_ex_style(WIN32_WS_EX_TOOLWINDOW));
-    assert!(!is_gpui_popup_ex_style(WIN32_WS_EX_TOPMOST));
+    assert!(!is_popup_ex_style(WIN32_WS_EX_TOOLWINDOW));
+    assert!(!is_popup_ex_style(WIN32_WS_EX_TOPMOST));
 
     assert_eq!(
         popup_client_screen_rect((-320, 480), (660, 636)),
@@ -481,11 +481,11 @@ fn identifies_gpui_popup_ex_style_and_validates_client_screen_rect() {
     let ex_with_noact = WIN32_WS_EX_TOOLWINDOW | WIN32_WS_EX_TOPMOST | WIN32_WS_EX_NOACTIVATE;
     let ex_clean = strip_popup_noactivate_ex_style(ex_with_noact);
     assert_eq!(ex_clean & WIN32_WS_EX_NOACTIVATE, 0);
-    assert!(is_gpui_popup_ex_style(ex_clean));
+    assert!(is_popup_ex_style(ex_clean));
 
-    assert!(is_gpui_window_class("Zed::Window"));
-    assert!(is_gpui_window_class("GpuiFast::Window"));
-    assert!(!is_gpui_window_class("Shell_TrayWnd"));
+    assert!(is_popup_window_class("Window Class"));
+    assert!(is_popup_window_class("winit_window"));
+    assert!(!is_popup_window_class("Shell_TrayWnd"));
 
     assert!(point_in_physical_rect((100, 200), (100, 200, 440, 320)));
     assert!(point_in_physical_rect((539, 519), (100, 200, 440, 320)));
@@ -545,8 +545,9 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         PopupDismissDecision::DismissForegroundLost
     );
 
-    // Case 2: Windows foreground lock prevented activation (`ever_foreground == false`).
-    // A held mouse button at open must NOT dismiss until released and freshly pressed outside.
+    // Case 2: Windows foreground lock prevented initial activation (`ever_foreground == false`).
+    // During grace, transient focus mismatch is ignored; once grace elapses, ANY time the popup
+    // is not the foreground window (even if foreground stayed on `other_hwnd`), it MUST dismiss!
     let mut t2 = PopupDismissTracker::new();
     assert_eq!(
         t2.evaluate(
@@ -562,7 +563,21 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         PopupDismissDecision::KeepOpen
     );
     assert!(!t2.ever_foreground());
-    // Still holding initial button after grace -> KeepOpen.
+    // Still inside grace window -> KeepOpen.
+    assert_eq!(
+        t2.evaluate(
+            Duration::from_millis(50),
+            PopupFocusSample {
+                foreground_hwnd: other_hwnd,
+                popup_hwnd,
+                popup_rect,
+                cursor_pos: Some((1100, 960)),
+                any_mouse_down: false,
+            }
+        ),
+        PopupDismissDecision::KeepOpen
+    );
+    // Once grace elapses and popup still is not foreground -> unconditional DismissForegroundLost!
     assert_eq!(
         t2.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(10),
@@ -571,17 +586,48 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
                 popup_hwnd,
                 popup_rect,
                 cursor_pos: Some((1100, 960)),
+                any_mouse_down: false,
+            }
+        ),
+        PopupDismissDecision::DismissForegroundLost
+    );
+
+    // Case 3: Popup is still foreground (e.g., non-activating click on desktop margin or popup_hwnd==0):
+    // held button at open is ignored until released, then a fresh click outside dismisses!
+    let mut t3 = PopupDismissTracker::new();
+    assert_eq!(
+        t3.evaluate(
+            Duration::ZERO,
+            PopupFocusSample {
+                foreground_hwnd: popup_hwnd,
+                popup_hwnd,
+                popup_rect,
+                cursor_pos: Some((1100, 960)),
                 any_mouse_down: true,
             }
         ),
         PopupDismissDecision::KeepOpen
     );
-    // Button released -> armed for next press.
+    // Still holding initial mouse button -> KeepOpen.
     assert_eq!(
-        t2.evaluate(
+        t3.evaluate(
+            POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(10),
+            PopupFocusSample {
+                foreground_hwnd: popup_hwnd,
+                popup_hwnd,
+                popup_rect,
+                cursor_pos: Some((500, 500)),
+                any_mouse_down: true,
+            }
+        ),
+        PopupDismissDecision::KeepOpen
+    );
+    // Button released -> armed for fresh outside click.
+    assert_eq!(
+        t3.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(40),
             PopupFocusSample {
-                foreground_hwnd: other_hwnd,
+                foreground_hwnd: popup_hwnd,
                 popup_hwnd,
                 popup_rect,
                 cursor_pos: Some((500, 500)),
@@ -590,12 +636,12 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         ),
         PopupDismissDecision::KeepOpen
     );
-    // Fresh click OUTSIDE popup rect (even though foreground HWND didn't change!) -> dismisses!
+    // Fresh click outside popup rect while still foreground -> DismissOutsideClick!
     assert_eq!(
-        t2.evaluate(
+        t3.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(80),
             PopupFocusSample {
-                foreground_hwnd: other_hwnd,
+                foreground_hwnd: popup_hwnd,
                 popup_hwnd,
                 popup_rect,
                 cursor_pos: Some((500, 500)),
@@ -605,10 +651,10 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         PopupDismissDecision::DismissOutsideClick
     );
 
-    // Case 3: Never foreground, then user switches windows via Alt+Tab / Start menu -> dismisses!
-    let mut t3 = PopupDismissTracker::new();
+    // Case 4: Switching to a third window via Alt+Tab during grace is ignored, then dismisses after grace.
+    let mut t4 = PopupDismissTracker::new();
     assert_eq!(
-        t3.evaluate(
+        t4.evaluate(
             Duration::ZERO,
             PopupFocusSample {
                 foreground_hwnd: other_hwnd,
@@ -620,9 +666,8 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         ),
         PopupDismissDecision::KeepOpen
     );
-    // Transient switch during grace window is ignored.
     assert_eq!(
-        t3.evaluate(
+        t4.evaluate(
             Duration::from_millis(50),
             PopupFocusSample {
                 foreground_hwnd: third_hwnd,
@@ -634,9 +679,8 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         ),
         PopupDismissDecision::KeepOpen
     );
-    // After grace window, changed foreground HWND dismisses cleanly.
     assert_eq!(
-        t3.evaluate(
+        t4.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(10),
             PopupFocusSample {
                 foreground_hwnd: third_hwnd,

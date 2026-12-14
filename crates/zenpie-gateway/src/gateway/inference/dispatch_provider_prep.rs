@@ -13,7 +13,7 @@ use zenpie_host::wasm::{Body, CallOutput};
 use super::auth::pipeline_error_for;
 use super::dispatch::{CandidateStep, DispatchState};
 use super::reasoning::{effort_clamp_get, should_skip_post_translation_effort};
-use super::route_resolve::{RouteCandidate, provider_hop};
+use super::route_resolve::{RouteCandidate, provider_hop, resolve_preferred_target_protocol};
 use super::{CONTROL_BUDGET, validate_path_model, web_search};
 use crate::gateway::Shared;
 use crate::gateway::protocol::{
@@ -39,6 +39,7 @@ pub(super) struct PreparedProviderCall {
     pub(super) is_private_local: bool,
     pub(super) model_max_output: Option<u64>,
     pub(super) effective_context_cap: Option<u64>,
+    pub(super) model_pricing: Option<Value>,
     pub(super) sent_effort: Option<String>,
     pub(super) upstream_path: String,
     pub(super) req_headers: Vec<Value>,
@@ -96,13 +97,11 @@ pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool
 }
 
 async fn target_supports_ws_with_function_tools(s: &Shared, target_protocol: &str) -> bool {
-    let (specs, _) = s.protocol.active_endpoint_specs(s).await;
-    specs
-        .iter()
-        .find(|sp| sp.id == target_protocol)
-        .map_or(target_protocol != "gemini", |sp| {
-            sp.supports_native_web_search_with_function_tools
-        })
+    s.protocol
+        .compiled_table(s)
+        .await
+        .inbound_by_id(target_protocol)
+        .supports_native_web_search_with_function_tools
 }
 
 fn rewrite_model_only_body(
@@ -111,10 +110,16 @@ fn rewrite_model_only_body(
     raw_body_model: Option<&str>,
     eff_model: &str,
 ) -> Bytes {
-    if raw_body_model == Some(eff_model) || !request.is_object() {
+    if raw_body_model == Some(eff_model) {
         return raw_body.clone();
     }
-    let mut candidate_req = request.clone();
+    let mut candidate_req = if request.is_object() {
+        request.clone()
+    } else if let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(raw_body) {
+        v
+    } else {
+        return raw_body.clone();
+    };
     candidate_req["model"] = Value::String(eff_model.to_string());
     Bytes::from(serde_json::to_vec(&candidate_req).unwrap_or_else(|_| raw_body.to_vec()))
 }
@@ -141,6 +146,7 @@ pub(super) async fn prepare_provider_candidate(
         ref inbound_effort,
         protocol,
         protocol_str,
+        ref translatable_protocols,
         path,
         path_target,
         ref model,
@@ -159,12 +165,39 @@ pub(super) async fn prepare_provider_candidate(
         .as_deref()
         .filter(|m| !m.is_empty())
         .unwrap_or(model);
-    let target_protocol = candidate
+    let eff_plugin = if !candidate.plugin.is_empty() {
+        candidate.plugin.clone()
+    } else {
+        s.provider_models
+            .resolve_plugin_for_provider(&candidate.provider)
+            .unwrap_or_default()
+    };
+    let mut target_protocol = candidate
         .protocol
         .as_deref()
         .filter(|p| !p.trim().is_empty())
         .map(normalize_protocol)
         .unwrap_or_else(|| protocol_str.to_string());
+    if !is_passthrough
+        && !eff_plugin.is_empty()
+        && let Some(pref) =
+            cfg_snapshot.provider_preferred_protocol(&eff_plugin, &candidate.provider)
+    {
+        let supported_protocols = s
+            .provider_models
+            .find_model(&eff_plugin, &candidate.provider, eff_model)
+            .map(|(_, item)| item.protocols)
+            .unwrap_or_default();
+        if let Some(forced) = resolve_preferred_target_protocol(
+            Some(&pref),
+            protocol_str,
+            &supported_protocols,
+            translatable_protocols,
+            candidate.allow_protocol_translation,
+        ) {
+            target_protocol = forced;
+        }
+    }
     let needs_translation = !same_protocol(protocol_str, &target_protocol);
     if (is_passthrough && needs_translation)
         || (!is_passthrough && zenpie_core::router::is_passthrough_only_protocol(&target_protocol))
@@ -193,13 +226,6 @@ pub(super) async fn prepare_provider_candidate(
         return Err(CandidateStep::Next);
     }
     let is_private_local = matches!(local_zone, NetworkZone::Local | NetworkZone::Intranet);
-    let eff_plugin = if !candidate.plugin.is_empty() {
-        candidate.plugin.clone()
-    } else {
-        s.provider_models
-            .resolve_plugin_for_provider(&candidate.provider)
-            .unwrap_or_default()
-    };
     if !eff_plugin.is_empty()
         && !candidate.provider.is_empty()
         && !cfg_snapshot.is_model_enabled(&eff_plugin, &candidate.provider, eff_model)
@@ -244,15 +270,49 @@ pub(super) async fn prepare_provider_candidate(
         effective_context_cap,
         is_media_only,
         model_web_search,
+        model_capabilities,
+        model_pricing,
         inject_effort,
         mut sent_effort,
     ) = if is_passthrough {
-        (None, None, false, None, None, None)
+        (None, None, false, None, None, None, None, None)
     } else {
         let model_meta = s
             .provider_models
             .find_model(&candidate.plugin, &candidate.provider, eff_model)
             .map(|(_, item)| item);
+        let model_capabilities = model_meta.as_ref().map(|m| {
+            let mut obj = serde_json::Map::new();
+            if let Some(lim) = &m.limit
+                && let Ok(v) = serde_json::to_value(lim)
+            {
+                obj.insert("limit".into(), v);
+            }
+            if !m.reasoning_efforts.is_empty() {
+                obj.insert("reasoning_efforts".into(), json!(m.reasoning_efforts));
+            }
+            if let Some(def) = &m.default_reasoning_effort {
+                obj.insert("default_reasoning_effort".into(), json!(def));
+            }
+            if !m.protocols.is_empty() {
+                obj.insert("protocols".into(), json!(m.protocols));
+            }
+            if let Some(caps) = &m.capabilities {
+                obj.insert("capabilities".into(), caps.clone());
+            }
+            if let Some(ws) = &m.web_search
+                && let Ok(v) = serde_json::to_value(ws)
+            {
+                obj.insert("web_search".into(), v);
+            }
+            Value::Object(obj)
+        });
+        let model_pricing = model_meta.as_ref().and_then(|m| {
+            m.capabilities
+                .as_ref()
+                .and_then(|c| c.get("pricing").or_else(|| c.get("cost")))
+                .cloned()
+        });
         let model_efforts = model_meta
             .as_ref()
             .map(|m| m.reasoning_efforts.clone())
@@ -309,7 +369,16 @@ pub(super) async fn prepare_provider_candidate(
                 }
             }
         };
-        (max_output, eff_ctx_cap, media_only, model_ws, inject, sent)
+        (
+            max_output,
+            eff_ctx_cap,
+            media_only,
+            model_ws,
+            model_capabilities,
+            model_pricing,
+            inject,
+            sent,
+        )
     };
     if let Some(ref eff) = sent_effort {
         tb.trace.reasoning_effort = Some(eff.clone());
@@ -366,6 +435,9 @@ pub(super) async fn prepare_provider_candidate(
         }
         if let Some(ctx_cap) = effective_context_cap {
             req_ctx["effective_context_cap"] = json!(ctx_cap);
+        }
+        if let Some(ref mc) = model_capabilities {
+            req_ctx["model_capabilities"] = mc.clone();
         }
         match ws_action.as_ref() {
             Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
@@ -629,6 +701,9 @@ pub(super) async fn prepare_provider_candidate(
             if let Some(ctx_cap) = effective_context_cap {
                 prep_ctx["effective_context_cap"] = json!(ctx_cap);
             }
+            if let Some(ref mc) = model_capabilities {
+                prep_ctx["model_capabilities"] = mc.clone();
+            }
             match ws_action.as_ref() {
                 Some(web_search::ResolvedWebSearchAction::Strip) => {
                     prep_ctx["web_search"] = json!({ "action": "strip" });
@@ -714,6 +789,7 @@ pub(super) async fn prepare_provider_candidate(
         is_private_local,
         model_max_output,
         effective_context_cap,
+        model_pricing,
         sent_effort,
         upstream_path,
         req_headers,

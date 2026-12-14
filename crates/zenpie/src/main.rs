@@ -158,7 +158,7 @@ struct Cli {
     #[arg(long, requires = "gui")]
     demo: bool,
 
-    /// 桌面应用初始页面（overview|models|agents|capability:mcp-hub|plugins|usage|settings）。
+    /// 桌面应用初始页面（overview|models|agents|mcp|skills|plugins|usage|settings）。
     #[arg(long, requires = "gui", value_name = "PAGE")]
     page: Option<String>,
 

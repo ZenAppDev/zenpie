@@ -5,24 +5,27 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
-    KeyPoolSpec, PluginState, ProviderCapabilityInfo, ProviderQuotaEntry, ProviderQuotaResponse,
-    ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
+    KeyPoolSpec, PluginState, ProviderAuthMethod, ProviderCapabilityInfo, ProviderQuotaEntry,
+    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
+    UpdateProviderProtocolRequest,
 };
-use zenpie_core::config::GatewayConfig;
+use zenpie_core::config::{GatewayConfig, normalize_preferred_protocol};
 use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::{HostKeyPools, unwrap_result};
 
-use crate::gateway::{Shared, pipeline};
+use super::{AdminError, AdminResult};
+use crate::gateway::{Shared, pipeline, provider_models};
 
 /// 单个供应商 `list-providers` 的超时预算。
 const QUOTA_LIST_BUDGET: Duration = Duration::from_secs(10);
 /// 单个供应商 `provider.quota` 的超时预算（单供应商隔离，避免慢上游拖垮整页）。
 const QUOTA_CALL_BUDGET: Duration = Duration::from_secs(12);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProviderDescriptor {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -32,8 +35,20 @@ pub(crate) struct ProviderDescriptor {
     pub(crate) quota_pool: Option<String>,
     pub(crate) protocols: Vec<String>,
     pub(crate) supports_custom_instances: Option<bool>,
+    pub(crate) supports_custom_endpoints: bool,
     pub(crate) default_base_url: Option<String>,
+    pub(crate) kind: Option<String>,
+    pub(crate) brand_label: Option<String>,
+    pub(crate) short_label: Option<String>,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) region: Option<String>,
+    pub(crate) plan: Option<String>,
+    pub(crate) plan_label: Option<String>,
+    pub(crate) key_prefixes: Vec<String>,
+    pub(crate) console_url: Option<String>,
+    pub(crate) auth_methods: Vec<ProviderAuthMethod>,
     pub(crate) extra_pools: Vec<KeyPoolSpec>,
+    pub(crate) quota_exhausted_markers: Vec<String>,
 }
 
 impl ProviderDescriptor {
@@ -87,6 +102,16 @@ struct RawKeyPoolSpec {
 }
 
 #[derive(Deserialize)]
+struct RawProviderAuthMethod {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    flow: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct RawProviderDescriptor {
     #[serde(default)]
     id: String,
@@ -105,9 +130,33 @@ struct RawProviderDescriptor {
     #[serde(default)]
     supports_custom_instances: Option<bool>,
     #[serde(default)]
+    supports_custom_endpoints: bool,
+    #[serde(default)]
     default_base_url: Option<String>,
     #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    brand_label: Option<String>,
+    #[serde(default)]
+    short_label: Option<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    plan_label: Option<String>,
+    #[serde(default)]
+    key_prefixes: Vec<String>,
+    #[serde(default)]
+    console_url: Option<String>,
+    #[serde(default)]
+    auth_methods: Vec<RawProviderAuthMethod>,
+    #[serde(default)]
     extra_pools: Vec<RawKeyPoolSpec>,
+    #[serde(default)]
+    quota_exhausted_markers: Vec<String>,
 }
 
 pub(crate) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
@@ -120,6 +169,24 @@ pub(crate) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor>
             let id = non_empty_trimmed(Some(d.id))?;
             let name = non_empty_trimmed(Some(d.name)).unwrap_or_else(|| id.clone());
             let pool = non_empty_trimmed(Some(d.pool)).unwrap_or_else(|| id.clone());
+            let mut auth_methods = Vec::new();
+            for am in d.auth_methods {
+                let Some(am_id) = non_empty_trimmed(Some(am.id)) else {
+                    continue;
+                };
+                if auth_methods
+                    .iter()
+                    .any(|existing: &ProviderAuthMethod| existing.id == am_id)
+                {
+                    continue;
+                }
+                let am_label = non_empty_trimmed(Some(am.label)).unwrap_or_else(|| am_id.clone());
+                auth_methods.push(ProviderAuthMethod {
+                    id: am_id,
+                    label: am_label,
+                    flow: non_empty_trimmed(am.flow),
+                });
+            }
             let mut extra_pools = Vec::new();
             for ep in d.extra_pools {
                 let Some(ep_pool) = non_empty_trimmed(Some(ep.pool)) else {
@@ -151,8 +218,20 @@ pub(crate) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor>
                 quota_pool: non_empty_trimmed(d.quota_pool),
                 protocols: clean_str_vec(d.protocols),
                 supports_custom_instances: d.supports_custom_instances,
+                supports_custom_endpoints: d.supports_custom_endpoints,
                 default_base_url: non_empty_trimmed(d.default_base_url),
+                kind: non_empty_trimmed(d.kind),
+                brand_label: non_empty_trimmed(d.brand_label),
+                short_label: non_empty_trimmed(d.short_label),
+                aliases: clean_str_vec(d.aliases),
+                region: non_empty_trimmed(d.region),
+                plan: non_empty_trimmed(d.plan),
+                plan_label: non_empty_trimmed(d.plan_label),
+                key_prefixes: clean_str_vec(d.key_prefixes),
+                console_url: non_empty_trimmed(d.console_url),
+                auth_methods,
                 extra_pools,
+                quota_exhausted_markers: clean_str_vec(d.quota_exhausted_markers),
             })
         })
         .collect()
@@ -394,10 +473,12 @@ fn active_provider_plugins(s: &Shared) -> Vec<(String, String)> {
 pub(super) async fn list_providers(
     State(s): State<Arc<Shared>>,
 ) -> Json<Vec<ProviderCapabilityInfo>> {
+    let cfg = Arc::new(s.config());
     let futs = active_provider_plugins(&s)
         .into_iter()
         .map(|(plugin_id, plugin_name)| {
             let s = Arc::clone(&s);
+            let cfg = Arc::clone(&cfg);
             async move {
                 let Ok(raw) = s
                     .loader
@@ -414,18 +495,37 @@ pub(super) async fn list_providers(
                 };
                 parse_provider_descriptors(&raw)
                     .into_iter()
-                    .map(|desc| ProviderCapabilityInfo {
-                        supports_custom_instances: desc.supports_custom_instances.unwrap_or(false),
-                        plugin_id: plugin_id.clone(),
-                        plugin_name: plugin_name.clone(),
-                        provider_id: desc.id,
-                        name: desc.name,
-                        auth: desc.auth,
-                        quota_supported: desc.quota_supported,
-                        quota_pool: desc.quota_pool,
-                        protocols: desc.protocols,
-                        default_base_url: desc.default_base_url,
-                        extra_pools: desc.extra_pools,
+                    .map(|desc| {
+                        let preferred_protocol =
+                            cfg.provider_preferred_protocol(&plugin_id, &desc.id);
+                        ProviderCapabilityInfo {
+                            supports_custom_instances: desc
+                                .supports_custom_instances
+                                .unwrap_or(false),
+                            supports_custom_endpoints: desc.supports_custom_endpoints,
+                            plugin_id: plugin_id.clone(),
+                            plugin_name: plugin_name.clone(),
+                            provider_id: desc.id,
+                            name: desc.name,
+                            auth: desc.auth,
+                            quota_supported: desc.quota_supported,
+                            quota_pool: desc.quota_pool,
+                            protocols: desc.protocols,
+                            default_base_url: desc.default_base_url,
+                            kind: desc.kind,
+                            brand_label: desc.brand_label,
+                            short_label: desc.short_label,
+                            aliases: desc.aliases,
+                            region: desc.region,
+                            plan: desc.plan,
+                            plan_label: desc.plan_label,
+                            key_prefixes: desc.key_prefixes,
+                            console_url: desc.console_url,
+                            auth_methods: desc.auth_methods,
+                            extra_pools: desc.extra_pools,
+                            quota_exhausted_markers: desc.quota_exhausted_markers,
+                            preferred_protocol,
+                        }
                     })
                     .collect::<Vec<_>>()
             }
@@ -442,6 +542,57 @@ pub(super) async fn list_providers(
             .then_with(|| a.provider_id.cmp(&b.provider_id))
     });
     Json(out)
+}
+
+/// `PUT /api/v1/providers/protocol`：覆盖或清除单个供应商的优先上游协议（`None` / `"auto"` 恢复自动原生优先）。
+pub(super) async fn put_provider_protocol(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<UpdateProviderProtocolRequest>,
+) -> AdminResult<Value> {
+    let plugin_id = req.plugin_id.trim();
+    let provider_id = req.provider_id.trim();
+    if plugin_id.is_empty() || provider_id.is_empty() {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "plugin_id 与 provider_id 不能为空",
+        ));
+    }
+    let normalized = normalize_preferred_protocol(req.protocol.as_deref());
+    if let Some(proto) = normalized.as_deref() {
+        let canon = zenpie_x::protocol::normalize_protocol(proto);
+        if !matches!(
+            canon.as_str(),
+            "openai_chat" | "openai_responses" | "anthropic" | "gemini"
+        ) {
+            return Err(AdminError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                format!(
+                    "不支持的上游协议 `{proto}`，可选 auto / openai / openai_responses / anthropic / gemini"
+                ),
+            ));
+        }
+    }
+    s.mutate_config("providers.protocol_updated", |cfg| {
+        cfg.set_provider_preferred_protocol(plugin_id, provider_id, normalized.as_deref());
+        Ok(())
+    })?;
+    let _ = provider_models::sync_cached_routes(&s);
+    s.emit(
+        "providers.changed",
+        json!({
+            "plugin_id": plugin_id,
+            "provider_id": provider_id,
+            "preferred_protocol": normalized,
+        }),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "plugin_id": plugin_id,
+        "provider_id": provider_id,
+        "preferred_protocol": normalized,
+    })))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -676,7 +827,14 @@ pub(super) async fn fetch_providers_quota(
                         .unwrap_or_default();
                         match plugin
                             .call(
-                                &CallContext::host().with_budget(QUOTA_CALL_BUDGET),
+                                &s.call_ctx_for_scope(
+                                    QUOTA_CALL_BUDGET,
+                                    zenpie_x::proxy::ProxyScope::Inference {
+                                        agent_id: None,
+                                        plugin_id: &plugin_id,
+                                        provider_id: Some(&desc.id),
+                                    },
+                                ),
                                 "provider",
                                 "quota",
                                 args,

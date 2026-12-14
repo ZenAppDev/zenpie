@@ -6,6 +6,7 @@
 )]
 
 use std::ffi::c_void;
+use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -21,8 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 use zenpie_desktop::tray::{
-    PopupFocusSample, PopupPlatformHooks, TrayAnchor, infer_anchor_edge, is_gpui_popup_ex_style,
-    is_gpui_window_class, physical_rect_to_logical, popup_client_screen_rect,
+    PopupFocusSample, PopupPlatformHooks, TrayAnchor, infer_anchor_edge, is_popup_ex_style,
+    is_popup_window_class, physical_rect_to_logical, popup_client_screen_rect,
     reconcile_tray_icon_rect, strip_popup_frame_style, strip_popup_noactivate_ex_style,
 };
 
@@ -30,15 +31,40 @@ const VK_LBUTTON: i32 = 0x01;
 const VK_RBUTTON: i32 = 0x02;
 const VK_MBUTTON: i32 = 0x04;
 
+static TRACKED_POPUP_HWNDS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
     fn GetAsyncKeyState(v_key: i32) -> i16;
     fn SetActiveWindow(hwnd: *mut c_void) -> *mut c_void;
     fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
 }
 
-fn is_popup_window_class(class_name: &str) -> bool {
-    class_name == "Window Class" || is_gpui_window_class(class_name)
+fn track_popup_hwnd(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    if let Ok(mut list) = TRACKED_POPUP_HWNDS.lock() {
+        list.retain(|&h| h != 0 && unsafe { IsWindow(Some(HWND(h as *mut c_void))).as_bool() });
+        if !list.contains(&hwnd) {
+            list.push(hwnd);
+        }
+    }
+}
+
+fn untrack_popup_hwnd(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    if let Ok(mut list) = TRACKED_POPUP_HWNDS.lock() {
+        list.retain(|&h| h != hwnd);
+    }
 }
 
 /// Grant our own process permission to call `SetForegroundWindow` right when a tray icon click
@@ -126,14 +152,28 @@ fn apply_popup_window_placement(
     if activate {
         allow_foreground_for_self();
         unsafe {
+            let fg = GetForegroundWindow();
+            let fg_tid = if !fg.is_invalid() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let cur_tid = GetCurrentThreadId();
+            let attached =
+                fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
             let _ = SetActiveWindow(hwnd.0);
             let _ = SetFocus(hwnd.0);
+            if attached {
+                let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+            }
         }
     }
 
-    hwnd.0 as isize
+    let raw = hwnd.0 as isize;
+    track_popup_hwnd(raw);
+    raw
 }
 
 /// Strip the implicit `WS_CAPTION` non-client frame and any `WS_EX_NOACTIVATE` bit from
@@ -170,7 +210,7 @@ fn configure_and_place_popup(
             return BOOL(1);
         }
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if !is_gpui_popup_ex_style(ex_style) {
+        if !is_popup_ex_style(ex_style) {
             return BOOL(1);
         }
         let mut class_buf = [0u16; 64];
@@ -201,6 +241,7 @@ fn hide_popup_hwnd(popup_hwnd: isize) {
     if popup_hwnd == 0 {
         return;
     }
+    untrack_popup_hwnd(popup_hwnd);
     let hwnd = HWND(popup_hwnd as *mut c_void);
     if unsafe { IsWindow(Some(hwnd)).as_bool() } {
         let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -208,9 +249,20 @@ fn hide_popup_hwnd(popup_hwnd: isize) {
 }
 
 /// Synchronously hide all currently visible tray popup HWNDs belonging to this process so
-/// switching between left-click popover and right-click quick menu never overlaps or lets
-/// `EnumWindows` match the retiring HWND before async window destruction completes.
+/// switching between left-click popover, right-click quick menu, or the main window never
+/// leaves a popup overlapping on screen before async window destruction completes.
 pub(super) fn hide_visible_popups() {
+    if let Ok(mut list) = TRACKED_POPUP_HWNDS.lock() {
+        for raw in list.drain(..) {
+            if raw != 0 {
+                let hwnd = HWND(raw as *mut c_void);
+                if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                }
+            }
+        }
+    }
+
     unsafe extern "system" fn hide_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let target_pid = lparam.0 as u32;
         let mut pid = 0u32;
@@ -219,7 +271,7 @@ pub(super) fn hide_visible_popups() {
             return BOOL(1);
         }
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if !is_gpui_popup_ex_style(ex_style) {
+        if !is_popup_ex_style(ex_style) {
             return BOOL(1);
         }
         let mut class_buf = [0u16; 64];

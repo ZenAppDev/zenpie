@@ -885,3 +885,57 @@ fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
     let fp2 = agent_sync_fingerprint(live, &row);
     assert_ne!(fp1, fp2);
 }
+
+#[test]
+fn leaving_full_takeover_to_private_dispatches_rollback_when_snapshot_exists() {
+    use crate::agent_sync::AgentOwnershipMode;
+    use crate::session::Command;
+    use crate::shell::PageId;
+    use crate::ui::state::LiveMatrix;
+    use crate::ui::{ShellView, ThemeMode};
+
+    let (mut live, mut rx) = LiveMatrix::new_for_test();
+    live.agent_rows.push(LiveAgentRow {
+        plugin_id: "agent-demo".into(),
+        name: "Demo CLI".into(),
+        version: "0.0.1".into(),
+        active: true,
+        detected: true,
+        binary_path: Some("/usr/local/bin/demo".into()),
+        last_snapshot: Some("snap-takeover-1".into()),
+        rules_support: AgentRulesSupport::default(),
+        private_state: AgentPrivateState::default(),
+        policy: AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
+    });
+    let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false);
+    shell.live = Some(live);
+
+    let private_policy = AgentSyncPolicy {
+        mode: AgentOwnershipMode::Private,
+        ..AgentSyncPolicy::default()
+    };
+    shell.apply_agent_policy("agent-demo", private_policy);
+
+    let mut cmds = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        cmds.push(cmd);
+    }
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            Command::SaveAgentSyncPolicy { plugin_id, .. } if plugin_id == "agent-demo"
+        )),
+        "expected SaveAgentSyncPolicy command"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            Command::RollbackAgentSync { plugin_id, snapshot }
+                if plugin_id == "agent-demo" && snapshot == "snap-takeover-1"
+        )),
+        "leaving FullTakeover -> Private with snapshot must dispatch RollbackAgentSync"
+    );
+}

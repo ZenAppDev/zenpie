@@ -256,11 +256,22 @@ impl AdminClient {
         id: &str,
         expected_combined_sha256: &str,
     ) -> Result<ApplyUpdateResult, ClientError> {
-        self.post(
-            &paths::plugin(id, "update/apply"),
-            &json!({"expected_combined_sha256": expected_combined_sha256}),
-        )
-        .await
+        self.update_apply_with_enable(id, expected_combined_sha256, None)
+            .await
+    }
+
+    /// 确认并应用插件更新或首次安装，可选指定安装后的启用状态 `enable`。
+    pub async fn update_apply_with_enable(
+        &self,
+        id: &str,
+        expected_combined_sha256: &str,
+        enable: Option<bool>,
+    ) -> Result<ApplyUpdateResult, ClientError> {
+        let mut body = json!({"expected_combined_sha256": expected_combined_sha256});
+        if let Some(flag) = enable {
+            body["enable"] = json!(flag);
+        }
+        self.post(&paths::plugin(id, "update/apply"), &body).await
     }
 
     /// 回退插件到上一版本快照。

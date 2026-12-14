@@ -3,18 +3,22 @@
 //! 规则表由激活的 `Slot::Protocol` 插件在 `capabilities()` 中声明并按插件代际缓存；
 //! 未安装协议插件时退回到极简通用 `usage` 兜底，保证同协议直通仍可提取基础用量与模型名。
 
+mod stream;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value;
-use zenpie_api::TraceToolCall;
-use zenpie_host::wasm::Body;
+use zenpie_api::{RequestPhase, TraceToolCall};
 
+pub(super) use self::stream::{
+    StreamCompletionContext, build_inference_observer_event, wrap_telemetry_body,
+};
 use super::InboundProtocol;
 use super::route_resolve::ms_since;
 use crate::gateway::Shared;
-use crate::gateway::pipeline::{PipelineResponse, redact_observer_text};
+use crate::gateway::pipeline::redact_observer_text;
 use crate::gateway::protocol::{
     InputNormalization, JsonMatchRule, MergeMode, TelemetrySpec, TokenExpr, ToolCallRule,
     WebSearchRule,
@@ -59,6 +63,9 @@ pub(super) struct StreamTelemetryTracker {
     grounding_ws_counted: bool,
     seen_tool_call_keys: BTreeSet<String>,
     tool_calls: Vec<TraceToolCall>,
+    pub(super) current_phase: Option<RequestPhase>,
+    pub(super) active_tool: Option<String>,
+    approx_output_bytes: u64,
 }
 
 impl StreamTelemetryTracker {
@@ -106,7 +113,16 @@ impl StreamTelemetryTracker {
             grounding_ws_counted: false,
             seen_tool_call_keys: BTreeSet::new(),
             tool_calls: Vec::new(),
+            current_phase: None,
+            active_tool: None,
+            approx_output_bytes: 0,
         }
+    }
+
+    pub(super) fn output_tokens_est(&self) -> Option<u64> {
+        self.output_tokens.or_else(|| {
+            (self.approx_output_bytes > 0).then(|| (self.approx_output_bytes / 4).max(1))
+        })
     }
 
     fn record_tool_call(&mut self, dedup_key: Option<String>, name: &str, kind: &str) {
@@ -169,22 +185,41 @@ impl StreamTelemetryTracker {
     }
 
     fn feed_sse(&mut self, chunk: &[u8], now_ms: u64) {
-        for &b in chunk {
-            if b == b'\n' {
-                if !self.line_overflow && !self.line_buf.is_empty() {
-                    let line = std::mem::take(&mut self.line_buf);
-                    self.inspect_sse_line(&line, now_ms);
-                } else {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
+                let seg = &rest[..nl];
+                rest = &rest[nl + 1..];
+                if self.line_overflow {
                     self.line_buf.clear();
                     self.line_overflow = false;
+                    continue;
                 }
-            } else if !self.line_overflow {
-                if self.line_buf.len() < MAX_SSE_LINE_BYTES {
-                    self.line_buf.push(b);
+                if self.line_buf.is_empty() {
+                    if !seg.is_empty() && seg.len() <= MAX_SSE_LINE_BYTES {
+                        self.inspect_sse_line(seg, now_ms);
+                    }
                 } else {
-                    self.line_overflow = true;
-                    self.line_buf.clear();
+                    if self.line_buf.len().saturating_add(seg.len()) <= MAX_SSE_LINE_BYTES {
+                        self.line_buf.extend_from_slice(seg);
+                        let line = std::mem::take(&mut self.line_buf);
+                        self.inspect_sse_line(&line, now_ms);
+                        self.line_buf = line;
+                        self.line_buf.clear();
+                    } else {
+                        self.line_buf.clear();
+                    }
                 }
+            } else {
+                if !self.line_overflow {
+                    if self.line_buf.len().saturating_add(rest.len()) <= MAX_SSE_LINE_BYTES {
+                        self.line_buf.extend_from_slice(rest);
+                    } else {
+                        self.line_overflow = true;
+                        self.line_buf.clear();
+                    }
+                }
+                break;
             }
         }
     }
@@ -199,6 +234,24 @@ impl StreamTelemetryTracker {
         };
         let payload = rest.trim();
         if payload.is_empty() || payload == "[DONE]" {
+            return;
+        }
+        // 已完成首字与模型采集且已处于稳定 Answering（或无 phase_rules）后，按预编译键集合快筛：
+        // 纯文本增量块零 JSON DOM 解析，同时持续估算输出 Token。
+        if self.ttft_ms.is_some()
+            && self.served_model.is_some()
+            && let Some(spec) = self.spec.as_deref()
+            && (spec.phase_rules.is_empty() || self.current_phase == Some(RequestPhase::Answering))
+            && (self.reasoning_observed || spec.reasoning_observed_rules.is_empty())
+            && !spec.post_ttft_signal_keys.is_empty()
+            && !spec
+                .post_ttft_signal_keys
+                .iter()
+                .any(|k| payload.contains(k.as_str()))
+        {
+            self.approx_output_bytes = self
+                .approx_output_bytes
+                .saturating_add(payload.len().min(512) as u64);
             return;
         }
         if let Ok(val) = serde_json::from_str::<Value>(payload) {
@@ -286,6 +339,38 @@ impl StreamTelemetryTracker {
             self.apply_tool_call_rule(val, rule);
         }
 
+        if detect_ttft && !spec.phase_rules.is_empty() {
+            if spec
+                .phase_rules
+                .tool_calling_rules
+                .iter()
+                .any(|r| eval_match_rule(val, r))
+            {
+                self.current_phase = Some(RequestPhase::ToolCalling);
+                if let Some(last) = self.tool_calls.last() {
+                    self.active_tool = Some(last.name.clone());
+                }
+            } else if spec
+                .phase_rules
+                .thinking_rules
+                .iter()
+                .any(|r| eval_match_rule(val, r))
+            {
+                self.current_phase = Some(RequestPhase::Thinking);
+                self.active_tool = None;
+                self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
+            } else if spec
+                .phase_rules
+                .answering_rules
+                .iter()
+                .any(|r| eval_match_rule(val, r))
+            {
+                self.current_phase = Some(RequestPhase::Answering);
+                self.active_tool = None;
+                self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
+            }
+        }
+
         for ws_rule in &spec.web_search_rules {
             self.apply_web_search_rule(val, &spec.usage.roots, ws_rule);
         }
@@ -321,11 +406,12 @@ impl StreamTelemetryTracker {
 
     /// 无协议插件时的极简通用 `usage` 兜底：保留直通协议的基础用量、模型名与结束原因提取。
     fn inspect_generic_fallback(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
-        if detect_ttft
-            && self.ttft_ms.is_none()
-            && non_empty_str(val.pointer("/choices/0/delta/content"))
-        {
-            self.ttft_ms = Some(now_ms);
+        if detect_ttft && non_empty_str(val.pointer("/choices/0/delta/content")) {
+            if self.ttft_ms.is_none() {
+                self.ttft_ms = Some(now_ms);
+            }
+            self.current_phase = Some(RequestPhase::Answering);
+            self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
         }
         if let Some(m) = first_trimmed_str_slice(val, &["/model", "/response/model"]) {
             self.served_model = Some(m.to_string());
@@ -583,24 +669,6 @@ impl StreamTelemetryTracker {
         }
     }
 
-    fn snapshot_in_flight(&self) -> TraceTelemetry {
-        TraceTelemetry {
-            total_ms: None,
-            ttft_ms: self.ttft_ms,
-            input_tokens: self.resolved_input_tokens(),
-            output_tokens: self.output_tokens,
-            cache_read_tokens: self.cache_read_tokens,
-            cache_write_tokens: self.cache_write_tokens,
-            served_model: self.served_model.clone(),
-            reasoning_tokens: self.reasoning_tokens,
-            reasoning_observed: self.reasoning_observed,
-            stop_reason: self.stop_reason.clone(),
-            web_search_requests: self.web_search_requests,
-            web_search_mode: None,
-            tool_calls: self.tool_calls.clone(),
-        }
-    }
-
     fn finish(self) -> TraceTelemetry {
         let end_ms = ms_since(self.req_t0);
         self.finish_at(end_ms)
@@ -736,6 +804,13 @@ fn eval_match_rule(root: &Value, rule: &JsonMatchRule) -> bool {
     let mut matched = false;
     visit_nested(root, &rule.each_at, &mut |item| {
         if matched || !all_when_match(item, &rule.item_when) {
+            return;
+        }
+        let guard_ok = rule
+            .any_bool_not_true
+            .iter()
+            .all(|p| item.pointer(p).and_then(Value::as_bool) != Some(true));
+        if !guard_ok {
             return;
         }
         let hit = rule.always
@@ -883,57 +958,4 @@ pub(super) fn summarize_error_text(s: &Shared, extra_secrets: &[&str], raw: &str
     let redacted = redact_observer_text(&s.keypools, extra_secrets, raw);
     let compact: String = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     compact.chars().take(240).collect()
-}
-
-/// 用零缓冲透传通道包裹响应体：每个字节块立即转发给客户端，同时提取 TTFT / Token / Cache 回填追踪。
-pub(super) fn wrap_telemetry_body(
-    s: Arc<Shared>,
-    request_id: String,
-    protocol: InboundProtocol,
-    telemetry_spec: Option<Arc<TelemetrySpec>>,
-    hint_sse: bool,
-    req_t0: Instant,
-    mut resp: PipelineResponse,
-) -> PipelineResponse {
-    if !resp.status.is_success() {
-        return resp;
-    }
-    let mut inner_body = std::mem::replace(&mut resp.body, Body::empty());
-    let inner_hold = std::mem::take(&mut resp.hold);
-    let (tx, observed_body) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
-    let instance_id = s.instance_id().to_string();
-    tokio::spawn(async move {
-        let _hold = inner_hold;
-        let mut tracker =
-            StreamTelemetryTracker::with_spec(protocol, telemetry_spec, hint_sse, req_t0);
-        let mut pushed_ttft = false;
-        while let Some(item) = inner_body.next_chunk().await {
-            match item {
-                Ok(chunk) => {
-                    let newly_got_ttft = tracker.feed(&chunk);
-                    let send_ok = tx.send(Ok(chunk)).await.is_ok();
-                    if newly_got_ttft && !pushed_ttft && tracker.mode == TelemetryMode::Sse {
-                        pushed_ttft = true;
-                        s.traces.update_telemetry(
-                            &request_id,
-                            &instance_id,
-                            tracker.snapshot_in_flight(),
-                        );
-                    }
-                    if !send_ok {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e)).await;
-                    break;
-                }
-            }
-        }
-        let final_tel = tracker.finish();
-        s.traces
-            .update_telemetry(&request_id, &instance_id, final_tel);
-    });
-    resp.body = observed_body;
-    resp
 }

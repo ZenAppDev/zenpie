@@ -10,10 +10,12 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use zenpie_api::{NetworkZone, PeerHealth, PipelineSurface, federation_headers};
+use zenpie_api::{
+    InFlightRequest, NetworkZone, PeerHealth, PipelineSurface, RequestPhase, federation_headers,
+};
 use zenpie_decl::LoadMode;
 use zenpie_host::Slot;
-use zenpie_host::bus::{CallContext, PluginError};
+use zenpie_host::bus::PluginError;
 
 mod progressive;
 mod telemetry;
@@ -35,7 +37,6 @@ use super::auth::{
 use super::catalog::attach_pipeline_request_id;
 use super::route_resolve::{ms_since, peer_hop};
 use crate::gateway::Shared;
-use crate::gateway::federation::build_peer_http;
 use crate::gateway::media::rewrite_tool_media_result;
 use crate::gateway::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
@@ -95,13 +96,11 @@ pub(super) async fn local_mcp_catalog(
     include_dynamic: bool,
     peers: Value,
 ) -> Result<Vec<CatalogEntry>, PluginError> {
-    let now = zenpie_x::now_unix_secs();
     let available_media_models = available_media_models_for_caller(s, caller);
     let tools_ctx = json!({
         "agent": agent,
         "caller_key_id": caller.map(|c| c.key_id.as_str()),
         "available_media_models": available_media_models,
-        "now_unix_secs": now,
     });
     let reflected = collect_plugin_tools(s, &tools_ctx).await;
     let reflected_index: BTreeMap<(String, String), ReflectedTool> = reflected
@@ -138,14 +137,14 @@ pub(super) async fn local_mcp_catalog(
             "peers": peers,
             "plugin_tools": plugin_tools_json,
             "available_media_models": available_media_models,
-            "now_unix_secs": now,
+            "now_unix_secs": zenpie_x::now_unix_secs(),
         }
     }))
     .unwrap_or_default();
     let v = s
         .bus
         .invoke(
-            &CallContext::host().with_budget(CONTROL_BUDGET),
+            &s.mcp_call_ctx(CONTROL_BUDGET),
             Slot::Mcp,
             "discover-catalog",
             &payload,
@@ -366,7 +365,7 @@ async fn tool_schema(
         return s
             .bus
             .invoke(
-                &CallContext::host().with_budget(CONTROL_BUDGET),
+                &s.mcp_call_ctx(CONTROL_BUDGET),
                 Slot::Mcp,
                 "load-tool-schema",
                 &payload,
@@ -461,7 +460,7 @@ async fn call_tool(
                 None,
             );
         }
-        let client = match build_peer_http(&s.dirs, &s.config().net, &rec) {
+        let client = match s.peers.get_or_build_client(&s.dirs, &s.config().net, &rec) {
             Ok(c) => c,
             Err(e) => return (text_result(&json!(format!("[internal] {e}")), true), None),
         };
@@ -533,7 +532,7 @@ async fn call_tool(
     }
 
     if s.bus.active(Slot::Mcp).is_some() {
-        let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+        let ctx = s.mcp_call_ctx(CONTROL_BUDGET);
         let payload = json!({
             "ctx": {"agent": agent, "now_unix_secs": zenpie_x::now_unix_secs()},
             "tool-id": entry.id,
@@ -643,6 +642,22 @@ pub(super) async fn mcp(
     let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
     let base_url = request_base_url(&s, &headers);
     let cfg_zone = s.config().zone;
+    let started_ms = s.now_ms();
+    let guard = s.inflight.register(InFlightRequest {
+        request_id: fed.request_id.clone(),
+        instance_id: s.instance_id().to_string(),
+        kind: "mcp".into(),
+        agent: agent.map(str::to_string),
+        provider: None,
+        model: None,
+        protocol: Some("mcp".into()),
+        phase: RequestPhase::Routing,
+        started_at_ms: started_ms,
+        phase_since_ms: started_ms,
+        ttft_ms: None,
+        active_tool: None,
+        output_tokens_est: None,
+    });
 
     s.pipeline.emit_event(
         &s,
@@ -659,6 +674,8 @@ pub(super) async fn mcp(
     let mut mw_ctx = MiddlewareContext {
         request_id: fed.request_id.clone(),
         surface: PipelineSurface::Mcp,
+        protocol: Some("mcp".into()),
+        model_in_path: false,
         agent_id: agent.map(str::to_string),
         model: None,
         target_zone: Some(cfg_zone.clone()),
@@ -689,18 +706,23 @@ pub(super) async fn mcp(
                 let final_resp = s.pipeline.run_on_response(resp, &ctx, passed).await;
                 let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
                 let status = final_resp.status.as_u16();
+                let elapsed = ms_since(req_t0);
+                guard.complete(status < 400, status, elapsed, s.now_ms());
                 s.pipeline.emit_event(
                     &s,
                     "request.completed",
                     json!({
                         "request_id": fed.request_id,
+                        "instance_id": s.instance_id(),
+                        "started_at_ms": started_ms,
                         "surface": "mcp",
                         "agent_id": agent,
+                        "key_id": caller.key_id,
                         "target_type": "short_circuit",
                         "target_id": by,
                         "zone": cfg_zone,
                         "status": status,
-                        "latency_ms": ms_since(req_t0),
+                        "latency_ms": elapsed,
                         "middleware_trace": ctx.trace_ids,
                     }),
                     &extra_secrets,
@@ -708,17 +730,24 @@ pub(super) async fn mcp(
                 return final_resp.into_axum();
             }
             OnRequestOutcome::FailClosed { plugin_id, message } => {
+                let elapsed = ms_since(req_t0);
+                guard.complete(false, 502, elapsed, s.now_ms());
                 s.pipeline.emit_event(
                     &s,
                     "request.failed",
                     json!({
                         "request_id": fed.request_id,
+                        "instance_id": s.instance_id(),
+                        "started_at_ms": started_ms,
                         "surface": "mcp",
                         "agent_id": agent,
+                        "key_id": caller.key_id,
+                        "status": 502,
                         "error_code": "middleware_failed",
+                        "error_summary": message,
                         "plugin_id": plugin_id,
                         "stage": "middleware.on_request",
-                        "latency_ms": ms_since(req_t0),
+                        "latency_ms": elapsed,
                     }),
                     &extra_secrets,
                 );
@@ -729,17 +758,24 @@ pub(super) async fn mcp(
                 .into_axum();
             }
             OnRequestOutcome::ScopeViolation { plugin_id, message } => {
+                let elapsed = ms_since(req_t0);
+                guard.complete(false, 403, elapsed, s.now_ms());
                 s.pipeline.emit_event(
                     &s,
                     "request.failed",
                     json!({
                         "request_id": fed.request_id,
+                        "instance_id": s.instance_id(),
+                        "started_at_ms": started_ms,
                         "surface": "mcp",
                         "agent_id": agent,
+                        "key_id": caller.key_id,
+                        "status": 403,
                         "error_code": "scope_violation",
+                        "error_summary": message,
                         "plugin_id": plugin_id,
                         "stage": "middleware.on_request",
-                        "latency_ms": ms_since(req_t0),
+                        "latency_ms": elapsed,
                     }),
                     &extra_secrets,
                 );
@@ -755,6 +791,8 @@ pub(super) async fn mcp(
     let req: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => {
+            let elapsed = ms_since(req_t0);
+            guard.complete(false, 400, elapsed, s.now_ms());
             let err_resp = error(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
@@ -765,17 +803,23 @@ pub(super) async fn mcp(
                 "request.failed",
                 json!({
                     "request_id": fed.request_id,
+                    "instance_id": s.instance_id(),
+                    "started_at_ms": started_ms,
                     "surface": "mcp",
                     "agent_id": agent,
+                    "key_id": caller.key_id,
+                    "status": 400,
                     "error_code": "invalid_request",
                     "stage": "mcp",
-                    "latency_ms": ms_since(req_t0),
+                    "latency_ms": elapsed,
                 }),
                 &extra_secrets,
             );
             return attach_request_id(err_resp, &fed.request_id);
         }
     };
+    let mut tool_call_trace: Option<zenpie_api::RequestTrace> = None;
+    let mut tool_call_provider: Option<String> = None;
 
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req
@@ -883,6 +927,13 @@ pub(super) async fn mcp(
                         match progressive_resolve(&s, &entries, &target).await {
                             Some(entry) => {
                                 let t0 = Instant::now();
+                                guard.update_phase(
+                                    RequestPhase::ToolCalling,
+                                    Some(&entry.name),
+                                    None,
+                                    None,
+                                    s.now_ms(),
+                                );
                                 let (result, telemetry) =
                                     call_tool(&s, &caller, &base_url, &fed, agent, entry, args)
                                         .await;
@@ -891,7 +942,7 @@ pub(super) async fn mcp(
                                     .get("isError")
                                     .and_then(Value::as_bool)
                                     .unwrap_or(false);
-                                s.traces.push(mcp_trace(
+                                let tr = mcp_trace(
                                     &s,
                                     &caller,
                                     &fed,
@@ -903,7 +954,7 @@ pub(super) async fn mcp(
                                         telemetry: telemetry.as_ref(),
                                         t0,
                                     },
-                                ));
+                                );
                                 let source = match (&entry.peer, &entry.plugin_tool) {
                                     (Some((pid, _)), _) => format!("peer:{pid}"),
                                     (None, Some((plugin_id, _))) => format!("tool:{plugin_id}"),
@@ -911,16 +962,26 @@ pub(super) async fn mcp(
                                 };
                                 let mut ev = json!({
                                     "request_id": fed.request_id,
+                                    "instance_id": s.instance_id(),
+                                    "started_at_ms": tr.started_at_ms,
+                                    "surface": "mcp",
                                     "agent_id": agent,
+                                    "key_id": caller.key_id,
                                     "tool_id": entry.id,
+                                    "tool": entry.name,
+                                    "model": tr.model,
                                     "source": source,
                                     "load_mode": format!("{:?}", entry.load_mode).to_lowercase(),
+                                    "status": tr.status,
                                     "latency_ms": tool_ms,
                                     "ok": ok,
+                                    "error_summary": tr.error_summary,
+                                    "hops": tr.hops,
                                 });
                                 if let Some(tel) = telemetry.as_ref() {
                                     if let Some(pid) = &tel.provider_id {
                                         ev["provider"] = json!(pid);
+                                        tool_call_provider = Some(pid.clone());
                                     }
                                     if let Some(model) = tel.resolved_actual_model() {
                                         ev["actual_model"] = json!(model);
@@ -929,6 +990,7 @@ pub(super) async fn mcp(
                                         ev["protocol"] = json!(proto);
                                     }
                                 }
+                                tool_call_trace = Some(tr);
                                 s.pipeline
                                     .emit_event(&s, "mcp.tool_called", ev, &extra_secrets);
                                 rpc_ok(&id, result)
@@ -946,7 +1008,7 @@ pub(super) async fn mcp(
     let final_resp = if passed_mws.is_empty() {
         attach_request_id(resp, &fed.request_id)
     } else {
-        let p_resp = PipelineResponse::from_axum(resp);
+        let p_resp = PipelineResponse::from_axum(resp).await;
         let after = s
             .pipeline
             .run_on_response(p_resp, &mw_ctx, passed_mws)
@@ -956,32 +1018,58 @@ pub(super) async fn mcp(
 
     let status = final_resp.status().as_u16();
     let elapsed = ms_since(req_t0);
+    guard.complete(status < 400, status, elapsed, s.now_ms());
     if status < 400 {
-        s.pipeline.emit_event(
-            &s,
-            "request.completed",
-            json!({
-                "request_id": fed.request_id,
-                "surface": "mcp",
-                "agent_id": agent,
-                "target_type": "mcp",
-                "target_id": method,
-                "zone": cfg_zone,
-                "cross_zone_fallback": false,
-                "status": status,
-                "latency_ms": elapsed,
-                "middleware_trace": mw_ctx.trace_ids,
-            }),
-            &extra_secrets,
-        );
+        let mut completed = json!({
+            "request_id": fed.request_id,
+            "instance_id": s.instance_id(),
+            "started_at_ms": started_ms,
+            "surface": "mcp",
+            "agent_id": agent,
+            "key_id": caller.key_id,
+            "target_type": "mcp",
+            "target_id": method,
+            "zone": cfg_zone,
+            "cross_zone_fallback": false,
+            "status": status,
+            "latency_ms": elapsed,
+            "middleware_trace": mw_ctx.trace_ids,
+        });
+        if let Some(tr) = tool_call_trace
+            && let Value::Object(ref mut m) = completed
+        {
+            if let Some(model) = tr.model {
+                m.insert("model".into(), Value::String(model));
+            }
+            if let Some(actual) = tr.actual_model {
+                m.insert("actual_model".into(), Value::String(actual));
+            }
+            if let Some(proto) = tr.protocol {
+                m.insert("protocol".into(), Value::String(proto));
+            }
+            if let Some(pid) = tool_call_provider {
+                m.insert("provider".into(), Value::String(pid));
+            }
+            if let Some(err) = tr.error_summary {
+                m.insert("error_summary".into(), Value::String(err));
+            }
+            m.insert("status".into(), json!(tr.status));
+            m.insert("hops".into(), json!(tr.hops));
+        }
+        s.pipeline
+            .emit_event(&s, "request.completed", completed, &extra_secrets);
     } else {
         s.pipeline.emit_event(
             &s,
             "request.failed",
             json!({
                 "request_id": fed.request_id,
+                "instance_id": s.instance_id(),
+                "started_at_ms": started_ms,
                 "surface": "mcp",
                 "agent_id": agent,
+                "key_id": caller.key_id,
+                "status": status,
                 "error_code": format!("http_{status}"),
                 "stage": "mcp",
                 "latency_ms": elapsed,

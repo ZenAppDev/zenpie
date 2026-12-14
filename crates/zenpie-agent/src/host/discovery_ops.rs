@@ -220,11 +220,9 @@ impl LocalHost {
         release_api_url: Option<&str>,
     ) -> Result<Value, HostError> {
         let repo = repository.trim().trim_end_matches('/');
-        let https = repo.starts_with("https://");
-        let allow_http = self.http_policy.allow_plain_http || release_api_url.is_some();
-        if !(https || (allow_http && repo.starts_with("http://"))) {
+        if !(repo.starts_with("https://") || repo.starts_with("http://")) {
             return Err(HostError::InvalidPlan(format!(
-                "仓库地址 {repo} 必须是 https 地址"
+                "仓库地址 {repo} 必须以 http:// 或 https:// 开头"
             )));
         }
         let http = self.http_client();
@@ -488,6 +486,10 @@ impl LocalHost {
             }
         };
         st.pinned = pinned;
-        st.save(&self.data_dir, id).map_err(io)
+        st.save(&self.data_dir, id).map_err(io)?;
+        if let Some(rec) = lock(&self.records).get_mut(id) {
+            rec.pinned = pinned;
+        }
+        Ok(())
     }
 }

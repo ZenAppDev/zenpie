@@ -40,7 +40,12 @@ async fn invoke_catalog_action(
     call: Value,
     budget: Duration,
 ) -> Result<Value, PluginError> {
-    let call_ctx = CallContext::host().with_budget(budget);
+    let call_ctx = s.call_ctx_for_scope(
+        budget,
+        zenpie_x::proxy::ProxyScope::McpAndTools {
+            plugin_id: Some(plugin_id),
+        },
+    );
     let payload = serde_json::to_vec(&json!({
         "module": "default",
         "call": call,
@@ -88,22 +93,48 @@ fn catalog_candidates(s: &Shared) -> Vec<String> {
 }
 
 /// 动态扫描全部活跃 `Slot::Tools` 插件，找到声明 `capability == "model-catalog"` 的目录插件。
+///
+/// 优先经 `Loader::call_cached_metadata` 探测（零唤醒休眠 Wasm 实例），仅对测试期 mock `SlotBus` 回退直调。
 pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin> {
     let candidates = catalog_candidates(s);
     if candidates.is_empty() {
         return None;
     }
     let infos = s.plugin_infos();
+    let probe_payload = serde_json::to_vec(&json!({
+        "module": "default",
+        "call": { "action": "model-catalog-info" },
+    }))
+    .unwrap_or_default();
     for plugin_id in candidates {
-        let Ok(val) = invoke_catalog_action(
-            s,
-            &plugin_id,
-            json!({"action": "model-catalog-info"}),
-            PROBE_BUDGET,
-        )
-        .await
-        else {
-            continue;
+        let val = if s.loader.has_slot(&plugin_id, Slot::Tools) {
+            let call_ctx = CallContext::host().with_budget(PROBE_BUDGET);
+            match s
+                .loader
+                .call_cached_metadata(
+                    &plugin_id,
+                    &call_ctx,
+                    "ui-decl",
+                    "invoke-action",
+                    &probe_payload,
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(_) => continue,
+            }
+        } else {
+            match invoke_catalog_action(
+                s,
+                &plugin_id,
+                json!({"action": "model-catalog-info"}),
+                PROBE_BUDGET,
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err(_) => continue,
+            }
         };
         if val.get("capability").and_then(Value::as_str) != Some("model-catalog") {
             continue;
@@ -190,6 +221,7 @@ pub(super) async fn refresh_catalog_if_stale(
 pub(super) struct EnrichRequest<'a> {
     pub(super) plugin_id: &'a str,
     pub(super) provider_id: &'a str,
+    pub(super) is_aggregator: bool,
     pub(super) default_protocols: &'a [String],
     pub(super) models: &'a mut [ProviderModelItem],
 }
@@ -310,6 +342,7 @@ pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>])
             json!({
                 "plugin_id": r.plugin_id,
                 "provider_id": r.provider_id,
+                "is_aggregator": r.is_aggregator,
                 "default_protocols": r.default_protocols,
                 "models": r.models.iter().map(serialize_model_for_enrich).collect::<Vec<_>>(),
             })
@@ -366,21 +399,4 @@ pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>])
             }
         }
     }
-}
-
-/// 对单个供应商的模型列表执行 `model-catalog` 富化。
-pub(super) async fn enrich_provider_models(
-    s: &Shared,
-    plugin_id: &str,
-    provider_id: &str,
-    default_protocols: &[String],
-    models: &mut [ProviderModelItem],
-) {
-    let mut batch = [EnrichRequest {
-        plugin_id,
-        provider_id,
-        default_protocols,
-        models,
-    }];
-    enrich_batch(s, &mut batch).await;
 }

@@ -363,7 +363,7 @@ impl MatrixWorkbenchState {
                                 None,
                                 None,
                                 Some(&item.name),
-                                Some(&item.title),
+                                item.canonical_slug.as_deref(),
                             );
                             let auth_badge = resolve_mcp_auth_badge(meta, None, item);
                             let cat_code = resolve_mcp_category(meta, None, item);

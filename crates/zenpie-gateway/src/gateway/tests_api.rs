@@ -36,7 +36,7 @@ async fn root_endpoints_return_200_json_and_dual_stack_loopback_works() {
     assert_eq!(inf_resp.status(), 200);
     let inf_json: serde_json::Value =
         serde_json::from_slice(&inf_resp.bytes().await.expect("inf body")).expect("inf json");
-    assert_eq!(inf_json["service"], "zenpied");
+    assert_eq!(inf_json["service"], "zenpie");
     assert_eq!(inf_json["surface"], "inference");
     assert_eq!(inf_json["ok"], true);
 
@@ -48,7 +48,7 @@ async fn root_endpoints_return_200_json_and_dual_stack_loopback_works() {
     assert_eq!(adm_resp.status(), 200);
     let adm_json: serde_json::Value =
         serde_json::from_slice(&adm_resp.bytes().await.expect("adm body")).expect("adm json");
-    assert_eq!(adm_json["service"], "zenpied");
+    assert_eq!(adm_json["service"], "zenpie");
     assert_eq!(adm_json["surface"], "admin");
     assert_eq!(adm_json["ok"], true);
     assert_eq!(adm_json["auth_header"], zenpie_api::ADMIN_HEADER);
@@ -672,6 +672,7 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
             &NetworkTestRequest {
                 config: None,
                 test_url: Some(format!("http://{ping_addr}/health")),
+                ..Default::default()
             },
         )
         .send()
@@ -685,7 +686,7 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
 
     // 6. /api/v1/logs/files & /api/v1/logs/tail + path-traversal 403 guard
     std::fs::write(
-        dirs.logs.join("zenpied-runtime.2026-12-09.log"),
+        dirs.logs.join("zenpie-runtime.2026-12-09.log"),
         "line-1\nline-2\nline-3\n",
     )
     .expect("write log");
@@ -701,12 +702,12 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     assert!(
         log_files
             .iter()
-            .any(|f| f.name == "zenpied-runtime.2026-12-09.log")
+            .any(|f| f.name == "zenpie-runtime.2026-12-09.log")
     );
     let tail: LogTailResponse = read_json(
         client
             .get(format!(
-                "{admin_base}{}?file=zenpied-runtime.2026-12-09.log&lines=2",
+                "{admin_base}{}?file=zenpie-runtime.2026-12-09.log&lines=2",
                 paths::LOGS_TAIL
             ))
             .header(ADMIN_HEADER, "zpa_test_w2_admin")
@@ -728,6 +729,327 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         .await
         .expect("escape resp");
     assert_eq!(escape_resp.status(), 403);
+
+    gw.shutdown();
+    gw.wait().await;
+}
+
+#[tokio::test]
+async fn multi_proxy_network_api_provider_protocol_api_and_quarantine_recovery() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use zenpie_api::{
+        ADMIN_HEADER, NetworkConfigDto, NetworkScopeRoutesDto, NetworkTestRequest,
+        NetworkTestResultDto, PluginState, ProxyProfileDto, ProxyTargetDto,
+        UpdateProviderProtocolRequest, paths,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(dir.path());
+    dirs.ensure().expect("ensure dirs");
+
+    let mut opts = GatewayOptions::local(dirs.clone());
+    opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    opts.ipc = false;
+    let gw = start(opts).await.expect("start gateway");
+    let admin_base = format!("http://{}", gw.admin_addr);
+
+    gw.shared
+        .mutate_config("test.admin_key", |cfg| {
+            cfg.admin_keys.push(zenpie_core::config::AdminKeyRecord {
+                id: "adm_multi".into(),
+                label: "test".into(),
+                sha256: zenpie_core::crypto::hash_secret("zpa_test_multi_admin"),
+                created_at: 1,
+            });
+            Ok(())
+        })
+        .expect("seed admin key");
+
+    let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+        no_proxy: true,
+        ..zenpie_core::net::NetConfig::default()
+    })
+    .expect("http client");
+
+    // 1. Multi-proxy table + scope routing via PUT/GET /api/v1/network
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock proxy");
+    let mock_proxy_addr = listener.local_addr().expect("addr");
+    let mock_proxy = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        }
+    });
+
+    let net_req = NetworkConfigDto {
+        mode: "system".into(),
+        no_proxy: "localhost,127.0.0.1,::1".into(),
+        default_target: ProxyTargetDto::Profile("corp".into()),
+        proxies: vec![
+            ProxyProfileDto {
+                id: "corp".into(),
+                name: "Corp Proxy".into(),
+                url: format!("http://u:pw@{mock_proxy_addr}"),
+                no_proxy: Some(".corp.local".into()),
+            },
+            ProxyProfileDto {
+                id: "edge".into(),
+                name: "Edge SOCKS".into(),
+                url: "socks5h://127.0.0.1:7898".into(),
+                no_proxy: None,
+            },
+        ],
+        scopes: NetworkScopeRoutesDto {
+            ota_update: ProxyTargetDto::Profile("edge".into()),
+            git_sync: ProxyTargetDto::Direct,
+            plugin_registry: ProxyTargetDto::Profile("edge".into()),
+            mcp_and_tools: ProxyTargetDto::Inherit,
+        },
+        provider_routes: std::collections::BTreeMap::from([(
+            "provider-std/openai".into(),
+            ProxyTargetDto::Profile("edge".into()),
+        )]),
+        agent_routes: std::collections::BTreeMap::from([(
+            "claude-code".into(),
+            ProxyTargetDto::Direct,
+        )]),
+        plugin_routes: std::collections::BTreeMap::new(),
+        ..Default::default()
+    };
+    let saved_net: NetworkConfigDto = read_json(
+        with_json(
+            client
+                .put(format!("{admin_base}{}", paths::NETWORK))
+                .header(ADMIN_HEADER, "zpa_test_multi_admin"),
+            &net_req,
+        )
+        .send()
+        .await
+        .expect("PUT network"),
+    )
+    .await;
+    assert_eq!(
+        saved_net.default_target,
+        ProxyTargetDto::Profile("corp".into())
+    );
+    assert_eq!(saved_net.proxies.len(), 2);
+    assert_eq!(saved_net.effective_source.as_deref(), Some("profile:corp"));
+    assert!(
+        saved_net
+            .effective_proxy
+            .as_deref()
+            .is_some_and(|p| !p.contains("pw") && p.contains("u:***"))
+    );
+
+    // Verify Shared::proxy_for_scope precedence on live gateway state.
+    let agent_direct = gw
+        .shared
+        .proxy_for_scope(zenpie_x::proxy::ProxyScope::Inference {
+            agent_id: Some("claude-code"),
+            plugin_id: "provider-std",
+            provider_id: Some("openai"),
+        });
+    assert!(agent_direct.is_direct());
+    let prov_edge = gw
+        .shared
+        .proxy_for_scope(zenpie_x::proxy::ProxyScope::Inference {
+            agent_id: None,
+            plugin_id: "provider-std",
+            provider_id: Some("openai"),
+        });
+    assert_eq!(prov_edge.source, "profile:edge");
+    let sync_direct = gw
+        .shared
+        .proxy_for_scope(zenpie_x::proxy::ProxyScope::GitSync {
+            plugin_id: Some("tools-git-sync"),
+        });
+    assert!(sync_direct.is_direct());
+    let mcp_default = gw
+        .shared
+        .proxy_for_scope(zenpie_x::proxy::ProxyScope::McpAndTools {
+            plugin_id: Some("mcp-hub"),
+        });
+    assert_eq!(mcp_default.source, "profile:corp");
+
+    // 2. Single-row POST /api/v1/network/test targeting specific profile
+    let row_test: NetworkTestResultDto = read_json(
+        with_json(
+            client
+                .post(format!("{admin_base}{}", paths::NETWORK_TEST))
+                .header(ADMIN_HEADER, "zpa_test_multi_admin"),
+            &NetworkTestRequest {
+                config: None,
+                test_url: Some("http://probe.example.test/row".into()),
+                target: Some(ProxyTargetDto::Profile("corp".into())),
+                proxy_url: None,
+            },
+        )
+        .send()
+        .await
+        .expect("test profile row"),
+    )
+    .await;
+    assert_eq!(row_test.status, 200);
+    assert_eq!(row_test.source, "profile:corp");
+    mock_proxy.await.expect("mock proxy done");
+
+    // 3. PUT /api/v1/providers/protocol sets, validates, and clears via "auto"
+    let set_proto = with_json(
+        client
+            .put(format!("{admin_base}{}", paths::PROVIDER_PROTOCOL))
+            .header(ADMIN_HEADER, "zpa_test_multi_admin"),
+        &UpdateProviderProtocolRequest {
+            plugin_id: "provider-std".into(),
+            provider_id: "openai".into(),
+            protocol: Some("openai_responses".into()),
+        },
+    )
+    .send()
+    .await
+    .expect("PUT protocol");
+    assert_eq!(set_proto.status(), 200);
+    assert_eq!(
+        gw.shared
+            .config()
+            .provider_preferred_protocol("provider-std", "openai")
+            .as_deref(),
+        Some("openai_responses")
+    );
+
+    let bad_proto = with_json(
+        client
+            .put(format!("{admin_base}{}", paths::PROVIDER_PROTOCOL))
+            .header(ADMIN_HEADER, "zpa_test_multi_admin"),
+        &UpdateProviderProtocolRequest {
+            plugin_id: "provider-std".into(),
+            provider_id: "openai".into(),
+            protocol: Some("not_a_protocol".into()),
+        },
+    )
+    .send()
+    .await
+    .expect("PUT bad protocol");
+    assert_eq!(bad_proto.status(), 400);
+
+    let clear_proto = with_json(
+        client
+            .put(format!("{admin_base}{}", paths::PROVIDER_PROTOCOL))
+            .header(ADMIN_HEADER, "zpa_test_multi_admin"),
+        &UpdateProviderProtocolRequest {
+            plugin_id: "provider-std".into(),
+            provider_id: "openai".into(),
+            protocol: Some("auto".into()),
+        },
+    )
+    .send()
+    .await
+    .expect("PUT auto protocol");
+    assert_eq!(clear_proto.status(), 200);
+    assert_eq!(
+        gw.shared
+            .config()
+            .provider_preferred_protocol("provider-std", "openai"),
+        None
+    );
+
+    // 4. #57 regressions: missing InstallState with matching trusted sha256 preserves source,
+    //    and set_enabled(true) / remove_plugin release CrashGuard quarantine.
+    let plugin_dir = dirs.plugins().join("decl-heal");
+    std::fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
+    let manifest_toml = r#"
+schema_version = 1
+id = "decl-heal"
+name = "Declarative Heal"
+version = "0.0.1"
+kind = "declarative"
+activation = "lazy"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.0.1"
+repository = "https://github.com/example/decl-heal"
+description = "Declarative heal test fixture"
+license = "MIT"
+
+[[modules]]
+id = "default"
+name = "Default"
+slot = "provider"
+cardinality = "multi"
+"#;
+    std::fs::write(plugin_dir.join("plugin.toml"), manifest_toml).expect("write manifest");
+    let manifest = zenpie_host::Manifest::parse(manifest_toml).expect("parse manifest");
+    let sha = zenpie_host::digest_dir(&plugin_dir, &manifest).expect("digest");
+    let trusted_source = "official (https://github.com/example/decl-heal)".to_string();
+    {
+        let mut ledger = gw.shared.ledger.lock().expect("ledger");
+        ledger.confirm(&zenpie_host::Candidate {
+            manifest: manifest.clone(),
+            sha256: sha.clone(),
+            source: trusted_source.clone(),
+        });
+    }
+    gw.shared.save_ledger().expect("save ledger");
+    // No InstallState file on disk, yet refresh_plugins must reuse trusted_source (no SourceChanged!).
+    gw.shared
+        .mutate_config("test.enable_decl", |cfg| {
+            cfg.active_plugins.push("decl-heal".into());
+            Ok(())
+        })
+        .expect("enable in cfg");
+    gw.shared.refresh_plugins().await.expect("refresh");
+    let info = gw
+        .shared
+        .plugin_infos()
+        .into_iter()
+        .find(|p| p.id == "decl-heal")
+        .expect("decl-heal info");
+    assert_eq!(info.source, trusted_source);
+    assert!(
+        matches!(info.state, PluginState::Active { .. }),
+        "matching sha256 without InstallState must stay Active, got {:?}",
+        info.state
+    );
+
+    // Manually poison CrashGuard for `decl-heal`, then verify set_enabled(true) & remove_plugin release it.
+    let leaked = gw
+        .shared
+        .guard
+        .begin_loading("decl-heal", "0.0.1", &sha)
+        .expect("probe");
+    std::mem::forget(leaked);
+    gw.shared
+        .guard
+        .startup(std::time::UNIX_EPOCH + Duration::from_secs(1_765_000_000))
+        .expect("startup");
+    assert!(gw.shared.guard.is_quarantined("decl-heal", &sha));
+    gw.shared
+        .set_enabled("decl-heal", true)
+        .await
+        .expect("set_enabled releases quarantine");
+    assert!(!gw.shared.guard.is_quarantined("decl-heal", &sha));
+
+    let leaked2 = gw
+        .shared
+        .guard
+        .begin_loading("decl-heal", "0.0.1", &sha)
+        .expect("probe2");
+    std::mem::forget(leaked2);
+    gw.shared
+        .guard
+        .startup(std::time::UNIX_EPOCH + Duration::from_secs(1_765_000_100))
+        .expect("startup2");
+    assert!(gw.shared.guard.is_quarantined("decl-heal", &sha));
+    gw.shared
+        .remove_plugin("decl-heal")
+        .await
+        .expect("remove_plugin releases quarantine");
+    assert!(!gw.shared.guard.is_quarantined("decl-heal", &sha));
 
     gw.shutdown();
     gw.wait().await;

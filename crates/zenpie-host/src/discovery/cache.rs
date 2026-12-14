@@ -551,12 +551,17 @@ pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<
         }
         return None;
     }
+    let now = zenpie_x::now_unix_secs();
     let mut lru: PackageLruIndex =
         zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
-    lru.entries
-        .insert(sha, (zenpie_x::now_unix_secs(), bytes.len() as u64));
-    if let Ok(b) = serde_json::to_vec(&lru) {
-        let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
+    let needs_lru_update = lru.entries.get(&sha).is_none_or(|(last_ts, len)| {
+        now.saturating_sub(*last_ts) >= 3600 || *len != bytes.len() as u64
+    });
+    if needs_lru_update {
+        lru.entries.insert(sha, (now, bytes.len() as u64));
+        if let Ok(b) = serde_json::to_vec(&lru) {
+            let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
+        }
     }
     Some(bytes)
 }

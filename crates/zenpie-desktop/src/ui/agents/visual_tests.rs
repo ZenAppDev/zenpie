@@ -239,6 +239,7 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
                     auth_pool: None,
                     auth_headers: vec![],
                     source: None,
+                    canonical_slug: None,
                 },
                 McpServerInfo {
                     plugin_id: "mcp-hub".into(),
@@ -251,6 +252,7 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
                     auth_pool: None,
                     auth_headers: vec![],
                     source: None,
+                    canonical_slug: None,
                 },
             ];
             live.global_rules = crate::agent_sync::GlobalRulesSnapshot {

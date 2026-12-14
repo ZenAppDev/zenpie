@@ -25,8 +25,9 @@ use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{c, dot, label, scroll_column, tonal_section, weight};
-use crate::ui::key_sheet::{field_label, sheet_error_box, sheet_ok_box};
+use crate::ui::key_sheet::{sheet_error_box, sheet_ok_box};
 use crate::ui::motion::mount_gated_shimmer;
+use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use crate::ui::plugins::decl_merge::parse_and_normalize_hosts_text;
 use crate::ui::state::LiveMatrix;
 
@@ -81,7 +82,7 @@ pub(super) struct ProviderPluginTabState {
     inputs_dirty_sync: bool,
     pub(super) show_advanced: bool,
     pending_action: Option<ActionSpec>,
-    action_inputs: BTreeMap<String, String>,
+    action_form: DeclActionFormState,
     notice: Option<String>,
     error: Option<String>,
 }
@@ -109,7 +110,7 @@ impl Default for ProviderPluginTabState {
             inputs_dirty_sync: false,
             show_advanced: false,
             pending_action: None,
-            action_inputs: BTreeMap::new(),
+            action_form: DeclActionFormState::default(),
             notice: None,
             error: None,
         }
@@ -166,7 +167,7 @@ impl ProviderPluginTabState {
             self.field_texts.clear();
             self.new_host_input.clear();
             self.adding_host = false;
-            self.action_inputs.clear();
+            self.action_form = DeclActionFormState::default();
             self.pending_action = None;
             self.notice = None;
             self.error = None;
@@ -317,50 +318,17 @@ impl ProviderPluginTabState {
         snap: &PluginTabSnapshot,
         action: &ActionSpec,
     ) {
-        let mut payload = Map::new();
-        for field in &action.inputs {
-            let val = self
-                .action_inputs
-                .get(&field.key)
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            if field.required && val.is_empty() {
-                self.error = Some(format!("请先填写「{}」", field.label));
-                return;
-            }
-            match &field.kind {
-                FieldKind::Integer { .. } if !val.is_empty() => match val.parse::<i64>() {
-                    Ok(n) => {
-                        payload.insert(field.key.clone(), json!(n));
-                    }
-                    Err(_) => {
-                        self.error = Some(format!("「{}」需要填写整数", field.label));
-                        return;
-                    }
-                },
-                FieldKind::Number { .. } if !val.is_empty() => match val.parse::<f64>() {
-                    Ok(n) if n.is_finite() => {
-                        payload.insert(field.key.clone(), json!(n));
-                    }
-                    _ => {
-                        self.error = Some(format!("「{}」需要填写数字", field.label));
-                        return;
-                    }
-                },
-                FieldKind::Bool if !val.is_empty() => {
-                    payload.insert(
-                        field.key.clone(),
-                        json!(matches!(
-                            val.to_ascii_lowercase().as_str(),
-                            "true" | "1" | "yes"
-                        )),
-                    );
-                }
-                _ => {
-                    payload.insert(field.key.clone(), json!(val));
+        let payload = if action.inputs.is_empty() {
+            Map::new()
+        } else {
+            match self.action_form.build_values(&action.inputs) {
+                Ok(map) => map,
+                Err(err) => {
+                    self.error = Some(err);
+                    return;
                 }
             }
-        }
+        };
         self.error = None;
         self.notice = Some(format!("正在执行「{}」…", action.label));
         let _ = tx.send(Command::InvokePluginAction {
@@ -369,7 +337,7 @@ impl ProviderPluginTabState {
             payload: Value::Object(payload),
         });
         self.pending_action = None;
-        self.action_inputs.clear();
+        self.action_form = DeclActionFormState::default();
     }
 
     pub(super) fn render(
@@ -607,16 +575,13 @@ impl ProviderPluginTabState {
                                             }),
                                     )
                                     .font_weight(weight(600));
-                                    for f in &pending.inputs {
-                                        let val =
-                                            self.action_inputs.entry(f.key.clone()).or_default();
-                                        field_label(ui, p, &f.label, f.description.as_deref());
-                                        ui.text_input(val)
-                                            .placeholder(
-                                                f.placeholder.as_deref().unwrap_or_default(),
-                                            )
-                                            .w_fill();
-                                    }
+                                    self.action_form.render(
+                                        ui,
+                                        p,
+                                        "prov-act",
+                                        &pending.inputs,
+                                        false,
+                                    );
                                     ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
                                         if ui.button("取消").ghost().clicked() {
                                             cancel_pending = true;
@@ -659,16 +624,14 @@ impl ProviderPluginTabState {
             });
 
         if let Some(act) = prompt_action {
-            self.action_inputs.clear();
-            for f in &act.inputs {
-                self.action_inputs.insert(f.key.clone(), String::new());
-            }
+            self.action_form =
+                DeclActionFormState::from_inputs(&act.inputs, &Map::new(), Map::new());
             self.pending_action = Some(act);
         } else if let Some(act) = trigger_action {
             self.invoke_action(tx, snap, &act);
         } else if cancel_pending {
             self.pending_action = None;
-            self.action_inputs.clear();
+            self.action_form = DeclActionFormState::default();
         } else if confirm_pending && let Some(pending) = self.pending_action.clone() {
             self.invoke_action(tx, snap, &pending);
         }

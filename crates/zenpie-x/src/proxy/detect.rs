@@ -2,6 +2,10 @@
 
 #[cfg(any(windows, target_os = "macos"))]
 use std::process::Command;
+#[cfg(any(windows, target_os = "macos"))]
+use std::sync::{Mutex, OnceLock, PoisonError};
+#[cfg(any(windows, target_os = "macos"))]
+use std::time::{Duration, Instant};
 
 use super::{clean_opt, normalize_no_proxy};
 
@@ -275,39 +279,71 @@ pub(super) fn parse_macos_scutil_proxy(
     Some(out)
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+const OS_PROXY_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[cfg(any(windows, target_os = "macos"))]
+fn cached_os_proxy(
+    env_no_proxy: Option<&str>,
+    probe: impl FnOnce() -> Option<(&'static str, ProxyEndpoints)>,
+) -> Option<(&'static str, ProxyEndpoints)> {
+    type CacheEntry = (Instant, Option<(&'static str, ProxyEndpoints)>);
+    static CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    let raw = if let Some((ts, cached)) = guard.as_ref()
+        && now.duration_since(*ts) < OS_PROXY_CACHE_TTL
+    {
+        cached.clone()
+    } else {
+        let fresh = probe();
+        *guard = Some((now, fresh.clone()));
+        fresh
+    };
+    raw.map(|(src, mut ep)| {
+        ep.no_proxy = normalize_no_proxy(ep.no_proxy.as_deref(), env_no_proxy);
+        (src, ep)
+    })
+}
+
 #[cfg(windows)]
 pub(super) fn detect_os_system_proxy(
     env_no_proxy: Option<&str>,
 ) -> Option<(&'static str, ProxyEndpoints)> {
-    let mut cmd = Command::new("reg.exe");
-    cmd.args([
-        "query",
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-    ])
-    .stdin(std::process::Stdio::null());
-    crate::process::configure_no_window(&mut cmd);
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_windows_internet_settings(&String::from_utf8_lossy(&out.stdout), env_no_proxy)
-        .map(|s| ("windows-wininet", s))
+    cached_os_proxy(env_no_proxy, || {
+        let mut cmd = Command::new("reg.exe");
+        cmd.args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ])
+        .stdin(std::process::Stdio::null());
+        crate::process::configure_no_window(&mut cmd);
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_windows_internet_settings(&String::from_utf8_lossy(&out.stdout), None)
+            .map(|s| ("windows-wininet", s))
+    })
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn detect_os_system_proxy(
     env_no_proxy: Option<&str>,
 ) -> Option<(&'static str, ProxyEndpoints)> {
-    let out = Command::new("scutil")
-        .arg("--proxy")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_macos_scutil_proxy(&String::from_utf8_lossy(&out.stdout), env_no_proxy)
-        .map(|s| ("macos-scutil", s))
+    cached_os_proxy(env_no_proxy, || {
+        let out = Command::new("scutil")
+            .arg("--proxy")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_macos_scutil_proxy(&String::from_utf8_lossy(&out.stdout), None)
+            .map(|s| ("macos-scutil", s))
+    })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

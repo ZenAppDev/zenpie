@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Notify;
 use zenpie_api::LogEntry;
-use zenpie_host::wasm::{EventSink, HostKeyPools, KeyPoolRegistry, LogRecord, LogSink};
+use zenpie_host::wasm::{EventSink, HostKeyPools, LogRecord, LogSink};
 
 /// 内存环形缓冲保留条数（也是重启回填条数，）。
 pub const MEMORY_LOG_CAPACITY: usize = 500;
@@ -249,45 +249,9 @@ fn level_name(level: u8) -> &'static str {
     }
 }
 
-/// 凭据脱敏：先替换活跃 KeyPool 明文，再遮盖常见 token/key 字面量前缀与 URL 内联认证口令。
+/// 凭据脱敏：复用统一零正则脱敏管线（活跃 KeyPool 明文 + 常见 token 前缀 + URL 内联认证口令）。
 fn redact_message(keypools: &HostKeyPools, raw: &str) -> String {
-    let mut s = keypools.redact(raw);
-    for prefix in ["zpk_", "zpa_", "sk-", "ghp_", "github_pat_", "tvly-"] {
-        while let Some(pos) = s.find(prefix) {
-            let tail = &s[pos + prefix.len()..];
-            let token_len = tail
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                .count();
-            if token_len < 6 {
-                break;
-            }
-            let end = pos + prefix.len() + token_len;
-            s.replace_range(pos..end, "[REDACTED]");
-        }
-    }
-    redact_inline_url_credentials(&s)
-}
-
-fn redact_inline_url_credentials(text: &str) -> String {
-    if !(text.contains("://") && text.contains('@')) {
-        return text.to_string();
-    }
-    text.split_whitespace()
-        .map(|token| {
-            if token.contains("://") && token.contains('@') {
-                let trimmed = token.trim_matches(|c: char| {
-                    matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';')
-                });
-                let redacted = zenpie_x::proxy::redact_proxy_url(trimmed);
-                if redacted != trimmed {
-                    return token.replacen(trimmed, &redacted, 1);
-                }
-            }
-            token.to_string()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    super::pipeline::redact_observer_text(keypools, &[], raw)
 }
 
 fn select_active_log_file(logs_dir: &Path, date: &str, max_bytes: u64) -> PathBuf {
@@ -306,7 +270,6 @@ fn select_active_log_file(logs_dir: &Path, date: &str, max_bytes: u64) -> PathBu
 
 fn jsonl_date_prefix(name: &str) -> Option<&str> {
     name.strip_prefix("zenpie-")
-        .or_else(|| name.strip_prefix("zenpied-"))
 }
 
 fn list_log_files_sorted(logs_dir: &Path) -> Vec<PathBuf> {
@@ -444,7 +407,7 @@ fn prune_logs(logs_dir: &Path, now_secs: u64, max_total_bytes: u64) {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        // 提取 zenpie-YYYY-MM-DD（兼容历史 zenpied-YYYY-MM-DD）
+        // 提取 zenpie-YYYY-MM-DD
         let date = jsonl_date_prefix(name)
             .and_then(|r| r.get(..10))
             .unwrap_or_default();
@@ -501,7 +464,7 @@ mod tests {
         assert_eq!(entries[0].plugin, "provider-std");
         assert_eq!(entries[0].level, "info");
         assert!(!entries[0].message.contains("sk-secret123456789"));
-        assert!(entries[0].message.contains("[REDACTED]"));
+        assert!(entries[0].message.contains("••••"));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（14 条）
+## ADR（15 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -20,6 +20,7 @@
 - [ADR-0023](adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md) Pluginize gateway routing and protocol codecs with dynamic table · 重查：local stdio MCP subprocess pool requires new host RPC primitives, ABI 2.0 splits protocol control ops into dedicated WIT exports, or Windows adopts MSI/MSIX signing
 - [ADR-0024](adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md) Pluginize gateway catalog, telemetry, mcp, and sync planning · 重查：ABI 2.0 moves catalog, telemetry, or sync merge into dedicated WIT exports, or models.dev / upstream provider schemas require host-side native parsing
 - [ADR-0025](adr/0025-Sync-over-the-Slot-Tools-HTTPS-plugin-instead-of.md) Sync over the Slot::Tools HTTPS plugin instead of the system git CLI · 重查：GitHub Git Data API cannot carry the needed sync semantics, or the plugin sandbox gains unrestricted outbound network access
+- [ADR-0026](adr/0026-pluginize-usage-recording-and-live-flow-phases.md) Pluginize usage recording and replace host trace ring with live InFlight phases · 重查：ABI 2.0 introduces dedicated usage-query WIT exports, or real-time phase tracking exceeds 150ms SSE budget under high concurrency
 
 ## 按代码位置
 
@@ -27,11 +28,10 @@
 
 - `.github/workflows/ci.yml`：ADR-0020、ADR-0021
 - `assets/brand/**`：ADR-0008
-- ``
-  - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0020、ADR-0021
-  - `deny.toml`：ADR-0021
-  - `Dockerfile`：ADR-0020、ADR-0021
-  - `PRODUCT.md`：ADR-0023
+- `Cargo.toml`：ADR-0002、ADR-0011、ADR-0020、ADR-0021
+- `deny.toml`：ADR-0021
+- `Dockerfile`：ADR-0020、ADR-0021
+- `PRODUCT.md`：ADR-0023
 - `crates/**`：ADR-0021
 - `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0010、ADR-0011
 - `crates/zenpie-agent/src/`

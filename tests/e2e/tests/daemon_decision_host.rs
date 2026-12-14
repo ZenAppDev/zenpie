@@ -72,9 +72,33 @@ fn install_fixtures(home: &Path) {
         .entry_bytes(wasm.clone());
     let provider = PluginSpec::new("fixture-provider", Slot::Provider)
         .activation(Activation::Eager)
+        .entry_bytes(wasm.clone());
+    let usage = PluginSpec::new("fixture-usage", Slot::Observer)
+        .activation(Activation::Eager)
+        .with_storage(true)
         .entry_bytes(wasm);
     install_plugin_dir(home, &router);
     install_plugin_dir(home, &provider);
+    install_plugin_dir(home, &usage);
+}
+
+async fn activate_usage_fixture(admin: &AdminClient) {
+    activate(admin, "fixture-usage").await;
+    admin
+        .put_settings(
+            "fixture-usage",
+            "default",
+            &json!({"mode": "usage_recorder"}),
+        )
+        .await
+        .expect("usage settings");
+}
+
+async fn flush_usage_fixture(admin: &AdminClient) {
+    let _: Value = admin
+        .post("/api/v1/observers/fixture-usage/flush", &json!({}))
+        .await
+        .expect("flush usage observer");
 }
 
 fn contains_bytes_recursive(dir: &Path, needle: &[u8]) -> Vec<String> {
@@ -107,6 +131,7 @@ async fn e2e_decision_host_001_static_and_single_candidate_zero_digest_and_heade
 
     activate(&admin, "fixture-router").await;
     activate(&admin, "fixture-provider").await;
+    activate_usage_fixture(&admin).await;
     grant_hosts(&admin, "fixture-router", &["127.0.0.1"]).await;
     grant_hosts(&admin, "fixture-provider", &["127.0.0.1"]).await;
 
@@ -174,6 +199,7 @@ async fn e2e_decision_host_001_static_and_single_candidate_zero_digest_and_heade
             .expect("send");
         let elapsed = t0.elapsed();
         assert_eq!(resp.status(), 200);
+        let _ = resp.bytes().await.expect("resp body");
         let text = resp.text().await.expect("body");
         assert!(text.contains("[DONE]"), "流式响应完整：{text}");
         assert!(
@@ -208,6 +234,7 @@ async fn e2e_decision_host_001_static_and_single_candidate_zero_digest_and_heade
     }
 
     // 校验 RequestTrace：静态组 decision == None，单候选组 decision.status == "single_candidate"
+    flush_usage_fixture(&admin).await;
     let traces = admin.requests(None, 10).await.expect("requests");
     let static_t = traces
         .iter()
@@ -235,6 +262,7 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
 
     activate(&admin, "fixture-router").await;
     activate(&admin, "fixture-provider").await;
+    activate_usage_fixture(&admin).await;
     grant_hosts(&admin, "fixture-router", &["127.0.0.1"]).await;
     grant_hosts(&admin, "fixture-provider", &["127.0.0.1"]).await;
 
@@ -312,6 +340,7 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
         .await
         .expect("send");
     assert_eq!(resp.status(), 200);
+    let _ = resp.bytes().await.expect("resp body");
 
     let dec_hits = up.hits("/dec/systemone");
     assert_eq!(dec_hits.len(), 1);
@@ -349,8 +378,10 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
         .await
         .expect("send ungranted");
     assert_eq!(resp2.status(), 200);
+    let _ = resp2.bytes().await.expect("resp2 body");
 
     // 3. 验证 RequestTrace.decision 与全量零原文泄露（/api/v1/requests、/api/v1/logs、全部磁盘文件）
+    flush_usage_fixture(&admin).await;
     let traces = admin.requests(None, 20).await.expect("requests");
     let traces_json = serde_json::to_string(&traces).expect("ser traces");
     assert!(!traces_json.contains(marker), "requests 不得含提问原文");

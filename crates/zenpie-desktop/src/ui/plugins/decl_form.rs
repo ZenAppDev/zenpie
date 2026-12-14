@@ -6,7 +6,6 @@ use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec, StatusTone, StatusView};
 
 use super::decl_merge::{is_field_visible, status_tone_to_status};
 use super::inspector::PluginInspectorState;
-use super::modals::SecretKeyModalState;
 use super::search::record_debug_bounds;
 use crate::pages::Status;
 use crate::session::Command;
@@ -16,6 +15,7 @@ use crate::ui::components::{
     c, dot, hairline_h, label, mask_account, mono_text, pointer_on_hover, state_layer_hover,
     tonal_section, weight,
 };
+use crate::ui::key_sheet::PoolKeyModalState;
 
 /// 底部保存操作栏：`blocked` 非空时在按钮左侧平实说明当前暂不可保存的原因。
 pub(super) fn save_row(
@@ -427,7 +427,7 @@ impl PluginInspectorState {
             .map(|kp| kp.keys.clone())
             .unwrap_or_default();
 
-        let mut open_modal: Option<SecretKeyModalState> = None;
+        let mut open_modal: Option<PoolKeyModalState> = None;
         let mut remove_key_id: Option<u64> = None;
 
         ui.column()
@@ -450,7 +450,7 @@ impl PluginInspectorState {
                             .outline()
                             .clicked()
                         {
-                            open_modal = Some(SecretKeyModalState::new_add(
+                            open_modal = Some(PoolKeyModalState::new_add(
                                 self.row.id.clone(),
                                 pool_name.clone(),
                                 format!("添加密钥 · {plain_label}"),
@@ -498,7 +498,7 @@ impl PluginInspectorState {
                                     });
                                     ui.row().items_center().gap(4.0).children(|ui| {
                                         if ui.button("修改").ghost().clicked() {
-                                            open_modal = Some(SecretKeyModalState::new_edit(
+                                            open_modal = Some(PoolKeyModalState::new_edit(
                                                 self.row.id.clone(),
                                                 pool_name.clone(),
                                                 k,

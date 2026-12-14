@@ -11,11 +11,10 @@ use tokio::task::JoinHandle;
 use zenpie_api::{ObserverCircuitState, ObserverFlushResult};
 use zenpie_core::config::{MAX_OBSERVER_QUEUE_CAPACITY, ObserverConfigRecord};
 use zenpie_host::Slot;
-use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::unwrap_result;
 use zenpie_x::now_unix_ms;
 
-use super::{OBSERVER_DRAIN_BUDGET, PipelineManager, Shared, lock, redact_observer_text};
+use super::{OBSERVER_DRAIN_BUDGET, PipelineManager, Shared, lock, redact_value_in_place};
 
 /// 观察者熔断器连续失败阈值（10-middleware-and-observer.md）。
 const CIRCUIT_FAILURE_THRESHOLD: u32 = 5;
@@ -52,11 +51,10 @@ impl ObserverMetrics {
     }
 }
 
-/// 经宿主强制脱敏、所有活跃观察者共享的只读事件载荷。
+/// 经宿主强制脱敏并一次性预序列化、所有活跃观察者共享的只读事件载荷。
 #[derive(Debug)]
 struct ObserverEvent {
-    event_type: String,
-    payload: Value,
+    wire_args: Arc<[u8]>,
 }
 
 /// 热路径扇出目标（每次 `reconcile` 原子刷新）。
@@ -197,7 +195,7 @@ impl PipelineManager {
             return;
         }
 
-        // 强制脱敏并构造共享 Arc 载荷，避免每个观察者重复序列化
+        // 就地脱敏字符串叶子并一次性预序列化为共享字节切片，避免多观察者重复序列化与 JSON 往返解析
         let now = now_unix_ms();
         let mut envelope = payload;
         if let Value::Object(ref mut map) = envelope {
@@ -206,13 +204,14 @@ impl PipelineManager {
             map.entry("timestamp_ms".to_string())
                 .or_insert_with(|| Value::from(now));
         }
-        let raw = serde_json::to_string(&envelope).unwrap_or_else(|_| "{}".into());
-        let redacted_str = redact_observer_text(&shared.keypools, extra_secrets, &raw);
-        let redacted_val: Value =
-            serde_json::from_str(&redacted_str).unwrap_or_else(|_| json!({"raw": redacted_str}));
+        redact_value_in_place(&shared.keypools, extra_secrets, &mut envelope);
+        let wire_bytes = serde_json::to_vec(&json!({
+            "event-type": event_type,
+            "payload": envelope,
+        }))
+        .unwrap_or_default();
         let event = Arc::new(ObserverEvent {
-            event_type: event_type.to_string(),
-            payload: redacted_val,
+            wire_args: Arc::from(wire_bytes),
         });
 
         for target in targets {
@@ -365,15 +364,17 @@ async fn deliver_one_event(
             return false;
         }
     };
-    let call_ctx = CallContext::host().with_budget(Duration::from_millis(cfg.timeout_ms.max(1)));
-    let args = serde_json::to_vec(&json!({
-        "event-type": ev.event_type,
-        "payload": ev.payload,
-    }))
-    .unwrap_or_default();
-    let res = plugin.call(&call_ctx, "observer", "on-event", args).await;
-    match res.and_then(|out| {
-        unwrap_result(out.value.unwrap_or(Value::Null))
+    let call_ctx = shared.call_ctx_for_scope(
+        Duration::from_millis(cfg.timeout_ms.max(1)),
+        zenpie_x::proxy::ProxyScope::McpAndTools {
+            plugin_id: Some(&cfg.plugin_id),
+        },
+    );
+    let res = plugin
+        .call(&call_ctx, "observer", "on-event", ev.wire_args.to_vec())
+        .await;
+    match res.and_then(|mut out| {
+        unwrap_result(out.value.take().unwrap_or(Value::Null))
             .map_err(|e| zenpie_host::wasm::CallError::Trap(e.to_string()))
     }) {
         Ok(_) => {
@@ -459,7 +460,12 @@ async fn invoke_observer_flush(
             };
         }
     };
-    let call_ctx = CallContext::host().with_budget(Duration::from_millis(cfg.timeout_ms.max(1)));
+    let call_ctx = shared.call_ctx_for_scope(
+        Duration::from_millis(cfg.timeout_ms.max(1)),
+        zenpie_x::proxy::ProxyScope::McpAndTools {
+            plugin_id: Some(&cfg.plugin_id),
+        },
+    );
     let res = plugin
         .call(&call_ctx, "observer", "flush", b"{}".to_vec())
         .await;

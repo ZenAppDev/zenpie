@@ -4,14 +4,14 @@
 //!
 //! | 文件 | 含义 |
 //! | --- | --- |
-//! | `loading-probe.json` | 正在初始化的插件；初始化成功即删除。启动时仍在 → 上次在初始化中崩溃 |
+//! | `loading-probe-<id>.json` | 正在初始化的原生动态库插件（按插件分文件避免并发覆盖）；初始化成功即删除 |
 //! | `quarantine.json` | 被隔离的 `(plugin_id, sha256)`；同一插件换了新包（哈希变化）自动解除 |
 //! | `running.json` | 本次运行的启动时间；正常退出时删除。启动时仍在 → 上次非正常退出 |
 //! | `crash-history.json` | 最近的非正常退出时间戳 |
 //! | `safe-mode.json` | 全局安全模式；只能显式清除（`zenpie safe-mode clear`） |
 //!
-//! 探针只能发现「进程死掉」这一类故障：Wasm 陷阱、`catch_unwind` 捕获的 panic 都不会让进程退出，
-//! 它们在 Stage 4/5 就地转成错误，不会触发隔离。
+//! 探针只能发现「进程死掉」这一类故障：纯 Rust `wasmi` Wasm 陷阱、`catch_unwind` 捕获的 panic 都不会让进程退出，
+//! 它们在 Stage 4/5 就地转成错误，不写加载探针也不会触发隔离。
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,11 +26,27 @@ pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 /// 窗口内的非正常退出次数阈值。
 pub const CRASH_THRESHOLD: usize = 3;
 
-const PROBE: &str = "loading-probe.json";
+const LEGACY_PROBE: &str = "loading-probe.json";
+const PROBE_PREFIX: &str = "loading-probe-";
+const PROBE_SUFFIX: &str = ".json";
 const QUARANTINE: &str = "quarantine.json";
 const RUNNING: &str = "running.json";
 const HISTORY: &str = "crash-history.json";
 const SAFE_MODE: &str = "safe-mode.json";
+
+fn probe_filename(plugin_id: &str) -> String {
+    let sanitized: String = plugin_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{PROBE_PREFIX}{sanitized}{PROBE_SUFFIX}")
+}
 
 fn ms(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH)
@@ -137,17 +153,37 @@ impl CrashGuard {
     pub fn startup(&self, now: SystemTime) -> io::Result<StartupReport> {
         let mut report = StartupReport::default();
 
-        if let Some(probe) = read_json::<ProbeRecord>(&self.dir.join(PROBE))? {
-            let entry = QuarantineEntry {
-                plugin_id: probe.plugin_id,
-                sha256: probe.sha256,
-                version: probe.version,
-                since_ms: ms(now),
-            };
-            self.add_quarantine(entry.clone())?;
-            report.newly_quarantined = Some(entry);
+        // 清理旧版单文件 `loading-probe.json`（不将其计入隔离，避免升级前并发/Wasm 编译残留导致误隔离）。
+        zenpie_x::remove_if_exists(&self.dir.join(LEGACY_PROBE))?;
+
+        let mut probe_paths: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                    && name.starts_with(PROBE_PREFIX)
+                    && name.ends_with(PROBE_SUFFIX)
+                {
+                    probe_paths.push(path);
+                }
+            }
         }
-        zenpie_x::remove_if_exists(&self.dir.join(PROBE))?;
+        probe_paths.sort();
+        for path in probe_paths {
+            if let Some(probe) = read_json::<ProbeRecord>(&path)? {
+                let entry = QuarantineEntry {
+                    plugin_id: probe.plugin_id,
+                    sha256: probe.sha256,
+                    version: probe.version,
+                    since_ms: ms(now),
+                };
+                self.add_quarantine(entry.clone())?;
+                if report.newly_quarantined.is_none() {
+                    report.newly_quarantined = Some(entry);
+                }
+            }
+            zenpie_x::remove_if_exists(&path)?;
+        }
 
         if let Some(prev) = read_json::<Running>(&self.dir.join(RUNNING))? {
             report.abnormal_exit = true;
@@ -200,7 +236,7 @@ impl CrashGuard {
             sha256: sha256.to_string(),
             timestamp_ms: ms(SystemTime::now()),
         };
-        let path = self.dir.join(PROBE);
+        let path = self.dir.join(probe_filename(plugin_id));
         write_json(&path, &record)?;
         Ok(LoadingProbe { path: Some(path) })
     }
@@ -335,7 +371,9 @@ mod tests {
             .complete()
             .expect("complete");
         drop(guard.begin_loading("err", "1", "s").expect("probe"));
-        assert!(!dir.path().join(PROBE).exists());
+        assert!(!dir.path().join(probe_filename("ok")).exists());
+        assert!(!dir.path().join(probe_filename("err")).exists());
+        assert!(!dir.path().join(LEGACY_PROBE).exists());
     }
 
     #[test]
@@ -367,5 +405,60 @@ mod tests {
                 "t={t}"
             );
         }
+    }
+
+    #[test]
+    fn per_plugin_probes_do_not_clobber_and_legacy_probe_is_cleaned_without_quarantine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Write a stale legacy single-file probe left over from older versions.
+        let legacy_path = dir.path().join(LEGACY_PROBE);
+        write_json(
+            &legacy_path,
+            &ProbeRecord {
+                plugin_id: "legacy-wasm".into(),
+                version: "0.0.6".into(),
+                sha256: "sha-legacy".into(),
+                timestamp_ms: 1,
+            },
+        )
+        .expect("write legacy");
+
+        let guard = CrashGuard::open(dir.path()).expect("open");
+        let report = guard.startup(at(0)).expect("startup");
+        assert!(
+            !legacy_path.exists(),
+            "legacy loading-probe.json must be cleaned up on startup"
+        );
+        assert!(
+            !guard.is_quarantined("legacy-wasm", "sha-legacy"),
+            "legacy loading-probe.json must not falsely quarantine plugins on upgrade"
+        );
+        assert!(report.newly_quarantined.is_none());
+
+        // Concurrent per-plugin probes write independent files without clobbering each other.
+        let p1 = guard
+            .begin_loading("dylib-a", "1.0.0", "sha-a")
+            .expect("p1");
+        let p2 = guard
+            .begin_loading("dylib-b", "1.0.0", "sha-b")
+            .expect("p2");
+        assert!(dir.path().join(probe_filename("dylib-a")).is_file());
+        assert!(dir.path().join(probe_filename("dylib-b")).is_file());
+        p1.complete().expect("complete p1");
+        assert!(!dir.path().join(probe_filename("dylib-a")).exists());
+        assert!(dir.path().join(probe_filename("dylib-b")).is_file());
+        std::mem::forget(p2);
+
+        let guard2 = CrashGuard::open(dir.path()).expect("reopen");
+        let report2 = guard2.startup(at(10)).expect("startup2");
+        assert!(!guard2.is_quarantined("dylib-a", "sha-a"));
+        assert!(guard2.is_quarantined("dylib-b", "sha-b"));
+        assert_eq!(
+            report2
+                .newly_quarantined
+                .as_ref()
+                .map(|q| q.plugin_id.as_str()),
+            Some("dylib-b")
+        );
     }
 }

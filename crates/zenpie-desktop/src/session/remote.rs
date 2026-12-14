@@ -96,7 +96,7 @@ pub(super) async fn probe_remote_server(
         return Err("请填写远程服务器地址（或直接粘贴 zenpie://connect 配对串）".into());
     }
     if clean_key.is_empty() {
-        return Err("请填写管理密钥（zp_adm_...），或粘贴完整 zenpie://connect 配对串".into());
+        return Err("请填写管理密钥（zpa_...），或粘贴完整 zenpie://connect 配对串".into());
     }
     let (normalized_admin, _) = derive_endpoints(clean_url, None, None)
         .map_err(|e| format!("服务器地址格式不正确：{e}"))?;

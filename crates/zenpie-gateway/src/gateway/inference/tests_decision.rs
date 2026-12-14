@@ -214,10 +214,13 @@ async fn two_step_router_reentry_stops_at_max_two_calls() {
     let headers = HeaderMap::new();
     let features = extract_route_features(None, &req, &headers, "k1", "smart");
     let oai = InboundProtocol::openai_chat();
+    let empty_body = axum::body::Bytes::new();
     let (cands, decision) = resolve_route_candidates(
         &shared,
         RouteQuery {
             request: &req,
+            body: &empty_body,
+            url: "/v1/chat/completions",
             protocol: &oai,
             translatable_protocols: &[],
             model: "smart",
@@ -624,10 +627,13 @@ async fn passthrough_router_ignores_need_prompt_digest_without_reentry() {
         let proto = InboundProtocol::from_id(proto_id);
         calls.store(0, Ordering::SeqCst);
         let features = passthrough_route_features(&headers, "k1", "jev-v1");
+        let empty_body = axum::body::Bytes::new();
         let (cands, decision) = resolve_route_candidates(
             &shared,
             RouteQuery {
                 request: &req,
+                body: &empty_body,
+                url: "/v1/systemone",
                 protocol: &proto,
                 translatable_protocols: &[],
                 model: "jev-v1",

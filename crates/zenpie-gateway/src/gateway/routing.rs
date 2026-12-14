@@ -1,8 +1,7 @@
 //! 推理路由核心原语：会话键哈希、按需脱敏摘要（`PromptDigest`）、两步回复解析与最小回退特征。
 //!
-//! 协议专属的消息解析、多模态图片识别、压缩短语检测与 Agent 会话头提取已全部下沉至
-//! `Slot::Protocol::translate-request(op="inspect-inbound")`；本模块绝不硬编码协议或 Agent 细节，
-//! 也不将任何提问原文写入日志或磁盘。
+//! 协议专属的消息解析、多模态图片识别、压缩短语检测与提示词文本提取均委托给独占 `Slot::Protocol` 插件
+//! （`inspect-inbound` / `extract-prompt-texts`）；宿主严守安全边界（双层打码 + 1,500 字符截断 + 零原文落盘）。
 
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
@@ -207,93 +206,7 @@ pub(crate) fn passthrough_route_features(
     }
 }
 
-fn is_bearer_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b':' | b'-')
-}
-
-fn is_key_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
-}
-
-fn is_enc_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'.' | b'_' | b':' | b'-')
-}
-
-/// 纯 Rust 零正则静态凭据打码器：将 `Bearer <tok>`、`sk-*`、`zpk_*`、`zpa_*`、`enc:v1:*`、`enc:sync:v1:*` 替换为 `••••`。
-pub(crate) fn redact_static_secrets(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        if boundary {
-            let rest = &input[i..];
-            // 1. Bearer <token>（大小写不敏感）
-            if rest.len() > 6 && rest.as_bytes()[..6].eq_ignore_ascii_case(b"bearer") {
-                let mut j = i + 6;
-                let ws_start = j;
-                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                    j += 1;
-                }
-                if j > ws_start {
-                    let tok_start = j;
-                    while j < bytes.len() && is_bearer_token_byte(bytes[j]) {
-                        j += 1;
-                    }
-                    if j - tok_start >= 4 {
-                        out.push_str("••••");
-                        i = j;
-                        continue;
-                    }
-                }
-            }
-            // 2. enc:sync:v1:<cipher> / enc:v1:<cipher>
-            let enc_prefix_len = if rest.starts_with("enc:sync:v1:") {
-                Some("enc:sync:v1:".len())
-            } else if rest.starts_with("enc:v1:") {
-                Some("enc:v1:".len())
-            } else {
-                None
-            };
-            if let Some(plen) = enc_prefix_len {
-                let tok_start = i + plen;
-                let mut j = tok_start;
-                while j < bytes.len() && is_enc_token_byte(bytes[j]) {
-                    j += 1;
-                }
-                if j - tok_start >= 4 {
-                    out.push_str("••••");
-                    i = j;
-                    continue;
-                }
-            }
-            // 3. sk- / zpk_ / zpa_
-            let key_prefix_len = if rest.starts_with("sk-") {
-                Some(3)
-            } else if rest.starts_with("zpk_") || rest.starts_with("zpa_") {
-                Some(4)
-            } else {
-                None
-            };
-            if let Some(plen) = key_prefix_len {
-                let tok_start = i + plen;
-                let mut j = tok_start;
-                while j < bytes.len() && is_key_token_byte(bytes[j]) {
-                    j += 1;
-                }
-                if j - tok_start >= 4 {
-                    out.push_str("••••");
-                    i = j;
-                    continue;
-                }
-            }
-        }
-        let ch = input[i..].chars().next().expect("valid utf8");
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
+pub(crate) use super::pipeline::redact_static_secrets;
 
 fn take_chars(s: &str, max_chars: usize) -> (&str, bool) {
     if max_chars == 0 {
@@ -327,18 +240,16 @@ fn sanitize_and_fit(text: &str, budget: usize, keypools: &HostKeyPools) -> (Stri
     (fitted, rough_cut || final_cut)
 }
 
-fn extract_pure_text(content: Option<&Value>) -> Option<String> {
+fn extract_generic_text(content: Option<&Value>) -> Option<String> {
     match content {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         Some(Value::Array(blocks)) => {
             let mut parts = Vec::new();
             for block in blocks {
-                let ty = block.get("type").and_then(Value::as_str);
-                if matches!(ty, Some("text" | "input_text"))
-                    && let Some(t) = block
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
+                if let Some(t) = block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
                 {
                     parts.push(t);
                 }
@@ -349,135 +260,16 @@ fn extract_pure_text(content: Option<&Value>) -> Option<String> {
     }
 }
 
-fn collect_top_system_chars(request: &Value) -> usize {
-    let mut total = 0usize;
-    if let Some(sys) = request.get("system") {
-        match sys {
-            Value::String(s) if !s.is_empty() => total += s.chars().count(),
-            Value::Array(blocks) => {
-                for b in blocks {
-                    match b {
-                        Value::String(s) if !s.is_empty() => total += s.chars().count(),
-                        Value::Object(_)
-                            if b.get("type").and_then(Value::as_str) == Some("text") =>
-                        {
-                            if let Some(t) = b.get("text").and_then(Value::as_str) {
-                                total += t.chars().count();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(instr) = request.get("instructions").and_then(Value::as_str) {
-        total += instr.chars().count();
-    }
-    if let Some(parts) = request
-        .pointer("/systemInstruction/parts")
-        .or_else(|| request.pointer("/system_instruction/parts"))
-        .and_then(Value::as_array)
-    {
-        for p in parts {
-            if let Some(t) = p.get("text").and_then(Value::as_str) {
-                total += t.chars().count();
-            }
-        }
-    }
-    total
-}
-
-/// Step 2 按需构造 `PromptDigest`：协议无关文本扫描、剥离非文本块、1500 字符弹性分配、前瞻防边界泄密双层打码。
-pub(crate) fn build_prompt_digest(
-    request: &Value,
-    _protocol: &str,
+/// 宿主安全边界：对（来自 `Slot::Protocol` `extract-prompt-texts` 或泛型回退的）原始文本执行双层打码与 1,500 字符截断。
+pub(crate) fn finalize_prompt_digest(
+    first_raw: Option<&str>,
+    last_raw: &str,
+    input_chars: usize,
+    truncated_or_stripped: bool,
     keypools: &HostKeyPools,
 ) -> PromptDigest {
-    let mut input_chars = collect_top_system_chars(request);
-    let mut stripped_non_text = false;
-    let mut user_texts: Vec<String> = Vec::new();
-
-    let items = request
-        .get("messages")
-        .or_else(|| request.get("input"))
-        .and_then(Value::as_array);
-    if let Some(messages) = items {
-        for msg in messages {
-            let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
-            if role == "tool" || role == "function" {
-                stripped_non_text = true;
-                continue;
-            }
-            if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
-                for block in blocks {
-                    let ty = block.get("type").and_then(Value::as_str);
-                    if matches!(
-                        ty,
-                        Some(
-                            "tool_use"
-                                | "tool_result"
-                                | "image"
-                                | "image_url"
-                                | "input_image"
-                                | "document"
-                                | "thinking"
-                                | "redacted_thinking"
-                        )
-                    ) {
-                        stripped_non_text = true;
-                    }
-                }
-            }
-            if matches!(role, "user" | "assistant" | "system" | "developer")
-                && let Some(text) = extract_pure_text(msg.get("content"))
-            {
-                input_chars = input_chars.saturating_add(text.chars().count());
-                if role == "user" {
-                    user_texts.push(text);
-                }
-            }
-        }
-    } else if let Some(Value::String(s)) = request.get("input")
-        && !s.is_empty()
-    {
-        input_chars = input_chars.saturating_add(s.chars().count());
-        user_texts.push(s.clone());
-    } else if let Some(contents) = request.get("contents").and_then(Value::as_array) {
-        for item in contents {
-            let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
-            if let Some(parts) = item.get("parts").and_then(Value::as_array) {
-                let mut joined = Vec::new();
-                for p in parts {
-                    if let Some(t) = p
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        joined.push(t);
-                    } else if p.is_object() {
-                        stripped_non_text = true;
-                    }
-                }
-                if !joined.is_empty() {
-                    let text = joined.join("\n");
-                    input_chars = input_chars.saturating_add(text.chars().count());
-                    if role == "user" {
-                        user_texts.push(text);
-                    }
-                }
-            }
-        }
-    }
-
-    let (first_raw, last_raw) = match user_texts.len() {
-        0 => (None, String::new()),
-        1 => (None, user_texts[0].clone()),
-        n => (Some(user_texts[0].clone()), user_texts[n - 1].clone()),
-    };
-
-    let f_len = first_raw.as_deref().map_or(0, |s| s.chars().count());
+    let first_clean = first_raw.filter(|s| !s.is_empty());
+    let f_len = first_clean.map_or(0, |s| s.chars().count());
     let l_len = last_raw.chars().count();
     let (first_budget, last_budget) = if f_len == 0 {
         (0, MAX_DIGEST_CHARS)
@@ -492,20 +284,53 @@ pub(crate) fn build_prompt_digest(
     };
 
     let mut was_truncated = false;
-    let first_user = first_raw.map(|f| {
-        let (clean, cut) = sanitize_and_fit(&f, first_budget, keypools);
+    let first_user = first_clean.map(|f| {
+        let (clean, cut) = sanitize_and_fit(f, first_budget, keypools);
         was_truncated |= cut;
         clean
     });
-    let (last_user, last_cut) = sanitize_and_fit(&last_raw, last_budget, keypools);
+    let (last_user, last_cut) = sanitize_and_fit(last_raw, last_budget, keypools);
     was_truncated |= last_cut;
 
     PromptDigest {
         first_user,
         last_user,
         input_chars: input_chars.min(u32::MAX as usize) as u32,
-        truncated: was_truncated || user_texts.len() > 2 || stripped_non_text,
+        truncated: was_truncated || truncated_or_stripped,
     }
+}
+
+/// 无 `Slot::Protocol` 插件或插件不支持 `extract-prompt-texts` 时的最小泛型 `messages[*].content` 文本回退。
+pub(crate) fn build_prompt_digest(
+    request: &Value,
+    _protocol: &str,
+    keypools: &HostKeyPools,
+) -> PromptDigest {
+    let mut input_chars = 0usize;
+    let mut user_texts: Vec<String> = Vec::new();
+    if let Some(messages) = request.get("messages").and_then(Value::as_array) {
+        for msg in messages {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
+            if let Some(text) = extract_generic_text(msg.get("content")) {
+                input_chars = input_chars.saturating_add(text.chars().count());
+                if role == "user" {
+                    user_texts.push(text);
+                }
+            }
+        }
+    }
+    let (first_raw, last_raw) = match user_texts.len() {
+        0 => (None, String::new()),
+        1 => (None, user_texts[0].clone()),
+        n => (Some(user_texts[0].clone()), user_texts[n - 1].clone()),
+    };
+    finalize_prompt_digest(
+        first_raw.as_deref(),
+        &last_raw,
+        input_chars,
+        user_texts.len() > 2,
+        keypools,
+    )
 }
 
 #[cfg(test)]

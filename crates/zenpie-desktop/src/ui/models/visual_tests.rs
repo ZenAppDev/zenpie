@@ -75,6 +75,7 @@ fn builtin_protocol_caps() -> ProtocolCapabilities {
         pairs,
         supports_strict: true,
         endpoints: Vec::new(),
+        ..ProtocolCapabilities::default()
     }
 }
 
@@ -283,6 +284,7 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
         provider_id: "openai-main".into(),
         provider_name: "OpenAI".into(),
         methods: vec!["oauth".into(), "device_code".into()],
+        method_labels: Default::default(),
     });
     let _ = render_offscreen(&mut shell, false);
 
@@ -308,6 +310,7 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
         auth_pool: None,
         auth_headers: Vec::new(),
         source: None,
+        canonical_slug: None,
     });
     let sheet_pixels = render_offscreen(&mut shell, false);
     assert!(!sheet_pixels.is_empty());

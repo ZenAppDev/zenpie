@@ -8,23 +8,26 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::{Value, json};
-use zenpie_api::{NetworkZone, PipelineSurface, federation_headers};
+use zenpie_api::{InFlightRequest, NetworkZone, PipelineSurface, RequestPhase, federation_headers};
 use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
 
 use super::auth::{
     Caller, FederationContext, authenticate_for, check_federation_headers_for, pipeline_error_for,
-    presented_api_key_with_query,
+    presented_api_key_for,
 };
 use super::catalog::{attach_pipeline_exhausted, attach_pipeline_request_id, supports_any};
 use super::dispatch_peer::dispatch_peer_candidate;
 use super::dispatch_provider::dispatch_provider_candidate;
 use super::reasoning::{body_mentions_reasoning, inspect_inbound};
 use super::route_resolve::{
-    OutcomeSession, RouteCandidate, RouteQuery, collect_forward_headers, ms_since,
+    OutcomeSession, RouteCandidate, RouteQuery, collect_forward_headers_with_extra, ms_since,
     report_clear_affinity, resolve_provider_qualified_candidates, resolve_route_candidates,
 };
-use super::telemetry::{summarize_error_text, wrap_telemetry_body};
+use super::telemetry::{
+    StreamCompletionContext, build_inference_observer_event, summarize_error_text,
+    wrap_telemetry_body,
+};
 use super::{InboundProtocol, PathModelTarget, web_search};
 use crate::gateway::Shared;
 use crate::gateway::pipeline::{
@@ -36,7 +39,7 @@ use crate::gateway::provider_models::active_provider_plugins;
 use crate::gateway::routing::{extract_route_features, passthrough_route_features};
 use crate::gateway::trace::TraceBuilder;
 
-/// 模型代理入口：处理请求并为通过鉴权的调用留下一条追踪记录（06-multi-instance-federation.md）。
+/// 模型代理入口：管理在途实时阶段并将完成/失败的完整遥测事件扇出至观察者管线（06-multi-instance-federation.md）。
 pub(super) async fn proxy(
     s: Arc<Shared>,
     headers: HeaderMap,
@@ -47,9 +50,8 @@ pub(super) async fn proxy(
 ) -> Response {
     let mut tb = TraceBuilder::new_at(s.instance_id(), "inference", s.now_ms());
     tb.trace.protocol = Some(protocol.as_str().to_string());
-    let mut trace_pushed = false;
-    let resp = proxy_inner(
-        Arc::clone(&s),
+    proxy_inner(
+        s,
         headers,
         body,
         ProxyTarget {
@@ -58,30 +60,48 @@ pub(super) async fn proxy(
             path_target: path_target.as_ref(),
         },
         &mut tb,
-        &mut trace_pushed,
     )
-    .await;
-    // 未通过鉴权的请求不记录，避免匿名请求冲刷环形缓冲；已由流式遥测前推入的不再重复写入
-    if !trace_pushed && tb.trace.key_id.is_some() {
-        let rid = resp
-            .headers()
-            .get(federation_headers::REQUEST_ID)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        s.traces
-            .push(tb.finish(resp.status().as_u16(), rid.as_deref()));
-    }
-    resp
+    .await
+}
+
+#[derive(serde::Deserialize)]
+struct InboundEnvelope<'a> {
+    #[serde(default, borrow)]
+    model: Option<std::borrow::Cow<'a, str>>,
 }
 
 pub(super) struct DispatchMeta {
     pub(super) target_type: &'static str,
     pub(super) target_id: Option<String>,
+    pub(super) provider_id: Option<String>,
     pub(super) zone: String,
     pub(super) cross_zone_fallback: bool,
     pub(super) upstream_protocol: Option<String>,
     pub(super) translated: bool,
     pub(super) stream: bool,
+    pub(super) pricing: Option<Value>,
+    pub(super) context_window: Option<u64>,
+    pub(super) context_breakdown: Option<Value>,
+    pub(super) preview_sections: Option<Value>,
+}
+
+impl Default for DispatchMeta {
+    fn default() -> Self {
+        Self {
+            target_type: "provider",
+            target_id: None,
+            provider_id: None,
+            zone: String::new(),
+            cross_zone_fallback: false,
+            upstream_protocol: None,
+            translated: false,
+            stream: false,
+            pricing: None,
+            context_window: None,
+            context_breakdown: None,
+            preview_sections: None,
+        }
+    }
 }
 
 struct ProxyTarget<'a> {
@@ -136,7 +156,6 @@ async fn proxy_inner(
     mut body: Bytes,
     target: ProxyTarget<'_>,
     tb: &mut TraceBuilder,
-    trace_pushed: &mut bool,
 ) -> Response {
     let ProxyTarget {
         protocol,
@@ -149,7 +168,7 @@ async fn proxy_inner(
         Err(r) => return r,
     };
     let req_t0 = Instant::now();
-    let presented_key = presented_api_key_with_query(&headers, query_key).map(str::to_string);
+    let presented_key = presented_api_key_for(&headers, query_key, protocol).map(str::to_string);
     let extra_secrets: Vec<&str> = presented_key.iter().map(String::as_str).collect();
     tb.trace.key_id = Some(caller.key_id.clone());
     let fed = match check_federation_headers_for(&s, &headers, protocol) {
@@ -166,10 +185,27 @@ async fn proxy_inner(
         None if protocol.is_passthrough() && is_multipart_content_type(&headers) => {
             extract_multipart_model(&headers, &body)
         }
-        None => serde_json::from_slice::<Value>(&body)
+        None => serde_json::from_slice::<InboundEnvelope<'_>>(&body)
             .ok()
-            .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string)),
+            .and_then(|env| env.model.map(std::borrow::Cow::into_owned)),
     };
+
+    let started_ms = tb.trace.started_at_ms;
+    let guard = s.inflight.register(InFlightRequest {
+        request_id: fed.request_id.clone(),
+        instance_id: s.instance_id().to_string(),
+        kind: "inference".into(),
+        agent: effective_agent.clone(),
+        provider: None,
+        model: orig_model.clone(),
+        protocol: Some(protocol.as_str().to_string()),
+        phase: RequestPhase::Routing,
+        started_at_ms: started_ms,
+        phase_since_ms: started_ms,
+        ttft_ms: None,
+        active_tool: None,
+        output_tokens_est: None,
+    });
 
     s.pipeline.emit_event(
         &s,
@@ -187,6 +223,8 @@ async fn proxy_inner(
     let mut mw_ctx = MiddlewareContext {
         request_id: fed.request_id.clone(),
         surface: PipelineSurface::Inference,
+        protocol: Some(protocol.as_str().to_string()),
+        model_in_path: protocol.model_in_path,
         agent_id: effective_agent.clone(),
         model: orig_model.clone(),
         target_zone: Some(cfg_zone.clone()),
@@ -223,21 +261,27 @@ async fn proxy_inner(
                 let final_resp = s.pipeline.run_on_response(resp, &ctx, passed).await;
                 let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
                 let status = final_resp.status.as_u16();
+                let elapsed = ms_since(req_t0);
+                guard.complete(status < 400, status, elapsed, s.now_ms());
                 s.pipeline.emit_event(
                     &s,
                     "request.completed",
                     json!({
                         "request_id": fed.request_id,
+                        "instance_id": s.instance_id(),
+                        "started_at_ms": started_ms,
                         "surface": "inference",
                         "agent_id": effective_agent,
+                        "key_id": caller.key_id,
                         "model": ctx.model,
+                        "inbound_protocol": protocol.as_str(),
                         "target_type": "short_circuit",
                         "target_id": by,
                         "zone": cfg_zone,
                         "cross_zone_fallback": false,
                         "status": status,
-                        "ttft_ms": ms_since(req_t0),
-                        "latency_ms": ms_since(req_t0),
+                        "ttft_ms": elapsed,
+                        "latency_ms": elapsed,
                         "middleware_trace": ctx.trace_ids,
                     }),
                     &extra_secrets,
@@ -245,17 +289,26 @@ async fn proxy_inner(
                 return final_resp.into_axum();
             }
             OnRequestOutcome::FailClosed { plugin_id, message } => {
+                let elapsed = ms_since(req_t0);
+                guard.complete(false, 502, elapsed, s.now_ms());
                 s.pipeline.emit_event(
                     &s,
                     "request.failed",
                     json!({
                         "request_id": fed.request_id,
+                        "instance_id": s.instance_id(),
+                        "started_at_ms": started_ms,
                         "surface": "inference",
                         "agent_id": effective_agent,
+                        "key_id": caller.key_id,
+                        "model": orig_model,
+                        "inbound_protocol": protocol.as_str(),
+                        "status": 502,
                         "error_code": "middleware_failed",
+                        "error_summary": message,
                         "plugin_id": plugin_id,
                         "stage": "middleware.on_request",
-                        "latency_ms": ms_since(req_t0),
+                        "latency_ms": elapsed,
                     }),
                     &extra_secrets,
                 );
@@ -266,17 +319,26 @@ async fn proxy_inner(
                 .into_axum();
             }
             OnRequestOutcome::ScopeViolation { plugin_id, message } => {
+                let elapsed = ms_since(req_t0);
+                guard.complete(false, 403, elapsed, s.now_ms());
                 s.pipeline.emit_event(
                     &s,
                     "request.failed",
                     json!({
                         "request_id": fed.request_id,
+                        "instance_id": s.instance_id(),
+                        "started_at_ms": started_ms,
                         "surface": "inference",
                         "agent_id": effective_agent,
+                        "key_id": caller.key_id,
+                        "model": orig_model,
+                        "inbound_protocol": protocol.as_str(),
+                        "status": 403,
                         "error_code": "scope_violation",
+                        "error_summary": message,
                         "plugin_id": plugin_id,
                         "stage": "middleware.on_request",
-                        "latency_ms": ms_since(req_t0),
+                        "latency_ms": elapsed,
                     }),
                     &extra_secrets,
                 );
@@ -318,49 +380,15 @@ async fn proxy_inner(
     let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
     let status = final_resp.status.as_u16();
     let elapsed = ms_since(req_t0);
-    if status < 400 {
-        s.pipeline.emit_event(
-            &s,
-            "request.completed",
-            json!({
-                "request_id": fed.request_id,
-                "surface": "inference",
-                "agent_id": effective_agent,
-                "model": tb.trace.model,
-                "inbound_protocol": protocol.as_str(),
-                "upstream_protocol": dmeta.upstream_protocol.as_deref().unwrap_or(protocol.as_str()),
-                "translated": dmeta.translated,
-                "target_type": dmeta.target_type,
-                "target_id": dmeta.target_id,
-                "zone": dmeta.zone,
-                "cross_zone_fallback": dmeta.cross_zone_fallback,
-                "status": status,
-                "ttft_ms": elapsed,
-                "latency_ms": elapsed,
-                "middleware_trace": mw_ctx.trace_ids,
-            }),
-            &extra_secrets,
-        );
-    } else {
-        s.pipeline.emit_event(
-            &s,
-            "request.failed",
-            json!({
-                "request_id": fed.request_id,
-                "surface": "inference",
-                "agent_id": effective_agent,
-                "model": tb.trace.model,
-                "inbound_protocol": protocol.as_str(),
-                "upstream_protocol": dmeta.upstream_protocol.as_deref().unwrap_or(protocol.as_str()),
-                "translated": dmeta.translated,
-                "error_code": format!("http_{status}"),
-                "stage": dmeta.target_type,
-                "latency_ms": elapsed,
-            }),
-            &extra_secrets,
-        );
-    }
-    // 先把初始追踪写入环形缓冲，再启动零缓冲遥测透传任务，确保 update_telemetry 绝不早于 push
+    guard.set_target(
+        dmeta.provider_id.as_deref().or(dmeta.target_id.as_deref()),
+        tb.trace
+            .actual_model
+            .as_deref()
+            .or(tb.trace.model.as_deref()),
+        s.now_ms(),
+    );
+
     let mut init_trace = tb.trace.clone();
     init_trace.status = status;
     init_trace.total_ms = elapsed;
@@ -376,8 +404,21 @@ async fn proxy_inner(
     if init_trace.request_id.is_empty() {
         init_trace.request_id = fed.request_id.clone();
     }
-    s.traces.push(init_trace);
-    *trace_pushed = true;
+
+    if status >= 400 {
+        guard.complete(false, status, elapsed, s.now_ms());
+        let ev = build_inference_observer_event(
+            &init_trace,
+            &dmeta,
+            protocol.as_str(),
+            &mw_ctx.trace_ids,
+            status,
+            false,
+        );
+        s.pipeline
+            .emit_event(&s, "request.failed", ev, &extra_secrets);
+        return final_resp.into_axum();
+    }
 
     // 仅在响应头显式声明 text/event-stream 时直接锁定 SSE；否则交由 Auto 依据首字节识别
     // SSE（含漏设 Content-Type 的 OpenAI 代理）与 JSON / Gemini 非 SSE 数组流。
@@ -388,13 +429,21 @@ async fn proxy_inner(
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
     let _ = dmeta.stream;
     let telemetry_spec = s.protocol.telemetry_spec(&s, protocol.as_str()).await;
+    let extra_secrets_owned: Vec<String> = presented_key.into_iter().collect();
     let final_resp = wrap_telemetry_body(
         Arc::clone(&s),
-        fed.request_id.clone(),
         protocol.clone(),
         telemetry_spec,
         hint_sse,
         req_t0,
+        StreamCompletionContext {
+            guard,
+            trace: init_trace,
+            dmeta,
+            middleware_trace: mw_ctx.trace_ids,
+            extra_secrets: extra_secrets_owned,
+            inbound_protocol: protocol.as_str().to_string(),
+        },
         final_resp,
     );
     final_resp.into_axum()
@@ -574,21 +623,15 @@ pub(super) async fn proxy_dispatch(
     let proto_cfg = cfg_snapshot.protocol.clone();
     let is_passthrough = protocol.is_passthrough();
     let default_meta = DispatchMeta {
-        target_type: "provider",
-        target_id: None,
         zone: local_zone.as_str().to_string(),
-        cross_zone_fallback: false,
-        upstream_protocol: None,
-        translated: false,
-        stream: false,
+        ..DispatchMeta::default()
     };
 
-    let (request, raw_body_model_owned) = if is_passthrough && is_multipart_content_type(headers) {
-        (Value::Null, extract_multipart_model(headers, body))
-    } else {
-        let req_val: Value = match serde_json::from_slice(body) {
-            Ok(v @ Value::Object(_)) => v,
-            _ => {
+    let (request, raw_body_model_owned, envelope_stream) =
+        if is_passthrough && is_multipart_content_type(headers) {
+            (Value::Null, extract_multipart_model(headers, body), false)
+        } else if is_passthrough {
+            let Ok(env) = serde_json::from_slice::<InboundEnvelope<'_>>(body) else {
                 return (
                     pipeline_error_for(
                         protocol,
@@ -598,14 +641,37 @@ pub(super) async fn proxy_dispatch(
                     ),
                     default_meta,
                 );
-            }
+            };
+            (
+                Value::Null,
+                env.model.map(std::borrow::Cow::into_owned),
+                false,
+            )
+        } else {
+            let req_val: Value = match serde_json::from_slice(body) {
+                Ok(v @ Value::Object(_)) => v,
+                _ => {
+                    return (
+                        pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request",
+                            "请求体必须是 JSON 对象",
+                        ),
+                        default_meta,
+                    );
+                }
+            };
+            let raw_model = req_val
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let stream_flag = req_val
+                .get("stream")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            (req_val, raw_model, stream_flag)
         };
-        let raw_model = req_val
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        (req_val, raw_model)
-    };
     let is_recursive_search = headers.get(federation_headers::SEARCHING).is_some();
     let needs_synthetic_search_sanitize =
         !is_passthrough && web_search::body_mentions_synthetic_search(body);
@@ -668,27 +734,45 @@ pub(super) async fn proxy_dispatch(
     } else {
         match path_target {
             Some(g) => g.is_stream(),
-            None => request
-                .get("stream")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            None => envelope_stream,
         }
     };
+    let compiled_table = s.protocol.compiled_table(&s).await;
     let has_router_plugin = s.bus.active(Slot::Router).is_some();
     let need_routing_inspect = !is_passthrough
         && has_router_plugin
         && s.bus.active(Slot::Protocol).is_some()
         && router_needs_message_features(&cfg_snapshot.router, &model);
     let need_param_inspect = !is_passthrough
-        && (body_mentions_reasoning(body) || web_search::body_mentions_web_search(body));
+        && (body_mentions_reasoning(body, &compiled_table.reasoning_markers)
+            || web_search::body_mentions_web_search(body, &compiled_table.web_search_markers));
+    let want_context = !is_passthrough
+        && s.bus.active(Slot::Protocol).is_some()
+        && crate::gateway::pipeline::usage_plugin::has_active_observer(&s);
+    let want_preview = want_context
+        && crate::gateway::pipeline::usage_plugin::should_include_prompt_preview(&s).await;
     let inspect_ctx = CallContext::host().with_budget(fed.budget);
-    let inspection = if need_param_inspect || need_routing_inspect {
-        inspect_inbound(&s, &inspect_ctx, protocol, path, headers, body).await
+    let inspection = if need_param_inspect || need_routing_inspect || want_context {
+        inspect_inbound(
+            &s,
+            &inspect_ctx,
+            protocol,
+            path,
+            headers,
+            body,
+            super::reasoning::InspectOptions {
+                include_context: want_context,
+                include_preview: want_preview,
+            },
+        )
+        .await
     } else {
         super::reasoning::InboundInspection::default()
     };
     let inbound_effort = inspection.reasoning_effort;
     let inbound_web_search = inspection.web_search;
+    let inbound_context_breakdown = inspection.context_breakdown;
+    let inbound_preview_sections = inspection.preview_sections;
     let telemetry_spec = if is_passthrough {
         None
     } else {
@@ -730,6 +814,8 @@ pub(super) async fn proxy_dispatch(
             &s,
             RouteQuery {
                 request: &request,
+                body,
+                url: path,
                 protocol,
                 translatable_protocols: &translatable_protocols,
                 model: &model,
@@ -795,6 +881,8 @@ pub(super) async fn proxy_dispatch(
                 &s,
                 RouteQuery {
                     request: &request,
+                    body,
+                    url: path,
                     protocol,
                     translatable_protocols: &translatable_protocols,
                     model: &model,
@@ -871,8 +959,8 @@ pub(super) async fn proxy_dispatch(
             default_meta,
         );
     }
-    // 原样透传原生 Agent 的 User-Agent、协议头及自定义业务头，仅剥离凭据、逐跳与 x-zenpie-* 内部头
-    let forward = collect_forward_headers(headers);
+    // 原样透传原生 Agent 的 User-Agent、会话头及自定义业务头，仅剥离凭据（含协议专属鉴权头）、逐跳与 x-zenpie-* 内部头
+    let forward = collect_forward_headers_with_extra(headers, &compiled_table.all_auth_headers);
 
     let total = candidates.len();
     let mut state = DispatchState {
@@ -932,9 +1020,19 @@ pub(super) async fn proxy_dispatch(
         match step {
             CandidateStep::Next => continue,
             CandidateStep::Stop => break,
-            CandidateStep::Done(boxed) => return *boxed,
+            CandidateStep::Done(boxed) => {
+                let (resp, mut meta) = *boxed;
+                meta.context_breakdown = inbound_context_breakdown;
+                meta.preview_sections = inbound_preview_sections;
+                return (resp, meta);
+            }
         }
     }
+    let default_meta = DispatchMeta {
+        context_breakdown: inbound_context_breakdown,
+        preview_sections: inbound_preview_sections,
+        ..default_meta
+    };
     if state.had_affinity_breaking_failure && !state.cleared_affinity {
         report_clear_affinity(&s, &state.outcome_session, "all_candidates_failed").await;
     }

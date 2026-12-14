@@ -43,12 +43,10 @@ struct LocalModelEntry {
 }
 
 fn default_protocols() -> Vec<String> {
-    vec![
-        "openai_chat".into(),
-        "openai_responses".into(),
-        "anthropic".into(),
-        "gemini".into(),
-    ]
+    zenpie_core::router::CHAT_PROTOCOLS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
 }
 
 /// Determine whether a route candidate targeting `(plugin, provider, pool)` comes from an
@@ -565,7 +563,7 @@ pub(super) async fn federation_catalog(
     let cat = FederationCatalog {
         protocol_version: FEDERATION_PROTOCOL_VERSION,
         instance_id: s.instance_id().to_string(),
-        name: cfg.env.clone().unwrap_or_else(|| "zenpied".into()),
+        name: cfg.env.clone().unwrap_or_else(|| "zenpie".into()),
         zone: local_zone,
         env: cfg.env.clone(),
         revision: s.revision(),
@@ -718,23 +716,14 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
     )
 }
 
-fn gemini_model_entry(id: &str) -> Value {
-    json!({
-        "name": format!("models/{id}"),
-        "baseModelId": id,
-        "displayName": id,
-        "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
-    })
-}
-
-/// `GET /v1beta/models`：Gemini 原生模型列表（支持 `x-goog-api-key`、`Bearer` 与 `?key=` 鉴权）。
+/// `GET /v1beta/models`：原生模型目录（鉴权头由协议表动态驱动，线缆格式优先委托 `Slot::Protocol` `format-models-catalog`）。
 pub(super) async fn gemini_models(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let (_, query_key) = sanitize_query_api_key(raw_query.as_deref());
-    let gemini_proto = InboundProtocol::gemini();
+    let gemini_proto = s.protocol.compiled_table(&s).await.inbound_by_id("gemini");
     let caller = match authenticate_for(&s, &headers, query_key.as_deref(), &gemini_proto) {
         Ok(c) => c,
         Err(r) => return r,
@@ -747,7 +736,7 @@ pub(super) async fn gemini_models(
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
     let gemini_targets = s.protocol.translatable_targets(&s, "gemini").await;
-    let mut items: Vec<Value> = Vec::new();
+    let mut model_ids: Vec<String> = Vec::new();
     if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
         for m in local_models(&s, &caller, effective_agent).await {
             let native = supports_any(&m.protocols, &["gemini"]);
@@ -758,7 +747,7 @@ pub(super) async fn gemini_models(
                     &gemini_targets,
                 );
             if native || translated {
-                items.push(gemini_model_entry(&m.id));
+                model_ids.push(m.id);
             }
         }
     }
@@ -792,14 +781,32 @@ pub(super) async fn gemini_models(
                 {
                     continue;
                 }
-                items.push(gemini_model_entry(&qualified));
+                model_ids.push(qualified);
             }
         }
     }
-    attach_request_id(
-        Json(json!({"models": items})).into_response(),
-        &fed.request_id,
-    )
+    let payload = match s
+        .protocol
+        .format_models_catalog(&s, "gemini", &model_ids)
+        .await
+    {
+        Some(v) => v,
+        None => {
+            let items: Vec<Value> = model_ids
+                .iter()
+                .map(|id| {
+                    json!({
+                        "name": format!("models/{id}"),
+                        "baseModelId": id,
+                        "displayName": id,
+                        "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+                    })
+                })
+                .collect();
+            json!({"models": items})
+        }
+    };
+    attach_request_id(Json(payload).into_response(), &fed.request_id)
 }
 
 pub(super) fn plugin_error_pipeline(

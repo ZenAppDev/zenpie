@@ -1,6 +1,7 @@
 //! 插件页每窗口状态仓库（按 `ShellView::wake_slot` 弱引用自动回收）、独立搜索框与市场来源筛选条（CPUI 即时模式）。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
@@ -103,11 +104,23 @@ pub(super) fn read_plugins_ui<R>(
     guard.get(&key).map_or(default, f)
 }
 
+static TEST_TAP_ACTIVE: AtomicBool = AtomicBool::new(cfg!(test));
+
+pub(super) fn mark_test_tap_active() {
+    TEST_TAP_ACTIVE.store(true, Ordering::Relaxed);
+}
+
 pub(super) fn clear_debug_bounds(shell: &ShellView) {
+    if !TEST_TAP_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     with_plugins_ui_mut(shell, |st| st.debug_bounds.clear());
 }
 
 pub(super) fn record_debug_bounds(shell: &ShellView, selector: impl Into<String>, rect: Rect) {
+    if !TEST_TAP_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     with_plugins_ui_mut(shell, |st| {
         st.debug_bounds.insert(selector.into(), rect);
     });

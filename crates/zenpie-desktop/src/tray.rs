@@ -37,10 +37,10 @@ pub use self::geometry::{
 };
 pub use self::popup::{
     POPUP_OUTSIDE_CLICK_GRACE, POPUP_TOGGLE_DEBOUNCE, PhysicalRect, PopupDismissDecision,
-    PopupDismissTracker, PopupFocusSample, PopupPlatformHooks, WIN32_WS_BORDER, WIN32_WS_CAPTION,
-    WIN32_WS_DLGFRAME, WIN32_WS_EX_NOACTIVATE, WIN32_WS_EX_TOOLWINDOW, WIN32_WS_EX_TOPMOST,
-    WIN32_WS_POPUP, WIN32_WS_THICKFRAME, configure_popup_hwnd_with_bounds, hide_popup_window,
-    is_gpui_popup_ex_style, is_gpui_window_class, popup_client_screen_rect,
+    PopupDismissTracker, PopupFocusSample, PopupFocusWatcher, PopupPlatformHooks, WIN32_WS_BORDER,
+    WIN32_WS_CAPTION, WIN32_WS_DLGFRAME, WIN32_WS_EX_NOACTIVATE, WIN32_WS_EX_TOOLWINDOW,
+    WIN32_WS_EX_TOPMOST, WIN32_WS_POPUP, WIN32_WS_THICKFRAME, configure_popup_hwnd_with_bounds,
+    hide_popup_window, is_popup_ex_style, is_popup_window_class, popup_client_screen_rect,
     register_popup_platform_hooks, sample_popup_focus, strip_popup_frame_style,
     strip_popup_noactivate_ex_style,
 };
@@ -163,6 +163,8 @@ pub enum TrayEvent {
     OpenMainWindow(Option<PageId>),
     /// Open and focus the main ZenPie window on `PageId::Agents` and expand the specified tool.
     OpenAgentInMainWindow(String),
+    /// Open and focus the main ZenPie window on `PageId::Requests` and open the trace detail drawer.
+    OpenTraceInMainWindow(String),
     /// Immediately update the per-agent context window cap (`None` = follow global policy).
     SetAgentContextCap {
         /// Canonical agent ID (e.g. `"claude"`, `"codex"`, `"opencode"`).
@@ -285,6 +287,8 @@ pub struct TrayAgentItem {
 /// Compact provider quota progress row rendered in the mini popover `用量` tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayQuotaItem {
+    /// Owning provider plugin identifier (used for consistent cross-window hide/reorder keys).
+    pub plugin_id: String,
     /// Provider identifier.
     pub provider_id: String,
     /// Human-readable provider / plan label.
@@ -321,6 +325,25 @@ impl TrayMcpItem {
             &self.id
         }
     }
+}
+
+/// Compact live in-flight request row rendered at the top of the mini popover `请求记录` tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayInFlightItem {
+    /// Cross-node request trace ID.
+    pub request_id: String,
+    /// Model or MCP tool target name.
+    pub target: String,
+    /// Friendly AI tool display name.
+    pub agent_label: String,
+    /// Current live execution phase.
+    pub phase: zenpie_api::RequestPhase,
+    /// Concise everyday-Chinese phase label (`连接中` / `思考中` / `调用工具` / `回答中`).
+    pub phase_label: String,
+    /// Active tool name while `phase == RequestPhase::ToolCalling`.
+    pub active_tool: Option<String>,
+    /// Streaming output token estimate while `phase == RequestPhase::Answering`.
+    pub output_tokens_est: Option<u64>,
 }
 
 /// Compact recent gateway request row rendered in the mini popover `请求记录` tab.
@@ -411,8 +434,12 @@ pub struct TraySnapshot {
     pub quotas_loading: bool,
     /// Configured remote MCP servers.
     pub mcp_servers: Vec<TrayMcpItem>,
+    /// Live in-flight gateway requests updated immediately from `request.phase` SSE events.
+    pub in_flight: Vec<TrayInFlightItem>,
     /// Latest gateway request traces (capped at 20, sliced from already-fetched traces).
     pub recent_requests: Vec<TrayRequestItem>,
+    /// Whether an active usage observer plugin is available for persistent usage & trace history.
+    pub usage_available: bool,
     /// Number of enabled/available skills.
     pub skills_count: usize,
     /// Unix timestamp (seconds) of the last successful sync.
@@ -434,7 +461,9 @@ impl Default for TraySnapshot {
             quotas: Vec::new(),
             quotas_loading: false,
             mcp_servers: Vec::new(),
+            in_flight: Vec::new(),
             recent_requests: Vec::new(),
+            usage_available: true,
             skills_count: 0,
             last_synced_secs: None,
         }
@@ -465,33 +494,33 @@ impl TraySnapshot {
             status_notice: None,
             agents: vec![
                 TrayAgentItem {
-                    id: "agent-claude".into(),
-                    agent_id: "claude".into(),
-                    name: "Claude Code".into(),
-                    active_model: "claude-sonnet-4".into(),
-                    provider_badge: "Anthropic".into(),
+                    id: "agent-demo-alpha".into(),
+                    agent_id: "demo-alpha".into(),
+                    name: "Alpha CLI".into(),
+                    active_model: "model-alpha-pro".into(),
+                    provider_badge: "Provider A".into(),
                     synced: true,
                     mode_label: "合并同步".into(),
                     context_cap: Some(524_288),
                     global_context_cap: Some(524_288),
                 },
                 TrayAgentItem {
-                    id: "agent-codex".into(),
-                    agent_id: "codex".into(),
-                    name: "Codex".into(),
-                    active_model: "gpt-5.2-codex".into(),
-                    provider_badge: "OpenAI".into(),
+                    id: "agent-demo-beta".into(),
+                    agent_id: "demo-beta".into(),
+                    name: "Beta CLI".into(),
+                    active_model: "model-beta-coder".into(),
+                    provider_badge: "Provider B".into(),
                     synced: true,
                     mode_label: "合并同步".into(),
                     context_cap: None,
                     global_context_cap: Some(524_288),
                 },
                 TrayAgentItem {
-                    id: "agent-opencode".into(),
-                    agent_id: "opencode".into(),
-                    name: "OpenCode".into(),
-                    active_model: "gemini-2.5-pro".into(),
-                    provider_badge: "Google".into(),
+                    id: "agent-demo-gamma".into(),
+                    agent_id: "demo-gamma".into(),
+                    name: "Gamma CLI".into(),
+                    active_model: "model-gamma-fast".into(),
+                    provider_badge: "Provider C".into(),
                     synced: true,
                     mode_label: "合并同步".into(),
                     context_cap: Some(200_000),
@@ -500,16 +529,18 @@ impl TraySnapshot {
             ],
             quotas: vec![
                 TrayQuotaItem {
-                    provider_id: "anthropic".into(),
-                    label: "Anthropic".into(),
+                    plugin_id: "provider-demo".into(),
+                    provider_id: "demo-provider-a".into(),
+                    label: "Provider A".into(),
                     used_pct: Some(34.0),
                     remaining_text: "剩余 66%".into(),
                     reset_hint: Some("5 小时窗口".into()),
                     healthy: true,
                 },
                 TrayQuotaItem {
-                    provider_id: "openai".into(),
-                    label: "OpenAI".into(),
+                    plugin_id: "provider-demo".into(),
+                    provider_id: "demo-provider-b".into(),
+                    label: "Provider B".into(),
                     used_pct: Some(18.0),
                     remaining_text: "剩余 82%".into(),
                     reset_hint: Some("今日配额".into()),
@@ -519,27 +550,28 @@ impl TraySnapshot {
             quotas_loading: false,
             mcp_servers: vec![
                 TrayMcpItem {
-                    id: "tool:tools-web-search".into(),
-                    label: "联网搜索与网页抓取".into(),
+                    id: "tool:demo-search".into(),
+                    label: "联网搜索工具".into(),
                     url: "http://127.0.0.1:3625/mcp".into(),
                 },
                 TrayMcpItem {
-                    id: "tool:tools-media-gen".into(),
-                    label: "生图与生视频工具".into(),
+                    id: "tool:demo-media".into(),
+                    label: "多模态生成工具".into(),
                     url: "http://127.0.0.1:3625/mcp".into(),
                 },
                 TrayMcpItem {
-                    id: "context7".into(),
-                    label: "Context7 文档检索".into(),
-                    url: "https://mcp.context7.com/mcp".into(),
+                    id: "demo-docs".into(),
+                    label: "文档检索服务".into(),
+                    url: "https://docs.example.invalid/mcp".into(),
                 },
             ],
+            in_flight: Vec::new(),
             recent_requests: vec![
                 TrayRequestItem {
                     request_id: "demo-req-1".into(),
                     time_label: "14:32:18".into(),
-                    target: "claude-sonnet-4".into(),
-                    agent_label: "Claude Code".into(),
+                    target: "model-alpha-pro".into(),
+                    agent_label: "Alpha CLI".into(),
                     latency_label: "1.4 s".into(),
                     status: 200,
                     is_error: false,
@@ -549,8 +581,8 @@ impl TraySnapshot {
                 TrayRequestItem {
                     request_id: "demo-req-2".into(),
                     time_label: "14:31:05".into(),
-                    target: "gpt-5.2-codex".into(),
-                    agent_label: "Codex".into(),
+                    target: "model-beta-coder".into(),
+                    agent_label: "Beta CLI".into(),
                     latency_label: "680 ms".into(),
                     status: 200,
                     is_error: false,
@@ -560,8 +592,8 @@ impl TraySnapshot {
                 TrayRequestItem {
                     request_id: "demo-req-3".into(),
                     time_label: "14:29:44".into(),
-                    target: "gemini-2.5-pro".into(),
-                    agent_label: "OpenCode".into(),
+                    target: "model-gamma-fast".into(),
+                    agent_label: "Gamma CLI".into(),
                     latency_label: "512 ms".into(),
                     status: 200,
                     is_error: false,
@@ -571,8 +603,8 @@ impl TraySnapshot {
                 TrayRequestItem {
                     request_id: "demo-req-4".into(),
                     time_label: "14:27:19".into(),
-                    target: "claude-opus-4".into(),
-                    agent_label: "Claude Code".into(),
+                    target: "model-alpha-max".into(),
+                    agent_label: "Alpha CLI".into(),
                     latency_label: "2.1 s".into(),
                     status: 200,
                     is_error: false,
@@ -582,8 +614,8 @@ impl TraySnapshot {
                 TrayRequestItem {
                     request_id: "demo-req-5".into(),
                     time_label: "14:24:02".into(),
-                    target: "deepseek-r1".into(),
-                    agent_label: "OpenCode".into(),
+                    target: "model-delta-reason".into(),
+                    agent_label: "Gamma CLI".into(),
                     latency_label: "890 ms".into(),
                     status: 200,
                     is_error: false,
@@ -593,8 +625,8 @@ impl TraySnapshot {
                 TrayRequestItem {
                     request_id: "demo-req-6".into(),
                     time_label: "14:20:33".into(),
-                    target: "gpt-5.2-codex".into(),
-                    agent_label: "Codex".into(),
+                    target: "model-beta-coder".into(),
+                    agent_label: "Beta CLI".into(),
                     latency_label: "430 ms".into(),
                     status: 200,
                     is_error: false,
@@ -602,6 +634,7 @@ impl TraySnapshot {
                     tool_call_count: 0,
                 },
             ],
+            usage_available: true,
             skills_count: 5,
             last_synced_secs: Some(zenpie_x::now_unix_secs()),
         }
@@ -732,15 +765,7 @@ pub fn format_port_label(addr: &str) -> String {
 
 /// Normalize gateway listen address into a copyable `http://...` URL.
 pub fn format_endpoint_url(addr: &str) -> String {
-    let trimmed = addr.trim();
-    if trimmed.is_empty() {
-        return format!("http://127.0.0.1:{}", zenpie_api::DEFAULT_INFERENCE_PORT);
-    }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
-    } else {
-        format!("http://{trimmed}")
-    }
+    crate::federation::normalize_http_url(addr)
 }
 
 /// Format the native tray menu label for the local gateway status / toggle item.

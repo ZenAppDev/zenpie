@@ -6,6 +6,7 @@ mod navigation;
 mod preview_fixture;
 #[cfg(test)]
 mod tests;
+pub(in crate::ui) mod usage_state;
 
 pub(in crate::ui) use appearance::FontDownloadOutcome;
 use helpers::initial_install_info;
@@ -122,6 +123,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) log_tail_loading: bool,
     pub(in crate::ui) traces: Vec<TraceRow>,
     pub(in crate::ui) selected_trace_id: Option<String>,
+    pub(in crate::ui) usage: usage_state::LiveUsageState,
     pub(in crate::ui) network_config: NetworkConfigDto,
     pub(in crate::ui) network_config_seq: u64,
     pub(in crate::ui) network_test_result: Option<Result<NetworkTestResultDto, String>>,
@@ -458,6 +460,7 @@ impl ShellView {
             log_tail_loading: false,
             traces: vec![],
             selected_trace_id: None,
+            usage: usage_state::LiveUsageState::default(),
             network_config: NetworkConfigDto::default(),
             network_config_seq: 0,
             network_test_result: None,
@@ -800,6 +803,21 @@ impl ShellView {
             Update::Traces(traces) => {
                 live.traces = traces;
                 live.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
+            }
+            Update::InFlightSnapshot(items) => live.usage.set_inflight_snapshot(items),
+            Update::RequestPhaseEvent(ev) => live.usage.apply_phase_event(ev),
+            Update::UsageStatus(st) => live.usage.status = Some(st),
+            Update::UsageSummary(sum) => {
+                live.usage.summary = Some(sum);
+                live.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
+            }
+            Update::FlowMetrics(fm) => live.usage.flow_metrics = Some(fm),
+            Update::TraceDetail { request_id, result } => {
+                live.usage
+                    .apply_trace_detail(&request_id, result.map(|d| *d));
+            }
+            Update::TracePreview { request_id, result } => {
+                live.usage.apply_trace_preview(&request_id, result);
             }
             Update::ProviderQuotas(quotas) => {
                 live.provider_quotas = Some(quotas);

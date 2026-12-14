@@ -23,6 +23,11 @@ pub(super) enum HeaderAction {
         group_key: String,
         provider_id: String,
     },
+    SetPreferredProtocol {
+        plugin_id: String,
+        provider_id: String,
+        protocol: Option<String>,
+    },
     EditCustom {
         plugin_id: String,
         instance: ProviderStdInstance,
@@ -126,6 +131,73 @@ pub(super) fn render_provider_header(
                         });
                     }
                 });
+
+            // Row 1b (multi-protocol variants only): Explicit upstream wire protocol override
+            if let Some(var) = active_var {
+                let choices = selectable_provider_protocols(&var.cap.protocols);
+                if choices.len() >= 2 {
+                    let current_proto = var
+                        .cap
+                        .preferred_protocol
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+                        .map(normalize_selectable_protocol);
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(6.0)
+                        .children(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_secondary, "使用协议：");
+                            let mut render_proto_pill =
+                                |ui: &mut Ui<'_>,
+                                 title: &str,
+                                 value: Option<&str>,
+                                 active: bool| {
+                                    let (_, resp) = ui
+                                        .row()
+                                        .h(24.0)
+                                        .px(9.0)
+                                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                                        .bg(c(if active {
+                                            p.primary_container
+                                        } else {
+                                            p.surface_container
+                                        }))
+                                        .border(1.0, c(if active { p.accent } else { p.hairline }))
+                                        .when(!active, |r| r.hover(|h| h.bg(hover_bg)))
+                                        .items_center()
+                                        .children_with_response(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                if active {
+                                                    p.accent_text
+                                                } else {
+                                                    p.text_primary
+                                                },
+                                                title,
+                                            )
+                                            .font_weight(weight(if active { 600 } else { 500 }));
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() && !active {
+                                        action = Some(HeaderAction::SetPreferredProtocol {
+                                            plugin_id: var.cap.plugin_id.clone(),
+                                            provider_id: var.cap.provider_id.clone(),
+                                            protocol: value.map(str::to_string),
+                                        });
+                                    }
+                                };
+                            render_proto_pill(ui, "自动匹配", None, current_proto.is_none());
+                            for (wire, title) in &choices {
+                                let active = current_proto == Some(*wire);
+                                render_proto_pill(ui, title, Some(wire), active);
+                            }
+                        });
+                }
+            }
 
             // Row 2 (multi-variant brands only): Unified plan/region selector shared by all 3 tabs
             if group.variants.len() > 1 {
@@ -232,4 +304,30 @@ pub(super) fn render_provider_header(
         });
 
     action
+}
+
+fn normalize_selectable_protocol(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai_responses" | "responses" => "openai_responses",
+        "anthropic" | "anthropic_messages" => "anthropic",
+        "gemini" | "google" => "gemini",
+        _ => "openai",
+    }
+}
+
+fn selectable_provider_protocols(protocols: &[String]) -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+    for raw in protocols {
+        let item = match raw.trim().to_ascii_lowercase().as_str() {
+            "openai" | "openai_chat" | "chat_completions" => ("openai", "OpenAI Chat"),
+            "openai_responses" | "responses" => ("openai_responses", "OpenAI Responses"),
+            "anthropic" | "anthropic_messages" => ("anthropic", "Anthropic Messages"),
+            "gemini" | "google" => ("gemini", "Gemini"),
+            _ => continue,
+        };
+        if !out.iter().any(|(k, _)| *k == item.0) {
+            out.push(item);
+        }
+    }
+    out
 }

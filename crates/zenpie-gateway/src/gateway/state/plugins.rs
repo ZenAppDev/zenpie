@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 use zenpie_api::{PluginInfo, PluginState, PluginUi, SlotInfo};
+use zenpie_host::discovery::{InstallState, has_rollback_snapshot};
 use zenpie_host::{
     Candidate, GateOutcome, NavSlot, PluginKind, ScanIndex, Slot, digest_dir, digest_dir_cached,
     gate, read_plugin_icon_svg, scan_root,
@@ -37,8 +38,9 @@ impl Shared {
             if local_only {
                 continue;
             }
-            let source = crate::gateway::discovery::installed_source(&self.dirs, &dir.manifest.id)
-                .unwrap_or_else(|| dir.manifest.repository.clone());
+            let install_state = InstallState::load(&self.dirs.data, &dir.manifest.id);
+            let pinned = install_state.as_ref().is_some_and(|st| st.pinned);
+            let can_rollback = has_rollback_snapshot(&self.dirs.plugins(), &dir.manifest.id);
             let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
             // L1 扫描快检：文件未变直接命中缓存；任一元信息变动立即全量重算
             match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
@@ -46,6 +48,18 @@ impl Shared {
                     if !hit {
                         scan_index_dirty = true;
                     }
+                    // 当 `plugin-state/<id>.json` 缺失（如同步或迁移）但信任账本已信任相同 sha256 时，
+                    // 复用已信任来源，避免误报 `PendingConfirmation(SourceChanged)`。
+                    let source = install_state
+                        .as_ref()
+                        .map(InstallState::source_label)
+                        .or_else(|| {
+                            lock(&self.ledger)
+                                .get(&dir.manifest.id)
+                                .filter(|trusted| trusted.sha256 == sha256)
+                                .map(|trusted| trusted.source.clone())
+                        })
+                        .unwrap_or_else(|| dir.manifest.repository.clone());
                     let c = Candidate {
                         manifest: dir.manifest.clone(),
                         sha256,
@@ -60,11 +74,17 @@ impl Shared {
                             dir: dir.path.clone(),
                             state: PluginState::Inactive,
                             icon_svg,
+                            pinned,
+                            can_rollback,
                         },
                     );
                     candidates.push(c);
                 }
                 Err(e) => {
+                    let source = install_state
+                        .as_ref()
+                        .map(InstallState::source_label)
+                        .unwrap_or_else(|| dir.manifest.repository.clone());
                     records.insert(
                         dir.manifest.id.clone(),
                         PluginRecord {
@@ -76,6 +96,8 @@ impl Shared {
                                 reason: e.to_string(),
                             },
                             icon_svg,
+                            pinned,
+                            can_rollback,
                         },
                     );
                 }
@@ -95,8 +117,13 @@ impl Shared {
             if local_only {
                 continue;
             }
-            let source = crate::gateway::discovery::installed_source(&self.dirs, &dir.manifest.id)
+            let install_state = InstallState::load(&self.dirs.data, &dir.manifest.id);
+            let source = install_state
+                .as_ref()
+                .map(InstallState::source_label)
                 .unwrap_or_else(|| dir.manifest.repository.clone());
+            let pinned = install_state.as_ref().is_some_and(|st| st.pinned);
+            let can_rollback = has_rollback_snapshot(&self.dirs.plugins(), &dir.manifest.id);
             let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
             records.insert(
                 dir.manifest.id.clone(),
@@ -109,6 +136,8 @@ impl Shared {
                         reason: err.to_string(),
                     },
                     icon_svg,
+                    pinned,
+                    can_rollback,
                 },
             );
         }
@@ -346,6 +375,8 @@ impl Shared {
                         .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
                         .unwrap_or(Value::Null),
                     icon_svg: rec.icon_svg.clone(),
+                    pinned: rec.pinned,
+                    can_rollback: rec.can_rollback,
                 }
             })
             .collect()
@@ -408,11 +439,15 @@ impl Shared {
                 Ok(())
             },
         )?;
+        if enabled {
+            let _ = self.guard.release(id);
+        }
         self.refresh_plugins().await
     }
 
     /// 强制热重载（同一摘要也重建新一代）。
     pub async fn reload_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
+        let _ = self.guard.release(id);
         let (dir, candidate) = {
             let plugins = lock(&self.plugins);
             let rec = plugins
@@ -461,7 +496,6 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::gateway::trace::TraceBuilder;
     use zenpie_core::config::GatewayConfig;
     use zenpie_core::crypto::MasterKey;
     use zenpie_host::HostPolicy;
@@ -508,9 +542,7 @@ mod tests {
                 .logs
                 .record_gateway("info", "burst", format!("line {i}"));
         }
-        let mut tb = TraceBuilder::new(shared.instance_id(), "inference");
-        tb.trace.request_id = "req_sse_1".into();
-        shared.traces.push(tb.finish(200, None));
+        shared.notify_monitor("trace");
 
         let trailing = tokio::time::timeout(std::time::Duration::from_millis(600), rx.recv())
             .await
@@ -572,6 +604,8 @@ mod tests {
         let provider = ConfigSettings {
             config: Arc::clone(&config),
             bus: Arc::clone(&bus),
+            revision: None,
+            router_cache: arc_swap::ArcSwapOption::empty(),
         };
 
         // 1. 总线未激活该路由插件时，不注入路由字段；激活后立即合成 cfg.router + 私有键

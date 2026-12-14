@@ -657,9 +657,9 @@ fn usage_tab_switch_emits_cached_quota_event_and_tools_tab_shows_plain_labels() 
     assert_eq!(
         app.0.test_probes.mcp_rows,
         vec![
-            ("联网搜索与网页抓取".to_string(), "扩展工具".to_string()),
-            ("生图与生视频工具".to_string(), "扩展工具".to_string()),
-            ("Context7 文档检索".to_string(), "context7".to_string()),
+            ("联网搜索工具".to_string(), "扩展工具".to_string()),
+            ("多模态生成工具".to_string(), "扩展工具".to_string()),
+            ("文档检索服务".to_string(), "demo-docs".to_string()),
         ]
     );
     assert!(

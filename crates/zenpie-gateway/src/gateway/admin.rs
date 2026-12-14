@@ -20,17 +20,18 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::{ADMIN_HEADER, ApiError, ConfirmRequest, Status, paths};
-use zenpie_core::crypto::verify_secret;
+use zenpie_core::crypto::{hash_secret, verify_secret_hash};
 use zenpie_core::router::RouterConfig;
-use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::{CallError, unwrap_result};
 
 use self::config_routes::{
     add_zone_profile, clear_cache, flush_observer, get_grants, get_model_policy, get_network,
     get_pipeline, get_protocol, get_router, get_web_search_policy, list_log_files,
     list_zone_profiles, logs, put_grants, put_model_policy, put_network, put_pipeline,
-    put_protocol, put_router, put_web_search_policy, remove_zone_profile, requests, storage_stats,
-    tail_log_file, test_network, update_zone_profile,
+    put_protocol, put_router, put_web_search_policy, remove_zone_profile, requests,
+    requests_inflight, storage_stats, tail_log_file, test_network, update_zone_profile,
+    usage_clear, usage_flow_metrics, usage_list_traces, usage_status, usage_summary,
+    usage_trace_detail, usage_trace_preview,
 };
 pub(crate) use self::config_routes::{api_web_search_mode, router_status};
 pub(crate) use self::keys::{
@@ -42,7 +43,7 @@ use self::keys::{
     list_api_keys, remove_admin_key, remove_api_key, remove_pool_key, set_strategy,
     update_pool_key,
 };
-use self::providers::{list_providers, providers_quota};
+use self::providers::{list_providers, providers_quota, put_provider_protocol};
 pub(crate) use self::providers::{parse_provider_descriptors, redact_quota_message};
 pub(crate) use self::quota_cache::{ProviderQuotaCache, background_quota_refresh_loop};
 use super::{GatewayError, Shared, discovery};
@@ -88,7 +89,7 @@ pub(crate) type AdminResult<T> = Result<Json<T>, AdminError>;
 
 async fn admin_root() -> Json<Value> {
     Json(json!({
-        "service": "zenpied",
+        "service": "zenpie",
         "surface": "admin",
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
@@ -131,6 +132,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             put(set_strategy),
         )
         .route(paths::PROVIDERS, get(list_providers))
+        .route(paths::PROVIDER_PROTOCOL, put(put_provider_protocol))
         .route(paths::PROVIDERS_QUOTA, get(providers_quota))
         .route(
             "/api/v1/providers/{plugin}/{provider}/authorize",
@@ -150,6 +152,17 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::STORAGE, get(storage_stats))
         .route(paths::STORAGE_CLEAR_CACHE, post(clear_cache))
         .route(paths::REQUESTS, get(requests))
+        .route(paths::REQUESTS_INFLIGHT, get(requests_inflight))
+        .route(paths::USAGE_STATUS, get(usage_status))
+        .route(paths::USAGE_SUMMARY, get(usage_summary))
+        .route(paths::USAGE_TRACES, get(usage_list_traces))
+        .route("/api/v1/usage/traces/{id}", get(usage_trace_detail))
+        .route(
+            "/api/v1/usage/traces/{id}/preview",
+            get(usage_trace_preview),
+        )
+        .route(paths::USAGE_FLOW_METRICS, get(usage_flow_metrics))
+        .route(paths::USAGE_CLEAR, post(usage_clear))
         .route(paths::ROUTER_STATUS, get(router_status))
         .route(
             paths::ZONE_PROFILES,
@@ -193,13 +206,14 @@ async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Ne
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let ok = presented.is_some_and(|k| {
+        let actual_hash = hash_secret(&k);
         shared
             .config
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .admin_keys
             .iter()
-            .any(|r| verify_secret(&k, &r.sha256))
+            .any(|r| verify_secret_hash(&actual_hash, &r.sha256))
     });
     if ok {
         next.run(req).await
@@ -313,9 +327,20 @@ async fn ui_call(
     let plugin = s.loader.plugin(&id).await.map_err(|e| {
         AdminError::new(StatusCode::BAD_REQUEST, "plugin_unavailable", e.to_string())
     })?;
+    let scope = if s.loader.has_slot(&id, zenpie_host::Slot::Provider) {
+        zenpie_x::proxy::ProxyScope::Inference {
+            agent_id: None,
+            plugin_id: &id,
+            provider_id: None,
+        }
+    } else {
+        zenpie_x::proxy::ProxyScope::McpAndTools {
+            plugin_id: Some(&id),
+        }
+    };
     let out = plugin
         .call(
-            &CallContext::host().with_budget(Duration::from_secs(15)),
+            &s.call_ctx_for_scope(Duration::from_secs(15), scope),
             "ui-decl",
             &method,
             serde_json::to_vec(&args).unwrap_or_default(),

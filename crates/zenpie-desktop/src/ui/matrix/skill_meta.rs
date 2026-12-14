@@ -2,8 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex};
-use std::time::SystemTime;
+use std::sync::{LazyLock, RwLock};
 
 use zenpie_decl::LoadMode;
 
@@ -19,7 +18,7 @@ pub(super) fn friendly_tool_label(raw: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SkillOriginKind {
     Remote {
-        from_skills_sh: bool,
+        source_label: Option<String>,
         repository: String,
         commit_sha: String,
     },
@@ -38,16 +37,13 @@ impl SkillOriginMeta {
         matches!(self.origin, SkillOriginKind::Remote { .. })
     }
 
-    pub(super) fn source_chip_label(&self) -> &'static str {
+    pub(super) fn source_chip_label(&self) -> &str {
         match &self.origin {
             SkillOriginKind::Remote {
-                from_skills_sh: true,
+                source_label: Some(label),
                 ..
-            } => "skills.sh",
-            SkillOriginKind::Remote {
-                from_skills_sh: false,
-                ..
-            } => "Git 锁定",
+            } if !label.trim().is_empty() => label.trim(),
+            SkillOriginKind::Remote { .. } => "Git 锁定",
             SkillOriginKind::Local => "本地",
         }
     }
@@ -81,15 +77,8 @@ fn format_skill_display_path(raw_path: Option<&str>, id: &str, is_remote: bool) 
     }
 }
 
-#[derive(Default)]
-struct SkillMetaCache {
-    lock_mtime: Option<SystemTime>,
-    settings_mtime: Option<SystemTime>,
-    entries: BTreeMap<String, SkillOriginMeta>,
-}
-
-static SKILL_META_CACHE: LazyLock<Mutex<SkillMetaCache>> =
-    LazyLock::new(|| Mutex::new(SkillMetaCache::default()));
+static SKILL_META_CACHE: LazyLock<RwLock<BTreeMap<String, SkillOriginMeta>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
 pub(super) fn parse_skills_metadata_from_json(
     lock_json: Option<&serde_json::Value>,
@@ -126,10 +115,12 @@ pub(super) fn parse_skills_metadata_from_json(
                 .to_string();
             let origin = if is_remote {
                 let src = item.get("source");
-                let from_skills_sh = src
-                    .and_then(|s| s.get("kind"))
+                let source_label = src
+                    .and_then(|s| s.get("source_label").or_else(|| s.get("label")))
                     .and_then(serde_json::Value::as_str)
-                    == Some("skills_sh");
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 let repository = src
                     .and_then(|s| s.get("repository"))
                     .and_then(serde_json::Value::as_str)
@@ -143,7 +134,7 @@ pub(super) fn parse_skills_metadata_from_json(
                     .unwrap_or_default()
                     .to_string();
                 SkillOriginKind::Remote {
-                    from_skills_sh,
+                    source_label,
                     repository,
                     commit_sha,
                 }
@@ -172,10 +163,12 @@ pub(super) fn parse_skills_metadata_from_json(
                 continue;
             }
             let raw_path = entry.get("path").and_then(serde_json::Value::as_str);
-            let from_skills_sh = entry
-                .get("from_skills_sh")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
+            let source_label = entry
+                .get("source_label")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             let repository = entry
                 .get("repository")
                 .and_then(serde_json::Value::as_str)
@@ -198,7 +191,7 @@ pub(super) fn parse_skills_metadata_from_json(
                 id.clone(),
                 SkillOriginMeta {
                     origin: SkillOriginKind::Remote {
-                        from_skills_sh,
+                        source_label,
                         repository,
                         commit_sha,
                     },
@@ -212,38 +205,28 @@ pub(super) fn parse_skills_metadata_from_json(
     out
 }
 
-fn read_file_mtime(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
+/// Hydrate the in-memory skill origin metadata table off the UI thread (background session worker).
+pub(crate) fn refresh_skill_meta_cache(data_dir: &Path, plugin_id: &str) {
+    let lock_json = std::fs::read(data_dir.join("skills-lock.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let settings_json = std::fs::read(data_dir.join("agent-settings.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let entries =
+        parse_skills_metadata_from_json(lock_json.as_ref(), settings_json.as_ref(), plugin_id);
+    let mut cache = SKILL_META_CACHE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *cache = entries;
 }
 
-pub(super) fn cached_skill_meta(plugin_id: &str, skill_id: &str) -> SkillOriginMeta {
-    if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
-        let lock_path = dirs.data.join("skills-lock.json");
-        let settings_path = dirs.data.join("agent-settings.json");
-        let lock_mt = read_file_mtime(&lock_path);
-        let settings_mt = read_file_mtime(&settings_path);
-
-        let mut cache = SKILL_META_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.lock_mtime != lock_mt || cache.settings_mtime != settings_mt {
-            let lock_json = std::fs::read(&lock_path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-            let settings_json = std::fs::read(&settings_path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-            cache.entries = parse_skills_metadata_from_json(
-                lock_json.as_ref(),
-                settings_json.as_ref(),
-                plugin_id,
-            );
-            cache.lock_mtime = lock_mt;
-            cache.settings_mtime = settings_mt;
-        }
-        if let Some(found) = cache.entries.get(skill_id) {
-            return found.clone();
-        }
+/// Pure memory lookup for render frames (zero disk I/O on UI thread).
+pub(super) fn cached_skill_meta(_plugin_id: &str, skill_id: &str) -> SkillOriginMeta {
+    if let Ok(cache) = SKILL_META_CACHE.read()
+        && let Some(found) = cache.get(skill_id)
+    {
+        return found.clone();
     }
 
     SkillOriginMeta {
@@ -251,15 +234,6 @@ pub(super) fn cached_skill_meta(plugin_id: &str, skill_id: &str) -> SkillOriginM
         display_path: format_skill_display_path(None, skill_id, false),
         summary: String::new(),
     }
-}
-
-pub(super) fn invalidate_skill_meta_cache() {
-    let mut cache = SKILL_META_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.lock_mtime = None;
-    cache.settings_mtime = None;
-    cache.entries.clear();
 }
 
 pub(super) fn load_mode_short_label(mode: LoadMode) -> &'static str {
@@ -294,7 +268,7 @@ mod tests {
                 "rust-best-practices": {
                     "plugin": "skills-hub",
                     "path": "skills/rust-best-practices",
-                    "from_skills_sh": true,
+                    "source_label": "社区目录",
                     "repository": "https://github.com/apollographql/skills",
                     "commit_sha": "abcdef1234567890",
                     "summary": "Rust 代码与异步实践"
@@ -309,7 +283,7 @@ mod tests {
 
         let remote = parsed.get("rust-best-practices").expect("remote skill");
         assert!(remote.is_remote());
-        assert_eq!(remote.source_chip_label(), "skills.sh");
+        assert_eq!(remote.source_chip_label(), "社区目录");
         assert_eq!(remote.commit_short().as_deref(), Some("abcdef1"));
     }
 }

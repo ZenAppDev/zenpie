@@ -359,10 +359,10 @@ impl ProviderModelItem {
         }
         for api in self.supported_apis.iter().chain(self.protocols.iter()) {
             match api.trim().to_ascii_lowercase().as_str() {
-                "images" | "image" | "images/generations" | "/v1/images/generations" => {
+                "images" | "image" => {
                     push("image");
                 }
-                "videos" | "video" | "/v1/videos" => {
+                "videos" | "video" => {
                     push("video");
                 }
                 _ => {}
@@ -471,6 +471,9 @@ pub struct ProviderModelsEntry {
     /// 当前已启用的模型数量。
     #[serde(default)]
     pub enabled_count: usize,
+    /// 用户为该供应商配置的优先上游协议（省略表示自动原生优先）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_protocol: Option<String>,
 }
 
 impl Default for ProviderModelsEntry {
@@ -491,6 +494,7 @@ impl Default for ProviderModelsEntry {
             removed: Vec::new(),
             selection_mode: default_selection_mode_all(),
             enabled_count: 0,
+            preferred_protocol: None,
         }
     }
 }

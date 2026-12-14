@@ -435,13 +435,15 @@ async fn e2e_loader_007_provider_private_network_requires_transport() {
     assert!(http.recorded().is_empty(), "不得退回默认客户端");
 }
 
-/// E2E-LOADER-009: 运行期越权拦截——未授权域名、私有 IP、未开启 storage、非法存储键、
-/// 未声明的总线槽位均被宿主拒绝，且不产生任何外部副作用。
+/// E2E-LOADER-009: 运行期越权拦截——未授权域名、非法协议、云元数据/链路本地/0.0.0.0、未开启 storage、
+/// 非法存储键、未声明的总线槽位均被宿主拒绝，且不产生任何外部副作用；白名单内的 HTTP 与内网地址正常放行。
 #[tokio::test]
 async fn e2e_loader_009_runtime_capability_enforcement() {
     let rt = runtime();
     let http = FakeHttp::new();
     http.respond_always("https://api.allowed.dev/ok", FakeResponse::ok("hello"));
+    http.respond_always("http://api.allowed.dev/ok", FakeResponse::ok("plain-ok"));
+    http.respond_always("http://10.0.0.8/admin", FakeResponse::ok("lan-ok"));
     let plugins_dir = tempfile::tempdir().expect("tempdir");
     let bus = Arc::new(SlotBus::new());
     let services = HostServices {
@@ -452,7 +454,13 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
     };
     let locked = load(
         &rt,
-        &observer("fixture-locked").allow_hosts(&["api.allowed.dev", "10.0.0.8"]),
+        &observer("fixture-locked").allow_hosts(&[
+            "api.allowed.dev",
+            "10.0.0.8",
+            "169.254.169.254",
+            "0.0.0.0",
+            "fe80::1",
+        ]),
         GuestVariant::Gateway,
         services.clone(),
     );
@@ -461,20 +469,29 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
         |url: &str| json!({"req": {"method": "GET", "url": url, "headers": [], "body": null}});
     let ok = event(&locked, "http", get("https://api.allowed.dev/ok"))
         .await
-        .expect("allowed");
+        .expect("allowed https");
     assert_eq!(ok, json!({"status": 200, "body": "hello"}));
+    let ok_http = event(&locked, "http", get("http://api.allowed.dev/ok"))
+        .await
+        .expect("allowed http");
+    assert_eq!(ok_http, json!({"status": 200, "body": "plain-ok"}));
+    let ok_lan = event(&locked, "http", get("http://10.0.0.8/admin"))
+        .await
+        .expect("allowed lan");
+    assert_eq!(ok_lan, json!({"status": 200, "body": "lan-ok"}));
 
     for (url, code) in [
         (
             "https://evil.example.com/steal",
             ErrorCode::CapabilityDenied,
         ),
-        ("http://api.allowed.dev/ok", ErrorCode::CapabilityDenied),
-        ("https://10.0.0.8/admin", ErrorCode::CapabilityDenied),
+        ("ftp://api.allowed.dev/ok", ErrorCode::CapabilityDenied),
         (
             "https://169.254.169.254/latest/meta-data",
             ErrorCode::CapabilityDenied,
         ),
+        ("http://0.0.0.0/admin", ErrorCode::CapabilityDenied),
+        ("http://[fe80::1]/admin", ErrorCode::CapabilityDenied),
     ] {
         let err = event(&locked, "http", get(url)).await.expect_err(url);
         assert_eq!(err.code, code, "{url}: {err}");
@@ -486,7 +503,7 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
         .await
         .expect_err("Host 头必须被拒");
     assert_eq!(err.code, ErrorCode::InvalidInput, "{err}");
-    assert_eq!(http.recorded().len(), 1, "被拒绝的请求不得到达上游");
+    assert_eq!(http.recorded().len(), 3, "被拒绝的请求不得到达上游");
 
     // storage 未开启
     let err = event(

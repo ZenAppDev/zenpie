@@ -98,15 +98,20 @@ impl Default for PeerRuntime {
     }
 }
 
-/// 节点运行态集合（按 `peer_id` 索引）。
+/// 节点运行态集合（按 `peer_id` 索引），同时缓存每节点的长连接 `reqwest::Client`。
 #[derive(Debug, Default)]
 pub(crate) struct PeerManager {
     states: Mutex<BTreeMap<String, PeerRuntime>>,
+    clients: Mutex<BTreeMap<String, Arc<reqwest::Client>>>,
 }
 
 impl PeerManager {
     fn lock_states(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, PeerRuntime>> {
         self.states.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_clients(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<reqwest::Client>>> {
+        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 读取某个 Peer 的运行态快照。
@@ -119,9 +124,39 @@ impl PeerManager {
         self.lock_states().insert(id.to_string(), rt);
     }
 
-    /// 移除已解绑的 Peer 运行态。
+    /// 移除已解绑的 Peer 运行态及其 HTTP 连接池缓存。
     pub(crate) fn remove(&self, id: &str) {
         self.lock_states().remove(id);
+        self.lock_clients().remove(id);
+    }
+
+    /// 获取或按需构建指定 Peer 的缓存 `reqwest::Client`（复用 TLS 与 TCP 连接池）。
+    pub(crate) fn get_or_build_client(
+        &self,
+        dirs: &zenpie_x::dirs::Dirs,
+        global: &zenpie_core::config::NetSettings,
+        peer: &PeerRecord,
+    ) -> Result<Arc<reqwest::Client>, GatewayError> {
+        if let Some(cached) = self.lock_clients().get(&peer.id).cloned() {
+            return Ok(cached);
+        }
+        let built = Arc::new(build_peer_http(dirs, global, peer)?);
+        let mut clients = self.lock_clients();
+        Ok(Arc::clone(
+            clients
+                .entry(peer.id.clone())
+                .or_insert_with(|| Arc::clone(&built)),
+        ))
+    }
+
+    /// 失效单个 Peer 的缓存客户端（修改 Peer 代理/证书/地址时调用）。
+    pub(crate) fn invalidate_client(&self, id: &str) {
+        self.lock_clients().remove(id);
+    }
+
+    /// 清空全部 Peer 客户端缓存（全局网络代理配置热更新时调用）。
+    pub(crate) fn clear_http_clients(&self) {
+        self.lock_clients().clear();
     }
 
     /// 标记一次业务调用的结果（实时驱动健康态迁移）。
@@ -445,6 +480,7 @@ impl Shared {
             updated_record = Some(rec.clone());
             Ok(())
         })?;
+        self.peers.invalidate_client(id);
         let rec =
             updated_record.ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {id}")))?;
         if rec.enabled {
@@ -484,7 +520,9 @@ impl Shared {
             self.peers.set_runtime(id, rt.clone());
             return Ok(to_peer_info(&rec, &rt));
         }
-        let client = build_peer_http(&self.dirs, &self.config().net, &rec)?;
+        let client = self
+            .peers
+            .get_or_build_client(&self.dirs, &self.config().net, &rec)?;
         let prev = self.peers.runtime(id);
         let mut next = prev.clone();
         match fetch_peer_catalog(self.instance_id(), &client, &rec.inference_url, &secret).await {

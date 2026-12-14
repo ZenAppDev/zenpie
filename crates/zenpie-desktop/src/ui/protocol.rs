@@ -34,15 +34,7 @@ pub(in crate::ui) fn normalize_protocol_id(raw: &str) -> String {
 
 /// Normalize an AI endpoint listen address into a clean `http(s)://host:port` base URL.
 pub(in crate::ui) fn normalize_gateway_base_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "http://127.0.0.1:3625".into();
-    }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.trim_end_matches('/').to_string()
-    } else {
-        format!("http://{}", trimmed.trim_end_matches('/'))
-    }
+    crate::federation::normalize_http_url(raw)
 }
 
 /// Single protocol catalog item returned by `Slot::Protocol` `protocol-catalog` action.
@@ -178,19 +170,19 @@ pub(in crate::ui) fn protocol_spec(
             .iter()
             .find(|p| p.id == id || normalize_protocol_id(&p.id) == id)
     }) {
-        let label = if let Some(canon) = canonical {
+        let label = if !item.label.trim().is_empty() {
+            item.label.trim().to_string()
+        } else if let Some(canon) = canonical {
             canon.to_string()
-        } else if item.label.trim().is_empty() {
+        } else {
             default_protocol_display_label(&id)
-        } else {
-            item.label.clone()
         };
-        let short_label = if let Some(canon) = canonical {
+        let short_label = if !item.short_label.trim().is_empty() {
+            item.short_label.trim().to_string()
+        } else if let Some(canon) = canonical {
             canon.to_string()
-        } else if item.short_label.trim().is_empty() {
-            label.clone()
         } else {
-            item.short_label.clone()
+            label.clone()
         };
         let endpoint_path = item
             .endpoint_path
@@ -226,7 +218,13 @@ pub(in crate::ui) fn protocol_spec(
             .iter()
             .find(|e| e.id == id || normalize_protocol_id(&e.id) == id)
     }) {
-        let label = default_protocol_display_label(&id);
+        let label = ep
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| default_protocol_display_label(&id));
         let path = (!ep.path.trim().is_empty()).then(|| ep.path.clone());
         let method = if ep.method.trim().is_empty() {
             "POST"
@@ -725,6 +723,7 @@ mod tests {
             pairs,
             supports_strict: true,
             endpoints: Vec::new(),
+            ..ProtocolCapabilities::default()
         }
     }
 
@@ -758,8 +757,8 @@ mod tests {
         let cat = sample_protocol_catalog();
         assert_eq!(normalize_protocol_id("openai"), "openai_chat");
         assert_eq!(normalize_protocol_id("responses"), "openai_responses");
-        assert_eq!(normalize_protocol_id("Claude"), "anthropic");
-        assert_eq!(normalize_protocol_id("google"), "gemini");
+        assert_eq!(normalize_protocol_id("anthropic_messages"), "anthropic");
+        assert_eq!(normalize_protocol_id("gemini"), "gemini");
         assert_eq!(
             build_gateway_endpoint_url("127.0.0.1:3625", "openai", Some(&cat), None).as_deref(),
             Some("http://127.0.0.1:3625/v1/chat/completions")
@@ -854,6 +853,6 @@ mod tests {
             None,
         );
         assert!(summary.contains("OpenAI Chat"));
-        assert!(summary.contains("Anthropic Messages"));
+        assert!(summary.contains("Claude"));
     }
 }

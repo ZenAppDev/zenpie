@@ -100,7 +100,12 @@ impl ShellView {
 
         let is_local = live.active_workspace.is_local();
         let workspace = live.active_workspace.clone();
-        let rules = live.global_rules.clone();
+        let rules_exists = live.global_rules.exists;
+        let path_display = if live.global_rules.path.as_os_str().is_empty() {
+            "~/.zenpie/config/AGENTS.md".to_string()
+        } else {
+            live.global_rules.path.display().to_string()
+        };
         let sync_enabled = live
             .sync
             .as_ref()
@@ -116,15 +121,10 @@ impl ShellView {
             GlobalRulesPageState::default,
             std::mem::take,
         );
-        state.sync_from_live(&workspace, &rules.content);
+        state.sync_from_live(&workspace, &live.global_rules.content);
 
-        let path_display = if rules.path.as_os_str().is_empty() {
-            "~/.zenpie/config/AGENTS.md".to_string()
-        } else {
-            rules.path.display().to_string()
-        };
-        let is_dirty = state.draft != rules.content;
-        let has_saved_content = rules.exists && !rules.content.trim().is_empty();
+        let is_dirty = state.draft != live.global_rules.content;
+        let has_saved_content = rules_exists && !live.global_rules.content.trim().is_empty();
         let draft_lines = if state.draft.is_empty() {
             0
         } else {
@@ -136,7 +136,7 @@ impl ShellView {
             (Status::Warn, "有未保存修改")
         } else if has_saved_content {
             (Status::Ok, "已保存")
-        } else if rules.exists {
+        } else if rules_exists {
             (Status::Idle, "空文件")
         } else {
             (Status::Idle, "尚未创建")
@@ -274,7 +274,7 @@ impl ShellView {
                                 if ui
                                     .button("保存规则")
                                     .primary()
-                                    .disabled(!is_dirty && rules.exists)
+                                    .disabled(!is_dirty && rules_exists)
                                     .clicked()
                                 {
                                     save_content = Some(state.draft.clone());
@@ -285,7 +285,9 @@ impl ShellView {
         });
 
         if reset_draft {
-            state.draft = rules.content.clone();
+            if let Some(live) = &self.live {
+                state.draft = live.global_rules.content.clone();
+            }
             state.just_saved = false;
         }
         if insert_template && !apply_template_to_draft(&mut state.draft) {

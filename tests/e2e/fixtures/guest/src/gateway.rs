@@ -127,6 +127,79 @@ fn handle_standard_observer_event(event_type: &str, payload: &Value) -> Option<V
             existing.push(b'\n');
             result(host::storage_write("events.ndjson", &existing).map(|()| Value::Null))
         }
+        "usage_recorder" => {
+            if !matches!(
+                event_type,
+                "request.completed" | "request.failed" | "mcp.tool_called"
+            ) {
+                return result(Ok(Value::Null));
+            }
+            let mut list: Vec<Value> = host::storage_read("usage_traces.json")
+                .ok()
+                .flatten()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let usage = payload.get("usage").unwrap_or(&Value::Null);
+            let surface = str_of(payload, "surface");
+            let kind = if event_type == "mcp.tool_called" || surface == "mcp" {
+                "mcp"
+            } else {
+                "inference"
+            };
+            let req_id = payload
+                .get("request_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let rec = json!({
+                "request_id": req_id,
+                "instance_id": payload.get("instance_id").and_then(Value::as_str).unwrap_or_default(),
+                "started_at_ms": payload.get("started_at_ms").and_then(Value::as_u64).unwrap_or(0),
+                "kind": kind,
+                "agent": payload.get("agent_id").or_else(|| payload.get("agent")),
+                "key_id": payload.get("key_id"),
+                "model": payload.get("model").or_else(|| payload.get("tool")),
+                "actual_model": payload.get("actual_model"),
+                "served_model": payload.get("served_model"),
+                "protocol": payload.get("inbound_protocol").or_else(|| payload.get("protocol")),
+                "status": payload.get("status").and_then(Value::as_u64).unwrap_or(if event_type == "request.failed" { 500 } else { 200 }),
+                "total_ms": payload.get("latency_ms").or_else(|| payload.get("total_ms")).and_then(Value::as_u64).unwrap_or(0),
+                "ttft_ms": payload.get("ttft_ms"),
+                "input_tokens": usage.get("input_tokens").or_else(|| payload.get("input_tokens")),
+                "output_tokens": usage.get("output_tokens").or_else(|| payload.get("output_tokens")),
+                "cache_read_tokens": usage.get("cache_read_tokens").or_else(|| payload.get("cache_read_tokens")),
+                "cache_write_tokens": usage.get("cache_write_tokens").or_else(|| payload.get("cache_write_tokens")),
+                "reasoning_effort": payload.get("reasoning_effort"),
+                "reasoning_tokens": usage.get("reasoning_tokens").or_else(|| payload.get("reasoning_tokens")),
+                "reasoning_observed": payload.get("reasoning_observed").and_then(Value::as_bool).unwrap_or(false),
+                "stop_reason": payload.get("stop_reason"),
+                "error_summary": payload.get("error_summary"),
+                "web_search_requests": payload.get("web_search_requests"),
+                "web_search_mode": payload.get("web_search_mode"),
+                "tools_offered": payload.get("tools_offered"),
+                "tool_calls": payload.get("tool_calls").cloned().unwrap_or_else(|| json!([])),
+                "hops": payload.get("hops").cloned().unwrap_or_else(|| json!([])),
+                "decision": payload.get("decision"),
+                "cross_zone_fallback": payload.get("cross_zone_fallback").and_then(Value::as_bool).unwrap_or(false),
+            });
+            if !req_id.is_empty() {
+                list.retain(|item| {
+                    item.get("request_id").and_then(Value::as_str) != Some(req_id.as_str())
+                });
+            }
+            list.push(rec);
+            if list.len() > 200 {
+                let drop_n = list.len() - 200;
+                list.drain(..drop_n);
+            }
+            result(
+                host::storage_write(
+                    "usage_traces.json",
+                    &serde_json::to_vec(&list).unwrap_or_default(),
+                )
+                .map(|()| Value::Null),
+            )
+        }
         "slow" => {
             let ms = cfg["ms"].as_u64().unwrap_or(500);
             host::sleep_ms(ms);
@@ -568,6 +641,43 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
     let action = str_of(call, "action");
     let base = str_of(call, "remote_url");
     match action {
+        "usage-recorder-info" => result(Ok(json!({
+            "capability": "usage-recorder",
+            "label": "E2E Usage Fixture",
+            "capture_prompt_preview": false,
+        }))),
+        "usage-list-traces" => {
+            let list: Vec<Value> = host::storage_read("usage_traces.json")
+                .ok()
+                .flatten()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let req_id = call
+                .get("request_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let limit = call
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            let items: Vec<Value> = list
+                .into_iter()
+                .rev()
+                .filter(|item| {
+                    req_id
+                        .is_none_or(|id| item.get("request_id").and_then(Value::as_str) == Some(id))
+                })
+                .take(limit)
+                .collect();
+            result(Ok(json!({
+                "total": items.len(),
+                "offset": 0,
+                "limit": limit,
+                "items": items,
+            })))
+        }
         "sync-backend-info" => result(Ok(json!({
             "capability": "remote-sync",
             "backend": "mock-http",
@@ -596,10 +706,8 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
             if let Ok(ref v) = res
                 && let Some(files) = v.get("files")
             {
-                let _ = host::storage_write(
-                    &cache_key,
-                    &serde_json::to_vec(files).unwrap_or_default(),
-                );
+                let _ =
+                    host::storage_write(&cache_key, &serde_json::to_vec(files).unwrap_or_default());
             }
             result(res)
         }
@@ -610,10 +718,8 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
                 && let Some(files) = call.get("files")
             {
                 let cache_key = format!("e2e_tree_{commit}");
-                let _ = host::storage_write(
-                    &cache_key,
-                    &serde_json::to_vec(files).unwrap_or_default(),
-                );
+                let _ =
+                    host::storage_write(&cache_key, &serde_json::to_vec(files).unwrap_or_default());
             }
             result(res)
         }

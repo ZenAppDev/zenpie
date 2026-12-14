@@ -1,12 +1,9 @@
 //! CPUI window `Options` builders for the main ZenPie desktop shell and system tray popups.
 
-use cpui::{Bitmap, Locale, Options, TextScale};
+use cpui::{Locale, Options, TextScale};
 use zenpie_desktop::prefs::{DesktopPrefs, WindowPrefs};
 use zenpie_desktop::tokens::{clamp_text_scale, size};
-use zenpie_desktop::ui::{build_font_set, cpui_appearance, theme_pair_for};
-
-const WINDOW_ICON_PNG: &[u8] =
-    include_bytes!("../../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
+use zenpie_desktop::ui::{brand_icon_light, build_font_set, cpui_appearance, theme_pair_for};
 
 /// Build CPUI [`Options`] for the main desktop window from saved [`DesktopPrefs`] and geometry.
 pub(super) fn build_main_window_options(
@@ -49,7 +46,7 @@ pub(super) fn build_main_window_options(
         opts = opts.centered();
     }
 
-    if let Ok(icon) = Bitmap::from_png(WINDOW_ICON_PNG) {
+    if let Some(icon) = brand_icon_light() {
         opts = opts.icon(icon);
     }
 

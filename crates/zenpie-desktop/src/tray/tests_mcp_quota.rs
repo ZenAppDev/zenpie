@@ -23,6 +23,7 @@ fn sample_server(id: &str, label: &str, url: &str) -> McpServerInfo {
         auth_pool: None,
         auth_headers: Vec::new(),
         source: None,
+        canonical_slug: None,
     }
 }
 
@@ -41,6 +42,7 @@ fn sample_tool(plugin_id: &str, plugin_name: &str, name: &str) -> ReflectedToolI
         }),
         annotations: None,
         input_schema: Some(json!({"type": "object"})),
+        ..ReflectedToolInfo::default()
     }
 }
 
@@ -213,7 +215,7 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
         ],
         "items = {items:?}"
     );
-    assert_eq!(items[2].label, "联网搜索与网页抓取");
+    assert_eq!(items[2].label, "联网搜索");
     assert_eq!(items[2].display_tag(), "扩展工具");
     assert_eq!(items[2].url, "http://127.0.0.1:3625/mcp");
     assert_eq!(items[3].label, "生图与生视频工具");
@@ -283,4 +285,42 @@ async fn tray_worker_cached_quota_read_skips_fetch_within_60s_ttl() {
         "passive EnsureQuotasCached inside 60s TTL must be a cache hit without mutating store"
     );
     assert!(!store.snapshot().quotas_loading);
+}
+
+#[test]
+fn tray_inflight_phase_event_upserts_live_phases_and_removes_terminal() {
+    use zenpie_api::{InFlightRequest, RequestPhase};
+
+    let store = TrayStore::new(TraySnapshot::default());
+    let mut req = InFlightRequest {
+        request_id: "req-tray-1".into(),
+        kind: "inference".into(),
+        agent: Some("demo-alpha".into()),
+        provider: Some("demo-prov".into()),
+        model: Some("vendor/demo-model".into()),
+        phase: RequestPhase::Thinking,
+        ..InFlightRequest::default()
+    };
+
+    assert!(super::snapshot::apply_inflight_phase_event(
+        &store,
+        req.clone()
+    ));
+    let snap = store.snapshot();
+    assert_eq!(snap.in_flight.len(), 1);
+    assert_eq!(snap.in_flight[0].target, "demo-model");
+    assert_eq!(snap.in_flight[0].phase_label, "思考中");
+
+    req.phase = RequestPhase::ToolCalling;
+    req.active_tool = Some("read_file".into());
+    assert!(super::snapshot::apply_inflight_phase_event(
+        &store,
+        req.clone()
+    ));
+    let snap = store.snapshot();
+    assert_eq!(snap.in_flight[0].phase_label, "工具 · read_file");
+
+    req.phase = RequestPhase::Completed;
+    assert!(super::snapshot::apply_inflight_phase_event(&store, req));
+    assert!(store.snapshot().in_flight.is_empty());
 }

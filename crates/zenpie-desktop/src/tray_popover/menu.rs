@@ -1,5 +1,6 @@
 //! `248px` CPUI Material Design 3 Frosted Quick Menu for system tray right-click.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::{Key, Ui};
@@ -8,11 +9,11 @@ use cpui_icons::IconName;
 use crate::prefs::DesktopPrefs;
 use crate::tokens::{WindowBackdrop, clamp_text_scale};
 use crate::tray::{
-    POPUP_OUTSIDE_CLICK_GRACE, PopupDismissDecision, PopupDismissTracker, QUICK_MENU_MAX_HEIGHT,
-    QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent, TrayStore, TrayUpdatePhase,
-    compute_quick_menu_placement, configure_popup_hwnd_with_bounds, format_endpoint_url,
-    hide_popup_window, logical_rect_to_physical, sample_popup_focus, tray_gateway_menu_label,
-    tray_update_phase_label,
+    POPUP_OUTSIDE_CLICK_GRACE, PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher,
+    QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent, TrayStore,
+    TrayUpdatePhase, compute_quick_menu_placement, configure_popup_hwnd_with_bounds,
+    format_endpoint_url, hide_popup_window, logical_rect_to_physical, sample_popup_focus,
+    tray_gateway_menu_label, tray_update_phase_label,
 };
 use crate::ui::apply_window_backdrop;
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
@@ -45,6 +46,7 @@ pub struct TrayMenuView {
     popup_hwnd: isize,
     opened_at: Instant,
     dismiss_tracker: PopupDismissTracker,
+    focus_watcher: Option<PopupFocusWatcher>,
     applied_backdrop: Option<(WindowBackdrop, bool)>,
     on_event: PopoverEventCallback,
     on_dismiss: PopoverDismissCallback,
@@ -80,6 +82,7 @@ impl TrayMenuView {
             popup_hwnd: 0,
             opened_at: Instant::now(),
             dismiss_tracker: PopupDismissTracker::new(),
+            focus_watcher: None,
             applied_backdrop: None,
             on_event,
             on_dismiss,
@@ -116,6 +119,7 @@ impl TrayMenuView {
             return;
         }
         self.dismissed = true;
+        self.focus_watcher = None;
         hide_popup_window(self.popup_hwnd);
         (self.on_dismiss)();
         ui.close_window();
@@ -162,6 +166,13 @@ impl TrayMenuView {
                 if hwnd != 0 {
                     self.popup_hwnd = hwnd;
                 }
+                if self.focus_watcher.is_none() {
+                    self.focus_watcher = PopupFocusWatcher::start(
+                        self.popup_hwnd,
+                        self.opened_at,
+                        Arc::clone(&self.on_dismiss),
+                    );
+                }
             }
         }
 
@@ -185,7 +196,9 @@ impl TrayMenuView {
                 .evaluate(self.opened_at.elapsed(), sample)
             {
                 PopupDismissDecision::KeepOpen => {
-                    ui.request_repaint_after(Duration::from_millis(60));
+                    if self.focus_watcher.is_none() {
+                        ui.request_repaint_after(Duration::from_millis(60));
+                    }
                 }
                 PopupDismissDecision::DismissForegroundLost
                 | PopupDismissDecision::DismissOutsideClick => {

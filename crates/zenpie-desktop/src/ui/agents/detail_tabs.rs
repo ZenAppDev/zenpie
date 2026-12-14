@@ -583,12 +583,14 @@ pub(super) fn render_history_tab(
                         },
                     );
                 });
-                if row.plugin_id == "agent-zed" {
+                if let Some(delivery) = crate::agent_labels::auth_delivery_for(&row.plugin_id)
+                    && !delivery.notice.trim().is_empty()
+                {
                     label(
                         ui,
                         type_scale::SUB,
                         p.text_tertiary(),
-                        "API Key 保存在 .zenpie/data/desktop-agent-keys.json（0600 文件）。",
+                        delivery.notice.trim(),
                     );
                 }
             });

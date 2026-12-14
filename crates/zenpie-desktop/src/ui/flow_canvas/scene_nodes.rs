@@ -1,18 +1,19 @@
-//! Minimalist ZenPie Hub medallion, crisp pill-style Agent & Provider nodes with clear
-//! active-vs-10s-retained visual distinction, and calm standby ghost lanes via CPUI [`Painter`].
+//! Minimalist ZenPie Hub medallion, crisp pill-style Agent & Provider nodes with live
+//! `RequestPhase` semantic accents (Routing / Thinking / ToolCalling / Answering), and calm
+//! standby ghost lanes via CPUI [`Painter`].
 
 use std::f32::consts::FRAC_PI_2;
 
 use cpui::{Color, Painter};
 
 use super::engine::{
-    RippleKind, agent_state_from_flights, hub_charge_from_flights, provider_state_from_flights,
-    socket_flashes_from_flights,
+    NodeVisualState, RippleKind, agent_state_from_flights, hub_charge_from_flights,
+    provider_state_from_flights, socket_flashes_from_flights,
 };
 use super::paint::{
     CanvasAlign, CanvasLabelStyle, SignalPalette, paint_arc_stroke, paint_canvas_label,
-    paint_circle_stroke, paint_clamped_label, paint_disc, paint_radial_glow, paint_retention_bar,
-    paint_rounded_pill, paint_zenpie_symbol,
+    paint_circle_stroke, paint_clamped_label, paint_disc, paint_radial_glow, paint_rounded_pill,
+    paint_zenpie_symbol,
 };
 use super::scene::FlowSceneArgs;
 use super::{HoverTarget, Vec2};
@@ -48,7 +49,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
     // -------------------------------------------------- Centered ZenPie Hub Medallion
     let hub_hovered = matches!(scene.hovered, Some(HoverTarget::Hub));
     let (hub_out_charge, hub_ret_charge) = hub_charge_from_flights(flights, now_secs);
-    let any_transit = flights.iter().any(|f| f.is_in_transit(now_secs));
+    let any_transit = flights.iter().any(|f| f.is_active());
 
     for ripple in scene.ripples {
         if let Some(prog) = ripple.progress(now_secs) {
@@ -297,7 +298,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
         return;
     }
 
-    // -------------------------------------------------- Active / 10s-Retained Agent Pills (Left)
+    // -------------------------------------------------- Live Agent Pills (Left)
     let hovered_agent = match scene.hovered {
         Some(HoverTarget::Agent(k)) => Some(k.as_str()),
         _ => None,
@@ -313,33 +314,22 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
         };
         let is_hov = hovered_agent == Some(pos.key.as_str());
         let state = agent_state_from_flights(flights, &pos.key, now_secs);
-        let active_int = state.active_intensity;
-        let ret_int = state.return_intensity;
-        let error_int = state.error_intensity;
-        let is_ret_dom = ret_int >= active_int * 0.65 && ret_int > 0.08;
-        let (accent_halo, accent_line) = if error_int > active_int && error_int > 0.08 {
-            (signal.error_halo, signal.error_line)
-        } else if is_ret_dom {
-            (signal.return_halo, signal.return_line)
-        } else {
-            (signal.outbound_halo, signal.outbound_line)
-        };
+        let (accent_halo, accent_line) = resolve_node_accent(&state, &signal);
 
-        // Smooth fade factor during the final 3s of the 10-second retention window
-        let card_opacity = if state.is_in_transit || is_hov {
+        let card_opacity = if state.is_live || is_hov {
             1.0
-        } else if state.retention_remaining_secs.is_some() {
-            (0.32 + 0.68 * state.retained_opacity).clamp(0.0, 1.0)
+        } else if state.opacity > 0.0 {
+            state.opacity.clamp(0.0, 1.0)
         } else {
-            0.92
+            0.90
         };
 
-        let border_col = if state.is_in_transit {
+        let border_col = if state.is_live {
             accent_line.alpha(if dark { 0.85 } else { 0.78 })
         } else if is_hov {
             accent_line.alpha(0.65)
-        } else if state.retained_opacity > 0.05 {
-            accent_line.alpha((if dark { 0.45 } else { 0.40 }) * state.retained_opacity)
+        } else if state.opacity > 0.05 {
+            accent_line.alpha((if dark { 0.50 } else { 0.44 }) * state.opacity)
         } else {
             medallion_rim.alpha(medallion_rim.a * card_opacity)
         };
@@ -349,11 +339,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             pos.pill_bounds,
             10.0,
             pill_fill.alpha(pill_fill.a * card_opacity),
-            if state.is_in_transit || is_hov {
-                1.35
-            } else {
-                1.0
-            },
+            if state.is_live || is_hov { 1.35 } else { 1.0 },
             border_col,
             None,
         );
@@ -361,22 +347,22 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
         let (l, t, r, b) = pos.pill_bounds;
         let cy = (t + b) * 0.5;
         let dot_pt = Vec2::new(l + 13.0, cy);
-        if state.is_in_transit {
+        if state.is_live {
+            let glow_r = 7.5 + 2.5 * state.thinking_intensity;
             paint_radial_glow(
                 painter,
                 dot_pt,
-                7.5,
+                glow_r,
                 accent_halo.alpha(if dark { 0.38 } else { 0.25 }),
             );
             paint_disc(painter, dot_pt, 3.6, accent_line, 0.0, clear);
-        } else if state.retention_remaining_secs.is_some() {
-            // Distinct calm ring-dot for 10s-retained nodes (vs solid glowing dot for live transit)
+        } else if state.opacity > 0.05 {
             paint_disc(
                 painter,
                 dot_pt,
-                3.4,
-                accent_line.alpha(0.24 * card_opacity),
-                1.3,
+                3.3,
+                accent_line.alpha(0.45 * card_opacity),
+                1.1,
                 accent_line.alpha(0.85 * card_opacity),
             );
         } else {
@@ -390,31 +376,8 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             );
         }
 
-        // Optional right-side countdown badge during 10s retention
-        let mut right_reserve = 12.0;
-        if !state.is_in_transit
-            && let Some(rem) = state.retention_remaining_secs
-        {
-            let secs = rem.ceil().max(1.0) as u32;
-            let tag = format!("{secs}s");
-            let tag_w = paint_canvas_label(
-                painter,
-                Vec2::new(r - 11.0, cy),
-                &tag,
-                CanvasLabelStyle {
-                    mono: true,
-                    size_px: 10.0,
-                    weight: weight(500),
-                    color: muted_ink.alpha(0.82 * card_opacity),
-                    align: CanvasAlign::Right,
-                    tabular: true,
-                },
-            );
-            right_reserve = tag_w + 18.0;
-        }
-
         let text_x = l + 24.0;
-        let avail_w = (r - text_x - right_reserve).max(24.0);
+        let avail_w = (r - text_x - 12.0).max(24.0);
         paint_clamped_label(
             painter,
             Vec2::new(text_x, cy),
@@ -423,7 +386,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             CanvasLabelStyle {
                 mono: false,
                 size_px: 12.5,
-                weight: if state.is_in_transit || is_hov {
+                weight: if state.is_live || is_hov {
                     weight(600)
                 } else {
                     weight(500)
@@ -434,37 +397,14 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             },
         );
 
-        // Subtle 10s retention hairline bar along the bottom edge of retained pills
-        if !state.is_in_transit
-            && let Some(frac) = state.retention_fraction
-        {
-            paint_retention_bar(
-                painter,
-                pos.pill_bounds,
-                frac,
-                ink.alpha((if dark { 0.08 } else { 0.06 }) * card_opacity),
-                accent_line.alpha((if dark { 0.72 } else { 0.68 }) * card_opacity),
-            );
-        }
-
         // Right anchor port dot
-        if let Some(rprog) = state.return_pulse_progress {
-            paint_circle_stroke(
-                painter,
-                pos.port,
-                4.0 + 10.0 * rprog,
-                1.3,
-                signal.return_line.alpha(0.65 * (1.0 - rprog)),
-                None,
-            );
-        }
         paint_disc(
             painter,
             pos.port,
             3.2,
             pill_fill.alpha(card_opacity),
             1.2,
-            if state.is_in_transit || state.retained_opacity > 0.1 {
+            if state.is_live || state.opacity > 0.1 {
                 accent_line.alpha(0.85 * card_opacity)
             } else {
                 medallion_rim.alpha(card_opacity)
@@ -472,39 +412,29 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
         );
     }
 
-    // -------------------------------------------------- Active / 10s-Retained Provider Pills (Right)
+    // -------------------------------------------------- Live Provider Pills (Right)
     for (idx, pos) in layout.providers.iter().enumerate() {
         let Some(prov) = snapshot.providers.get(idx) else {
             continue;
         };
         let is_hov = hovered_provider == Some(pos.key.as_str());
         let state = provider_state_from_flights(flights, &pos.key, now_secs);
-        let active_int = state.active_intensity;
-        let ret_int = state.return_intensity;
-        let error_int = state.error_intensity;
-        let is_ret_dom = ret_int >= active_int * 0.60 && ret_int > 0.08;
-        let (accent_halo, accent_line) = if error_int > active_int && error_int > 0.08 {
-            (signal.error_halo, signal.error_line)
-        } else if is_ret_dom {
-            (signal.return_halo, signal.return_line)
-        } else {
-            (signal.outbound_halo, signal.outbound_line)
-        };
+        let (accent_halo, accent_line) = resolve_node_accent(&state, &signal);
 
-        let card_opacity = if state.is_in_transit || is_hov {
+        let card_opacity = if state.is_live || is_hov {
             1.0
-        } else if state.retention_remaining_secs.is_some() {
-            (0.32 + 0.68 * state.retained_opacity).clamp(0.0, 1.0)
+        } else if state.opacity > 0.0 {
+            state.opacity.clamp(0.0, 1.0)
         } else {
-            0.92
+            0.90
         };
 
-        let border_col = if state.is_in_transit {
+        let border_col = if state.is_live {
             accent_line.alpha(if dark { 0.85 } else { 0.78 })
         } else if is_hov {
             accent_line.alpha(0.65)
-        } else if state.retained_opacity > 0.05 {
-            accent_line.alpha((if dark { 0.45 } else { 0.40 }) * state.retained_opacity)
+        } else if state.opacity > 0.05 {
+            accent_line.alpha((if dark { 0.50 } else { 0.44 }) * state.opacity)
         } else {
             medallion_rim.alpha(medallion_rim.a * card_opacity)
         };
@@ -514,11 +444,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             pos.pill_bounds,
             10.0,
             pill_fill.alpha(pill_fill.a * card_opacity),
-            if state.is_in_transit || is_hov {
-                1.35
-            } else {
-                1.0
-            },
+            if state.is_live || is_hov { 1.35 } else { 1.0 },
             border_col,
             None,
         );
@@ -529,21 +455,22 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
         let title_y = if has_model { cy - 6.5 } else { cy };
 
         let dot_pt = Vec2::new(l + 14.0, title_y);
-        if state.is_in_transit {
+        if state.is_live {
+            let glow_r = 7.5 + 3.0 * state.thinking_intensity;
             paint_radial_glow(
                 painter,
                 dot_pt,
-                7.5,
-                accent_halo.alpha(if dark { 0.38 } else { 0.25 }),
+                glow_r,
+                accent_halo.alpha(if dark { 0.42 } else { 0.28 }),
             );
             paint_disc(painter, dot_pt, 3.6, accent_line, 0.0, clear);
-        } else if state.retention_remaining_secs.is_some() {
+        } else if state.opacity > 0.05 {
             paint_disc(
                 painter,
                 dot_pt,
-                3.4,
-                accent_line.alpha(0.24 * card_opacity),
-                1.3,
+                3.3,
+                accent_line.alpha(0.45 * card_opacity),
+                1.1,
                 accent_line.alpha(0.85 * card_opacity),
             );
         } else {
@@ -557,22 +484,18 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             );
         }
 
-        // Right-aligned key health ratio OR retention seconds
+        // Right-aligned live phase badge OR key health ratio
         let mut right_reserve = 10.0;
-        if !state.is_in_transit
-            && let Some(rem) = state.retention_remaining_secs
-        {
-            let secs = rem.ceil().max(1.0) as u32;
-            let tag = format!("{secs}s");
+        if let Some(badge) = state.phase_badge.as_deref() {
             let tw = paint_canvas_label(
                 painter,
                 Vec2::new(r - 10.0, title_y),
-                &tag,
+                badge,
                 CanvasLabelStyle {
                     mono: true,
-                    size_px: 10.0,
-                    weight: weight(500),
-                    color: muted_ink.alpha(0.82 * card_opacity),
+                    size_px: 9.5,
+                    weight: weight(600),
+                    color: accent_line.alpha(0.95 * card_opacity),
                     align: CanvasAlign::Right,
                     tabular: true,
                 },
@@ -584,7 +507,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
                 err_col
             } else if prov.healthy_keys < prov.total_keys {
                 c(p.warn)
-            } else if state.is_in_transit || is_hov {
+            } else if state.is_live || is_hov {
                 ok_col
             } else {
                 muted_ink
@@ -615,7 +538,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             CanvasLabelStyle {
                 mono: false,
                 size_px: 12.5,
-                weight: if state.is_in_transit || is_hov {
+                weight: if state.is_live || is_hov {
                     weight(600)
                 } else {
                     weight(500)
@@ -628,7 +551,7 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
 
         if has_model && let Some(model_name) = prov.latest_model.as_deref() {
             let sub_avail_w = (r - text_x - 10.0).max(24.0);
-            let model_col = if state.is_in_transit {
+            let model_col = if state.is_live {
                 accent_line.alpha(0.92)
             } else {
                 sub_ink.alpha(0.84 * card_opacity)
@@ -649,41 +572,35 @@ pub(super) fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Paint
             );
         }
 
-        if !state.is_in_transit
-            && let Some(frac) = state.retention_fraction
-        {
-            paint_retention_bar(
-                painter,
-                pos.pill_bounds,
-                frac,
-                ink.alpha((if dark { 0.08 } else { 0.06 }) * card_opacity),
-                accent_line.alpha((if dark { 0.72 } else { 0.68 }) * card_opacity),
-            );
-        }
-
         // Left anchor port dot
-        if let Some(prog) = state.pulse_progress {
-            paint_circle_stroke(
-                painter,
-                pos.port,
-                4.0 + 10.0 * prog,
-                1.3,
-                accent_line.alpha(0.65 * (1.0 - prog)),
-                None,
-            );
-        }
         paint_disc(
             painter,
             pos.port,
             3.2,
             pill_fill.alpha(card_opacity),
             1.2,
-            if state.is_in_transit || state.retained_opacity > 0.1 {
+            if state.is_live || state.opacity > 0.1 {
                 accent_line.alpha(0.85 * card_opacity)
             } else {
                 medallion_rim.alpha(card_opacity)
             },
         );
+    }
+}
+
+fn resolve_node_accent(state: &NodeVisualState, signal: &SignalPalette) -> (Color, Color) {
+    if state.error_intensity > 0.08 {
+        (signal.error_halo, signal.error_line)
+    } else if state.thinking_intensity > 0.08 {
+        (signal.thinking_halo, signal.thinking_line)
+    } else if state.tool_intensity > 0.08 {
+        (signal.tool_halo, signal.tool_line)
+    } else if state.return_intensity >= state.active_intensity * 0.65
+        && state.return_intensity > 0.08
+    {
+        (signal.return_halo, signal.return_line)
+    } else {
+        (signal.outbound_halo, signal.outbound_line)
     }
 }
 

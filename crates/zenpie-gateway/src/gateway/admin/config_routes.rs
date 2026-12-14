@@ -9,9 +9,10 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
-    LogFileInfo, LogTailResponse, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
-    NetworkTestResultDto, NetworkZone, ObserverFlushResult, PipelineConfig, PipelineStatus,
-    ProtocolConfig, ProtocolStatus, RequestTrace, RouterCandidateDto, RouterConfigDto,
+    InFlightRequest, LogFileInfo, LogTailResponse, ModelPolicyDto, NetworkConfigDto,
+    NetworkScopeRoutesDto, NetworkTestRequest, NetworkTestResultDto, NetworkZone,
+    ObserverFlushResult, PipelineConfig, PipelineStatus, ProtocolConfig, ProtocolStatus,
+    ProxyProfileDto, ProxyTargetDto, RequestTrace, RouterCandidateDto, RouterConfigDto,
     RouterRouteDto, RouterStatus, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_core::config::{
@@ -113,6 +114,24 @@ fn parse_proxy_mode(raw: &str) -> Result<zenpie_x::proxy::ProxyMode, AdminError>
     }
 }
 
+fn proxy_target_to_dto(target: &zenpie_x::proxy::ProxyTarget) -> ProxyTargetDto {
+    match target {
+        zenpie_x::proxy::ProxyTarget::Inherit => ProxyTargetDto::Inherit,
+        zenpie_x::proxy::ProxyTarget::Direct => ProxyTargetDto::Direct,
+        zenpie_x::proxy::ProxyTarget::System => ProxyTargetDto::System,
+        zenpie_x::proxy::ProxyTarget::Profile(id) => ProxyTargetDto::Profile(id.clone()),
+    }
+}
+
+fn proxy_target_from_dto(target: &ProxyTargetDto) -> zenpie_x::proxy::ProxyTarget {
+    match target {
+        ProxyTargetDto::Inherit => zenpie_x::proxy::ProxyTarget::Inherit,
+        ProxyTargetDto::Direct => zenpie_x::proxy::ProxyTarget::Direct,
+        ProxyTargetDto::System => zenpie_x::proxy::ProxyTarget::System,
+        ProxyTargetDto::Profile(id) => zenpie_x::proxy::ProxyTarget::Profile(id.clone()),
+    }
+}
+
 fn network_config_to_dto(
     cfg: &zenpie_x::proxy::NetworkConfig,
     fallback_proxy: Option<&str>,
@@ -127,6 +146,38 @@ fn network_config_to_dto(
         no_proxy: norm.no_proxy,
         effective_source: Some(resolved.source.clone()),
         effective_proxy: resolved.summary_redacted(),
+        default_target: proxy_target_to_dto(&norm.default_target),
+        proxies: norm
+            .proxies
+            .into_iter()
+            .map(|p| ProxyProfileDto {
+                id: p.id,
+                name: p.name,
+                url: p.url,
+                no_proxy: p.no_proxy,
+            })
+            .collect(),
+        scopes: NetworkScopeRoutesDto {
+            ota_update: proxy_target_to_dto(&norm.scopes.ota_update),
+            git_sync: proxy_target_to_dto(&norm.scopes.git_sync),
+            plugin_registry: proxy_target_to_dto(&norm.scopes.plugin_registry),
+            mcp_and_tools: proxy_target_to_dto(&norm.scopes.mcp_and_tools),
+        },
+        provider_routes: norm
+            .provider_routes
+            .iter()
+            .map(|(k, v)| (k.clone(), proxy_target_to_dto(v)))
+            .collect(),
+        agent_routes: norm
+            .agent_routes
+            .iter()
+            .map(|(k, v)| (k.clone(), proxy_target_to_dto(v)))
+            .collect(),
+        plugin_routes: norm
+            .plugin_routes
+            .iter()
+            .map(|(k, v)| (k.clone(), proxy_target_to_dto(v)))
+            .collect(),
     }
 }
 
@@ -140,6 +191,38 @@ fn network_config_from_dto(
         https_proxy: dto.https_proxy.clone(),
         all_proxy: dto.all_proxy.clone(),
         no_proxy: dto.no_proxy.clone(),
+        default_target: proxy_target_from_dto(&dto.default_target),
+        proxies: dto
+            .proxies
+            .iter()
+            .map(|p| zenpie_x::proxy::ProxyProfile {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                url: p.url.clone(),
+                no_proxy: p.no_proxy.clone(),
+            })
+            .collect(),
+        scopes: zenpie_x::proxy::NetworkScopeRoutes {
+            ota_update: proxy_target_from_dto(&dto.scopes.ota_update),
+            git_sync: proxy_target_from_dto(&dto.scopes.git_sync),
+            plugin_registry: proxy_target_from_dto(&dto.scopes.plugin_registry),
+            mcp_and_tools: proxy_target_from_dto(&dto.scopes.mcp_and_tools),
+        },
+        provider_routes: dto
+            .provider_routes
+            .iter()
+            .map(|(k, v)| (k.clone(), proxy_target_from_dto(v)))
+            .collect(),
+        agent_routes: dto
+            .agent_routes
+            .iter()
+            .map(|(k, v)| (k.clone(), proxy_target_from_dto(v)))
+            .collect(),
+        plugin_routes: dto
+            .plugin_routes
+            .iter()
+            .map(|(k, v)| (k.clone(), proxy_target_from_dto(v)))
+            .collect(),
     }
     .normalized();
     cfg.validate()
@@ -190,17 +273,34 @@ pub(super) async fn test_network(
             "测试地址必须以 http:// 或 https:// 开头",
         ));
     }
-    let has_explicit_custom =
-        req.config.is_some() && net_cfg.mode == zenpie_x::proxy::ProxyMode::Custom;
-    let fallback = (!has_explicit_custom)
-        .then(|| s.config().net.proxy)
-        .flatten();
-    let res = zenpie_x::proxy::test_proxy_connectivity_with_fallback(
-        &net_cfg,
-        fallback.as_deref(),
-        test_url,
-    )
-    .await
+    let res = if req.target.is_some()
+        || req
+            .proxy_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+    {
+        let target = req.target.as_ref().map(proxy_target_from_dto);
+        zenpie_x::proxy::test_proxy_target_connectivity(
+            &net_cfg,
+            target.as_ref(),
+            req.proxy_url.as_deref(),
+            test_url,
+        )
+        .await
+    } else {
+        let has_explicit_custom = req.config.is_some()
+            && (net_cfg.mode == zenpie_x::proxy::ProxyMode::Custom
+                || !net_cfg.default_target.is_inherit());
+        let fallback = (!has_explicit_custom)
+            .then(|| s.config().net.proxy)
+            .flatten();
+        zenpie_x::proxy::test_proxy_connectivity_with_fallback(
+            &net_cfg,
+            fallback.as_deref(),
+            test_url,
+        )
+        .await
+    }
     .map_err(|msg| AdminError::new(StatusCode::BAD_GATEWAY, "proxy_test_failed", msg))?;
     Ok(Json(NetworkTestResultDto {
         test_url: res.test_url,
@@ -287,13 +387,116 @@ pub(super) struct RequestsQuery {
     limit: Option<usize>,
 }
 
-/// `GET /api/v1/requests?request_id=&limit=`：本节点的请求追踪记录（最新在前，06-multi-instance-federation.md）。
+/// `GET /api/v1/requests?request_id=&limit=`：代理至活跃 `usage-recorder` 插件返回本节点请求追踪列表；
+/// 未启用插件时返回空列表（宿主零历史环形缓冲）。
 pub(super) async fn requests(
     State(s): State<Arc<Shared>>,
     Query(q): Query<RequestsQuery>,
 ) -> Json<Vec<RequestTrace>> {
     let rid = q.request_id.as_deref().filter(|r| !r.is_empty());
-    Json(s.traces.query(rid, q.limit.unwrap_or(100)))
+    Json(pipeline::usage_plugin::usage_list_request_traces(&s, rid, q.limit.unwrap_or(100)).await)
+}
+
+/// `GET /api/v1/requests/inflight`：返回当前瞬态在途请求列表（供实时流转图与托盘冷启动水合）。
+pub(super) async fn requests_inflight(State(s): State<Arc<Shared>>) -> Json<Vec<InFlightRequest>> {
+    Json(s.inflight.snapshot())
+}
+
+#[derive(Deserialize)]
+pub(super) struct UsageSummaryQuery {
+    #[serde(default)]
+    range: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct UsagePreviewQuery {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    item_name: Option<String>,
+    #[serde(default)]
+    tag: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct UsageFlowMetricsQuery {
+    #[serde(default)]
+    window_secs: Option<u64>,
+}
+
+/// `GET /api/v1/usage/status`：返回用量记录插件可用状态与能力清单。
+pub(super) async fn usage_status(State(s): State<Arc<Shared>>) -> Json<Value> {
+    Json(pipeline::usage_plugin::usage_status(&s).await)
+}
+
+/// `GET /api/v1/usage/summary`：按时间范围与维度返回聚合用量、费用与缓存命中率。
+pub(super) async fn usage_summary(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<UsageSummaryQuery>,
+) -> Json<Value> {
+    Json(
+        pipeline::usage_plugin::usage_summary(
+            &s,
+            q.range.as_deref(),
+            q.agent.as_deref(),
+            q.provider.as_deref(),
+            q.model.as_deref(),
+        )
+        .await,
+    )
+}
+
+/// `GET /api/v1/usage/traces`：分页筛选历史追踪列表。
+pub(super) async fn usage_list_traces(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<pipeline::usage_plugin::UsageTracesQuery>,
+) -> Json<Value> {
+    Json(pipeline::usage_plugin::usage_list_traces(&s, q).await)
+}
+
+/// `GET /api/v1/usage/traces/{id}`：获取单条请求的完整追踪与 8 分区 `context_breakdown`。
+pub(super) async fn usage_trace_detail(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    Json(pipeline::usage_plugin::usage_trace_detail(&s, &id).await)
+}
+
+/// `GET /api/v1/usage/traces/{id}/preview`：按需拉取内存易失脱敏提示词预览片段。
+pub(super) async fn usage_trace_preview(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+    Query(q): Query<UsagePreviewQuery>,
+) -> Json<Value> {
+    Json(
+        pipeline::usage_plugin::usage_trace_preview(
+            &s,
+            &id,
+            q.kind.as_deref(),
+            q.item_name.as_deref(),
+            q.tag.as_deref(),
+        )
+        .await,
+    )
+}
+
+/// `GET /api/v1/usage/flow-metrics`：获取实时流转图所需的近期窗口流量指标。
+pub(super) async fn usage_flow_metrics(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<UsageFlowMetricsQuery>,
+) -> Json<Value> {
+    Json(pipeline::usage_plugin::usage_flow_metrics(&s, q.window_secs).await)
+}
+
+/// `POST /api/v1/usage/clear`：清空用量记录插件中存储的历史汇总与追踪记录。
+pub(super) async fn usage_clear(State(s): State<Arc<Shared>>) -> Json<Value> {
+    Json(pipeline::usage_plugin::usage_clear(&s).await)
 }
 
 /// `GET /api/v1/router/status`：只读查询独占路由插件的动态决策延迟窗口、熔断状态与亲和统计。

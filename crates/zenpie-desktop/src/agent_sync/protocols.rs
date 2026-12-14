@@ -1,5 +1,5 @@
 //! Protocol alias normalization and pure non-chat passthrough (`embeddings` / `rerank` /
-//! `systemone` / `images` / `videos`) model detection so coding agents only receive chat-capable models.
+//! `images` / `videos` / custom non-chat) model detection so coding agents only receive chat-capable models.
 //! Canonical protocol constants and mappings are re-exported from [`zenpie_x::protocol`].
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +20,7 @@ pub use zenpie_x::protocol::{
 ///
 /// - 空列表（未携带协议元数据的旧自定义路由）返回 `false`（保留）；
 /// - 同时含对话协议与透传协议的多能力模型返回 `false`（保留）；
-/// - 仅含非对话协议（如 `["embeddings"]`、`["rerank"]`、`["systemone"]`、`["images"]`、`["videos"]`）
+/// - 仅含非对话协议（如 `["embeddings"]`、`["rerank"]`、`["images"]`、`["videos"]` 或自定义非对话协议）
 ///   返回 `true`（从编程 Agent 列表中剔除）。
 pub fn is_pure_passthrough_protocols<S: AsRef<str>>(protocols: &[S]) -> bool {
     let mut has_non_empty = false;

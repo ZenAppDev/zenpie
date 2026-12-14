@@ -390,7 +390,7 @@ impl DaemonCtl {
                                 running_version = %running,
                                 expected_version = %expected,
                                 bin = %opts.bin.display(),
-                                "local zenpied version mismatch detected; draining stale daemon and spawning updated binary"
+                                "local zenpie version mismatch detected; draining stale daemon and spawning updated binary"
                             );
                             drain_stale_daemon_for_upgrade(
                                 &endpoint,
@@ -409,7 +409,7 @@ impl DaemonCtl {
                             tracing::warn!(
                                 decision = ?other,
                                 bin = %opts.bin.display(),
-                                "attaching to running local zenpied without auto-restart"
+                                "attaching to running local zenpie without auto-restart"
                             );
                         }
                     }
@@ -430,7 +430,7 @@ impl DaemonCtl {
                             if !matches!(probe_ipc_state(&endpoint).await, IpcProbe::Ready(_)) {
                                 tracing::warn!(
                                     attempt = attempt + 1,
-                                    "attached zenpied exited mid-handshake; retrying startup: {err}"
+                                    "attached zenpie exited mid-handshake; retrying startup: {err}"
                                 );
                                 tokio::time::sleep(Duration::from_millis(150)).await;
                                 continue;
@@ -443,19 +443,19 @@ impl DaemonCtl {
                 IpcProbe::Starting => {
                     tracing::info!(
                         endpoint = %endpoint.display(),
-                        "local zenpied is already booting; waiting for ready state"
+                        "local zenpie is already booting; waiting for ready state"
                     );
                     match wait_for_starting_daemon(&endpoint, opts.ready_timeout).await {
                         StartingWait::Ready | StartingWait::Cleared => continue,
                         StartingWait::TimedOut => {
-                            return Err(DaemonError::NotReady("等待已有 zenpied 启动超时".into()));
+                            return Err(DaemonError::NotReady("等待已有 zenpie 启动超时".into()));
                         }
                     }
                 }
                 IpcProbe::Stopping | IpcProbe::Busy => {
                     tracing::info!(
                         endpoint = %endpoint.display(),
-                        "previous local zenpied is still draining; waiting for release before startup"
+                        "previous local zenpie is still draining; waiting for release before startup"
                     );
                     let wait_budget =
                         DEFAULT_STOP_TIMEOUT.min(opts.ready_timeout.max(Duration::from_secs(5)));
@@ -514,7 +514,7 @@ impl DaemonCtl {
                             {
                                 tracing::warn!(
                                     attempt = attempt + 1,
-                                    "zenpied exited early while another local instance was active/draining; retrying"
+                                    "zenpie exited early while another local instance was active/draining; retrying"
                                 );
                                 tokio::time::sleep(Duration::from_millis(150)).await;
                                 continue;
@@ -523,7 +523,7 @@ impl DaemonCtl {
                             {
                                 tracing::warn!(
                                     attempt = attempt + 1,
-                                    "zenpied hit transient port/instance conflict during startup; retrying"
+                                    "zenpie hit transient port/instance conflict during startup; retrying"
                                 );
                                 tokio::time::sleep(Duration::from_millis(400)).await;
                                 continue;
@@ -532,7 +532,7 @@ impl DaemonCtl {
                         }
                         SpawnOutcome::TimedOut(tail) => {
                             let msg = if tail.trim().is_empty() {
-                                "等待 zenpied 就绪超时".to_string()
+                                "等待 zenpie 就绪超时".to_string()
                             } else {
                                 tail
                             };
@@ -544,7 +544,7 @@ impl DaemonCtl {
         }
 
         Err(DaemonError::NotReady(
-            "多次重试后仍无法连接或启动本机 zenpied".into(),
+            "多次重试后仍无法连接或启动本机 zenpie".into(),
         ))
     }
 

@@ -9,8 +9,8 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 use zenpie_api::PoolStatus;
 use zenpie_decl::{ActionSpec, ConfigSchema, FieldKind, PluginUiDescribe, StatusView};
 
+use super::decl_action_form::DeclActionFormState;
 use super::decl_merge::{merge_schema_values, parse_and_normalize_hosts_text, parse_string_list};
-use super::modals::SecretKeyModalState;
 use crate::plugins::{
     InstalledPluginRow, PluginDrawerRequest, PluginDrawerResponse, PluginHost,
     PluginUpdateDiagnostic,
@@ -18,6 +18,7 @@ use crate::plugins::{
 use crate::session::Command;
 use crate::shell::PageId;
 use crate::tokens::Palette;
+use crate::ui::key_sheet::PoolKeyModalState;
 use crate::ui::models::RoutingSection;
 
 pub(super) const DETAIL_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -97,9 +98,7 @@ pub(super) fn native_settings_page(slots: &[String]) -> Option<NativeSettingsPag
 
 pub(super) struct PendingActionState {
     pub(super) action: ActionSpec,
-    pub(super) text_inputs: BTreeMap<String, String>,
-    pub(super) bool_inputs: BTreeMap<String, bool>,
-    pub(super) select_inputs: BTreeMap<String, String>,
+    pub(super) form: DeclActionFormState,
 }
 
 /// 表单草稿基线快照（用于精确判定是否存在未保存的修改）。
@@ -179,7 +178,7 @@ pub(super) struct PluginInspectorState {
     pub(super) pending_action: Option<PendingActionState>,
     pub(super) queued_action_after_save: Option<QueuedPluginAction>,
     pub(super) pending_link: Option<(String, String)>,
-    pub(super) secret_modal: Option<SecretKeyModalState>,
+    pub(super) secret_modal: Option<PoolKeyModalState>,
     pub(super) module_input: String,
     pub(super) hosts_input: String,
     pub(super) settings_input: String,
@@ -918,50 +917,8 @@ impl PluginInspectorState {
 
     pub(super) fn start_action_or_invoke(&mut self, action: ActionSpec, clock_offset: Duration) {
         if action.confirm.is_some() || !action.inputs.is_empty() {
-            let mut text_inputs = BTreeMap::new();
-            let mut bool_inputs = BTreeMap::new();
-            let mut select_inputs = BTreeMap::new();
-            for f in &action.inputs {
-                match &f.kind {
-                    FieldKind::Bool => {
-                        let def = f.default.as_ref().and_then(Value::as_bool).unwrap_or(false);
-                        bool_inputs.insert(f.key.clone(), def);
-                    }
-                    FieldKind::Select { options } => {
-                        let def = f
-                            .default
-                            .as_ref()
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .or_else(|| options.first().map(|o| o.value.clone()))
-                            .unwrap_or_default();
-                        select_inputs.insert(f.key.clone(), def);
-                    }
-                    _ => {
-                        let def = match f.default.as_ref() {
-                            Some(Value::String(s)) => s.clone(),
-                            Some(Value::Number(n)) => n.to_string(),
-                            Some(Value::Bool(b)) => b.to_string(),
-                            Some(Value::Array(arr)) => arr
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                            Some(v) if v.is_object() => {
-                                serde_json::to_string_pretty(v).unwrap_or_default()
-                            }
-                            _ => String::new(),
-                        };
-                        text_inputs.insert(f.key.clone(), def);
-                    }
-                }
-            }
-            self.pending_action = Some(PendingActionState {
-                action,
-                text_inputs,
-                bool_inputs,
-                select_inputs,
-            });
+            let form = DeclActionFormState::from_inputs(&action.inputs, &Map::new(), Map::new());
+            self.pending_action = Some(PendingActionState { action, form });
             return;
         }
         let action_label = if action.label.trim().is_empty() {

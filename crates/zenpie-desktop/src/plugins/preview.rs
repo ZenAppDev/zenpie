@@ -78,14 +78,13 @@ impl ApprovalDialogModel {
         if diff.added.allow_private_network {
             permission_diffs.push(PermissionDiffLine {
                 category: "内网访问",
-                value: "允许访问局域网地址（如 192.168.x.x / 10.x.x.x）；仍禁止访问本机 127.0.0.1"
-                    .into(),
+                value: "允许访问内网与本机地址（如 192.168.x.x / 10.x.x.x / localhost）".into(),
             });
         }
         if diff.added.allow_local_http {
             permission_diffs.push(PermissionDiffLine {
                 category: "本机网络访问",
-                value: "允许访问用户添加的 127.0.0.1 / ::1 明文 HTTP MCP 端点".into(),
+                value: "允许访问用户配置的 HTTP / 本机 MCP 端点".into(),
             });
         }
         if diff.added.mcp_stdio {
@@ -184,11 +183,14 @@ pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     if caps.get("allow_private_network").and_then(Value::as_bool) == Some(true) {
         rows.push((
             "内网访问",
-            "允许访问局域网地址（如 192.168.x.x / 10.x.x.x）；仍禁止访问本机 127.0.0.1".into(),
+            "允许访问内网与本机地址（如 192.168.x.x / 10.x.x.x / localhost）".into(),
         ));
     }
     if caps.get("allow_local_http").and_then(Value::as_bool) == Some(true) {
-        rows.push(("本机网络访问", "允许用户添加的回环 HTTP MCP 端点".into()));
+        rows.push((
+            "本机网络访问",
+            "允许访问用户配置的 HTTP / 本机 MCP 端点".into(),
+        ));
     }
     if caps.get("mcp_stdio").and_then(Value::as_bool) == Some(true) {
         rows.push(("运行本机命令", "允许用户配置的 stdio MCP 进程".into()));
@@ -346,13 +348,24 @@ impl PluginCenter {
         dialog: &ApprovalDialogModel,
         confirmed_sha256: &str,
     ) -> Result<ApplyUpdateResult, PluginCenterError> {
+        self.confirm_and_apply_with_enable(dialog, confirmed_sha256, None)
+            .await
+    }
+
+    /// 校验摘要一致性并落盘应用，可选显式控制首次安装后的启用状态 `enable`。
+    pub async fn confirm_and_apply_with_enable(
+        &self,
+        dialog: &ApprovalDialogModel,
+        confirmed_sha256: &str,
+        enable: Option<bool>,
+    ) -> Result<ApplyUpdateResult, PluginCenterError> {
         if confirmed_sha256 != dialog.new_combined_sha256 {
             return Err(PluginCenterError::ConfirmMismatch);
         }
         match dialog.host {
             PluginHost::Gateway => self
                 .admin
-                .update_apply(&dialog.plugin_id, confirmed_sha256)
+                .update_apply_with_enable(&dialog.plugin_id, confirmed_sha256, enable)
                 .await
                 .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {

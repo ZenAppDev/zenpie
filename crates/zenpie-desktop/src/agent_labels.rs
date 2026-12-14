@@ -34,6 +34,20 @@ pub enum AgentLabelSource {
     ListAgents = 4,
 }
 
+/// Optional desktop auth-delivery specification declared by an Agent plugin's `list-agents` JSON
+/// (e.g. tools whose API key is stored in the local desktop key store rather than written to config).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentAuthDelivery {
+    /// Delivery mechanism kind (e.g. `"desktop_key_store"`).
+    pub kind: String,
+    /// Agent key identifier under `AgentKeyStore` (e.g. `"zed"`).
+    pub agent_key_id: String,
+    /// Optional OS keychain account template.
+    pub keychain_account_template: Option<String>,
+    /// Human-readable guidance notice rendered after sync and in the agent detail panel.
+    pub notice: String,
+}
+
 /// Normalized display & alias metadata for a single Agent plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLabelEntry {
@@ -47,6 +61,8 @@ pub struct AgentLabelEntry {
     pub aliases: Vec<String>,
     /// Optional global skills root directory declared by `list-agents` (`skills_dir`).
     pub skills_dir: Option<String>,
+    /// Optional auth-delivery specification declared by `list-agents` (`auth_delivery`).
+    pub auth_delivery: Option<AgentAuthDelivery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,8 +316,14 @@ impl AgentLabelRegistry {
                     .get(&id)
                     .and_then(|e| e.entry.skills_dir.clone())
             });
+            let merged_auth_delivery = entry.auth_delivery.clone().or_else(|| {
+                self.entries
+                    .get(&id)
+                    .and_then(|e| e.entry.auth_delivery.clone())
+            });
             entry.aliases = merged_aliases;
             entry.skills_dir = merged_skills_dir;
+            entry.auth_delivery = merged_auth_delivery;
             self.entries.insert(id, StoredEntry { entry, source });
         } else if let Some(existing) = self.entries.get_mut(&id) {
             for a in entry.aliases {
@@ -316,6 +338,9 @@ impl AgentLabelRegistry {
             }
             if existing.entry.skills_dir.is_none() && entry.skills_dir.is_some() {
                 existing.entry.skills_dir = entry.skills_dir;
+            }
+            if existing.entry.auth_delivery.is_none() && entry.auth_delivery.is_some() {
+                existing.entry.auth_delivery = entry.auth_delivery;
             }
         }
     }
@@ -353,6 +378,7 @@ impl AgentLabelRegistry {
                 label,
                 aliases: Vec::new(),
                 skills_dir: None,
+                auth_delivery: None,
             },
             effective_source,
         );
@@ -426,6 +452,26 @@ impl AgentLabelRegistry {
                 }
             }
             let skills_dir = str_field(obj, "skills_dir").map(str::to_string);
+            let auth_delivery = obj
+                .get("auth_delivery")
+                .and_then(Value::as_object)
+                .map(|ad| {
+                    let kind = str_field(ad, "kind")
+                        .unwrap_or("desktop_key_store")
+                        .to_string();
+                    let agent_key_id = str_field(ad, "agent_key_id")
+                        .unwrap_or(&canonical_id)
+                        .to_string();
+                    let keychain_account_template =
+                        str_field(ad, "keychain_account_template").map(str::to_string);
+                    let notice = str_field(ad, "notice").unwrap_or_default().to_string();
+                    AgentAuthDelivery {
+                        kind,
+                        agent_key_id,
+                        keychain_account_template,
+                        notice,
+                    }
+                });
             self.register_entry(
                 AgentLabelEntry {
                     id: canonical_id,
@@ -433,6 +479,7 @@ impl AgentLabelRegistry {
                     short_label,
                     aliases,
                     skills_dir,
+                    auth_delivery,
                 },
                 AgentLabelSource::ListAgents,
             );
@@ -637,6 +684,11 @@ pub fn resolve_agent_short_label(raw: &str) -> String {
     read_global(|reg| reg.resolve_short_label(raw))
 }
 
+/// Look up optional `auth_delivery` specification declared by an Agent plugin's `list-agents` JSON.
+pub fn auth_delivery_for(raw: &str) -> Option<AgentAuthDelivery> {
+    read_global(|reg| reg.entry(raw).and_then(|e| e.auth_delivery.clone()))
+}
+
 /// Resolve the compact column header label for `(plugin_id, fallback_name)` using the live global registry.
 pub fn resolve_agent_short_label_with_fallback(plugin_id: &str, fallback_name: &str) -> String {
     read_global(|reg| reg.resolve_short_label_with_fallback(plugin_id, fallback_name))
@@ -682,20 +734,18 @@ pub fn sync_from_remote_catalog(snap: &RemoteCatalogSnapshot) {
 }
 
 /// Synchronously register all installed `Slot::Agent` plugins from [`LocalHost`]
-/// (preferring `plugin.toml`'s `[ui].label` when present, falling back to `LocalPlugin.name`).
+/// (preferring cached `LocalPlugin.ui_label`, falling back to `LocalPlugin.name`).
 pub fn sync_from_local_host(host: &LocalHost) {
-    let plugins_dir = host.data_dir().join("plugins");
     let plugins = host.plugins();
     write_global(|state| {
         for p in &plugins {
             if !p.slots.iter().any(|s| s == "agent") {
                 continue;
             }
-            let display =
-                read_manifest_ui_label(&plugins_dir, &p.id).unwrap_or_else(|| p.name.clone());
+            let display = p.ui_label.as_deref().unwrap_or(&p.name);
             state
                 .registry
-                .register_plugin_name(&p.id, &display, AgentLabelSource::DisplayName);
+                .register_plugin_name(&p.id, display, AgentLabelSource::DisplayName);
         }
     });
 }
@@ -742,257 +792,4 @@ pub async fn refresh_from_local_host_async(host: &LocalHost) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn list_agents_json_registers_label_short_label_aliases_and_skills_dir() {
-        let mut reg = AgentLabelRegistry::new();
-        let payload = json!([
-            {
-                "id": "nova",
-                "label": "Nova Coder",
-                "short_label": "Nova",
-                "aliases": ["nova-coder", "nova_cli"],
-                "binary": "nova",
-                "scopes": ["global", "workspace"],
-                "skills": true,
-                "skills_dir": "~/.nova/agent/skills"
-            }
-        ]);
-
-        assert_eq!(
-            reg.register_from_list_agents_json(&payload, Some("agent-nova")),
-            1
-        );
-        assert_eq!(reg.canonical_key("nova"), "nova");
-        assert_eq!(reg.canonical_key("agent-nova"), "nova");
-        assert_eq!(reg.canonical_key("nova-coder"), "nova");
-        assert_eq!(reg.canonical_key("nova_cli"), "nova");
-        assert_eq!(reg.canonical_key("Nova Coder Adapter"), "nova");
-        assert_eq!(reg.canonical_key("novacoder"), "nova");
-
-        assert_eq!(reg.resolve_label("nova-coder"), "Nova Coder");
-        assert_eq!(reg.resolve_label("agent-nova"), "Nova Coder");
-        assert_eq!(reg.resolve_short_label("nova-coder"), "Nova");
-        assert_eq!(reg.resolve_short_label("agent-nova"), "Nova");
-        assert_eq!(
-            reg.entry("nova-coder")
-                .and_then(|e| e.skills_dir.as_deref()),
-            Some("~/.nova/agent/skills")
-        );
-    }
-
-    #[test]
-    fn list_agents_json_supports_tool_and_name_fields_and_defaults_short_label() {
-        let mut reg = AgentLabelRegistry::new();
-        let payload = json!({
-            "agents": [
-                {
-                    "tool": "agent-spark",
-                    "name": "Spark Studio Adapter",
-                    "aliases": ["spark-cli"]
-                }
-            ]
-        });
-
-        assert_eq!(reg.register_from_list_agents_json(&payload, None), 1);
-        assert_eq!(reg.canonical_key("spark-cli"), "spark");
-        assert_eq!(reg.resolve_label("spark-cli"), "Spark Studio");
-        assert_eq!(reg.resolve_short_label("spark-cli"), "Spark Studio");
-    }
-
-    #[test]
-    fn authority_precedence_prefers_list_agents_over_display_name_and_catalog() {
-        let mut reg = AgentLabelRegistry::new();
-        reg.register_plugin_name("agent-comet", "Comet Adapter", AgentLabelSource::Catalog);
-        assert_eq!(reg.resolve_label("comet"), "Comet");
-
-        reg.register_plugin_name(
-            "agent-comet",
-            "Comet Code Adapter",
-            AgentLabelSource::DisplayName,
-        );
-        assert_eq!(reg.resolve_label("comet"), "Comet Code");
-
-        let list_json = json!([{
-            "id": "comet",
-            "label": "Comet Pro",
-            "short_label": "CMT",
-            "aliases": ["comet-pro"]
-        }]);
-        reg.register_from_list_agents_json(&list_json, Some("agent-comet"));
-        assert_eq!(reg.resolve_label("comet"), "Comet Pro");
-        assert_eq!(reg.resolve_short_label("comet"), "CMT");
-        assert_eq!(reg.canonical_key("comet-pro"), "comet");
-
-        // Lower-authority update must not clobber authoritative list-agents metadata.
-        reg.register_plugin_name("agent-comet", "Old Catalog Name", AgentLabelSource::Catalog);
-        assert_eq!(reg.resolve_label("comet"), "Comet Pro");
-        assert_eq!(reg.resolve_short_label("comet"), "CMT");
-    }
-
-    #[test]
-    fn generic_fallback_strips_prefix_and_adapter_suffix_without_hardcoding() {
-        let reg = AgentLabelRegistry::new();
-
-        assert_eq!(reg.resolve_label("agent-my-tool"), "My Tool");
-        assert_eq!(reg.resolve_label("agent_acme_cli"), "Acme Cli");
-        assert_eq!(reg.resolve_label("OpenCode Adapter"), "OpenCode");
-        assert_eq!(reg.resolve_label("Zed adapter"), "Zed");
-        assert_eq!(reg.resolve_label("My Tool 适配器"), "My Tool");
-        assert_eq!(reg.resolve_label("   "), "");
-        assert_eq!(reg.resolve_label("Adapter"), "");
-
-        assert_eq!(
-            reg.resolve_label_with_fallback("agent-custom", "Cursor Adapter"),
-            "Cursor"
-        );
-        assert_eq!(
-            reg.resolve_label_with_fallback("agent-custom", " Adapter"),
-            "Custom"
-        );
-        assert_eq!(reg.resolve_short_label("agent-my-tool"), "My Tool");
-        assert_eq!(reg.canonical_key("OpenCode Adapter"), "opencode");
-        assert_eq!(reg.canonical_key("agent-my-tool"), "my-tool");
-    }
-
-    #[test]
-    fn parse_manifest_ui_label_extracts_only_ui_section_label() {
-        let toml = r#"
-id = "agent-orbit"
-name = "Orbit Adapter"
-label = "Should Not Match Top Level"
-
-[ui]
-nav_slot = "agents"
-label = "Orbit IDE" # inline comment
-
-[capabilities]
-label = "Also Ignored"
-"#;
-        assert_eq!(parse_manifest_ui_label(toml).as_deref(), Some("Orbit IDE"));
-    }
-
-    #[test]
-    fn live_agent_rows_and_plugin_snapshots_hydrate_registry_dynamically() {
-        use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
-        use crate::plugins::{
-            CatalogPluginRow, InstalledPluginRow, LocalPluginsSnapshot, PluginHost,
-            RemoteCatalogSnapshot,
-        };
-        use zenpie_api::{RegistryEntryInfo, RegistrySlot};
-
-        let mut reg = AgentLabelRegistry::new();
-        let catalog = RemoteCatalogSnapshot {
-            catalog: vec![CatalogPluginRow {
-                source_id: "official".into(),
-                entry: RegistryEntryInfo {
-                    id: "agent-zephyr".into(),
-                    name: "Zephyr IDE Adapter".into(),
-                    slots: vec![RegistrySlot {
-                        slot: "agent".into(),
-                        cardinality: "multi".into(),
-                    }],
-                    ..RegistryEntryInfo::default()
-                },
-                host: PluginHost::Local,
-                installed: false,
-                new_in_registry: false,
-                incompatible: None,
-            }],
-            ..RemoteCatalogSnapshot::default()
-        };
-        reg.register_remote_catalog(&catalog);
-        assert_eq!(reg.resolve_label("zephyr"), "Zephyr IDE");
-        assert_eq!(reg.canonical_key("Zephyr IDE"), "zephyr");
-
-        let local = LocalPluginsSnapshot {
-            installed: vec![InstalledPluginRow {
-                id: "agent-zephyr".into(),
-                name: "Zephyr Pro Adapter".into(),
-                version: "1.0.0".into(),
-                kind: "wasm".into(),
-                slots: vec!["agent".into()],
-                host: PluginHost::Local,
-                source: "official".into(),
-                enabled: true,
-                active: true,
-                state_label: "运行中".into(),
-                sha256: None,
-                update: None,
-                can_rollback: false,
-                pinned: false,
-                pending_reasons: vec![],
-                capabilities: Value::Null,
-            }],
-            ..LocalPluginsSnapshot::default()
-        };
-        reg.register_local_plugins(&local);
-        assert_eq!(reg.resolve_label("zephyr"), "Zephyr Pro");
-
-        let rows = vec![LiveAgentRow {
-            plugin_id: "agent-quasar".into(),
-            name: "Quasar Code Adapter".into(),
-            version: "0.1.0".into(),
-            active: true,
-            detected: true,
-            binary_path: Some("/usr/local/bin/quasar".into()),
-            last_snapshot: None,
-            rules_support: AgentRulesSupport::default(),
-            private_state: AgentPrivateState::default(),
-            policy: AgentSyncPolicy::default(),
-        }];
-        reg.register_live_agent_rows(&rows);
-        assert_eq!(reg.resolve_label("quasar"), "Quasar Code");
-        assert_eq!(reg.canonical_key("quasar-code"), "quasar");
-        assert_eq!(reg.resolve_label("quasar_code"), "Quasar Code");
-    }
-
-    #[tokio::test]
-    async fn sync_from_local_host_prefers_manifest_ui_label() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let dirs = zenpie_x::dirs::Dirs::under(tmp.path());
-        dirs.ensure().expect("dirs");
-        let pdir = dirs.plugins().join("agent-helios");
-        std::fs::create_dir_all(&pdir).expect("mkdir");
-        std::fs::write(
-            pdir.join("plugin.toml"),
-            r#"
-schema_version = 1
-id = "agent-helios"
-name = "Helios Adapter"
-version = "1.0.0"
-abi_version = "1.0"
-decl_version = "1.0"
-kind = "declarative"
-activation = "lazy"
-repository = "https://github.com/example/agent-helios"
-description = "test agent"
-
-[ui]
-nav_slot = "none"
-layout = "grid_cards"
-label = "Helios Studio"
-
-[[modules]]
-slot = "agent"
-name = "helios"
-cardinality = "multi"
-"#,
-        )
-        .expect("write manifest");
-
-        let host = LocalHost::open_for_current_user_dirs(dirs).expect("open host");
-        host.refresh().await.expect("refresh");
-        assert!(
-            host.plugins().iter().any(|p| p.id == "agent-helios"),
-            "manifest must scan into LocalHost"
-        );
-        sync_from_local_host(&host);
-
-        assert_eq!(resolve_agent_label("agent-helios"), "Helios Studio");
-        assert_eq!(resolve_agent_label("helios-studio"), "Helios Studio");
-        assert_eq!(canonical_agent_key("Helios Studio"), "helios");
-    }
-}
+mod tests;

@@ -158,6 +158,12 @@ pub struct DesktopPrefs {
     /// Last selected filter index per page.
     #[serde(default)]
     pub filters: BTreeMap<String, usize>,
+    /// Custom display order of provider quota cards (`"{plugin_id}/{provider_id}"` or `provider_id`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_provider_order: Vec<String>,
+    /// Hidden provider quota cards (`"{plugin_id}/{provider_id}"` or `provider_id`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_quota_providers: Vec<String>,
 }
 
 fn current_schema() -> u32 {
@@ -202,6 +208,8 @@ impl Default for DesktopPrefs {
             last_scope: default_scope(),
             selections: BTreeMap::new(),
             filters: BTreeMap::new(),
+            quota_provider_order: Vec::new(),
+            hidden_quota_providers: Vec::new(),
         }
     }
 }
@@ -232,6 +240,107 @@ impl DesktopPrefs {
         if self.last_scope.trim().is_empty() || self.last_scope == "federation_all" {
             self.last_scope = default_scope();
         }
+        dedup_nonempty_keys(&mut self.quota_provider_order);
+        dedup_nonempty_keys(&mut self.hidden_quota_providers);
+    }
+
+    /// Return whether a quota provider entry is hidden by user preferences.
+    pub fn is_quota_provider_hidden(&self, plugin_id: &str, provider_id: &str) -> bool {
+        let full = quota_provider_key(plugin_id, provider_id);
+        let bare = provider_id.trim();
+        self.hidden_quota_providers.iter().any(|k| {
+            k.eq_ignore_ascii_case(&full) || (!bare.is_empty() && k.eq_ignore_ascii_case(bare))
+        })
+    }
+
+    /// Toggle visibility of a quota provider card and return the new `is_hidden` state.
+    pub fn toggle_quota_provider_hidden(&mut self, plugin_id: &str, provider_id: &str) -> bool {
+        let full = quota_provider_key(plugin_id, provider_id);
+        let bare = provider_id.trim();
+        if self.is_quota_provider_hidden(plugin_id, provider_id) {
+            self.hidden_quota_providers.retain(|k| {
+                !k.eq_ignore_ascii_case(&full) && (bare.is_empty() || !k.eq_ignore_ascii_case(bare))
+            });
+            false
+        } else {
+            if !full.is_empty() {
+                self.hidden_quota_providers.push(full);
+            }
+            dedup_nonempty_keys(&mut self.hidden_quota_providers);
+            true
+        }
+    }
+
+    /// Move a quota provider card earlier (`delta < 0`) or later (`delta > 0`) within `ordered_keys`.
+    pub fn move_quota_provider(
+        &mut self,
+        ordered_keys: &[String],
+        key: &str,
+        delta: isize,
+    ) -> bool {
+        if delta == 0 || ordered_keys.len() < 2 {
+            return false;
+        }
+        let mut next: Vec<String> = ordered_keys.to_vec();
+        let Some(pos) = next.iter().position(|k| k.eq_ignore_ascii_case(key)) else {
+            return false;
+        };
+        let target = pos.saturating_add_signed(delta).min(next.len() - 1);
+        if target == pos {
+            return false;
+        }
+        let item = next.remove(pos);
+        next.insert(target, item);
+        // Preserve any previously ordered keys not currently present in this snapshot.
+        for existing in &self.quota_provider_order {
+            if !next.iter().any(|k| k.eq_ignore_ascii_case(existing)) {
+                next.push(existing.clone());
+            }
+        }
+        dedup_nonempty_keys(&mut next);
+        self.quota_provider_order = next;
+        true
+    }
+
+    /// Restore default provider quota visibility and display order.
+    pub fn reset_quota_provider_prefs(&mut self) {
+        self.quota_provider_order.clear();
+        self.hidden_quota_providers.clear();
+    }
+
+    /// Order and optionally filter quota items according to `quota_provider_order` and
+    /// `hidden_quota_providers`. Newly discovered providers stay after custom-ordered ones in their
+    /// original relative order.
+    pub fn order_and_filter_quota_items<T>(
+        &self,
+        items: Vec<T>,
+        include_hidden: bool,
+        key_of: impl Fn(&T) -> (&str, &str),
+    ) -> Vec<T> {
+        let mut indexed: Vec<(usize, usize, T)> = items
+            .into_iter()
+            .enumerate()
+            .filter_map(|(orig_idx, item)| {
+                let (plugin_id, provider_id) = key_of(&item);
+                if !include_hidden && self.is_quota_provider_hidden(plugin_id, provider_id) {
+                    return None;
+                }
+                let rank = self
+                    .quota_order_index(plugin_id, provider_id)
+                    .unwrap_or(usize::MAX);
+                Some((rank, orig_idx, item))
+            })
+            .collect();
+        indexed.sort_by_key(|(rank, orig_idx, _)| (*rank, *orig_idx));
+        indexed.into_iter().map(|(_, _, item)| item).collect()
+    }
+
+    fn quota_order_index(&self, plugin_id: &str, provider_id: &str) -> Option<usize> {
+        let full = quota_provider_key(plugin_id, provider_id);
+        let bare = provider_id.trim();
+        self.quota_provider_order.iter().position(|k| {
+            k.eq_ignore_ascii_case(&full) || (!bare.is_empty() && k.eq_ignore_ascii_case(bare))
+        })
     }
 
     /// Atomically write to `<config_dir>/desktop.json`.
@@ -345,6 +454,33 @@ pub fn format_page_id(page: &PageId) -> String {
     page.as_key()
 }
 
+/// Build the stable preference key for a quota provider (`"{plugin_id}/{provider_id}"` or `provider_id`).
+pub fn quota_provider_key(plugin_id: &str, provider_id: &str) -> String {
+    let pid = plugin_id.trim();
+    let prov = provider_id.trim();
+    if pid.is_empty() {
+        prov.to_string()
+    } else if prov.is_empty() {
+        pid.to_string()
+    } else {
+        format!("{pid}/{prov}")
+    }
+}
+
+fn dedup_nonempty_keys(list: &mut Vec<String>) {
+    let mut seen: Vec<String> = Vec::with_capacity(list.len());
+    for raw in list.drain(..) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !seen.iter().any(|s| s.eq_ignore_ascii_case(trimmed)) {
+            seen.push(trimmed.to_string());
+        }
+    }
+    *list = seen;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,7 +564,7 @@ mod tests {
     #[test]
     fn inactive_capability_page_falls_back_to_overview() {
         let prefs = DesktopPrefs {
-            last_page: "capability:mcp-hub".into(),
+            last_page: "mcp".into(),
             ..DesktopPrefs::default()
         };
         assert_eq!(prefs.resolve_page(&[]), PageId::Overview);
@@ -498,5 +634,65 @@ mod tests {
         assert_eq!(loaded.theme_preset, ThemePreset::SunsetGlass);
         assert_eq!(loaded.appearance_mode, AppearanceMode::Dark);
         assert_eq!(loaded.accent, AccentPreset::Terracotta);
+    }
+
+    #[test]
+    fn quota_provider_order_and_hidden_persist_filter_and_reorder() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mut prefs = DesktopPrefs::default();
+        let items = vec![
+            ("provider-a", "alpha"),
+            ("provider-b", "beta"),
+            ("provider-c", "gamma"),
+        ];
+        let keys: Vec<String> = items
+            .iter()
+            .map(|(pl, pr)| quota_provider_key(pl, pr))
+            .collect();
+
+        // Move gamma up twice -> gamma, alpha, beta
+        assert!(prefs.move_quota_provider(&keys, "provider-c/gamma", -1));
+        let after1: Vec<String> = prefs
+            .order_and_filter_quota_items(items.clone(), true, |(pl, pr)| (pl, pr))
+            .into_iter()
+            .map(|(pl, pr)| quota_provider_key(pl, pr))
+            .collect();
+        assert_eq!(
+            after1,
+            vec!["provider-a/alpha", "provider-c/gamma", "provider-b/beta"]
+        );
+        assert!(prefs.move_quota_provider(&after1, "provider-c/gamma", -1));
+
+        // Hide alpha
+        assert!(prefs.toggle_quota_provider_hidden("provider-a", "alpha"));
+        assert!(prefs.is_quota_provider_hidden("provider-a", "alpha"));
+
+        // Save and reload from disk
+        prefs.save(tmp.path()).expect("save");
+        let (mut loaded, quarantined) = DesktopPrefs::load(tmp.path());
+        assert!(quarantined.is_none());
+
+        // Newly discovered provider delta stays at end after custom-ordered items; hidden alpha excluded
+        let mut expanded = items;
+        expanded.push(("provider-d", "delta"));
+        let visible: Vec<&str> = loaded
+            .order_and_filter_quota_items(expanded.clone(), false, |(pl, pr)| (pl, pr))
+            .into_iter()
+            .map(|(_, pr)| pr)
+            .collect();
+        assert_eq!(visible, vec!["gamma", "beta", "delta"]);
+
+        // Include hidden preserves custom order with alpha present
+        let all: Vec<&str> = loaded
+            .order_and_filter_quota_items(expanded, true, |(pl, pr)| (pl, pr))
+            .into_iter()
+            .map(|(_, pr)| pr)
+            .collect();
+        assert_eq!(all, vec!["gamma", "alpha", "beta", "delta"]);
+
+        // Reset restores default order & unhides all
+        loaded.reset_quota_provider_prefs();
+        assert!(loaded.quota_provider_order.is_empty());
+        assert!(loaded.hidden_quota_providers.is_empty());
     }
 }

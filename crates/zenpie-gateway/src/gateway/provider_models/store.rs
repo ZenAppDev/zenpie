@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
     ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse,
@@ -62,13 +63,19 @@ struct CacheFile {
     entries: Vec<ProviderModelsEntry>,
 }
 
-/// 网关级供应商模型目录缓存与去重管理器。
+pub(super) type RawModelsFetchResult = (
+    u64,
+    Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
+);
+
+/// 网关级供应商模型目录缓存与去重管理器（写时规范化 + `ArcSwap` 无锁读快照）。
 #[derive(Debug)]
 pub(crate) struct ProviderModelsStore {
     cache_path: PathBuf,
     ttl_secs: u64,
     entries: Mutex<BTreeMap<(String, String), ProviderModelsEntry>>,
-    pub(super) flights: SingleFlight<ProviderModelsEntry>,
+    snapshot_cache: ArcSwap<BTreeMap<(String, String), ProviderModelsEntry>>,
+    pub(super) flights: SingleFlight<RawModelsFetchResult>,
     pub(super) catalog_refresh_flight: SingleFlight<()>,
 }
 
@@ -80,6 +87,14 @@ pub(crate) struct ProviderMeta<'a> {
     pub(crate) label: &'a str,
     pub(crate) pool: &'a str,
     pub(crate) protocols: &'a [String],
+}
+
+fn sanitize_entry(entry: &mut ProviderModelsEntry) {
+    let entry_protocols = entry.protocols.clone();
+    for m in &mut entry.models {
+        sanitize_item_schema(m, &entry_protocols);
+    }
+    entry.enabled_count = entry.models.iter().filter(|m| m.enabled).count();
 }
 
 impl ProviderModelsStore {
@@ -96,16 +111,19 @@ impl ProviderModelsStore {
             && let Ok(parsed) = serde_json::from_slice::<CacheFile>(&raw)
             && parsed.schema_version == CACHE_SCHEMA_VERSION
         {
-            for entry in parsed.entries {
+            for mut entry in parsed.entries {
                 if !entry.plugin_id.is_empty() && !entry.provider_id.is_empty() {
+                    sanitize_entry(&mut entry);
                     entries.insert((entry.plugin_id.clone(), entry.provider_id.clone()), entry);
                 }
             }
         }
+        let snapshot_cache = ArcSwap::from_pointee(entries.clone());
         Self {
             cache_path,
             ttl_secs,
             entries: Mutex::new(entries),
+            snapshot_cache,
             flights: SingleFlight::default(),
             catalog_refresh_flight: SingleFlight::default(),
         }
@@ -117,9 +135,13 @@ impl ProviderModelsStore {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 零阻塞读取当前磁盘/内存缓存快照，实时计算 `stale` 标记，并应用通用协议/上限规范化。
+    fn publish_snapshot(&self, entries: &BTreeMap<(String, String), ProviderModelsEntry>) {
+        self.snapshot_cache.store(Arc::new(entries.clone()));
+    }
+
+    /// 无锁零阻塞读取当前内存缓存快照，实时计算 `stale` 标记（模型规范化已在写路径完成）。
     pub(crate) fn snapshot(&self, now: u64) -> ProviderModelsResponse {
-        let entries = self.lock_entries();
+        let entries = self.snapshot_cache.load();
         let mut updated_at = 0u64;
         let providers: Vec<ProviderModelsEntry> = entries
             .values()
@@ -129,11 +151,6 @@ impl ProviderModelsStore {
                 e.stale = e.status == ProviderModelFetchStatus::Error
                     || e.fetched_at == 0
                     || now.saturating_sub(e.fetched_at) >= self.ttl_secs;
-                let entry_protocols = e.protocols.clone();
-                for m in &mut e.models {
-                    sanitize_item_schema(m, &entry_protocols);
-                }
-                e.enabled_count = e.models.iter().filter(|m| m.enabled).count();
                 e
             })
             .collect();
@@ -160,7 +177,7 @@ impl ProviderModelsStore {
 
     /// 判断指定 `(plugin_id, provider_id)` 在缓存中是否已存在非空模型目录。
     pub(super) fn has_cached_models(&self, plugin_id: &str, provider_id: &str) -> bool {
-        let entries = self.lock_entries();
+        let entries = self.snapshot_cache.load();
         entries
             .get(&(plugin_id.to_string(), provider_id.to_string()))
             .is_some_and(|e| !e.models.is_empty())
@@ -172,7 +189,7 @@ impl ProviderModelsStore {
         active_plugins: &BTreeSet<String>,
         skip_keys: &BTreeSet<(String, String)>,
     ) -> Vec<ProviderModelsEntry> {
-        let entries = self.lock_entries();
+        let entries = self.snapshot_cache.load();
         entries
             .values()
             .filter(|e| {
@@ -197,13 +214,21 @@ impl ProviderModelsStore {
             let mut entries = self.lock_entries();
             let mut any_changed = false;
             for (plugin_id, provider_id, models) in updated {
-                if let Some(entry) = entries.get_mut(&(plugin_id, provider_id))
-                    && entry.models != models
-                {
-                    entry.enabled_count = models.iter().filter(|m| m.enabled).count();
-                    entry.models = models;
-                    any_changed = true;
+                if let Some(entry) = entries.get_mut(&(plugin_id, provider_id)) {
+                    let mut next = models;
+                    let entry_protocols = entry.protocols.clone();
+                    for m in &mut next {
+                        sanitize_item_schema(m, &entry_protocols);
+                    }
+                    if entry.models != next {
+                        entry.enabled_count = next.iter().filter(|m| m.enabled).count();
+                        entry.models = next;
+                        any_changed = true;
+                    }
                 }
+            }
+            if any_changed {
+                self.publish_snapshot(&entries);
             }
             any_changed
         };
@@ -218,7 +243,7 @@ impl ProviderModelsStore {
         if trimmed.is_empty() {
             return None;
         }
-        let entries = self.lock_entries();
+        let entries = self.snapshot_cache.load();
         entries
             .values()
             .find(|e| e.provider_id == trimmed)
@@ -232,7 +257,7 @@ impl ProviderModelsStore {
         provider_id: &str,
         model_id: &str,
     ) -> Option<(String, ProviderModelItem)> {
-        let entries = self.lock_entries();
+        let entries = self.snapshot_cache.load();
         let entry = entries
             .get(&(plugin_id.to_string(), provider_id.to_string()))
             .or_else(|| {
@@ -241,8 +266,7 @@ impl ProviderModelsStore {
                         && (plugin_id.is_empty() || e.plugin_id == plugin_id)
                 })
             })?;
-        let mut item = entry.models.iter().find(|m| m.id == model_id)?.clone();
-        sanitize_item_schema(&mut item, &entry.protocols);
+        let item = entry.models.iter().find(|m| m.id == model_id)?.clone();
         let label = if entry.label.trim().is_empty() {
             entry.provider_id.clone()
         } else {
@@ -273,7 +297,7 @@ impl ProviderModelsStore {
         if first.is_empty() || rest.is_empty() {
             return None;
         }
-        let entries = self.lock_entries();
+        let entries = self.snapshot_cache.load();
         let is_entry_active = |entry: &ProviderModelsEntry| -> bool {
             entry.status == ProviderModelFetchStatus::Ok
                 && !(active_plugins.contains(&entry.plugin_id)
@@ -287,9 +311,7 @@ impl ProviderModelsStore {
                 && let Some(model) = entry.models.iter().find(|m| m.id == rest)
                 && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
             {
-                let mut m = model.clone();
-                sanitize_item_schema(&mut m, &entry.protocols);
-                return Some((entry.clone(), m));
+                return Some((entry.clone(), model.clone()));
             }
         }
         if let Some((provider_id, model_id)) = rest.split_once('/')
@@ -300,16 +322,14 @@ impl ProviderModelsStore {
             && let Some(model) = entry.models.iter().find(|m| m.id == model_id)
             && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
         {
-            let mut m = model.clone();
-            sanitize_item_schema(&mut m, &entry.protocols);
-            return Some((entry.clone(), m));
+            return Some((entry.clone(), model.clone()));
         }
         None
     }
 
     /// 判断某供应商条目是否已缺失或超过 Fresh TTL。
     pub(crate) fn is_stale(&self, plugin_id: &str, provider_id: &str, now: u64) -> bool {
-        let entries = self.lock_entries();
+        let entries = self.snapshot_cache.load();
         let Some(entry) = entries.get(&(plugin_id.to_string(), provider_id.to_string())) else {
             return true;
         };
@@ -324,7 +344,11 @@ impl ProviderModelsStore {
             let mut entries = self.lock_entries();
             let before = entries.len();
             entries.retain(|(plugin_id, _), _| active_plugins.contains(plugin_id));
-            entries.len() != before
+            let changed = entries.len() != before;
+            if changed {
+                self.publish_snapshot(&entries);
+            }
+            changed
         };
         if changed {
             self.persist(now_unix_secs());
@@ -335,9 +359,13 @@ impl ProviderModelsStore {
     pub(crate) fn remove_entry(&self, plugin_id: &str, provider_id: &str) -> bool {
         let changed = {
             let mut entries = self.lock_entries();
-            entries
+            let changed = entries
                 .remove(&(plugin_id.to_string(), provider_id.to_string()))
-                .is_some()
+                .is_some();
+            if changed {
+                self.publish_snapshot(&entries);
+            }
+            changed
         };
         if changed {
             self.persist(now_unix_secs());
@@ -354,7 +382,11 @@ impl ProviderModelsStore {
                 !(entry.plugin_id == plugin_id
                     && (effective_entry_pool(entry) == pool || entry.provider_id == pool))
             });
-            before.saturating_sub(entries.len())
+            let removed = before.saturating_sub(entries.len());
+            if removed > 0 {
+                self.publish_snapshot(&entries);
+            }
+            removed
         };
         if removed > 0 {
             self.persist(now_unix_secs());
@@ -376,8 +408,11 @@ impl ProviderModelsStore {
         let (entry, changed) = {
             let mut entries = self.lock_entries();
             let prev = entries.get(&key).cloned();
-            let (entry, changed) = match outcome {
-                Ok(models) => {
+            let (mut entry, changed) = match outcome {
+                Ok(mut models) => {
+                    for m in &mut models {
+                        sanitize_item_schema(m, meta.protocols);
+                    }
                     let (added, removed) = prev
                         .as_ref()
                         .map(|p| diff_model_ids(&p.models, &models))
@@ -407,6 +442,7 @@ impl ProviderModelsStore {
                             removed,
                             selection_mode: "all".into(),
                             enabled_count,
+                            preferred_protocol: None,
                         },
                         changed,
                     )
@@ -436,12 +472,15 @@ impl ProviderModelsStore {
                                 .map(|p| p.selection_mode.clone())
                                 .unwrap_or_else(|| "all".into()),
                             enabled_count,
+                            preferred_protocol: None,
                         },
                         false,
                     )
                 }
             };
+            sanitize_entry(&mut entry);
             entries.insert(key, entry.clone());
+            self.publish_snapshot(&entries);
             (entry, changed)
         };
         self.persist(now);
@@ -449,13 +488,11 @@ impl ProviderModelsStore {
     }
 
     fn persist(&self, now: u64) {
-        let snapshot = {
-            let entries = self.lock_entries();
-            CacheFile {
-                schema_version: CACHE_SCHEMA_VERSION,
-                updated_at: now,
-                entries: entries.values().cloned().collect(),
-            }
+        let entries = self.snapshot_cache.load();
+        let snapshot = CacheFile {
+            schema_version: CACHE_SCHEMA_VERSION,
+            updated_at: now,
+            entries: entries.values().cloned().collect(),
         };
         if let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) {
             let _ = zenpie_x::atomic_write(&self.cache_path, &bytes);

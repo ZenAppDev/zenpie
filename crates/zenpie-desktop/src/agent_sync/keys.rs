@@ -60,6 +60,17 @@ impl AgentKeyStore {
         }
     }
 
+    /// 一次性读取全部非空 Agent 缓存密钥（避免循环逐个读盘）。
+    pub fn load_all(&self) -> Result<BTreeMap<String, (String, String)>, String> {
+        let file = self.read_file()?;
+        Ok(file
+            .agents
+            .into_iter()
+            .filter(|(_, rec)| !rec.secret.is_empty())
+            .map(|(id, rec)| (id, (rec.key_id, rec.secret)))
+            .collect())
+    }
+
     /// 读取指定 Agent 缓存的 `(key_id, secret)`；缺失或为空时返回 `Ok(None)`。
     pub fn get(&self, agent_id: &str) -> Result<Option<(String, String)>, String> {
         let file = self.read_file()?;

@@ -8,8 +8,9 @@ use crate::client::AdminClient;
 use serde::Deserialize;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    McpServerInfo, ModelPolicyDto, PluginInfo, PluginState, ProviderQuotaResponse,
-    ProviderQuotaStatus, ReflectedToolInfo, RequestTrace, RouterConfigDto, Status as GatewayStatus,
+    InFlightRequest, McpServerInfo, ModelPolicyDto, PluginInfo, PluginState, ProviderQuotaResponse,
+    ProviderQuotaStatus, ReflectedToolInfo, RequestPhase, RequestTrace, RouterConfigDto,
+    Status as GatewayStatus,
 };
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
@@ -19,19 +20,13 @@ use crate::daemonctl::{ADMIN_KEY_FILE, DaemonCtl};
 use crate::matrix::{MODULE as MATRIX_MODULE, PEER_PREFIX, active_mcp_capabilities};
 
 use super::{
-    TrayAgentItem, TrayMcpItem, TrayQuotaItem, TrayRequestItem, TrayStore, aggregate_today_usage,
-    format_compact_tokens, format_endpoint_url,
+    TrayAgentItem, TrayInFlightItem, TrayMcpItem, TrayQuotaItem, TrayRequestItem, TrayStore,
+    aggregate_today_usage, format_compact_tokens, format_endpoint_url,
 };
 
 #[derive(Debug, Deserialize)]
 struct StoredAdminKey {
     secret: String,
-}
-
-pub(super) fn strip_http_scheme(url: &str) -> String {
-    url.trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .to_string()
 }
 
 pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, String)> {
@@ -75,35 +70,20 @@ fn provider_badge_for_model(model: &str, router: Option<&RouterConfigDto>) -> St
     if let Some((prefix, _)) = model.split_once('/') {
         return pretty_provider_name(prefix);
     }
-    let lower = model.to_ascii_lowercase();
-    if lower.contains("claude") {
-        "Anthropic".into()
-    } else if lower.contains("gpt")
-        || lower.contains("o1")
-        || lower.contains("o3")
-        || lower.contains("codex")
-    {
-        "OpenAI".into()
-    } else if lower.contains("gemini") {
-        "Google".into()
-    } else if lower.contains("deepseek") {
-        "DeepSeek".into()
-    } else {
-        "本地模型".into()
-    }
+    "模型供应商".into()
 }
 
 fn pretty_provider_name(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "anthropic" => "Anthropic".into(),
-        "openai" => "OpenAI".into(),
-        "google" | "gemini" => "Google".into(),
-        "deepseek" => "DeepSeek".into(),
-        "openrouter" => "OpenRouter".into(),
-        "github-copilot" | "copilot" => "Copilot".into(),
-        "ollama" => "Ollama".into(),
-        "" => "本地模型".into(),
-        other => other.to_string(),
+    let trimmed = raw.trim().strip_prefix("provider-").unwrap_or(raw.trim());
+    if trimmed.is_empty() {
+        return "模型供应商".into();
+    }
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        Some(first) if trimmed.chars().all(|c| !c.is_uppercase()) => {
+            format!("{}{}", first.to_uppercase(), chars.as_str())
+        }
+        _ => trimmed.to_string(),
     }
 }
 
@@ -209,6 +189,7 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
             .or_else(|| q.tier.clone().filter(|s| !s.trim().is_empty()));
         let healthy = q.healthy.unwrap_or(true) && q.warning.is_none();
         items.push(TrayQuotaItem {
+            plugin_id: entry.plugin_id.clone(),
             provider_id: entry.provider_id.clone(),
             label,
             used_pct,
@@ -375,6 +356,74 @@ fn pretty_agent_label(raw: Option<&str>) -> String {
     }
 }
 
+pub(super) fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
+    let target = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.rsplit('/').next().unwrap_or(s))
+        .unwrap_or(if req.kind == "mcp" {
+            "MCPs"
+        } else {
+            "路由中"
+        })
+        .to_string();
+    let phase_label = match req.phase {
+        RequestPhase::Routing => "连接中".into(),
+        RequestPhase::Thinking => "思考中".into(),
+        RequestPhase::ToolCalling => match req.active_tool.as_deref().map(str::trim) {
+            Some(tool) if !tool.is_empty() => format!("工具 · {tool}"),
+            _ => "调用工具".into(),
+        },
+        RequestPhase::Answering => match req.output_tokens_est {
+            Some(tok) if tok > 0 => format!("回答中 · {} tok", format_compact_tokens(tok)),
+            _ => "回答中".into(),
+        },
+        RequestPhase::Completed => "已完成".into(),
+        RequestPhase::Failed => "失败".into(),
+        _ => "处理中".into(),
+    };
+    TrayInFlightItem {
+        request_id: req.request_id.clone(),
+        target,
+        agent_label: pretty_agent_label(req.agent.as_deref()),
+        phase: req.phase,
+        phase_label,
+        active_tool: req.active_tool.clone(),
+        output_tokens_est: req.output_tokens_est,
+    }
+}
+
+pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest) -> bool {
+    let mut changed = false;
+    store.update(|snap| {
+        if req.phase.is_terminal() {
+            let before = snap.in_flight.len();
+            snap.in_flight
+                .retain(|item| item.request_id != req.request_id);
+            changed = snap.in_flight.len() != before;
+            return;
+        }
+        let next = inflight_to_tray_item(&req);
+        if let Some(existing) = snap
+            .in_flight
+            .iter_mut()
+            .find(|item| item.request_id == next.request_id)
+        {
+            if *existing != next {
+                *existing = next;
+                changed = true;
+            }
+        } else {
+            snap.in_flight.insert(0, next);
+            snap.in_flight.truncate(8);
+            changed = true;
+        }
+    });
+    changed
+}
+
 pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayRequestItem> {
     traces
         .iter()
@@ -452,9 +501,38 @@ pub(super) async fn pull_live_snapshot(
         crate::agent_labels::refresh_from_local_host_async(h).await;
     }
 
-    let traces = admin.requests(None, 400).await.unwrap_or_default();
-    let (today_requests, today_tokens, avg_latency_ms) =
+    let (traces_res, inflight_res, usage_status_res, usage_summary_res) = if lightweight_idle {
+        let traces = admin.requests(None, 200).await;
+        let summary = admin.usage_summary("today").await;
+        (traces, Err(()), Err(()), summary)
+    } else {
+        let (tr, inf, st, sum) = tokio::join!(
+            admin.requests(None, 200),
+            admin.inflight_requests(),
+            admin.usage_status(),
+            admin.usage_summary("today"),
+        );
+        (tr, inf.map_err(|_| ()), st.map_err(|_| ()), sum)
+    };
+    let traces = traces_res.unwrap_or_default();
+    let (fallback_reqs, fallback_tokens, fallback_latency) =
         aggregate_today_usage(&traces, zenpie_x::now_unix_ms());
+    let (today_requests, today_tokens, avg_latency_ms) = match usage_summary_res {
+        Ok(ref sum) if sum.available => (
+            sum.today_requests,
+            sum.input_tokens.saturating_add(sum.output_tokens),
+            sum.avg_latency_ms.filter(|&ms| ms > 0),
+        ),
+        _ => (fallback_reqs, fallback_tokens, fallback_latency),
+    };
+    let usage_available = usage_status_res.ok().map(|s| s.available);
+    let in_flight = inflight_res.ok().map(|list| {
+        list.iter()
+            .filter(|r| !r.phase.is_terminal())
+            .take(8)
+            .map(inflight_to_tray_item)
+            .collect::<Vec<_>>()
+    });
     let recent_requests = if lightweight_idle {
         None
     } else {
@@ -569,6 +647,12 @@ pub(super) async fn pull_live_snapshot(
         }
         snap.agents = agents;
         snap.mcp_servers = mcp_servers;
+        if let Some(live) = in_flight {
+            snap.in_flight = live;
+        }
+        if let Some(avail) = usage_available {
+            snap.usage_available = avail;
+        }
         if let Some(reqs) = recent_requests {
             snap.recent_requests = reqs;
         }

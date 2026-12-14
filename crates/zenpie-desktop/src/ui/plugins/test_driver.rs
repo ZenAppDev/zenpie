@@ -14,7 +14,9 @@ use zenpie_decl::{PluginUiDescribe, StatusView};
 use zenpie_x::dirs::Dirs;
 
 use super::inspector::DETAIL_ACTION_TIMEOUT;
-use super::search::{TestTapBridge, pump_test_tap, read_plugins_ui, with_plugins_ui_mut};
+use super::search::{
+    TestTapBridge, mark_test_tap_active, pump_test_tap, read_plugins_ui, with_plugins_ui_mut,
+};
 use crate::agent_sync::GlobalRulesSnapshot;
 use crate::pages::Status;
 use crate::plugins::{
@@ -36,6 +38,7 @@ impl ShellView {
 
     /// 绑定离线测试会话通道并返回 [`PluginSessionTap`]，使集成测试无需启动后台守护进程即可驱动完整插件管理界面。
     pub fn connect_plugin_test_tap(&mut self) -> PluginSessionTap {
+        mark_test_tap_active();
         let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
         let (tap_tx, tap_rx) = tokio::sync::mpsc::unbounded_channel::<PluginDispatchedEvent>();
         let fallback_dirs = Dirs::under(Path::new("."));
@@ -85,6 +88,7 @@ impl ShellView {
             log_tail_loading: false,
             traces: Vec::new(),
             selected_trace_id: None,
+            usage: crate::ui::state::usage_state::LiveUsageState::default(),
             network_config: NetworkConfigDto::default(),
             network_config_seq: 0,
             network_test_result: None,

@@ -8,7 +8,6 @@
 //! Healthy/HalfOpen --report(InvalidCredential)--> Invalid（永久摘除）
 //! ```
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -181,48 +180,37 @@ impl KeyPool {
             return Err(AcquireError::NoUsableKey);
         }
 
-        let candidates: Vec<KeyId> = slots
+        let has_usable = slots
             .iter()
-            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
-            .map(|s| s.id)
-            .collect();
-
-        if candidates.is_empty() {
+            .any(|s| matches!(s.health, Health::Healthy | Health::HalfOpen));
+        if !has_usable {
             return Err(AcquireError::Exhausted);
         }
 
         let picked = match self.config.strategy {
-            Strategy::Failover => self.pick_failover(&slots, &candidates),
-            Strategy::Random => self.pick_random(&slots, &candidates),
-            Strategy::RoundRobin => self.pick_round_robin(&slots, &candidates),
+            Strategy::Failover => self.pick_failover(&slots),
+            Strategy::Random => self.pick_random(&slots),
+            Strategy::RoundRobin => self.pick_round_robin(&slots),
         };
         Ok(picked)
     }
 
-    fn pick_failover(&self, slots: &[KeySlot], candidates: &[KeyId]) -> KeyId {
+    fn pick_failover(&self, slots: &[KeySlot]) -> KeyId {
         // 优先级数字小者优先；同级保持声明顺序。
-        candidates
+        slots
             .iter()
-            .min_by_key(|id| {
-                slots
-                    .iter()
-                    .find(|s| s.id == **id)
-                    .map_or(u32::MAX, |s| s.priority)
-            })
-            .copied()
+            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
+            .min_by_key(|s| s.priority)
+            .map(|s| s.id)
             .expect("候选非空")
     }
 
-    fn pick_random(&self, slots: &[KeySlot], candidates: &[KeyId]) -> KeyId {
+    fn pick_random(&self, slots: &[KeySlot]) -> KeyId {
         // 权重随机；用游标做确定性伪随机，避免引入 rand 依赖且测试可复现。
-        let total: u64 = candidates
+        let total: u64 = slots
             .iter()
-            .map(|id| {
-                slots
-                    .iter()
-                    .find(|s| s.id == *id)
-                    .map_or(1, |s| s.weight.max(1)) as u64
-            })
+            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
+            .map(|s| u64::from(s.weight.max(1)))
             .sum();
         let tick = self.cursor.fetch_add(1, Ordering::Relaxed);
         // 简单的 64 位混洗，够用且无外部依赖。
@@ -231,32 +219,42 @@ impl KeyPool {
             .wrapping_add(1442695040888963407);
         x ^= x >> 33;
         let mut point = x % total;
-        for id in candidates {
-            let weight = slots
-                .iter()
-                .find(|s| s.id == *id)
-                .map_or(1, |s| s.weight.max(1)) as u64;
+        let mut last = KeyId(0);
+        for s in slots
+            .iter()
+            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
+        {
+            last = s.id;
+            let weight = u64::from(s.weight.max(1));
             if point < weight {
-                return *id;
+                return s.id;
             }
             point -= weight;
         }
-        *candidates.last().expect("候选非空")
+        last
     }
 
-    fn pick_round_robin(&self, slots: &[KeySlot], candidates: &[KeyId]) -> KeyId {
-        let mut expanded: VecDeque<KeyId> = VecDeque::new();
-        for id in candidates {
-            let weight = slots
-                .iter()
-                .find(|s| s.id == *id)
-                .map_or(1, |s| s.weight.max(1));
-            for _ in 0..weight {
-                expanded.push_back(*id);
+    fn pick_round_robin(&self, slots: &[KeySlot]) -> KeyId {
+        // O(N) 零分配加权轮询（等价于按权重展开后取 tick % total_weight）。
+        let total: u64 = slots
+            .iter()
+            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
+            .map(|s| u64::from(s.weight.max(1)))
+            .sum();
+        let mut point = self.cursor.fetch_add(1, Ordering::Relaxed) % total;
+        let mut last = KeyId(0);
+        for s in slots
+            .iter()
+            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
+        {
+            last = s.id;
+            let weight = u64::from(s.weight.max(1));
+            if point < weight {
+                return s.id;
             }
+            point -= weight;
         }
-        let tick = self.cursor.fetch_add(1, Ordering::Relaxed) as usize;
-        expanded[tick % expanded.len()]
+        last
     }
 
     /// 回报一次调用结果，驱动状态机。

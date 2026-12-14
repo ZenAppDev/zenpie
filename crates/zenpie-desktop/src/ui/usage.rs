@@ -4,6 +4,8 @@
 //! renderers, the stateful log browser, and the 520px trace detail drawer live in child modules
 //! under `ui/usage/`.
 
+pub(in crate::ui) mod context_card;
+mod context_card_viz;
 pub(super) mod log_parser;
 mod logs;
 mod overview;
@@ -50,6 +52,29 @@ pub(super) struct UsageTelemetrySummary {
 impl UsageTelemetrySummary {
     pub(super) fn total_tokens(&self) -> u64 {
         self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    pub(super) fn from_plugin_summary(s: &zenpie_api::UsageSummaryDto) -> Self {
+        Self {
+            total_requests: s.requests as usize,
+            today_requests: s.today_requests as usize,
+            inference_requests: s.inference_requests as usize,
+            tool_call_inference_requests: s.tool_call_requests as usize,
+            mcp_requests: s.mcp_requests as usize,
+            error_requests: s.error_requests as usize,
+            has_token_data: s.has_token_data,
+            has_cache_data: s.has_cache_data,
+            input_tokens: s.input_tokens,
+            output_tokens: s.output_tokens,
+            reasoning_tokens: s.reasoning_tokens,
+            cache_read_tokens: s.cache_read_tokens,
+            cache_write_tokens: s.cache_write_tokens,
+            cache_hit_rate_pct: s.cache_hit_rate_pct,
+            avg_ttft_ms: s.avg_ttft_ms,
+            p50_ttft_ms: s.p50_ttft_ms,
+            avg_latency_ms: s.avg_latency_ms,
+            output_tokens_per_sec: s.output_tps,
+        }
     }
 
     pub(super) fn from_traces(traces: &[TraceRow]) -> Self {
@@ -547,6 +572,10 @@ impl ShellView {
     /// Select or clear the currently inspected request trace for the right-side detail drawer.
     pub(in crate::ui) fn select_trace(&mut self, trace_id: Option<String>) {
         if let Some(live) = &mut self.live {
+            match &trace_id {
+                Some(id) => live.usage.ensure_trace_detail_loaded(id, &live.tx),
+                None => live.usage.clear_trace_detail(),
+            }
             live.selected_trace_id = trace_id;
         }
     }

@@ -1,5 +1,7 @@
 //! 推理面 API Key 鉴权、安全域边界校验、联邦请求头检查与标准错误信封。
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Json;
@@ -8,7 +10,20 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use zenpie_api::{NetworkZone, federation_headers};
-use zenpie_core::crypto::{generate_secret, verify_secret};
+use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret_hash};
+
+/// 进程启动时生成一次随机前缀，热路径用原子计数器派生唯一请求 ID，避免每次请求触发 OS CSPRNG 系统调用。
+fn next_request_id() -> String {
+    static PREFIX: OnceLock<String> = OnceLock::new();
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let prefix = PREFIX.get_or_init(|| {
+        generate_secret("req")
+            .map(|r| r.chars().take(12).collect())
+            .unwrap_or_else(|_| "req_local".into())
+    });
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{seq:x}")
+}
 
 use super::{ErrorStyle, InboundProtocol, REQUEST_BUDGET};
 use crate::gateway::Shared;
@@ -114,11 +129,7 @@ pub(super) fn check_federation_headers_for(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| {
-            generate_secret("req")
-                .map(|r| r.chars().take(20).collect())
-                .unwrap_or_else(|_| "req_local".into())
-        });
+        .unwrap_or_else(next_request_id);
     let budget = headers
         .get(federation_headers::DEADLINE_MS)
         .and_then(|v| v.to_str().ok())
@@ -221,23 +232,29 @@ pub(super) fn pipeline_error_for(
     PipelineResponse::from_bytes(status, headers, Bytes::from(body))
 }
 
-pub(super) fn presented_api_key_with_query<'a>(
+pub(super) fn presented_api_key_for<'a>(
     headers: &'a HeaderMap,
     query_key: Option<&'a str>,
+    protocol: &InboundProtocol,
 ) -> Option<&'a str> {
     headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
-        .or_else(|| headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()))
-        .or(query_key)
+        .or_else(|| {
+            protocol
+                .auth_headers
+                .iter()
+                .find_map(|hdr| headers.get(hdr.as_str()).and_then(|v| v.to_str().ok()))
+        })
+        .or_else(|| protocol.allow_query_api_key.then_some(query_key).flatten())
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
 pub(super) fn presented_api_key(headers: &HeaderMap) -> Option<&str> {
-    presented_api_key_with_query(headers, None)
+    presented_api_key_for(headers, None, &InboundProtocol::openai_chat())
 }
 
 pub(super) fn authenticate_for(
@@ -246,7 +263,7 @@ pub(super) fn authenticate_for(
     query_key: Option<&str>,
     protocol: &InboundProtocol,
 ) -> Result<Caller, Response> {
-    let Some(presented) = presented_api_key_with_query(headers, query_key) else {
+    let Some(presented) = presented_api_key_for(headers, query_key, protocol) else {
         return Err(error_for(
             protocol,
             StatusCode::UNAUTHORIZED,
@@ -254,13 +271,14 @@ pub(super) fn authenticate_for(
             "缺少 API Key",
         ));
     };
+    let presented_hash = hash_secret(presented);
     let cfg = s
         .config
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cfg.api_keys
         .iter()
-        .find(|k| verify_secret(presented, &k.sha256))
+        .find(|k| verify_secret_hash(&presented_hash, &k.sha256))
         .map(|k| Caller {
             key_id: k.id.clone(),
             agent: k.agent.clone(),

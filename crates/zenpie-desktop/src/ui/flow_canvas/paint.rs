@@ -29,12 +29,17 @@ pub(super) struct SignalPalette {
     pub(super) outbound_halo: Color,
     pub(super) outbound_line: Color,
     pub(super) outbound_core: Color,
+    pub(super) thinking_halo: Color,
+    pub(super) thinking_line: Color,
+    pub(super) thinking_core: Color,
+    pub(super) tool_halo: Color,
+    pub(super) tool_line: Color,
+    pub(super) tool_core: Color,
     pub(super) return_halo: Color,
     pub(super) return_line: Color,
     pub(super) return_core: Color,
     pub(super) error_halo: Color,
     pub(super) error_line: Color,
-    pub(super) error_core: Color,
     dark: bool,
 }
 
@@ -46,12 +51,17 @@ impl SignalPalette {
                 outbound_halo: c(0x3B82F6),
                 outbound_line: c(0x60A5FA),
                 outbound_core: c(0xEFF6FF),
+                thinking_halo: c(0x8B5CF6),
+                thinking_line: c(0xA78BFA),
+                thinking_core: c(0xF5F3FF),
+                tool_halo: c(0xF59E0B),
+                tool_line: c(0xFBBF24),
+                tool_core: c(0xFFFBEB),
                 return_halo: c(0x10B981),
                 return_line: c(0x34D399),
                 return_core: c(0xECFDF5),
                 error_halo: c(0xF43F5E),
                 error_line: c(p.error),
-                error_core: c(0xFFF1F2),
                 dark,
             }
         } else {
@@ -59,12 +69,17 @@ impl SignalPalette {
                 outbound_halo: c(0x3B82F6),
                 outbound_line: c(0x2563EB),
                 outbound_core: c(0xFFFFFF),
+                thinking_halo: c(0x7C3AED),
+                thinking_line: c(0x6D28D9),
+                thinking_core: c(0xFFFFFF),
+                tool_halo: c(0xD97706),
+                tool_line: c(0xB45309),
+                tool_core: c(0xFFFFFF),
                 return_halo: c(0x10B981),
                 return_line: c(0x059669),
                 return_core: c(0xFFFFFF),
                 error_halo: c(0xFB7185),
                 error_line: c(p.error),
-                error_core: c(0xFFFFFF),
                 dark,
             }
         }
@@ -79,20 +94,29 @@ impl SignalPalette {
         }
     }
 
+    pub(super) fn thinking(&self) -> SignalChannelStyle {
+        SignalChannelStyle {
+            halo: self.thinking_halo,
+            line: self.thinking_line,
+            core: self.thinking_core,
+            dark: self.dark,
+        }
+    }
+
+    pub(super) fn tool_calling(&self) -> SignalChannelStyle {
+        SignalChannelStyle {
+            halo: self.tool_halo,
+            line: self.tool_line,
+            core: self.tool_core,
+            dark: self.dark,
+        }
+    }
+
     pub(super) fn returning(&self) -> SignalChannelStyle {
         SignalChannelStyle {
             halo: self.return_halo,
             line: self.return_line,
             core: self.return_core,
-            dark: self.dark,
-        }
-    }
-
-    pub(super) fn error(&self) -> SignalChannelStyle {
-        SignalChannelStyle {
-            halo: self.error_halo,
-            line: self.error_line,
-            core: self.error_core,
             dark: self.dark,
         }
     }
@@ -411,32 +435,6 @@ pub(super) fn paint_rounded_pill(
             style = style.dash(arr, 0.0);
         }
         painter.stroke_path(&path, style, border_color);
-    }
-}
-
-/// Paint a sleek bottom retention hairline progress bar inside a node pill (`fraction` in `0.0..=1.0`).
-pub(super) fn paint_retention_bar(
-    painter: &mut Painter<'_>,
-    bounds: (f32, f32, f32, f32),
-    fraction: f32,
-    track_color: Color,
-    fill_color: Color,
-) {
-    let frac = fraction.clamp(0.0, 1.0);
-    let (l, _, r, b) = bounds;
-    let pad_x = 10.0;
-    let bar_w = (r - l - pad_x * 2.0).max(0.0);
-    if bar_w <= 4.0 {
-        return;
-    }
-    let y = b - 4.0;
-    let h = 2.0;
-    if track_color.a > 0.002 {
-        painter.rounded(Rect::new(l + pad_x, y, bar_w, h), 1.0, track_color);
-    }
-    let fill_w = (bar_w * frac).max(if frac > 0.01 { 3.0 } else { 0.0 });
-    if fill_w > 0.5 && fill_color.a > 0.002 {
-        painter.rounded(Rect::new(l + pad_x, y, fill_w, h), 1.0, fill_color);
     }
 }
 

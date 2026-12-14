@@ -27,12 +27,15 @@ fn current_unix_ms() -> u64 {
 ///
 /// Reset immediately when navigating away from `PageId::Overview` or hiding to tray
 /// so idle CPU stays at `0.0%`.
+type CachedFlowLayout = ((u32, u32, Vec<String>, Vec<String>), FlowLayout);
+
 #[derive(Debug)]
 pub(in crate::ui) struct FlowCanvasView {
     engine: FlowEngine,
     epoch: Instant,
     hovered: Option<HoverTarget>,
     last_width: f32,
+    cached_layout: Option<CachedFlowLayout>,
 }
 
 impl Default for FlowCanvasView {
@@ -42,6 +45,7 @@ impl Default for FlowCanvasView {
             epoch: Instant::now(),
             hovered: None,
             last_width: 0.0,
+            cached_layout: None,
         }
     }
 }
@@ -53,6 +57,7 @@ impl FlowCanvasView {
         self.epoch = Instant::now();
         self.hovered = None;
         self.last_width = 0.0;
+        self.cached_layout = None;
     }
 
     /// Update snapshot + flight/retention state from `live` and render the unified live flow card.
@@ -69,11 +74,15 @@ impl FlowCanvasView {
         let now_ms = current_unix_ms();
         let now_secs = self.epoch.elapsed().as_secs_f64();
 
-        self.engine.ingest_traces(&live.traces, now_secs, now_ms);
+        self.engine.sync_inflight(
+            &live.usage.inflight,
+            &live.usage.recent_terminal,
+            now_secs,
+            now_ms,
+        );
         self.engine.advance(now_secs);
         let cadence = self.engine.repaint_cadence(now_secs);
-        let active_transit = self.engine.has_active_transit(now_secs);
-        let max_retention_rem = self.engine.max_retention_remaining_secs(now_secs);
+        let active_live = self.engine.has_live_flights();
 
         let halo_angle = self.engine.halo_angle_deg();
         let flights = self.engine.flights();
@@ -82,23 +91,13 @@ impl FlowCanvasView {
 
         // Adaptive zero-idle-CPU repaint schedule
         match cadence {
-            AnimationCadence::ActiveTransit if !reduce_motion => {
+            AnimationCadence::ActiveLive | AnimationCadence::Exiting if !reduce_motion => {
                 ui.request_repaint_after(Duration::from_millis(16));
             }
-            AnimationCadence::RetentionFade if !reduce_motion => {
-                ui.request_repaint_after(Duration::from_millis(33));
-            }
-            AnimationCadence::ActiveTransit
-            | AnimationCadence::RetentionFade
-            | AnimationCadence::RetentionHold => {
+            AnimationCadence::ActiveLive | AnimationCadence::Exiting => {
                 ui.request_repaint_after(Duration::from_millis(250));
             }
-            AnimationCadence::Idle => {
-                if let Some(deadline_ms) = snapshot.next_expiry_at_ms {
-                    let wait_ms = deadline_ms.saturating_sub(now_ms).saturating_add(120);
-                    ui.request_repaint_after(Duration::from_millis(wait_ms));
-                }
-            }
+            AnimationCadence::Idle => {}
         }
 
         let agent_keys: Vec<String> = snapshot.agents.iter().map(|a| a.key.clone()).collect();
@@ -128,8 +127,7 @@ impl FlowCanvasView {
                 &snapshot,
                 flights,
                 hovered,
-                active_transit,
-                max_retention_rem,
+                active_live,
                 compact_header,
                 now_secs,
             );
@@ -186,9 +184,24 @@ impl FlowCanvasView {
             && let Some((px, py)) = ui.pointer()
         {
             let local = Vec2::new(px - canvas_rect.x, py - canvas_rect.y);
-            let layout =
-                FlowLayout::compute(canvas_rect.w, canvas_rect.h, &agent_keys, &provider_keys);
-            layout.hit_test(local)
+            let layout_key = (
+                canvas_rect.w.to_bits(),
+                canvas_rect.h.to_bits(),
+                agent_keys,
+                provider_keys,
+            );
+            let needs_layout = self
+                .cached_layout
+                .as_ref()
+                .is_none_or(|(k, _)| k != &layout_key);
+            if needs_layout {
+                let computed =
+                    FlowLayout::compute(canvas_rect.w, canvas_rect.h, &layout_key.2, &layout_key.3);
+                self.cached_layout = Some((layout_key, computed));
+            }
+            self.cached_layout
+                .as_ref()
+                .and_then(|(_, l)| l.hit_test(local))
         } else {
             None
         };
@@ -203,7 +216,7 @@ impl FlowCanvasView {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "integrated header combines live status, retention countdown, hover info, and telemetry"
+    reason = "integrated header combines live phase status, hover info, and telemetry"
 )]
 fn render_header_bar(
     ui: &mut Ui<'_>,
@@ -211,8 +224,7 @@ fn render_header_bar(
     snapshot: &FlowSnapshot,
     flights: &[FlowFlight],
     hovered: Option<&HoverTarget>,
-    active_transit: bool,
-    max_retention_rem: Option<f32>,
+    active_live: bool,
     compact: bool,
     now_secs: f64,
 ) {
@@ -262,31 +274,25 @@ fn render_header_bar(
         None => {
             if !snapshot.gateway_online {
                 (c(p.error), "本地服务离线".into())
-            } else if active_transit {
-                let out_flight = flights.iter().rev().find(|f| f.is_outbound(now_secs));
-                let ret_flight = flights.iter().rev().find(|f| f.is_returning(now_secs));
-                match (out_flight, ret_flight) {
-                    (Some(_), Some(_)) => (signal.return_line, "双向实时流转中".into()),
-                    (None, Some(rf)) if !rf.model_label.is_empty() => {
-                        (signal.return_line, format!("响应回传 ← {}", rf.model_label))
-                    }
-                    (None, Some(_)) => (signal.return_line, "响应回传中".into()),
-                    (Some(of), None) if !of.model_label.is_empty() => (
-                        signal.outbound_line,
-                        format!("请求发出 → {}", of.model_label),
-                    ),
-                    (Some(_), None) => (signal.outbound_line, "请求发出中".into()),
-                    (None, None) => (signal.return_line, "实时流转中".into()),
-                }
-            } else if let Some(rem) = max_retention_rem {
-                let secs = rem.ceil().max(1.0) as u32;
-                let has_err = flights.iter().any(|f| f.is_error && f.is_alive(now_secs));
-                let col = if has_err && flights.iter().all(|f| f.is_error) {
-                    signal.error_line
+            } else if active_live {
+                let live_fl = flights.iter().rev().find(|f| f.is_active());
+                if let Some(fl) = live_fl {
+                    let col = match fl.phase {
+                        zenpie_api::RequestPhase::Thinking => signal.thinking_line,
+                        zenpie_api::RequestPhase::ToolCalling => signal.tool_line,
+                        zenpie_api::RequestPhase::Answering => signal.return_line,
+                        _ => signal.outbound_line,
+                    };
+                    let badge = fl.phase_badge(now_secs);
+                    let txt = if fl.model_label.is_empty() {
+                        badge
+                    } else {
+                        format!("{badge} · {}", fl.model_label)
+                    };
+                    (col, txt)
                 } else {
-                    signal.return_line
-                };
-                (col, format!("最近流转保留 · {secs}s"))
+                    (signal.return_line, "实时流转中".into())
+                }
             } else if tel.requests_last_min > 0 {
                 (c(p.ok), format!("就绪 · {} req/min", tel.requests_last_min))
             } else {
@@ -428,40 +434,30 @@ fn render_bottom_flow_strip(
                 .find(|f| f.request_id == item.request_id && f.is_alive(now_secs));
 
             let (dot_col, tag_label, tag_fg, tag_bg) = if let Some(fl) = matching_flight {
-                if fl.is_in_transit(now_secs) {
-                    let col = if fl.is_error {
-                        signal.error_line
-                    } else if fl.is_returning(now_secs) {
-                        signal.return_line
-                    } else {
-                        signal.outbound_line
+                if fl.is_active() {
+                    let col = match fl.phase {
+                        zenpie_api::RequestPhase::Thinking => signal.thinking_line,
+                        zenpie_api::RequestPhase::ToolCalling => signal.tool_line,
+                        zenpie_api::RequestPhase::Answering => signal.return_line,
+                        _ => signal.outbound_line,
                     };
                     (
                         col,
-                        "流转中".to_string(),
+                        fl.phase_badge(now_secs),
                         col,
                         col.alpha(if p.is_dark() { 0.16 } else { 0.10 }),
                     )
-                } else if let Some(rem) = fl.retention_remaining_secs(now_secs) {
+                } else {
                     let col = if fl.is_error {
                         signal.error_line
                     } else {
                         signal.return_line
                     };
-                    let secs = rem.ceil().max(1.0) as u32;
                     (
                         col,
-                        format!("保留 {secs}s"),
+                        if fl.is_error { "失败" } else { "已完成" }.to_string(),
                         col,
                         col.alpha(if p.is_dark() { 0.14 } else { 0.09 }),
-                    )
-                } else {
-                    let col = if item.is_error { c(p.error) } else { c(p.ok) };
-                    (
-                        col,
-                        "已完成".to_string(),
-                        c(p.text_tertiary()),
-                        c_alpha(p.surface_container_high(), 0.7),
                     )
                 }
             } else {

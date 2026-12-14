@@ -39,6 +39,7 @@ use crate::updater::{DesktopUpdater, UpdatePreferences};
 /// 后端 SSE 事件到本地视图刷新动作的纯分类映射。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SseAction {
+    RequestPhase,
     Monitor,
     Storage,
     Pipeline,
@@ -48,6 +49,7 @@ pub(super) enum SseAction {
 
 pub(super) fn classify_sse_event(event: &str) -> SseAction {
     match event {
+        "request.phase" => SseAction::RequestPhase,
         "monitor.updated" => SseAction::Monitor,
         "storage.changed" => SseAction::Storage,
         "observer.health_changed" => SseAction::Pipeline,
@@ -782,6 +784,13 @@ pub(super) async fn run(
                 }
             }, if has_stream => match ev {
                 Some(Ok(e)) => match classify_sse_event(&e.event) {
+                    SseAction::RequestPhase => {
+                        if let Ok(flight) =
+                            serde_json::from_value::<zenpie_api::InFlightRequest>(e.data.clone())
+                        {
+                            let _ = tx.send(Update::RequestPhaseEvent(flight));
+                        }
+                    }
                     SseAction::Monitor => {
                         let trace_nodes: &[DesktopNodeRecord] = if rt.active_workspace.is_local() {
                             &rt.managed_nodes

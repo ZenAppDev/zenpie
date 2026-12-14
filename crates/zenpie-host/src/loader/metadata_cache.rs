@@ -81,19 +81,24 @@ impl MetadataCache {
         args_hash: &str,
         settings: Option<&dyn SettingsProvider>,
     ) -> Option<Value> {
-        let entry = self
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&Self::key(plugin_id, interface, function))
-            .cloned()?;
-        if entry.sha256 != sha256 || entry.args_hash != args_hash {
+        let key = Self::key(plugin_id, interface, function);
+        let deps = {
+            let map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = map.get(&key)?;
+            if entry.sha256 != sha256 || entry.args_hash != args_hash {
+                return None;
+            }
+            if entry.settings_deps.is_empty() {
+                return Some(entry.value.clone());
+            }
+            entry.settings_deps.clone()
+        };
+        if !settings_deps_match(plugin_id, &deps, settings) {
             return None;
         }
-        if !settings_deps_match(plugin_id, &entry.settings_deps, settings) {
-            return None;
-        }
-        Some(entry.value)
+        let map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = map.get(&key)?;
+        (entry.sha256 == sha256 && entry.args_hash == args_hash).then(|| entry.value.clone())
     }
 
     pub(super) fn put(

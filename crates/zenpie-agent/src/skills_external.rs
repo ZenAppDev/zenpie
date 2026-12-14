@@ -177,7 +177,7 @@ pub(crate) struct ExternalSkillRoot {
     is_local_pool: bool,
 }
 
-fn canonical_or_self(path: &Path) -> PathBuf {
+pub(super) fn canonical_or_self(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -394,7 +394,7 @@ fn count_regular_files_walk(
             continue;
         };
         if meta.is_dir() {
-            let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let canon = canonical_or_self(&path);
             if visited.insert(canon.clone()) {
                 count_regular_files_walk(&path, visited, count, bytes);
                 visited.remove(&canon);
@@ -597,7 +597,7 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            let canonical = fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+            let canonical = canonical_or_self(&entry_path);
             if let Some(existing) = merged.get_mut(&canonical) {
                 if !existing.origins.iter().any(|o| o.path == origin.path) {
                     existing.origins.push(origin);

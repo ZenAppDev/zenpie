@@ -1,16 +1,11 @@
-//! 将 [`ResolvedProxy`] 应用到 `reqwest::ClientBuilder`、`git` 子进程环境，以及真实代理连通性测试。
+//! 将 [`ResolvedProxy`] 应用到 `reqwest::ClientBuilder`，以及真实代理连通性测试。
 
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::detect::url_bypassed_by_no_proxy;
-#[cfg(windows)]
-use super::detect::{detect_os_system_proxy, read_env_var_pair};
-#[cfg(windows)]
-use super::has_env_proxy;
 use super::{
-    NetworkConfig, ProxyError, ProxyKind, ProxyMode, ProxyTestResult, ResolvedProxy, resolve_proxy,
-    validate_proxy_url,
+    NetworkConfig, ProxyError, ProxyKind, ProxyMode, ProxyTarget, ProxyTestResult, ResolvedProxy,
+    clean_opt, normalize_no_proxy, resolve_proxy, validate_proxy_url,
 };
 
 /// 将 [`ResolvedProxy`] 严格应用到 `reqwest::ClientBuilder`（遇到非法代理 URL 返回 [`ProxyError`]）。
@@ -92,75 +87,6 @@ pub fn apply_proxy_to_reqwest(
     (builder, applied)
 }
 
-/// 将 [`ResolvedProxy`] 注入受控 `git` 子进程环境变量（含清理旧继承变量，防止串味）。
-pub fn apply_proxy_to_git_cmd(cmd: &mut Command, resolved: &ResolvedProxy) {
-    for k in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        cmd.env_remove(k);
-    }
-    if !resolved.has_proxy() {
-        if resolved.mode != ProxyMode::System {
-            cmd.env_remove("NO_PROXY");
-            cmd.env_remove("no_proxy");
-        }
-        return;
-    }
-    if let Some(http) = resolved.http.as_deref().or(resolved.all.as_deref()) {
-        cmd.env("HTTP_PROXY", http);
-        cmd.env("http_proxy", http);
-    }
-    if let Some(https) = resolved.https.as_deref().or(resolved.all.as_deref()) {
-        cmd.env("HTTPS_PROXY", https);
-        cmd.env("https_proxy", https);
-    }
-    if let Some(all) = resolved.all.as_deref() {
-        cmd.env("ALL_PROXY", all);
-        cmd.env("all_proxy", all);
-    }
-    if let Some(np) = resolved.no_proxy.as_deref().filter(|s| !s.is_empty()) {
-        cmd.env("NO_PROXY", np);
-        cmd.env("no_proxy", np);
-    } else {
-        cmd.env_remove("NO_PROXY");
-        cmd.env_remove("no_proxy");
-    }
-}
-
-/// 兼容旧接口：当 Windows 进程未设置代理环境变量时，读取系统代理设置（WinINET 注册表）并挂载到 `reqwest::ClientBuilder`。
-pub fn apply_windows_system_proxy_if_needed(
-    builder: reqwest::ClientBuilder,
-) -> (reqwest::ClientBuilder, bool) {
-    #[cfg(not(windows))]
-    {
-        (builder, false)
-    }
-    #[cfg(windows)]
-    {
-        if has_env_proxy() {
-            return (builder, false);
-        }
-        let env_no_proxy = read_env_var_pair("NO_PROXY", "no_proxy");
-        let Some((source, settings)) = detect_os_system_proxy(env_no_proxy.as_deref()) else {
-            return (builder, false);
-        };
-        let resolved = ResolvedProxy {
-            mode: ProxyMode::System,
-            source: source.into(),
-            http: settings.http,
-            https: settings.https,
-            all: settings.all,
-            no_proxy: settings.no_proxy,
-        };
-        apply_proxy_to_reqwest(builder, &resolved)
-    }
-}
-
 /// 使用指定 [`NetworkConfig`] 探测目标 URL 连通性，返回状态码、延迟与针对该 URL 实际生效的脱敏代理摘要。
 pub async fn test_proxy_connectivity(
     cfg: &NetworkConfig,
@@ -180,6 +106,48 @@ pub async fn test_proxy_connectivity_with_fallback(
     fallback_single_url: Option<&str>,
     test_url: &str,
 ) -> Result<ProxyTestResult, String> {
+    let resolved = resolve_proxy(cfg, fallback_single_url);
+    probe_resolved_proxy(&resolved, test_url).await
+}
+
+/// 针对单个代理目标或临时代理 URL 探测目标地址连通性（用于多代理表逐行测试）。
+///
+/// 优先级：`ad_hoc_url`（若非空）> `target`（若提供）> `cfg` 默认解析结果。
+pub async fn test_proxy_target_connectivity(
+    cfg: &NetworkConfig,
+    target: Option<&ProxyTarget>,
+    ad_hoc_url: Option<&str>,
+    test_url: &str,
+) -> Result<ProxyTestResult, String> {
+    let norm = cfg.normalized();
+    let resolved = if let Some(url) = clean_opt(ad_hoc_url) {
+        validate_proxy_url(&url, ProxyKind::All).map_err(|e| e.to_string())?;
+        ResolvedProxy {
+            mode: ProxyMode::Custom,
+            source: "custom".into(),
+            http: None,
+            https: None,
+            all: Some(url),
+            no_proxy: normalize_no_proxy(clean_opt(Some(&norm.no_proxy)).as_deref(), None),
+        }
+    } else if let Some(target) = target {
+        let target = target.normalized();
+        if let ProxyTarget::Profile(id) = &target
+            && norm.find_profile(id).is_none()
+        {
+            return Err(format!("代理配置 `{id}` 不存在，请先添加或保存该条目"));
+        }
+        norm.resolve_target(&target)
+    } else {
+        resolve_proxy(&norm, None)
+    };
+    probe_resolved_proxy(&resolved, test_url).await
+}
+
+async fn probe_resolved_proxy(
+    resolved: &ResolvedProxy,
+    test_url: &str,
+) -> Result<ProxyTestResult, String> {
     let trimmed = test_url.trim();
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("测试地址必须以 http:// 或 https:// 开头".into());
@@ -189,7 +157,6 @@ pub async fn test_proxy_connectivity_with_fallback(
     if !parsed_url.host_str().is_some_and(|h| !h.is_empty()) {
         return Err("测试地址缺少有效主机名".into());
     }
-    let resolved = resolve_proxy(cfg, fallback_single_url);
     if resolved.mode == ProxyMode::Custom {
         if !resolved.has_proxy() {
             return Err(
@@ -234,7 +201,7 @@ pub async fn test_proxy_connectivity_with_fallback(
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(12))
         .user_agent(format!("zenpie-net-test/{}", env!("CARGO_PKG_VERSION")));
-    let (builder, _) = try_apply_proxy_to_reqwest(builder, &resolved).map_err(|e| e.to_string())?;
+    let (builder, _) = try_apply_proxy_to_reqwest(builder, resolved).map_err(|e| e.to_string())?;
     let client = builder
         .build()
         .map_err(|e| format!("构造测试客户端失败：{e}"))?;

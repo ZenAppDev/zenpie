@@ -11,9 +11,9 @@
 pub mod uri;
 
 pub use uri::{
-    ParsedRemoteConnect, RemoteUriError, derive_endpoints, extract_pairing_uri_token,
-    infer_network_zone, looks_like_pairing_uri, mask_secret_preview, parse_connect_input,
-    parse_pairing_uri, percent_decode, sanitize_server_id,
+    ParsedRemoteConnect, RemoteUriError, compact_host_port, derive_endpoints,
+    extract_pairing_uri_token, infer_network_zone, looks_like_pairing_uri, mask_secret_preview,
+    normalize_http_url, parse_connect_input, parse_pairing_uri, percent_decode, sanitize_server_id,
 };
 
 use std::path::{Path, PathBuf};

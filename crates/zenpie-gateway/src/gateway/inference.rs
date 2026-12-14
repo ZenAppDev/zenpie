@@ -74,7 +74,7 @@ pub(crate) const CONTROL_BUDGET: Duration = Duration::from_secs(60);
 async fn inference_root(State(s): State<Arc<Shared>>) -> Json<Value> {
     let endpoints = s.protocol.advertised_endpoints(&s).await;
     Json(json!({
-        "service": "zenpied",
+        "service": "zenpie",
         "surface": "inference",
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),

@@ -33,7 +33,7 @@ pub(super) async fn invoke_plugin_action_any(
     payload: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let call = build_plugin_action_call(action_id, payload);
-    let is_local = local_host.is_some_and(|h| h.plugins().iter().any(|p| p.id == plugin_id));
+    let is_local = local_host.is_some_and(|h| h.has_plugin(plugin_id));
     if is_local {
         let host = local_host.expect("checked is_local");
         match host

@@ -83,7 +83,7 @@ pub(crate) fn skills_local_dir(s: &Shared) -> PathBuf {
     skills_root_dir(s).join("local")
 }
 
-fn is_valid_skill_id(id: &str) -> bool {
+pub(crate) fn is_valid_skill_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id != "."
@@ -94,7 +94,7 @@ fn is_valid_skill_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-fn is_valid_rel_file(rel: &str) -> bool {
+pub(crate) fn is_valid_rel_file(rel: &str) -> bool {
     if rel.is_empty()
         || rel.starts_with('/')
         || rel.ends_with('/')
@@ -239,16 +239,6 @@ pub(crate) fn resolve_skills_plugin_id(
     s: &Shared,
     settings_map: &serde_json::Map<String, Value>,
 ) -> Option<String> {
-    if let Some(active) = s.bus.active(Slot::Skills) {
-        return Some(active.plugin_id);
-    }
-    if let Some(installed) = s
-        .plugin_infos()
-        .into_iter()
-        .find(|p| p.slots.iter().any(|slot| slot.slot == "skills"))
-    {
-        return Some(installed.id);
-    }
     if let Ok(raw) = fs::read_to_string(skills_lock_path(s))
         && let Ok(val) = serde_json::from_str::<Value>(&raw)
         && let Some(skills_obj) = val.get("skills").and_then(Value::as_object)

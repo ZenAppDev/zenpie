@@ -15,7 +15,7 @@ use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::unwrap_result;
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncConflictPolicy, SyncError,
-    SyncManifest, ThreeWayPlan, compute_three_way, is_hard_excluded, sha256_hex,
+    SyncManifest, ThreeWayPlan, is_hard_excluded, sha256_hex,
 };
 
 use crate::gateway::Shared;
@@ -63,16 +63,41 @@ async fn invoke_sync_action(
         "module": "default",
         "call": call,
     });
-    let out = plugin
+    let mut out = plugin
         .call(
-            &CallContext::host().with_budget(budget),
+            &s.call_ctx_for_scope(
+                budget,
+                zenpie_x::proxy::ProxyScope::GitSync {
+                    plugin_id: Some(plugin_id),
+                },
+            ),
             "ui-decl",
             "invoke-action",
             serde_json::to_vec(&payload).unwrap_or_default(),
         )
         .await
         .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-    unwrap_result(out.value.unwrap_or(Value::Null))
+    unwrap_result(out.value.take().unwrap_or(Value::Null))
+}
+
+async fn probe_sync_backend_info(s: &Shared, plugin_id: &str) -> Result<Value, PluginError> {
+    let payload = serde_json::to_vec(&json!({
+        "module": "default",
+        "call": {"action": "sync-backend-info"},
+    }))
+    .unwrap_or_default();
+    let val = s
+        .loader
+        .call_cached_metadata(
+            plugin_id,
+            &CallContext::host().with_budget(PROBE_BUDGET),
+            "ui-decl",
+            "invoke-action",
+            &payload,
+        )
+        .await
+        .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
+    unwrap_result(val)
 }
 
 fn map_plugin_err(err: PluginError) -> SyncError {
@@ -88,14 +113,7 @@ pub(super) async fn discover_sync_backend(s: &Shared) -> Option<SyncBackendPlugi
     let candidates = active_tools_plugins(s);
     let infos = s.plugin_infos();
     for plugin_id in candidates {
-        let Ok(val) = invoke_sync_action(
-            s,
-            &plugin_id,
-            json!({"action": "sync-backend-info"}),
-            PROBE_BUDGET,
-        )
-        .await
-        else {
+        let Ok(val) = probe_sync_backend_info(s, &plugin_id).await else {
             continue;
         };
         if val.get("capability").and_then(Value::as_str) != Some("remote-sync") {
@@ -415,56 +433,15 @@ pub(super) struct MergeInputs<'a> {
     pub(super) remote_manifest: Option<&'a SyncManifest>,
 }
 
-fn fallback_plan_merge(
-    input: &MergeInputs<'_>,
-) -> (ThreeWayPlan, BTreeMap<String, ConflictResolution>) {
-    let mut plan = compute_three_way(
-        input.base_hashes,
-        input.local_files,
-        input.remote_files,
-        input.resolutions,
-    );
-    let mut auto = BTreeMap::new();
-    if input.policy == SyncConflictPolicy::LatestWins && !plan.conflicts.is_empty() {
-        let conflicts = std::mem::take(&mut plan.conflicts);
-        let default_r_ts = input.remote_manifest.map(|m| m.updated_at).unwrap_or(0);
-        for c in conflicts {
-            let l_ts = input.local_updated_at.get(&c.path).copied().unwrap_or(0);
-            let r_ts = input
-                .remote_manifest
-                .and_then(|m| m.file_updated_at.get(&c.path).copied())
-                .unwrap_or(default_r_ts);
-            let accept_remote = if r_ts != l_ts {
-                r_ts > l_ts
-            } else {
-                c.remote_hash.as_deref().unwrap_or("") >= c.local_hash.as_deref().unwrap_or("")
-            };
-            if accept_remote {
-                plan.statuses
-                    .insert(c.path.clone(), FileStatus::RemoteAhead);
-                auto.insert(c.path.clone(), ConflictResolution::AcceptRemote);
-                plan.remote_ahead.push(c.path);
-            } else {
-                plan.statuses.insert(c.path.clone(), FileStatus::LocalAhead);
-                auto.insert(c.path.clone(), ConflictResolution::KeepLocal);
-                plan.local_ahead.push(c.path);
-            }
-        }
-        plan.remote_ahead.sort();
-        plan.local_ahead.sort();
-    }
-    (plan, auto)
-}
-
 /// 委托 `remote-sync` 插件的 `sync-plan-merge` 计算纯哈希三方合并与 `latest_wins` 裁决；
-/// 仅传递内容 SHA-256 哈希与时间戳（绝不向插件透传明文或密文）；无规划后端时走内核泛型回退。
+/// 仅传递内容 SHA-256 哈希与时间戳（绝不向插件透传明文或密文）；无规划后端时返回 `SyncError::PluginNotInstalled`。
 pub(super) async fn plan_merge(
     s: &Shared,
     backend: Option<&SyncBackendPlugin>,
     input: MergeInputs<'_>,
 ) -> Result<(ThreeWayPlan, BTreeMap<String, ConflictResolution>), SyncError> {
     let Some(b) = backend.filter(|b| b.plan_merge) else {
-        return Ok(fallback_plan_merge(&input));
+        return Err(SyncError::PluginNotInstalled);
     };
 
     let mut all_keys: BTreeSet<String> = input.base_hashes.keys().cloned().collect();

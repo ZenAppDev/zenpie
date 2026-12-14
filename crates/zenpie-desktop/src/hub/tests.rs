@@ -327,9 +327,6 @@ fn mcp_dedup_matches_url_canonical_id_and_registry_slug() {
         normalize_mcp_url("HTTPS://MCP.Context7.com:443/mcp/"),
         "https://mcp.context7.com/mcp"
     );
-    assert_eq!(canonical_mcp_slug("io.github.upstash/context7"), "context7");
-    assert_eq!(canonical_mcp_slug("upstash/context7-mcp"), "context7");
-    assert_eq!(canonical_mcp_slug("com.notion/mcp"), "notion");
 
     let installed = vec![McpServerInfo {
         plugin_id: "mcp-hub".into(),
@@ -341,7 +338,8 @@ fn mcp_dedup_matches_url_canonical_id_and_registry_slug() {
         env: Vec::new(),
         auth_pool: None,
         auth_headers: vec![],
-        source: Some(json!({"kind": "manual"})),
+        source: Some(json!({"kind": "registry", "registry_name": "io.github.upstash/context7"})),
+        canonical_slug: Some("context7".into()),
     }];
     assert!(
         find_installed_mcp_server(
@@ -349,7 +347,7 @@ fn mcp_dedup_matches_url_canonical_id_and_registry_slug() {
             None,
             None,
             Some("io.github.upstash/context7"),
-            Some("Context7")
+            Some("context7")
         )
         .is_some()
     );
@@ -366,7 +364,7 @@ fn mcp_dedup_matches_url_canonical_id_and_registry_slug() {
     assert!(
         find_installed_mcp_server(
             &installed,
-            Some("mcp-context7"),
+            Some("context7"),
             Some("https://other.example.com/mcp"),
             None,
             None
@@ -379,7 +377,7 @@ fn mcp_dedup_matches_url_canonical_id_and_registry_slug() {
             Some("github"),
             Some("https://api.githubcopilot.com/mcp"),
             Some("com.github/github-mcp-server"),
-            Some("GitHub")
+            Some("github")
         )
         .is_none()
     );

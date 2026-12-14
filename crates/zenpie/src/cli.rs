@@ -553,6 +553,17 @@ pub(super) fn runtime() -> tokio::runtime::Runtime {
         .unwrap_or_else(|e| panic!("无法创建 tokio 运行时：{e}"))
 }
 
+/// 进程内共享的轻量单线程 Tokio 运行时，供短命 CLI IPC 与 OTA 检查复用，避免反复建拆多线程池。
+pub(super) fn cli_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|e| panic!("无法创建 tokio 运行时：{e}"))
+    })
+}
+
 /// 经本机 IPC 调用运行中的网关，区分“服务未运行”与“服务返回业务错误”。
 pub(super) fn try_ipc(
     home: Option<&PathBuf>,
@@ -560,10 +571,7 @@ pub(super) fn try_ipc(
 ) -> Result<serde_json::Value, IpcError> {
     let d = dirs(home).map_err(IpcError::Remote)?;
     let endpoint = zenpie_x::ipc::Endpoint::for_runtime(&d.runtime);
-    let raw = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap_or_else(|e| panic!("无法创建 tokio 运行时：{e}"))
+    let raw = cli_runtime()
         .block_on(zenpie_x::ipc::call(
             &endpoint,
             &serde_json::to_vec(&request).unwrap_or_default(),

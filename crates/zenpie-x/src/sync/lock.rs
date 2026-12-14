@@ -1,7 +1,7 @@
 //! 跨设备同步进程排他锁（`<runtime>/sync.lock`，11-cross-device-sync.md）。
 //!
-//! 远端仓库传输已解耦至外部 `Slot::Tools` 同步插件（如 `tools-git-sync`，走纯 HTTPS API），
-//! 宿主内核不再派生任何系统 `git` / MSYS2 子进程。
+//! 远端仓库传输已解耦至外部 `Slot::Tools` 同步插件（纯 HTTPS API），
+//! 宿主内核不再派生任何系统 `git` 子进程。
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::Path;

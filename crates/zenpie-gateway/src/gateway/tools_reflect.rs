@@ -13,7 +13,6 @@ use zenpie_api::{
     paths,
 };
 use zenpie_host::Slot;
-use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::unwrap_result;
 
 use super::Shared;
@@ -24,6 +23,8 @@ use super::provider_models::{active_provider_plugins, effective_entry_pool};
 #[derive(Debug, Clone)]
 pub(crate) struct ReflectedTool {
     pub(crate) plugin_id: String,
+    pub(crate) plugin_name: String,
+    pub(crate) plugin_description: String,
     pub(crate) tool_id: String,
     pub(crate) name: String,
     pub(crate) title: Option<String>,
@@ -31,6 +32,8 @@ pub(crate) struct ReflectedTool {
     pub(crate) input_schema: Option<Value>,
     pub(crate) annotations: Option<Value>,
     pub(crate) category: Option<String>,
+    pub(crate) category_label: Option<String>,
+    pub(crate) keywords: Vec<String>,
 }
 
 impl ReflectedTool {
@@ -38,6 +41,8 @@ impl ReflectedTool {
     pub(crate) fn to_mcp_ctx_value(&self) -> Value {
         let mut obj = json!({
             "plugin_id": self.plugin_id,
+            "plugin_name": self.plugin_name,
+            "plugin_description": self.plugin_description,
             "tool_id": self.tool_id,
             "name": self.name,
             "description": self.description,
@@ -54,19 +59,32 @@ impl ReflectedTool {
         if let Some(cat) = &self.category {
             obj["category"] = json!(cat);
         }
+        if let Some(label) = &self.category_label {
+            obj["category_label"] = json!(label);
+        }
+        if !self.keywords.is_empty() {
+            obj["keywords"] = json!(self.keywords);
+        }
         obj
     }
 
-    pub(crate) fn to_api_info(&self, plugin_name: String) -> ReflectedToolInfo {
+    pub(crate) fn to_api_info(
+        &self,
+        plugin_name: String,
+        plugin_description: String,
+    ) -> ReflectedToolInfo {
         ReflectedToolInfo {
             plugin_id: self.plugin_id.clone(),
             plugin_name,
+            plugin_description,
             tool_id: self.tool_id.clone(),
             name: self.name.clone(),
             title: self.title.clone(),
             description: self.description.clone(),
             input_schema: self.input_schema.clone(),
             category: self.category.clone(),
+            category_label: self.category_label.clone(),
+            keywords: self.keywords.clone(),
             annotations: self.annotations.clone(),
         }
     }
@@ -179,13 +197,30 @@ pub(crate) fn available_media_models_for_caller(s: &Shared, caller: Option<&Call
     out
 }
 
-fn parse_reflected_tools(plugin_id: &str, raw: &Value) -> Vec<ReflectedTool> {
+fn parse_reflected_tools(
+    plugin_id: &str,
+    plugin_name: &str,
+    plugin_description: &str,
+    raw: &Value,
+) -> Vec<ReflectedTool> {
     let Some(arr) = raw
         .as_array()
         .or_else(|| raw.get("tools").and_then(Value::as_array))
     else {
         return Vec::new();
     };
+    let top_plugin_desc = raw
+        .get("plugin_description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(plugin_description);
+    let top_category_label = raw
+        .get("category_label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mut out = Vec::new();
     for item in arr {
         let Some(name) = item
@@ -219,8 +254,35 @@ fn parse_reflected_tools(plugin_id: &str, raw: &Value) -> Vec<ReflectedTool> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let category_label = item
+            .get("category_label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| top_category_label.clone());
+        let keywords: Vec<String> = item
+            .get("keywords")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let item_plugin_desc = item
+            .get("plugin_description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(top_plugin_desc);
         out.push(ReflectedTool {
             plugin_id: plugin_id.to_string(),
+            plugin_name: plugin_name.to_string(),
+            plugin_description: item_plugin_desc.to_string(),
             tool_id: format!("tool:{plugin_id}::{name}"),
             name: name.to_string(),
             title,
@@ -228,9 +290,24 @@ fn parse_reflected_tools(plugin_id: &str, raw: &Value) -> Vec<ReflectedTool> {
             input_schema,
             annotations,
             category,
+            category_label,
+            keywords,
         });
     }
     out
+}
+
+/// Strip volatile timestamp fields before building the `discover-tools` metadata-cache key so
+/// `MetadataCache` achieves near-100% hits across seconds without waking dormant Wasm instances.
+fn strip_volatile_discovery_fields(caller_ctx: &Value) -> Value {
+    match caller_ctx {
+        Value::Object(map) => {
+            let mut clean = map.clone();
+            clean.remove("now_unix_secs");
+            Value::Object(clean)
+        }
+        other => other.clone(),
+    }
 }
 
 /// Concurrently collect `discover-tools` descriptors from every active `Slot::Tools` plugin.
@@ -245,11 +322,26 @@ pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<
     if plugin_ids.is_empty() {
         return Vec::new();
     }
-    let payload = serde_json::to_vec(&json!({ "ctx": caller_ctx })).unwrap_or_default();
+    let meta_map: std::collections::BTreeMap<String, (String, String)> = s
+        .plugin_infos()
+        .into_iter()
+        .map(|p| (p.id, (p.name, p.description)))
+        .collect();
+    let stable_ctx = strip_volatile_discovery_fields(caller_ctx);
+    let payload = serde_json::to_vec(&json!({ "ctx": stable_ctx })).unwrap_or_default();
     let futs = plugin_ids.into_iter().map(|plugin_id| {
         let payload = payload.clone();
+        let (pname, pdesc) = meta_map
+            .get(&plugin_id)
+            .cloned()
+            .unwrap_or_else(|| (plugin_id.clone(), String::new()));
         async move {
-            let call_ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+            let call_ctx = s.call_ctx_for_scope(
+                CONTROL_BUDGET,
+                zenpie_x::proxy::ProxyScope::McpAndTools {
+                    plugin_id: Some(&plugin_id),
+                },
+            );
             // Prefer Loader metadata cache when the plugin is registered as a Wasm Slot::Tools
             // module (keeps dormant lazy tools plugins from instantiating on discovery); fall back
             // to SlotBus multi-route for mock SlotHandler registrations in tests.
@@ -284,7 +376,7 @@ pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<
                     }
                 }
             };
-            parse_reflected_tools(&plugin_id, &raw_val)
+            parse_reflected_tools(&plugin_id, &pname, &pdesc, &raw_val)
         }
     });
     futures_util::future::join_all(futs)
@@ -299,13 +391,7 @@ pub(crate) async fn find_plugin_tool_by_name(
     s: &Shared,
     tool_name: &str,
 ) -> Option<(String, String)> {
-    let tools = collect_plugin_tools(
-        s,
-        &json!({
-            "now_unix_secs": zenpie_x::now_unix_secs(),
-        }),
-    )
-    .await;
+    let tools = collect_plugin_tools(s, &json!({})).await;
     tools
         .into_iter()
         .find(|t| t.name == tool_name)
@@ -320,7 +406,12 @@ pub(crate) async fn invoke_tools_plugin(
     method: &str,
     payload: Value,
 ) -> Result<Value, zenpie_host::bus::PluginError> {
-    let call_ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+    let call_ctx = s.call_ctx_for_scope(
+        CONTROL_BUDGET,
+        zenpie_x::proxy::ProxyScope::McpAndTools {
+            plugin_id: Some(plugin_id),
+        },
+    );
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
     if let Ok(plugin) = s.loader.plugin(plugin_id).await {
         let out = plugin
@@ -370,22 +461,14 @@ async fn list_reflected_tools(State(s): State<Arc<Shared>>) -> Json<ReflectedToo
     let available_media_models = available_media_models_for_caller(&s, None);
     let ctx = json!({
         "available_media_models": available_media_models,
-        "now_unix_secs": zenpie_x::now_unix_secs(),
     });
-    let names: std::collections::BTreeMap<String, String> = s
-        .plugin_infos()
-        .into_iter()
-        .map(|p| (p.id, p.name))
-        .collect();
     let tools = collect_plugin_tools(&s, &ctx)
         .await
         .into_iter()
         .map(|t| {
-            let pname = names
-                .get(&t.plugin_id)
-                .cloned()
-                .unwrap_or_else(|| t.plugin_id.clone());
-            t.to_api_info(pname)
+            let pname = t.plugin_name.clone();
+            let pdesc = t.plugin_description.clone();
+            t.to_api_info(pname, pdesc)
         })
         .collect();
     Json(ReflectedToolsResponse { tools })

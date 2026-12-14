@@ -157,6 +157,7 @@ impl ModelsWindowState {
                 provider_id: snap.active_provider_id.clone(),
                 provider_name: snap.active_name.clone(),
                 methods: oauth_methods,
+                method_labels: snap.active_auth_labels.clone(),
             });
             return true;
         }
@@ -521,6 +522,19 @@ impl ShellView {
                         .selected_plan_by_group
                         .insert(group_key, provider_id);
                 }
+                HeaderAction::SetPreferredProtocol {
+                    plugin_id,
+                    provider_id,
+                    protocol,
+                } => {
+                    let _ = tx.send(Command::SetProviderProtocol(
+                        zenpie_api::UpdateProviderProtocolRequest {
+                            plugin_id,
+                            provider_id,
+                            protocol,
+                        },
+                    ));
+                }
                 HeaderAction::EditCustom {
                     plugin_id,
                     instance,
@@ -798,6 +812,7 @@ mod tests {
             active_name: "Xiaomi MiMo".into(),
             active_protocols: vec!["openai".into()],
             active_auth: vec!["api_key".into()],
+            active_auth_labels: Default::default(),
             default_base_url: None,
             primary_pool: None,
             extra_specs: Vec::new(),

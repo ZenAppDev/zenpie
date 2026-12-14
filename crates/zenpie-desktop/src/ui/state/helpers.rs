@@ -231,13 +231,7 @@ pub fn format_synced_ago(ts: Option<u64>) -> String {
 }
 
 /// Strip scheme and trailing slash from an endpoint URL for compact badge display.
-pub fn compact_host_port(url: &str) -> String {
-    url.trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .to_string()
-}
+pub use crate::federation::compact_host_port;
 
 pub(super) fn initial_install_info() -> InstallInfo {
     if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
@@ -282,11 +276,7 @@ impl ShellView {
             .and_then(|l| l.overview.as_ref())
             .map(|ov| ov.status.inference_addr.clone())
             .unwrap_or_else(|| "127.0.0.1:3625".to_string());
-        let url = if raw_addr.starts_with("http://") || raw_addr.starts_with("https://") {
-            raw_addr
-        } else {
-            format!("http://{raw_addr}")
-        };
+        let url = crate::federation::normalize_http_url(&raw_addr);
         (url, status)
     }
 

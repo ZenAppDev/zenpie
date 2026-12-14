@@ -507,7 +507,7 @@ pub fn http_client_with_network_config(
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(10))
         .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
-    let resolved = crate::proxy::resolve_proxy(network_cfg, None);
+    let resolved = network_cfg.resolve_for_scope(crate::proxy::ProxyScope::OtaUpdate);
     let (builder, _) = crate::proxy::try_apply_proxy_to_reqwest(builder, &resolved)
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     builder

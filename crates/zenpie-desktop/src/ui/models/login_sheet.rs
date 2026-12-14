@@ -1,6 +1,12 @@
 //! `460px` OAuth / Device-Code account login modal dialog with event-driven auto-polling
 //! (`0.0%` idle CPU when closed or settled).
 
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
@@ -21,12 +27,214 @@ use crate::ui::key_sheet::{
 const LOGIN_DIALOG_KEY: &str = "provider-oauth-login-modal";
 const MAX_POLL_ATTEMPTS: u32 = 60;
 
+const CALLBACK_SUCCESS_HTML: &str = concat!(
+    "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
+    "<title>ZenPie 登录成功</title>",
+    "<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;",
+    "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;",
+    "background:#0f172a;color:#f8fafc}.card{padding:28px 36px;border-radius:14px;",
+    "background:#1e293b;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}",
+    "h1{margin:0 0 8px;font-size:20px}p{margin:0;color:#94a3b8;font-size:14px}</style></head>",
+    "<body><div class=\"card\"><h1>登录成功，请返回 ZenPie</h1>",
+    "<p>授权回调已自动提交，现在可以关闭此浏览器标签页。</p></div></body></html>"
+);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LocalCallbackTarget {
+    port: u16,
+    path: String,
+    origin: String,
+}
+
+fn percent_decode_query_value(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| -> Option<u8> {
+                    match b {
+                        b'0'..=b'9' => Some(b - b'0'),
+                        b'a'..=b'f' => Some(b - b'a' + 10),
+                        b'A'..=b'F' => Some(b - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_localhost_redirect_uri(raw: &str) -> Option<LocalCallbackTarget> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("http://")?;
+    let (authority, path_part) = match rest.find(['/', '?', '#']) {
+        Some(idx) => {
+            let p = rest[idx..].split(['?', '#']).next().unwrap_or("/");
+            (&rest[..idx], if p.is_empty() { "/" } else { p })
+        }
+        None => (rest, "/"),
+    };
+    let (host, port_str) = authority.rsplit_once(':')?;
+    let host_low = host.to_ascii_lowercase();
+    if host_low != "localhost" && host_low != "127.0.0.1" {
+        return None;
+    }
+    let port = port_str.parse::<u16>().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some(LocalCallbackTarget {
+        port,
+        path: path_part.to_string(),
+        origin: format!("http://{host}:{port}"),
+    })
+}
+
+fn extract_localhost_callback_target(
+    val: &Value,
+    verification_uri: Option<&str>,
+) -> Option<LocalCallbackTarget> {
+    if let Some(explicit) = val.get("redirect_uri").and_then(Value::as_str)
+        && let Some(target) = parse_localhost_redirect_uri(explicit)
+    {
+        return Some(target);
+    }
+    let uri = verification_uri?;
+    let (_, query) = uri.split_once('?')?;
+    let query = query.split('#').next().unwrap_or(query);
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k.eq_ignore_ascii_case("redirect_uri")
+        {
+            let decoded = percent_decode_query_value(v);
+            if let Some(target) = parse_localhost_redirect_uri(&decoded) {
+                return Some(target);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug)]
+struct LocalCallbackListener {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    rx: Receiver<String>,
+}
+
+impl LocalCallbackListener {
+    fn start(target: &LocalCallbackTarget) -> Result<Self, String> {
+        let bind_addr = SocketAddr::from(([127, 0, 0, 1], target.port));
+        let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
+        let bound_port = listener
+            .local_addr()
+            .map(|a| a.port())
+            .unwrap_or(target.port);
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("配置回调监听失败：{e}"))?;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let (tx, rx) = mpsc::channel();
+        let expected_path = target.path.clone();
+        let origin = if target.port == 0 {
+            format!("http://127.0.0.1:{bound_port}")
+        } else {
+            target.origin.clone()
+        };
+
+        std::thread::Builder::new()
+            .name("zenpie-oauth-cb".into())
+            .spawn(move || {
+                while !stop_bg.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = [0u8; 4096];
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            if n == 0 {
+                                continue;
+                            }
+                            let req_text = String::from_utf8_lossy(&buf[..n]);
+                            let request_target = req_text
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or_default();
+                            let req_path = request_target.split('?').next().unwrap_or("");
+                            if req_path != expected_path {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                continue;
+                            }
+                            let body = CALLBACK_SUCCESS_HTML.as_bytes();
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(body);
+                            let _ = stream.flush();
+                            let full_url = format!("{origin}{request_target}");
+                            let _ = tx.send(full_url);
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        Ok(Self {
+            port: bound_port,
+            stop,
+            rx,
+        })
+    }
+
+    fn try_recv(&self) -> Result<String, TryRecvError> {
+        self.rx.try_recv()
+    }
+}
+
+impl Drop for LocalCallbackListener {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LoginTargetSpec {
     pub(super) plugin_id: String,
     pub(super) provider_id: String,
     pub(super) provider_name: String,
     pub(super) methods: Vec<String>,
+    pub(super) method_labels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,13 +246,17 @@ struct AuthChallenge {
     interval_secs: u64,
 }
 
-fn login_method_label(method: &str) -> String {
+fn login_method_label(method: &str, labels: &BTreeMap<String, String>) -> String {
+    if let Some(lbl) = labels
+        .get(method)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return lbl.to_string();
+    }
     match method {
         "device_code" => "设备码登录".into(),
         "oauth" => "浏览器账号登录".into(),
-        "bigmodel" => "智谱 BigModel 账号".into(),
-        "zai" | "zai_cn" => "Z.ai 账号登录".into(),
-        "opendesign" => "Open Design 网页登录".into(),
         "team" => "团队版登录".into(),
         other => other.to_string(),
     }
@@ -67,6 +279,7 @@ pub(super) struct ProviderLoginOverlayState {
     pending_authorize: Option<PendingHubCall>,
     pending_finish: Option<PendingHubCall>,
     pending_poll_finish: Option<PendingHubCall>,
+    callback_listener: Option<LocalCallbackListener>,
     status_text: Option<String>,
     error: Option<String>,
     done: Option<String>,
@@ -89,6 +302,7 @@ impl Default for ProviderLoginOverlayState {
             pending_authorize: None,
             pending_finish: None,
             pending_poll_finish: None,
+            callback_listener: None,
             status_text: None,
             error: None,
             done: None,
@@ -115,6 +329,7 @@ impl ProviderLoginOverlayState {
         self.pending_authorize = None;
         self.pending_finish = None;
         self.pending_poll_finish = None;
+        self.callback_listener = None;
         self.status_text = None;
         self.error = None;
         self.done = None;
@@ -129,6 +344,7 @@ impl ProviderLoginOverlayState {
         self.pending_authorize = None;
         self.pending_finish = None;
         self.pending_poll_finish = None;
+        self.callback_listener = None;
     }
 
     fn current_method(&self) -> String {
@@ -148,6 +364,7 @@ impl ProviderLoginOverlayState {
         self.poll_attempt = 0;
         self.next_poll_at = None;
         self.pending_poll_finish = None;
+        self.callback_listener = None;
         self.error = None;
         self.status_text = Some("正在向服务商申请登录授权…".into());
         self.pending_authorize = Some(PendingHubCall::start(
@@ -227,6 +444,8 @@ impl ProviderLoginOverlayState {
                             .and_then(Value::as_u64)
                             .unwrap_or(5)
                             .clamp(2, 15);
+                        let cb_target =
+                            extract_localhost_callback_target(&val, verification_uri.as_deref());
                         self.challenge = Some(AuthChallenge {
                             auth_id,
                             verification_uri,
@@ -234,12 +453,34 @@ impl ProviderLoginOverlayState {
                             instructions,
                             interval_secs,
                         });
-                        self.status_text =
-                            Some("请在浏览器完成登录授权，完成后这里会自动保存密钥…".into());
-                        self.polling = true;
-                        self.poll_attempt = 0;
-                        self.next_poll_at =
-                            Some(Instant::now() + Duration::from_secs(interval_secs));
+                        if let Some(target) = cb_target {
+                            self.polling = false;
+                            self.next_poll_at = None;
+                            match LocalCallbackListener::start(&target) {
+                                Ok(listener) => {
+                                    let port = listener.port;
+                                    self.callback_listener = Some(listener);
+                                    self.status_text = Some(format!(
+                                        "已在本机端口 {port} 启动自动回调监听，请在浏览器完成登录授权…"
+                                    ));
+                                }
+                                Err(_) => {
+                                    self.callback_listener = None;
+                                    self.status_text = Some(format!(
+                                        "本机回调端口 {} 被占用，完成网页登录后请复制地址栏回调链接粘贴到下方",
+                                        target.port
+                                    ));
+                                }
+                            }
+                        } else {
+                            self.callback_listener = None;
+                            self.status_text =
+                                Some("请在浏览器完成登录授权，完成后这里会自动保存密钥…".into());
+                            self.polling = true;
+                            self.poll_attempt = 0;
+                            self.next_poll_at =
+                                Some(Instant::now() + Duration::from_secs(interval_secs));
+                        }
                     }
                 }
                 Ok(_) => self.error = Some("登录响应异常，请重试".into()),
@@ -306,6 +547,24 @@ impl ProviderLoginOverlayState {
                         self.next_poll_at = None;
                         self.error = Some(e);
                     }
+                }
+            }
+        }
+
+        // 3b. Localhost PKCE callback listener
+        if let Some(listener) = self.callback_listener.as_ref() {
+            match listener.try_recv() {
+                Ok(captured_url) => {
+                    self.callback_listener = None;
+                    self.manual_text = captured_url;
+                    self.status_text = Some("已自动接收浏览器授权回调，正在完成登录…".into());
+                    self.finish_now(tx);
+                }
+                Err(TryRecvError::Empty) => {
+                    ui.request_repaint_after(Duration::from_millis(120));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.callback_listener = None;
                 }
             }
         }
@@ -379,8 +638,16 @@ impl ProviderLoginOverlayState {
                     hairline_h(ui, p);
 
                     if methods.len() > 1 {
-                        let labels: Vec<String> =
-                            methods.iter().map(|m| login_method_label(m)).collect();
+                        let method_labels = self.target.as_ref().map(|t| &t.method_labels);
+                        let labels: Vec<String> = methods
+                            .iter()
+                            .map(|m| {
+                                method_labels.map_or_else(
+                                    || login_method_label(m, &BTreeMap::new()),
+                                    |map| login_method_label(m, map),
+                                )
+                            })
+                            .collect();
                         field_label(ui, p, "选择登录方式", None);
                         if let Some(idx) = segmented_control(ui, p, &labels, self.selected_method) {
                             switched_method = Some(idx);
@@ -513,5 +780,85 @@ impl ProviderLoginOverlayState {
             self.close(ui);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn extracts_localhost_callback_target_from_explicit_or_query_redirect_uri() {
+        let from_query = extract_localhost_callback_target(
+            &json!({ "auth_id": "s1" }),
+            Some(
+                "https://auth.openai.com/oauth/authorize?client_id=abc&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=s1",
+            ),
+        )
+        .expect("query redirect_uri");
+        assert_eq!(from_query.port, 1455);
+        assert_eq!(from_query.path, "/auth/callback");
+        assert_eq!(from_query.origin, "http://localhost:1455");
+
+        let from_field = extract_localhost_callback_target(
+            &json!({ "redirect_uri": "http://127.0.0.1:8765/cb" }),
+            None,
+        )
+        .expect("explicit redirect_uri");
+        assert_eq!(from_field.port, 8765);
+        assert_eq!(from_field.path, "/cb");
+
+        assert!(
+            extract_localhost_callback_target(
+                &json!({ "redirect_uri": "https://example.com/callback" }),
+                None,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn localhost_callback_listener_ignores_favicon_and_captures_oauth_code() {
+        let target = LocalCallbackTarget {
+            port: 0,
+            path: "/auth/callback".into(),
+            origin: "http://127.0.0.1:0".into(),
+        };
+        let listener = LocalCallbackListener::start(&target).expect("bind ephemeral port");
+        let port = listener.port;
+        assert!(port > 0);
+
+        // Non-matching path gets 404 and keeps listener alive
+        let mut fav = TcpStream::connect(("127.0.0.1", port)).expect("connect favicon");
+        fav.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write favicon");
+        let mut fav_resp = String::new();
+        let _ = fav.read_to_string(&mut fav_resp);
+        assert!(fav_resp.starts_with("HTTP/1.1 404"));
+
+        // Real callback returns 200 Chinese success HTML and delivers full URL
+        let mut cb = TcpStream::connect(("127.0.0.1", port)).expect("connect callback");
+        cb.write_all(
+            b"GET /auth/callback?code=code_123&state=st_456 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .expect("write callback");
+        let mut resp = String::new();
+        let _ = cb.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp.contains("登录成功，请返回 ZenPie"));
+
+        let captured = listener
+            .rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("captured url");
+        assert_eq!(
+            captured,
+            format!("http://127.0.0.1:{port}/auth/callback?code=code_123&state=st_456")
+        );
     }
 }

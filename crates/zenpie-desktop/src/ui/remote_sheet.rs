@@ -96,7 +96,7 @@ impl RemotePairingSheetState {
                 } else {
                     self.extracted_admin_mask = None;
                     self.parse_error =
-                        Some("配对串未包含管理密钥（key=zp_adm_...），请在下方补充管理密钥".into());
+                        Some("配对串未包含管理密钥（key=zpa_...），请在下方补充管理密钥".into());
                 }
             }
             Err(err) => {
@@ -129,7 +129,7 @@ impl RemotePairingSheetState {
         };
         if admin_key.is_empty() {
             self.parse_error =
-                Some("请填写管理密钥（zp_adm_...），或直接粘贴完整 zenpie://connect 配对串".into());
+                Some("请填写管理密钥（zpa_...），或直接粘贴完整 zenpie://connect 配对串".into());
             return None;
         }
         self.parse_error = None;
@@ -163,7 +163,7 @@ impl RemotePairingSheetState {
             k
         } else {
             self.parse_error =
-                Some("请填写管理密钥（zp_adm_...），或直接粘贴完整 zenpie://connect 配对串".into());
+                Some("请填写管理密钥（zpa_...），或直接粘贴完整 zenpie://connect 配对串".into());
             return None;
         };
         self.parse_error = None;
@@ -192,7 +192,8 @@ impl RemotePairingSheetState {
         };
         let allow_http = self.allow_insecure_http
             || parsed.allow_insecure_http
-            || admin_url.starts_with("http://");
+            || admin_url.starts_with("http://")
+            || inference_url.starts_with("http://");
         let api_key = self.extracted_api_key.clone().or(parsed.api_key);
 
         Some(Command::ConnectRemoteServer(ConnectRemoteRequest {
@@ -493,13 +494,13 @@ impl ShellView {
                                     ui,
                                     type_scale::SUB,
                                     p.text_secondary,
-                                    "管理密钥（zp_adm_...）",
+                                    "管理密钥（zpa_...）",
                                 );
                                 let key_resp = ui
                                     .text_input(&mut state.admin_key_input)
                                     .password()
                                     .revealable()
-                                    .placeholder("zp_adm_...（粘贴配对串时自动填入）")
+                                    .placeholder("zpa_...（粘贴配对串时自动填入）")
                                     .w_fill()
                                     .response();
                                 if key_resp.changed() && state.admin_key_input.trim().is_empty() {
@@ -557,7 +558,7 @@ impl ShellView {
                                         });
                                         ui.checkbox(
                                             &mut state.allow_insecure_http,
-                                            "确认在受信任的局域网或 VPN 内，允许使用 HTTP 连接",
+                                            "允许使用 HTTP 连接（内网、局域网或自建服务无需 HTTPS）",
                                         );
                                     });
                             }

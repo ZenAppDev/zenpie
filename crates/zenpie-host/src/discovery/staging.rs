@@ -535,6 +535,17 @@ fn rollback_root(plugins_dir: &Path, id: &str) -> PathBuf {
     plugins_dir.join(".rollback").join(id)
 }
 
+/// 检查指定插件是否存在至少一个可回退的旧版本快照目录。
+pub fn has_rollback_snapshot(plugins_dir: &Path, id: &str) -> bool {
+    if check_plugin_id(id).is_err() {
+        return false;
+    }
+    let root = rollback_root(plugins_dir, id);
+    std::fs::read_dir(root)
+        .ok()
+        .is_some_and(|rd| rd.flatten().any(|e| e.path().is_dir()))
+}
+
 /// 把 `src` 下除 `data/` 外的全部条目移动到 `dst`。
 fn move_runtime_files(src: &Path, dst: &Path) -> Result<(), DiscoveryError> {
     std::fs::create_dir_all(dst).map_err(io)?;

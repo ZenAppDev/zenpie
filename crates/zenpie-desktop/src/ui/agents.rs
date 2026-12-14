@@ -197,23 +197,7 @@ pub(super) fn partition_installed_agent_rows(
 }
 
 /// Format token counts compactly (`524288 -> 512K`, `200000 -> 200K`, `1048576 -> 1M`).
-pub(super) fn format_context_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        if tokens.is_multiple_of(1_048_576) {
-            format!("{}M", tokens / 1_048_576)
-        } else if tokens.is_multiple_of(1_000_000) {
-            format!("{}M", tokens / 1_000_000)
-        } else {
-            format!("{:.1}M", tokens as f64 / 1_000_000.0)
-        }
-    } else if tokens >= 1_024 && tokens.is_multiple_of(1_024) && !tokens.is_multiple_of(1_000) {
-        format!("{}K", tokens / 1_024)
-    } else if tokens >= 1_000 {
-        format!("{}K", (tokens + 500) / 1_000)
-    } else {
-        tokens.to_string()
-    }
-}
+pub(super) use crate::ui::key_sheet::format_context_tokens;
 
 /// Format plugin-reported thinking effort token using canonical levels (`low`/`medium`/`high`/`xhigh`/`max`).
 pub(super) fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {

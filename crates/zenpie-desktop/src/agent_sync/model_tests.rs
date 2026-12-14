@@ -347,14 +347,17 @@ fn protocol_normalization_and_pure_passthrough_classification_match_spec() {
         assert!(is_chat_protocol(alias));
         assert!(!is_passthrough_only_protocol(alias));
     }
-    for alias in ["anthropic", "Claude"] {
+    for alias in [
+        "anthropic",
+        "anthropic_messages",
+        "anthropic-messages",
+        "messages",
+    ] {
         assert_eq!(normalize_protocol(alias), "anthropic");
         assert!(is_chat_protocol(alias));
     }
-    for alias in ["gemini", "GOOGLE"] {
-        assert_eq!(normalize_protocol(alias), "gemini");
-        assert!(is_chat_protocol(alias));
-    }
+    assert_eq!(normalize_protocol("gemini"), "gemini");
+    assert!(is_chat_protocol("gemini"));
     for alias in [
         "embeddings",
         "embedding",
@@ -365,24 +368,24 @@ fn protocol_normalization_and_pure_passthrough_classification_match_spec() {
         assert!(!is_chat_protocol(alias));
         assert!(is_passthrough_only_protocol(alias));
     }
-    for alias in ["rerank", "reranking", "openai_rerank", "Cohere_Rerank"] {
+    for alias in ["rerank", "reranking", "openai_rerank"] {
         assert_eq!(normalize_protocol(alias), "rerank");
         assert!(!is_chat_protocol(alias));
         assert!(is_passthrough_only_protocol(alias));
     }
-    for alias in [
-        "systemone",
-        "system_one",
-        "System-One",
-        "decisions",
-        "decision",
-        "JEV",
-    ] {
-        assert_eq!(normalize_protocol(alias), "systemone");
+    for alias in ["images", "image", "images/generations", "images/edits"] {
+        assert_eq!(normalize_protocol(alias), "images");
+        assert!(!is_chat_protocol(alias));
+        assert!(is_passthrough_only_protocol(alias));
+    }
+    for alias in ["videos", "video", "videos/generations"] {
+        assert_eq!(normalize_protocol(alias), "videos");
         assert!(!is_chat_protocol(alias));
         assert!(is_passthrough_only_protocol(alias));
     }
     assert_eq!(normalize_protocol(" Custom_Proto "), "custom_proto");
+    assert!(!is_chat_protocol("custom_proto"));
+    assert!(is_pure_passthrough_protocols(&["custom_proto"]));
 
     // Empty/untagged protocols and mixed chat+passthrough are NOT pure passthrough.
     let empty: Vec<&str> = vec![];
