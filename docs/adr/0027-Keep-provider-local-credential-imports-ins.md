@@ -20,6 +20,7 @@ Provider 插件需要导入用户已登录客户端的凭据，但 `gateway-base
 4. 文件解析位于独立 `local_import` 模块，不属于 UI 模型。SQLite 只读实现保持零 C 依赖，支持 WAL 与溢出页；读取前后核对主库、WAL、rollback journal 元数据和 change counter，变化时重读，持续变化则失败。
 5. PKCE 的 `state` 和 `code_verifier` 由网关 CSPRNG 生成。插件只声明授权 URL 和 loopback origin；桌面端在回调后把 verifier 随 `finish` 输入交给插件。回调缺失或不匹配 `state` 必须拒绝。
 6. 企业 External IdP 的域名不写入插件静态清单。桌面端从待导入凭据提取 HTTPS token endpoint，向用户展示准确域名；再次确认后才加入既有 `granted_hosts`，随后允许插件刷新。运行时网络层继续执行危险地址拦截。
+7. 宿主在 `zenpie-host` 的统一 provider 调用入口向每个参数对象注入 `now-unix-secs`，覆盖推理、模型、额度、authorize、finish 和 refresh，调用方不得各自伪造时钟。Wasm ABI 保持不变；该字段只用于过期判断，插件仍须容忍旧宿主缺少字段。
 
 ## 否决的方案
 
