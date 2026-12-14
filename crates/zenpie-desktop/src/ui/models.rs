@@ -38,15 +38,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{PeerHealth, PeerInfo};
+use zenpie_api::PeerInfo;
 
 use self::catalog::{
     ProviderBrandGroup, ProviderGroupContext, auth_supports_api_key, build_provider_groups,
     custom_instances_plugin_id, effective_provider_capabilities, is_model_provider_plugin,
-    live_installed_plugins, login_methods, resolve_selected_group_key,
+    live_installed_plugins, login_methods, resolve_active_workspace_key,
 };
 use self::custom_std::{CustomStdOutcome, ProviderStdOverlayState};
-use self::header::{HeaderAction, ProviderHeaderParams, render_provider_header};
+use self::header::{
+    HeaderAction, InactiveDetailAction, ProviderHeaderParams, ProviderPluginToggle,
+    render_inactive_provider_detail, render_provider_header, render_remote_peer_detail,
+};
 use self::keys_tab::{KeysTabAction, ProviderKeysTabState, build_keys_tab_snapshot};
 use self::login_sheet::{LoginTargetSpec, ProviderLoginOverlayState};
 use self::models_tab::{ModelsTabAction, ProviderModelsTabState, build_models_tab_snapshot};
@@ -55,17 +58,12 @@ use self::policy_tab::ModelPolicyPanelState;
 use self::rail::{ProviderRailParams, RailAction, render_provider_left_rail};
 use self::route_editor::RouteEditorState;
 use super::ShellView;
-use super::components::{
-    c, dot, empty_state_card, hairline_h, label, mono_text, scroll_column, status_color,
-    status_pill, tonal_section, weight,
-};
+use super::components::{c, empty_state_card, hairline_h, scroll_column};
 use super::key_sheet::KeySheetHost;
-use crate::federation::zone_label;
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory, PluginSection};
-use crate::tokens::type_scale;
 
 /// Top segmented tabs inside `PageId::Routing` (`路由与转发`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -253,22 +251,13 @@ impl ShellView {
             .collect();
 
         let saved_sel = self.models_ui.selected_group.clone();
-        let loc_filter = self.models_ui.location_filter;
-        let active_key = if let Some(sel) = saved_sel.as_deref()
-            && sel.starts_with("peer::")
-            && filtered_peers
-                .iter()
-                .any(|pr| format!("peer::{}", pr.id) == sel)
-        {
-            sel.to_string()
-        } else if loc_filter == 2 && !filtered_peers.is_empty() {
-            format!("peer::{}", filtered_peers[0].id)
-        } else {
-            resolve_selected_group_key(saved_sel.as_deref(), &groups)
-                .map(str::to_string)
-                .or_else(|| filtered_peers.first().map(|pr| format!("peer::{}", pr.id)))
-                .unwrap_or_default()
-        };
+        let active_key = resolve_active_workspace_key(
+            saved_sel.as_deref(),
+            self.models_ui.location_filter,
+            &groups,
+            &filtered_peers,
+            &inactive_plugins,
+        );
 
         let tx = live.tx.clone();
         let peer_refs: Vec<&PeerInfo> = filtered_peers.iter().collect();
@@ -278,13 +267,22 @@ impl ShellView {
         let mut open_market_empty = false;
         let mut open_custom_empty: Option<String> = None;
         let mut probe_peer_id: Option<String> = None;
+        let mut inactive_action: Option<InactiveDetailAction> = None;
 
         // Pre-build snapshot for selected brand group so right workspace borrows `self.models_ui` cleanly
         let selected_peer = active_key
             .strip_prefix("peer::")
             .and_then(|pid| filtered_peers.iter().find(|pr| pr.id == pid))
             .cloned();
-        let selected_group = if selected_peer.is_none() {
+        let selected_inactive = if selected_peer.is_none() {
+            active_key
+                .strip_prefix("inactive::")
+                .and_then(|pid| inactive_plugins.iter().find(|pl| pl.id == pid))
+                .cloned()
+        } else {
+            None
+        };
+        let selected_group = if selected_peer.is_none() && selected_inactive.is_none() {
             groups.iter().find(|g| g.key == active_key).cloned()
         } else {
             None
@@ -349,10 +347,30 @@ impl ShellView {
                     if render_remote_peer_detail(ui, &p, peer) {
                         probe_peer_id = Some(peer.id.clone());
                     }
+                } else if let Some(inactive) = &selected_inactive {
+                    inactive_action = render_inactive_provider_detail(
+                        ui,
+                        &p,
+                        inactive,
+                        live.plugin_icon_svg(&inactive.id),
+                    );
                 } else if let Some(group) = &selected_group {
                     let active_pid = selected_active_pid
                         .as_deref()
                         .unwrap_or(group.plugin_id.as_str());
+                    let plugin_toggle = (!group.is_custom_endpoint)
+                        .then(|| {
+                            installed
+                                .iter()
+                                .find(|pl| pl.id == group.plugin_id)
+                                .map(|pl| ProviderPluginToggle {
+                                    plugin_id: pl.id.clone(),
+                                    host: pl.host,
+                                    enabled: pl.enabled,
+                                    disabled: !pl.pending_reasons.is_empty(),
+                                })
+                        })
+                        .flatten();
                     header_action = render_provider_header(
                         ui,
                         &p,
@@ -365,6 +383,7 @@ impl ShellView {
                                 .models_ui
                                 .pending_delete_std_instance
                                 .as_deref(),
+                            plugin_toggle,
                         },
                     );
                     hairline_h(ui, &p);
@@ -482,14 +501,6 @@ impl ShellView {
                         expected_sha256,
                     });
                 }
-                RailAction::EnablePlugin { id, host } => {
-                    self.models_ui.focus_provider_for_key_setup(id.clone());
-                    let _ = tx.send(Command::SetPluginEnabled {
-                        id,
-                        host,
-                        enabled: true,
-                    });
-                }
                 RailAction::OpenCustomStd(Some(pid)) => {
                     self.models_ui.custom_std_overlay.open(pid, None);
                 }
@@ -506,6 +517,30 @@ impl ShellView {
         }
         if let Some(peer_id) = probe_peer_id {
             let _ = tx.send(Command::ProbePeer { id: peer_id });
+        }
+        if let Some(act) = inactive_action {
+            match act {
+                InactiveDetailAction::EnablePlugin { id, host } => {
+                    self.models_ui.selected_group = Some(id.clone());
+                    let _ = tx.send(Command::SetPluginEnabled {
+                        id,
+                        host,
+                        enabled: true,
+                    });
+                }
+                InactiveDetailAction::ConfirmPlugin {
+                    id,
+                    host,
+                    expected_sha256,
+                } => {
+                    self.models_ui.focus_provider_for_key_setup(id.clone());
+                    let _ = tx.send(Command::ConfirmPlugin {
+                        id,
+                        host,
+                        expected_sha256,
+                    });
+                }
+            }
         }
         if let Some(act) = header_action {
             match act {
@@ -526,18 +561,14 @@ impl ShellView {
                         .selected_plan_by_group
                         .insert(group_key, provider_id);
                 }
-                HeaderAction::SetPreferredProtocol {
-                    plugin_id,
-                    provider_id,
-                    protocol,
-                } => {
-                    let _ = tx.send(Command::SetProviderProtocol(
-                        zenpie_api::UpdateProviderProtocolRequest {
-                            plugin_id,
-                            provider_id,
-                            protocol,
-                        },
-                    ));
+                HeaderAction::SetPluginEnabled { id, host, enabled } => {
+                    if enabled {
+                        self.models_ui.selected_group = Some(id.clone());
+                    } else {
+                        self.models_ui.selected_group = Some(format!("inactive::{id}"));
+                        self.models_ui.inactive_folded_open = true;
+                    }
+                    let _ = tx.send(Command::SetPluginEnabled { id, host, enabled });
                 }
                 HeaderAction::EditCustom {
                     plugin_id,
@@ -602,6 +633,19 @@ impl ShellView {
         }
         if let Some(act) = plugin_action {
             match act {
+                PluginTabAction::SetPreferredProtocol {
+                    plugin_id,
+                    provider_id,
+                    protocol,
+                } => {
+                    let _ = tx.send(Command::SetProviderProtocol(
+                        zenpie_api::UpdateProviderProtocolRequest {
+                            plugin_id,
+                            provider_id,
+                            protocol,
+                        },
+                    ));
+                }
                 PluginTabAction::OpenCustomStd {
                     plugin_id,
                     existing,
@@ -641,69 +685,6 @@ impl ShellView {
             }
         }
     }
-}
-
-fn render_remote_peer_detail(ui: &mut Ui<'_>, p: &crate::tokens::Palette, peer: &PeerInfo) -> bool {
-    let st = match peer.health {
-        PeerHealth::Online => Status::Ok,
-        PeerHealth::Degraded => Status::Warn,
-        PeerHealth::Unreachable | _ => Status::Error,
-    };
-    let health_label = match peer.health {
-        PeerHealth::Online => "在线可用",
-        PeerHealth::Degraded => "响应缓慢",
-        PeerHealth::Unreachable | _ => "无法连接",
-    };
-    let status_fg = status_color(p, st);
-    let mut probe_clicked = false;
-
-    scroll_column(ui).p(24.0).gap(16.0).children(|ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .children(|ui| {
-                ui.row().items_center().gap(10.0).children(|ui| {
-                    dot(ui, p, st);
-                    label(ui, type_scale::H1, p.text_primary, &peer.name);
-                    status_pill(ui, p, st, health_label);
-                    label(ui, type_scale::SUB, status_fg, &peer.id);
-                });
-                if ui
-                    .button("测试连接")
-                    .icon(IconName::Refresh)
-                    .outline()
-                    .clicked()
-                {
-                    probe_clicked = true;
-                }
-            });
-
-        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
-            ui.row().w_fill().justify_between().children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, "远程服务器地址");
-                mono_text(ui, p.text_primary, &peer.inference_url);
-            });
-            ui.row().w_fill().justify_between().children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, "网络位置");
-                label(ui, type_scale::BODY, p.text_primary, zone_label(peer.zone))
-                    .font_weight(weight(500));
-            });
-            ui.row().w_fill().justify_between().children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, "远程可用模型数");
-                label(
-                    ui,
-                    type_scale::BODY,
-                    p.text_primary,
-                    format!("{} 个模型", peer.model_count),
-                )
-                .font_weight(weight(500));
-            });
-        });
-    });
-
-    probe_clicked
 }
 
 #[cfg(test)]

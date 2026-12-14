@@ -3,7 +3,7 @@
 //! - Location filter (`全部 | 本机 | 远程服务器`)
 //! - Brand list with colorblind-safe status dots & `已启用/总数` model counters
 //! - Remote servers list (`远程服务器（N）`)
-//! - Folded `未启用的供应商` quick-enable section
+//! - Folded `未启用的供应商` section (click a row to inspect or enable in the detail pane)
 //! - Footer `+ 自定义供应商` & `插件市场` buttons
 
 use cpui::Ui;
@@ -40,10 +40,6 @@ pub(super) enum RailAction {
         id: String,
         host: PluginHost,
         expected_sha256: String,
-    },
-    EnablePlugin {
-        id: String,
-        host: PluginHost,
     },
     OpenCustomStd(Option<String>),
     OpenMarketplace,
@@ -375,73 +371,99 @@ pub(super) fn render_provider_left_rail(
 
                         if *inactive_open {
                             for pl in params.inactive_plugins {
+                                let inactive_key = format!("inactive::{}", pl.id);
+                                let selected = params.active_key == inactive_key;
                                 let needs_confirm = !pl.pending_reasons.is_empty();
                                 let display = if pl.name.trim().is_empty() {
                                     pl.id.as_str()
                                 } else {
                                     pl.name.as_str()
                                 };
-                                ui.key(&pl.id, |ui| {
-                                    ui.row()
+                                let title_fg = if selected {
+                                    p.on_primary_container
+                                } else {
+                                    p.text_primary
+                                };
+                                ui.key(&inactive_key, |ui| {
+                                    let mut btn_clicked = false;
+                                    let (_, resp) = ui
+                                        .row()
                                         .w_fill()
                                         .px(10.0)
                                         .py(7.0)
                                         .rounded(size::COMPACT_CONTROL_RADIUS)
+                                        .when(selected, |d| d.bg(c(p.primary_container)))
+                                        .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
                                         .items_center()
                                         .justify_between()
                                         .gap(6.0)
-                                        .children(|ui| {
-                                            ui.row().w_fill().items_center().gap(8.0).children(
-                                                |ui| {
+                                        .children_with_response(|ui| {
+                                            ui.row()
+                                                .w_fill()
+                                                .min_w(0.0)
+                                                .items_center()
+                                                .gap(8.0)
+                                                .children(|ui| {
                                                     render_plugin_icon(
                                                         ui,
                                                         params.live.plugin_icon_svg(&pl.id),
                                                         IconName::Cpu,
                                                         15.0,
-                                                        p.text_secondary,
+                                                        if selected {
+                                                            p.on_primary_container
+                                                        } else {
+                                                            p.text_secondary
+                                                        },
                                                     );
-                                                    ui.column().w_fill().children(|ui| {
-                                                        label(
-                                                            ui,
-                                                            type_scale::SUB,
-                                                            p.text_primary,
-                                                            display,
-                                                        )
-                                                        .truncate();
-                                                        label(
-                                                            ui,
-                                                            type_scale::CAPTION,
-                                                            if needs_confirm {
-                                                                p.warn
+                                                    ui.column().w_fill().min_w(0.0).children(
+                                                        |ui| {
+                                                            label(
+                                                                ui,
+                                                                type_scale::SUB,
+                                                                title_fg,
+                                                                display,
+                                                            )
+                                                            .font_weight(weight(if selected {
+                                                                600
                                                             } else {
-                                                                p.text_tertiary
-                                                            },
-                                                            if needs_confirm {
-                                                                "待确认权限"
-                                                            } else {
-                                                                "已停用"
-                                                            },
-                                                        );
-                                                    });
-                                                },
-                                            );
+                                                                500
+                                                            }))
+                                                            .truncate();
+                                                            label(
+                                                                ui,
+                                                                type_scale::CAPTION,
+                                                                if needs_confirm {
+                                                                    p.warn
+                                                                } else if selected {
+                                                                    p.on_primary_container
+                                                                } else {
+                                                                    p.text_tertiary
+                                                                },
+                                                                if needs_confirm {
+                                                                    "待确认权限"
+                                                                } else {
+                                                                    "已停用"
+                                                                },
+                                                            );
+                                                        },
+                                                    );
+                                                });
                                             if needs_confirm
                                                 && let Some(expected_sha256) = pl.sha256.clone()
+                                                && ui.button("确认权限").primary().clicked()
                                             {
-                                                if ui.button("确认权限").primary().clicked() {
-                                                    action = Some(RailAction::ConfirmPlugin {
-                                                        id: pl.id.clone(),
-                                                        host: pl.host,
-                                                        expected_sha256,
-                                                    });
-                                                }
-                                            } else if ui.button("启用").outline().clicked() {
-                                                action = Some(RailAction::EnablePlugin {
+                                                btn_clicked = true;
+                                                action = Some(RailAction::ConfirmPlugin {
                                                     id: pl.id.clone(),
                                                     host: pl.host,
+                                                    expected_sha256,
                                                 });
                                             }
                                         });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() && !btn_clicked {
+                                        action = Some(RailAction::SelectKey(inactive_key.clone()));
+                                    }
                                 });
                             }
                         }

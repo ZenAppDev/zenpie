@@ -670,7 +670,7 @@ fn providers_keys_tab_renders_quota_card_and_custom_providers_expose_google_gemi
     };
 
     use super::catalog::effective_provider_capabilities;
-    use super::header::selectable_provider_protocols;
+    use super::plugin_fields::selectable_provider_protocols;
     use crate::hub::parse_custom_provider_presets;
     use crate::session::Command;
 
@@ -822,44 +822,74 @@ fn providers_keys_tab_renders_quota_card_and_custom_providers_expose_google_gemi
         "clicking 刷新额度 must emit Command::RefreshProviderQuotas"
     );
 
-    // 2. Select custom multi-protocol endpoint `provider-custom::team-relay` and verify `Google Gemini` pill in `使用协议：`.
+    // 2. Switch to Tab 3 (`连接设置与诊断`) on `provider-custom::team-relay`, verify `使用协议`
+    //    pills include `Google Gemini`, and clicking it emits `Command::SetProviderProtocol`.
     shell.models_ui.selected_group = Some("provider-custom::team-relay".into());
+    shell.models_ui.provider_tab = ProviderDetailTab::PluginConfig;
     ctx.frame(&mut off, &mut shell);
     ctx.frame(&mut off, &mut shell);
-    let proto_pills = super::header::LAST_HEADER_PROTOCOL_PILLS.with(|slot| slot.borrow().clone());
+    let proto_pills = super::plugin_fields::LAST_PROTOCOL_PILLS.with(|slot| slot.borrow().clone());
+    let titles: Vec<&str> = proto_pills.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
-        proto_pills,
-        vec![
-            "自动匹配".to_string(),
-            "OpenAI Chat".to_string(),
-            "Anthropic Messages".to_string(),
-            "Google Gemini".to_string(),
+        titles,
+        [
+            "自动匹配",
+            "OpenAI Chat",
+            "Anthropic Messages",
+            "Google Gemini"
         ]
     );
+    let r = proto_pills
+        .iter()
+        .find_map(|(t, r)| (t == "Google Gemini").then_some(*r))
+        .expect("Google Gemini protocol pill rect");
+    ctx.input.pointer = Some((r.x + r.w * 0.5, r.y + r.h * 0.5));
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(&mut off, &mut shell);
+    ctx.input.pressed = false;
+    ctx.input.down = false;
+    ctx.input.released = true;
+    ctx.frame(&mut off, &mut shell);
+    ctx.input.released = false;
 
-    // 3. Re-render both provider views at MAX_TEXT_SCALE (1.25) and verify zero viewport overflow.
+    let set_gemini = std::iter::from_fn(|| rx.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::SetProviderProtocol(ref r)
+                if r.plugin_id == "provider-custom"
+                    && r.provider_id == "team-relay"
+                    && r.protocol.as_deref() == Some("gemini")
+        )
+    });
+    assert!(
+        set_gemini,
+        "clicking Google Gemini must emit SetProviderProtocol"
+    );
+
+    // 3. Re-render Keys & PluginConfig tabs at MAX_TEXT_SCALE (1.25) and verify zero horizontal overflow.
     shell.text_scale = crate::tokens::MAX_TEXT_SCALE;
     shell.theme_sync_needed = true;
-    shell.models_ui.selected_group = Some("provider-openai".into());
-    ctx.frame(&mut off, &mut shell);
-    ctx.frame(&mut off, &mut shell);
-    for (_, node) in &ctx.accessibility().nodes {
-        if let Some(b) = node.bounds() {
-            assert!(
-                b.x0 >= -1.0 && b.x1 <= 1281.0,
-                "Providers Keys tab node overflowed horizontally at 1.25 text scale: {b:?}"
-            );
+    for (group, tab) in [
+        ("provider-openai", ProviderDetailTab::Keys),
+        ("provider-openai", ProviderDetailTab::PluginConfig),
+        (
+            "provider-custom::team-relay",
+            ProviderDetailTab::PluginConfig,
+        ),
+    ] {
+        shell.models_ui.selected_group = Some(group.into());
+        shell.models_ui.provider_tab = tab;
+        ctx.frame(&mut off, &mut shell);
+        ctx.frame(&mut off, &mut shell);
+        for (_, node) in &ctx.accessibility().nodes {
+            if let Some(b) = node.bounds() {
+                assert!(
+                    b.x0 >= -1.0 && b.x1 <= 1281.0,
+                    "Provider node overflowed horizontally at 1.25 scale ({group}, {tab:?}): {b:?}"
+                );
+            }
         }
     }
-    shell.models_ui.selected_group = Some("provider-custom::team-relay".into());
-    ctx.frame(&mut off, &mut shell);
-    ctx.frame(&mut off, &mut shell);
-    for (_, node) in &ctx.accessibility().nodes {
-        if let Some(b) = node.bounds() {
-            assert!(
-                b.x0 >= -1.0 && b.x1 <= 1281.0,
-                "Custom multi-protocol header node overflowed horizontally at 1.25 text scale: {b:?}"
-            );
-        }
-    }
+    assert!(!render_offscreen(&mut shell, true).is_empty());
 }
