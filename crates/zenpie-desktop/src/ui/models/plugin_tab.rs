@@ -1,8 +1,9 @@
 //! Right workspace Tab 3 (`连接设置与诊断`) on `模型供应商`:
-//! - Inline `zenpie-decl 1.1` provider `ConfigSchema`, `AllowHosts` runtime domain grants,
-//!   `StatusView` (`summary`, `items`, `notices`, `mono`), and `ActionSpec` (`confirm`, `inputs`, `style`)
+//! - Calm diagnostic summary strip (`StatusView`, connectivity check, model sync, custom actions)
+//! - Instant-apply upstream protocol preference (`使用协议`, for multi-protocol variants)
+//! - Low-density `zenpie-decl 1.1` provider `ConfigSchema` & `AllowHosts` parameters card
 //! - Custom endpoints management with dynamic `plugin_id` & 2-step delete confirmation
-//! - 1-click marketplace jump
+//! - Quiet component metadata & marketplace jump footer
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -16,7 +17,9 @@ use zenpie_api::{PluginUiDescribe, StatusView};
 use zenpie_decl::{ActionSpec, ActionStyle, FieldKind, StatusTone};
 
 use super::catalog::{ProviderBrandGroup, custom_std_instances, live_installed_plugins};
-use super::plugin_fields::format_field_draft_value;
+use super::plugin_fields::{
+    card_chip_bg, format_field_draft_value, render_protocol_card, soft_card,
+};
 use crate::hub::ProviderStdInstance;
 use crate::pages::Status;
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
@@ -24,17 +27,21 @@ use crate::session::Command;
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
-use crate::ui::components::{c, dot, label, scroll_column, tonal_section, weight};
+use crate::ui::components::{c, dot, label, mono_text, scroll_column, status_soft_bg, weight};
 use crate::ui::key_sheet::{sheet_error_box, sheet_ok_box};
 use crate::ui::motion::mount_gated_shimmer;
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use crate::ui::plugins::decl_merge::parse_and_normalize_hosts_text;
 use crate::ui::state::LiveMatrix;
 
+pub(super) const SETTINGS_CONTENT_MAX_W: f32 = 880.0;
+
 #[derive(Clone, PartialEq)]
 pub(super) struct PluginTabSnapshot {
     pub(super) plugin_id: String,
     pub(super) active_provider_id: String,
+    pub(super) active_protocols: Vec<String>,
+    pub(super) preferred_protocol: Option<String>,
     pub(super) plugin_version: String,
     pub(super) manifest_allow_hosts: Vec<String>,
     pub(super) supports_custom_instances: bool,
@@ -47,6 +54,11 @@ pub(super) struct PluginTabSnapshot {
 }
 
 pub(super) enum PluginTabAction {
+    SetPreferredProtocol {
+        plugin_id: String,
+        provider_id: String,
+        protocol: Option<String>,
+    },
     OpenCustomStd {
         plugin_id: String,
         existing: Option<ProviderStdInstance>,
@@ -375,33 +387,30 @@ impl ProviderPluginTabState {
         let mut prompt_action: Option<ActionSpec> = None;
         let mut confirm_pending = false;
         let mut cancel_pending = false;
+        let chip_bg = card_chip_bg(p);
 
-        scroll_column(ui)
-            .px(24.0)
-            .py(18.0)
-            .gap(18.0)
-            .children(|ui| {
-                if let Some(err) = &self.error {
-                    sheet_error_box(ui, p, err);
-                }
-                if let Some(ok) = &self.notice {
-                    sheet_ok_box(ui, p, ok);
-                }
-                if let Some(ui_err) = &snap.ui_error {
-                    sheet_error_box(ui, p, ui_err);
-                }
+        scroll_column(ui).px(24.0).py(20.0).children(|ui| {
+            ui.column()
+                .w_fill()
+                .max_w(SETTINGS_CONTENT_MAX_W)
+                .gap(16.0)
+                .children(|ui| {
+                    if let Some(err) = &self.error {
+                        sheet_error_box(ui, p, err);
+                    }
+                    if let Some(ok) = &self.notice {
+                        sheet_ok_box(ui, p, ok);
+                    }
+                    if let Some(ui_err) = &snap.ui_error {
+                        sheet_error_box(ui, p, ui_err);
+                    }
 
-                // 1. Compact Diagnostic Status Bar
-                tonal_section(ui, p)
-                    .px(16.0)
-                    .py(12.0)
-                    .gap(10.0)
-                    .children(|ui| {
+                    // 1. Calm Diagnostic Status Strip
+                    soft_card(ui, p).px(20.0).py(16.0).gap(12.0).children(|ui| {
                         if snap.ui_loading && status_view.is_none() {
                             mount_gated_shimmer(ui, p, "正在读取组件诊断信息…", true, true);
                         } else {
-                            let (st, headline, mut meta_parts, notices) = if let Some(sv) =
-                                status_view
+                            let (st, headline, meta_parts, notices) = if let Some(sv) = status_view
                             {
                                 let st = tone_to_status(sv.tone);
                                 let raw_summary = sv
@@ -435,7 +444,7 @@ impl ProviderPluginTabState {
                                         &item.value,
                                     );
                                     if !norm_val.trim().is_empty() {
-                                        parts.push(format!("{norm_lbl}：{norm_val}"));
+                                        parts.push(format!("{norm_lbl} {norm_val}"));
                                     }
                                 }
                                 (st, headline, parts, sv.notices.as_slice())
@@ -443,53 +452,50 @@ impl ProviderPluginTabState {
                                 (Status::Ok, "连通性正常".into(), Vec::new(), &[][..])
                             };
 
-                            let comp_tag = if snap.plugin_version.trim().is_empty() {
-                                format!("组件：{}", snap.plugin_id)
-                            } else {
-                                format!("组件：{} v{}", snap.plugin_id, snap.plugin_version)
-                            };
-                            meta_parts.insert(0, comp_tag);
-
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
+                                .flex_wrap()
                                 .gap(12.0)
                                 .children(|ui| {
-                                    ui.row()
-                                        .w_fill()
-                                        .min_w(0.0)
-                                        .items_center()
-                                        .gap(8.0)
-                                        .children(|ui| {
-                                            if st == Status::Ok {
-                                                ui.row()
-                                                    .size(18.0, 18.0)
-                                                    .rounded_full()
-                                                    .bg(c(p.ok))
-                                                    .center()
-                                                    .children(|ui| {
-                                                        ui.icon(IconName::Check)
-                                                            .size(11.0)
-                                                            .text_color(c(p.on_primary));
-                                                    });
-                                            } else {
-                                                dot(ui, p, st);
-                                            }
+                                    ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
+                                        if st == Status::Ok {
+                                            ui.row()
+                                                .size(22.0, 22.0)
+                                                .rounded_full()
+                                                .bg(c(p.ok))
+                                                .center()
+                                                .children(|ui| {
+                                                    ui.icon(IconName::Check)
+                                                        .size(12.0)
+                                                        .text_color(c(p.on_primary));
+                                                });
+                                        } else {
+                                            ui.row()
+                                                .size(22.0, 22.0)
+                                                .rounded_full()
+                                                .bg(c(status_soft_bg(p, st)))
+                                                .center()
+                                                .children(|ui| {
+                                                    dot(ui, p, st);
+                                                });
+                                        }
+                                        ui.column().min_w(0.0).gap(2.0).children(|ui| {
                                             label(ui, type_scale::BODY, p.text_primary, &headline)
                                                 .font_weight(weight(600));
                                             if !meta_parts.is_empty() {
                                                 label(
                                                     ui,
                                                     type_scale::CAPTION,
-                                                    p.text_tertiary,
-                                                    format!("|   {}", meta_parts.join(" · ")),
-                                                )
-                                                .truncate();
+                                                    p.text_secondary,
+                                                    meta_parts.join(" · "),
+                                                );
                                             }
                                         });
+                                    });
 
-                                    ui.row().items_center().gap(8.0).children(|ui| {
+                                    ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
                                         if ui.button("诊断连通性").outline().clicked() {
                                             if let Some(act) = &test_conn_action {
                                                 if act.confirm.is_some() {
@@ -559,7 +565,7 @@ impl ProviderPluginTabState {
                                 .p(14.0)
                                 .gap(10.0)
                                 .rounded(size::CARD_RADIUS)
-                                .bg(c(p.surface_container_low))
+                                .bg(c(chip_bg))
                                 .border(1.0, c(p.border_strong))
                                 .children(|ui| {
                                     label(
@@ -594,34 +600,55 @@ impl ProviderPluginTabState {
                         }
                     });
 
-                // 2. Primary Configuration Card (`连接与网络设置`)
-                self.render_schema_form_card(ui, p, tx, snap);
+                    // 2. Upstream Protocol Selector Card (multi-protocol variants only; instant-apply)
+                    if let Some(act) = render_protocol_card(ui, p, snap) {
+                        tab_action = Some(act);
+                    }
 
-                // 3. Custom Endpoints management table (only when custom-instance provider)
-                if snap.supports_custom_instances
-                    && let Some(act) = self.render_custom_instances_section(ui, p, snap)
-                {
-                    tab_action = Some(act);
-                }
+                    // 3. Connection Parameters Card (`连接参数`)
+                    self.render_schema_form_card(ui, p, tx, snap);
 
-                // 4. Quiet footer text link (no heavy redundant marketplace buttons)
-                if ui
-                    .rich_text(|t| {
-                        t.link("在插件管理中查看组件详情 ↗", ())
-                            .text_color(c(p.accent_text))
-                            .font_weight(weight(500));
-                    })
-                    .text_size(type_scale::SUB.0)
-                    .line_height(type_scale::SUB.2)
-                    .clicked_key()
-                    .is_some()
-                {
-                    tab_action = Some(PluginTabAction::OpenPlugins(
-                        PluginSection::Installed,
-                        PluginCategory::Provider,
-                    ));
-                }
-            });
+                    // 4. Custom Endpoints management table (only when custom-instance provider)
+                    if snap.supports_custom_instances
+                        && let Some(act) = self.render_custom_instances_section(ui, p, snap)
+                    {
+                        tab_action = Some(act);
+                    }
+
+                    // 5. Quiet component metadata & marketplace link footer
+                    let comp_meta = if snap.plugin_version.trim().is_empty() {
+                        snap.plugin_id.clone()
+                    } else {
+                        format!("{} · v{}", snap.plugin_id, snap.plugin_version)
+                    };
+                    ui.row()
+                        .w_fill()
+                        .pt(2.0)
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(10.0)
+                        .children(|ui| {
+                            mono_text(ui, p.text_tertiary, &comp_meta);
+                            if ui
+                                .rich_text(|t| {
+                                    t.link("在插件管理中查看组件详情 ↗", ())
+                                        .text_color(c(p.accent_text))
+                                        .font_weight(weight(500));
+                                })
+                                .text_size(type_scale::CAPTION.0)
+                                .line_height(type_scale::CAPTION.2)
+                                .clicked_key()
+                                .is_some()
+                            {
+                                tab_action = Some(PluginTabAction::OpenPlugins(
+                                    PluginSection::Installed,
+                                    PluginCategory::Provider,
+                                ));
+                            }
+                        });
+                });
+        });
 
         if let Some(act) = prompt_action {
             self.action_form =
@@ -664,6 +691,11 @@ pub(super) fn build_plugin_tab_snapshot(
                 .collect()
         })
         .unwrap_or_default();
+    let active_var = group
+        .variants
+        .iter()
+        .find(|v| v.cap.provider_id == active_provider_id)
+        .or_else(|| group.variants.first());
     let supports_custom_instances = group
         .variants
         .iter()
@@ -671,6 +703,10 @@ pub(super) fn build_plugin_tab_snapshot(
     PluginTabSnapshot {
         plugin_id: group.plugin_id.clone(),
         active_provider_id: active_provider_id.to_string(),
+        active_protocols: active_var
+            .map(|v| v.cap.protocols.clone())
+            .unwrap_or_default(),
+        preferred_protocol: active_var.and_then(|v| v.cap.preferred_protocol.clone()),
         plugin_version,
         manifest_allow_hosts,
         supports_custom_instances,

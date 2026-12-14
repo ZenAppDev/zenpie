@@ -5,21 +5,33 @@
 
 use cpui::Ui;
 use cpui_icons::IconName;
+use zenpie_api::{PeerHealth, PeerInfo};
 
 use super::ProviderDetailTab;
 use super::catalog::ProviderBrandGroup;
+use super::plugin_tab::SETTINGS_CONTENT_MAX_W;
+use crate::federation::zone_label;
 use crate::hub::ProviderStdInstance;
 use crate::pages::Status;
+use crate::plugins::{InstalledPluginRow, PluginHost};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, dot, label, pointer_on_hover, state_layer_hover, status_pill, subtle_pill, weight,
+    c, dot, empty_state_card, hairline_h, label, mono_text, pointer_on_hover, scroll_column,
+    state_layer_hover, status_color, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::format_protocols_line;
 use crate::ui::svg_icon::plugin_icon_badge;
 
 #[cfg(test)]
 std::thread_local! {
-    pub(super) static LAST_HEADER_PROTOCOL_PILLS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(super) static LAST_PROVIDER_TOGGLE_RECT: std::cell::RefCell<Option<cpui::Rect>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) struct ProviderPluginToggle {
+    pub(super) plugin_id: String,
+    pub(super) host: PluginHost,
+    pub(super) enabled: bool,
+    pub(super) disabled: bool,
 }
 
 pub(super) enum HeaderAction {
@@ -28,10 +40,10 @@ pub(super) enum HeaderAction {
         group_key: String,
         provider_id: String,
     },
-    SetPreferredProtocol {
-        plugin_id: String,
-        provider_id: String,
-        protocol: Option<String>,
+    SetPluginEnabled {
+        id: String,
+        host: PluginHost,
+        enabled: bool,
     },
     EditCustom {
         plugin_id: String,
@@ -46,12 +58,25 @@ pub(super) enum HeaderAction {
     CancelDeleteCustom,
 }
 
+pub(super) enum InactiveDetailAction {
+    EnablePlugin {
+        id: String,
+        host: PluginHost,
+    },
+    ConfirmPlugin {
+        id: String,
+        host: PluginHost,
+        expected_sha256: String,
+    },
+}
+
 pub(super) struct ProviderHeaderParams<'a> {
     pub(super) group: &'a ProviderBrandGroup,
     pub(super) icon_svg: Option<&'a str>,
     pub(super) active_provider_id: &'a str,
     pub(super) active_tab: ProviderDetailTab,
     pub(super) pending_delete_std: Option<&'a str>,
+    pub(super) plugin_toggle: Option<ProviderPluginToggle>,
 }
 
 pub(super) fn render_provider_header(
@@ -88,7 +113,7 @@ pub(super) fn render_provider_header(
             // Row 1: Brand identity + quiet protocol subtitle on left; unified actions on right
             ui.row()
                 .w_fill()
-                .items_start()
+                .items_center()
                 .justify_between()
                 .flex_wrap()
                 .gap(12.0)
@@ -138,88 +163,47 @@ pub(super) fn render_provider_header(
                                 action = Some(HeaderAction::RequestDeleteCustom(inst.id.clone()));
                             }
                         });
+                    } else if let Some(toggle) = &params.plugin_toggle {
+                        ui.row().items_center().gap(8.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                if toggle.enabled {
+                                    p.text_secondary
+                                } else {
+                                    p.text_tertiary
+                                },
+                                if toggle.enabled {
+                                    "已启用"
+                                } else {
+                                    "已停用"
+                                },
+                            );
+                            let mut enabled = toggle.enabled;
+                            ui.key(
+                                ("provider-enabled-switch", toggle.plugin_id.as_str()),
+                                |ui| {
+                                    let resp = ui
+                                        .switch(&mut enabled, "")
+                                        .disabled(toggle.disabled)
+                                        .response();
+                                    #[cfg(test)]
+                                    LAST_PROVIDER_TOGGLE_RECT
+                                        .with(|slot| *slot.borrow_mut() = Some(resp.rect()));
+                                    if resp.changed() {
+                                        action = Some(HeaderAction::SetPluginEnabled {
+                                            id: toggle.plugin_id.clone(),
+                                            host: toggle.host,
+                                            enabled,
+                                        });
+                                    }
+                                },
+                            );
+                        });
                     }
                 });
 
-            // Row 1b (multi-protocol variants only): Explicit upstream wire protocol override
-            #[cfg(test)]
-            let mut rendered_proto_pills: Vec<String> = Vec::new();
-            if let Some(var) = active_var {
-                let choices = selectable_provider_protocols(&var.cap.protocols);
-                if choices.len() >= 2 {
-                    let current_proto = var
-                        .cap
-                        .preferred_protocol
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
-                        .map(normalize_selectable_protocol);
-                    #[cfg(test)]
-                    {
-                        rendered_proto_pills.push("自动匹配".into());
-                        for (_, title) in &choices {
-                            rendered_proto_pills.push((*title).into());
-                        }
-                    }
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(6.0)
-                        .children(|ui| {
-                            label(ui, type_scale::CAPTION, p.text_secondary, "使用协议：");
-                            let mut render_proto_pill =
-                                |ui: &mut Ui<'_>,
-                                 title: &str,
-                                 value: Option<&str>,
-                                 active: bool| {
-                                    let (_, resp) = ui
-                                        .row()
-                                        .h(24.0)
-                                        .px(9.0)
-                                        .rounded(size::COMPACT_CONTROL_RADIUS)
-                                        .bg(c(if active {
-                                            p.primary_container
-                                        } else {
-                                            p.surface_container
-                                        }))
-                                        .border(1.0, c(if active { p.accent } else { p.hairline }))
-                                        .when(!active, |r| r.hover(|h| h.bg(hover_bg)))
-                                        .items_center()
-                                        .children_with_response(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                if active {
-                                                    p.accent_text
-                                                } else {
-                                                    p.text_primary
-                                                },
-                                                title,
-                                            )
-                                            .font_weight(weight(if active { 600 } else { 500 }));
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() && !active {
-                                        action = Some(HeaderAction::SetPreferredProtocol {
-                                            plugin_id: var.cap.plugin_id.clone(),
-                                            provider_id: var.cap.provider_id.clone(),
-                                            protocol: value.map(str::to_string),
-                                        });
-                                    }
-                                };
-                            render_proto_pill(ui, "自动匹配", None, current_proto.is_none());
-                            for (wire, title) in &choices {
-                                let active = current_proto == Some(*wire);
-                                render_proto_pill(ui, title, Some(wire), active);
-                            }
-                        });
-                }
-            }
-
             // Row 2 (multi-variant brands only): Unified plan/region selector shared by all 3 tabs
-            #[cfg(test)]
-            LAST_HEADER_PROTOCOL_PILLS.with(|slot| *slot.borrow_mut() = rendered_proto_pills);
             if group.variants.len() > 1 {
                 ui.flow().w_fill().gap(6.0).children(|ui| {
                     for v in &group.variants {
@@ -326,35 +310,355 @@ pub(super) fn render_provider_header(
     action
 }
 
-pub(super) fn normalize_selectable_protocol(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "openai_responses" | "openai-responses" | "responses" => "openai_responses",
-        "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => "anthropic",
-        "gemini" | "google" | "google_gemini" | "google-gemini" => "gemini",
-        _ => "openai",
-    }
+pub(super) fn render_inactive_provider_detail(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    plugin: &InstalledPluginRow,
+    icon_svg: Option<&str>,
+) -> Option<InactiveDetailAction> {
+    let needs_confirm = !plugin.pending_reasons.is_empty();
+    let title = if plugin.name.trim().is_empty() {
+        plugin.id.as_str()
+    } else {
+        plugin.name.as_str()
+    };
+    let subtitle = if plugin.version.trim().is_empty() {
+        plugin.id.clone()
+    } else {
+        format!("{} · v{}", plugin.id, plugin.version)
+    };
+    let mut action: Option<InactiveDetailAction> = None;
+
+    ui.column().fill().children(|ui| {
+        ui.column()
+            .w_fill()
+            .px(24.0)
+            .py(18.0)
+            .gap(12.0)
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(12.0)
+                    .children(|ui| {
+                        ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
+                            plugin_icon_badge(ui, p, icon_svg, IconName::Cpu, 38.0, 22.0);
+                            ui.column().min_w(0.0).gap(3.0).children(|ui| {
+                                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                                    label(ui, type_scale::H1, p.text_primary, title);
+                                    status_pill(
+                                        ui,
+                                        p,
+                                        if needs_confirm {
+                                            Status::Warn
+                                        } else {
+                                            Status::Idle
+                                        },
+                                        if needs_confirm {
+                                            "待确认权限"
+                                        } else {
+                                            "已停用"
+                                        },
+                                    );
+                                });
+                                label(ui, type_scale::CAPTION, p.text_secondary, &subtitle).mono();
+                            });
+                        });
+
+                        ui.row().items_center().gap(8.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_tertiary,
+                                if needs_confirm {
+                                    "待确认"
+                                } else {
+                                    "已停用"
+                                },
+                            );
+                            let mut enabled = false;
+                            ui.key(("provider-enabled-switch", plugin.id.as_str()), |ui| {
+                                let resp = ui
+                                    .switch(&mut enabled, "")
+                                    .disabled(needs_confirm)
+                                    .response();
+                                #[cfg(test)]
+                                LAST_PROVIDER_TOGGLE_RECT
+                                    .with(|slot| *slot.borrow_mut() = Some(resp.rect()));
+                                if resp.changed() && enabled {
+                                    action = Some(InactiveDetailAction::EnablePlugin {
+                                        id: plugin.id.clone(),
+                                        host: plugin.host,
+                                    });
+                                }
+                            });
+                        });
+                    });
+            });
+
+        hairline_h(ui, p);
+
+        scroll_column(ui).px(24.0).py(20.0).children(|ui| {
+            ui.column()
+                .w_fill()
+                .max_w(SETTINGS_CONTENT_MAX_W)
+                .children(|ui| {
+                    empty_state_card(
+                        ui,
+                        p,
+                        IconName::Cpu,
+                        if needs_confirm {
+                            "该供应商等待权限确认"
+                        } else {
+                            "该供应商已停用"
+                        },
+                        if needs_confirm {
+                            "确认组件权限后即可启用此模型供应商，并继续配置密钥与可用模型。"
+                        } else {
+                            "已保存的 API 密钥与连接设置均已保留；开启右上角开关或点击下方按钮即可重新启用。"
+                        },
+                        |ui| {
+                            if needs_confirm
+                                && let Some(expected_sha256) = plugin.sha256.clone()
+                            {
+                                if ui.button("确认权限").primary().clicked() {
+                                    action = Some(InactiveDetailAction::ConfirmPlugin {
+                                        id: plugin.id.clone(),
+                                        host: plugin.host,
+                                        expected_sha256,
+                                    });
+                                }
+                            } else if ui.button("启用供应商").primary().clicked() {
+                                action = Some(InactiveDetailAction::EnablePlugin {
+                                    id: plugin.id.clone(),
+                                    host: plugin.host,
+                                });
+                            }
+                        },
+                    );
+                });
+        });
+    });
+
+    action
 }
 
-pub(super) fn selectable_provider_protocols(
-    protocols: &[String],
-) -> Vec<(&'static str, &'static str)> {
-    let mut out: Vec<(&'static str, &'static str)> = Vec::new();
-    for raw in protocols {
-        let item = match raw.trim().to_ascii_lowercase().as_str() {
-            "openai" | "openai_chat" | "openai-chat" | "chat" | "chat_completions"
-            | "chat.completions" => ("openai", "OpenAI Chat"),
-            "openai_responses" | "openai-responses" | "responses" => {
-                ("openai_responses", "OpenAI Responses")
-            }
-            "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => {
-                ("anthropic", "Anthropic Messages")
-            }
-            "gemini" | "google" | "google_gemini" | "google-gemini" => ("gemini", "Google Gemini"),
-            _ => continue,
-        };
-        if !out.iter().any(|(k, _)| *k == item.0) {
-            out.push(item);
-        }
+pub(super) fn render_remote_peer_detail(ui: &mut Ui<'_>, p: &Palette, peer: &PeerInfo) -> bool {
+    let st = match peer.health {
+        PeerHealth::Online => Status::Ok,
+        PeerHealth::Degraded => Status::Warn,
+        PeerHealth::Unreachable | _ => Status::Error,
+    };
+    let health_label = match peer.health {
+        PeerHealth::Online => "在线可用",
+        PeerHealth::Degraded => "响应缓慢",
+        PeerHealth::Unreachable | _ => "无法连接",
+    };
+    let status_fg = status_color(p, st);
+    let mut probe_clicked = false;
+
+    scroll_column(ui).p(24.0).gap(16.0).children(|ui| {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .gap(12.0)
+            .children(|ui| {
+                ui.row().items_center().gap(10.0).children(|ui| {
+                    dot(ui, p, st);
+                    label(ui, type_scale::H1, p.text_primary, &peer.name);
+                    status_pill(ui, p, st, health_label);
+                    label(ui, type_scale::SUB, status_fg, &peer.id);
+                });
+                if ui
+                    .button("测试连接")
+                    .icon(IconName::Refresh)
+                    .outline()
+                    .clicked()
+                {
+                    probe_clicked = true;
+                }
+            });
+
+        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+            ui.row().w_fill().justify_between().children(|ui| {
+                label(ui, type_scale::SUB, p.text_secondary, "远程服务器地址");
+                mono_text(ui, p.text_primary, &peer.inference_url);
+            });
+            ui.row().w_fill().justify_between().children(|ui| {
+                label(ui, type_scale::SUB, p.text_secondary, "网络位置");
+                label(ui, type_scale::BODY, p.text_primary, zone_label(peer.zone))
+                    .font_weight(weight(500));
+            });
+            ui.row().w_fill().justify_between().children(|ui| {
+                label(ui, type_scale::SUB, p.text_secondary, "远程可用模型数");
+                label(
+                    ui,
+                    type_scale::BODY,
+                    p.text_primary,
+                    format!("{} 个模型", peer.model_count),
+                )
+                .font_weight(weight(500));
+            });
+        });
+    });
+
+    probe_clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use cpui::{Context, Offscreen, Theme};
+    use serde_json::json;
+    use zenpie_api::ProviderCapabilityInfo;
+
+    use super::LAST_PROVIDER_TOGGLE_RECT;
+    use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
+    use crate::session::Command;
+    use crate::shell::PageId;
+    use crate::tokens::ThemeMode;
+    use crate::ui::ShellView;
+    use crate::ui::state::LiveMatrix;
+
+    fn click_rect(ctx: &mut Context, off: &mut Offscreen, shell: &mut ShellView, r: cpui::Rect) {
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(off, shell);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(off, shell);
+        ctx.input.released = false;
     }
-    out
+
+    #[core::prelude::v1::test]
+    fn provider_detail_header_switch_disables_and_reenables_provider_plugin() {
+        let (mut live, mut rx) = LiveMatrix::new_for_test();
+        live.provider_capabilities = vec![ProviderCapabilityInfo {
+            plugin_id: "provider-openai".into(),
+            plugin_name: "OpenAI".into(),
+            provider_id: "openai-main".into(),
+            name: "OpenAI Official".into(),
+            auth: vec!["api_key".into()],
+            protocols: vec!["openai_chat".into()],
+            ..ProviderCapabilityInfo::default()
+        }];
+        live.local_plugins = Some(LocalPluginsSnapshot {
+            installed: vec![InstalledPluginRow {
+                id: "provider-openai".into(),
+                name: "OpenAI".into(),
+                version: "1.0.0".into(),
+                kind: "wasm".into(),
+                slots: vec!["provider".into()],
+                host: PluginHost::Gateway,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: "运行中".into(),
+                sha256: None,
+                update: None,
+                can_rollback: false,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: json!({}),
+            }],
+            ..LocalPluginsSnapshot::default()
+        });
+
+        let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+        shell.live = Some(live);
+        shell.models_ui.selected_group = Some("provider-openai".into());
+
+        let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::light());
+        LAST_PROVIDER_TOGGLE_RECT.with(|slot| *slot.borrow_mut() = None);
+        ctx.frame(&mut off, &mut shell);
+        ctx.frame(&mut off, &mut shell);
+
+        // 1. Toggle active provider OFF via header switch
+        let rect = LAST_PROVIDER_TOGGLE_RECT
+            .with(|slot| *slot.borrow())
+            .expect("provider enable/disable switch rect in detail header");
+        click_rect(&mut ctx, &mut off, &mut shell, rect);
+
+        let disabled_cmd = std::iter::from_fn(|| rx.try_recv().ok()).any(|c| {
+            matches!(
+                c,
+                Command::SetPluginEnabled {
+                    ref id,
+                    host: PluginHost::Gateway,
+                    enabled: false,
+                } if id == "provider-openai"
+            )
+        });
+        assert!(
+            disabled_cmd,
+            "clicking provider header switch must emit SetPluginEnabled(enabled: false)"
+        );
+        assert_eq!(
+            shell.models_ui.selected_group.as_deref(),
+            Some("inactive::provider-openai")
+        );
+        assert!(shell.models_ui.inactive_folded_open);
+
+        // 2. Simulate backend refresh after disabling: detail stays on disabled OpenAI view
+        if let Some(live) = shell.live.as_mut() {
+            live.provider_capabilities.clear();
+            if let Some(lp) = live.local_plugins.as_mut() {
+                lp.installed[0].enabled = false;
+                lp.installed[0].active = false;
+                lp.installed[0].state_label = "已停用".into();
+            }
+        }
+        LAST_PROVIDER_TOGGLE_RECT.with(|slot| *slot.borrow_mut() = None);
+        ctx.frame(&mut off, &mut shell);
+        ctx.frame(&mut off, &mut shell);
+        assert!(
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("启用供应商")),
+            "inactive provider detail must render 启用供应商 CTA"
+        );
+        assert!(
+            !ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("启用")),
+            "inactive provider list in left rail must not render redundant 启用 button"
+        );
+
+        // 3. Toggle disabled provider back ON via header switch (must stay pixel-aligned)
+        let off_rect = LAST_PROVIDER_TOGGLE_RECT
+            .with(|slot| *slot.borrow())
+            .expect("disabled provider switch rect in detail header");
+        assert!(
+            (rect.y - off_rect.y).abs() <= 0.5 && (rect.x - off_rect.x).abs() <= 0.5,
+            "enabled and disabled provider header switches must stay aligned: on={rect:?}, off={off_rect:?}"
+        );
+        click_rect(&mut ctx, &mut off, &mut shell, off_rect);
+
+        let enabled_cmd = std::iter::from_fn(|| rx.try_recv().ok()).any(|c| {
+            matches!(
+                c,
+                Command::SetPluginEnabled {
+                    ref id,
+                    host: PluginHost::Gateway,
+                    enabled: true,
+                } if id == "provider-openai"
+            )
+        });
+        assert!(
+            enabled_cmd,
+            "toggling disabled provider switch must emit SetPluginEnabled(enabled: true)"
+        );
+        assert_eq!(
+            shell.models_ui.selected_group.as_deref(),
+            Some("provider-openai")
+        );
+    }
 }

@@ -823,3 +823,58 @@ pub(super) fn resolve_selected_group_key<'a>(
     }
     groups.first().map(|g| g.key.as_str())
 }
+
+pub(super) fn resolve_active_workspace_key(
+    saved_sel: Option<&str>,
+    loc_filter: usize,
+    groups: &[ProviderBrandGroup],
+    peers: &[zenpie_api::PeerInfo],
+    inactive_plugins: &[InstalledPluginRow],
+) -> String {
+    let fallback = || {
+        resolve_selected_group_key(None, groups)
+            .map(str::to_string)
+            .or_else(|| peers.first().map(|pr| format!("peer::{}", pr.id)))
+            .or_else(|| {
+                inactive_plugins
+                    .first()
+                    .map(|pl| format!("inactive::{}", pl.id))
+            })
+            .unwrap_or_default()
+    };
+    if let Some(sel) = saved_sel
+        && sel.starts_with("peer::")
+        && peers.iter().any(|pr| format!("peer::{}", pr.id) == sel)
+    {
+        return sel.to_string();
+    }
+    if let Some(sel) = saved_sel
+        && let Some(pid) = sel.strip_prefix("inactive::")
+    {
+        if inactive_plugins.iter().any(|pl| pl.id == pid) {
+            return sel.to_string();
+        }
+        if let Some(g) = groups.iter().find(|g| g.key == pid || g.plugin_id == pid) {
+            return g.key.clone();
+        }
+        return fallback();
+    }
+    if loc_filter == 2 && !peers.is_empty() {
+        return format!("peer::{}", peers[0].id);
+    }
+    if let Some(sel) = saved_sel
+        && !groups.iter().any(|g| g.key == sel)
+        && inactive_plugins.iter().any(|pl| pl.id == sel)
+    {
+        return format!("inactive::{sel}");
+    }
+    resolve_selected_group_key(saved_sel, groups)
+        .map(str::to_string)
+        .or_else(|| peers.first().map(|pr| format!("peer::{}", pr.id)))
+        .or_else(|| {
+            inactive_plugins
+                .first()
+                .map(|pl| format!("inactive::{}", pl.id))
+        })
+        .unwrap_or_default()
+}
