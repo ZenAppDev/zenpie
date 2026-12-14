@@ -190,10 +190,30 @@ impl PeerManager {
     }
 }
 
+fn is_loopback_peer_url(raw_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    bare.eq_ignore_ascii_case("localhost")
+        || bare.eq_ignore_ascii_case("localhost.localdomain")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// 为单个 Peer 构造独立纯 Rust `reqwest::Client`（支持独立代理与企业 CA，零 C 编译）。
 ///
-/// 当 `peer.proxy` 为 `None` 或 `"inherit"` 时，自动遵循本机 `<config>/network.toml`（含系统代理与自定义代理），
-/// 并在未配置自定义代理时回退旧版 `gateway.json` `net.proxy`。
+/// 当 `peer.proxy` 为 `None` 或 `"inherit"` 时：
+/// - 若目标 `peer.inference_url` 为本机回环地址，则强制直连以防误走外部代理；
+/// - 否则遵循本机 `<config>/network.toml`（含系统代理与自定义代理），并在未配置自定义代理时回退旧版 `gateway.json` `net.proxy`。
+/// - 统一经 `plugin_http_client(..., true)` 挂载 `OutboundDns`，拦截 DNS 重绑定到 `169.254.0.0/16` 云元数据地址。
 pub(crate) fn build_peer_http(
     dirs: &zenpie_x::dirs::Dirs,
     global: &zenpie_core::config::NetSettings,
@@ -202,6 +222,7 @@ pub(crate) fn build_peer_http(
     let (proxy, no_proxy, network) = match peer.proxy.as_deref().map(str::trim) {
         Some("direct") => (None, true, None),
         Some(p) if !p.is_empty() && p != "inherit" => (Some(p.to_string()), false, None),
+        _ if is_loopback_peer_url(&peer.inference_url) => (None, true, None),
         _ => {
             let net_file = zenpie_x::proxy::load_network_config_if_exists(dirs)
                 .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
@@ -220,7 +241,8 @@ pub(crate) fn build_peer_http(
             GatewayError::Config(format!("读取 Peer 根证书 {} 失败：{e}", path.display()))
         })?);
     }
-    zenpie_core::net::http_client(&net).map_err(|e| GatewayError::Invalid(e.to_string()))
+    zenpie_core::net::plugin_http_client(&net, true)
+        .map_err(|e| GatewayError::Invalid(e.to_string()))
 }
 
 fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
@@ -644,4 +666,30 @@ async fn remove_peer(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>)
 
 async fn probe_peer(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<PeerInfo> {
     Ok(Json(s.probe_peer(&id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_peer_url;
+
+    #[test]
+    fn detects_loopback_peer_urls_accurately() {
+        for url in [
+            "http://127.0.0.1:3625",
+            "http://127.0.0.2:3625/v1",
+            "http://localhost:3625",
+            "https://LOCALHOST.:3625",
+            "http://[::1]:3625",
+        ] {
+            assert!(is_loopback_peer_url(url), "expected loopback: {url}");
+        }
+        for url in [
+            "https://corp-peer.internal:3625",
+            "http://10.0.0.5:3625",
+            "http://192.168.1.10:3625",
+            "not-a-url",
+        ] {
+            assert!(!is_loopback_peer_url(url), "expected non-loopback: {url}");
+        }
+    }
 }

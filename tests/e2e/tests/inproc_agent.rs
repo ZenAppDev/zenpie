@@ -204,7 +204,7 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
     let seeds = [
         (
             ".codex/config.toml",
-            "# 我的 Codex\r\nmodel = \"o3\"  # 别动\r\n",
+            "# 我的 Codex\r\napproval_policy = \"on-request\"  # 别动\r\nmodel = \"o3\"\r\n",
         ),
         (".codex/AGENTS.md", "# 手写规则\n\n- 保持简洁\n"),
         (
@@ -309,9 +309,16 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
         assert!(again.is_empty(), "{id} 不幂等：{:#?}", again.changes);
     }
 
-    // 区块外与键外的用户内容逐字保留
+    // 区块外与键外的用户内容逐字保留（受管 model/model_provider 已写入 ZenPie 值）
+    let codex_toml = read(h, ".codex/config.toml");
     assert!(
-        read(h, ".codex/config.toml").starts_with("# 我的 Codex\r\nmodel = \"o3\"  # 别动\r\n")
+        codex_toml.starts_with("# 我的 Codex\r\napproval_policy = \"on-request\"  # 别动\r\n"),
+        "{codex_toml}"
+    );
+    assert!(
+        codex_toml.contains("model = \"sonnet\"")
+            && codex_toml.contains("model_provider = \"zenpie\""),
+        "{codex_toml}"
     );
     assert!(read(h, ".codex/AGENTS.md").starts_with("# 手写规则\n\n- 保持简洁\n"));
     let claude = read(h, ".claude.json");

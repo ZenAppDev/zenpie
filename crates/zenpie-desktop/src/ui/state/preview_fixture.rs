@@ -391,10 +391,7 @@ impl ShellView {
             log_tail_loading: false,
             traces: tel.traces,
             selected_trace_id,
-            network_config: NetworkConfigDto {
-                mode: s("system"),
-                ..NetworkConfigDto::default()
-            },
+            network_config: NetworkConfigDto::default(),
             network_config_seq: 1,
             network_test_result: None,
             network_testing: false,

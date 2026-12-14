@@ -33,12 +33,21 @@ pub(crate) use self::daemon_sync::mock_remote::{
     MockSyncRemote, activate_sync_plugin, install_sync_plugin,
 };
 
-fn install_guest(home: &Path, id: &str, slot: Slot) {
+pub(crate) fn install_guest(home: &Path, id: &str, slot: Slot) {
     let plugins_dir = home.join("data/plugins");
     fs::create_dir_all(&plugins_dir).expect("mkdir plugins");
     let mut spec = PluginSpec::new(id, slot);
     spec.activation = Activation::Eager;
     spec.custom_entry_bytes = Some(guest_wasm(GuestVariant::Gateway).to_vec());
+    spec.write_to_dir(&plugins_dir.join(id));
+}
+
+pub(crate) fn install_local_agent(home: &Path, id: &str) {
+    let plugins_dir = home.join("data/plugins");
+    fs::create_dir_all(&plugins_dir).expect("mkdir plugins");
+    let mut spec = PluginSpec::new(id, Slot::Agent);
+    spec.activation = Activation::Eager;
+    spec.custom_entry_bytes = Some(guest_wasm(GuestVariant::Local).to_vec());
     spec.write_to_dir(&plugins_dir.join(id));
 }
 

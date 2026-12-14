@@ -242,8 +242,8 @@ pub struct RequestTrace {
     pub tool_calls: Vec<TraceToolCall>,
 }
 
-fn default_network_mode() -> String {
-    "system".to_string()
+fn default_proxy_target_system() -> ProxyTargetDto {
+    ProxyTargetDto::System
 }
 
 /// 命名代理网关条目 DTO（对应 `network.toml` `[[proxies]]`）。
@@ -373,33 +373,15 @@ impl NetworkScopeRoutesDto {
 /// 本机网络与代理配置 DTO（`GET/PUT /api/v1/network`，对应 `~/.zenpie/config/network.toml`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkConfigDto {
-    /// 代理模式：`"system"`（默认）/ `"custom"` / `"direct"`。
-    #[serde(default = "default_network_mode")]
-    pub mode: String,
-    /// 自定义 HTTP 代理 URL。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http_proxy: Option<String>,
-    /// 自定义 HTTPS 代理 URL。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub https_proxy: Option<String>,
-    /// 自定义全局代理 URL（支持 `http://` / `https://` / `socks5://` / `socks5h://`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub all_proxy: Option<String>,
-    /// 代理绕过规则（逗号或分号分隔）。
-    #[serde(default)]
-    pub no_proxy: String,
-    /// 只读生效来源（`"direct"` / `"custom"` / `"profile:<id>"` / `"env"` / `"windows-wininet"` / `"macos-scutil"` / `"none"`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effective_source: Option<String>,
-    /// 只读生效代理摘要（密码已脱敏）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effective_proxy: Option<String>,
-    /// 默认出站路由目标（`Inherit` 时回退到 `mode`；支持 `Direct` / `System` / `Profile(id)`）。
-    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    /// 全局默认出站策略（`System` 跟随系统代理 / `Direct` 强制直连 / `Profile(id)` 走指定代理网关）。
+    #[serde(default = "default_proxy_target_system")]
     pub default_target: ProxyTargetDto,
     /// 命名代理网关列表。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxies: Vec<ProxyProfileDto>,
+    /// 全局代理绕过规则（逗号或分号分隔）。
+    #[serde(default)]
+    pub no_proxy: String,
     /// 按子系统划分的作用域路由。
     #[serde(default, skip_serializing_if = "NetworkScopeRoutesDto::is_default")]
     pub scopes: NetworkScopeRoutesDto,
@@ -412,24 +394,26 @@ pub struct NetworkConfigDto {
     /// 按插件 ID 覆盖的代理目标。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_routes: BTreeMap<String, ProxyTargetDto>,
+    /// 只读生效来源（`"direct"` / `"profile:<id>"` / `"env"` / `"windows-wininet"` / `"macos-scutil"` / `"none"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_source: Option<String>,
+    /// 只读生效代理摘要（密码已脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_proxy: Option<String>,
 }
 
 impl Default for NetworkConfigDto {
     fn default() -> Self {
         Self {
-            mode: default_network_mode(),
-            http_proxy: None,
-            https_proxy: None,
-            all_proxy: None,
-            no_proxy: String::new(),
-            effective_source: None,
-            effective_proxy: None,
-            default_target: ProxyTargetDto::Inherit,
+            default_target: ProxyTargetDto::System,
             proxies: Vec::new(),
+            no_proxy: String::new(),
             scopes: NetworkScopeRoutesDto::default(),
             provider_routes: BTreeMap::new(),
             agent_routes: BTreeMap::new(),
             plugin_routes: BTreeMap::new(),
+            effective_source: None,
+            effective_proxy: None,
         }
     }
 }

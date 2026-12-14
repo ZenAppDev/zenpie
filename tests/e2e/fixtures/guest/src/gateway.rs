@@ -179,6 +179,7 @@ fn handle_standard_observer_event(event_type: &str, payload: &Value) -> Option<V
                 "tools_offered": payload.get("tools_offered"),
                 "tool_calls": payload.get("tool_calls").cloned().unwrap_or_else(|| json!([])),
                 "hops": payload.get("hops").cloned().unwrap_or_else(|| json!([])),
+                "via": payload.get("via").cloned().unwrap_or_else(|| json!([])),
                 "decision": payload.get("decision"),
                 "cross_zone_fallback": payload.get("cross_zone_fallback").and_then(Value::as_bool).unwrap_or(false),
             });
@@ -682,7 +683,9 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
             "capability": "remote-sync",
             "backend": "mock-http",
             "label": "E2E Mock Sync",
+            "plan_merge": true,
         }))),
+        "sync-plan-merge" => result(Ok(plan_mock_sync_merge(call))),
         "sync-remote-check" => result(post_mock_sync(base, "/check", call)),
         "sync-remote-fetch" => result(post_mock_sync(base, "/fetch", call)),
         "sync-remote-read-tree" => {
@@ -725,6 +728,131 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
         }
         _ => crate::unsupported(args),
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn plan_mock_sync_merge(call: &Value) -> Value {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let read_str_map = |key: &str| -> BTreeMap<String, String> {
+        call.get(key)
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let read_u64_map = |key: &str| -> BTreeMap<String, u64> {
+        call.get(key)
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_u64().map(|n| (k.clone(), n)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let base = read_str_map("base_hashes");
+    let local = read_str_map("local_hashes");
+    let remote = read_str_map("remote_hashes");
+    let local_ts = read_u64_map("local_updated_at");
+    let remote_ts = read_u64_map("remote_updated_at");
+    let remote_default_ts = call
+        .get("remote_default_updated_at")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let policy = str_of(call, "policy").trim();
+    let resolutions = read_str_map("resolutions");
+
+    let mut all_paths = BTreeSet::new();
+    all_paths.extend(base.keys().cloned());
+    all_paths.extend(local.keys().cloned());
+    all_paths.extend(remote.keys().cloned());
+    all_paths.remove("manifest.json");
+
+    let mut statuses = serde_json::Map::new();
+    let mut remote_ahead = Vec::new();
+    let mut local_ahead = Vec::new();
+    let mut converged = Vec::new();
+    let mut auto_resolutions = serde_json::Map::new();
+    let mut conflicts = Vec::new();
+
+    for path in all_paths {
+        let base_h = base.get(&path);
+        let local_h = local.get(&path);
+        let remote_h = remote.get(&path);
+        let st = if local_h == base_h && remote_h == base_h {
+            "clean"
+        } else if local_h == base_h && remote_h != base_h {
+            remote_ahead.push(path.clone());
+            "remote_ahead"
+        } else if local_h != base_h && remote_h == base_h {
+            local_ahead.push(path.clone());
+            "local_ahead"
+        } else if local_h == remote_h {
+            converged.push(path.clone());
+            "converged"
+        } else if let Some(res) = resolutions.get(&path).map(String::as_str) {
+            if res == "keep_local" {
+                local_ahead.push(path.clone());
+                "local_ahead"
+            } else {
+                remote_ahead.push(path.clone());
+                "remote_ahead"
+            }
+        } else {
+            let auto = match policy {
+                "local_wins" => Some("keep_local"),
+                "remote_wins" => Some("accept_remote"),
+                "latest_wins" => {
+                    let l_ts = local_ts.get(&path).copied().unwrap_or(0);
+                    let r_ts = remote_ts.get(&path).copied().unwrap_or(remote_default_ts);
+                    let accept_remote = if r_ts != l_ts {
+                        r_ts > l_ts
+                    } else {
+                        remote_h.map(String::as_str).unwrap_or("")
+                            >= local_h.map(String::as_str).unwrap_or("")
+                    };
+                    Some(if accept_remote {
+                        "accept_remote"
+                    } else {
+                        "keep_local"
+                    })
+                }
+                _ => None,
+            };
+            if let Some(choice) = auto {
+                auto_resolutions.insert(path.clone(), Value::String(choice.into()));
+                if choice == "keep_local" {
+                    local_ahead.push(path.clone());
+                    "local_ahead"
+                } else {
+                    remote_ahead.push(path.clone());
+                    "remote_ahead"
+                }
+            } else {
+                conflicts.push(json!({
+                    "path": path,
+                    "base_hash": base_h,
+                    "local_hash": local_h,
+                    "remote_hash": remote_h,
+                }));
+                "conflict"
+            }
+        };
+        statuses.insert(path, Value::String(st.into()));
+    }
+
+    json!({
+        "statuses": statuses,
+        "remote_ahead": remote_ahead,
+        "local_ahead": local_ahead,
+        "converged": converged,
+        "conflicts": conflicts,
+        "auto_resolutions": auto_resolutions,
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

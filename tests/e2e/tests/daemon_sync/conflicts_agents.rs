@@ -5,8 +5,11 @@ use std::fs;
 use serde_json::{Value, json};
 use zenpie_api::{SyncConfigDto, SyncConflictPolicy, SyncResolutionChoice};
 use zenpie_e2e::daemon::{Daemon, DaemonOptions};
+use zenpie_host::Slot;
 
-use crate::{MockSyncRemote, activate_sync_plugin, install_sync_plugin};
+use crate::{
+    MockSyncRemote, activate_sync_plugin, install_guest, install_local_agent, install_sync_plugin,
+};
 
 /// E2E-SYNC-004：三方哈希漂移并发冲突暂停、逐项裁决收敛，以及不同文件并发修改自动无冲突合并。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -19,6 +22,10 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     let home_b = tmp.path().join("dev-b");
     install_sync_plugin(&home_a);
     install_sync_plugin(&home_b);
+    install_guest(&home_a, "router-core", Slot::Router);
+    install_guest(&home_b, "router-core", Slot::Router);
+    install_guest(&home_a, "mcp-hub", Slot::Mcp);
+    install_guest(&home_b, "mcp-hub", Slot::Mcp);
     let daemon_a = Daemon::start(&home_a, &DaemonOptions::default());
     let daemon_b = Daemon::start(&home_b, &DaemonOptions::default());
     let admin_a = daemon_a.admin_client();
@@ -301,6 +308,7 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     let home_b = tmp.path().join("dev-b");
     install_sync_plugin(&home_a);
     install_sync_plugin(&home_b);
+    install_local_agent(&home_b, "agent-opencode");
 
     // 在设备 A 写入全局 config/AGENTS.md（带 Windows CRLF）与额外模板 config/agents-md/rust.md
     fs::create_dir_all(home_a.join("config/agents-md")).expect("mkdir agents-md");
@@ -539,6 +547,7 @@ async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
     let home_b = tmp.path().join("dev-b");
     install_sync_plugin(&home_a);
     install_sync_plugin(&home_b);
+    install_local_agent(&home_b, "agent-claude");
     let daemon_a = Daemon::start(&home_a, &DaemonOptions::default());
     let daemon_b = Daemon::start(&home_b, &DaemonOptions::default());
     let admin_a = daemon_a.admin_client();

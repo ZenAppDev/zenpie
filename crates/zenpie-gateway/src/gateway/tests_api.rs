@@ -632,7 +632,7 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
                 .put(format!("{admin_base}{}", paths::NETWORK))
                 .header(ADMIN_HEADER, "zpa_test_w2_admin"),
             &NetworkConfigDto {
-                mode: "direct".into(),
+                default_target: zenpie_api::ProxyTargetDto::Direct,
                 no_proxy: "localhost,127.0.0.1".into(),
                 ..Default::default()
             },
@@ -642,7 +642,7 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         .expect("put network"),
     )
     .await;
-    assert_eq!(put_net.mode, "direct");
+    assert_eq!(put_net.default_target, zenpie_api::ProxyTargetDto::Direct);
     assert_eq!(put_net.effective_source.as_deref(), Some("direct"));
     assert!(dirs.network_config_path().is_file());
     assert!(!Arc::ptr_eq(&http_before, &shared.http_client()));
@@ -788,7 +788,6 @@ async fn multi_proxy_network_api_provider_protocol_api_and_quarantine_recovery()
     });
 
     let net_req = NetworkConfigDto {
-        mode: "system".into(),
         no_proxy: "localhost,127.0.0.1,::1".into(),
         default_target: ProxyTargetDto::Profile("corp".into()),
         proxies: vec![

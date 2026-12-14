@@ -75,10 +75,13 @@ fn begin_background_check_refreshes_network_config_and_guards_reentrancy() {
     zenpie_x::proxy::save_network_config(
         &dirs,
         &NetworkConfig {
-            mode: zenpie_x::proxy::ProxyMode::Custom,
-            http_proxy: None,
-            https_proxy: Some("http://127.0.0.1:7897".into()),
-            all_proxy: None,
+            default_target: zenpie_x::proxy::ProxyTarget::Profile("local".into()),
+            proxies: vec![zenpie_x::proxy::ProxyProfile {
+                id: "local".into(),
+                name: "Local".into(),
+                url: "http://127.0.0.1:7897".into(),
+                no_proxy: None,
+            }],
             no_proxy: zenpie_x::proxy::DEFAULT_NO_PROXY.into(),
             ..NetworkConfig::default()
         },

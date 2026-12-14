@@ -358,7 +358,8 @@ impl ProtocolManager {
         protocol: &str,
         model_ids: &[String],
     ) -> Option<Value> {
-        let body = Bytes::from(serde_json::to_vec(&json!({ "models": model_ids })).ok()?);
+        let items: Vec<Value> = model_ids.iter().map(|id| json!({ "id": id })).collect();
+        let body = Bytes::from(serde_json::to_vec(&json!({ "models": items })).ok()?);
         let bytes = self
             .call_response_control_op(
                 s,

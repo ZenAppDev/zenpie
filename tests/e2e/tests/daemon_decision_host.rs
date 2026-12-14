@@ -199,7 +199,6 @@ async fn e2e_decision_host_001_static_and_single_candidate_zero_digest_and_heade
             .expect("send");
         let elapsed = t0.elapsed();
         assert_eq!(resp.status(), 200);
-        let _ = resp.bytes().await.expect("resp body");
         let text = resp.text().await.expect("body");
         assert!(text.contains("[DONE]"), "流式响应完整：{text}");
         assert!(

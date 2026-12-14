@@ -118,7 +118,7 @@ impl JsonBytes for reqwest::Response {
     }
 }
 
-/// E2E-GATEWAY-002：router-core + provider-std + provider-copilot 的流式推理全通；
+/// E2E-GATEWAY-002：router-core + provider-custom + provider-copilot 的流式推理全通；
 /// SSE 逐块直通、两种协议各自路由、订阅插件设备码登录后可用、客户端中途断开不影响后续请求。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
@@ -126,18 +126,18 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
     let home = tempfile::tempdir().expect("home");
     let d = start(
         home.path(),
-        &["core/router-core", "providers/std", "providers/copilot"],
+        &["core/router-core", "providers/custom", "providers/copilot"],
     );
     let admin = d.admin_client();
-    for id in ["router-core", "provider-std", "provider-copilot"] {
+    for id in ["router-core", "provider-custom", "provider-copilot"] {
         activate(&admin, id).await;
     }
-    grant_local(&admin, "provider-std").await;
+    grant_local(&admin, "provider-custom").await;
     grant_local(&admin, "provider-copilot").await;
     let base = up.base_url();
     admin
         .put_settings(
-            "provider-std",
+            "provider-custom",
             "default",
             &json!({"instances": {
                 "openai": {"kind": "openai", "base_url": format!("{base}/oa")},
@@ -161,15 +161,15 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
             "router-core",
             "default",
             &json!({"routes": [
-                {"name": "gpt", "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "gpt-4o-mini"}]},
-                {"name": "claude", "candidates": [{"plugin": "provider-std", "provider": "claude", "model": "claude-x", "protocol": "anthropic"}]},
+                {"name": "gpt", "candidates": [{"plugin": "provider-custom", "provider": "openai", "model": "gpt-4o-mini"}]},
+                {"name": "claude", "candidates": [{"plugin": "provider-custom", "provider": "claude", "model": "claude-x", "protocol": "anthropic"}]},
                 {"name": "copilot", "candidates": [{"plugin": "provider-copilot", "provider": "copilot", "model": "gpt-4o"}]}
             ]}),
         )
         .await
         .expect("routes");
-    pool_key(&admin, "provider-std", "openai", "sk-openai-1", 0).await;
-    pool_key(&admin, "provider-std", "claude", "sk-ant-1", 0).await;
+    pool_key(&admin, "provider-custom", "openai", "sk-openai-1", 0).await;
+    pool_key(&admin, "provider-custom", "claude", "sk-ant-1", 0).await;
     let key = api_key(&admin, Some("claude")).await;
     let inf = d.inference_url();
 
@@ -380,15 +380,15 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
 async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
     let up = Upstream::start().await;
     let home = tempfile::tempdir().expect("home");
-    let d = start(home.path(), &["core/router-core", "providers/std"]);
+    let d = start(home.path(), &["core/router-core", "providers/custom"]);
     let admin = d.admin_client();
     activate(&admin, "router-core").await;
-    activate(&admin, "provider-std").await;
-    grant_local(&admin, "provider-std").await;
+    activate(&admin, "provider-custom").await;
+    grant_local(&admin, "provider-custom").await;
     let base = up.base_url();
     admin
         .put_settings(
-            "provider-std",
+            "provider-custom",
             "default",
             &json!({"instances": {
                 "a": {"kind": "openai", "base_url": format!("{base}/a")},
@@ -402,8 +402,8 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
             "router-core",
             "default",
             &json!({"routes": [{"name": "m", "strategy": "failover", "candidates": [
-                {"plugin": "provider-std", "provider": "a", "model": "x"},
-                {"plugin": "provider-std", "provider": "b", "model": "y"}
+                {"plugin": "provider-custom", "provider": "a", "model": "x"},
+                {"plugin": "provider-custom", "provider": "b", "model": "y"}
             ]}]}),
         )
         .await
@@ -411,14 +411,14 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
     // a 池两把 Key（failover：k1 优先），b 池一把
     let _: Value = admin
         .put(
-            "/api/v1/keypools/provider-std/a/strategy",
+            "/api/v1/keypools/provider-custom/a/strategy",
             &json!({"strategy": "failover"}),
         )
         .await
         .expect("strategy");
-    pool_key(&admin, "provider-std", "a", "sk-a-primary", 1).await;
-    pool_key(&admin, "provider-std", "a", "sk-a-backup", 2).await;
-    pool_key(&admin, "provider-std", "b", "sk-b-only", 1).await;
+    pool_key(&admin, "provider-custom", "a", "sk-a-primary", 1).await;
+    pool_key(&admin, "provider-custom", "a", "sk-a-backup", 2).await;
+    pool_key(&admin, "provider-custom", "b", "sk-b-only", 1).await;
     let key = api_key(&admin, None).await;
     let url = format!("{}/v1/chat/completions", d.inference_url());
     let body = json!({"model": "m"});

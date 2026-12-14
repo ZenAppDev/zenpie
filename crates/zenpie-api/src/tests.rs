@@ -613,13 +613,9 @@ fn wave2_model_selection_policy_trace_network_and_log_dtos_roundtrip() {
     );
 
     let net = NetworkConfigDto {
-        mode: "custom".into(),
-        http_proxy: Some("http://127.0.0.1:7897".into()),
-        https_proxy: Some("http://127.0.0.1:7897".into()),
-        all_proxy: None,
         no_proxy: "localhost,127.0.0.1".into(),
-        effective_source: Some("custom".into()),
-        effective_proxy: Some("http=http://127.0.0.1:7897".into()),
+        effective_source: Some("profile:us".into()),
+        effective_proxy: Some("socks5h://127.0.0.1:1080".into()),
         default_target: ProxyTargetDto::Profile("us".into()),
         proxies: vec![ProxyProfileDto {
             id: "us".into(),

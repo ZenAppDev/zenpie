@@ -34,7 +34,7 @@ async fn e2e_fed_004_dual_credential_isolation_and_scope_narrowing() {
         home_ext.path(),
         "external",
         "cloud",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
 
     let admin_a = node_a.admin_client();
@@ -126,7 +126,7 @@ async fn e2e_fed_005_desktop_federation_zero_blackbox_management() {
         home_remote.path(),
         "intranet",
         "corp",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
 
     let admin_remote = node_remote.admin_client();
@@ -188,12 +188,12 @@ async fn e2e_fed_005_desktop_federation_zero_blackbox_management() {
     assert_eq!(remote_pools[0].access, NodeAccessMode::Managed);
 
     // 直连远端节点实时编辑策略并新增一把 Key
-    ws.edit_node_pool_strategy("corp-gpu", "provider-std", "openai", "round_robin")
+    ws.edit_node_pool_strategy("corp-gpu", "provider-custom", "openai", "round_robin")
         .await
         .expect("edit strategy");
     ws.add_node_pool_key(
         "corp-gpu",
-        "provider-std",
+        "provider-custom",
         "openai",
         &AddPoolKeyRequest {
             label: "backup-key".into(),
@@ -211,7 +211,7 @@ async fn e2e_fed_005_desktop_federation_zero_blackbox_management() {
 
     // 仅推理只读节点写操作优雅拒绝
     let ro_err = ws
-        .edit_node_pool_strategy("partner-ro", "provider-std", "openai", "failover")
+        .edit_node_pool_strategy("partner-ro", "provider-custom", "openai", "failover")
         .await
         .expect_err("readonly must fail");
     assert!(ro_err.to_string().contains("只读"));
@@ -272,13 +272,13 @@ async fn e2e_fed_007_zone_profiles_narrow_bound_keys() {
         home_corp.path(),
         "intranet",
         "corp",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
     let node_cloud = start_node(
         home_cloud.path(),
         "external",
         "hk",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
     let admin_a = node_a.admin_client();
     activate(&admin_a, "router-core").await;

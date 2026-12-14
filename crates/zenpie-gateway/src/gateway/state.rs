@@ -758,14 +758,20 @@ impl Shared {
             .clone()
     }
 
-    /// 按出站作用域解析最终代理（`Inherit` 回退兼容 `GatewayConfig.net.proxy` 兜底）。
+    /// 按出站作用域解析最终代理（`System` 且未配置独立覆写时回退兼容 `GatewayConfig.net.proxy` 兜底）。
     pub(crate) fn proxy_for_scope(
         &self,
         scope: zenpie_x::proxy::ProxyScope<'_>,
     ) -> zenpie_x::proxy::ResolvedProxy {
         let net = self.network_config();
         let target = net.select_target(scope);
-        if target.is_inherit() {
+        if matches!(
+            target,
+            zenpie_x::proxy::ProxyTarget::Inherit | zenpie_x::proxy::ProxyTarget::System
+        ) && matches!(
+            net.default_target,
+            zenpie_x::proxy::ProxyTarget::Inherit | zenpie_x::proxy::ProxyTarget::System
+        ) {
             let fallback = self.config().net.proxy;
             zenpie_x::proxy::resolve_proxy(&net, fallback.as_deref())
         } else {
@@ -821,7 +827,6 @@ impl Shared {
         self.emit(
             "network.updated",
             json!({
-                "mode": format!("{:?}", normalized.mode).to_ascii_lowercase(),
                 "default_target": normalized.default_target.to_wire_string(),
             }),
         );

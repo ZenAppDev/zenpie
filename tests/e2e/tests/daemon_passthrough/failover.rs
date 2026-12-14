@@ -11,8 +11,8 @@ use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_host::Slot;
 
 use crate::{
-    activate, install_gateway_plugin, issue_api_key, post_bearer_json, provider_candidate,
-    resp_json,
+    activate, activate_usage_fixture, install_gateway_plugin, install_usage_fixture, issue_api_key,
+    post_bearer_json, provider_candidate, resp_json, wait_requests,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -21,11 +21,13 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     let home = tempfile::tempdir().expect("home");
     install_gateway_plugin(home.path(), "e2e-router", Slot::Router, false);
     install_gateway_plugin(home.path(), "e2e-provider", Slot::Provider, true);
+    install_usage_fixture(home.path());
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
     activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
+    activate_usage_fixture(&admin).await;
 
     admin
         .put_settings(
@@ -33,6 +35,17 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
             "default",
             &json!({
                 "use_keypool": true,
+                "providers": [{
+                    "id": "primary",
+                    "endpoints": [{
+                        "id": "systemone",
+                        "method": "POST",
+                        "path": "/v1/systemone",
+                        "error_style": "openai",
+                        "is_passthrough": true,
+                        "aliases": ["jev", "decisions"]
+                    }]
+                }],
                 "providers_map": {
                     "primary": format!("{}/primary", up.base_url()),
                     "backup": format!("{}/backup", up.base_url()),
@@ -344,10 +357,8 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     );
 
     // ------------------------------------------------------------------ 6. 校验 GET /api/v1/requests 中的 RequestTrace 精确回填
-    let t1 = admin
-        .requests(Some(&rid_1), 5)
+    let t1 = wait_requests(&admin, Some(&rid_1), 5, 1)
         .await
-        .expect("trace 1")
         .into_iter()
         .next()
         .expect("trace 1 item");
@@ -361,10 +372,8 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     assert_eq!(t1.hops[0].status, Some(429));
     assert_eq!(t1.hops[1].status, Some(200));
 
-    let t2 = admin
-        .requests(Some(&rid_2), 5)
+    let t2 = wait_requests(&admin, Some(&rid_2), 5, 1)
         .await
-        .expect("trace 2")
         .into_iter()
         .next()
         .expect("trace 2 item");
@@ -376,10 +385,8 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
         "仅返回 usage.total_tokens 时应回退记入 input_tokens"
     );
 
-    let t3 = admin
-        .requests(Some(&rid_3), 5)
+    let t3 = wait_requests(&admin, Some(&rid_3), 5, 1)
         .await
-        .expect("trace 3")
         .into_iter()
         .next()
         .expect("trace 3 item");
@@ -394,10 +401,8 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     assert_eq!(t3.hops[0].status, Some(502));
     assert_eq!(t3.hops[1].status, Some(200));
 
-    let t4 = admin
-        .requests(Some(&rid_4), 5)
+    let t4 = wait_requests(&admin, Some(&rid_4), 5, 1)
         .await
-        .expect("trace 4")
         .into_iter()
         .next()
         .expect("trace 4 item");

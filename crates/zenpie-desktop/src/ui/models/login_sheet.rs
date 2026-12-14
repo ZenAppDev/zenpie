@@ -133,6 +133,8 @@ fn extract_localhost_callback_target(
     None
 }
 
+const CALLBACK_TIMEOUT: Duration = Duration::from_secs(600);
+
 #[derive(Debug)]
 struct LocalCallbackListener {
     port: u16,
@@ -142,6 +144,10 @@ struct LocalCallbackListener {
 
 impl LocalCallbackListener {
     fn start(target: &LocalCallbackTarget) -> Result<Self, String> {
+        Self::start_with_timeout(target, CALLBACK_TIMEOUT)
+    }
+
+    fn start_with_timeout(target: &LocalCallbackTarget, timeout: Duration) -> Result<Self, String> {
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], target.port));
         let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
         let bound_port = listener
@@ -165,7 +171,8 @@ impl LocalCallbackListener {
         std::thread::Builder::new()
             .name("zenpie-oauth-cb".into())
             .spawn(move || {
-                while !stop_bg.load(Ordering::Relaxed) {
+                let started = Instant::now();
+                while !stop_bg.load(Ordering::Relaxed) && started.elapsed() < timeout {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             let _ = stream.set_nonblocking(false);
@@ -565,6 +572,7 @@ impl ProviderLoginOverlayState {
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.callback_listener = None;
+                    self.status_text = Some("本地授权回调等待已超时，请点击重新发起授权".into());
                 }
             }
         }
@@ -859,6 +867,33 @@ mod tests {
         assert_eq!(
             captured,
             format!("http://127.0.0.1:{port}/auth/callback?code=code_123&state=st_456")
+        );
+    }
+
+    #[test]
+    fn localhost_callback_listener_expires_and_releases_port() {
+        let target = LocalCallbackTarget {
+            port: 0,
+            path: "/auth/callback".into(),
+            origin: "http://127.0.0.1:0".into(),
+        };
+        let listener =
+            LocalCallbackListener::start_with_timeout(&target, Duration::from_millis(80))
+                .expect("bind ephemeral port");
+        let port = listener.port;
+        assert!(port > 0);
+
+        let wait_res = listener.rx.recv_timeout(Duration::from_secs(2));
+        assert!(matches!(
+            wait_res,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+
+        // Once the background listener thread exits on timeout, the port is cleanly released.
+        let rebound = TcpListener::bind(("127.0.0.1", port));
+        assert!(
+            rebound.is_ok(),
+            "timed-out callback listener must release port {port}: {rebound:?}"
         );
     }
 }

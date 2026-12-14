@@ -62,6 +62,7 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
         "tools_offered": trace.tools_offered,
         "tool_calls": trace.tool_calls,
         "hops": trace.hops,
+        "via": trace.via,
         "decision": trace.decision,
         "pricing": dmeta.pricing,
         "context_window": dmeta.context_window,

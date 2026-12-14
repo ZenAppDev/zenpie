@@ -724,7 +724,7 @@ cardinality = "multi"
     let no_proxy_client = zenpie_x::ota::http_client_with_network_config(
         &[],
         &zenpie_x::proxy::NetworkConfig {
-            mode: zenpie_x::proxy::ProxyMode::Direct,
+            default_target: zenpie_x::proxy::ProxyTarget::Direct,
             ..zenpie_x::proxy::NetworkConfig::default()
         },
     )

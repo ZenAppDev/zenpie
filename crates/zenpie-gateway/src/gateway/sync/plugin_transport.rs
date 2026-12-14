@@ -86,8 +86,7 @@ async fn probe_sync_backend_info(s: &Shared, plugin_id: &str) -> Result<Value, P
         "call": {"action": "sync-backend-info"},
     }))
     .unwrap_or_default();
-    let val = s
-        .loader
+    s.loader
         .call_cached_metadata(
             plugin_id,
             &CallContext::host().with_budget(PROBE_BUDGET),
@@ -96,8 +95,7 @@ async fn probe_sync_backend_info(s: &Shared, plugin_id: &str) -> Result<Value, P
             &payload,
         )
         .await
-        .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-    unwrap_result(val)
+        .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))
 }
 
 fn map_plugin_err(err: PluginError) -> SyncError {

@@ -62,7 +62,7 @@ pub(super) fn is_pure_passthrough_protocols(protocols: &[String]) -> bool {
         if norm.is_empty() {
             continue;
         }
-        if !zenpie_core::router::is_passthrough_only_protocol(&norm) {
+        if zenpie_core::router::is_chat_protocol(&norm) {
             return false;
         }
         has_any = true;

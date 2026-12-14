@@ -80,6 +80,49 @@ pub(crate) async fn activate(admin: &AdminClient, id: &str) {
     admin.confirm(id, &sha).await.expect("confirm");
 }
 
+pub(crate) fn install_usage_fixture(home: &Path) {
+    let plugins_dir = home.join("data/plugins");
+    std::fs::create_dir_all(&plugins_dir).expect("mkdir plugins");
+    let mut spec = zenpie_e2e::PluginSpec::new("fixture-usage", zenpie_host::Slot::Observer);
+    spec.activation = zenpie_host::Activation::Eager;
+    spec.capabilities.storage = true;
+    spec.custom_entry_bytes = Some(guest_wasm(GuestVariant::Gateway).to_vec());
+    spec.write_to_dir(&plugins_dir.join("fixture-usage"));
+}
+
+pub(crate) async fn activate_usage_fixture(admin: &AdminClient) {
+    activate(admin, "fixture-usage").await;
+    admin
+        .put_settings(
+            "fixture-usage",
+            "default",
+            &json!({"mode": "usage_recorder"}),
+        )
+        .await
+        .expect("usage fixture settings");
+}
+
+pub(crate) async fn wait_requests(
+    admin: &AdminClient,
+    req_id: Option<&str>,
+    limit: usize,
+    min_len: usize,
+) -> Vec<zenpie_api::RequestTrace> {
+    let mut last = Vec::new();
+    for _ in 0..80 {
+        let _: Value = admin
+            .post("/api/v1/observers/fixture-usage/flush", &json!({}))
+            .await
+            .expect("flush usage fixture");
+        last = admin.requests(req_id, limit).await.expect("traces");
+        if last.len() >= min_len {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    last
+}
+
 pub(crate) async fn issue_api_key(admin: &AdminClient, label: &str) -> String {
     admin
         .add_api_key(&NewKeyRequest {
@@ -436,11 +479,13 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
         true,
     );
     install_protocol_plugin(home.path(), "e2e-protocol");
+    install_usage_fixture(home.path());
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
     activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
+    activate_usage_fixture(&admin).await;
     admin
         .put_settings(
             "e2e-provider",
@@ -590,7 +635,7 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
         st_after.translations_ok, 0,
         "同协议请求绝不应触发 protocol 插件调用"
     );
-    let traces = admin.requests(None, 10).await.expect("traces");
+    let traces = wait_requests(&admin, None, 10, 2).await;
     assert!(
         traces.iter().flat_map(|t| &t.hops).all(|h| !h.translated),
         "同协议跳 translated 必须为 false"
@@ -619,11 +664,13 @@ async fn e2e_proto_002_4x4_non_streaming_and_streaming_sse_matrix() {
         true,
     );
     install_protocol_plugin(home.path(), "e2e-protocol");
+    install_usage_fixture(home.path());
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
     activate(&admin, "e2e-router").await;
     activate(&admin, "e2e-provider").await;
+    activate_usage_fixture(&admin).await;
     activate(&admin, "e2e-protocol").await;
 
     admin

@@ -253,19 +253,21 @@ fn build_http_client(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        zenpie_x::proxy::resolve_proxy(&zenpie_x::proxy::NetworkConfig::default(), Some(url))
+        let explicit_cfg = zenpie_x::proxy::NetworkConfig {
+            no_proxy: String::new(),
+            ..zenpie_x::proxy::NetworkConfig::default()
+        };
+        zenpie_x::proxy::resolve_proxy(&explicit_cfg, Some(url))
     } else {
         let net_cfg = zenpie_x::proxy::load_default_network_config();
         zenpie_x::proxy::resolve_proxy(&net_cfg, None)
     };
-    let (mut builder, has_effective_proxy) =
-        zenpie_x::proxy::try_apply_proxy_to_reqwest(builder, &resolved).map_err(|e| {
-            NetError::Proxy {
-                url: e.url,
-                reason: e.reason,
-            }
+    let (mut builder, _) = zenpie_x::proxy::try_apply_proxy_to_reqwest(builder, &resolved)
+        .map_err(|e| NetError::Proxy {
+            url: e.url,
+            reason: e.reason,
         })?;
-    if !has_effective_proxy && dns_policy != DnsPolicy::Unrestricted {
+    if dns_policy != DnsPolicy::Unrestricted {
         builder = builder.dns_resolver(Arc::new(OutboundDns {
             #[cfg(any(test, feature = "test-dns"))]
             overrides: Arc::new(config.dns_overrides.clone()),
@@ -304,11 +306,11 @@ mod tests {
         };
         assert!(matches!(http_client(&bad_pem), Err(NetError::RootCert(_))));
 
-        // 显式传入 NetworkConfig：Direct 压过旧 proxy 字段，Custom 校验非法 URL
+        // 显式传入 NetworkConfig：Direct 压过旧 proxy 字段，命名代理校验非法 URL
         let direct_over_legacy = NetConfig {
             proxy: Some("::not a url::".into()),
             network: Some(zenpie_x::proxy::NetworkConfig {
-                mode: zenpie_x::proxy::ProxyMode::Direct,
+                default_target: zenpie_x::proxy::ProxyTarget::Direct,
                 ..zenpie_x::proxy::NetworkConfig::default()
             }),
             ..cfg.clone()
@@ -317,21 +319,29 @@ mod tests {
 
         let custom_ok = NetConfig {
             network: Some(zenpie_x::proxy::NetworkConfig {
-                mode: zenpie_x::proxy::ProxyMode::Custom,
-                http_proxy: Some("http://127.0.0.1:7897".into()),
-                https_proxy: Some("http://127.0.0.1:7897".into()),
-                all_proxy: None,
+                default_target: zenpie_x::proxy::ProxyTarget::Profile("corp".into()),
+                proxies: vec![zenpie_x::proxy::ProxyProfile {
+                    id: "corp".into(),
+                    name: "Corp".into(),
+                    url: "http://127.0.0.1:7897".into(),
+                    no_proxy: None,
+                }],
                 no_proxy: "localhost,127.0.0.1".into(),
                 ..zenpie_x::proxy::NetworkConfig::default()
             }),
             ..cfg.clone()
         };
-        plugin_http_client(&custom_ok, true).expect("Custom 代理客户端可构建");
+        plugin_http_client(&custom_ok, true).expect("命名代理客户端可构建");
 
         let custom_bad = NetConfig {
             network: Some(zenpie_x::proxy::NetworkConfig {
-                mode: zenpie_x::proxy::ProxyMode::Custom,
-                all_proxy: Some("::bad::".into()),
+                default_target: zenpie_x::proxy::ProxyTarget::Profile("bad".into()),
+                proxies: vec![zenpie_x::proxy::ProxyProfile {
+                    id: "bad".into(),
+                    name: "Bad".into(),
+                    url: "::bad::".into(),
+                    no_proxy: None,
+                }],
                 ..zenpie_x::proxy::NetworkConfig::default()
             }),
             ..cfg
@@ -402,6 +412,42 @@ mod tests {
                 .await
                 .is_err(),
             "云元数据、链路本地与 0.0.0.0 必须继续拒绝"
+        );
+    }
+
+    #[tokio::test]
+    async fn outbound_dns_blocks_metadata_even_when_proxy_is_active_and_bypassed_by_no_proxy() {
+        let net_cfg = zenpie_x::proxy::NetworkConfig {
+            default_target: zenpie_x::proxy::ProxyTarget::Profile("corp".into()),
+            proxies: vec![zenpie_x::proxy::ProxyProfile {
+                id: "corp".into(),
+                name: "Corp".into(),
+                url: "http://127.0.0.1:9".into(),
+                no_proxy: None,
+            }],
+            no_proxy: "meta.bypass.test".into(),
+            ..zenpie_x::proxy::NetworkConfig::default()
+        }
+        .normalized();
+        let cfg = NetConfig {
+            native_roots: false,
+            network: Some(net_cfg),
+            dns_overrides: BTreeMap::from([(
+                "meta.bypass.test".to_string(),
+                vec!["169.254.169.254".parse::<IpAddr>().expect("IP")],
+            )]),
+            ..NetConfig::default()
+        };
+        let client = plugin_http_client(&cfg, true).expect("plugin client with proxy");
+        let err = client
+            .get("http://meta.bypass.test:80/latest/meta-data/")
+            .send()
+            .await
+            .expect_err("no_proxy 旁路主机解析到 169.254.169.254 必须被 OutboundDns 拦截");
+        let chain = format!("{err:?}");
+        assert!(
+            chain.contains("主机未解析到允许的公网、内网或回环地址"),
+            "期望 OutboundDns 拦截，实得：{chain}"
         );
     }
 }

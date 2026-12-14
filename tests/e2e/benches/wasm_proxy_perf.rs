@@ -95,6 +95,7 @@ fn main() {
                     headers: Vec::new(),
                     body: None,
                     timeout: None,
+                    proxy_override: None,
                 })
                 .await
                 .expect("send");

@@ -122,7 +122,19 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
             "default",
             &json!({
                 "providers": [
-                    {"id": "zenmux", "name": "ZenMux Aggregator", "protocols": ["openai"]}
+                    {
+                        "id": "zenmux",
+                        "name": "ZenMux Aggregator",
+                        "protocols": ["openai"],
+                        "endpoints": [{
+                            "id": "systemone",
+                            "method": "POST",
+                            "path": "/v1/systemone",
+                            "error_style": "openai",
+                            "is_passthrough": true,
+                            "aliases": ["jev", "decisions"]
+                        }]
+                    }
                 ],
                 "models_by_provider": {
                     "zenmux": [
@@ -163,8 +175,8 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
                         {
                             "id": "jev-router-v1",
                             "name": "TypeSafe Jev SystemOne",
-                            "protocols": ["openai"],
-                            "supported_apis": ["decisions"],
+                            "protocols": ["systemone"],
+                            "supported_apis": ["systemone"],
                             "reasoning_efforts": ["low"]
                         }
                     ]

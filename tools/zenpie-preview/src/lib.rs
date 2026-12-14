@@ -428,8 +428,12 @@ cardinality = "multi"
             assert_eq!(page.as_key(), key);
             assert_eq!(PageId::parse(key), Some(page.clone()));
         }
-        assert_eq!(PageId::parse("capability:mcp-hub"), Some(PageId::Mcp));
-        assert_eq!(PageId::parse("capability:skills-hub"), Some(PageId::Skills));
+        assert_eq!(PageId::parse("mcp"), Some(PageId::Mcp));
+        assert_eq!(PageId::parse("skills"), Some(PageId::Skills));
+        assert_eq!(
+            PageId::parse("capability:custom-cap"),
+            Some(PageId::Capability("custom-cap".into()))
+        );
         assert_eq!(
             PageId::parse("settings"),
             PageId::parse("settings:appearance")

@@ -11,7 +11,7 @@ use zenpie_e2e::upstream::{Reply, Upstream};
 
 use crate::{
     activate, add_api_key, get_json, grant_local, mcp_fake, peer_req, post_json, resp_json,
-    setup_provider_and_route, start_node,
+    setup_provider_and_route, start_node, wait_requests,
 };
 
 /// E2E-FED-006：联邦 MCP 三维矩阵（docs/architecture/06-multi-instance-federation.md 的「远程 MCP 工具」一节）——对等节点工具按 Agent 分配、动态渐进单跳调用、单节点离线隔离，
@@ -32,7 +32,12 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
     let home_a = tempfile::tempdir().expect("a");
     let home_corp = tempfile::tempdir().expect("corp");
     let home_cloud = tempfile::tempdir().expect("cloud");
-    let node_a = start_node(home_a.path(), "local", "mac", &["core/mcp-hub"]);
+    let node_a = start_node(
+        home_a.path(),
+        "local",
+        "mac",
+        &["core/mcp-hub", "observers/usage"],
+    );
     let node_corp = start_node(home_corp.path(), "intranet", "corp", &["core/mcp-hub"]);
     let node_cloud = start_node(home_cloud.path(), "external", "hk", &["core/mcp-hub"]);
     let admin_a = node_a.admin_client();
@@ -50,6 +55,7 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
             .expect("peer mcp settings");
     }
     activate(&admin_a, "mcp-hub").await;
+    activate(&admin_a, "observer-usage").await;
     let key_claude = add_api_key(&admin_a, "claude", vec![]).await;
     let key_codex = admin_a
         .add_api_key(&NewKeyRequest {
@@ -177,7 +183,7 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
         .collect();
     assert_eq!(tools, ["up__gh_search"]);
     // 6. 工具调用留下追踪记录
-    let traces = admin_a.requests(None, 20).await.expect("traces");
+    let traces = wait_requests(&admin_a, None, 20, 1).await;
     assert!(
         traces.iter().any(|t| t.kind == "mcp"
             && t.hops
@@ -202,16 +208,23 @@ async fn e2e_fed_008_request_id_links_cross_node_traces() {
     );
     let home_local = tempfile::tempdir().expect("local");
     let home_remote = tempfile::tempdir().expect("remote");
-    let node_local = start_node(home_local.path(), "local", "mac", &["core/router-core"]);
+    let node_local = start_node(
+        home_local.path(),
+        "local",
+        "mac",
+        &["core/router-core", "observers/usage"],
+    );
     let node_remote = start_node(
         home_remote.path(),
         "intranet",
         "corp",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom", "observers/usage"],
     );
     let admin_local = node_local.admin_client();
     let admin_remote = node_remote.admin_client();
     activate(&admin_local, "router-core").await;
+    activate(&admin_local, "observer-usage").await;
+    activate(&admin_remote, "observer-usage").await;
     setup_provider_and_route(
         &admin_remote,
         &up.base_url(),
@@ -265,14 +278,8 @@ async fn e2e_fed_008_request_id_links_cross_node_traces() {
     );
 
     // 两端同一 request_id 各有一条记录；对端 via 含入口 instance_id
-    let local_traces = admin_local
-        .requests(Some("req_e2e_trace"), 5)
-        .await
-        .expect("local");
-    let remote_traces = admin_remote
-        .requests(Some("req_e2e_trace"), 5)
-        .await
-        .expect("remote");
+    let local_traces = wait_requests(&admin_local, Some("req_e2e_trace"), 5, 1).await;
+    let remote_traces = wait_requests(&admin_remote, Some("req_e2e_trace"), 5, 1).await;
     assert_eq!(local_traces.len(), 1);
     assert_eq!(remote_traces.len(), 1);
     let local_iid = admin_local.status().await.expect("status").instance_id;
@@ -310,7 +317,7 @@ async fn e2e_fed_008_request_id_links_cross_node_traces() {
         row.chain.contains("corp-gpu/corp-qwen 200·")
             && row
                 .chain
-                .contains("⟶ [公司机房] provider-std/openai:qwen-72b 200·"),
+                .contains("⟶ [公司机房] provider-custom/openai:qwen-72b 200·"),
         "chain={}",
         row.chain
     );
@@ -336,18 +343,18 @@ async fn e2e_fed_gemini_single_hop_streaming_and_user_agent() {
         home_b.path(),
         "intranet",
         "corp",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
 
     let admin_a = node_a.admin_client();
     let admin_b = node_b.admin_client();
     activate(&admin_a, "router-core").await;
     activate(&admin_b, "router-core").await;
-    activate(&admin_b, "provider-std").await;
-    grant_local(&admin_b, "provider-std").await;
+    activate(&admin_b, "provider-custom").await;
+    grant_local(&admin_b, "provider-custom").await;
     admin_b
         .put_settings(
-            "provider-std",
+            "provider-custom",
             "default",
             &json!({"instances": {
                 "gemini": {"kind": "gemini", "base_url": format!("{}/node_b", up.base_url())}
@@ -362,7 +369,7 @@ async fn e2e_fed_gemini_single_hop_streaming_and_user_agent() {
             &json!({"routes": [{
                 "name": "gemini-b",
                 "candidates": [{
-                    "plugin": "provider-std",
+                    "plugin": "provider-custom",
                     "provider": "gemini",
                     "model": "gemini-2.5-pro",
                     "protocol": "gemini"
@@ -373,7 +380,7 @@ async fn e2e_fed_gemini_single_hop_streaming_and_user_agent() {
         .expect("router settings");
     admin_b
         .add_pool_key(
-            "provider-std",
+            "provider-custom",
             "gemini",
             &AddPoolKeyRequest {
                 label: "g-key".into(),

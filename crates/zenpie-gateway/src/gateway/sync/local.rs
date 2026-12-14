@@ -804,10 +804,28 @@ pub(super) fn is_empty_default_local_file(
         }
         AGENT_SYNC_POLICIES_PATH => empty_obj("policies"),
         DESKTOP_NODES_PATH => v.as_array().is_some_and(Vec::is_empty),
-        "local/desktop-prefs.json" => v.as_object().is_some_and(serde_json::Map::is_empty),
+        "local/desktop-prefs.json" => is_default_desktop_prefs(&v),
         "secrets/secrets.enc.json" => empty_obj("entries"),
         _ => false,
     }
+}
+
+fn is_default_desktop_prefs(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    obj.iter().all(|(k, val)| match k.as_str() {
+        "theme_preset" => val.as_str() == Some("graphite_light"),
+        "appearance_mode" => val.as_str() == Some("light"),
+        "accent" => val.as_str() == Some("graphite"),
+        "ui_font" | "mono_font" => val.is_null(),
+        "text_scale" => val.as_f64().is_some_and(|n| (n - 1.0).abs() < 1e-6),
+        "close_to_tray" => val.as_bool() == Some(true),
+        "reduce_motion" | "hide_accounts" | "sidebar_collapsed" => val.as_bool() == Some(false),
+        "last_page" => val.as_str() == Some("overview"),
+        "last_scope" => val.as_str() == Some("local"),
+        _ => false,
+    })
 }
 
 /// 首次接入已有仓库（`last_synced_commit.is_none()`）时，将本机仍处于“空白默认态”的文件视作与基线一致，

@@ -98,7 +98,7 @@ impl ProxyProfile {
 /// 便于在 `network.toml` 与管理面 JSON 中保持可读与稳定。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum ProxyTarget {
-    /// 继承上一级策略（在作用域/精细路由中回退到 `default_target`；在顶层回退到 `mode`）。
+    /// 继承上一级策略（在作用域/精细路由中回退到 `default_target`；在顶层自动归约为 `System`）。
     #[default]
     Inherit,
     /// 强制直连（绕过环境变量与 OS 系统代理）。
@@ -256,37 +256,33 @@ pub enum ProxyScope<'a> {
     Inference {
         /// 逻辑 Agent 标识（可选，优先级最高）。
         agent_id: Option<&'a str>,
-        /// 供应商插件 ID（如 `"provider-std"`）。
+        /// 供应商插件 ID（如 `"provider-custom"`）。
         plugin_id: &'a str,
         /// 具体供应商 ID（如 `"openai"`）。
         provider_id: Option<&'a str>,
     },
 }
 
+fn default_system_target() -> ProxyTarget {
+    ProxyTarget::System
+}
+
+fn default_no_proxy() -> String {
+    DEFAULT_NO_PROXY.to_string()
+}
+
 /// 单机网络与代理配置（`~/.zenpie/config/network.toml`，仅本机有效，严禁跨设备同步）。
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkConfig {
-    /// 兼容旧版代理模式：`system` / `custom` / `direct`（当 `default_target == Inherit` 时生效）。
-    #[serde(default)]
-    pub mode: ProxyMode,
-    /// 自定义 HTTP 代理地址（如 `http://127.0.0.1:7897`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http_proxy: Option<String>,
-    /// 自定义 HTTPS 代理地址（如 `http://127.0.0.1:7897`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub https_proxy: Option<String>,
-    /// 自定义全局代理地址（支持 `http://` / `https://` / `socks5://` / `socks5h://`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub all_proxy: Option<String>,
-    /// 代理绕过规则（逗号或分号分隔，如 `localhost,127.0.0.1,::1,.local`）。
-    #[serde(default)]
-    pub no_proxy: String,
-    /// 默认出站目标（`Inherit` 时回退到 `mode`；支持 `Direct` / `System` / `Profile(id)`）。
-    #[serde(default, skip_serializing_if = "ProxyTarget::is_inherit")]
+    /// 默认出站目标（`System` 跟随系统/环境变量、`Direct` 全部直连、`Profile(id)` 走指定命名代理；顶层 `Inherit` 自动归约为 `System`）。
+    #[serde(default = "default_system_target")]
     pub default_target: ProxyTarget,
     /// 命名代理网关列表（支持公司内网网关、海外代理等多条并存）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxies: Vec<ProxyProfile>,
+    /// 全局代理绕过规则（逗号或分号分隔，默认 `localhost,127.0.0.1,::1,.local` 保护本机回环）。
+    #[serde(default = "default_no_proxy")]
+    pub no_proxy: String,
     /// 按子系统划分的作用域路由（OTA / GitSync / PluginRegistry / McpAndTools）。
     #[serde(default, skip_serializing_if = "NetworkScopeRoutes::is_default")]
     pub scopes: NetworkScopeRoutes,
@@ -299,6 +295,20 @@ pub struct NetworkConfig {
     /// 按插件 ID 覆盖的代理目标（用于 MCP / Tools / Skills / Observer / GitSync 插件细粒度分流）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_routes: BTreeMap<String, ProxyTarget>,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            default_target: ProxyTarget::System,
+            proxies: Vec::new(),
+            no_proxy: default_no_proxy(),
+            scopes: NetworkScopeRoutes::default(),
+            provider_routes: BTreeMap::new(),
+            agent_routes: BTreeMap::new(),
+            plugin_routes: BTreeMap::new(),
+        }
+    }
 }
 
 fn clean_route_map(raw: &BTreeMap<String, ProxyTarget>) -> BTreeMap<String, ProxyTarget> {
@@ -322,17 +332,17 @@ fn is_valid_profile_id(id: &str) -> bool {
 }
 
 impl NetworkConfig {
-    /// 去除首尾空白并将空串归约为 `None`。
+    /// 去除首尾空白并将顶层 `Inherit` 归约为 `System`。
     #[must_use]
     pub fn normalized(&self) -> Self {
+        let default_target = match self.default_target.normalized() {
+            ProxyTarget::Inherit => ProxyTarget::System,
+            other => other,
+        };
         Self {
-            mode: self.mode,
-            http_proxy: clean_opt(self.http_proxy.as_deref()),
-            https_proxy: clean_opt(self.https_proxy.as_deref()),
-            all_proxy: clean_opt(self.all_proxy.as_deref()),
-            no_proxy: self.no_proxy.trim().to_string(),
-            default_target: self.default_target.normalized(),
+            default_target,
             proxies: self.proxies.iter().map(ProxyProfile::normalized).collect(),
+            no_proxy: self.no_proxy.trim().to_string(),
             scopes: self.scopes.normalized(),
             provider_routes: clean_route_map(&self.provider_routes),
             agent_routes: clean_route_map(&self.agent_routes),
@@ -347,18 +357,9 @@ impl NetworkConfig {
         self.proxies.iter().find(|p| p.id.trim() == want)
     }
 
-    /// 校验配置中已填写的非空代理地址、命名代理条目与所有 `Profile(id)` 引用是否合法。
+    /// 校验配置中命名代理条目与所有 `Profile(id)` 引用是否合法。
     pub fn validate(&self) -> Result<(), ProxyError> {
         let norm = self.normalized();
-        if let Some(url) = &norm.http_proxy {
-            validate_proxy_url(url, ProxyKind::Http)?;
-        }
-        if let Some(url) = &norm.https_proxy {
-            validate_proxy_url(url, ProxyKind::Https)?;
-        }
-        if let Some(url) = &norm.all_proxy {
-            validate_proxy_url(url, ProxyKind::All)?;
-        }
         let mut seen_ids = BTreeSet::new();
         for profile in &norm.proxies {
             if !is_valid_profile_id(&profile.id) {
@@ -747,31 +748,24 @@ pub fn normalize_no_proxy(primary: Option<&str>, secondary: Option<&str>) -> Opt
 }
 
 /// 按统一优先级解析默认代理：
-/// 1. 若 `default_target` 非 `Inherit`，优先按 `default_target` 解析（`Direct` / `System` / `Profile(id)`）；
-/// 2. 否则按兼容 `mode` 解析：
-///    - `ProxyMode::Direct`：强制直连，忽略自定义字段、`fallback_single_url`、环境变量与系统代理；
-///    - `ProxyMode::Custom`：使用 `http_proxy` / `https_proxy` / `all_proxy`（三者皆空时回退 `fallback_single_url`）；
-///    - `ProxyMode::System`：优先兼容旧 `fallback_single_url`，其次环境变量，其次 OS 系统代理（Windows WinINET / macOS `scutil`）。
+/// - `ProxyTarget::Direct`：强制直连，忽略 `fallback_single_url`、环境变量与系统代理；
+/// - `ProxyTarget::Profile(id)`：使用 `proxies` 中对应命名代理网关（与全局 `no_proxy` 合并）；
+/// - `ProxyTarget::System`（或顶层 `Inherit`）：优先 `fallback_single_url`，其次环境变量，其次 OS 系统代理（Windows WinINET / macOS `scutil`）。
 #[must_use]
 pub fn resolve_proxy(cfg: &NetworkConfig, fallback_single_url: Option<&str>) -> ResolvedProxy {
     resolve_target_live(cfg, &ProxyTarget::Inherit, fallback_single_url)
 }
 
 fn target_needs_system_probe(norm: &NetworkConfig, target: &ProxyTarget) -> bool {
-    match target {
-        ProxyTarget::System => true,
+    let effective = if target.is_inherit() {
+        &norm.default_target
+    } else {
+        target
+    };
+    match effective {
+        ProxyTarget::System | ProxyTarget::Inherit => true,
         ProxyTarget::Direct => false,
-        ProxyTarget::Profile(id) => {
-            norm.find_profile(id).is_none() && norm.mode == ProxyMode::System
-        }
-        ProxyTarget::Inherit => match &norm.default_target {
-            ProxyTarget::System => true,
-            ProxyTarget::Direct => false,
-            ProxyTarget::Profile(id) => {
-                norm.find_profile(id).is_none() && norm.mode == ProxyMode::System
-            }
-            ProxyTarget::Inherit => norm.mode == ProxyMode::System,
-        },
+        ProxyTarget::Profile(id) => norm.find_profile(id).is_none(),
     }
 }
 
@@ -819,7 +813,9 @@ fn resolve_target_with_sources(
     };
     match effective {
         ProxyTarget::Direct => ResolvedProxy::direct(),
-        ProxyTarget::System => resolve_system_mode(norm, fallback_single_url, env, os),
+        ProxyTarget::System | ProxyTarget::Inherit => {
+            resolve_system_mode(norm, fallback_single_url, env, os)
+        }
         ProxyTarget::Profile(id) => {
             if let Some(profile) = norm.find_profile(id) {
                 ResolvedProxy {
@@ -834,44 +830,9 @@ fn resolve_target_with_sources(
                     ),
                 }
             } else {
-                resolve_legacy_mode_with_sources(norm, fallback_single_url, env, os)
+                resolve_system_mode(norm, fallback_single_url, env, os)
             }
         }
-        ProxyTarget::Inherit => {
-            resolve_legacy_mode_with_sources(norm, fallback_single_url, env, os)
-        }
-    }
-}
-
-fn resolve_legacy_mode_with_sources(
-    norm: &NetworkConfig,
-    fallback_single_url: Option<&str>,
-    env: &ProxyEndpoints,
-    os: Option<&(&'static str, ProxyEndpoints)>,
-) -> ResolvedProxy {
-    let fallback = clean_opt(fallback_single_url);
-    match norm.mode {
-        ProxyMode::Direct => ResolvedProxy::direct(),
-        ProxyMode::Custom => {
-            let has_custom =
-                norm.http_proxy.is_some() || norm.https_proxy.is_some() || norm.all_proxy.is_some();
-            let (all, source) = if has_custom {
-                (norm.all_proxy.clone(), "custom")
-            } else if fallback.is_some() {
-                (fallback, "fallback")
-            } else {
-                (None, "custom")
-            };
-            ResolvedProxy {
-                mode: ProxyMode::Custom,
-                source: source.into(),
-                http: norm.http_proxy.clone(),
-                https: norm.https_proxy.clone(),
-                all,
-                no_proxy: normalize_no_proxy(clean_opt(Some(&norm.no_proxy)).as_deref(), None),
-            }
-        }
-        ProxyMode::System => resolve_system_mode(norm, fallback_single_url, env, os),
     }
 }
 

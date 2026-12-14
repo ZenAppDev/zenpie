@@ -1,7 +1,7 @@
 //! Local service & keys page (`PageId::Gateway`) and Settings sub-pages:
 //! - `gateway`: local service status, listen addresses, quick-start code snippets, middleware pipeline.
 //! - `keys_zones` & `sheets_keys`: AI call keys, admin keys, and network range rules.
-//! - `network`: system/custom/direct proxy mode, live connectivity test, and confirmed save.
+//! - `network`: multi-proxy gateway table, scope routing, live connectivity test, and confirmed save.
 //! - `general_storage`: autostart, tray behavior, default web search mode, Windows shortcuts,
 //!   local service control, disk storage breakdown, and software updates.
 //! - `sync_card`, `remote_peers`, & `sheets_sync`: multi-device Git config sync, offline
@@ -46,22 +46,6 @@ pub(super) fn truncating_mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl std:
         .children(|ui| {
             mono_text(ui, p.text_secondary, text).truncate();
         });
-}
-
-pub(super) fn network_mode_to_index(mode: &str) -> usize {
-    match mode.trim().to_ascii_lowercase().as_str() {
-        "custom" => 1,
-        "direct" => 2,
-        _ => 0,
-    }
-}
-
-pub(super) fn network_index_to_mode(idx: usize) -> &'static str {
-    match idx {
-        1 => "custom",
-        2 => "direct",
-        _ => "system",
-    }
 }
 
 pub(super) fn web_search_mode_to_index(mode: WebSearchMode) -> usize {

@@ -109,11 +109,11 @@ pub(crate) async fn setup_provider_and_route(
     secret: &str,
 ) {
     activate(admin, "router-core").await;
-    activate(admin, "provider-std").await;
-    grant_local(admin, "provider-std").await;
+    activate(admin, "provider-custom").await;
+    grant_local(admin, "provider-custom").await;
     admin
         .put_settings(
-            "provider-std",
+            "provider-custom",
             "default",
             &json!({"instances": {
                 "openai": {"kind": "openai", "base_url": format!("{up_base}/{prefix}")}
@@ -128,7 +128,7 @@ pub(crate) async fn setup_provider_and_route(
             &json!({"routes": [{
                 "name": route_name,
                 "candidates": [{
-                    "plugin": "provider-std",
+                    "plugin": "provider-custom",
                     "provider": "openai",
                     "model": upstream_model
                 }]
@@ -138,7 +138,7 @@ pub(crate) async fn setup_provider_and_route(
         .expect("router settings");
     admin
         .add_pool_key(
-            "provider-std",
+            "provider-custom",
             "openai",
             &AddPoolKeyRequest {
                 label: secret.into(),
@@ -170,6 +170,23 @@ pub(crate) fn mcp_fake(up: &Upstream, prefix: &str, tools: Value) {
         r.headers.push(("mcp-session-id".into(), "sess-fed".into()));
         Some(r)
     });
+}
+
+pub(crate) async fn wait_requests(
+    admin: &AdminClient,
+    req_id: Option<&str>,
+    limit: usize,
+    min_len: usize,
+) -> Vec<zenpie_api::RequestTrace> {
+    let mut last = Vec::new();
+    for _ in 0..80 {
+        last = admin.requests(req_id, limit).await.expect("requests");
+        if last.len() >= min_len {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    last
 }
 
 pub(crate) fn start_node(
@@ -242,13 +259,13 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
         home_a.path(),
         "local",
         "mac",
-        &["core/router-core", "providers/std", "core/mcp-hub"],
+        &["core/router-core", "providers/custom", "core/mcp-hub"],
     );
     let node_b = start_node(
         home_b.path(),
         "intranet",
         "corp",
-        &["core/router-core", "providers/std", "core/mcp-hub"],
+        &["core/router-core", "providers/custom", "core/mcp-hub"],
     );
 
     let admin_a = node_a.admin_client();
@@ -482,13 +499,13 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
         home_b.path(),
         "intranet",
         "b",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
     let node_c = start_node(
         home_c.path(),
         "external",
         "c",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
 
     let admin_a = node_a.admin_client();
@@ -652,24 +669,30 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     let home_corp = tempfile::tempdir().expect("corp");
     let home_cloud = tempfile::tempdir().expect("cloud");
 
-    let node_local = start_node(home_local.path(), "local", "mac", &["core/router-core"]);
+    let node_local = start_node(
+        home_local.path(),
+        "local",
+        "mac",
+        &["core/router-core", "observers/usage"],
+    );
     let node_corp = start_node(
         home_corp.path(),
         "intranet",
         "corp",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
     let node_cloud = start_node(
         home_cloud.path(),
         "external",
         "hk",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/custom"],
     );
 
     let admin_local = node_local.admin_client();
     let admin_corp = node_corp.admin_client();
     let admin_cloud = node_cloud.admin_client();
     activate(&admin_local, "router-core").await;
+    activate(&admin_local, "observer-usage").await;
     setup_provider_and_route(
         &admin_corp,
         &up.base_url(),
@@ -805,15 +828,12 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     assert!(ok_text.contains("from-cloud"), "body={ok_text}");
 
     // 3. 显式放行的跨安全域回退在追踪记录里明确标注（docs/architecture/06-multi-instance-federation.md 的「网络范围」一节），被拦截的那次也留下 blocked 跳
-    let traces = admin_local
-        .requests(Some(&ok_rid), 5)
-        .await
-        .expect("traces");
+    let traces = wait_requests(&admin_local, Some(&ok_rid), 5, 1).await;
     assert_eq!(traces.len(), 1);
     assert!(traces[0].cross_zone_fallback);
     let outcomes: Vec<&str> = traces[0].hops.iter().map(|h| h.outcome.as_str()).collect();
     assert_eq!(outcomes, ["skipped", "ok"], "hops={:?}", traces[0].hops);
-    let all = admin_local.requests(None, 10).await.expect("all");
+    let all = wait_requests(&admin_local, None, 10, 2).await;
     assert!(
         all.iter()
             .any(|t| t.hops.iter().any(|h| h.outcome == "blocked")),

@@ -297,12 +297,17 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
     )
     .with_crash_guard(Arc::clone(&guard));
 
-    // Then：只隔离 crashy，steady 正常上线
-    let err = loader
+    // Then：沙箱 Wasm 插件不会导致宿主进程崩溃，Loader::preflight 会自动释放遗留隔离记录并自愈上线；
+    // steady 与 crashy 均正常上线且不残留探针
+    assert!(guard.is_quarantined("crashy", &candidate(&boot, "crashy").sha256));
+    loader
         .activate(&bad_dir, &candidate(&boot, "crashy"))
         .await
-        .expect_err("隔离");
-    assert_eq!(err.code(), "quarantined");
+        .expect("Wasm 插件遗留隔离应自动自愈释放");
+    assert!(
+        !guard.is_quarantined("crashy", &candidate(&boot, "crashy").sha256),
+        "自愈后应清除 Wasm 隔离记录"
+    );
     loader
         .activate(&good_dir, &candidate(&boot, "steady"))
         .await
@@ -333,9 +338,8 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
         .expect_err("安全模式");
     assert_eq!(err.code(), "safe_mode");
 
-    // 修复：清除安全模式、解除隔离后恢复
+    // 修复：清除安全模式后恢复加载
     assert!(guard.clear_safe_mode().expect("clear"));
-    assert!(guard.release("crashy").expect("release"));
     loader
         .activate(&good_dir, &candidate(&boot, "steady"))
         .await
@@ -343,7 +347,7 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
     loader
         .activate(&bad_dir, &candidate(&boot, "crashy"))
         .await
-        .expect("解除隔离后可加载");
+        .expect("清除安全模式后可加载");
 }
 
 /// 并发 Barrier 回归测试：`Loader::reload` 切流后，旧代在途请求排空期迟到的 `mem.*` 写回被围栏静默拦截，

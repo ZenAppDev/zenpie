@@ -104,6 +104,31 @@ async fn target_supports_ws_with_function_tools(s: &Shared, target_protocol: &st
         .supports_native_web_search_with_function_tools
 }
 
+/// Fast zero-parse byte scan detecting cross-protocol signature envelopes (`zp_sig:<proto>:<b64url>`)
+/// so same-protocol switches invoke `prepare-same-protocol` instead of zero-copy passthrough.
+fn body_mentions_foreign_signature(body: &[u8]) -> bool {
+    const MARKER: &[u8] = b"zp_sig:";
+    body.windows(MARKER.len()).any(|w| w == MARKER)
+}
+
+fn needs_same_protocol_prep(
+    is_passthrough: bool,
+    body: &[u8],
+    needs_synthetic_search_sanitize: bool,
+    has_effort: bool,
+    has_max_output: bool,
+    has_context_cap: bool,
+    ws_needs_rewrite: bool,
+) -> bool {
+    !is_passthrough
+        && (needs_synthetic_search_sanitize
+            || has_effort
+            || has_max_output
+            || has_context_cap
+            || ws_needs_rewrite
+            || body_mentions_foreign_signature(body))
+}
+
 fn rewrite_model_only_body(
     request: &Value,
     raw_body: &Bytes,
@@ -664,12 +689,15 @@ pub(super) async fn prepare_provider_candidate(
             ws_action.as_ref(),
             Some(web_search::ResolvedWebSearchAction::Native(q)) if !q.is_empty()
         );
-        let needs_protocol_prep = !is_passthrough
-            && (needs_synthetic_search_sanitize
-                || inject_effort.is_some()
-                || model_max_output.is_some()
-                || effective_context_cap.is_some()
-                || ws_needs_rewrite);
+        let needs_protocol_prep = needs_same_protocol_prep(
+            is_passthrough,
+            body,
+            needs_synthetic_search_sanitize,
+            inject_effort.is_some(),
+            model_max_output.is_some(),
+            effective_context_cap.is_some(),
+            ws_needs_rewrite,
+        );
 
         let mut emulated_info: Option<(Value, String)> = None;
         let bytes = if !needs_protocol_prep {
@@ -798,4 +826,27 @@ pub(super) async fn prepare_provider_candidate(
         translated_ctx,
         emulated_round0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn needs_same_protocol_prep_detects_foreign_zp_sig_marker() {
+        let plain = br#"{"model":"claude-sonnet-4","messages":[]}"#;
+        let with_sig =
+            br#"{"model":"claude-sonnet-4","messages":[{"role":"assistant","content":[{"type":"thinking","signature":"zp_sig:openai_responses:abc123"}]}]}"#;
+
+        assert!(!needs_same_protocol_prep(
+            false, plain, false, false, false, false, false
+        ));
+        assert!(needs_same_protocol_prep(
+            false, with_sig, false, false, false, false, false
+        ));
+        // Non-chat passthrough endpoints never invoke chat protocol prep even if payload contains marker bytes.
+        assert!(!needs_same_protocol_prep(
+            true, with_sig, false, false, false, false, false
+        ));
+    }
 }

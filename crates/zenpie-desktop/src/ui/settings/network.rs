@@ -12,9 +12,7 @@ use super::network_routing::{
     ProxyTableActions, render_proxy_gateways_card, render_proxy_target_pills,
     render_scope_and_entity_routing_card,
 };
-use super::{
-    DEFAULT_PROXY_TEST_URL, friendly_proxy_source, network_index_to_mode, network_mode_to_index,
-};
+use super::{DEFAULT_PROXY_TEST_URL, friendly_proxy_source};
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
@@ -38,20 +36,15 @@ struct PendingNetworkTest {
 pub(super) struct NetworkPageState {
     pub(super) initialized: bool,
     pub(super) saved_config: NetworkConfigDto,
-    pub(super) mode_idx: usize,
     pub(super) default_target: ProxyTargetDto,
     pub(super) proxies: Vec<ProxyProfileDto>,
     pub(super) scopes: NetworkScopeRoutesDto,
     pub(super) provider_routes: BTreeMap<String, ProxyTargetDto>,
     pub(super) agent_routes: BTreeMap<String, ProxyTargetDto>,
-    pub(super) http_proxy: String,
-    pub(super) https_proxy: String,
-    pub(super) all_proxy: String,
     pub(super) no_proxy: String,
     pub(super) new_proxy_name: String,
     pub(super) new_proxy_url: String,
     pub(super) new_proxy_no_proxy: String,
-    pub(super) show_legacy_custom: bool,
     pub(super) test_url: String,
     pub(super) dirty: bool,
     pub(super) seen_config_seq: u64,
@@ -102,23 +95,15 @@ impl NetworkPageState {
     }
 
     pub(super) fn load_fields_from_saved(&mut self) {
-        self.mode_idx = network_mode_to_index(&self.saved_config.mode);
         self.default_target = match &self.saved_config.default_target {
-            ProxyTargetDto::Inherit => match self.mode_idx {
-                2 => ProxyTargetDto::Direct,
-                _ => ProxyTargetDto::System,
-            },
+            ProxyTargetDto::Inherit => ProxyTargetDto::System,
             explicit => explicit.clone(),
         };
         self.proxies = self.saved_config.proxies.clone();
         self.scopes = self.saved_config.scopes.clone();
         self.provider_routes = self.saved_config.provider_routes.clone();
         self.agent_routes = self.saved_config.agent_routes.clone();
-        self.http_proxy = self.saved_config.http_proxy.clone().unwrap_or_default();
-        self.https_proxy = self.saved_config.https_proxy.clone().unwrap_or_default();
-        self.all_proxy = self.saved_config.all_proxy.clone().unwrap_or_default();
         self.no_proxy = self.saved_config.no_proxy.clone();
-        self.show_legacy_custom = self.mode_idx == 1 && self.proxies.is_empty();
     }
 
     pub(super) fn reset_to_saved(&mut self) {
@@ -140,29 +125,20 @@ impl NetworkPageState {
     }
 
     pub(super) fn build_draft_config(&self) -> NetworkConfigDto {
-        let opt_val = |raw: &str| -> Option<String> {
-            let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        };
-        let default_target = if self.mode_idx == 1 {
-            ProxyTargetDto::Inherit
-        } else {
-            self.default_target.clone()
+        let default_target = match &self.default_target {
+            ProxyTargetDto::Inherit => ProxyTargetDto::System,
+            explicit => explicit.clone(),
         };
         NetworkConfigDto {
-            mode: network_index_to_mode(self.mode_idx).to_string(),
-            http_proxy: opt_val(&self.http_proxy),
-            https_proxy: opt_val(&self.https_proxy),
-            all_proxy: opt_val(&self.all_proxy),
-            no_proxy: self.no_proxy.trim().to_string(),
-            effective_source: self.saved_config.effective_source.clone(),
-            effective_proxy: self.saved_config.effective_proxy.clone(),
             default_target,
             proxies: self.proxies.clone(),
+            no_proxy: self.no_proxy.trim().to_string(),
             scopes: self.scopes.clone(),
             provider_routes: self.provider_routes.clone(),
             agent_routes: self.agent_routes.clone(),
             plugin_routes: self.saved_config.plugin_routes.clone(),
+            effective_source: self.saved_config.effective_source.clone(),
+            effective_proxy: self.saved_config.effective_proxy.clone(),
         }
     }
 }
@@ -232,38 +208,26 @@ impl ShellView {
                         label(ui, type_scale::SUB, p.text_secondary, &effective_summary);
                     });
 
-                    let displayed_default = if state.mode_idx == 1 {
-                        ProxyTargetDto::Inherit
-                    } else {
-                        state.default_target.clone()
-                    };
                     if let Some(next_default) = render_proxy_target_pills(
                         ui,
                         &p,
-                        &displayed_default,
+                        &state.default_target,
                         &state.proxies,
                         false,
                     ) {
-                        state.mode_idx = match &next_default {
-                            ProxyTargetDto::Direct => 2,
-                            _ => 0,
-                        };
                         state.default_target = next_default;
                         state.dirty = true;
                         state.save_requested_at_seq = None;
                     }
 
                     let strategy_hint = match &state.default_target {
-                        ProxyTargetDto::Direct if state.mode_idx != 1 => {
+                        ProxyTargetDto::Direct => {
                             "忽略系统代理与环境变量，默认所有出站请求直接连接目标服务器。"
                         }
-                        ProxyTargetDto::Profile(_) if state.mode_idx != 1 => {
+                        ProxyTargetDto::Profile(_) => {
                             "默认所有未单独分流的出站请求都通过选中的命名代理网关转发。"
                         }
-                        _ if state.mode_idx == 1 => {
-                            "当前处于传统 HTTP/HTTPS/ALL_PROXY 自定义模式；推荐改用下方「代理网关表」管理多台代理。"
-                        }
-                        _ => {
+                        ProxyTargetDto::System | ProxyTargetDto::Inherit => {
                             "自动读取系统网络代理或环境变量（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY），开箱即用。"
                         }
                     };
@@ -304,58 +268,6 @@ impl ShellView {
                                 .w_fill();
                         });
                     });
-
-                    // Optional collapsible legacy custom HTTP/HTTPS/ALL fields
-                    if state.show_legacy_custom {
-                        hairline_h(ui, &p);
-                        ui.row().w_fill().gap(12.0).children(|ui| {
-                            ui.column().w_fill().gap(4.0).children(|ui| {
-                                label(ui, type_scale::CAPTION, p.text_secondary, "传统 HTTP 代理");
-                                if ui
-                                    .text_input(&mut state.http_proxy)
-                                    .placeholder("http://127.0.0.1:7897")
-                                    .mono()
-                                    .w_fill()
-                                    .response()
-                                    .changed()
-                                {
-                                    state.mode_idx = 1;
-                                    state.dirty = true;
-                                    state.save_requested_at_seq = None;
-                                }
-                            });
-                            ui.column().w_fill().gap(4.0).children(|ui| {
-                                label(ui, type_scale::CAPTION, p.text_secondary, "传统 HTTPS 代理");
-                                if ui
-                                    .text_input(&mut state.https_proxy)
-                                    .placeholder("http://127.0.0.1:7897")
-                                    .mono()
-                                    .w_fill()
-                                    .response()
-                                    .changed()
-                                {
-                                    state.mode_idx = 1;
-                                    state.dirty = true;
-                                    state.save_requested_at_seq = None;
-                                }
-                            });
-                            ui.column().w_fill().gap(4.0).children(|ui| {
-                                label(ui, type_scale::CAPTION, p.text_secondary, "传统 ALL_PROXY");
-                                if ui
-                                    .text_input(&mut state.all_proxy)
-                                    .placeholder("socks5://127.0.0.1:7890")
-                                    .mono()
-                                    .w_fill()
-                                    .response()
-                                    .changed()
-                                {
-                                    state.mode_idx = 1;
-                                    state.dirty = true;
-                                    state.save_requested_at_seq = None;
-                                }
-                            });
-                        });
-                    }
 
                     // Save / Test / Reset bar
                     hairline_h(ui, &p);

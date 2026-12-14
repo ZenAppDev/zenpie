@@ -101,19 +101,6 @@ fn proxy_mode_to_str(mode: zenpie_x::proxy::ProxyMode) -> &'static str {
     }
 }
 
-fn parse_proxy_mode(raw: &str) -> Result<zenpie_x::proxy::ProxyMode, AdminError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "system" => Ok(zenpie_x::proxy::ProxyMode::System),
-        "custom" => Ok(zenpie_x::proxy::ProxyMode::Custom),
-        "direct" => Ok(zenpie_x::proxy::ProxyMode::Direct),
-        other => Err(AdminError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            format!("无效的代理模式 `{other}`，仅支持 system / custom / direct"),
-        )),
-    }
-}
-
 fn proxy_target_to_dto(target: &zenpie_x::proxy::ProxyTarget) -> ProxyTargetDto {
     match target {
         zenpie_x::proxy::ProxyTarget::Inherit => ProxyTargetDto::Inherit,
@@ -139,13 +126,6 @@ fn network_config_to_dto(
     let norm = cfg.normalized();
     let resolved = zenpie_x::proxy::resolve_proxy(&norm, fallback_proxy);
     NetworkConfigDto {
-        mode: proxy_mode_to_str(norm.mode).to_string(),
-        http_proxy: norm.http_proxy,
-        https_proxy: norm.https_proxy,
-        all_proxy: norm.all_proxy,
-        no_proxy: norm.no_proxy,
-        effective_source: Some(resolved.source.clone()),
-        effective_proxy: resolved.summary_redacted(),
         default_target: proxy_target_to_dto(&norm.default_target),
         proxies: norm
             .proxies
@@ -157,6 +137,7 @@ fn network_config_to_dto(
                 no_proxy: p.no_proxy,
             })
             .collect(),
+        no_proxy: norm.no_proxy,
         scopes: NetworkScopeRoutesDto {
             ota_update: proxy_target_to_dto(&norm.scopes.ota_update),
             git_sync: proxy_target_to_dto(&norm.scopes.git_sync),
@@ -178,19 +159,15 @@ fn network_config_to_dto(
             .iter()
             .map(|(k, v)| (k.clone(), proxy_target_to_dto(v)))
             .collect(),
+        effective_source: Some(resolved.source.clone()),
+        effective_proxy: resolved.summary_redacted(),
     }
 }
 
 fn network_config_from_dto(
     dto: &NetworkConfigDto,
 ) -> Result<zenpie_x::proxy::NetworkConfig, AdminError> {
-    let mode = parse_proxy_mode(&dto.mode)?;
     let cfg = zenpie_x::proxy::NetworkConfig {
-        mode,
-        http_proxy: dto.http_proxy.clone(),
-        https_proxy: dto.https_proxy.clone(),
-        all_proxy: dto.all_proxy.clone(),
-        no_proxy: dto.no_proxy.clone(),
         default_target: proxy_target_from_dto(&dto.default_target),
         proxies: dto
             .proxies
@@ -202,6 +179,7 @@ fn network_config_from_dto(
                 no_proxy: p.no_proxy.clone(),
             })
             .collect(),
+        no_proxy: dto.no_proxy.clone(),
         scopes: zenpie_x::proxy::NetworkScopeRoutes {
             ota_update: proxy_target_from_dto(&dto.scopes.ota_update),
             git_sync: proxy_target_from_dto(&dto.scopes.git_sync),
@@ -288,10 +266,12 @@ pub(super) async fn test_network(
         )
         .await
     } else {
-        let has_explicit_custom = req.config.is_some()
-            && (net_cfg.mode == zenpie_x::proxy::ProxyMode::Custom
-                || !net_cfg.default_target.is_inherit());
-        let fallback = (!has_explicit_custom)
+        let has_explicit_non_system = req.config.is_some()
+            && !matches!(
+                net_cfg.default_target,
+                zenpie_x::proxy::ProxyTarget::System | zenpie_x::proxy::ProxyTarget::Inherit
+            );
+        let fallback = (!has_explicit_non_system)
             .then(|| s.config().net.proxy)
             .flatten();
         zenpie_x::proxy::test_proxy_connectivity_with_fallback(
