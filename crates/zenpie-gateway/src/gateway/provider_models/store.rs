@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -92,10 +92,11 @@ pub(super) type RawModelsFetchResult = (
 pub(crate) struct ProviderModelsStore {
     cache_path: PathBuf,
     ttl_secs: u64,
+    persist_lock: Mutex<()>,
     state: Mutex<StoreState>,
     snapshot_cache: ArcSwap<BTreeMap<(String, String), ProviderModelsEntry>>,
     pub(super) flights: SingleFlight<RawModelsFetchResult>,
-    pub(super) catalog_refresh_flight: SingleFlight<()>,
+    pub(super) catalog_refresh_flight: SingleFlight<bool>,
 }
 
 /// 记录单次模型目录拉取结果时的供应商元信息。
@@ -151,6 +152,7 @@ impl ProviderModelsStore {
         Self {
             cache_path,
             ttl_secs,
+            persist_lock: Mutex::new(()),
             state: Mutex::new(StoreState {
                 entries,
                 entry_plugin_versions,
@@ -163,7 +165,67 @@ impl ProviderModelsStore {
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, StoreState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::gateway::lock(&self.state)
+    }
+
+    /// 清空全部内存模型目录缓存与磁盘缓存文件（供管理面 `clear_cache` 保持内存与磁盘一致）。
+    pub(crate) fn clear(&self) {
+        let _persist = crate::gateway::lock(&self.persist_lock);
+        let mut state = self.lock_state();
+        state.entries.clear();
+        state.entry_plugin_versions.clear();
+        state.catalog_plugin = None;
+        self.publish_snapshot(&state.entries);
+        drop(state);
+        let _ = zenpie_x::remove_if_exists(&self.cache_path);
+    }
+
+    /// 计算下一次需要执行模型目录刷新的精确等待时长（紧跟 `refresh_models()` 之后调用）：
+    /// - 无任何已配置密钥的活跃 provider 插件时返回 `None`（后台任务纯事件挂起，零轮询）；
+    /// - 存在非 `Ok`（`Error` / `Unconfigured` / `Unsupported`）、`fetched_at == 0` 或仍处于过期态（本次刷新未覆盖）的条目时按 `AUTO_REFRESH_POLL_INTERVAL` 退避，避免 1 Hz 空转；
+    /// - 否则精确休眠至最早过期的 Fresh TTL 时刻。
+    pub(super) fn next_refresh_delay(
+        &self,
+        now: u64,
+        active_plugins: &BTreeSet<String>,
+        cfg: &GatewayConfig,
+    ) -> Option<Duration> {
+        let configured_plugins: BTreeSet<&String> = active_plugins
+            .iter()
+            .filter(|pid| {
+                cfg.keypools
+                    .get(*pid)
+                    .is_some_and(|pools| pools.values().any(|p| !p.keys.is_empty()))
+            })
+            .collect();
+        if configured_plugins.is_empty() {
+            return None;
+        }
+        let entries = self.snapshot_cache.load();
+        let mut earliest: Option<Duration> = None;
+        let mut saw_any_entry = false;
+        for entry in entries.values() {
+            if !configured_plugins.contains(&entry.plugin_id)
+                || !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry))
+            {
+                continue;
+            }
+            saw_any_entry = true;
+            let age = now.saturating_sub(entry.fetched_at);
+            let delay = if entry.status != ProviderModelFetchStatus::Ok
+                || entry.fetched_at == 0
+                || age >= self.ttl_secs
+            {
+                AUTO_REFRESH_POLL_INTERVAL
+            } else {
+                Duration::from_secs(self.ttl_secs - age)
+            };
+            earliest = Some(earliest.map_or(delay, |cur| cur.min(delay)));
+        }
+        if !saw_any_entry {
+            return Some(AUTO_REFRESH_POLL_INTERVAL);
+        }
+        earliest
     }
 
     fn publish_snapshot(&self, entries: &BTreeMap<(String, String), ProviderModelsEntry>) {
@@ -278,6 +340,7 @@ impl ProviderModelsStore {
         if updated.is_empty() {
             return Vec::new();
         }
+        let _persist = crate::gateway::lock(&self.persist_lock);
         let (changed_entries, snapshot) = {
             let mut state = self.lock_state();
             let mut changed_entries = Vec::new();
@@ -360,14 +423,23 @@ impl ProviderModelsStore {
         cfg: &GatewayConfig,
         requested: &str,
     ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
-        self.find_by_provider_qualified_for_active_plugins(cfg, &BTreeSet::new(), requested)
+        self.find_by_provider_qualified_inner(cfg, None, requested)
     }
 
-    /// 解析 provider-qualified 模型标识，同时拒绝未配置 KeyPool 的活跃 provider 插件条目。
+    /// 解析 provider-qualified 模型标识，同时拒绝未激活或未配置 KeyPool 的 provider 插件条目。
     pub(crate) fn find_by_provider_qualified_for_active_plugins(
         &self,
         cfg: &GatewayConfig,
         active_plugins: &BTreeSet<String>,
+        requested: &str,
+    ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
+        self.find_by_provider_qualified_inner(cfg, Some(active_plugins), requested)
+    }
+
+    fn find_by_provider_qualified_inner(
+        &self,
+        cfg: &GatewayConfig,
+        active_plugins: Option<&BTreeSet<String>>,
         requested: &str,
     ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
         let (first, rest) = requested.trim().split_once('/')?;
@@ -377,8 +449,15 @@ impl ProviderModelsStore {
         let entries = self.snapshot_cache.load();
         let is_entry_active = |entry: &ProviderModelsEntry| -> bool {
             entry.status == ProviderModelFetchStatus::Ok
-                && !(active_plugins.contains(&entry.plugin_id)
-                    && !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry)))
+                && active_plugins.is_none_or(|active| {
+                    active.is_empty()
+                        || (active.contains(&entry.plugin_id)
+                            && has_configured_key(
+                                cfg,
+                                &entry.plugin_id,
+                                effective_entry_pool(entry),
+                            ))
+                })
         };
         for entry in entries.values() {
             if !is_entry_active(entry) {
@@ -464,6 +543,7 @@ impl ProviderModelsStore {
             return;
         }
         let next = Some((pid.to_string(), ver.to_string()));
+        let _persist = crate::gateway::lock(&self.persist_lock);
         let snapshot = {
             let mut state = self.lock_state();
             if state.catalog_plugin == next {
@@ -480,6 +560,7 @@ impl ProviderModelsStore {
         &self,
         active_plugins: &BTreeSet<String>,
     ) -> Vec<(String, String)> {
+        let _persist = crate::gateway::lock(&self.persist_lock);
         let (evicted, snapshot) = {
             let mut state = self.lock_state();
             let before_versions = state.entry_plugin_versions.len();
@@ -512,6 +593,7 @@ impl ProviderModelsStore {
 
     /// 移除指定 `(plugin_id, provider_id)` 的陈旧缓存条目（例如该供应商已清空 KeyPool）。
     pub(crate) fn remove_entry(&self, plugin_id: &str, provider_id: &str) -> bool {
+        let _persist = crate::gateway::lock(&self.persist_lock);
         let (changed, snapshot) = {
             let mut state = self.lock_state();
             let changed = state
@@ -537,6 +619,7 @@ impl ProviderModelsStore {
 
     /// 移除绑定指定 `(plugin_id, pool)` 的全部缓存条目（KeyPool 清空时调用，避免未配置供应商残留模型）。
     pub(crate) fn remove_pool(&self, plugin_id: &str, pool: &str) -> usize {
+        let _persist = crate::gateway::lock(&self.persist_lock);
         let (removed, snapshot) = {
             let mut state = self.lock_state();
             let before = state.entries.len();
@@ -591,6 +674,7 @@ impl ProviderModelsStore {
         now: u64,
     ) -> (ProviderModelsEntry, bool) {
         let key = (meta.plugin_id.to_string(), meta.provider_id.to_string());
+        let _persist = crate::gateway::lock(&self.persist_lock);
         let (entry, changed, snapshot) = {
             let mut state = self.lock_state();
             let prev = state.entries.get(&key).cloned();
@@ -681,5 +765,90 @@ impl ProviderModelsStore {
         };
         self.write_cache_file(&snapshot);
         (entry, changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenpie_core::config::NewPoolKey;
+    use zenpie_core::crypto::MasterKey;
+
+    use super::*;
+
+    fn configured_cfg(plugin_id: &str, pool: &str) -> GatewayConfig {
+        let key = MasterKey::from_bytes([9u8; 32]);
+        let mut cfg = GatewayConfig::default();
+        cfg.add_pool_key(
+            &key,
+            plugin_id,
+            pool,
+            NewPoolKey {
+                label: "k1",
+                secret: "sk-test-0001",
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .expect("add key");
+        cfg
+    }
+
+    #[test]
+    fn next_refresh_delay_backs_off_non_ok_and_stale_entries_without_1hz_spin() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = ProviderModelsStore::open_with_ttl(tmp.path(), 900);
+        let active = BTreeSet::from(["provider-alpha".to_string()]);
+        let cfg = configured_cfg("provider-alpha", "alpha");
+
+        // 0 configured active plugins -> park indefinitely (None).
+        assert_eq!(
+            store.next_refresh_delay(1_000, &active, &GatewayConfig::default()),
+            None
+        );
+
+        let meta = ProviderMeta {
+            plugin_id: "provider-alpha",
+            provider_id: "alpha",
+            label: "Alpha",
+            pool: "alpha",
+            protocols: &[],
+        };
+        store.record_result(
+            meta,
+            Ok(vec![ProviderModelItem {
+                id: "m1".into(),
+                enabled: true,
+                ..Default::default()
+            }]),
+            10,
+            1_000,
+        );
+
+        // Fresh Ok entry -> exact remaining TTL.
+        assert_eq!(
+            store.next_refresh_delay(1_100, &active, &cfg),
+            Some(Duration::from_secs(800))
+        );
+
+        // Expired Ok entry left untouched by refresh_models -> back off to AUTO_REFRESH_POLL_INTERVAL (not 1s).
+        assert_eq!(
+            store.next_refresh_delay(2_000, &active, &cfg),
+            Some(AUTO_REFRESH_POLL_INTERVAL)
+        );
+
+        // Previously-Ok entry transitioning to Unconfigured / Unsupported preserves fetched_at = 1_000;
+        // must still back off to AUTO_REFRESH_POLL_INTERVAL instead of spinning at 1 Hz.
+        for status in [
+            ProviderModelFetchStatus::Unconfigured,
+            ProviderModelFetchStatus::Unsupported,
+            ProviderModelFetchStatus::Error,
+        ] {
+            store.record_result(meta, Err((status, "auth failed".into())), 5, 2_000);
+            assert_eq!(
+                store.next_refresh_delay(2_000, &active, &cfg),
+                Some(AUTO_REFRESH_POLL_INTERVAL),
+                "status {status:?} must back off instead of 1 Hz spin"
+            );
+        }
     }
 }

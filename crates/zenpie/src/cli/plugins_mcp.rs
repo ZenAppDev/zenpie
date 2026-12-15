@@ -109,7 +109,10 @@ pub(super) fn plugins_list(
         return print_json(&rows);
     }
     for r in &rows {
-        let sha = r.sha256.as_deref().map_or("-", |s| &s[..12.min(s.len())]);
+        let sha = r
+            .sha256
+            .as_deref()
+            .map_or("-", |s| &s[..s.floor_char_boundary(12.min(s.len()))]);
         println!(
             "{:<24} {:<10} {:<12} {:<14} {}",
             r.id, r.version, r.kind, sha, r.outcome

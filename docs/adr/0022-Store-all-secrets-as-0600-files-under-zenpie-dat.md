@@ -1,7 +1,7 @@
 ---
 supersedes: [ADR-0005]
 aliases: [ADR-0005]
-sources: [crates/zenpie-desktop/src/federation.rs, crates/zenpie-desktop/src/agent_sync/keys.rs, crates/zenpie-gateway/src/gateway/sync.rs, docs/architecture/11-cross-device-sync.md]
+sources: [crates/zenpie-desktop/src/federation.rs, crates/zenpie-desktop/src/agent_sync/keys.rs, crates/zenpie-agent/src/sync/keychain.rs, crates/zenpie-gateway/src/gateway/sync.rs, docs/architecture/11-cross-device-sync.md]
 recheck-when: hardware-backed non-exportable credential storage or enterprise policy requires OS keyring
 created: 2026-12-12
 ---
@@ -25,7 +25,7 @@ created: 2026-12-12
 1. **彻底去掉系统钥匙串和 `keyring` 依赖**：从工作区 `Cargo.toml`、`crates/zenpie-desktop/Cargo.toml` 和 `Cargo.lock` 里删掉 `keyring` 及其平台后端。同时删掉 `SecretBackend` / `SystemKeyring` / `AgentKeyring` / `FileOnly` / `desktop-nodes.keys.json` 和 `spawn_zed_credential_sync`，不保留旧钥匙串的回退或迁移垫片。
 2. **所有密钥都存成 `.zenpie/data/` 下的 `0600` 普通文件**：
    - 远程服务器清单和管理密钥存在 `<data-dir>/desktop-nodes.json`（`0600`，由 [`crates/zenpie-desktop/src/federation.rs`](../../crates/zenpie-desktop/src/federation.rs) 的 `DesktopNodeStore` 原子写入），仍与 `gateway.json` 物理分开。
-   - 本地 AI 工具的专用调用密钥存在 `<data-dir>/desktop-agent-keys.json`（`0600`，由 [`crates/zenpie-desktop/src/agent_sync/keys.rs`](../../crates/zenpie-desktop/src/agent_sync/keys.rs) 的 `AgentKeyStore` 原子写入）。
+   - 本地 AI 工具的专用调用密钥存在 `<data-dir>/desktop-agent-keys.json`（`0600`，由 [`crates/zenpie-desktop/src/agent_sync/keys.rs`](../../crates/zenpie-desktop/src/agent_sync/keys.rs) 的 `AgentKeyStore` 原子写入）。当第三方工具本身从 macOS 钥匙串读取外部 API Key 时，手动同步才会调用系统 `security` 命令写入限定于网关地址的条目（[`crates/zenpie-agent/src/sync/keychain.rs`](../../crates/zenpie-agent/src/sync/keychain.rs)）。该路径不引入 `keyring` 依赖，也不改变 ZenPie 自身凭据的 `0600` 文件存储。
    - 桌面端管理 Key 存在 `<data-dir>/desktop-admin.key`（`0600`，见 [`crates/zenpie-desktop/src/daemonctl.rs`](../../crates/zenpie-desktop/src/daemonctl.rs) 的 `ADMIN_KEY_FILE`）。
    - 网关主密钥、多设备同步密钥和可选的 HTTPS Git 同步令牌分别存在 `<data-dir>/master.key`、`<data-dir>/sync.key` 和 `<data-dir>/sync-git.token`（都是 `0600` 文件；同名环境变量 `ZENPIE_MASTER_KEY` / `ZENPIE_SYNC_KEY` / `ZENPIE_SYNC_GIT_TOKEN` 优先）。
 3. **跨设备同步直接读写 `.zenpie/data/` 下的文件**：同步仓库必须设为私有。打开 `sync_secrets` 后，`gateway/sync` 从 `gateway.json` 和 `desktop-nodes.json` 导出密钥，用 `SyncKey`（存在 `data/sync.key`）封装进 `secrets/secrets.enc.json`（前缀 `enc:sync:v1:`），导入端直接还原到本机的 `gateway.json` 和 `desktop-nodes.json`（`0600`）。`data/master.key`、`data/sync.key`、`data/sync-git.token`、`data/desktop-nodes.json` 和 `data/desktop-agent-keys.json` 都被 [`crates/zenpie-x/src/sync/paths.rs`](../../crates/zenpie-x/src/sync/paths.rs) 硬排除，不允许作为未封装的原文件推到仓库根目录。

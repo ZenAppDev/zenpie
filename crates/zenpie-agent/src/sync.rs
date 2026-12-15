@@ -652,13 +652,14 @@ impl SyncExecutor {
             changes: preview.changes.clone(),
             created_dirs: created.clone(),
         };
-        zenpie_x::atomic_write(
+        // 快照里有用户配置原文（可能含凭据）：先创建并收紧目录权限再以 0600 原子写入
+        std::fs::create_dir_all(&snap_dir).map_err(io)?;
+        let _ = zenpie_x::dirs::restrict_dir(&snap_dir);
+        zenpie_x::atomic_write_restricted(
             &snap_dir.join("snapshot.json"),
             &serde_json::to_vec_pretty(&snap).map_err(io)?,
         )
         .map_err(io)?;
-        // 快照里有用户配置原文（可能含凭据）：只允许本人读
-        let _ = zenpie_x::dirs::restrict_dir(&snap_dir);
         for (i, c) in preview.changes.iter().enumerate() {
             if let Err(e) = write_state(&c.real, c.after.as_deref()) {
                 for done in preview.changes[..i].iter().rev() {

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::{Body as AxumBody, Bytes};
@@ -210,7 +210,17 @@ impl MediaStore {
     }
 
     fn lock_index(&self) -> std::sync::MutexGuard<'_, MediaIndex> {
-        self.index.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::gateway::lock(&self.index)
+    }
+
+    /// 清空全部内存媒体索引与视频流路由，并删除磁盘残留文件（供管理面 `clear_cache` 保持一致性）。
+    pub(crate) fn clear(&self) {
+        let mut idx = self.lock_index();
+        idx.blobs.clear();
+        idx.videos.clear();
+        idx.total_bytes = 0;
+        drop(idx);
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 
     fn sign_token(&self, kind: &str, id: &str, caller_key_id: &str, exp: u64) -> String {

@@ -100,8 +100,6 @@ async fn e2e_loader_006_private_network_client_uses_injected_dns() {
         ),
     ]);
     let client = zenpie_core::net::plugin_http_client(&config, true).expect("plugin client");
-    let private =
-        zenpie_core::net::plugin_private_network_http_client(&config).expect("private client");
 
     // 10.255.255.1:9 / 127.0.0.1:9 不需要存在服务：进入连接阶段即证明客户端接受了内网与回环 DNS 结果。
     for url in [
@@ -120,7 +118,7 @@ async fn e2e_loader_006_private_network_client_uses_injected_dns() {
         "http://metadata.bad.test:80",
         "http://linklocal.bad.test:80",
     ] {
-        let err = private
+        let err = client
             .get(bad_url)
             .send()
             .await

@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use zenpie_decl::LoadMode;
 use zenpie_host::Slot;
-use zenpie_host::wasm::unwrap_result;
 
 use super::CatalogEntry;
 use crate::gateway::Shared;
@@ -63,27 +62,16 @@ async fn invoke_mcp_progressive_action(s: &Shared, call: Value) -> Option<Value>
             plugin_id: Some(&plugin_id),
         },
     );
-    let payload = serde_json::to_vec(&json!({
-        "module": "default",
-        "call": call,
-    }))
-    .ok()?;
-
-    if let Ok(plugin) = s.loader.plugin(&plugin_id).await {
-        let out = plugin
-            .call(&call_ctx, "ui-decl", "invoke-action", payload)
-            .await
-            .ok()?;
-        return unwrap_result(out.value.unwrap_or(Value::Null)).ok();
-    }
-
-    let raw = s
-        .bus
-        .invoke(&call_ctx, Slot::Mcp, "ui-decl#invoke-action", &payload)
-        .await
-        .ok()?;
-    let val: Value = serde_json::from_slice(&raw).ok()?;
-    unwrap_result(val).ok()
+    crate::gateway::tools_reflect::invoke_ui_action(
+        s,
+        Slot::Mcp,
+        &plugin_id,
+        "default",
+        call,
+        &call_ctx,
+    )
+    .await
+    .ok()
 }
 
 fn fallback_summary(desc: &str, max_chars: usize) -> String {

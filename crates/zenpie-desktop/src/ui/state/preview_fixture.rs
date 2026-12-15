@@ -394,7 +394,7 @@ impl ShellView {
             issued_key: None,
             logs: tel.logs,
             log_files: tel.log_files,
-            selected_log_file: Some(s("zenpie-gateway.2026-12-11.log")),
+            selected_log_file: Some(s("zenpie-2026-12-11.jsonl")),
             log_tail_content: tel.log_tail,
             log_tail_loading: false,
             traces: tel.traces,

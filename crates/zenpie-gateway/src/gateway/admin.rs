@@ -9,6 +9,7 @@ mod tests;
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::extract::{Path, Request, State};
@@ -25,8 +26,8 @@ use zenpie_core::router::RouterConfig;
 use zenpie_host::wasm::{CallError, unwrap_result};
 
 use self::config_routes::{
-    add_zone_profile, clear_cache, flush_observer, get_grants, get_model_policy, get_network,
-    get_pipeline, get_protocol, get_router, get_web_search_policy, list_log_files,
+    add_zone_profile, clear_cache, clear_logs, flush_observer, get_grants, get_model_policy,
+    get_network, get_pipeline, get_protocol, get_router, get_web_search_policy, list_log_files,
     list_zone_profiles, logs, put_grants, put_model_policy, put_network, put_pipeline,
     put_protocol, put_router, put_web_search_policy, remove_zone_profile, requests,
     requests_inflight, storage_stats, tail_log_file, test_network, update_zone_profile,
@@ -36,7 +37,7 @@ use self::config_routes::{
 pub(crate) use self::config_routes::{api_web_search_mode, router_status};
 pub(crate) use self::keys::{
     ApiKeySpec, create_admin_key, create_api_key, delete_admin_key, delete_api_key,
-    pool_key_statuses,
+    generate_pkce_s256, pool_key_statuses,
 };
 use self::keys::{
     add_admin_key, add_api_key, add_pool_key, authorize, finish, keypools, list_admin_keys,
@@ -143,6 +144,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::LOGS, get(logs))
         .route(paths::LOGS_FILES, get(list_log_files))
         .route(paths::LOGS_TAIL, get(tail_log_file))
+        .route(paths::LOGS_CLEAR, post(clear_logs))
         .route(
             paths::MODELS_POLICY,
             get(get_model_policy).put(put_model_policy),
@@ -230,29 +232,46 @@ async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Ne
     }
 }
 
+impl Shared {
+    /// 组装管理面与本机 IPC 共用的网关运行状态快照。
+    pub(crate) fn status_snapshot(&self) -> Status {
+        let cfg = self.config();
+        Status {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            instance_id: self.instance_id().to_string(),
+            zone: zenpie_api::NetworkZone::parse_lossy(&cfg.zone),
+            federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
+            inference_addr: super::lock(&self.inference_addr).clone(),
+            admin_addr: super::lock(&self.admin_addr).clone(),
+            uptime_secs: self.started.elapsed().as_secs(),
+            safe_mode: self.safe_mode,
+            revision: self.revision(),
+            mcp_enabled: self.mcp_enabled(),
+            skills_enabled: false,
+            web_search_mode: api_web_search_mode(cfg.web_search_mode),
+            active_requests: self.active_requests(),
+            idle_secs: self.idle_secs(),
+        }
+    }
+}
+
 async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
-    let cfg = s.config();
-    Json(Status {
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        instance_id: s.instance_id().to_string(),
-        zone: zenpie_api::NetworkZone::parse_lossy(&cfg.zone),
-        federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
-        inference_addr: super::lock(&s.inference_addr).clone(),
-        admin_addr: super::lock(&s.admin_addr).clone(),
-        uptime_secs: s.started.elapsed().as_secs(),
-        safe_mode: s.safe_mode,
-        revision: s.revision(),
-        mcp_enabled: s.mcp_enabled(),
-        skills_enabled: false,
-        web_search_mode: api_web_search_mode(cfg.web_search_mode),
-        active_requests: s.active_requests(),
-        idle_secs: s.idle_secs(),
-    })
+    Json(s.status_snapshot())
+}
+
+struct SseClientGuard(Arc<Shared>);
+
+impl Drop for SseClientGuard {
+    fn drop(&mut self) {
+        self.0.sse_clients.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 async fn events(
     State(s): State<Arc<Shared>>,
 ) -> Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>> {
+    s.sse_clients.fetch_add(1, Ordering::AcqRel);
+    let client_guard = SseClientGuard(Arc::clone(&s));
     let rx = s.events.subscribe();
     let hello = zenpie_api::Event {
         event: "hello".into(),
@@ -262,8 +281,8 @@ async fn events(
     let stop = s.shutdown.subscribe();
     // 停机时结束事件流，否则长连接会让优雅停机一直等下去
     let stream = futures_util::stream::unfold(
-        (Some(hello), rx, stop),
-        |(first, mut rx, mut stop)| async move {
+        (Some(hello), rx, stop, client_guard),
+        |(first, mut rx, mut stop, client_guard)| async move {
             let ev = match first {
                 Some(ev) => ev,
                 None => tokio::select! {
@@ -281,7 +300,7 @@ async fn events(
             let data = serde_json::to_string(&ev).unwrap_or_default();
             Some((
                 Ok(SseEvent::default().event(ev.event).data(data)),
-                (None, rx, stop),
+                (None, rx, stop, client_guard),
             ))
         },
     );

@@ -445,6 +445,7 @@ impl ShellView {
             .iter()
             .map(|spec| font_store::normalize_family(spec.family))
             .collect();
+        self.downloading_fonts.clear();
         for key in &keys {
             self.downloading_fonts.insert(key.clone());
         }
@@ -475,6 +476,7 @@ impl ShellView {
                 Err(mpsc::TryRecvError::Empty) => return false,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.font_download_rx = None;
+                    self.downloading_fonts.clear();
                     return false;
                 }
             },

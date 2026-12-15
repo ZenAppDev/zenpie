@@ -292,6 +292,7 @@ pub(crate) enum Command {
     ApplySafePluginUpdates,
     SaveDesktopPrefs(DesktopPrefs),
     ClearCache,
+    ClearLogs,
     PreviewUpdate {
         id: String,
         host: PluginHost,
@@ -673,7 +674,7 @@ pub(crate) enum Update {
 /// 共享给后台会话转发协程的 CPUI 唤醒槽位；窗口启动后由 `App::update` 注入 `cpui::Waker`。
 pub(crate) type SessionWakeSlot = std::sync::Arc<std::sync::RwLock<Option<cpui::Waker>>>;
 
-fn notify_wake_slot(slot: &SessionWakeSlot) {
+pub(super) fn notify_wake_slot(slot: &SessionWakeSlot) {
     if let Ok(guard) = slot.read()
         && let Some(waker) = guard.as_ref()
     {
@@ -702,6 +703,7 @@ pub(crate) fn connect_with_waker_and_ui_busy(
                 .and_then(|rt| {
                     let forwarder_events = events.clone();
                     let forwarder_wake = wake_slot.clone();
+                    let worker_wake = wake_slot.clone();
                     rt.block_on(async move {
                         let forwarder = tokio::spawn(async move {
                             loop {
@@ -719,7 +721,9 @@ pub(crate) fn connect_with_waker_and_ui_busy(
                                 }
                             }
                         });
-                        let res = Box::pin(worker::run(requests, &raw_events, ui_busy)).await;
+                        let res =
+                            Box::pin(worker::run(requests, &raw_events, ui_busy, worker_wake))
+                                .await;
                         drop(raw_events);
                         let _ = forwarder.await;
                         res

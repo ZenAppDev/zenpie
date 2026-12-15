@@ -23,7 +23,7 @@ ZenPie 推理网关此前只支持同协议转发（`/v1/chat/completions`、`/v
 1. **独占槽位与同协议优先**：新增网关独占槽位 `Slot::Protocol`（world `protocol-plugin`）。首批参考插件 `protocol-bridge` 放在独立插件仓，覆盖 `openai_chat`、`openai_responses`、`anthropic`、`gemini` 四个协议互转，同时给 `zenpie` 网关补上 `/v1/responses` 入站。同协议候选永远优先，走已有的 `BodyHandle`，宿主不改动内容直接转发。没有启用插件时没有额外开销。
 2. **ABI `1.1` 只加接口，旧插件不用重编**：WIT 包升到 `zenpie:plugin@1.1.0`，只新增 `interface protocol`（`capabilities`、`translate-request`、`translate-response`）。中间表示封装在插件内部，不写进 WIT。宿主的 `GENERATIONS` 保留 `1.0` 兼容代，已有的 `1.0` 插件不用重新编译。
 3. **按候选调度，旧实例处理完再释放**：转换接在 `zenpie` 网关 `proxy_dispatch` 的候选循环里，所以异构协议候选能做回退，远程服务器入口也能转换。`Slot::Protocol` 的实例按独占租约分配：换版本时先加载新的，等旧实例上的请求都处理完再释放旧的。这个槽位有独立的实例池配额，默认值见 [`crates/zenpie-host/src/wasm.rs`](../../crates/zenpie-host/src/wasm.rs) 的 `DEFAULT_PROTOCOL_MAX_INSTANCES`。
-4. **有损转换分两档，只加一个页面**：`best_effort`（默认，把损失记进 `RequestTrace`，可选返回 `X-Zenpie-Translation-Warnings`）和 `strict`（返回 `400 unsupported_feature`）。桌面端把入口放在「路由与转发」页，不新增左侧一级导航。
+4. **有损转换分两档，不新增左侧一级导航**：`best_effort`（默认，把损失记进请求追踪，可选返回 `X-Zenpie-Translation-Warnings`）和 `strict`（返回 `400 unsupported_feature`）。桌面端把入口整合在「服务与密钥 → 快速接入代码」，不新增左侧一级导航。
 
 ## 否决的方案
 

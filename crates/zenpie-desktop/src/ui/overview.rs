@@ -245,28 +245,11 @@ impl ShellView {
         let selected_id = live.selected_trace_id.as_deref();
         let selected_trace =
             selected_id.and_then(|id| visible_traces.iter().copied().find(|t| t.request_id == id));
-        let selected_model_meta = selected_trace.and_then(|tr| {
-            let find_meta = |cand: &str| {
-                let c = cand.trim();
-                if c.is_empty() {
-                    return None;
-                }
-                live.detailed_models.iter().find(|m| {
-                    m.id == c
-                        || m.id.ends_with(&format!("/{c}"))
-                        || c.ends_with(&format!("/{}", m.id))
-                })
-            };
-            tr.actual_model
-                .as_deref()
-                .and_then(find_meta)
-                .or_else(|| find_meta(&tr.target))
-        });
-        let selected_context_window = selected_model_meta
-            .and_then(|m| m.limit.as_ref())
-            .and_then(|l| l.context);
-        let selected_supports_reasoning = selected_model_meta
-            .map(|m| !m.reasoning_efforts.is_empty() || m.default_reasoning_effort.is_some());
+        let (selected_context_window, selected_supports_reasoning) =
+            crate::ui::usage::trace_model_window_and_reasoning(
+                selected_trace,
+                &live.detailed_models,
+            );
         let detail_snapshot = live.usage.detail.as_ref();
         let detail_loading = live.usage.detail_loading;
         let mut card_state = selected_trace

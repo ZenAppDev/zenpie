@@ -10,48 +10,45 @@ use super::config_routes::{router_from_dto, router_to_dto};
 use super::providers::{
     ConfiguredQuotaAction, ProviderDescriptor, classify_quota_error, interpret_quota_value,
     parse_provider_descriptors, plan_configured_quota_check, provider_quota_pool_configured,
-    redact_quota_json, retain_configured_quota_entry,
+    retain_configured_quota_entry,
 };
 
 #[test]
 fn quota_error_classification_covers_all_plugin_conventions() {
     assert_eq!(
-        classify_quota_error(Some("unsupported"), "不支持"),
+        classify_quota_error(Some("unsupported")),
         ProviderQuotaStatus::Unsupported
     );
     assert_eq!(
-        classify_quota_error(
-            Some("invalid-input"),
-            "查看额度需要 ZenMux 管理 Key（sk-mgmt- 开头）"
-        ),
+        classify_quota_error(Some("invalid-input")),
         ProviderQuotaStatus::Unconfigured
     );
     assert_eq!(
-        classify_quota_error(Some("needs-reauth"), "KeyPool 为空"),
+        classify_quota_error(Some("needs-reauth")),
         ProviderQuotaStatus::Unconfigured
     );
     assert_eq!(
-        classify_quota_error(Some("auth-expired"), "OAuth token expired"),
+        classify_quota_error(Some("auth-expired")),
         ProviderQuotaStatus::Unconfigured
     );
     assert_eq!(
-        classify_quota_error(Some("not-found"), "尚未配置凭据"),
+        classify_quota_error(Some("not-found")),
         ProviderQuotaStatus::Unconfigured
     );
     assert_eq!(
-        classify_quota_error(Some("unconfigured"), "尚未配置 API Key"),
+        classify_quota_error(Some("unconfigured")),
         ProviderQuotaStatus::Unconfigured
     );
     assert_eq!(
-        classify_quota_error(Some("unauthorized"), "ZenMux 管理 Key 无效或已被吊销"),
+        classify_quota_error(Some("unauthorized")),
         ProviderQuotaStatus::Error
     );
     assert_eq!(
-        classify_quota_error(Some("timeout"), "上游超时"),
+        classify_quota_error(Some("timeout")),
         ProviderQuotaStatus::Error
     );
     assert_eq!(
-        classify_quota_error(Some("internal"), "上游返回 500"),
+        classify_quota_error(Some("internal")),
         ProviderQuotaStatus::Error
     );
 }
@@ -168,7 +165,7 @@ fn redact_quota_json_scrubs_warning_and_nested_raw_fields() {
             "notes": ["正常说明", "vela_ctrl_nested_7788"]
         }
     });
-    redact_quota_json(&pools, &mut ok_val);
+    crate::gateway::pipeline::redact_value_in_place(&pools, &[], &mut ok_val);
     let snap: ProviderQuotaSnapshot =
         serde_json::from_value(ok_val.clone()).expect("deserialize snapshot");
     let warn = snap.warning.as_deref().unwrap_or("");
@@ -516,5 +513,139 @@ fn canonical_quota_schema_parses_statuses_quota_pool_and_summary_fields() {
     assert_eq!(
         snap.windows[0].resets_at.as_deref(),
         Some("2026-10-18T00:00:00Z")
+    );
+}
+
+#[tokio::test]
+async fn background_loops_keep_zero_event_receivers_and_wake_on_real_lifecycle_events() {
+    use std::sync::Arc;
+
+    use crate::gateway::state::SharedInit;
+    use zenpie_core::crypto::MasterKey;
+    use zenpie_host::HostPolicy;
+    use zenpie_host::probe::CrashGuard;
+    use zenpie_host::wasm::HttpPolicy;
+    use zenpie_x::dirs::Dirs;
+
+    let tmp = tempfile::tempdir().expect("tmp");
+    let dirs = Dirs::resolve(Some(&tmp.path().to_string_lossy())).expect("dirs");
+    dirs.ensure().expect("ensure");
+    let guard = Arc::new(CrashGuard::open(&dirs.state).expect("guard"));
+    let shared = crate::gateway::Shared::new(SharedInit {
+        dirs,
+        instance_id: "inst_wake_test".into(),
+        key: MasterKey::from_bytes([5u8; 32]),
+        config: GatewayConfig::default(),
+        host_policy: HostPolicy::default(),
+        http_policy: HttpPolicy::default(),
+        allow_stdio_mcp: true,
+        guard,
+        safe_mode: false,
+    })
+    .expect("shared");
+
+    // Verify all 4 background loops subscribe to 0 broadcast receivers on `shared.events`.
+    let t_peer = tokio::spawn(crate::gateway::federation::peer_probe_loop(Arc::clone(
+        &shared,
+    )));
+    let t_sync = tokio::spawn(crate::gateway::sync::background_fetch_loop(Arc::clone(
+        &shared,
+    )));
+    let t_models = tokio::spawn(crate::gateway::provider_models::auto_refresh_loop(
+        Arc::clone(&shared),
+        Arc::clone(&shared.provider_models),
+    ));
+    let t_quota = tokio::spawn(super::quota_cache::background_quota_refresh_loop(
+        Arc::clone(&shared),
+    ));
+    tokio::task::yield_now().await;
+    assert_eq!(
+        shared.events.receiver_count(),
+        0,
+        "background loops must use dedicated Notify handles and never subscribe to shared.events"
+    );
+    assert!(!shared.has_event_subscribers());
+
+    // Shut down spawned loops before asserting direct Notify routing cleanly.
+    shared.request_shutdown();
+    for handle in [t_peer, t_sync, t_models, t_quota] {
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+            .await
+            .expect("background loop must exit promptly on shutdown")
+            .expect("join");
+    }
+
+    // Verify real emitted events wake their exact target Notify handles (and noisy traffic does not).
+    let drain = |notify: &tokio::sync::Notify| {
+        let mut fut = std::pin::pin!(notify.notified());
+        fut.as_mut().enable();
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let _ = fut.as_mut().poll(&mut cx);
+    };
+    let assert_wakes = |notify: &tokio::sync::Notify, event: &str, data: serde_json::Value| {
+        drain(notify);
+        let mut fut = std::pin::pin!(notify.notified());
+        fut.as_mut().enable();
+        shared.emit(event, data);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        assert!(
+            fut.as_mut().poll(&mut cx).is_ready(),
+            "event {event:?} must wake target Notify"
+        );
+    };
+    let assert_no_wake = |notify: &tokio::sync::Notify, event: &str, data: serde_json::Value| {
+        drain(notify);
+        let mut fut = std::pin::pin!(notify.notified());
+        fut.as_mut().enable();
+        shared.emit(event, data);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        assert!(
+            fut.as_mut().poll(&mut cx).is_pending(),
+            "noisy event {event:?} must not wake background Notify"
+        );
+    };
+
+    for (ev, data) in [
+        ("keypool.changed", json!({"plugin": "p"})),
+        ("plugin.state_changed", json!([])),
+        ("plugin.reloaded", json!({"id": "p"})),
+        ("plugin.updated", json!({"id": "p"})),
+        ("plugin.rolled_back", json!({"id": "p"})),
+        ("plugin.settings_changed", json!({"plugin_id": "p"})),
+        ("storage.changed", json!({"freed_bytes": 1})),
+        ("config.changed", json!({"what": "sync.imported"})),
+        ("config.changed", json!({"what": "plugin.enabled"})),
+    ] {
+        assert_wakes(&shared.models_wake, ev, data);
+    }
+    for (ev, data) in [
+        ("config.changed", json!({"what": "peer.added"})),
+        ("config.changed", json!({"what": "peer.updated"})),
+        ("config.changed", json!({"what": "peer.removed"})),
+        ("config.changed", json!({"what": "sync.imported"})),
+    ] {
+        assert_wakes(&shared.peer_wake, ev, data);
+    }
+    assert_wakes(
+        &shared.sync_wake,
+        "sync.status_changed",
+        json!({"what": "config.updated"}),
+    );
+
+    // High-frequency SSE traffic and probe health transitions must not wake background loops.
+    assert_no_wake(
+        &shared.peer_wake,
+        "request.phase",
+        json!({"phase": "start"}),
+    );
+    assert_no_wake(&shared.peer_wake, "peer.state_changed", json!({"id": "p1"}));
+    assert_no_wake(&shared.sync_wake, "monitor.updated", json!({"kind": "log"}));
+    assert_no_wake(
+        &shared.models_wake,
+        "request.phase",
+        json!({"phase": "completed"}),
     );
 }

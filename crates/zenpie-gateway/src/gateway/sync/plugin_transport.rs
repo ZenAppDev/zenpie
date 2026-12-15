@@ -11,8 +11,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
 use zenpie_api::SyncTestResult;
+use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
-use zenpie_host::wasm::unwrap_result;
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncConflictPolicy, SyncError,
     SyncManifest, ThreeWayPlan, is_hard_excluded, sha256_hex,
@@ -54,30 +54,21 @@ async fn invoke_sync_action(
     call: Value,
     budget: Duration,
 ) -> Result<Value, PluginError> {
-    let plugin = s
-        .loader
-        .plugin(plugin_id)
-        .await
-        .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-    let payload = json!({
-        "module": "default",
-        "call": call,
-    });
-    let mut out = plugin
-        .call(
-            &s.call_ctx_for_scope(
-                budget,
-                zenpie_x::proxy::ProxyScope::GitSync {
-                    plugin_id: Some(plugin_id),
-                },
-            ),
-            "ui-decl",
-            "invoke-action",
-            serde_json::to_vec(&payload).unwrap_or_default(),
-        )
-        .await
-        .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-    unwrap_result(out.value.take().unwrap_or(Value::Null))
+    let call_ctx = s.call_ctx_for_scope(
+        budget,
+        zenpie_x::proxy::ProxyScope::GitSync {
+            plugin_id: Some(plugin_id),
+        },
+    );
+    crate::gateway::tools_reflect::invoke_ui_action(
+        s,
+        Slot::Tools,
+        plugin_id,
+        "default",
+        call,
+        &call_ctx,
+    )
+    .await
 }
 
 async fn probe_sync_backend_info(s: &Shared, plugin_id: &str) -> Result<Value, PluginError> {

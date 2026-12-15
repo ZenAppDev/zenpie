@@ -102,13 +102,6 @@ impl PluginError {
         }
     }
 
-    /// 附上重试建议。
-    #[must_use]
-    pub fn with_retry_after(mut self, ms: Option<u64>) -> Self {
-        self.retry_after_ms = ms;
-        self
-    }
-
     /// `capability-denied` 的快捷构造。
     pub fn capability_denied(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::CapabilityDenied, message)

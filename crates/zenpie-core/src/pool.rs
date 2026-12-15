@@ -294,11 +294,18 @@ impl KeyPool {
                 slot.consecutive_failures = 0;
             }
             Report::Cooling { retry_after } => {
+                if slot.health == Health::Invalid {
+                    return;
+                }
                 slot.consecutive_failures = slot.consecutive_failures.saturating_add(1);
                 let wait =
                     retry_after.unwrap_or_else(|| self.backoff_for(slot.consecutive_failures));
+                let next_until = saturating_cooldown_until(now, wait);
+                slot.cooldown_until = Some(match (slot.health, slot.cooldown_until) {
+                    (Health::Cooldown, Some(existing)) => existing.max(next_until),
+                    _ => next_until,
+                });
                 slot.health = Health::Cooldown;
-                slot.cooldown_until = Some(saturating_cooldown_until(now, wait));
             }
             Report::InvalidCredential => {
                 slot.health = Health::Invalid;

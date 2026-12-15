@@ -47,46 +47,6 @@ pub fn try_apply_proxy_to_reqwest(
     Ok((builder, applied))
 }
 
-/// 将 [`ResolvedProxy`] 应用到 `reqwest::ClientBuilder`（遇到单条非法 URL 跳过而非失败）。
-///
-/// 返回 `(builder, has_effective_proxy)`。
-pub fn apply_proxy_to_reqwest(
-    builder: reqwest::ClientBuilder,
-    resolved: &ResolvedProxy,
-) -> (reqwest::ClientBuilder, bool) {
-    let mut builder = builder.no_proxy();
-    if !resolved.has_proxy() {
-        return (builder, false);
-    }
-    let make_no_proxy = || {
-        resolved
-            .no_proxy
-            .as_deref()
-            .and_then(reqwest::NoProxy::from_string)
-    };
-    let mut applied = false;
-    if let Some(url) = &resolved.http
-        && let Ok(p) = reqwest::Proxy::http(url)
-    {
-        builder = builder.proxy(p.no_proxy(make_no_proxy()));
-        applied = true;
-    }
-    if let Some(url) = &resolved.https
-        && let Ok(p) = reqwest::Proxy::https(url)
-    {
-        builder = builder.proxy(p.no_proxy(make_no_proxy()));
-        applied = true;
-    }
-    if (resolved.http.is_none() || resolved.https.is_none())
-        && let Some(url) = &resolved.all
-        && let Ok(p) = reqwest::Proxy::all(url)
-    {
-        builder = builder.proxy(p.no_proxy(make_no_proxy()));
-        applied = true;
-    }
-    (builder, applied)
-}
-
 /// 使用指定 [`NetworkConfig`] 探测目标 URL 连通性，返回状态码、延迟与针对该 URL 实际生效的脱敏代理摘要。
 pub async fn test_proxy_connectivity(
     cfg: &NetworkConfig,

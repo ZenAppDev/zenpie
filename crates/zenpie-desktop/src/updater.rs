@@ -35,6 +35,9 @@ const SHARED_UP_TO_DATE_TTL_SECS: u64 = 10 * 60;
 
 static OTA_APPLY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
+#[cfg(test)]
+pub(crate) static OTA_APPLY_TEST_GUARD: Mutex<()> = Mutex::new(());
+
 /// 进程内排他更新重启锁，防止主窗口会话线程与托盘同步线程并发触发二进制替换。
 #[derive(Debug)]
 pub struct OtaApplyLock {
@@ -404,6 +407,19 @@ impl DesktopUpdater {
         })
     }
 
+    /// 当状态机尚未进入 `Ready` 时，尝试从磁盘暂存目录加载已校验的 `manifest.json` 并切至 `Ready`。
+    /// 与 `hydrate_from_shared_or_staged` 不同，即便当前处于 `Available` / `UpToDate` / `Failed` 也会补齐。
+    pub fn hydrate_staged_from_disk(&mut self) -> bool {
+        if self.is_ready() {
+            return true;
+        }
+        if let Some(prepared) = self.load_staged_prepared() {
+            self.state = UpdateState::Ready(prepared);
+            return true;
+        }
+        false
+    }
+
     /// 在窗口会话初始化时回填已有暂存更新或进程内共享检查结果（如托盘已发现的新版本），
     /// 返回 `true` 表示状态机已就绪，调用方可跳过冗余的启动后台重复检查。
     pub fn hydrate_from_shared_or_staged(&mut self) -> bool {
@@ -650,6 +666,11 @@ impl DesktopUpdater {
     ) -> Result<ArmedReplacer, OtaError> {
         let manifest_path = match &mut self.state {
             UpdateState::Ready(p) => {
+                if let Some(first) = p.manifest.entries.first()
+                    && let Some(dir) = first.target_path.parent()
+                {
+                    ensure_target_writable(dir)?;
+                }
                 ensure_gui_relaunch_args(&p.manifest_path, &mut p.manifest, relaunch_minimized)?;
                 p.manifest_path.clone()
             }
@@ -683,6 +704,14 @@ impl DesktopUpdater {
     /// 当前运行是否处于自动豁免环境（开发调试构建或 `ZENPIE_NO_UPDATE=1`）。
     pub fn auto_disabled() -> bool {
         is_update_disabled()
+    }
+}
+
+impl Drop for DesktopUpdater {
+    fn drop(&mut self) {
+        // 控制器被提前释放（如主窗口隐藏至托盘或任务中止）时，先终止尚未转交 OS 生命周期的
+        // 后台 `relaunch=false` helper，防止 Windows 上仅关闭 stdin 管道导致 helper 在主进程仍存活时误唤醒。
+        self.cancel_armed_background();
     }
 }
 

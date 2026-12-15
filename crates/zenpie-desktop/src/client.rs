@@ -7,10 +7,7 @@ pub mod manager;
 mod sse;
 mod usage;
 
-pub use manager::{
-    DiscoveredPeerHint, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
-    NodeTrace,
-};
+pub use manager::{InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode, NodeTrace};
 pub use sse::EventStream;
 
 use std::time::Duration;

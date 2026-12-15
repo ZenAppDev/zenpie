@@ -1,7 +1,5 @@
 //! 插件来源管理与从 GitHub 仓库链接直接安装页内浮动抽屉（支持后台服务与本机 AI 工具/技能库插件自动识别，CPUI 即时模式）。
 
-use std::time::Duration;
-
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
@@ -87,7 +85,7 @@ impl SourcesDrawerState {
         });
     }
 
-    fn poll_inflight(&mut self, ui: &mut Ui<'_>) -> bool {
+    fn poll_inflight(&mut self, _ui: &mut Ui<'_>) -> bool {
         let Some(mut inflight) = self.inflight.take() else {
             return false;
         };
@@ -118,7 +116,6 @@ impl SourcesDrawerState {
             }
             Err(oneshot::error::TryRecvError::Empty) => {
                 self.inflight = Some(inflight);
-                ui.request_repaint_after(Duration::from_millis(50));
                 false
             }
             Err(oneshot::error::TryRecvError::Closed) => {

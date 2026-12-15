@@ -12,7 +12,7 @@ use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     AddPoolKeyRequest, KeyPoolSpec, PoolKeyStatus, PoolStatus, ProviderModelFetchStatus,
-    ProviderQuotaEntry, UpdatePoolKeyRequest,
+    UpdatePoolKeyRequest,
 };
 
 use super::catalog::{
@@ -20,9 +20,6 @@ use super::catalog::{
 };
 use super::login_sheet::LoginTargetSpec;
 use super::pool_card::PoolCardSpec;
-use super::quota_card::{
-    ProviderQuotaCardAction, render_provider_quota_card, resolve_provider_quota_entry,
-};
 use crate::hub::{Request, Response};
 use crate::pages::Status;
 use crate::session::Command;
@@ -61,16 +58,11 @@ pub(super) struct KeysTabSnapshot {
     pub(super) model_status: Option<ProviderModelFetchStatus>,
     pub(super) model_count: usize,
     pub(super) model_error: Option<String>,
-    pub(super) quota_supported: bool,
-    pub(super) quota_entry: Option<ProviderQuotaEntry>,
-    pub(super) quota_fetched_at: Option<u64>,
-    pub(super) quotas_loading: bool,
     pub(super) hide_accounts: bool,
 }
 
 pub(super) enum KeysTabAction {
     OpenLogin(LoginTargetSpec),
-    RefreshQuotas,
 }
 
 /// Persistent immediate-mode state for Tab 1 (`密钥与接入`).
@@ -383,19 +375,6 @@ impl ProviderKeysTabState {
                 },
             );
 
-            // 2b. Live provider quota & account balance card (`套餐额度与账户余额`)
-            if let Some(q_act) = render_provider_quota_card(ui, p, snap) {
-                match q_act {
-                    ProviderQuotaCardAction::RefreshQuotas => {
-                        action = Some(KeysTabAction::RefreshQuotas);
-                    }
-                    ProviderQuotaCardAction::OpenQuotaPoolAdd { pool, prefixes } => {
-                        self.extra_pools_expanded = true;
-                        self.open_add_form(pool, prefixes);
-                    }
-                }
-            }
-
             // 3. Collapsible secondary / quota secret pools (quiet single-line expandable strip)
             if !snap.extra_specs.is_empty() {
                 let configured_extras = snap
@@ -571,30 +550,6 @@ pub(super) fn build_keys_tab_snapshot(
         .iter()
         .find(|e| e.plugin_id == group.plugin_id && e.provider_id == active_pid);
 
-    let sibling_pids: Vec<String> = group
-        .variants
-        .iter()
-        .map(|v| v.cap.provider_id.clone())
-        .collect();
-    let quota_entry = live.provider_quotas.as_ref().and_then(|resp| {
-        resolve_provider_quota_entry(resp, &group.plugin_id, &active_pid, &sibling_pids).cloned()
-    });
-    let quota_supported = active_var
-        .and_then(|v| v.cap.quota_supported)
-        .unwrap_or(false)
-        || group
-            .extra_pools
-            .iter()
-            .any(|spec| spec.purpose.as_deref() == Some("quota"))
-        || quota_entry
-            .as_ref()
-            .is_some_and(|e| !matches!(e.status, zenpie_api::ProviderQuotaStatus::Unsupported));
-    let quota_fetched_at = live
-        .provider_quotas
-        .as_ref()
-        .map(|r| r.fetched_at)
-        .or(live.provider_quotas_fetched_at);
-
     KeysTabSnapshot {
         group_key: group.key.clone(),
         plugin_id: group.plugin_id.clone(),
@@ -612,10 +567,6 @@ pub(super) fn build_keys_tab_snapshot(
         model_status: models_entry.map(|e| e.status),
         model_count: models_entry.map_or(0, |e| e.models.len()),
         model_error: models_entry.and_then(|e| e.error.clone()),
-        quota_supported,
-        quota_entry,
-        quota_fetched_at,
-        quotas_loading: live.provider_quotas_loading,
         hide_accounts: shell.hide_accounts(),
     }
 }

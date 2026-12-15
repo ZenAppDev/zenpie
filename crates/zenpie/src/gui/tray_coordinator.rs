@@ -10,15 +10,16 @@ use cpui::{AppControl, Ui, Waker, Window};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_desktop::prefs::{DESKTOP_PREFS_FILE, DesktopPrefs};
 use zenpie_desktop::shell::PageId;
+#[cfg(windows)]
+use zenpie_desktop::tray::compute_quick_menu_placement;
 use zenpie_desktop::tray::{
     POPUP_TOGGLE_DEBOUNCE, QuitScope, TrayAnchor, TrayEvent, TraySnapshot, TrayStore,
-    TraySyncHandle, compute_popover_placement, compute_quick_menu_placement,
-    spawn_tray_sync_worker_with_callbacks,
+    TraySyncHandle, compute_popover_placement, spawn_tray_sync_worker_with_callbacks,
 };
 use zenpie_desktop::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
-use zenpie_desktop::tray_popover::{
-    TrayMenuView, TrayPopoverView, desired_quick_menu_height, fixed_popover_height,
-};
+#[cfg(windows)]
+use zenpie_desktop::tray_popover::desired_quick_menu_height;
+use zenpie_desktop::tray_popover::{TrayMenuView, TrayPopoverView, fixed_popover_height};
 
 use super::launcher::build_tray_popup_options;
 use super::native_tray::{NativeTray, NativeTrayEvent, note_tray_click, resolve_popover_anchor};
@@ -276,6 +277,7 @@ impl TrayCoordinator {
         self.sync.refresh_all();
     }
 
+    #[cfg(windows)]
     fn toggle_quick_menu(&mut self, opt_anchor: Option<TrayAnchor>, app: &mut AppControl<'_>) {
         let menu = Window::named(QUICK_MENU_WINDOW_NAME);
         if app.windows().contains(&menu) || self.quick_menu_view.is_some() {
@@ -417,8 +419,6 @@ impl TrayCoordinator {
 
         while let Ok(ev) = self.event_rx.try_recv() {
             match ev {
-                TrayEvent::TogglePopover(anchor) => self.toggle_popover(anchor, app),
-                TrayEvent::ToggleQuickMenu(anchor) => self.toggle_quick_menu(anchor, app),
                 TrayEvent::OpenMainWindow(page) => {
                     self.dismiss_for_main(app);
                     actions.push(TrayAction::OpenMain(page));
@@ -435,7 +435,6 @@ impl TrayCoordinator {
                     self.sync.set_agent_context_cap(agent_id, cap);
                 }
                 TrayEvent::ToggleGateway => self.sync.toggle_gateway(),
-                TrayEvent::CheckUpdates => self.sync.check_updates(),
                 TrayEvent::UpdateNow => self.sync.update_now(),
                 TrayEvent::EnsureQuotasCached => self.sync.ensure_quotas_cached(),
                 TrayEvent::RefreshQuotas => self.sync.refresh_quotas(),
@@ -486,13 +485,25 @@ impl TrayCoordinator {
         let spawn_res = std::thread::Builder::new()
             .name("zenpie-quit".into())
             .spawn(move || {
+                let restarting_for_ota = zenpie_desktop::updater::is_ota_apply_in_progress();
                 let pending_ota = scope != QuitScope::UiOnly
                     && zenpie_desktop::updater::has_pending_update(
                         &dirs.data,
                         env!("CARGO_PKG_VERSION"),
                     );
 
-                if pending_ota || matches!(scope, QuitScope::All) {
+                if restarting_for_ota {
+                    // Cancel any tray-side `relaunch = false` background helper via `UiOnly`
+                    // while still draining any lingering local daemon before exiting into the
+                    // single armed `--relaunch` helper.
+                    sync.shutdown_for_quit(QuitScope::UiOnly, Duration::from_secs(4));
+                    let daemon_bin = zenpie_desktop::daemonctl::DaemonCtl::current_binary();
+                    zenpie_desktop::updater::drain_local_daemon_blocking(
+                        &dirs.runtime,
+                        daemon_bin.as_deref(),
+                        Duration::from_secs(4),
+                    );
+                } else if pending_ota || matches!(scope, QuitScope::All) {
                     sync.shutdown_for_quit(QuitScope::All, Duration::from_secs(6));
                     let daemon_bin = zenpie_desktop::daemonctl::DaemonCtl::current_binary();
                     zenpie_desktop::updater::drain_local_daemon_blocking(

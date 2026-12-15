@@ -64,10 +64,23 @@ impl LogsWorkspaceState {
     }
     fn sync_from_live(
         &mut self,
+        live_files: &[LogFileInfo],
         live_selected: Option<&str>,
         live_content: &str,
         live_loading: bool,
     ) {
+        if self.pending_tail_file.is_none() {
+            let selected_missing = self
+                .selected_log_file
+                .as_deref()
+                .is_some_and(|sel| !live_files.iter().any(|f| f.name == sel));
+            if selected_missing || (self.selected_log_file.is_some() && live_selected.is_none()) {
+                self.selected_log_file = None;
+                self.log_tail_content.clear();
+                self.log_tail_loading = false;
+                self.copied_tail = false;
+            }
+        }
         if self.selected_log_file.is_none()
             && let Some(sel) = live_selected
         {
@@ -95,6 +108,7 @@ impl LogsWorkspaceState {
 enum LogsAction {
     OpenLogsDir,
     ClearCache,
+    ClearLogs,
     LoadLogFiles,
     LoadLogTail(String),
     CopyTail,
@@ -199,6 +213,15 @@ fn render_logs_storage_card(
                             .tabular_nums(true);
                         }
                         if ui
+                            .button("清理日志")
+                            .icon(IconName::Trash)
+                            .tooltip("清空实时日志缓冲并清理 logs/ 下的历史日志文件")
+                            .outline()
+                            .clicked()
+                        {
+                            actions.push(LogsAction::ClearLogs);
+                        }
+                        if ui
                             .button("清理缓存")
                             .icon(IconName::Trash)
                             .tooltip("仅删除 cache/ 可重建临时文件，不影响配置、密钥与技能库")
@@ -284,6 +307,7 @@ impl ShellView {
 
         let mut state = ui.local("logs-workspace-state", LogsWorkspaceState::default);
         state.sync_from_live(
+            &live.log_files,
             live.selected_log_file.as_deref(),
             &live.log_tail_content,
             live.log_tail_loading,
@@ -391,6 +415,16 @@ impl ShellView {
         });
 
         let copied_content = state.log_tail_content.clone();
+        if actions
+            .iter()
+            .any(|act| matches!(act, LogsAction::ClearLogs))
+        {
+            state.selected_log_file = None;
+            state.pending_tail_file = None;
+            state.log_tail_content.clear();
+            state.log_tail_loading = false;
+            state.copied_tail = false;
+        }
         ui.local_mut(
             "logs-workspace-state",
             LogsWorkspaceState::default,
@@ -408,6 +442,9 @@ impl ShellView {
                     }
                     LogsAction::ClearCache => {
                         let _ = live.tx.send(Command::ClearCache);
+                    }
+                    LogsAction::ClearLogs => {
+                        let _ = live.tx.send(Command::ClearLogs);
                     }
                     LogsAction::LoadLogFiles => {
                         let _ = live.tx.send(Command::LoadLogFiles);
@@ -871,8 +908,22 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn sync_from_live_preserves_selected_file_and_loading_until_target_arrives() {
+        let files = vec![
+            zenpie_api::LogFileInfo {
+                name: "first.log".into(),
+                path: "first.log".into(),
+                size_bytes: 10,
+                modified_at: 1,
+            },
+            zenpie_api::LogFileInfo {
+                name: "second.log".into(),
+                path: "second.log".into(),
+                size_bytes: 20,
+                modified_at: 2,
+            },
+        ];
         let mut st = LogsWorkspaceState::default();
-        st.sync_from_live(Some("first.log"), "line1\n", false);
+        st.sync_from_live(&files, Some("first.log"), "line1\n", false);
         assert_eq!(st.selected_log_file.as_deref(), Some("first.log"));
         assert!(!st.log_tail_loading);
 
@@ -883,15 +934,97 @@ mod tests {
         st.log_tail_content.clear();
 
         // Sync while load is in-flight must NOT clobber local selection or loading spinner
-        st.sync_from_live(Some("first.log"), "line1\n", true);
+        st.sync_from_live(&files, Some("first.log"), "line1\n", true);
         assert_eq!(st.selected_log_file.as_deref(), Some("second.log"));
         assert!(st.log_tail_loading);
 
         // Once backend delivers the new file tail, content updates and spinner clears
-        st.sync_from_live(Some("second.log"), "new tail\n", false);
+        st.sync_from_live(&files, Some("second.log"), "new tail\n", false);
         assert_eq!(st.selected_log_file.as_deref(), Some("second.log"));
         assert_eq!(st.log_tail_content, "new tail\n");
         assert!(!st.log_tail_loading);
         assert!(st.pending_tail_file.is_none());
+
+        // Clearing logs empties live selection/files and must reset stale local selection/tail
+        st.sync_from_live(&[], None, "", false);
+        assert!(st.selected_log_file.is_none());
+        assert!(st.log_tail_content.is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn logs_page_clear_logs_button_emits_clear_command() {
+        use cpui::{Context, Offscreen, Theme};
+        use zenpie_api::{LogEntry, LogFileInfo};
+
+        use crate::session::Command;
+        use crate::shell::PageId;
+        use crate::tokens::ThemeMode;
+        use crate::ui::ShellView;
+        use crate::ui::state::LiveMatrix;
+
+        let now_secs = zenpie_x::now_unix_secs();
+        let (mut live, mut rx) = LiveMatrix::new_for_test();
+        live.sse_connected = true;
+        live.storage = Some(StorageStats {
+            home_dir: "~/.zenpie".into(),
+            source_bytes: 1024,
+            cache_bytes: 2048,
+            logs_bytes: 4096,
+            state_bytes: 512,
+        });
+        live.logs = vec![LogEntry {
+            ts: now_secs,
+            plugin: "gateway".into(),
+            level: "info".into(),
+            target: "server".into(),
+            message: "ready".into(),
+        }];
+        live.log_files = vec![LogFileInfo {
+            name: "zenpie-2026-12-15.jsonl".into(),
+            path: "~/.zenpie/logs/zenpie-2026-12-15.jsonl".into(),
+            size_bytes: 4096,
+            modified_at: now_secs,
+        }];
+        live.selected_log_file = Some("zenpie-2026-12-15.jsonl".into());
+        live.log_tail_content =
+            r#"{"ts":1700000000,"level":"info","plugin":"gateway","message":"ready"}"#.into();
+
+        let mut shell = ShellView::new(PageId::Logs, ThemeMode::Light, false);
+        shell.live = Some(live);
+
+        let mut target = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::light());
+        ctx.frame(&mut target, &mut shell);
+        ctx.frame(&mut target, &mut shell);
+        while rx.try_recv().is_ok() {}
+
+        let clear_bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("清理日志"))
+            .and_then(|(_, n)| n.bounds())
+            .expect("清理日志 button must be rendered on PageId::Logs");
+        let cx = ((clear_bounds.x0 + clear_bounds.x1) * 0.5) as f32;
+        let cy = ((clear_bounds.y0 + clear_bounds.y1) * 0.5) as f32;
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut target, &mut shell);
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut target, &mut shell);
+
+        let mut saw_clear = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, Command::ClearLogs) {
+                saw_clear = true;
+            }
+        }
+        assert!(
+            saw_clear,
+            "clicking 清理日志 must dispatch Command::ClearLogs"
+        );
     }
 }

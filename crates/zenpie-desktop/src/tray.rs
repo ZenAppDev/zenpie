@@ -46,10 +46,7 @@ pub use self::popup::{
     register_popup_platform_hooks, sample_popup_focus, strip_popup_frame_style,
     strip_popup_noactivate_ex_style,
 };
-pub use self::worker::{
-    TraySyncHandle, spawn_tray_sync_worker, spawn_tray_sync_worker_with_callbacks,
-    spawn_tray_sync_worker_with_options,
-};
+pub use self::worker::{TraySyncHandle, spawn_tray_sync_worker_with_callbacks};
 
 /// Quick menu item ID: open/focus the main ZenPie window.
 pub const MENU_ID_OPEN: &str = "zenpie.tray.open";
@@ -157,10 +154,6 @@ impl QuitScope {
 /// High-level events emitted by the system tray icon, quick menu, or mini popover.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrayEvent {
-    /// Toggle the `440px` frosted mini popover anchored near the tray icon (left-click).
-    TogglePopover(Option<TrayAnchor>),
-    /// Toggle the `248px` CPUI-rendered frosted quick menu anchored near the tray icon (right-click).
-    ToggleQuickMenu(Option<TrayAnchor>),
     /// Open and focus the main ZenPie window (optionally targeting a page).
     OpenMainWindow(Option<PageId>),
     /// Open and focus the main ZenPie window on `PageId::Agents` and expand the specified tool.
@@ -176,8 +169,6 @@ pub enum TrayEvent {
     },
     /// Pause or resume the local `zenpie` service.
     ToggleGateway,
-    /// Trigger an immediate update check (respecting network proxy config).
-    CheckUpdates,
     /// Directly check, download, verify, and apply/relaunch an available desktop update (or apply
     /// safe ADR-0013 plugin updates when the desktop binary is already up to date).
     UpdateNow,
@@ -767,17 +758,8 @@ impl TrayMenuModel {
     }
 }
 
-fn strip_leading_v(ver: &str) -> &str {
+pub(crate) fn strip_leading_v(ver: &str) -> &str {
     ver.trim().trim_start_matches('v')
-}
-
-/// Extract `:port` suffix from a gateway listen address (defaults to `:3625`).
-pub fn format_port_label(addr: &str) -> String {
-    addr.trim()
-        .rsplit_once(':')
-        .filter(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()))
-        .map(|(_, port)| format!(":{port}"))
-        .unwrap_or_else(|| format!(":{}", zenpie_api::DEFAULT_INFERENCE_PORT))
 }
 
 /// Normalize gateway listen address into a copyable `http://...` URL.
@@ -907,27 +889,6 @@ pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
 /// unified integer formatter in `ui::usage::format_token_count` for clean boundary carry.
 pub fn format_compact_tokens(tokens: u64) -> String {
     crate::ui::format_token_count(tokens)
-}
-
-/// Format uptime duration in plain everyday Chinese.
-pub fn format_uptime_cn(secs: u64) -> String {
-    if secs < 60 {
-        format!("{secs} 秒")
-    } else if secs < 3600 {
-        format!("{} 分钟", secs / 60)
-    } else if secs < 86_400 {
-        let h = secs / 3600;
-        let m = (secs % 3600) / 60;
-        if m == 0 {
-            format!("{h} 小时")
-        } else {
-            format!("{h} 小时 {m} 分")
-        }
-    } else {
-        let d = secs / 86_400;
-        let h = (secs % 86_400) / 3600;
-        format!("{d} 天 {h} 小时")
-    }
 }
 
 /// Aggregate today's request count, total tokens, and average inference latency from traces.

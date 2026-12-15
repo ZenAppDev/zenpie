@@ -817,19 +817,24 @@ pub(super) async fn mcp(
                 );
                 return final_resp.into_axum();
             }
-            other => {
-                let (st, code, pid, msg, err_resp) = match other {
-                    OnRequestOutcome::FailClosed { plugin_id, message } => {
-                        let r = fail_closed_response(&plugin_id, &message);
-                        (502, "middleware_failed", plugin_id, message, r)
-                    }
-                    OnRequestOutcome::ScopeViolation { plugin_id, message } => {
-                        let r = scope_violation_response(&plugin_id, &message);
-                        (403, "scope_violation", plugin_id, message, r)
-                    }
-                    _ => unreachable!(),
-                };
-                emit_failed(st, code, "middleware.on_request", Some((&pid, &msg)));
+            OnRequestOutcome::FailClosed { plugin_id, message } => {
+                let err_resp = fail_closed_response(&plugin_id, &message);
+                emit_failed(
+                    err_resp.status.as_u16(),
+                    "middleware_failed",
+                    "middleware.on_request",
+                    Some((&plugin_id, &message)),
+                );
+                return attach_pipeline_request_id(err_resp, &fed.request_id).into_axum();
+            }
+            OnRequestOutcome::ScopeViolation { plugin_id, message } => {
+                let err_resp = scope_violation_response(&plugin_id, &message);
+                emit_failed(
+                    err_resp.status.as_u16(),
+                    "scope_violation",
+                    "middleware.on_request",
+                    Some((&plugin_id, &message)),
+                );
                 return attach_pipeline_request_id(err_resp, &fed.request_id).into_axum();
             }
         }

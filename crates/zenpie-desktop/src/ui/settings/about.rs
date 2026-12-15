@@ -681,7 +681,18 @@ impl ShellView {
                             }
                         }
                         UpdateState::Ready(_) => {
-                            if ui.button("立即重启更新").primary().clicked() {
+                            let restarting = self.ota_restarting
+                                || crate::updater::is_ota_apply_in_progress();
+                            if ui
+                                .button(if restarting {
+                                    "正在重启更新…"
+                                } else {
+                                    "立即重启更新"
+                                })
+                                .primary()
+                                .disabled(restarting)
+                                .clicked()
+                            {
                                 restart_apply = true;
                             }
                         }
@@ -752,7 +763,7 @@ impl ShellView {
                         &p,
                         pref_tile_bg,
                         "自动更新常规插件",
-                        "自动升级未锁定且无新增权限的插件，新增权限仍需手动确认",
+                        "每 15 分钟自动检查插件更新，自动升级未锁定且无新增权限的插件，新增权限仍需手动确认",
                         &mut prefs.auto_update_plugins,
                     ) {
                         prefs_changed = true;
@@ -774,6 +785,7 @@ impl ShellView {
             live.message = Some("正在下载并校验更新包…".into());
         }
         if restart_apply && let Some(live) = &mut self.live {
+            self.ota_restarting = true;
             let _ = live.tx.send(Command::OtaRestartAndApply);
             live.message = Some("正在重启并完成更新…".into());
         }

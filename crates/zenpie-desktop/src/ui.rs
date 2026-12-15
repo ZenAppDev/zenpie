@@ -50,6 +50,9 @@ use state::{FontDownloadOutcome, LiveMatrix};
 pub use state::APPLIED_NOTICE_AUTO_DISMISS;
 /// Duration after which floating Shell toast notifications auto-dismiss.
 pub use state::TOAST_AUTO_DISMISS;
+pub(crate) use state::usage_state::{
+    clean_mcp_tool_name, is_mcp_noise_inflight, is_mcp_noise_request_trace, strip_mcp_tool_prefix,
+};
 pub use state::{
     DiffKind, DiffLine, compact_host_port, format_bytes, format_synced_ago,
     pipeline_status_to_config, unified_diff_lines,
@@ -124,6 +127,9 @@ pub struct ShellView {
     external_skills_loading: bool,
     ota_hint: Option<String>,
     ota_hint_deadline: Option<Instant>,
+    ota_restarting: bool,
+    #[cfg(test)]
+    pub(crate) ota_pill_rect: Option<cpui::Rect>,
     pending_toasts: Vec<(String, bool)>,
     toast_last_text: Option<String>,
     palette_open: bool,
@@ -227,6 +233,9 @@ impl ShellView {
             external_skills_loading: false,
             ota_hint: None,
             ota_hint_deadline: None,
+            ota_restarting: false,
+            #[cfg(test)]
+            ota_pill_rect: None,
             pending_toasts: Vec::new(),
             toast_last_text: None,
             palette_open: false,
@@ -393,6 +402,9 @@ impl ShellView {
             self.attach_waker(ui.waker());
         }
         self.poll_updates();
+        if self.pending_quit {
+            ui.waker().wake();
+        }
         if !self.fonts_initialized {
             self.load_cached_fonts_once(ui.waker());
         }

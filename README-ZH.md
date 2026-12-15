@@ -67,7 +67,7 @@ zenpie key rotate <key-id>
 
 ### 共用模型供应商、轮换密钥，并用一套接口服务所有工具
 
-- **按品牌分组、多密钥池、浏览器登录与本机凭据导入。** 供应商按品牌归类，支持单独启停开关与指定优先上游协议。同一供应商可添加多把密钥按轮询或优先级调度，触发限流自动冷却；同时支持浏览器 OAuth 2.1 PKCE 登录（本机回环自动回调）与经用户路径确认的本机凭据只读导入（[ADR-0027](docs/adr/0027-Keep-provider-local-credential-imports-ins.md)）。模型能力目录由 `tools-model-catalog` 插件按需补全，订阅额度与按量余额在「模型供应商 → 密钥与接入」与「用量与额度」均可查看。
+- **按品牌分组、多密钥池、浏览器登录与本机凭据导入。** 供应商按品牌归类，支持单独启停开关与指定优先上游协议。同一供应商可添加多把密钥按轮询或优先级调度，触发限流自动冷却；同时支持浏览器 OAuth 2.1 PKCE 登录（本机回环自动回调）与经用户路径确认的本机凭据只读导入（[ADR-0027](docs/adr/0027-Keep-provider-local-credential-imports-ins.md)）。模型能力目录由 `tools-model-catalog` 插件按需补全，订阅额度与按量余额统一在「用量与额度」与系统托盘浮窗中查看。
 - **一套统一接口对接各款工具。** 宿主提供 OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）、Gemini（`/v1beta/models/...`）以及同格式透传基线接口（`/v1/embeddings`、`/v1/rerank`、`/v1/images/generations`、`/v1/videos`），协议与供应商插件还可动态注册更多端点。入站格式与上游一致时，宿主原样转发字节不做改写；智能选路、备用路线与跨格式互转交给 `router` 和 `protocol` 插件（[ADR-0023](docs/adr/0023-Pluginize-gateway-routing-and-protocol-codecs-wi.md)、[ADR-0024](docs/adr/0024-Pluginize-gateway-catalog-telemetry-mcp-and-sync-planning.md)），未安装这两个插件时 `{provider}/{model}` 直连照常可用。在「服务与密钥 → 快速接入代码」一页即可查看统一端点、调用示例、4×4 协议兼容矩阵与兼容策略。
 
 ### 按工具分配 MCPs、技能库与全局规则

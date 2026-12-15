@@ -337,9 +337,9 @@ pub(super) async fn dispatch_command(
             };
             if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
                 if rt.active_workspace.is_local() {
-                    if let Some(message) =
-                        crate::hub::run(*request, &rt.admin, &rt.host, reply).await
-                    {
+                    let res = crate::hub::run(*request, &rt.admin, &rt.host, reply).await;
+                    rt.wake_ui();
+                    if let Some(message) = res {
                         if let Ok(update) =
                             snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
                         {
@@ -375,6 +375,7 @@ pub(super) async fn dispatch_command(
                             let msg = format!("{} 已加入远程服务器技能库", install_req.id);
                             let _ =
                                 reply.send((true, Ok(crate::hub::Response::Added(msg.clone()))));
+                            rt.wake_ui();
                             if let Ok(update) =
                                 snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
                             {
@@ -385,6 +386,7 @@ pub(super) async fn dispatch_command(
                         Err(e) => {
                             let err_msg = e.to_string();
                             let _ = reply.send((true, Err(err_msg.clone())));
+                            rt.wake_ui();
                             let _ = tx.send(Update::Error(err_msg));
                         }
                     }
@@ -397,9 +399,12 @@ pub(super) async fn dispatch_command(
                 let matrix = rt.matrix.clone();
                 let autosync_ctx = rt.make_auto_resync_ctx(tx);
                 let quota_stamp = Arc::clone(&rt.last_quota_fetch);
+                let wake_slot = rt.wake_slot.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
-                    if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
+                    let res = crate::hub::run(*request, &admin, &host, reply).await;
+                    super::notify_wake_slot(&wake_slot);
+                    if let Some(message) = res {
                         if is_mut {
                             if let Ok(update) =
                                 snapshot(&admin, active_host.as_deref(), &matrix).await
@@ -504,6 +509,7 @@ pub(super) async fn dispatch_command(
                     .flatten()
             });
             let _ = reply.send(content);
+            rt.wake_ui();
         }
         Command::DeleteRemoteSkill { id } => {
             if rt.active_workspace.is_local() {
@@ -915,6 +921,7 @@ pub(super) async fn dispatch_command(
                     .map(PluginDrawerResponse::Sources)
                     .map_err(|e| e.to_string());
                 let _ = reply.send(out);
+                rt.wake_ui();
             }
             PluginDrawerRequest::AddSource {
                 id,
@@ -938,6 +945,7 @@ pub(super) async fn dispatch_command(
                     Err(e) => Err(e.to_string()),
                 };
                 let _ = reply.send(out);
+                rt.wake_ui();
             }
             PluginDrawerRequest::RemoveSource { id } => {
                 let out = match rt.plugins.remove_source(&id).await {
@@ -953,6 +961,7 @@ pub(super) async fn dispatch_command(
                     Err(e) => Err(e.to_string()),
                 };
                 let _ = reply.send(out);
+                rt.wake_ui();
             }
             PluginDrawerRequest::PreviewInstallRepo { repository } => {
                 let out = match rt.plugins.preview_install_repo(&repository).await {
@@ -963,6 +972,7 @@ pub(super) async fn dispatch_command(
                     Err(e) => Err(e.to_string()),
                 };
                 let _ = reply.send(out);
+                rt.wake_ui();
             }
             PluginDrawerRequest::LoadDetail {
                 id,
@@ -970,6 +980,7 @@ pub(super) async fn dispatch_command(
                 module,
             } => {
                 let plugins = rt.plugins.clone();
+                let wake_slot = rt.wake_slot.clone();
                 tokio::spawn(async move {
                     let out = match tokio::time::timeout(
                         Duration::from_secs(15),
@@ -983,6 +994,7 @@ pub(super) async fn dispatch_command(
                         Err(_) => Err("读取插件配置超时，请点击右上角刷新重试".into()),
                     };
                     let _ = reply.send(out);
+                    super::notify_wake_slot(&wake_slot);
                 });
             }
             PluginDrawerRequest::SaveDetail {
@@ -999,6 +1011,7 @@ pub(super) async fn dispatch_command(
                 {
                     Ok(detail) => {
                         let _ = reply.send(Ok(PluginDrawerResponse::Detail(detail)));
+                        rt.wake_ui();
                         let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
                         if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
                         {
@@ -1017,6 +1030,7 @@ pub(super) async fn dispatch_command(
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e.to_string()));
+                        rt.wake_ui();
                     }
                 }
             }

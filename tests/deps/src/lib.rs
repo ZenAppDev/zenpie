@@ -146,10 +146,6 @@ pub struct Violation {
     pub detail: String,
 }
 
-fn name_of(pkg_name: &str) -> &str {
-    pkg_name
-}
-
 /// 一条依赖边是否真的被激活。
 ///
 /// `cargo metadata` 的 resolve 图会把**弱依赖特性**（`feat = ["dep?/feat"]`）指向的可选依赖也列成边，
@@ -245,7 +241,7 @@ pub fn check_banned_crates_for(metadata: &Metadata, os: Option<&str>) -> Vec<Vio
         if exempt {
             continue;
         }
-        if BANNED_FFI_CRATES.contains(&name_of(&pkg.name)) {
+        if BANNED_FFI_CRATES.contains(&pkg.name.as_str()) {
             out.push(Violation {
                 rule: "banned-crate",
                 detail: format!(
@@ -295,35 +291,13 @@ pub fn check_cc_consumers_for(metadata: &Metadata, os: Option<&str>) -> Vec<Viol
     if metadata.resolve.is_none() {
         return Vec::new();
     }
-    let by_id: BTreeMap<&PackageId, &Package> =
-        metadata.packages.iter().map(|p| (&p.id, p)).collect();
-
-    // 只看真正被激活的边：哪些包直接拉到了构建工具。
-    let mut consumers: BTreeSet<String> = BTreeSet::new();
-    for (id, children) in active_graph(metadata) {
-        let Some(pkg) = by_id.get(id) else {
-            continue;
-        };
-        if BUILD_TOOL_CRATES.contains(&pkg.name.as_str()) {
-            continue;
-        }
-        let pulls_build_tool = children.iter().any(|child| {
-            by_id
-                .get(child)
-                .is_some_and(|dep_pkg| BUILD_TOOL_CRATES.contains(&dep_pkg.name.as_str()))
-        });
-        if pulls_build_tool {
-            consumers.insert(pkg.name.to_string());
-        }
-    }
-
     let audited: BTreeSet<&str> = AUDITED_CC_CONSUMERS
         .iter()
         .filter(|a| os.is_none_or(|os| a.os.contains(&os)))
         .map(|a| a.name)
         .collect();
-    consumers
-        .into_iter()
+    cc_consumers(metadata)
+        .into_keys()
         .filter(|name| !audited.contains(name.as_str()))
         .map(|name| Violation {
             rule: "unaudited-cc-consumer",
@@ -463,7 +437,7 @@ pub fn check_gateway_zero_c(metadata: &Metadata) -> Vec<Violation> {
                     out.push(Violation {
                         rule: "gateway-zero-c",
                         detail: format!(
-                            "网关根 {root} 可达 {}，违反 ADR-0012 零 C 分层边界",
+                            "网关根 {root} 可达 {}，违反 ADR-0021 零 C 分层边界",
                             pkg.name
                         ),
                     });

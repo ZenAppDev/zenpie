@@ -39,7 +39,10 @@ fn has_non_empty_host_array(val: Option<&Value>) -> bool {
     })
 }
 
-pub(super) fn observer_has_network_destination(caps: &Value, has_allow_hosts_field: bool) -> bool {
+pub(in crate::ui) fn observer_has_network_destination(
+    caps: &Value,
+    has_allow_hosts_field: bool,
+) -> bool {
     if has_allow_hosts_field {
         return true;
     }
@@ -52,7 +55,7 @@ pub(super) fn observer_has_network_destination(caps: &Value, has_allow_hosts_fie
         || caps.get("allow_local_http").and_then(Value::as_bool) == Some(true)
 }
 
-pub(super) fn resolve_observer_display_name<'a>(
+pub(in crate::ui) fn resolve_observer_display_name<'a>(
     live: &'a LiveMatrix,
     plugin_id: &'a str,
 ) -> &'a str {

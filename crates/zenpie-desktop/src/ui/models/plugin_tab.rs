@@ -6,7 +6,6 @@
 //! - Quiet component metadata & marketplace jump footer
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -33,8 +32,6 @@ use crate::ui::motion::mount_gated_shimmer;
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use crate::ui::plugins::decl_merge::parse_and_normalize_hosts_text;
 use crate::ui::state::LiveMatrix;
-
-pub(super) const SETTINGS_CONTENT_MAX_W: f32 = 880.0;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct PluginTabSnapshot {
@@ -166,7 +163,7 @@ impl ProviderPluginTabState {
 
     fn ensure_detail_loaded(
         &mut self,
-        ui: &mut Ui<'_>,
+        _ui: &mut Ui<'_>,
         tx: &UnboundedSender<Command>,
         snap: &PluginTabSnapshot,
     ) {
@@ -226,9 +223,7 @@ impl ProviderPluginTabState {
                         Err(e) => self.error = Some(e),
                     }
                 }
-                Err(oneshot::error::TryRecvError::Empty) => {
-                    ui.request_repaint_after(Duration::from_millis(60));
-                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
                 Err(oneshot::error::TryRecvError::Closed) => {
                     self.pending_load = None;
                 }
@@ -259,9 +254,7 @@ impl ProviderPluginTabState {
                         Err(e) => self.error = Some(e),
                     }
                 }
-                Err(oneshot::error::TryRecvError::Empty) => {
-                    ui.request_repaint_after(Duration::from_millis(60));
-                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
                 Err(oneshot::error::TryRecvError::Closed) => {
                     self.pending_save = None;
                 }
@@ -390,264 +383,249 @@ impl ProviderPluginTabState {
         let chip_bg = card_chip_bg(p);
 
         scroll_column(ui).px(24.0).py(20.0).children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(SETTINGS_CONTENT_MAX_W)
-                .gap(16.0)
-                .children(|ui| {
-                    if let Some(err) = &self.error {
-                        sheet_error_box(ui, p, err);
-                    }
-                    if let Some(ok) = &self.notice {
-                        sheet_ok_box(ui, p, ok);
-                    }
-                    if let Some(ui_err) = &snap.ui_error {
-                        sheet_error_box(ui, p, ui_err);
-                    }
+            ui.column().w_fill().gap(16.0).children(|ui| {
+                if let Some(err) = &self.error {
+                    sheet_error_box(ui, p, err);
+                }
+                if let Some(ok) = &self.notice {
+                    sheet_ok_box(ui, p, ok);
+                }
+                if let Some(ui_err) = &snap.ui_error {
+                    sheet_error_box(ui, p, ui_err);
+                }
 
-                    // 1. Calm Diagnostic Status Strip
-                    soft_card(ui, p).px(20.0).py(16.0).gap(12.0).children(|ui| {
-                        if snap.ui_loading && status_view.is_none() {
-                            mount_gated_shimmer(ui, p, "正在读取组件诊断信息…", true, true);
-                        } else {
-                            let (st, headline, meta_parts, notices) = if let Some(sv) = status_view
-                            {
-                                let st = tone_to_status(sv.tone);
-                                let raw_summary = sv
-                                    .summary
-                                    .as_deref()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .map(crate::ui::protocol::normalize_status_summary)
-                                    .unwrap_or_else(|| "连通性正常".into());
-                                // Strip redundant `· 支持 ...` clause already shown in the shared header.
-                                let headline = raw_summary
-                                    .split(" · ")
-                                    .filter(|part| !part.trim_start().starts_with("支持 "))
-                                    .collect::<Vec<_>>()
-                                    .join(" · ");
-                                let headline = if headline.is_empty() {
-                                    raw_summary
-                                } else {
-                                    headline
-                                };
-                                let mut parts: Vec<String> = Vec::new();
-                                for item in &sv.items {
-                                    let norm_lbl = crate::ui::protocol::normalize_status_item_label(
-                                        &item.label,
-                                    );
-                                    // Skip protocol list (in shared header) and internal keypool identifier.
-                                    if norm_lbl == "支持协议" || norm_lbl == "密钥标识" {
-                                        continue;
-                                    }
-                                    let norm_val = crate::ui::protocol::normalize_status_item_value(
-                                        &item.label,
-                                        &item.value,
-                                    );
-                                    if !norm_val.trim().is_empty() {
-                                        parts.push(format!("{norm_lbl} {norm_val}"));
-                                    }
-                                }
-                                (st, headline, parts, sv.notices.as_slice())
+                // 1. Calm Diagnostic Status Strip
+                soft_card(ui, p).px(20.0).py(16.0).gap(12.0).children(|ui| {
+                    if snap.ui_loading && status_view.is_none() {
+                        mount_gated_shimmer(ui, p, "正在读取组件诊断信息…", true, true);
+                    } else {
+                        let (st, headline, meta_parts, notices) = if let Some(sv) = status_view {
+                            let st = tone_to_status(sv.tone);
+                            let raw_summary = sv
+                                .summary
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(crate::ui::protocol::normalize_status_summary)
+                                .unwrap_or_else(|| "连通性正常".into());
+                            // Strip redundant `· 支持 ...` clause already shown in the shared header.
+                            let headline = raw_summary
+                                .split(" · ")
+                                .filter(|part| !part.trim_start().starts_with("支持 "))
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            let headline = if headline.is_empty() {
+                                raw_summary
                             } else {
-                                (Status::Ok, "连通性正常".into(), Vec::new(), &[][..])
+                                headline
                             };
+                            let mut parts: Vec<String> = Vec::new();
+                            for item in &sv.items {
+                                let norm_lbl =
+                                    crate::ui::protocol::normalize_status_item_label(&item.label);
+                                // Skip protocol list (in shared header) and internal keypool identifier.
+                                if norm_lbl == "支持协议" || norm_lbl == "密钥标识" {
+                                    continue;
+                                }
+                                let norm_val = crate::ui::protocol::normalize_status_item_value(
+                                    &item.label,
+                                    &item.value,
+                                );
+                                if !norm_val.trim().is_empty() {
+                                    parts.push(format!("{norm_lbl} {norm_val}"));
+                                }
+                            }
+                            (st, headline, parts, sv.notices.as_slice())
+                        } else {
+                            (Status::Ok, "连通性正常".into(), Vec::new(), &[][..])
+                        };
 
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(12.0)
-                                .children(|ui| {
-                                    ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
-                                        if st == Status::Ok {
-                                            ui.row()
-                                                .size(22.0, 22.0)
-                                                .rounded_full()
-                                                .bg(c(p.ok))
-                                                .center()
-                                                .children(|ui| {
-                                                    ui.icon(IconName::Check)
-                                                        .size(12.0)
-                                                        .text_color(c(p.on_primary));
-                                                });
-                                        } else {
-                                            ui.row()
-                                                .size(22.0, 22.0)
-                                                .rounded_full()
-                                                .bg(c(status_soft_bg(p, st)))
-                                                .center()
-                                                .children(|ui| {
-                                                    dot(ui, p, st);
-                                                });
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(12.0)
+                            .children(|ui| {
+                                ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
+                                    if st == Status::Ok {
+                                        ui.row()
+                                            .size(22.0, 22.0)
+                                            .rounded_full()
+                                            .bg(c(p.ok))
+                                            .center()
+                                            .children(|ui| {
+                                                ui.icon(IconName::Check)
+                                                    .size(12.0)
+                                                    .text_color(c(p.on_primary));
+                                            });
+                                    } else {
+                                        ui.row()
+                                            .size(22.0, 22.0)
+                                            .rounded_full()
+                                            .bg(c(status_soft_bg(p, st)))
+                                            .center()
+                                            .children(|ui| {
+                                                dot(ui, p, st);
+                                            });
+                                    }
+                                    ui.column().min_w(0.0).gap(2.0).children(|ui| {
+                                        label(ui, type_scale::BODY, p.text_primary, &headline)
+                                            .font_weight(weight(600));
+                                        if !meta_parts.is_empty() {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                p.text_secondary,
+                                                meta_parts.join(" · "),
+                                            );
                                         }
-                                        ui.column().min_w(0.0).gap(2.0).children(|ui| {
-                                            label(ui, type_scale::BODY, p.text_primary, &headline)
-                                                .font_weight(weight(600));
-                                            if !meta_parts.is_empty() {
-                                                label(
-                                                    ui,
-                                                    type_scale::CAPTION,
-                                                    p.text_secondary,
-                                                    meta_parts.join(" · "),
-                                                );
-                                            }
-                                        });
                                     });
+                                });
 
-                                    ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                                        if ui.button("诊断连通性").outline().clicked() {
-                                            if let Some(act) = &test_conn_action {
-                                                if act.confirm.is_some() {
-                                                    prompt_action = Some(act.clone());
-                                                } else {
-                                                    trigger_action = Some(act.clone());
-                                                }
+                                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                                    if ui.button("诊断连通性").outline().clicked() {
+                                        if let Some(act) = &test_conn_action {
+                                            if act.confirm.is_some() {
+                                                prompt_action = Some(act.clone());
                                             } else {
-                                                self.notice = Some("正在诊断接口连通性…".into());
-                                                let _ = tx.send(Command::RefreshProviderModels {
-                                                    plugin_id: Some(snap.plugin_id.clone()),
-                                                    provider_id: Some(
-                                                        snap.active_provider_id.clone(),
-                                                    ),
-                                                    sync_routes: true,
-                                                });
+                                                trigger_action = Some(act.clone());
                                             }
-                                        }
-                                        if ui.button("同步模型").outline().clicked() {
-                                            self.notice = Some("已发起模型列表同步…".into());
+                                        } else {
+                                            self.notice = Some("正在诊断接口连通性…".into());
                                             let _ = tx.send(Command::RefreshProviderModels {
                                                 plugin_id: Some(snap.plugin_id.clone()),
                                                 provider_id: Some(snap.active_provider_id.clone()),
                                                 sync_routes: true,
                                             });
                                         }
-                                        for act in &all_actions {
-                                            let lbl = if act.label.trim().is_empty() {
-                                                act.id.as_str()
+                                    }
+                                    if ui.button("同步模型").outline().clicked() {
+                                        self.notice = Some("已发起模型列表同步…".into());
+                                        let _ = tx.send(Command::RefreshProviderModels {
+                                            plugin_id: Some(snap.plugin_id.clone()),
+                                            provider_id: Some(snap.active_provider_id.clone()),
+                                            sync_routes: true,
+                                        });
+                                    }
+                                    for act in &all_actions {
+                                        let lbl = if act.label.trim().is_empty() {
+                                            act.id.as_str()
+                                        } else {
+                                            act.label.as_str()
+                                        };
+                                        let btn = ui.button(lbl);
+                                        let resp = match act.style {
+                                            ActionStyle::Primary => btn.primary(),
+                                            ActionStyle::Danger => btn.danger(),
+                                            _ => btn.outline(),
+                                        };
+                                        if resp.clicked() {
+                                            if act.confirm.is_some() || !act.inputs.is_empty() {
+                                                prompt_action = Some(act.clone());
                                             } else {
-                                                act.label.as_str()
-                                            };
-                                            let btn = ui.button(lbl);
-                                            let resp = match act.style {
-                                                ActionStyle::Primary => btn.primary(),
-                                                ActionStyle::Danger => btn.danger(),
-                                                _ => btn.outline(),
-                                            };
-                                            if resp.clicked() {
-                                                if act.confirm.is_some() || !act.inputs.is_empty() {
-                                                    prompt_action = Some(act.clone());
-                                                } else {
-                                                    trigger_action = Some(act.clone());
-                                                }
+                                                trigger_action = Some(act.clone());
                                             }
                                         }
-                                    });
+                                    }
                                 });
+                            });
 
-                            for n in notices {
-                                ui.row()
-                                    .w_fill()
-                                    .px(12.0)
-                                    .py(8.0)
-                                    .rounded(size::COMPACT_TRACK_RADIUS)
-                                    .bg(c(p.info_soft))
-                                    .children(|ui| {
-                                        label(ui, type_scale::SUB, p.text_primary, n);
-                                    });
-                            }
-                        }
-
-                        // Inline confirmation / action input box
-                        if let Some(pending) = self.pending_action.clone() {
-                            ui.column()
+                        for n in notices {
+                            ui.row()
                                 .w_fill()
-                                .p(14.0)
-                                .gap(10.0)
-                                .rounded(size::CARD_RADIUS)
-                                .bg(c(chip_bg))
-                                .border(1.0, c(p.border_strong))
+                                .px(12.0)
+                                .py(8.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .bg(c(p.info_soft))
                                 .children(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::BODY,
-                                        p.text_primary,
-                                        pending
-                                            .confirm
-                                            .as_deref()
-                                            .map(str::to_string)
-                                            .unwrap_or_else(|| {
-                                                format!("执行操作：{}", pending.label)
-                                            }),
-                                    )
-                                    .font_weight(weight(600));
-                                    self.action_form.render(
-                                        ui,
-                                        p,
-                                        "prov-act",
-                                        &pending.inputs,
-                                        false,
-                                    );
-                                    ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                                        if ui.button("取消").ghost().clicked() {
-                                            cancel_pending = true;
-                                        }
-                                        if ui.button("确认执行").primary().clicked() {
-                                            confirm_pending = true;
-                                        }
-                                    });
+                                    label(ui, type_scale::SUB, p.text_primary, n);
                                 });
+                        }
+                    }
+
+                    // Inline confirmation / action input box
+                    if let Some(pending) = self.pending_action.clone() {
+                        ui.column()
+                            .w_fill()
+                            .p(14.0)
+                            .gap(10.0)
+                            .rounded(size::CARD_RADIUS)
+                            .bg(c(chip_bg))
+                            .border(1.0, c(p.border_strong))
+                            .children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::BODY,
+                                    p.text_primary,
+                                    pending
+                                        .confirm
+                                        .as_deref()
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| format!("执行操作：{}", pending.label)),
+                                )
+                                .font_weight(weight(600));
+                                self.action_form
+                                    .render(ui, p, "prov-act", &pending.inputs, false);
+                                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                                    if ui.button("取消").ghost().clicked() {
+                                        cancel_pending = true;
+                                    }
+                                    if ui.button("确认执行").primary().clicked() {
+                                        confirm_pending = true;
+                                    }
+                                });
+                            });
+                    }
+                });
+
+                // 2. Upstream Protocol Selector Card (multi-protocol variants only; instant-apply)
+                if let Some(act) = render_protocol_card(ui, p, snap) {
+                    tab_action = Some(act);
+                }
+
+                // 3. Connection Parameters Card (`连接参数`)
+                self.render_schema_form_card(ui, p, tx, snap);
+
+                // 4. Custom Endpoints management table (only when custom-instance provider)
+                if snap.supports_custom_instances
+                    && let Some(act) = self.render_custom_instances_section(ui, p, snap)
+                {
+                    tab_action = Some(act);
+                }
+
+                // 5. Quiet component metadata & marketplace link footer
+                let comp_meta = if snap.plugin_version.trim().is_empty() {
+                    snap.plugin_id.clone()
+                } else {
+                    format!("{} · v{}", snap.plugin_id, snap.plugin_version)
+                };
+                ui.row()
+                    .w_fill()
+                    .pt(2.0)
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(10.0)
+                    .children(|ui| {
+                        mono_text(ui, p.text_tertiary, &comp_meta);
+                        if ui
+                            .rich_text(|t| {
+                                t.link("在插件管理中查看组件详情 ↗", ())
+                                    .text_color(c(p.accent_text))
+                                    .font_weight(weight(500));
+                            })
+                            .text_size(type_scale::CAPTION.0)
+                            .line_height(type_scale::CAPTION.2)
+                            .clicked_key()
+                            .is_some()
+                        {
+                            tab_action = Some(PluginTabAction::OpenPlugins(
+                                PluginSection::Installed,
+                                PluginCategory::Provider,
+                            ));
                         }
                     });
-
-                    // 2. Upstream Protocol Selector Card (multi-protocol variants only; instant-apply)
-                    if let Some(act) = render_protocol_card(ui, p, snap) {
-                        tab_action = Some(act);
-                    }
-
-                    // 3. Connection Parameters Card (`连接参数`)
-                    self.render_schema_form_card(ui, p, tx, snap);
-
-                    // 4. Custom Endpoints management table (only when custom-instance provider)
-                    if snap.supports_custom_instances
-                        && let Some(act) = self.render_custom_instances_section(ui, p, snap)
-                    {
-                        tab_action = Some(act);
-                    }
-
-                    // 5. Quiet component metadata & marketplace link footer
-                    let comp_meta = if snap.plugin_version.trim().is_empty() {
-                        snap.plugin_id.clone()
-                    } else {
-                        format!("{} · v{}", snap.plugin_id, snap.plugin_version)
-                    };
-                    ui.row()
-                        .w_fill()
-                        .pt(2.0)
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(10.0)
-                        .children(|ui| {
-                            mono_text(ui, p.text_tertiary, &comp_meta);
-                            if ui
-                                .rich_text(|t| {
-                                    t.link("在插件管理中查看组件详情 ↗", ())
-                                        .text_color(c(p.accent_text))
-                                        .font_weight(weight(500));
-                                })
-                                .text_size(type_scale::CAPTION.0)
-                                .line_height(type_scale::CAPTION.2)
-                                .clicked_key()
-                                .is_some()
-                            {
-                                tab_action = Some(PluginTabAction::OpenPlugins(
-                                    PluginSection::Installed,
-                                    PluginCategory::Provider,
-                                ));
-                            }
-                        });
-                });
+            });
         });
 
         if let Some(act) = prompt_action {

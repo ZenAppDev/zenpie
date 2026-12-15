@@ -11,7 +11,6 @@ use serde_json::{Map, Value, json};
 use zenpie_api::ModelWebSearchCapability;
 use zenpie_core::config::WebSearchMode;
 use zenpie_host::Slot;
-use zenpie_host::bus::CallContext;
 
 pub(super) use self::execute::{EmulateDispatchError, EmulateParams, execute_emulated_web_search};
 use super::CONTROL_BUDGET;
@@ -221,7 +220,7 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
         let raw = shared
             .bus
             .invoke(
-                &CallContext::host().with_budget(CONTROL_BUDGET),
+                &shared.mcp_call_ctx(CONTROL_BUDGET),
                 Slot::Mcp,
                 "call-tool",
                 &serde_json::to_vec(&payload).unwrap_or_default(),

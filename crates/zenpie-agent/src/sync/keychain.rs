@@ -17,7 +17,7 @@ use zenpie_x::crypto::sha256_hex;
 use super::SyncError;
 
 /// 预览里的一条钥匙串变更。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeychainChange {
     /// 条目服务名（网关 API URL，Internet Password 的 server）。
     pub service: String,
@@ -32,6 +32,18 @@ pub struct KeychainChange {
     /// 免授权读取该条目的 App bundle id（macOS ACL）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_apps: Vec<String>,
+}
+
+impl fmt::Debug for KeychainChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeychainChange")
+            .field("service", &self.service)
+            .field("account", &self.account)
+            .field("env_key", &self.env_key)
+            .field("value", &self.value.as_ref().map(|_| "[REDACTED]"))
+            .field("trusted_apps", &self.trusted_apps)
+            .finish()
+    }
 }
 
 impl KeychainChange {
@@ -107,7 +119,7 @@ fn under_gateway(service: &str, gateway: Option<&str>) -> bool {
     let Some(base) = gateway.map(|g| g.trim_end_matches('/')) else {
         return false;
     };
-    !base.is_empty()
+    http_url(base)
         && service
             .strip_prefix(base)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -235,6 +247,11 @@ impl KeychainStore for MacKeychain {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("{SECURITY}: {e}"))?;
+        let action = if change.value.is_some() {
+            "写入"
+        } else {
+            "删除"
+        };
         let started = std::time::Instant::now();
         let status = loop {
             if let Some(status) = child.try_wait().map_err(|e| format!("{SECURITY}: {e}"))? {
@@ -244,7 +261,7 @@ impl KeychainStore for MacKeychain {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
-                    "写入系统钥匙串超时（{} 秒内没有完成，可能在等待钥匙串授权）",
+                    "{action}系统钥匙串超时（{} 秒内没有完成，可能在等待钥匙串授权）",
                     SECURITY_TIMEOUT.as_secs()
                 ));
             }
@@ -259,7 +276,7 @@ impl KeychainStore for MacKeychain {
             let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
         }
         Err(format!(
-            "写入系统钥匙串失败（{SECURITY} 退出码 {:?}）：{}",
+            "{action}系统钥匙串失败（{SECURITY} 退出码 {:?}）：{}",
             status.code(),
             stderr.trim()
         ))
@@ -341,6 +358,23 @@ mod tests {
             );
         }
         assert!(reconcile(vec![set(lan, "zpk")], &[], None, false).is_empty());
+        for degenerate in ["http://", "https://", "http:", ""] {
+            assert!(
+                reconcile(vec![set(lan, "zpk")], &[], Some(degenerate), false).is_empty(),
+                "退化网关地址 {degenerate:?} 不得放行写入"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_redacts_secret_value() {
+        let change = set(URL, "zpk_super_secret_token");
+        let rendered = format!("{change:?}");
+        assert!(
+            !rendered.contains("zpk_super_secret_token"),
+            "Debug 输出不得泄漏明文凭据: {rendered}"
+        );
+        assert!(rendered.contains("[REDACTED]"));
     }
 
     #[test]

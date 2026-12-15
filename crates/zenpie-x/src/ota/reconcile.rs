@@ -145,6 +145,9 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
     let Some(first) = targets.first() else {
         return;
     };
+    if crate::suffixed(first, ".zenpie-update-lock.d").is_dir() {
+        return;
+    }
     let lock_path = lock_path_for(first);
     let _guard = if lock_path.exists() {
         let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {

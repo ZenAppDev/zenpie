@@ -5,15 +5,12 @@
 //! - 通过 `ui-decl#invoke-action` 调度 `model-catalog-info`、`model-catalog-refresh` 与 `model-catalog-enrich`。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use zenpie_api::{ProviderModelItem, ProviderModelLimit};
 use zenpie_host::Slot;
-use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
-use zenpie_host::wasm::unwrap_result;
+use zenpie_host::bus::{CallContext, PluginError};
 use zenpie_x::SingleFlight;
 
 use super::reasoning::{
@@ -30,7 +27,6 @@ const ENRICH_BUDGET: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CatalogPlugin {
     pub(super) plugin_id: String,
-    pub(super) label: String,
     pub(super) source: String,
 }
 
@@ -46,44 +42,15 @@ async fn invoke_catalog_action(
             plugin_id: Some(plugin_id),
         },
     );
-    let payload = serde_json::to_vec(&json!({
-        "module": "default",
-        "call": call,
-    }))
-    .unwrap_or_default();
-
-    if let Ok(plugin) = s.loader.plugin(plugin_id).await {
-        let out = plugin
-            .call(&call_ctx, "ui-decl", "invoke-action", payload)
-            .await
-            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-        return unwrap_result(out.value.unwrap_or(Value::Null));
-    }
-
-    if s.bus
-        .active_multi(Slot::Tools)
-        .iter()
-        .any(|id| id == plugin_id)
-    {
-        let raw = s
-            .bus
-            .invoke_multi(
-                &call_ctx,
-                Slot::Tools,
-                plugin_id,
-                "ui-decl#invoke-action",
-                &payload,
-            )
-            .await
-            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-        return unwrap_result(val);
-    }
-
-    Err(PluginError::new(
-        ErrorCode::Internal,
-        format!("tools 插件 `{plugin_id}` 未加载"),
-    ))
+    crate::gateway::tools_reflect::invoke_ui_action(
+        s,
+        Slot::Tools,
+        plugin_id,
+        "default",
+        call,
+        &call_ctx,
+    )
+    .await
 }
 
 fn catalog_candidates(s: &Shared) -> Vec<String> {
@@ -100,7 +67,6 @@ pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin>
     if candidates.is_empty() {
         return None;
     }
-    let infos = s.plugin_infos();
     let probe_payload = serde_json::to_vec(&json!({
         "module": "default",
         "call": { "action": "model-catalog-info" },
@@ -139,18 +105,6 @@ pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin>
         if val.get("capability").and_then(Value::as_str) != Some("model-catalog") {
             continue;
         }
-        let manifest_name = infos
-            .iter()
-            .find(|i| i.id == plugin_id)
-            .map(|i| i.name.clone())
-            .unwrap_or_else(|| plugin_id.clone());
-        let label = val
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .unwrap_or(manifest_name);
         let source = val
             .get("source")
             .and_then(Value::as_str)
@@ -158,11 +112,7 @@ pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin>
             .filter(|t| !t.is_empty())
             .unwrap_or(plugin_id.as_str())
             .to_string();
-        return Some(CatalogPlugin {
-            plugin_id,
-            label,
-            source,
-        });
+        return Some(CatalogPlugin { plugin_id, source });
     }
     None
 }
@@ -172,17 +122,15 @@ pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin>
 /// 返回本次是否实际更新了远端目录；未安装插件时直接返回 `false`，绝不发出任何网络请求。
 pub(super) async fn refresh_catalog_if_stale(
     s: &Shared,
-    flight: &SingleFlight<()>,
+    flight: &SingleFlight<bool>,
     now: u64,
     force: bool,
 ) -> bool {
     let Some(plugin) = discover_catalog_plugin(s).await else {
         return false;
     };
-    let refreshed_flag = Arc::new(AtomicBool::new(false));
-    let flag_clone = Arc::clone(&refreshed_flag);
     let pid_for_task = plugin.plugin_id.clone();
-    let _ = flight
+    flight
         .run_str("model_catalog_refresh", async move {
             let val = invoke_catalog_action(
                 s,
@@ -196,14 +144,10 @@ pub(super) async fn refresh_catalog_if_stale(
             )
             .await
             .map_err(|e| e.message)?;
-            if val
+            Ok(val
                 .get("refreshed")
                 .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                flag_clone.store(true, Ordering::Relaxed);
-            }
-            Ok(())
+                .unwrap_or(false))
         })
         .await
         .inspect_err(|err| {
@@ -213,8 +157,8 @@ pub(super) async fn refresh_catalog_if_stale(
                 error = %err,
                 "model-catalog refresh skipped/failed"
             );
-        });
-    refreshed_flag.load(Ordering::Relaxed)
+        })
+        .unwrap_or(false)
 }
 
 /// 一次待富化的供应商模型批量请求项。
@@ -390,7 +334,11 @@ pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>])
                 res.get("plugin_id").and_then(Value::as_str) == Some(req.plugin_id)
                     && res.get("provider_id").and_then(Value::as_str) == Some(req.provider_id)
             })
-            .or_else(|| results.get(idx));
+            .or_else(|| {
+                results.get(idx).filter(|res| {
+                    res.get("plugin_id").is_none() && res.get("provider_id").is_none()
+                })
+            });
         let Some(models_arr) = matched
             .and_then(|res| res.get("models"))
             .and_then(Value::as_array)

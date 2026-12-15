@@ -12,7 +12,7 @@ created: 2026-12-10
 
 ## 结论
 
-全仓只剩一个二进制 `zenpie`。`zenpied` 和 `zenpie-desktop` 两个可执行文件已经删掉，不保留兼容垫片，版本从 `0.0.1` 重新起步（独立的 `1.x` 契约 crate 不变）。本地套接字和命名管道的默认端点名统一为 `zenpie`，桌面端和 CLI 在排空旧版后台服务时兼容探测历史端点 `zenpied`，见 [`crates/zenpie-x/src/ipc.rs`](../../crates/zenpie-x/src/ipc.rs)。
+全仓只剩一个二进制 `zenpie`。`zenpied` 和 `zenpie-desktop` 两个可执行文件已经删掉，不保留兼容垫片，版本从 `0.0.1` 重新起步（工作区 crate 版本与 ABI 代数解耦规则见 [ADR-0011](0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。本地套接字和命名管道的默认端点名统一为 `zenpie`，桌面端和 CLI 在排空旧版后台服务时兼容探测历史端点 `zenpied`，见 [`crates/zenpie-x/src/ipc.rs`](../../crates/zenpie-x/src/ipc.rs)。
 
 1. **三个 crate 分层**：`crates/zenpie-gateway`（纯库，不编译 C 代码，在 `CORE_ZERO_C_ROOTS` 里）、`crates/zenpie-desktop`（纯库，`#![forbid(unsafe_code)]`）和 `crates/zenpie`（唯一的 `[[bin]] name = "zenpie"`，默认启用 `gui`，也支持 `--no-default-features` 做无头构建）。分层约束由 [`tests/deps/src/layers.rs`](../../tests/deps/src/layers.rs) 检查，桌面端与网关的分工见 [01-architecture.md](../architecture/01-architecture.md) 的「两个仓库怎么分工」。
 2. **默认跑 CLI，`--gui` 打开桌面并拉起自己的 `serve`**：命令行默认运行无头网关和 CLI 子命令。传 `--gui`（或由 macOS `ZenPie.app` 的 `ZENPIE_GUI=1`、Windows 快捷方式、资源管理器无参双击触发）时打开桌面界面，并用 `std::env::current_exe()` 启动一个 `serve` 子进程。

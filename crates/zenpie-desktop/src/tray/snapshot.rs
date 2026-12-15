@@ -153,76 +153,10 @@ fn is_meaningful_agent_slug(raw: &str) -> bool {
         )
 }
 
-fn is_mcp_control_method(raw: &str) -> bool {
-    let s = raw.trim();
-    matches!(
-        s,
-        "initialize"
-            | "ping"
-            | "tools/list"
-            | "resources/list"
-            | "resources/templates/list"
-            | "prompts/list"
-            | "roots/list"
-            | "logging/setLevel"
-            | "completion/complete"
-    ) || s.starts_with("notifications/")
-}
-
-fn strip_mcp_tool_prefix(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("tool:")
-        && let Some((_, tool)) = rest.split_once("::")
-    {
-        return tool.trim();
-    }
-    trimmed
-}
-
-fn clean_mcp_tool_name(raw: &str) -> Option<String> {
-    let s = strip_mcp_tool_prefix(raw);
-    if s.is_empty()
-        || matches!(s, "—" | "–" | "-" | "tools/call" | "zenpie_find_tools")
-        || is_mcp_control_method(s)
-    {
-        None
-    } else {
-        Some(s.to_string())
-    }
-}
-
-fn is_mcp_noise_inflight(req: &InFlightRequest) -> bool {
-    if req.kind != "mcp" {
-        return false;
-    }
-    if req.provider.as_deref().is_some_and(is_mcp_control_method) {
-        return true;
-    }
-    req.active_tool
-        .as_deref()
-        .and_then(clean_mcp_tool_name)
-        .or_else(|| req.model.as_deref().and_then(clean_mcp_tool_name))
-        .is_none()
-}
-
-fn is_mcp_noise_trace(tr: &RequestTrace) -> bool {
-    if tr.kind != "mcp" {
-        return false;
-    }
-    if tr
-        .hops
-        .last()
-        .is_some_and(|h| is_mcp_control_method(&h.target))
-    {
-        return true;
-    }
-    let raw = tr.model.as_deref().unwrap_or_default();
-    let stripped = strip_mcp_tool_prefix(raw);
-    stripped.is_empty()
-        || matches!(stripped, "—" | "–" | "-" | "zenpie_find_tools")
-        || is_mcp_control_method(stripped)
-        || (stripped == "tools/call" && tr.status < 400 && tr.error_summary.is_none())
-}
+use crate::ui::{
+    clean_mcp_tool_name, is_mcp_noise_inflight, is_mcp_noise_request_trace as is_mcp_noise_trace,
+    strip_mcp_tool_prefix,
+};
 
 fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
     let m = raw?.trim();

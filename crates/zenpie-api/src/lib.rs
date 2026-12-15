@@ -154,6 +154,8 @@ pub mod paths {
     pub const LOGS_FILES: &str = "/api/v1/logs/files";
     /// 读取单个日志文件的尾部内容（严格目录禁闭校验）。
     pub const LOGS_TAIL: &str = "/api/v1/logs/tail";
+    /// 清理历史日志文件与运行期日志缓冲（活动句柄原地截断归零）。
+    pub const LOGS_CLEAR: &str = "/api/v1/logs/clear";
     /// 管理面对等节点列表与注册（06-multi-instance-federation.md）。
     pub const PEERS: &str = "/api/v1/peers";
     /// 推理面只读联邦自有能力目录（06-multi-instance-federation.md 的「转发规则与防环」一节）。
@@ -683,13 +685,22 @@ pub struct NewKeyRequest {
     pub profile: Option<String>,
 }
 
-/// 新建凭据响应：明文只在这里出现一次。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// 新建凭据响应：明文只在这里出现一次（`Debug` 自动脱敏）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NewKeyResponse {
     /// id。
     pub id: String,
     /// 明文。
     pub secret: String,
+}
+
+impl std::fmt::Debug for NewKeyResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewKeyResponse")
+            .field("id", &self.id)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
 }
 
 /// 凭据概览（不含明文与哈希）。

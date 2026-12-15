@@ -14,6 +14,7 @@ pub mod paste;
 pub mod skills_catalog;
 pub mod tool_groups;
 
+pub(crate) use tool_groups::mcp_rows_with_servers;
 pub use tool_groups::{
     ActiveMcpCapability, DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
     active_mcp_capabilities, build_tool_groups_normalize_call, friendly_tool_plugin_label,

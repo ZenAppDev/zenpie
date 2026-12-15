@@ -9,9 +9,7 @@
   "docDirs": [
     "adr",
     "guides",
-    "architecture",
-    "knowledge",
-    "archive"
+    "architecture"
   ],
   "keepOriginalNames": [
     "README.md",

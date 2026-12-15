@@ -365,15 +365,17 @@ impl Manifest {
             }
         }
 
+        if !self.capabilities.local_import_paths.is_empty()
+            && let Some(slot) = slots.iter().find(|s| **s != Slot::Provider)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "local_import_paths".to_string(),
+                slot: slot.as_str().to_string(),
+                allowed: vec![Slot::Provider.as_str().to_string()],
+            });
+        }
+
         if !has_local_slot {
-            if !self.capabilities.local_import_paths.is_empty() && !slots.contains(&Slot::Provider)
-            {
-                return Err(ManifestError::CapabilityNotAllowedForSlot {
-                    capability: "local_import_paths".to_string(),
-                    slot: slots.first().map_or("unknown", |s| s.as_str()).to_string(),
-                    allowed: vec![Slot::Provider.as_str().to_string()],
-                });
-            }
             if !self.capabilities.agent_paths.is_empty() {
                 return Err(ManifestError::CapabilityNotAllowedForSlot {
                     capability: "agent_paths".to_string(),

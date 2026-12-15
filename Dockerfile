@@ -11,7 +11,7 @@ ARG TARGETARCH
 WORKDIR /src
 
 # ADR-0021（原 ADR-0012）：zenpie-gateway / zenpie-host / zenpie-core 保持零 C 编译；无头 zenpie 仅在入口经审计白名单编译 mimalloc（libmimalloc-sys），
-# 使用 rust:1-slim-bookworm 内置的 gcc 编译 static.c；正式版用 [profile.dist]（fat LTO），RC 预发布用 [profile.dist-rc]（thin LTO）。
+# 使用 rust:1-slim-bookworm 内置的 gcc 编译 static.c；正式版与 RC 预发布统一采用 [profile.dist]（opt-level=3 + fat LTO + codegen-units=1）。
 ENV CARGO_TERM_COLOR=never
 
 RUN rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal \

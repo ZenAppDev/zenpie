@@ -51,7 +51,7 @@ npm run context:setup
 ## 4. 文档与 Context 规范
 
 - **语言**：文档正文以中文为主。文件名和 ADR 标题统一用英文，便于长期对外开放协作。
-- **目录**：业务文档统一放进 `docs/` 下的 `architecture/`、`guides/`、`knowledge/`、`adr/`、`archive/` 五个子目录，允许放哪些目录写在 `.docstrata/config.json` 的 `docDirs` 里。根目录不散放文档。
+- **目录**：业务文档统一放进 `docs/` 下的 `architecture/`、`guides/`、`adr/` 三个子目录，允许放哪些目录写在 `.docstrata/config.json` 的 `docDirs` 里。根目录不散放文档。
 - **ADR 边界**：能写进类型、测试和代码注释的，不写 ADR。其余按 [AGENTS.md](AGENTS.md) 里的 `docstrata` 规则记录。写文档的句子规则见 [`.agents/skills/technical-writing/SKILL.md`](.agents/skills/technical-writing/SKILL.md)。
 
 ## 5. AI 协作底线

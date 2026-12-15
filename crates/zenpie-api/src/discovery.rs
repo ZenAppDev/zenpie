@@ -129,7 +129,7 @@ pub struct DiscoverResponse {
 pub enum CacheMode {
     /// 仅读本地缓存，绝不发外网请求。
     CacheOnly,
-    /// Fresh TTL（30 分钟）内零网络；过期走 Single-Flight + ETag 刷新。
+    /// Fresh TTL（15 分钟）内零网络；过期走 Single-Flight + ETag 刷新。
     #[default]
     Swr,
     /// 绕过 Fresh TTL，仍走 Single-Flight + ETag 条件刷新。

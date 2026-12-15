@@ -2,7 +2,7 @@
 """发布构建包装（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节；用 Python 以便三平台 Runner 共用）。
 
 - 索引预热：探测 `https://index.crates.io/config.json`，最多 5 次线性退避；
-- 构建：`cargo build --profile dist --locked --target <triple> -p <pkg>...`（`RUSTFLAGS=-Dwarnings` 由调用方注入）；
+- 构建：`cargo auditable build --profile <profile> --locked --target <triple> -p <pkg>...`（默认 `--profile dist`，`RUSTFLAGS=-Dwarnings` 由调用方注入）；
 - 错误分流：剥离 ANSI 后只对网络 / 下载瞬时错误重试（最多 5 次，退避 15s * attempt）；
   任何编译、类型或 Clippy 错误第 1 次即非零退出。
 

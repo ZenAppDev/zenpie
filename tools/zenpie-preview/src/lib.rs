@@ -228,6 +228,11 @@ fn validate_decl_version(version: &str) -> Result<()> {
         .next()
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| PreviewError::InvalidDocument(format!("非法 decl_version：`{version}`")))?;
+    if parts.next().is_some() {
+        return Err(PreviewError::InvalidDocument(format!(
+            "非法 decl_version：`{version}`（应为 major.minor 格式）"
+        )));
+    }
     if major != 1 {
         return Err(PreviewError::InvalidDocument(format!(
             "不支持的主版本 decl_version `{version}`（当前预览器仅支持 1.x 前向降级）"

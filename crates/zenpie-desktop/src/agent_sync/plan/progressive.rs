@@ -11,12 +11,11 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 use zenpie_agent::LocalHost;
 use zenpie_api::{McpServerInfo, PluginInfo, PluginState, ReflectedToolInfo};
-use zenpie_decl::{Assignment, assignments_of};
+use zenpie_decl::assignments_of;
 
 use crate::client::AdminClient;
 use crate::matrix::{
-    Capability, MatrixRow, PEER_PREFIX, default_assignment, is_agent_enabled_on_assignment,
-    reflected_tool_plugin_id, rows_with_peers_and_tools, tool_plugin_id,
+    PEER_PREFIX, is_agent_enabled_on_assignment, reflected_tool_plugin_id, tool_plugin_id,
 };
 
 /// Maximum character length of `gateway.mcp_description` (matching `agent-pi`'s 250-char budget).
@@ -103,37 +102,14 @@ pub(crate) fn build_agent_mcp_description(
     peers: &[(String, String)],
     reflected_tools: &[ReflectedToolInfo],
 ) -> Option<String> {
-    let mut rows = rows_with_peers_and_tools(
-        Capability::Mcp,
+    let rows = crate::matrix::mcp_rows_with_servers(
         mcp_hub_id,
         mcp_settings,
+        mcp_servers,
         peers,
         reflected_tools,
     );
     let assigned = assignments_of(mcp_settings);
-    for srv in mcp_servers {
-        if rows.iter().any(|r| r.assignment.id == srv.id) {
-            continue;
-        }
-        let fallback_label = if srv.label.trim().is_empty() {
-            srv.id.as_str()
-        } else {
-            srv.label.trim()
-        };
-        let assignment = match assigned.iter().find(|a| a.id == srv.id) {
-            Some(a) if a.label.trim().is_empty() => Assignment {
-                label: fallback_label.to_string(),
-                ..a.clone()
-            },
-            Some(a) => a.clone(),
-            None => default_assignment(&srv.id, fallback_label),
-        };
-        rows.push(MatrixRow {
-            capability: Capability::Mcp,
-            plugin_id: mcp_hub_id.to_string(),
-            assignment,
-        });
-    }
 
     let mut tool_items: Vec<String> = Vec::new();
     let mut server_items: Vec<String> = Vec::new();

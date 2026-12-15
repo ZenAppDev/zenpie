@@ -466,10 +466,6 @@ pub mod size {
     pub const CONTENT_PAD: (f32, f32) = (24.0, 32.0);
     /// MasterDetail left list width.
     pub const MASTER_LIST_W: f32 = 280.0;
-    /// MasterDetail row height.
-    pub const MASTER_ROW_H: f32 = 56.0;
-    /// Selected indicator bar width.
-    pub const SELECTED_BAR_W: f32 = 2.0;
     /// GridCards column gap.
     pub const GRID_GAP: f32 = 16.0;
     /// Minimum width of a single GridCard before reducing column count.
@@ -478,14 +474,6 @@ pub mod size {
     pub const DRAWER_W: f32 = 520.0;
     /// FormSettings maximum form width.
     pub const FORM_MAX_W: f32 = 720.0;
-    /// FormSettings left label column width.
-    pub const FORM_LABEL_W: f32 = 200.0;
-    /// Sticky save bar height.
-    pub const STICKY_BAR_H: f32 = 52.0;
-    /// Dashboard / ledger table row height.
-    pub const TABLE_ROW_H: f32 = 40.0;
-    /// Vertical breathing gap between major page sections.
-    pub const SECTION_GAP: f32 = 24.0;
 }
 
 /// Strict typography scale: `(font_size_px, weight, line_height_px)`.

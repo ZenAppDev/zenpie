@@ -29,7 +29,7 @@ PR 上跑一组轻量检查：格式、依赖与许可证、核心与网关在�
 
 正式版在规划阶段必须通过 `CHANGELOG.md` 非空检查，目标版本没有真实条目就直接失败；`-rc.N` 预发布不强制填写 `CHANGELOG.md`，为空时不改写 `CHANGELOG.md`，直接用提交记录生成发布说明。
 
-阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-image-tags` → `release-image-latest`（仅正式版）→ `release-cleanup`。细节在 [`scripts/release/`](../../scripts/release/)，编排回归测试是 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)。
+阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-image-tags` → `release-image-latest`（仅正式版）→ `release-cleanup`。正式版与 `-rc.N` 预发布统一使用 `[profile.dist]`（`opt-level = 3`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`，见根目录 [`Cargo.toml`](../../Cargo.toml)），保证预发布与正式版具备一致的最高运行性能与产物体积。细节在 [`scripts/release/`](../../scripts/release/)，编排回归测试是 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)。
 
 ## 各平台发什么
 
@@ -60,9 +60,9 @@ macOS 这两条路径的细节在 [`scripts/release/make_dmg.sh`](../../scripts/
 5. macOS 换成新文件，不原地覆盖。原地写已映射的签名页会被系统直接杀掉进程。
 6. 程序启动时先处理上次没做完的更新：已经生效的清理暂存并提示一次，还没完成的先记下这次尝试，再交给替换器执行替换。
 
-7. **网关空闲时自动重启更新（Windows / macOS 默认开启）**：共享偏好与退避护栏在 [`crates/zenpie-x/src/ota/auto.rs`](../../crates/zenpie-x/src/ota/auto.rs)（`<config>/update-prefs.json` 的 `auto_apply_when_idle`，默认 `true`）。网关通过 [`crates/zenpie-gateway/src/gateway/state/activity.rs`](../../crates/zenpie-gateway/src/gateway/state/activity.rs) 的 `GatewayActivity` 与 `TrackedStream` 无锁追踪推理请求、完整流式响应体、`/mcp`、媒体流与管理面写操作（忽略 `/healthz` 及桌面只读轮询），并在 `GET /api/v1/status` 与 IPC `status` 暴露 `Status.active_requests` 与 `Status.idle_secs`。发现新版本后自动在后台完成下载与四次校验，仅当 `active_requests == 0`、连续空闲满 60 秒且桌面端 `UiBusyFlag` 为空闲（无弹窗、抽屉或未保存编辑）时才静默重启替换：主窗口打开时按 `--gui` 重启，缩进托盘时按 `--gui --minimized` 静默重启，独立运行的 `zenpie serve` 在通过不唤醒窗口的桌面单实例 IPC `ping` 确认无 GUI 运行后按原参数重启。`IdleAutoUpdateGuard` 提供 `5m → 15m → 60m` 退避与单版本最多 3 次自动尝试上限，遇到不可写路径立即暂停；Linux Docker 镜像与 `ZENPIE_NO_UPDATE=1` 环境下通过 `is_update_disabled()` 自动禁用。
+7. **网关空闲时自动重启更新（Windows / macOS 默认开启）**：共享偏好与退避护栏在 [`crates/zenpie-x/src/ota/auto.rs`](../../crates/zenpie-x/src/ota/auto.rs)（`<config>/update-prefs.json` 的 `auto_apply_when_idle`，默认 `true`）。网关通过 [`crates/zenpie-gateway/src/gateway/state/activity.rs`](../../crates/zenpie-gateway/src/gateway/state/activity.rs) 的 `GatewayActivity` 与 `TrackedStream` 无锁追踪推理请求、完整流式响应体、`/mcp`、媒体流与管理面写操作（忽略 `/healthz` 及桌面只读请求），并在 `GET /api/v1/status` 与 IPC `status` 暴露 `Status.active_requests` 与 `Status.idle_secs`。桌面端与托盘按 `request.phase` SSE 事件与精确单次空闲/退避截止时间驱动等待，独立 `zenpie serve` 按网关本地活跃状态的单次空闲/退避截止时间等待（均无固定周期空转轮询）；发现新版本后自动在后台完成下载与四次校验，仅当 `active_requests == 0`、连续空闲满 60 秒且桌面端 `UiBusyFlag` 为空闲（无弹窗、抽屉或未保存编辑）时才静默重启替换：主窗口打开时按 `--gui` 重启，缩进托盘时按 `--gui --minimized` 静默重启，独立运行的 `zenpie serve` 在通过不唤醒窗口的桌面单实例 IPC `ping` 确认无 GUI 运行后按原参数重启。`IdleAutoUpdateGuard` 提供 `5m → 15m → 60m` 退避与单版本最多 3 次自动尝试上限，遇到不可写路径立即暂停；Linux Docker 镜像与 `ZENPIE_NO_UPDATE=1` 环境下通过 `is_update_disabled()` 自动禁用。
 
-在「设置 → 关于」可手动检查更新或开关「网关空闲时自动重启更新」，命令行支持 `zenpie update auto [--on | --off]`。
+更新包就绪时，顶栏右上角会直接展示「重启以更新」胶囊按钮（不附加悬浮提示，避免与自定义气泡重复），点击立即触发校验后的重启替换；在「设置 → 关于」也可手动检查更新或开关「网关空闲时自动重启更新」，命令行支持 `zenpie update auto [--on | --off]`。
 
 ## 插件怎么发
 

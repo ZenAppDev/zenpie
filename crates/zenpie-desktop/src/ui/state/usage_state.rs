@@ -23,7 +23,7 @@ pub(in crate::ui) struct TerminalFlight {
     pub(in crate::ui) recorded_at_ms: u64,
 }
 
-fn is_mcp_control_method(raw: &str) -> bool {
+pub(crate) fn is_mcp_control_method(raw: &str) -> bool {
     let s = raw.trim();
     matches!(
         s,
@@ -39,7 +39,7 @@ fn is_mcp_control_method(raw: &str) -> bool {
     ) || s.starts_with("notifications/")
 }
 
-fn strip_mcp_tool_prefix(raw: &str) -> &str {
+pub(crate) fn strip_mcp_tool_prefix(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("tool:")
         && let Some((_, tool)) = rest.split_once("::")
@@ -55,7 +55,7 @@ fn is_mcp_noise_target(raw: &str) -> bool {
 }
 
 /// Strip `tool:<plugin>::` prefix and reject blank / handshake / internal discovery noise.
-pub(in crate::ui) fn clean_mcp_tool_name(raw: &str) -> Option<String> {
+pub(crate) fn clean_mcp_tool_name(raw: &str) -> Option<String> {
     let stripped = strip_mcp_tool_prefix(raw);
     if is_mcp_noise_target(stripped) || stripped == "tools/call" {
         None
@@ -65,7 +65,7 @@ pub(in crate::ui) fn clean_mcp_tool_name(raw: &str) -> Option<String> {
 }
 
 /// Returns `true` when an in-flight MCP event is blank, control/handshake, or internal tool discovery noise.
-pub(in crate::ui) fn is_mcp_noise_inflight(req: &InFlightRequest) -> bool {
+pub(crate) fn is_mcp_noise_inflight(req: &InFlightRequest) -> bool {
     if req.kind != "mcp" {
         return false;
     }
@@ -77,6 +77,24 @@ pub(in crate::ui) fn is_mcp_noise_inflight(req: &InFlightRequest) -> bool {
         .and_then(clean_mcp_tool_name)
         .or_else(|| req.model.as_deref().and_then(clean_mcp_tool_name))
         .is_none()
+}
+
+/// Returns `true` when a raw gateway `RequestTrace` is MCP handshake / control / discovery noise.
+pub(crate) fn is_mcp_noise_request_trace(tr: &zenpie_api::RequestTrace) -> bool {
+    if tr.kind != "mcp" {
+        return false;
+    }
+    if tr
+        .hops
+        .last()
+        .is_some_and(|h| is_mcp_control_method(&h.target))
+    {
+        return true;
+    }
+    let raw = tr.model.as_deref().unwrap_or_default();
+    let stripped = strip_mcp_tool_prefix(raw);
+    is_mcp_noise_target(stripped)
+        || (stripped == "tools/call" && tr.status < 400 && tr.error_summary.is_none())
 }
 
 /// Returns `true` when a persisted or cached MCP `TraceRow` is blank / handshake / discovery noise.

@@ -319,7 +319,7 @@ pub(super) async fn resolve_route_candidates(
                         .unwrap_or(false);
                 finalize_prompt_digest(first, last, input_chars, stripped, &s.keypools)
             } else {
-                build_prompt_digest(request, protocol_str, &s.keypools)
+                build_prompt_digest(request, &s.keypools)
             };
             route_ctx["prompt_digest"] = serde_json::to_value(&digest).unwrap_or(Value::Null);
             let Ok(step2) = ask_router(s, route_ctx).await else {
@@ -618,8 +618,17 @@ pub(super) fn extract_multipart_model(headers: &HeaderMap, body: &[u8]) -> Optio
         else {
             continue;
         };
-        let lower_hdrs = hdrs.to_ascii_lowercase();
-        if lower_hdrs.contains("name=\"model\"") || lower_hdrs.contains("name=model") {
+        let is_model_field = hdrs.lines().any(|line| {
+            let Some((hname, hval)) = line.split_once(':') else {
+                return false;
+            };
+            hname.trim().eq_ignore_ascii_case("content-disposition")
+                && hval.split(';').any(|param| {
+                    let p = param.trim();
+                    p.eq_ignore_ascii_case("name=\"model\"") || p.eq_ignore_ascii_case("name=model")
+                })
+        });
+        if is_model_field {
             let val = rest.trim_matches(|c| matches!(c, '\r' | '\n' | ' ' | '\t'));
             if !val.is_empty() {
                 return Some(val.to_string());

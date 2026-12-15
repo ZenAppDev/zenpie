@@ -14,6 +14,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use zenpie_agent::{KeychainChange, KeychainStore, LocalHost, LocalState};
+use zenpie_api::AddPoolKeyRequest;
 use zenpie_desktop::agent_sync::{
     AgentKeyStore, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy,
     plan_agent_sync_with_store, plan_agent_sync_with_store_options,
@@ -82,8 +83,9 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     let zh = zenpie_home.path();
     let uh = user_home.path();
 
-    // 安装真实官方插件（网关侧 router-core + 本机侧 skills-hub / agent-opencode / agent-pi）
+    // 安装真实官方插件（网关侧 router-core / provider-custom + 本机侧 skills-hub / agent-opencode / agent-pi / agent-zed）
     install_official(zh, "core/router-core");
+    install_official(zh, "providers/custom");
     install_official(zh, "core/skills-hub");
     install_official(zh, "agents/opencode");
     install_official(zh, "agents/pi");
@@ -100,6 +102,20 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     let inference_url = daemon.inference_url();
 
     activate_gateway_plugin(&admin, "router-core").await;
+    activate_gateway_plugin(&admin, "provider-custom").await;
+    admin
+        .add_pool_key(
+            "provider-custom",
+            "openai",
+            &AddPoolKeyRequest {
+                label: "e2e-test".into(),
+                secret: "sk-e2e-test-0001".into(),
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .await
+        .expect("pool key");
     admin
         .put_settings(
             "router-core",
@@ -110,12 +126,17 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
                     {
                         "name": "MiniMax-M3",
                         "strategy": "failover",
-                        "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "MiniMax-M3"}]
+                        "candidates": [{"plugin": "provider-custom", "provider": "openai", "model": "MiniMax-M3"}]
                     },
                     {
                         "name": "MiniMax-M4",
                         "strategy": "failover",
-                        "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "MiniMax-M4"}]
+                        "candidates": [{"plugin": "provider-custom", "provider": "openai", "model": "MiniMax-M4"}]
+                    },
+                    {
+                        "name": "claude-sonnet-4",
+                        "strategy": "failover",
+                        "candidates": [{"plugin": "provider-custom", "provider": "openai", "model": "claude-sonnet-4"}]
                     }
                 ],
                 "aliases": {

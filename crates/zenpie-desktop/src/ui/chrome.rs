@@ -219,23 +219,16 @@ impl ShellView {
         let remote_label = self.active_remote_label();
         let is_remote = remote_label.is_some();
         let ota_hint = self.ota_hint.clone();
-        let ota_tooltip = ota_hint.as_ref().map(|hint| {
-            let notes_md = self
-                .live
-                .as_ref()
-                .and_then(|l| l.ota.as_ref())
-                .and_then(|o| match &o.state {
-                    zenpie_x::ota::UpdateState::Available(offer) => offer.release_notes.as_deref(),
-                    zenpie_x::ota::UpdateState::Ready(prep) => {
-                        prep.manifest.release_notes.as_deref()
-                    }
-                    _ => None,
-                });
-            match notes_md.and_then(|md| super::settings::summarize_release_notes_tooltip(md, 3)) {
-                Some(summary) => format!("{hint}\n{summary}"),
-                None => format!("{hint}\n点击前往「设置 → 关于」查看更新详情"),
-            }
-        });
+        let ota_is_ready = self
+            .live
+            .as_ref()
+            .and_then(|l| l.ota.as_ref())
+            .is_some_and(|o| matches!(o.state, zenpie_x::ota::UpdateState::Ready(_)));
+        let ota_restarting = self.ota_restarting || crate::updater::is_ota_apply_in_progress();
+        #[cfg(test)]
+        {
+            self.ota_pill_rect = None;
+        }
         let brand_bmp = if p.is_dark() {
             self.brand_dark.clone()
         } else {
@@ -401,6 +394,12 @@ impl ShellView {
                     .gap(6.0)
                     .children(|ui| {
                         if let Some(hint) = &ota_hint {
+                            let pill_hover = state_layer_hover(&p, true);
+                            let pill_text = if ota_is_ready && ota_restarting {
+                                "正在重启更新…"
+                            } else {
+                                hint.as_str()
+                            };
                             let (_, ota_resp) = ui
                                 .row()
                                 .min_h(28.0)
@@ -409,18 +408,26 @@ impl ShellView {
                                 .py(3.0)
                                 .rounded(size::COMPACT_TRACK_RADIUS)
                                 .bg(c(p.primary_container))
+                                .when(!(ota_is_ready && ota_restarting), |r| {
+                                    r.hover(|s| s.bg(pill_hover))
+                                })
                                 .items_center()
                                 .children_with_response(|ui| {
-                                    ui.text(hint)
+                                    ui.text(pill_text)
                                         .text_size(12.0)
                                         .font_medium()
                                         .text_color(c(p.on_primary_container))
                                         .truncate();
                                 });
-                            ui.tooltip(&ota_resp, ota_tooltip.as_deref().unwrap_or(hint));
-                            pointer_on_hover(ui, &ota_resp);
-                            if ota_resp.clicked() {
-                                click_ota = true;
+                            #[cfg(test)]
+                            {
+                                self.ota_pill_rect = Some(ota_resp.rect());
+                            }
+                            if !(ota_is_ready && ota_restarting) {
+                                pointer_on_hover(ui, &ota_resp);
+                                if ota_resp.clicked() {
+                                    click_ota = true;
+                                }
                             }
                         }
 
@@ -525,10 +532,18 @@ impl ShellView {
             self.palette_selected = 0;
         }
         if click_ota {
-            if state::dismiss_applied_ota_hint(&mut self.ota_hint) {
-                self.ota_hint_deadline = None;
+            if ota_is_ready {
+                if let Some(live) = &mut self.live {
+                    self.ota_restarting = true;
+                    let _ = live.tx.send(Command::OtaRestartAndApply);
+                    live.message = Some("正在重启并完成更新…".into());
+                }
+            } else {
+                if state::dismiss_applied_ota_hint(&mut self.ota_hint) {
+                    self.ota_hint_deadline = None;
+                }
+                self.goto(PageId::Settings(SettingsSection::About));
             }
-            self.goto(PageId::Settings(SettingsSection::About));
         }
         if toggle_privacy {
             self.toggle_hide_accounts();

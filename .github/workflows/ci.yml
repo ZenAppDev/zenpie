@@ -303,7 +303,8 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
-      PROFILE: ${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
+      # RC 预发布与正式版统一采用 dist（opt-level=3 + fat LTO + codegen-units=1），保证最佳性能且与本地 release 体积一致
+      PROFILE: dist
     defaults:
       run:
         shell: bash
@@ -317,7 +318,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.target }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
+          shared-key: release-${{ matrix.target }}-dist
           cache-on-failure: true
       - uses: actions/setup-python@v5
         with:
@@ -432,7 +433,7 @@ jobs:
           context: .
           platforms: linux/${{ matrix.arch }}
           build-args: |
-            CARGO_PROFILE=${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
+            CARGO_PROFILE=dist
           # 关闭默认 provenance attestation，避免多架构索引在 GHCR 中多出 unknown/unknown 条目
           provenance: false
           labels: |
@@ -443,8 +444,8 @@ jobs:
             org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
-          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'rc' || 'dist' }}
+          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-dist
+          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}-dist
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}

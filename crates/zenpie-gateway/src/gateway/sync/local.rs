@@ -210,7 +210,7 @@ pub(super) fn import_local_files(
             collect_profile_agents(s, &resolved, &mut pending_agents);
             applied.push(rel.clone());
         } else if let Some(fname) = rel.strip_prefix("local/profiles/projects/") {
-            if !fname.ends_with(".json") || fname.contains('/') || fname.contains("..") {
+            if !is_safe_single_filename(fname, ".json") {
                 return Err(SyncError::ExcludedPath(rel.clone()));
             }
             let val: Value = serde_json::from_slice(bytes)
@@ -229,13 +229,7 @@ pub(super) fn import_local_files(
             collect_installed_agents(s, &mut pending_agents);
             applied.push(rel.clone());
         } else if let Some(fname) = rel.strip_prefix("local/agents-md/") {
-            if fname.is_empty()
-                || !fname.ends_with(".md")
-                || fname.eq_ignore_ascii_case("AGENTS.md")
-                || fname.contains('/')
-                || fname.contains('\\')
-                || fname.contains("..")
-            {
+            if !is_safe_single_filename(fname, ".md") || fname.eq_ignore_ascii_case("AGENTS.md") {
                 return Err(SyncError::ExcludedPath(rel.clone()));
             }
             let text = std::str::from_utf8(bytes)
@@ -358,29 +352,25 @@ fn collect_profile_agents(s: &Shared, profile: &Value, out: &mut BTreeSet<String
     }
 }
 
+fn is_safe_single_filename(fname: &str, required_suffix: &str) -> bool {
+    if fname.is_empty()
+        || !fname.ends_with(required_suffix)
+        || fname.contains(['/', '\\', ':'])
+        || fname.contains("..")
+    {
+        return false;
+    }
+    let mut comps = Path::new(fname).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(seg)) if seg == std::ffi::OsStr::new(fname))
+        && comps.next().is_none()
+}
+
 fn desktop_nodes_disk_path(s: &Shared) -> PathBuf {
     s.dirs.data.join("desktop-nodes.json")
 }
 
 fn load_existing_desktop_node_keys(path: &Path) -> BTreeMap<String, String> {
-    let mut keys = BTreeMap::new();
-    let Ok(raw) = fs::read_to_string(path) else {
-        return keys;
-    };
-    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&raw) else {
-        return keys;
-    };
-    for item in arr {
-        if let (Some(id), Some(key)) = (
-            item.get("id").and_then(Value::as_str),
-            item.get("admin_key").and_then(Value::as_str),
-        ) && !id.trim().is_empty()
-            && !key.trim().is_empty()
-        {
-            keys.insert(id.to_string(), key.to_string());
-        }
-    }
-    keys
+    super::snapshot::read_desktop_node_admin_keys(path).unwrap_or_default()
 }
 
 fn sanitize_desktop_nodes_value(val: &Value) -> Result<Value, SyncError> {
@@ -755,7 +745,19 @@ pub(super) fn is_empty_default_local_file(
                 && empty_obj("provider_web_search_modes")
         }
         "gateway/mcp.json" => empty_obj("settings"),
-        "gateway/pipeline.json" => empty_obj("settings"),
+        "gateway/pipeline.json" => {
+            empty_obj("settings")
+                && v.get("pipeline").is_none_or(|p| {
+                    p.is_null()
+                        || (p
+                            .get("middlewares")
+                            .and_then(Value::as_array)
+                            .is_none_or(|a| a.is_empty())
+                            && p.get("observers")
+                                .and_then(Value::as_array)
+                                .is_none_or(|a| a.is_empty()))
+                })
+        }
         "gateway/providers.json" => {
             empty_obj("settings")
                 && empty_obj("keypools")

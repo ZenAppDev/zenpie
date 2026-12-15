@@ -539,6 +539,7 @@ impl Shared {
 
     /// 强制热重载（同一摘要也重建新一代）。
     pub async fn reload_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
+        let _refresh_guard = self.refresh_lock.lock().await;
         let _ = self.guard.release(id);
         let (dir, candidate) = {
             let plugins = lock(&self.plugins);
@@ -560,6 +561,9 @@ impl Shared {
             .reload(&dir, &c)
             .await
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        self.protocol.invalidate_cache();
+        self.protocol.invalidate_provider_endpoints();
+        self.quota_cache.invalidate();
         if is_observer {
             self.pipeline.reconcile_observers(self).await;
         }
@@ -582,6 +586,44 @@ impl Shared {
         );
         self.emit("plugin.reloaded", json!({"id": id}));
         Ok(())
+    }
+
+    /// 将真实发出的网关生命周期事件路由到对应的后台专用 `Notify`，彻底隔离高频 SSE 流与后台调度。
+    pub(super) fn dispatch_background_wakes(&self, event: &str, data: &Value) {
+        let what = data.get("what").and_then(Value::as_str);
+        match event {
+            "keypool.changed"
+            | "plugin.state_changed"
+            | "plugin.reloaded"
+            | "plugin.updated"
+            | "plugin.rolled_back"
+            | "plugin.settings_changed" => {
+                self.models_wake.notify_one();
+                self.quota_cache.notify_activity();
+            }
+            "storage.changed" => {
+                self.models_wake.notify_one();
+            }
+            "sync.status_changed" if what == Some("config.updated") => {
+                self.sync_wake.notify_one();
+            }
+            "config.changed" => match what {
+                Some("peer.added" | "peer.updated" | "peer.removed") => {
+                    self.peer_wake.notify_one();
+                }
+                Some("plugin.enabled") => {
+                    self.models_wake.notify_one();
+                    self.quota_cache.notify_activity();
+                }
+                Some("sync.imported") => {
+                    self.peer_wake.notify_one();
+                    self.models_wake.notify_one();
+                    self.quota_cache.notify_activity();
+                }
+                _ => {}
+            },
+            _ => {}
+        }
     }
 }
 

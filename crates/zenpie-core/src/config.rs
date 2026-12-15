@@ -387,7 +387,7 @@ pub fn peer_key_context(peer_id: &str) -> String {
 
 /// 校验用户配置的 Peer 节点 URL：允许 `https://` 与 `http://`（覆盖公网、内网与本机回环节点），
 /// 继续拒绝非法格式、内联凭据、`#fragment` 与云元数据/链路本地/多播/`0.0.0.0` 等不可路由目标。
-pub fn validate_peer_url(url: &str, _zone: &str, _allow_insecure_http: bool) -> Result<(), String> {
+pub fn validate_peer_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
     let parsed = reqwest::Url::parse(trimmed)
         .map_err(|_| format!("节点地址 `{url}` 必须以 https:// 或 http:// 开头且格式合法"))?;
@@ -420,8 +420,8 @@ pub fn key_context(plugin_id: &str, pool_id: &str, key_id: u64) -> String {
     format!("keypools/{plugin_id}/{pool_id}/{key_id}")
 }
 
-/// 新增一把池 Key 的参数。
-#[derive(Debug, Clone, Copy)]
+/// 新增一把池 Key 的参数（`Debug` 脱敏明文）。
+#[derive(Clone, Copy)]
 pub struct NewPoolKey<'a> {
     /// 备注。
     pub label: &'a str,
@@ -433,8 +433,19 @@ pub struct NewPoolKey<'a> {
     pub priority: u32,
 }
 
-/// 更新一把池 Key 的参数（仅非 `None` 字段会生效）。
-#[derive(Debug, Clone, Copy, Default)]
+impl std::fmt::Debug for NewPoolKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewPoolKey")
+            .field("label", &self.label)
+            .field("secret", &"••••")
+            .field("weight", &self.weight)
+            .field("priority", &self.priority)
+            .finish()
+    }
+}
+
+/// 更新一把池 Key 的参数（仅非 `None` 字段会生效；`Debug` 脱敏明文）。
+#[derive(Clone, Copy, Default)]
 pub struct UpdatePoolKey<'a> {
     /// 新备注（`None` 保持原样）。
     pub label: Option<&'a str>,
@@ -444,6 +455,17 @@ pub struct UpdatePoolKey<'a> {
     pub weight: Option<u32>,
     /// 新优先级（`None` 保持原样）。
     pub priority: Option<u32>,
+}
+
+impl std::fmt::Debug for UpdatePoolKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdatePoolKey")
+            .field("label", &self.label)
+            .field("secret", &self.secret.map(|_| "••••"))
+            .field("weight", &self.weight)
+            .field("priority", &self.priority)
+            .finish()
+    }
 }
 
 /// 解密后的一把 Key。

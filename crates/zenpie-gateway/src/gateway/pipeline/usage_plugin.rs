@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use zenpie_api::RequestTrace;
 use zenpie_host::Slot;
-use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
-use zenpie_host::wasm::unwrap_result;
+use zenpie_host::bus::{CallContext, PluginError};
 
 use crate::gateway::Shared;
 
@@ -172,6 +171,9 @@ fn observer_candidates(s: &Shared) -> Vec<String> {
     ids.extend(s.bus.active_multi(Slot::Observer));
     // 仅探测当前已在 pipeline.observers 中启用的观察者，避免唤醒已禁用的观察者
     let cfg = s.config();
+    if cfg.pipeline.observers.is_empty() {
+        return ids.into_iter().collect();
+    }
     let enabled_ids: BTreeSet<String> = cfg
         .pipeline
         .observers
@@ -179,9 +181,6 @@ fn observer_candidates(s: &Shared) -> Vec<String> {
         .filter(|o| o.enabled)
         .map(|o| o.plugin_id.clone())
         .collect();
-    if enabled_ids.is_empty() {
-        return ids.into_iter().collect();
-    }
     ids.into_iter()
         .filter(|id| enabled_ids.contains(id))
         .collect()
@@ -194,44 +193,15 @@ async fn invoke_usage_action(
     budget: Duration,
 ) -> Result<Value, PluginError> {
     let call_ctx = CallContext::host().with_budget(budget);
-    let payload = serde_json::to_vec(&json!({
-        "module": "default",
-        "call": call,
-    }))
-    .unwrap_or_default();
-
-    if let Ok(plugin) = s.loader.plugin(plugin_id).await {
-        let out = plugin
-            .call(&call_ctx, "ui-decl", "invoke-action", payload)
-            .await
-            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-        return unwrap_result(out.value.unwrap_or(Value::Null));
-    }
-
-    if s.bus
-        .active_multi(Slot::Observer)
-        .iter()
-        .any(|id| id == plugin_id)
-    {
-        let raw = s
-            .bus
-            .invoke_multi(
-                &call_ctx,
-                Slot::Observer,
-                plugin_id,
-                "ui-decl#invoke-action",
-                &payload,
-            )
-            .await
-            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-        return unwrap_result(val);
-    }
-
-    Err(PluginError::new(
-        ErrorCode::Internal,
-        format!("observer 插件 `{plugin_id}` 未加载"),
-    ))
+    crate::gateway::tools_reflect::invoke_ui_action(
+        s,
+        Slot::Observer,
+        plugin_id,
+        "default",
+        call,
+        &call_ctx,
+    )
+    .await
 }
 
 /// 动态扫描全部活跃 `Slot::Observer` 插件，找到声明 `capability == "usage-recorder"` 的记录插件。

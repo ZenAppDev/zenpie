@@ -4,7 +4,10 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
+use zenpie_x::ota::{
+    MAX_AUTO_APPLY_FAILURES, OtaError, PreparedUpdate, ReleaseOffer, UpdateState,
+    auto_apply_backoff,
+};
 
 use super::WorkspaceRuntime;
 use crate::session::Update;
@@ -13,9 +16,6 @@ use crate::updater::{
     DEFAULT_IDLE_AUTO_UPDATE_SECS, DesktopUpdater, IdleAutoUpdateCheck, OtaApplyLock,
     is_ota_apply_in_progress, should_auto_apply_when_idle,
 };
-
-/// 存在待应用更新时，轮询本地网关空闲状态的周期（无待更新或关闭自动更新时完全休眠、零唤醒）。
-pub(super) const IDLE_AUTO_UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(in crate::session) enum OtaBgEvent {
     Checked {
@@ -104,6 +104,7 @@ pub(super) fn handle_ota_bg_event(
             match u.arm_staged(prepared) {
                 Ok(prep) => {
                     let ready_ver = prep.version.clone();
+                    rt.idle_ota_earliest_at = None;
                     let _ = tx.send(Update::Ota(ota_snapshot(u)));
                     if is_manual {
                         let _ = tx.send(Update::Notice(format!(
@@ -115,6 +116,7 @@ pub(super) fn handle_ota_bg_event(
                     if !is_manual {
                         rt.idle_ota_guard
                             .record_failure(&version, &e, Instant::now());
+                        rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
                     }
                     let _ = tx.send(Update::Ota(ota_snapshot(u)));
                     if is_manual {
@@ -132,6 +134,7 @@ pub(super) fn handle_ota_bg_event(
             if !is_manual {
                 rt.idle_ota_guard
                     .record_failure(&version, &e, Instant::now());
+                rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
             }
             u.apply_stage_error(&e);
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
@@ -174,6 +177,7 @@ fn start_background_stage(
             if !manual {
                 rt.idle_ota_guard
                     .record_failure(&version, &e, Instant::now());
+                rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
             }
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
             if manual {
@@ -183,19 +187,72 @@ fn start_background_stage(
     }
 }
 
-/// 仅在开启空闲自动更新且存在待下载或待重启更新包时唤醒 15s 空闲检测定时器（零空闲唤醒开销）。
-pub(super) fn should_poll_idle_auto_update(rt: &WorkspaceRuntime) -> bool {
-    if DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
-        return false;
+fn backoff_deadline_for_guard(
+    guard: &crate::updater::IdleAutoUpdateGuard,
+) -> Option<tokio::time::Instant> {
+    if guard.is_paused_non_retryable() || guard.consecutive_failures() >= MAX_AUTO_APPLY_FAILURES {
+        return None;
     }
-    let Some(u) = rt.updater.as_ref() else {
-        return false;
-    };
+    let delay = auto_apply_backoff(guard.consecutive_failures());
+    if delay.is_zero() {
+        None
+    } else {
+        Some(tokio::time::Instant::now() + delay)
+    }
+}
+
+/// Pure deadline computation for event-driven idle auto-update: schedules a single one-shot
+/// wake at the exact moment user/gateway idle grace or failure backoff expires (zero periodic
+/// polling while idle or while requests are active).
+pub(super) fn next_idle_ota_deadline(
+    rt: &WorkspaceRuntime,
+    has_active_inflight: bool,
+) -> Option<tokio::time::Instant> {
+    if DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
+        return None;
+    }
+    let u = rt.updater.as_ref()?;
     let prefs = u.prefs();
     if !prefs.auto_check || !prefs.auto_apply_when_idle {
-        return false;
+        return None;
     }
-    matches!(u.state(), UpdateState::Available(_) | UpdateState::Ready(_))
+    if rt.idle_ota_guard.is_paused_non_retryable()
+        || rt.idle_ota_guard.consecutive_failures() >= MAX_AUTO_APPLY_FAILURES
+    {
+        return None;
+    }
+    match u.state() {
+        UpdateState::Available(offer) => {
+            if rt
+                .idle_ota_guard
+                .can_attempt(&offer.version, Instant::now())
+            {
+                Some(
+                    rt.idle_ota_earliest_at
+                        .unwrap_or_else(tokio::time::Instant::now),
+                )
+            } else {
+                rt.idle_ota_earliest_at
+            }
+        }
+        UpdateState::Ready(prep) => {
+            if has_active_inflight {
+                return None;
+            }
+            let grace = Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS);
+            let user_idle_at = rt.last_user_cmd_at + grace;
+            if rt.idle_ota_guard.can_attempt(&prep.version, Instant::now()) {
+                Some(match rt.idle_ota_earliest_at {
+                    Some(earliest) => earliest.max(user_idle_at),
+                    None => user_idle_at,
+                })
+            } else {
+                rt.idle_ota_earliest_at
+                    .map(|earliest| earliest.max(user_idle_at))
+            }
+        }
+        _ => None,
+    }
 }
 
 async fn query_local_gateway_idle(rt: &WorkspaceRuntime) -> Option<(u64, u64)> {
@@ -216,7 +273,7 @@ pub(super) async fn maybe_auto_apply_when_idle(
     rt: &mut WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
 ) -> bool {
-    if !should_poll_idle_auto_update(rt) {
+    if DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
         return false;
     }
     let now = Instant::now();
@@ -224,9 +281,14 @@ pub(super) async fn maybe_auto_apply_when_idle(
         return false;
     };
     let prefs = u.prefs().clone();
+    if !prefs.auto_check || !prefs.auto_apply_when_idle {
+        return false;
+    }
+    let grace = Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS);
     match u.state().clone() {
         UpdateState::Available(offer) => {
             if !rt.idle_ota_guard.can_attempt(&offer.version, now) {
+                rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
                 return false;
             }
             start_background_stage(rt, offer, false, tx);
@@ -234,18 +296,22 @@ pub(super) async fn maybe_auto_apply_when_idle(
         }
         UpdateState::Ready(prep) => {
             if !rt.idle_ota_guard.can_attempt(&prep.version, now) {
+                rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
                 return false;
             }
-            let recent_ui_cmd =
-                rt.last_user_cmd_at.elapsed() < Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS);
+            let recent_ui_cmd = rt.last_user_cmd_at.elapsed() < grace;
             let ui_busy = rt.ui_busy.load(Ordering::Acquire)
                 || recent_ui_cmd
                 || rt.manual_check_in_flight
                 || rt.plugin_batch_update_in_flight.load(Ordering::Acquire);
             if ui_busy {
+                if !recent_ui_cmd {
+                    rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
+                }
                 return false;
             }
             let Some((active, idle_secs)) = query_local_gateway_idle(rt).await else {
+                rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
                 return false;
             };
             let check = IdleAutoUpdateCheck {
@@ -259,6 +325,16 @@ pub(super) async fn maybe_auto_apply_when_idle(
                 ui_busy,
             };
             if !should_auto_apply_when_idle(check) {
+                let remaining = if active > 0 {
+                    grace
+                } else {
+                    Duration::from_secs(
+                        DEFAULT_IDLE_AUTO_UPDATE_SECS
+                            .saturating_sub(idle_secs)
+                            .max(1),
+                    )
+                };
+                rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + remaining);
                 return false;
             }
             let Some(apply_lock) = OtaApplyLock::try_acquire() else {
@@ -266,12 +342,23 @@ pub(super) async fn maybe_auto_apply_when_idle(
             };
             // 停机前二次复核网关状态，关闭检查与停机之间的 TOCTOU 窗口。
             let Some((recheck_active, recheck_idle)) = query_local_gateway_idle(rt).await else {
+                rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
                 return false;
             };
             if rt.ui_busy.load(Ordering::Acquire)
                 || recheck_active > 0
                 || recheck_idle < DEFAULT_IDLE_AUTO_UPDATE_SECS
             {
+                let remaining = if recheck_active > 0 || rt.ui_busy.load(Ordering::Acquire) {
+                    grace
+                } else {
+                    Duration::from_secs(
+                        DEFAULT_IDLE_AUTO_UPDATE_SECS
+                            .saturating_sub(recheck_idle)
+                            .max(1),
+                    )
+                };
+                rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + remaining);
                 return false;
             }
             let version = prep.version.clone();
@@ -299,6 +386,7 @@ pub(super) async fn maybe_auto_apply_when_idle(
                 Err(err) => {
                     rt.idle_ota_guard
                         .record_failure(&version, &err, Instant::now());
+                    rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
                     tracing::warn!(version = %version, "空闲自动重启更新失败，已进入退避：{err}");
                     false
                 }

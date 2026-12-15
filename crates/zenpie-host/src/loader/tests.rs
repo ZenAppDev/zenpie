@@ -568,3 +568,165 @@ async fn wasm_plugin_skips_crash_probe_and_auto_heals_stale_quarantine() {
         });
     assert!(!has_probe, "Wasm build must never write loading probes");
 }
+
+#[tokio::test(start_paused = true)]
+async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (eager_dir, eager_cand) = write_plugin_dir(
+        tmp.path(),
+        "provider-eager-wake",
+        "provider",
+        "eager",
+        &provider_wasm(r#"{"ok":[{"id":"e"}]}"#, 0),
+    );
+    let slow_sleep_json = r#"{"ms":10000}"#;
+    let slow_sleep_escaped: String = slow_sleep_json
+        .as_bytes()
+        .iter()
+        .map(|b| format!("\\{b:02x}"))
+        .collect();
+    let slow_ok = r#"{"ok":{"tools":["slow"]}}"#;
+    let slow_ok_escaped: String = slow_ok
+        .as_bytes()
+        .iter()
+        .map(|b| format!("\\{b:02x}"))
+        .collect();
+    let sleep_ptr = 1024u32;
+    let sleep_len = slow_sleep_json.len() as u32;
+    let ok_ptr = 2048u32;
+    let ok_packed = pack_ptr_len(ok_ptr, slow_ok.len() as u32);
+    let abi =
+        r#"{"abi":"1.0","wit":"zenpie:plugin@1.0.0","worlds":["mcp-hub-plugin"],"sdk":"wat"}"#;
+    let slow_wat = format!(
+        r#"(module
+  (@custom "zenpie:abi" "{abi_escaped}")
+  (import "{host_mod}" "sleep-ms" (func $sleep (param i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const {sleep_ptr}) "{slow_sleep_escaped}")
+  (data (i32.const {ok_ptr}) "{slow_ok_escaped}")
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 512)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/mcp-hub@1.0.0#discover-catalog") (param i32 i32) (result i64)
+    (drop (call $sleep (i32.const {sleep_ptr}) (i32.const {sleep_len})))
+    i64.const {ok_packed})
+  (func (export "zenpie:plugin/mcp-hub@1.0.0#load-tool-schema") (param i32 i32) (result i64)
+    i64.const {ok_packed})
+  (func (export "zenpie:plugin/mcp-hub@1.0.0#call-tool") (param i32 i32) (result i64)
+    i64.const {ok_packed})
+)"#,
+        abi_escaped = abi.replace('"', "\\\""),
+        host_mod = "zenpie:plugin/host@1.0.0",
+    );
+    let slow_wasm = wat::parse_str(&slow_wat).expect("parse slow mcp wat");
+    let (lazy_dir, lazy_cand) =
+        write_plugin_dir(tmp.path(), "mcp-slow-lazy", "mcp", "lazy", &slow_wasm);
+
+    let cfg = RuntimeConfig {
+        default_idle_reclaim: Duration::from_secs(2),
+        lazy_module_evict_after: Duration::from_secs(5),
+        ..RuntimeConfig::default()
+    };
+    let bus = Arc::new(SlotBus::new());
+    let loader = Arc::new(Loader::new(
+        WasmRuntime::new(cfg),
+        Arc::clone(&bus),
+        HostServices::default(),
+    ));
+
+    // 1. Eager activate must notify reclaimer AFTER inserting into self.plugins.
+    assert!(loader.next_reclaim_delay().is_none());
+    let l1 = Arc::clone(&loader);
+    let wake_on_activate = tokio::spawn(async move {
+        l1.wait_for_reclaim_activity().await;
+        l1.next_reclaim_delay()
+    });
+    tokio::task::yield_now().await;
+    loader
+        .activate(&eager_dir, &eager_cand)
+        .await
+        .expect("activate eager");
+    let delay_after_activate = wake_on_activate.await.expect("join activate wake");
+    assert!(
+        delay_after_activate.is_some(),
+        "reclaimer must observe non-None delay immediately upon activation wakeup"
+    );
+
+    // Reclaim eager idle instance so loader goes back to None, then test reload wakeup ordering.
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(loader.reclaim_idle(), 1);
+    assert!(loader.next_reclaim_delay().is_none());
+
+    let l2 = Arc::clone(&loader);
+    let wake_on_reload = tokio::spawn(async move {
+        l2.wait_for_reclaim_activity().await;
+        l2.next_reclaim_delay()
+    });
+    tokio::task::yield_now().await;
+    loader
+        .reload(&eager_dir, &eager_cand)
+        .await
+        .expect("reload eager");
+    let delay_after_reload = wake_on_reload.await.expect("join reload wake");
+    assert!(
+        delay_after_reload.is_some(),
+        "reclaimer must observe non-None delay immediately upon reload wakeup"
+    );
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(loader.reclaim_idle(), 1);
+    assert!(loader.next_reclaim_delay().is_none());
+
+    // 2. Long in-flight Lazy call exceeding lazy_module_evict_after must NOT produce a 0ms/10Hz spin.
+    loader
+        .activate(&lazy_dir, &lazy_cand)
+        .await
+        .expect("activate lazy");
+    assert!(loader.next_reclaim_delay().is_none());
+
+    let bus_call = Arc::clone(&bus);
+    let call_task = tokio::spawn(async move {
+        bus_call
+            .invoke(&CallContext::host(), Slot::Mcp, "discover-catalog", b"{}")
+            .await
+    });
+    // Advance 6s (> 5s lazy_module_evict_after, < 10s sleep-ms) while call is still active.
+    tokio::time::advance(Duration::from_secs(6)).await;
+    tokio::task::yield_now().await;
+    // Consume the stored wakeup emitted by LazyPluginSlot::get_or_try_init.
+    loader.wait_for_reclaim_activity().await;
+    let lazy_plugin = loader.plugin("mcp-slow-lazy").await.expect("lazy plugin");
+    assert_eq!(lazy_plugin.active_calls(), 1);
+    assert_eq!(lazy_plugin.idle_instances(), 0);
+    assert_eq!(
+        loader.next_reclaim_delay(),
+        None,
+        "in-flight Lazy call with empty pool must not schedule a 0ms/10Hz busy loop"
+    );
+
+    // Register reclaimer waiter before call finishes; when woken, active_calls must already be 0.
+    let l3 = Arc::clone(&loader);
+    let p3 = Arc::clone(&lazy_plugin);
+    let wake_on_finish = tokio::spawn(async move {
+        l3.wait_for_reclaim_activity().await;
+        (p3.active_calls(), l3.next_reclaim_delay())
+    });
+    tokio::task::yield_now().await;
+
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let res = call_task
+        .await
+        .expect("join slow call")
+        .expect("slow call ok");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&res).expect("json"),
+        json!({"tools": ["slow"]})
+    );
+    let (active_at_wake, delay_at_wake) = wake_on_finish.await.expect("join finish wake");
+    assert_eq!(
+        active_at_wake, 0,
+        "permit must be dropped before notify_activity wakes reclaimer"
+    );
+    assert!(
+        delay_at_wake.is_some(),
+        "reclaimer must see idle pooled instance immediately after call completion"
+    );
+}

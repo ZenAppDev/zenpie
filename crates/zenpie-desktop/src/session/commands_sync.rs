@@ -129,9 +129,11 @@ pub(super) async fn dispatch_sync_and_io_command(
         },
         Command::SyncTestConnection { request, reply } => {
             let admin = rt.admin.clone();
+            let wake_slot = rt.wake_slot.clone();
             tokio::spawn(async move {
                 let res = admin.sync_test(&request).await.map_err(|e| e.to_string());
                 let _ = reply.send(res);
+                super::notify_wake_slot(&wake_slot);
             });
         }
         Command::SyncExportSnapshot {
@@ -145,6 +147,7 @@ pub(super) async fn dispatch_sync_and_io_command(
                 .map_err(|e| e.to_string())
                 .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
             let _ = reply.send(out);
+            rt.wake_ui();
         }
         Command::SyncImportSnapshot { json, reply } => {
             let parsed = serde_json::from_str::<SyncGatewaySnapshot>(&json)
@@ -191,6 +194,7 @@ pub(super) async fn dispatch_sync_and_io_command(
                 Err(e) => Err(e),
             };
             let _ = reply.send(out);
+            rt.wake_ui();
         }
         Command::SaveRouterConfig(cfg) => match rt.admin.put_router_config(&cfg).await {
             Ok(_) => {
@@ -303,7 +307,13 @@ pub(super) async fn dispatch_sync_and_io_command(
             }
         }
         Command::SetWebSearchMode(mode) => {
-            let mut policy = rt.admin.web_search_policy().await.unwrap_or_default();
+            let mut policy = match rt.admin.web_search_policy().await {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("读取联网搜索策略失败：{e}")));
+                    return CommandFlow::Continue;
+                }
+            };
             policy.mode = mode;
             match rt.admin.put_web_search_policy(&policy).await {
                 Ok(saved) => {
@@ -576,6 +586,54 @@ pub(super) async fn dispatch_sync_and_io_command(
                 let _ = tx.send(Update::Error(e));
             }
         },
+        Command::ClearLogs => {
+            let local_logs_dir = rt.active_local_logs_dir().map(Path::to_path_buf);
+            let res = match rt.admin.clear_logs().await {
+                Ok(r) => Ok(r),
+                Err(gw_err) => {
+                    if let Some(dir) = local_logs_dir.clone()
+                        && (rt.local_daemon_stopped || !rt.local_connection.is_online())
+                    {
+                        tokio::task::spawn_blocking(move || {
+                            zenpie_x::logging::clear_log_files(&dir)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()))
+                        .map(|s| zenpie_api::ClearLogsResult {
+                            freed_bytes: s.freed_bytes,
+                            removed_files: s.removed_files,
+                            truncated_files: s.truncated_files,
+                        })
+                    } else {
+                        Err(gw_err.to_string())
+                    }
+                }
+            };
+            match res {
+                Ok(cleared) => {
+                    let _ = tx.send(Update::Logs(Vec::new()));
+                    let _ = tx.send(Update::LogTail {
+                        file: String::new(),
+                        content: String::new(),
+                    });
+                    let files =
+                        load_workspace_log_files(&rt.admin, local_logs_dir.as_deref()).await;
+                    let _ = tx.send(Update::LogFiles(files));
+                    if let Ok(stats) = rt.admin.storage_stats().await {
+                        let _ = tx.send(Update::Storage(stats));
+                    }
+                    let _ = tx.send(Update::Notice(format_clear_logs_notice(
+                        cleared.freed_bytes,
+                        cleared.removed_files,
+                        cleared.truncated_files,
+                    )));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("清理日志失败：{e}")));
+                }
+            }
+        }
         #[cfg(target_os = "windows")]
         Command::RecreateWindowsShortcuts => {
             let s_dirs = rt.dirs.clone();
@@ -707,6 +765,22 @@ fn sync_remote_agent_efforts_from_model_policy(
         }
     }
     changed
+}
+
+pub(super) fn format_clear_logs_notice(
+    freed_bytes: u64,
+    removed_files: usize,
+    truncated_files: usize,
+) -> String {
+    if freed_bytes == 0 && removed_files == 0 && truncated_files == 0 {
+        return "已清空实时日志，当前日志文件已为空".into();
+    }
+    let size = crate::ui::format_bytes(freed_bytes);
+    match (removed_files, truncated_files) {
+        (0, t) => format!("已清理日志，释放 {size}（清空 {t} 个活跃日志文件）"),
+        (r, 0) => format!("已清理日志，释放 {size}（删除 {r} 个日志文件）"),
+        (r, t) => format!("已清理日志，释放 {size}（删除 {r} 个、清空 {t} 个日志文件）"),
+    }
 }
 
 #[cfg(test)]
@@ -859,5 +933,17 @@ mod tests {
             policies["agent-beta"].reasoning_effort.as_deref(),
             Some("low")
         );
+    }
+
+    #[test]
+    fn format_clear_logs_notice_summarizes_empty_removed_and_truncated() {
+        assert_eq!(
+            format_clear_logs_notice(0, 0, 0),
+            "已清空实时日志，当前日志文件已为空"
+        );
+        assert!(format_clear_logs_notice(2048, 2, 0).contains("删除 2 个"));
+        assert!(format_clear_logs_notice(4096, 0, 1).contains("清空 1 个活跃"));
+        let mixed = format_clear_logs_notice(8192, 3, 2);
+        assert!(mixed.contains("删除 3 个") && mixed.contains("清空 2 个"));
     }
 }

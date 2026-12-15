@@ -288,18 +288,57 @@ fn measure_snapshot(snapshot: &Snapshot) -> (usize, usize) {
     (colors.len(), non_bg)
 }
 
-/// Render a ZenPie desktop [`PageId`] headlessly using `cpui::Offscreen` + `cpui::Context`.
-pub fn render_desktop_page(req: &PageRenderRequest) -> Result<RenderedFrame> {
-    let scale = req.scale.clamp(1.0, 3.0);
-    let palette = req.theme.palette();
+fn preview_prefs(theme: PreviewTheme) -> DesktopPrefs {
+    DesktopPrefs {
+        theme_preset: theme.preset,
+        appearance_mode: theme.appearance,
+        accent: theme.accent,
+        reduce_motion: true,
+        ..DesktopPrefs::default()
+    }
+}
+
+fn render_offscreen_app(
+    width: f32,
+    height: f32,
+    scale: f32,
+    theme: PreviewTheme,
+    transparent: bool,
+    target_label: &str,
+    app: &mut impl App,
+) -> Result<RenderedFrame> {
+    let scale = scale.clamp(1.0, 3.0);
+    let palette = theme.palette();
     let cpui_theme = palette_to_cpui_theme(&palette, true);
     let fonts = build_font_set(None, None);
 
-    let mut target = Offscreen::with_fonts(req.width, req.height, scale, &fonts)
-        .map_err(|e| PreviewError::InvalidDocument(format!("创建 Offscreen 渲染目标失败：{e}")))?;
+    let mut target = Offscreen::with_fonts(width, height, scale, &fonts).map_err(|e| {
+        PreviewError::InvalidDocument(format!("创建 {target_label} Offscreen 渲染目标失败：{e}"))
+    })?;
+    if transparent {
+        target = target.transparent(true);
+    }
     let mut ctx = Context::new(cpui_theme);
     ctx.set_locale(Locale::zh_cn());
 
+    // Run two frames so initial layout measurements and theme sync settle completely.
+    ctx.frame(&mut target, app);
+    ctx.frame(&mut target, app);
+
+    let snap = target.snapshot();
+    let (distinct_colors, non_background_pixels) = measure_snapshot(snap);
+    let png_bytes = encode_snapshot_png(snap, transparent)?;
+    Ok(RenderedFrame {
+        width: snap.width,
+        height: snap.height,
+        distinct_colors,
+        non_background_pixels,
+        png_bytes,
+    })
+}
+
+/// Render a ZenPie desktop [`PageId`] headlessly using `cpui::Offscreen` + `cpui::Context`.
+pub fn render_desktop_page(req: &PageRenderRequest) -> Result<RenderedFrame> {
     let mut view = ShellView::new(req.page.clone(), req.theme.mode(), req.drawer)
         .with_preview_live()
         .with_preview_appearance(
@@ -308,21 +347,15 @@ pub fn render_desktop_page(req: &PageRenderRequest) -> Result<RenderedFrame> {
             req.theme.accent,
             true,
         );
-
-    // Run two frames so initial layout measurements and theme sync settle completely.
-    ctx.frame(&mut target, &mut view);
-    ctx.frame(&mut target, &mut view);
-
-    let snap = target.snapshot();
-    let (distinct_colors, non_background_pixels) = measure_snapshot(snap);
-    let png_bytes = encode_snapshot_png(snap, false)?;
-    Ok(RenderedFrame {
-        width: snap.width,
-        height: snap.height,
-        distinct_colors,
-        non_background_pixels,
-        png_bytes,
-    })
+    render_offscreen_app(
+        req.width,
+        req.height,
+        req.scale,
+        req.theme,
+        false,
+        "桌面页面",
+        &mut view,
+    )
 }
 
 struct PopoverApp(TrayPopoverView);
@@ -346,89 +379,43 @@ pub fn render_tray_popover(
     edge: PopoverAnchorEdge,
     scale: f32,
 ) -> Result<RenderedFrame> {
-    let scale = scale.clamp(1.0, 3.0);
-    let palette = theme.palette();
-    let cpui_theme = palette_to_cpui_theme(&palette, true);
-    let fonts = build_font_set(None, None);
-    let height = fixed_popover_height(1.0);
-
-    let mut target = Offscreen::with_fonts(POPOVER_WIDTH, height, scale, &fonts)
-        .map_err(|e| PreviewError::InvalidDocument(format!("创建托盘浮窗 Offscreen 失败：{e}")))?
-        .transparent(true);
-    let mut ctx = Context::new(cpui_theme);
-    ctx.set_locale(Locale::zh_cn());
-
-    let prefs = DesktopPrefs {
-        theme_preset: theme.preset,
-        appearance_mode: theme.appearance,
-        accent: theme.accent,
-        reduce_motion: true,
-        ..DesktopPrefs::default()
-    };
     let mut view = TrayPopoverView::new(
         TrayStore::new(TraySnapshot::demo()),
-        prefs,
+        preview_prefs(theme),
         edge,
         Arc::new(|_| {}),
         Arc::new(|| {}),
     );
     view.set_tab(tab);
     let mut app = PopoverApp(view);
-    ctx.frame(&mut target, &mut app);
-    ctx.frame(&mut target, &mut app);
-
-    let snap = target.snapshot();
-    let (distinct_colors, non_background_pixels) = measure_snapshot(snap);
-    let png_bytes = encode_snapshot_png(snap, true)?;
-    Ok(RenderedFrame {
-        width: snap.width,
-        height: snap.height,
-        distinct_colors,
-        non_background_pixels,
-        png_bytes,
-    })
+    render_offscreen_app(
+        POPOVER_WIDTH,
+        fixed_popover_height(1.0),
+        scale,
+        theme,
+        true,
+        "托盘浮窗",
+        &mut app,
+    )
 }
 
 /// Render the `248×252` CPUI system tray right-click quick menu headlessly with per-pixel alpha.
 pub fn render_tray_menu(theme: PreviewTheme, scale: f32) -> Result<RenderedFrame> {
-    let scale = scale.clamp(1.0, 3.0);
-    let palette = theme.palette();
-    let cpui_theme = palette_to_cpui_theme(&palette, true);
-    let fonts = build_font_set(None, None);
-    let height = desired_quick_menu_height(1.0);
-
-    let mut target = Offscreen::with_fonts(QUICK_MENU_WIDTH, height, scale, &fonts)
-        .map_err(|e| PreviewError::InvalidDocument(format!("创建托盘菜单 Offscreen 失败：{e}")))?
-        .transparent(true);
-    let mut ctx = Context::new(cpui_theme);
-    ctx.set_locale(Locale::zh_cn());
-
-    let prefs = DesktopPrefs {
-        theme_preset: theme.preset,
-        appearance_mode: theme.appearance,
-        accent: theme.accent,
-        reduce_motion: true,
-        ..DesktopPrefs::default()
-    };
     let mut app = MenuApp(TrayMenuView::new(
         TrayStore::new(TraySnapshot::demo()),
-        prefs,
+        preview_prefs(theme),
         Arc::new(|_| {}),
         Arc::new(|| {}),
     ));
-    ctx.frame(&mut target, &mut app);
-    ctx.frame(&mut target, &mut app);
-
-    let snap = target.snapshot();
-    let (distinct_colors, non_background_pixels) = measure_snapshot(snap);
-    let png_bytes = encode_snapshot_png(snap, true)?;
-    Ok(RenderedFrame {
-        width: snap.width,
-        height: snap.height,
-        distinct_colors,
-        non_background_pixels,
-        png_bytes,
-    })
+    render_offscreen_app(
+        QUICK_MENU_WIDTH,
+        desired_quick_menu_height(1.0),
+        scale,
+        theme,
+        true,
+        "托盘菜单",
+        &mut app,
+    )
 }
 
 /// Write rendered PNG bytes to `path`, creating parent directories automatically.

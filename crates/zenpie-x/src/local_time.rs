@@ -54,10 +54,10 @@ pub fn parse_tz_env_value(raw: &str) -> Option<i32> {
     {
         return Some(0);
     }
-    let rest = if trimmed.len() >= 3
-        && (trimmed[..3].eq_ignore_ascii_case("UTC") || trimmed[..3].eq_ignore_ascii_case("GMT"))
+    let rest = if let Some((head, tail)) = trimmed.get(..3).zip(trimmed.get(3..))
+        && (head.eq_ignore_ascii_case("UTC") || head.eq_ignore_ascii_case("GMT"))
     {
-        trimmed[3..].trim()
+        tail.trim()
     } else {
         trimmed
     };
@@ -479,18 +479,9 @@ fn load_unix_tzif() -> Option<&'static TzifData> {
 #[cfg(unix)]
 fn tz_override_offset(unix_secs: i64) -> Option<i32> {
     let tz = std::env::var("TZ").ok()?;
-    let trimmed = tz.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(fixed) = parse_tz_env_value(trimmed) {
-        return Some(fixed);
-    }
-    if let Some(path) = trimmed.strip_prefix(':') {
-        let bytes = std::fs::read(path).ok()?;
-        return parse_tzif(&bytes)?.offset_at(unix_secs);
-    }
-    None
+    let path = tz.trim().strip_prefix(':')?;
+    let bytes = std::fs::read(path).ok()?;
+    parse_tzif(&bytes)?.offset_at(unix_secs)
 }
 
 /// 返回指定 Unix 秒时间戳对应的本机 UTC 偏移秒数（如东八区为 `+28800`）。
@@ -504,7 +495,6 @@ pub fn local_utc_offset_secs(unix_secs: i64) -> i32 {
 
     #[cfg(windows)]
     {
-        let _ = unix_secs;
         load_windows_tz().map_or(0, |tz| tz.offset_secs_at(unix_secs))
     }
 
@@ -694,5 +684,10 @@ HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\TimeZoneInformation
         let rfc = format_local_rfc3339_millis(1_700_000_000_123);
         assert!(rfc.contains(".123"));
         assert!(rfc.len() == 29);
+
+        // Multi-byte UTF-8 TZ values where byte index 3 falls inside a char must not panic.
+        assert_eq!(parse_tz_env_value("éé+8"), None);
+        assert_eq!(parse_tz_env_value("中+8"), None);
+        assert_eq!(parse_tz_env_value("UTC+08:00"), Some(28_800));
     }
 }

@@ -351,19 +351,15 @@ pub fn merge_tool_assignments(
     }
 }
 
-/// 以与主窗口 MCP 二维矩阵完全同源的规则汇总当前处于启用且活跃状态的全部 MCP 能力。
-///
-/// - 同一个活跃 `Slot::Tools` 插件（无论包含几个工具）合并计为 1 项能力；
-/// - 自动排除已停用、未分配给任何 AI 工具、所属工具插件未启用或已移除的远程服务器条目；
-/// - 供系统托盘小窗与任何需要准确统计已启用 MCP 数量/列表的界面直接复用。
-pub fn active_mcp_capabilities(
+/// Merge base MCP rows (peers + reflected extended tool plugins) with configured external MCP
+/// servers, preserving any explicit assignment overrides from `mcp_settings`.
+pub(crate) fn mcp_rows_with_servers(
     mcp_hub_id: &str,
     mcp_settings: &Value,
     mcp_servers: &[McpServerInfo],
     peers: &[(String, String)],
     reflected_tools: &[ReflectedToolInfo],
-    known_agents: &[String],
-) -> Vec<ActiveMcpCapability> {
+) -> Vec<MatrixRow> {
     let mut rows = rows_with_peers_and_tools(
         Capability::Mcp,
         mcp_hub_id,
@@ -395,6 +391,29 @@ pub fn active_mcp_capabilities(
             assignment,
         });
     }
+    rows
+}
+
+/// 以与主窗口 MCP 二维矩阵完全同源的规则汇总当前处于启用且活跃状态的全部 MCP 能力。
+///
+/// - 同一个活跃 `Slot::Tools` 插件（无论包含几个工具）合并计为 1 项能力；
+/// - 自动排除已停用、未分配给任何 AI 工具、所属工具插件未启用或已移除的远程服务器条目；
+/// - 供系统托盘小窗与任何需要准确统计已启用 MCP 数量/列表的界面直接复用。
+pub fn active_mcp_capabilities(
+    mcp_hub_id: &str,
+    mcp_settings: &Value,
+    mcp_servers: &[McpServerInfo],
+    peers: &[(String, String)],
+    reflected_tools: &[ReflectedToolInfo],
+    known_agents: &[String],
+) -> Vec<ActiveMcpCapability> {
+    let rows = mcp_rows_with_servers(
+        mcp_hub_id,
+        mcp_settings,
+        mcp_servers,
+        peers,
+        reflected_tools,
+    );
 
     let mut out = Vec::new();
     let mut seen_ids = BTreeSet::new();

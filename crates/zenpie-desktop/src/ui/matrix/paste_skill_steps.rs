@@ -108,13 +108,15 @@ impl PasteImportState {
                     );
                 });
 
+            let commit = review.commit();
+            let sha256 = review.sha256();
             mono_text(
                 ui,
                 p.text_tertiary,
                 format!(
                     "提交 {} · SHA-256 {}",
-                    &review.commit()[..10.min(review.commit().len())],
-                    &review.sha256()[..12.min(review.sha256().len())]
+                    &commit[..commit.floor_char_boundary(10.min(commit.len()))],
+                    &sha256[..sha256.floor_char_boundary(12.min(sha256.len()))]
                 ),
             );
 

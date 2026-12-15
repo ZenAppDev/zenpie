@@ -32,8 +32,8 @@ use detect::{
 };
 
 pub use client::{
-    apply_proxy_to_reqwest, test_proxy_connectivity, test_proxy_connectivity_with_fallback,
-    test_proxy_target_connectivity, try_apply_proxy_to_reqwest,
+    test_proxy_connectivity, test_proxy_connectivity_with_fallback, test_proxy_target_connectivity,
+    try_apply_proxy_to_reqwest,
 };
 
 /// 建议的默认代理绕过列表（可供设置页预填）。

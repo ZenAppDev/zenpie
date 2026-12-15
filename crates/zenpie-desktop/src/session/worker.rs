@@ -1,6 +1,7 @@
 //! 会话主后台循环：本地服务启动、实时 SSE 事件流监听、OTA 后台检查与本机/远程服务器工作区热切换。
 
 mod ota_bg;
+mod startup;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -16,8 +17,14 @@ use zenpie_x::ota::UpdateState;
 
 pub(super) use ota_bg::OtaBgEvent;
 use ota_bg::{
-    IDLE_AUTO_UPDATE_POLL_INTERVAL, handle_ota_bg_event, maybe_auto_apply_when_idle,
-    should_poll_idle_auto_update, spawn_background_ota_check,
+    handle_ota_bg_event, maybe_auto_apply_when_idle, next_idle_ota_deadline,
+    spawn_background_ota_check,
+};
+use startup::drain_pending_shutdown_commands;
+#[cfg(test)]
+pub(super) use startup::wait_startup_retry_backoff_with_opener;
+pub(super) use startup::{
+    StartupBackoffOutcome, startup_retry_delay_secs, wait_startup_retry_backoff,
 };
 
 use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
@@ -26,19 +33,17 @@ use super::plugin_sync::{
     ModelsFreshStamp, PluginSyncContext, invalidate_models_fresh_stamp, push_plugins_local,
     spawn_catalog_sync, spawn_ensure_provider_models_fresh,
 };
-use super::quota_cache::{
-    QUOTA_CACHE_TTL, QuotaFetchStamp, invalidate_quota_stamp, spawn_quota_refresh,
-};
+use super::quota_cache::{QuotaFetchStamp, invalidate_quota_stamp, spawn_quota_refresh};
 use super::remote::{
     RemoteHealthEntry, build_workspace_summaries, probe_all_managed_servers, probe_remote_server,
 };
 use super::views::{
     list_local_only_log_files, live_agent_rows, load_managed_nodes, load_workspace_log_files,
-    open_directory_in_explorer, ota_snapshot, push_global_rules, push_monitor_views,
-    push_remote_global_rules, push_runtime_views, push_traces, remote_agent_rows,
-    session_autostart_config, snapshot, spawn_external_skills_scan,
+    ota_snapshot, push_global_rules, push_monitor_views, push_remote_global_rules,
+    push_runtime_views, push_traces, remote_agent_rows, session_autostart_config, snapshot,
+    spawn_external_skills_scan,
 };
-use super::{Command, InstanceConnectionState, Update, WorkspaceTarget};
+use super::{Command, InstanceConnectionState, SessionWakeSlot, Update, WorkspaceTarget};
 use crate::autostart;
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, FederationError};
@@ -47,14 +52,11 @@ use crate::plugins::PluginCenter;
 use crate::prefs::DesktopPrefs;
 use crate::updater::{DesktopUpdater, IdleAutoUpdateGuard, UpdatePreferences};
 
-/// 存在活跃在途请求时，兜底与网关 `/api/v1/requests/inflight` 对账的周期（空载时完全休眠、零轮询）。
-const INFLIGHT_RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
-
 /// 桌面端后台定时检查软件（OTA）更新的轮询周期（1 小时；命中 6 小时本地缓存时零网络请求）。
 pub(super) const PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// 桌面端后台定时同步插件市场索引的轮询周期（30 分钟，对齐插件索引 Fresh TTL）。
-pub(super) const PERIODIC_PLUGIN_SYNC_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// 桌面端后台定时同步插件市场索引的轮询周期（15 分钟，对齐插件索引 Fresh TTL）。
+pub(super) const PERIODIC_PLUGIN_SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// 纯函数：判断定时后台软件更新（OTA）检查是否应触发。
 ///
@@ -78,6 +80,7 @@ pub(super) fn should_run_periodic_ota_check(
 pub(super) enum SseAction {
     RequestPhase,
     Monitor,
+    Logs,
     Storage,
     Pipeline,
     Full { refresh_traces: bool },
@@ -88,6 +91,7 @@ pub(super) fn classify_sse_event(event: &str) -> SseAction {
     match event {
         "request.phase" => SseAction::RequestPhase,
         "monitor.updated" => SseAction::Monitor,
+        "logs.changed" => SseAction::Logs,
         "storage.changed" => SseAction::Storage,
         "observer.health_changed" => SseAction::Pipeline,
         "hello" | "resync" => SseAction::Full {
@@ -127,136 +131,6 @@ pub(super) fn classify_sse_event(event: &str) -> SseAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StartupBackoffOutcome {
-    RetryNow,
-    Exit,
-}
-
-pub(super) fn startup_retry_delay_secs(attempt: u32) -> u64 {
-    u64::from(attempt.clamp(1, 3))
-}
-
-pub(super) async fn wait_startup_retry_backoff(
-    delay: Duration,
-    commands: &mut UnboundedReceiver<Command>,
-    tx: &UnboundedSender<Update>,
-    autostart_cfg: &zenpie_x::autostart::AutostartConfig,
-    logs_dir: Option<&Path>,
-) -> StartupBackoffOutcome {
-    wait_startup_retry_backoff_with_opener(
-        delay,
-        commands,
-        tx,
-        autostart_cfg,
-        logs_dir,
-        open_directory_in_explorer,
-    )
-    .await
-}
-
-pub(super) async fn wait_startup_retry_backoff_with_opener(
-    delay: Duration,
-    commands: &mut UnboundedReceiver<Command>,
-    tx: &UnboundedSender<Update>,
-    autostart_cfg: &zenpie_x::autostart::AutostartConfig,
-    logs_dir: Option<&Path>,
-    open_dir_fn: impl Fn(&Path) -> Result<(), String>,
-) -> StartupBackoffOutcome {
-    let sleep = tokio::time::sleep(delay);
-    tokio::pin!(sleep);
-
-    loop {
-        tokio::select! {
-            _ = tx.closed() => return StartupBackoffOutcome::Exit,
-            _ = &mut sleep => return StartupBackoffOutcome::RetryNow,
-            cmd = commands.recv() => match cmd {
-                None | Some(Command::CloseForTray) => return StartupBackoffOutcome::Exit,
-                Some(Command::RestartDaemon) => {
-                    let _ = tx.send(Update::Notice("正在重试启动本地服务…".into()));
-                    let _ = tx.send(Update::LocalServiceState {
-                        state: InstanceConnectionState::Connecting,
-                        version: None,
-                    });
-                    return StartupBackoffOutcome::RetryNow;
-                }
-                Some(Command::SetAutostart(enabled)) => {
-                    let res = if enabled {
-                        autostart::enable(autostart_cfg).map(|_| ())
-                    } else {
-                        autostart::disable(autostart_cfg)
-                    };
-                    match res {
-                        Ok(()) => {
-                            let _ = tx.send(Update::Autostart(enabled));
-                        }
-                        Err(err) => {
-                            let _ = tx.send(Update::Error(err.to_string()));
-                        }
-                    }
-                }
-                Some(Command::OpenLogsDir) => match logs_dir {
-                    Some(dir) => match open_dir_fn(dir) {
-                        Ok(()) => {
-                            let _ = tx.send(Update::Notice(format!(
-                                "已打开日志目录：{}",
-                                dir.display()
-                            )));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Update::Error(e));
-                        }
-                    },
-                    None => {
-                        let _ = tx.send(Update::Error("无法定位本地日志目录".into()));
-                    }
-                },
-                Some(Command::LoadLogFiles) => {
-                    if let Some(dir) = logs_dir {
-                        let d = dir.to_path_buf();
-                        let files = tokio::task::spawn_blocking(move || list_local_only_log_files(&d))
-                            .await
-                            .unwrap_or_default();
-                        let _ = tx.send(Update::LogFiles(files));
-                    }
-                }
-                Some(Command::LoadLogTail { file, lines }) => {
-                    if let Some(dir) = logs_dir {
-                        let _ = tx.send(Update::LogTailLoading(true));
-                        let d = dir.to_path_buf();
-                        let fname = file.clone();
-                        let max_lines = if lines == 0 { 200 } else { lines.min(5000) };
-                        let res = tokio::task::spawn_blocking(move || {
-                            zenpie_x::logging::read_log_tail(&d, Path::new(&fname), max_lines)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r.map_err(|e| e.to_string()));
-                        match res {
-                            Ok(content) => {
-                                let _ = tx.send(Update::LogTail { file, content });
-                            }
-                            Err(e) => {
-                                let _ = tx.send(Update::Error(format!(
-                                    "读取日志文件「{file}」失败：{e}"
-                                )));
-                            }
-                        }
-                        let _ = tx.send(Update::LogTailLoading(false));
-                    } else {
-                        let _ = tx.send(Update::Error("无法定位本地日志目录".into()));
-                    }
-                }
-                Some(Command::ApplySafePluginUpdates) => {
-                    let _ = tx.send(Update::SafePluginUpdatesRunning(false));
-                    let _ = tx.send(Update::Error("本地服务暂未就绪，请稍后重试".into()));
-                }
-                Some(_) => {}
-            }
-        }
-    }
-}
-
 pub(super) struct WorkspaceRuntime {
     pub(super) dirs: zenpie_x::dirs::Dirs,
     pub(super) config_dir: PathBuf,
@@ -282,7 +156,9 @@ pub(super) struct WorkspaceRuntime {
     pub(super) updater: Option<DesktopUpdater>,
     pub(super) ota_bg_tx: UnboundedSender<OtaBgEvent>,
     pub(super) idle_ota_guard: IdleAutoUpdateGuard,
+    pub(super) idle_ota_earliest_at: Option<tokio::time::Instant>,
     pub(super) ui_busy: Arc<AtomicBool>,
+    pub(super) wake_slot: SessionWakeSlot,
     pub(super) last_user_cmd_at: tokio::time::Instant,
     pub(super) manual_check_in_flight: bool,
     pub(super) pending_manual_download: bool,
@@ -300,6 +176,10 @@ pub(super) struct WorkspaceRuntime {
 }
 
 impl WorkspaceRuntime {
+    pub(super) fn wake_ui(&self) {
+        super::notify_wake_slot(&self.wake_slot);
+    }
+
     pub(super) fn active_local_host(&self) -> Option<&LocalHost> {
         if self.active_workspace.is_local() {
             Some(&self.host)
@@ -582,6 +462,7 @@ pub(super) async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
     ui_busy: Arc<AtomicBool>,
+    wake_slot: SessionWakeSlot,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let autostart_cfg = session_autostart_config(&exe);
@@ -718,7 +599,9 @@ pub(super) async fn run(
         updater,
         ota_bg_tx: ota_bg_tx.clone(),
         idle_ota_guard: IdleAutoUpdateGuard::default(),
+        idle_ota_earliest_at: None,
         ui_busy,
+        wake_slot,
         last_user_cmd_at: tokio::time::Instant::now(),
         manual_check_in_flight: false,
         pending_manual_download: false,
@@ -770,49 +653,17 @@ pub(super) async fn run(
         let _ = tx.send(Update::Notice(format!("{err}，已自动切回本机服务")));
     }
 
-    // Phase 1：冷启动后台延后任务（1.5s 后异步运行 SWR 索引同步、模型目录保鲜、远程服务器在线状态探测与 6h 缓存 OTA 检查）
-    {
-        let bg_ctx = rt.make_sync_ctx(tx);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            spawn_catalog_sync(bg_ctx, false, false);
-        });
-    }
-    {
-        let bg_admin = rt.admin.clone();
-        let bg_host = rt.active_local_host_arc();
-        let bg_data = rt.data_dir.clone();
-        let bg_tx = tx.clone();
-        let bg_in_flight = Arc::clone(&rt.models_fresh_in_flight);
-        let bg_stamp = Arc::clone(&rt.last_models_fresh_check);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            spawn_ensure_provider_models_fresh(
-                bg_admin,
-                bg_host,
-                bg_data,
-                bg_tx,
-                bg_in_flight,
-                bg_stamp,
-            );
-        });
-    }
+    // Phase 1：冷启动后台延后任务（1.5s 后在主循环中基于最新活跃工作区触发 SWR 索引同步与模型目录保鲜，
+    // 远程服务器探测结果经内部通道回流更新 `rt.remote_health`，避免旧工作区快照覆盖用户切换后的状态）
+    let mut startup_deferred_at = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
+    let (probe_tx, mut probe_rx) = unbounded_channel::<BTreeMap<String, RemoteHealthEntry>>();
     if !rt.managed_nodes.is_empty() {
         let cmd_probe_nodes = rt.managed_nodes.clone();
-        let probe_tx = tx.clone();
-        let active_clone = rt.active_workspace.clone();
-        let local_inf_clone = rt.local_inference_url.clone();
-        let peers_clone = rt.local_peers.clone();
         let probe_http = rt.local_admin.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(800)).await;
             let health = probe_all_managed_servers(&cmd_probe_nodes, Some(&probe_http)).await;
-            let servers = build_workspace_summaries(&cmd_probe_nodes, &peers_clone, &health);
-            let _ = probe_tx.send(Update::WorkspaceState {
-                active: active_clone,
-                local_inference_url: local_inf_clone,
-                servers,
-            });
+            let _ = probe_tx.send(health);
         });
     }
     if !hydrated_ota
@@ -823,26 +674,14 @@ pub(super) async fn run(
         spawn_background_ota_check(u, &dirs, &ota_bg_tx, Some(Duration::from_millis(1500)));
     }
 
-    let mut quota_interval = tokio::time::interval(QUOTA_CACHE_TTL);
-    quota_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Consume the immediate t=0 tick (initial startup refresh was already dispatched above).
-    quota_interval.tick().await;
-
     let mut ota_check_interval = tokio::time::interval(PERIODIC_OTA_CHECK_INTERVAL);
     ota_check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ota_check_interval.tick().await;
-
-    let mut idle_ota_interval = tokio::time::interval(IDLE_AUTO_UPDATE_POLL_INTERVAL);
-    idle_ota_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    idle_ota_interval.tick().await;
 
     let mut plugin_sync_interval = tokio::time::interval(PERIODIC_PLUGIN_SYNC_INTERVAL);
     plugin_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     plugin_sync_interval.tick().await;
 
-    let mut inflight_reconcile_interval = tokio::time::interval(INFLIGHT_RECONCILE_INTERVAL);
-    inflight_reconcile_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    inflight_reconcile_interval.tick().await;
     let mut active_inflight_ids: BTreeSet<String> = BTreeSet::new();
 
     loop {
@@ -914,21 +753,19 @@ pub(super) async fn run(
         let reconnect_deadline = rt.sse_reconnect_at;
         let has_stream = rt.stream.is_some();
         let has_active_inflight = has_stream && !active_inflight_ids.is_empty();
-        let poll_idle_ota = should_poll_idle_auto_update(&rt);
+        let idle_ota_deadline = next_idle_ota_deadline(&rt, has_active_inflight);
         tokio::select! {
             _ = tx.closed() => break,
-            _ = idle_ota_interval.tick(), if poll_idle_ota => {
+            _ = async {
+                if let Some(at) = idle_ota_deadline {
+                    tokio::time::sleep_until(at).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if idle_ota_deadline.is_some() => {
                 if maybe_auto_apply_when_idle(&mut rt, tx).await {
                     break;
                 }
-            }
-            _ = inflight_reconcile_interval.tick(), if has_active_inflight => {
-                super::runtime_views::reconcile_inflight_snapshot(
-                    &rt.admin,
-                    &mut active_inflight_ids,
-                    tx,
-                )
-                .await;
             }
             _ = async {
                 if let Some(at) = reconnect_deadline {
@@ -937,15 +774,31 @@ pub(super) async fn run(
                     std::future::pending::<()>().await;
                 }
             }, if !has_stream => {}
-            _ = quota_interval.tick() => {
-                spawn_quota_refresh(
-                    rt.admin.clone(),
-                    tx.clone(),
-                    Arc::clone(&rt.quota_in_flight),
-                    Arc::clone(&rt.last_quota_fetch),
-                    false,
-                    false,
-                );
+            _ = async {
+                if let Some(at) = startup_deferred_at {
+                    tokio::time::sleep_until(at).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if startup_deferred_at.is_some() => {
+                startup_deferred_at = None;
+                if !local_intentionally_stopped {
+                    spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
+                    spawn_ensure_provider_models_fresh(
+                        rt.admin.clone(),
+                        rt.active_local_host_arc(),
+                        rt.data_dir.clone(),
+                        tx.clone(),
+                        Arc::clone(&rt.models_fresh_in_flight),
+                        Arc::clone(&rt.last_models_fresh_check),
+                    );
+                }
+            }
+            Some(health) = probe_rx.recv() => {
+                for (id, entry) in health {
+                    rt.remote_health.entry(id).or_insert(entry);
+                }
+                rt.emit_workspace_state(tx);
             }
             _ = ota_check_interval.tick() => {
                 if let Some(u) = &rt.updater
@@ -959,7 +812,7 @@ pub(super) async fn run(
                     spawn_background_ota_check(u, &rt.dirs, &rt.ota_bg_tx, None);
                 }
             }
-            _ = plugin_sync_interval.tick() => {
+            _ = plugin_sync_interval.tick(), if !local_intentionally_stopped => {
                 spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
             }
             Some(bg) = ota_bg_rx.recv() => {
@@ -968,8 +821,12 @@ pub(super) async fn run(
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
                 rt.last_user_cmd_at = tokio::time::Instant::now();
+                let prev_workspace = rt.active_workspace.clone();
                 if Box::pin(dispatch_command(&mut rt, cmd, tx)).await == CommandFlow::Break {
                     break;
+                }
+                if rt.active_workspace != prev_workspace {
+                    active_inflight_ids.clear();
                 }
             }
             ev = async {
@@ -997,7 +854,49 @@ pub(super) async fn run(
                         } else {
                             &[]
                         };
-                        push_monitor_views(&rt.admin, rt.active_local_host(), trace_nodes, tx).await;
+                        if let Some(ids) = push_monitor_views(
+                            &rt.admin,
+                            rt.active_local_host(),
+                            trace_nodes,
+                            tx,
+                        )
+                        .await
+                        {
+                            active_inflight_ids = ids;
+                        }
+                        // Passively refresh provider quotas on real monitor activity (60s TTL +
+                        // single-flight gated; zero requests when idle).
+                        spawn_quota_refresh(
+                            rt.admin.clone(),
+                            tx.clone(),
+                            Arc::clone(&rt.quota_in_flight),
+                            Arc::clone(&rt.last_quota_fetch),
+                            false,
+                            false,
+                        );
+                    }
+                    SseAction::Logs => {
+                        let trace_nodes: &[DesktopNodeRecord] = if rt.active_workspace.is_local() {
+                            &rt.managed_nodes
+                        } else {
+                            &[]
+                        };
+                        if let Some(ids) = push_monitor_views(
+                            &rt.admin,
+                            rt.active_local_host(),
+                            trace_nodes,
+                            tx,
+                        )
+                        .await
+                        {
+                            active_inflight_ids = ids;
+                        }
+                        let files = load_workspace_log_files(
+                            &rt.admin,
+                            rt.active_local_logs_dir(),
+                        )
+                        .await;
+                        let _ = tx.send(Update::LogFiles(files));
                     }
                     SseAction::Storage => {
                         if let Ok(stats) = rt.admin.storage_stats().await {
@@ -1079,6 +978,13 @@ pub(super) async fn run(
             }
         }
     }
+
+    drain_pending_shutdown_commands(
+        &rt.config_dir,
+        &mut rt.closing_for_tray,
+        &mut rt.updater,
+        &mut commands,
+    );
 
     if !rt.restarting_for_update
         && !rt.closing_for_tray

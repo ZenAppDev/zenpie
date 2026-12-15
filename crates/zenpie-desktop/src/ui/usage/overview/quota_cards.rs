@@ -23,14 +23,36 @@ use crate::ui::components::{
     c, dot, empty_state_card, hairline_h, label, mask_account, mono_chip, section_heading,
     state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
 };
-use crate::ui::models::quota_card::quota_snapshot_status_and_tier;
 use crate::ui::state::{LiveMatrix, format_synced_ago};
 use crate::ui::svg_icon::plugin_icon_badge;
 use crate::ui::usage::{
     actionable_unconfigured_quotas, format_quota_balance, format_quota_money, format_quota_number,
     format_quota_remaining, format_quota_reset_countdown, format_quota_window_detail,
-    quota_window_ratio, visible_quota_entries,
+    primary_quota_max_ratio, quota_window_ratio, visible_quota_entries,
 };
+
+/// Evaluate health dot and sanitized tier badge for an `Ok` quota snapshot.
+fn quota_snapshot_status_and_tier(
+    snap: &ProviderQuotaSnapshot,
+    hide_accounts: bool,
+) -> (Status, Option<String>) {
+    let max_ratio = primary_quota_max_ratio(snap);
+    let warn = snap.healthy == Some(false)
+        || snap
+            .warning
+            .as_deref()
+            .is_some_and(|w| !w.trim().is_empty())
+        || snap.balance.is_some_and(|b| b < 0.0)
+        || max_ratio >= 0.85;
+    let st = if warn { Status::Warn } else { Status::Ok };
+    let tier = snap
+        .tier
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| mask_account(t, hide_accounts));
+    (st, tier)
+}
 
 /// Compact headline + secondary detail strings for a single quota window inside a small card.
 ///

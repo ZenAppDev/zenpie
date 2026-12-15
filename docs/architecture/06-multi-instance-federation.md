@@ -41,7 +41,7 @@
 - 给调用密钥绑定访问范围规则后，密钥的有效范围是“密钥白名单 ∩ 规则”。
 - 节点地址同时允许 `https://` 与 `http://`（覆盖本机回环、内网与远端自托管节点），继续拒绝非法格式、内联凭据、`#fragment` 以及云元数据、链路本地、多播与 `0.0.0.0` 等不可路由目标，校验逻辑见 [`crates/zenpie-core/src/config.rs`](../../crates/zenpie-core/src/config.rs) 的 `validate_peer_url`。
 - 每台服务器可以单独设代理和额外根证书，字段见 [`crates/zenpie-core/src/config.rs`](../../crates/zenpie-core/src/config.rs) 的 `PeerRecord`。
-- 后台探活是固定间隔的循环，只有配置了启用的远程服务器时才探，见 [`crates/zenpie-gateway/src/gateway/federation.rs`](../../crates/zenpie-gateway/src/gateway/federation.rs) 的 `peer_probe_loop`。
+- 没有启用的远程服务器时后台探活挂起等待事件通知（零空转），配置了启用的远程服务器后才按固定间隔探活，见 [`crates/zenpie-gateway/src/gateway/federation.rs`](../../crates/zenpie-gateway/src/gateway/federation.rs) 的 `peer_probe_loop`。
 
 ## 远程 MCP 工具
 

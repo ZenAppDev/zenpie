@@ -535,11 +535,9 @@ pub(super) fn apply_visibility_and_configured_state(
             entry.enabled_count = 0;
             return true;
         }
-        if !active_plugins.is_empty() && !active_plugins.contains(&entry.plugin_id) {
-            return false;
-        }
-        if active_plugins.contains(&entry.plugin_id)
-            && !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry))
+        if !active_plugins.is_empty()
+            && (!active_plugins.contains(&entry.plugin_id)
+                || !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry)))
         {
             return false;
         }
@@ -900,7 +898,7 @@ pub(super) fn sync_routes_with_router_for_plugins(
     active_plugins: &BTreeSet<String>,
 ) -> (Vec<String>, usize) {
     let (added, pruned, _) =
-        sync_routes_with_router_id(cfg, router_plugin_id, entries, active_plugins);
+        sync_routes_with_router_id(cfg, router_plugin_id, entries, Some(active_plugins));
     (added, pruned)
 }
 
@@ -974,20 +972,23 @@ pub(super) fn sync_routes_with_router_id(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
     entries: &[ProviderModelsEntry],
-    active_plugins: &BTreeSet<String>,
+    active_plugins: Option<&BTreeSet<String>>,
 ) -> (Vec<String>, usize, usize) {
     let mut settings = router_settings_view(cfg, router_plugin_id);
+    let empty_set = BTreeSet::new();
+    let active_ref = active_plugins.unwrap_or(&empty_set);
     let mut pruned =
-        prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_plugins);
-    let mut protected_plugins = active_plugins.clone();
-    if !active_plugins.is_empty() {
+        prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_ref);
+    let mut protected_plugins = active_ref.clone();
+    let enforce_active = active_plugins.is_some_and(|a| !a.is_empty());
+    if enforce_active {
         protected_plugins.extend(cfg.active_plugins.iter().cloned());
     }
     pruned += prune_inactive_plugin_routes_in_settings(
         &mut settings,
         &protected_plugins,
         &BTreeSet::new(),
-        !active_plugins.is_empty(),
+        enforce_active,
         false,
     );
     pruned += prune_media_only_auto_discovered_routes(&mut settings, entries);
@@ -996,8 +997,11 @@ pub(super) fn sync_routes_with_router_id(
     for entry in entries.iter().filter(|e| {
         e.status == ProviderModelFetchStatus::Ok
             && !e.models.is_empty()
-            && !(active_plugins.contains(&e.plugin_id)
-                && !has_configured_key(cfg, &e.plugin_id, effective_entry_pool(e)))
+            && active_plugins.is_none_or(|active| {
+                active.is_empty()
+                    || (active.contains(&e.plugin_id)
+                        && has_configured_key(cfg, &e.plugin_id, effective_entry_pool(e)))
+            })
     }) {
         let preferred = cfg.provider_preferred_protocol(&entry.plugin_id, &entry.provider_id);
         let mut default_protocols = entry.protocols.clone();
@@ -1057,14 +1061,18 @@ pub(super) fn sync_routes_for_entries(
     };
     let router_id = active_router.plugin_id;
     let mut preview_cfg = (*s.config()).clone();
-    let (preview_added, preview_pruned, preview_healed) =
-        sync_routes_with_router_id(&mut preview_cfg, Some(&router_id), entries, active_plugins);
+    let (preview_added, preview_pruned, preview_healed) = sync_routes_with_router_id(
+        &mut preview_cfg,
+        Some(&router_id),
+        entries,
+        Some(active_plugins),
+    );
     if preview_added.is_empty() && preview_pruned == 0 && preview_healed == 0 {
         return Ok(Vec::new());
     }
     s.mutate_config("router.models_synced", |cfg| {
         let (added, _, _) =
-            sync_routes_with_router_id(cfg, Some(&router_id), entries, active_plugins);
+            sync_routes_with_router_id(cfg, Some(&router_id), entries, Some(active_plugins));
         Ok(added)
     })
 }

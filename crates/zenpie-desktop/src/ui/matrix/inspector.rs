@@ -3,7 +3,6 @@
 //! 远程 MCPs 与动态反射 `Slot::Tools` 插件详情位于 `ui/matrix/inspector_cards.rs`。
 
 use std::borrow::Cow;
-use std::time::Duration;
 
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
@@ -409,9 +408,7 @@ impl MatrixWorkbenchState {
                         self.skill_md_content = content;
                         self.skill_md_review_key = None;
                     }
-                    Err(oneshot::error::TryRecvError::Empty) => {
-                        ui.request_repaint_after(Duration::from_millis(60));
-                    }
+                    Err(oneshot::error::TryRecvError::Empty) => {}
                     Err(oneshot::error::TryRecvError::Closed) => {
                         self.skill_md_pending = None;
                     }

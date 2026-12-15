@@ -27,7 +27,12 @@ pub(super) fn serve(
         Ok(d) => d,
         Err(e) => return fail(e),
     };
-    let _log_guard = zenpie_x::logging::init_file_logging(&d.logs, "zenpie-gateway", true);
+    // Managed daemons spawned by `daemonctl` redirect stderr to `zenpie-boot.log` (for pre-tracing
+    // startup failures only), while runtime gateway tracing flows into the single redacted
+    // `zenpie-YYYY-MM-DD.jsonl` via `RuntimeLogBridgeLayer`. Direct CLI / container `zenpie serve`
+    // invocations still echo tracing lines to stderr.
+    let also_stderr = std::env::var_os("ZENPIE_DAEMON_MANAGED").is_none();
+    let _log_guard = zenpie_x::logging::init_bridge_logging(also_stderr);
     if !zenpie_x::ota::is_update_disabled()
         && let Ok(exe) = std::env::current_exe()
     {
@@ -171,14 +176,37 @@ async fn run_headless_idle_ota_loop(
     use std::time::{Duration, Instant};
 
     use zenpie_x::ota::{
-        DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, IdleAutoUpdateGuard, OtaConfig,
-        PreparedUpdate, ReleaseOffer, UpdatePreferences, check_latest_cached, download_and_stage,
+        DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, IdleAutoUpdateGuard,
+        MAX_AUTO_APPLY_FAILURES, OtaConfig, PreparedUpdate, ReleaseOffer, UpdatePreferences,
+        auto_apply_backoff, check_latest_cached, download_and_stage,
         http_client_with_network_config, replace, should_auto_apply_when_idle,
     };
 
     const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
     const INITIAL_DELAY: Duration = Duration::from_secs(60);
-    const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(15);
+    let grace = Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS);
+
+    fn backoff_deadline(guard: &IdleAutoUpdateGuard) -> Option<tokio::time::Instant> {
+        if guard.is_paused_non_retryable()
+            || guard.consecutive_failures() >= MAX_AUTO_APPLY_FAILURES
+        {
+            return None;
+        }
+        let delay = auto_apply_backoff(guard.consecutive_failures());
+        (!delay.is_zero()).then(|| tokio::time::Instant::now() + delay)
+    }
+
+    fn remaining_idle_wait(shared: &zenpie_gateway::gateway::Shared, grace: Duration) -> Duration {
+        if shared.active_requests() > 0 {
+            grace
+        } else {
+            Duration::from_secs(
+                DEFAULT_IDLE_AUTO_UPDATE_SECS
+                    .saturating_sub(shared.idle_secs())
+                    .max(1),
+            )
+        }
+    }
 
     async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
         let _ = rx.wait_for(|stop| *stop).await;
@@ -188,6 +216,7 @@ async fn run_headless_idle_ota_loop(
     let mut guard = IdleAutoUpdateGuard::default();
     let mut pending_offer: Option<ReleaseOffer> = None;
     let mut staged: Option<PreparedUpdate> = None;
+    let mut idle_deadline: Option<tokio::time::Instant> = None;
 
     // 启动后先等待一个宽限窗口，避免刚启动立即拉网或重装。
     tokio::select! {
@@ -197,26 +226,30 @@ async fn run_headless_idle_ota_loop(
 
     let mut check_tick = tokio::time::interval(CHECK_INTERVAL);
     check_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut idle_tick = tokio::time::interval(IDLE_POLL_INTERVAL);
-    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    idle_tick.tick().await;
 
     loop {
-        let has_work = pending_offer.is_some() || staged.is_some();
+        let has_work = (pending_offer.is_some() || staged.is_some()) && idle_deadline.is_some();
         tokio::select! {
             () = wait_for_shutdown(&mut shutdown_rx) => break,
             _ = check_tick.tick() => {
                 let prefs = UpdatePreferences::load_from_dirs(&dirs);
                 if !prefs.auto_check || !prefs.auto_apply_when_idle {
+                    idle_deadline = None;
                     continue;
                 }
                 if is_desktop_gui_running(&dirs.runtime).await {
+                    idle_deadline = None;
                     continue;
                 }
                 if staged
                     .as_ref()
                     .is_some_and(|p| guard.can_attempt(&p.version, Instant::now()))
                 {
+                    if idle_deadline.is_none() {
+                        idle_deadline = Some(
+                            tokio::time::Instant::now() + remaining_idle_wait(&shared, grace),
+                        );
+                    }
                     continue;
                 }
                 let net_cfg = zenpie_x::proxy::load_network_config(&dirs).unwrap_or_default();
@@ -235,17 +268,28 @@ async fn run_headless_idle_ota_loop(
                         }
                         if staged.is_none() {
                             pending_offer = Some(offer);
+                            idle_deadline = Some(tokio::time::Instant::now());
                         }
                     }
                     Ok(None) => {
                         pending_offer = None;
+                        if staged.is_none() {
+                            idle_deadline = None;
+                        }
                     }
                     Err(err) => {
                         tracing::debug!("无头网关后台检查更新失败：{err}");
                     }
                 }
             }
-            _ = idle_tick.tick(), if has_work => {
+            () = async {
+                if let Some(at) = idle_deadline {
+                    tokio::time::sleep_until(at).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if has_work => {
+                idle_deadline = None;
                 let prefs = UpdatePreferences::load_from_dirs(&dirs);
                 if !prefs.auto_check || !prefs.auto_apply_when_idle {
                     continue;
@@ -257,6 +301,7 @@ async fn run_headless_idle_ota_loop(
                     && let Some(offer) = pending_offer.clone()
                 {
                     if !guard.can_attempt(&offer.version, Instant::now()) {
+                        idle_deadline = backoff_deadline(&guard);
                         continue;
                     }
                     let Some(target_dir) = exe.parent().map(PathBuf::from) else {
@@ -264,11 +309,13 @@ async fn run_headless_idle_ota_loop(
                     };
                     if let Err(err) = replace::ensure_target_writable(&target_dir) {
                         guard.record_failure(&offer.version, &err, Instant::now());
+                        idle_deadline = backoff_deadline(&guard);
                         tracing::warn!(version = %offer.version, "无头网关安装目录不可写，已暂停自动更新：{err}");
                         continue;
                     }
                     let net_cfg = zenpie_x::proxy::load_network_config(&dirs).unwrap_or_default();
                     let Ok(client) = http_client_with_network_config(&[], &net_cfg) else {
+                        idle_deadline = Some(tokio::time::Instant::now() + grace);
                         continue;
                     };
                     let cfg = OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"))
@@ -280,6 +327,7 @@ async fn run_headless_idle_ota_loop(
                         }
                         Err(err) => {
                             guard.record_failure(&offer.version, &err, Instant::now());
+                            idle_deadline = backoff_deadline(&guard);
                             tracing::warn!(version = %offer.version, "无头网关后台下载更新失败：{err}");
                             continue;
                         }
@@ -290,6 +338,7 @@ async fn run_headless_idle_ota_loop(
                     continue;
                 };
                 if !guard.can_attempt(&prep.version, Instant::now()) {
+                    idle_deadline = backoff_deadline(&guard);
                     continue;
                 }
                 let check = IdleAutoUpdateCheck {
@@ -303,12 +352,17 @@ async fn run_headless_idle_ota_loop(
                     ui_busy: false,
                 };
                 if !should_auto_apply_when_idle(check) {
+                    idle_deadline =
+                        Some(tokio::time::Instant::now() + remaining_idle_wait(&shared, grace));
                     continue;
                 }
                 // 停机前二次复核桌面端在线态与网关连续空闲态，防止并发锁冲突与打断新请求。
-                if is_desktop_gui_running(&dirs.runtime).await
-                    || !shared.is_idle_for(Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS))
-                {
+                if is_desktop_gui_running(&dirs.runtime).await {
+                    continue;
+                }
+                if !shared.is_idle_for(grace) {
+                    idle_deadline =
+                        Some(tokio::time::Instant::now() + remaining_idle_wait(&shared, grace));
                     continue;
                 }
                 prep.manifest.relaunch_args = relaunch_args.clone();
@@ -317,6 +371,7 @@ async fn run_headless_idle_ota_loop(
                 {
                     let ota_err = zenpie_x::ota::OtaError::Io(err.to_string());
                     guard.record_failure(&prep.version, &ota_err, Instant::now());
+                    idle_deadline = backoff_deadline(&guard);
                     continue;
                 }
                 #[cfg(windows)]
@@ -334,6 +389,7 @@ async fn run_headless_idle_ota_loop(
                     }
                     Err(err) => {
                         guard.record_failure(&prep.version, &err, Instant::now());
+                        idle_deadline = backoff_deadline(&guard);
                         tracing::warn!(version = %prep.version, "无头网关装弹自动重启更新失败：{err}");
                     }
                 }

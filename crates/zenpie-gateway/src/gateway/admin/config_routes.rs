@@ -93,6 +93,33 @@ pub(super) async fn tail_log_file(
     }))
 }
 
+/// `POST /api/v1/logs/clear`：清空运行期日志缓冲并清理 `~/.zenpie/logs/` 下的日志文件（活动句柄原地截断归零）。
+pub(super) async fn clear_logs(
+    State(s): State<Arc<Shared>>,
+) -> AdminResult<zenpie_api::ClearLogsResult> {
+    let summary = s
+        .logs
+        .clear()
+        .map_err(|e| GatewayError::Config(format!("清理日志失败：{e}")))?;
+    s.emit(
+        "logs.changed",
+        json!({
+            "freed_bytes": summary.freed_bytes,
+            "removed_files": summary.removed_files,
+            "truncated_files": summary.truncated_files,
+        }),
+    );
+    s.emit(
+        "storage.changed",
+        json!({"freed_bytes": summary.freed_bytes}),
+    );
+    Ok(Json(zenpie_api::ClearLogsResult {
+        freed_bytes: summary.freed_bytes,
+        removed_files: summary.removed_files,
+        truncated_files: summary.truncated_files,
+    }))
+}
+
 fn proxy_mode_to_str(mode: zenpie_x::proxy::ProxyMode) -> &'static str {
     match mode {
         zenpie_x::proxy::ProxyMode::System => "system",
@@ -355,6 +382,9 @@ pub(super) async fn clear_cache(
 ) -> AdminResult<zenpie_api::ClearCacheResult> {
     let freed_bytes = zenpie_x::clear_cache(&s.dirs)
         .map_err(|e| GatewayError::Config(format!("清理缓存失败：{e}")))?;
+    s.media.clear();
+    s.provider_models.clear();
+    s.quota_cache.invalidate();
     s.emit("storage.changed", json!({"freed_bytes": freed_bytes}));
     Ok(Json(zenpie_api::ClearCacheResult { freed_bytes }))
 }

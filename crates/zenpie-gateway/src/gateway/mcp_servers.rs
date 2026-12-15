@@ -26,7 +26,7 @@ use zenpie_api::{
 use zenpie_core::config::GatewayConfig;
 use zenpie_decl::{Targets, assignments_of};
 use zenpie_host::bus::{ErrorCode, PluginError};
-use zenpie_host::wasm::{HttpPolicy, unwrap_result};
+use zenpie_host::wasm::HttpPolicy;
 use zenpie_host::{Capabilities, Slot};
 
 use self::config::{
@@ -202,37 +202,15 @@ pub(super) async fn invoke_mcp_ui_action(
             plugin_id: Some(plugin_id),
         },
     );
-    let payload = serde_json::to_vec(&json!({
-        "module": MODULE,
-        "call": call,
-    }))
-    .unwrap_or_default();
-
-    if let Ok(plugin) = s.loader.plugin(plugin_id).await {
-        let out = plugin
-            .call(&call_ctx, "ui-decl", "invoke-action", payload)
-            .await
-            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-        return unwrap_result(out.value.unwrap_or(Value::Null));
-    }
-
-    if s.bus
-        .active(Slot::Mcp)
-        .is_some_and(|active| active.plugin_id == plugin_id)
-    {
-        let raw = s
-            .bus
-            .invoke(&call_ctx, Slot::Mcp, "ui-decl#invoke-action", &payload)
-            .await
-            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-        return unwrap_result(val);
-    }
-
-    Err(PluginError::new(
-        ErrorCode::DeviceUnavailable,
-        "MCP 工具核心组件当前不可用",
-    ))
+    crate::gateway::tools_reflect::invoke_ui_action(
+        s,
+        Slot::Mcp,
+        plugin_id,
+        MODULE,
+        call,
+        &call_ctx,
+    )
+    .await
 }
 
 pub(super) fn map_plan_rejection(plan: &Value) -> Result<(), AdminError> {
@@ -384,12 +362,16 @@ async fn add_server(
     if !s.allow_stdio_mcp && plan.get("transport").and_then(Value::as_str) != Some("http") {
         return Err(invalid("未开启 --allow-stdio-mcp 时禁止写入 stdio MCP"));
     }
-    if let Some(u) = plan.get("url").and_then(Value::as_str) {
-        let _ = validate_mcp_url(u, s.dev_network)?;
-    }
+    let plan_host = match plan.get("url").and_then(Value::as_str) {
+        Some(u) => Some(validate_mcp_url(u, s.dev_network)?.1),
+        None => None,
+    };
 
     let master_key = s.key.clone();
-    let host_from_req = validated_url.as_ref().map(|(_, h)| h.as_str());
+    let host_from_req = validated_url
+        .as_ref()
+        .map(|(_, h)| h.as_str())
+        .or(plan_host.as_deref());
     let res = s.mutate_config("mcp.server_added", |cfg| {
         commit_prepared_upsert(
             cfg,
@@ -502,12 +484,16 @@ async fn update_server(
     if !s.allow_stdio_mcp && plan.get("transport").and_then(Value::as_str) != Some("http") {
         return Err(invalid("未开启 --allow-stdio-mcp 时禁止写入 stdio MCP"));
     }
-    if let Some(u) = plan.get("url").and_then(Value::as_str) {
-        let _ = validate_mcp_url(u, s.dev_network)?;
-    }
+    let plan_host = match plan.get("url").and_then(Value::as_str) {
+        Some(u) => Some(validate_mcp_url(u, s.dev_network)?.1),
+        None => None,
+    };
 
     let master_key = s.key.clone();
-    let host_from_req = validated_url.as_ref().map(|(_, h)| h.as_str());
+    let host_from_req = validated_url
+        .as_ref()
+        .map(|(_, h)| h.as_str())
+        .or(plan_host.as_deref());
     let res = s.mutate_config("mcp.server_updated", |cfg| {
         commit_prepared_upsert(
             cfg,
