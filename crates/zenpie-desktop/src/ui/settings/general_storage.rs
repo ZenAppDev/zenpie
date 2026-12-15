@@ -323,12 +323,8 @@ impl ShellView {
         let Some(live) = self.live.as_ref() else {
             return;
         };
-        let (status_kind, status_label) = match live.status {
-            Status::Ok => (Status::Ok, "运行中"),
-            Status::Warn => (Status::Warn, "运行受限"),
-            Status::Error => (Status::Error, "未就绪"),
-            Status::Idle => (Status::Idle, "启动中…"),
-        };
+        let local_conn = live.local_connection;
+        let (status_kind, status_label) = (local_conn.status(), local_conn.label());
 
         let mut restart_clicked = false;
         let mut shutdown_clicked = false;

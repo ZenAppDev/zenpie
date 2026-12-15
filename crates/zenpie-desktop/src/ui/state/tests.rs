@@ -1,5 +1,6 @@
 use super::*;
 use crate::shell::PageId;
+use zenpie_x::ota::UpdateState;
 
 impl LiveMatrix {
     pub(in crate::ui) fn new_for_test() -> (Self, tokio::sync::mpsc::UnboundedReceiver<Command>) {
@@ -8,6 +9,9 @@ impl LiveMatrix {
             tx,
             active_workspace: WorkspaceTarget::Local,
             local_inference_url: "http://127.0.0.1:3625".into(),
+            local_connection: InstanceConnectionState::Running,
+            local_version: Some(env!("CARGO_PKG_VERSION").into()),
+            remote_connection: InstanceConnectionState::Running,
             workspace_servers: vec![],
             remote_probe_testing: false,
             remote_probe_result: None,
@@ -893,4 +897,117 @@ fn live_usage_state_reconciles_inflight_prevents_resurrection_and_filters_mcp_no
     assert!(usage.inflight.is_empty());
     assert!(usage.recent_terminal.is_empty());
     assert!(usage.flow_metrics.is_none());
+}
+
+#[core::prelude::v1::test]
+fn instance_connection_state_stays_consistent_and_isolated_from_action_errors() {
+    use zenpie_api::{NetworkZone, Status as GatewayStatus};
+
+    use crate::pages::Status;
+    use crate::session::{
+        InstanceConnectionState, LiveOverview, Update, WorkspaceServerSummary, WorkspaceTarget,
+    };
+    use crate::tokens::ThemeMode;
+
+    let mut shell = ShellView::new(PageId::Overview, ThemeMode::Light, false);
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    live.local_connection = InstanceConnectionState::Connecting;
+    live.local_version = None;
+    live.status = Status::Idle;
+    shell.live = Some(live);
+
+    assert_eq!(
+        shell.live.as_ref().expect("live").active_connection(),
+        InstanceConnectionState::Connecting
+    );
+    assert_eq!(shell.gateway_endpoint_and_status().1, Status::Idle);
+
+    // 1. Startup daemon failure transitions both TopBar and WorkspacePopover source to Disconnected.
+    shell.apply_session_update(Update::LocalServiceState {
+        state: InstanceConnectionState::Disconnected,
+        version: None,
+    });
+    shell.apply_session_update(Update::Error(
+        "本地服务暂未就绪，正在自动重试：Address already in use".into(),
+    ));
+    let l = shell.live.as_ref().expect("live");
+    assert_eq!(l.local_connection, InstanceConnectionState::Disconnected);
+    assert_eq!(l.local_connection.status(), Status::Error);
+    assert_eq!(l.local_connection.label(), "未连接");
+    assert_eq!(l.local_version, None);
+    assert_eq!(shell.gateway_endpoint_and_status().1, Status::Error);
+
+    // 2. Overview recovery marks local service Running and populates actual daemon version.
+    shell.apply_session_update(Update::Overview(LiveOverview {
+        status: GatewayStatus {
+            version: "0.0.9-rc.3".into(),
+            instance_id: "inst_local".into(),
+            zone: NetworkZone::Local,
+            federation_protocol_version: 1,
+            inference_addr: "127.0.0.1:3625".into(),
+            admin_addr: "127.0.0.1:3626".into(),
+            uptime_secs: 12,
+            safe_mode: false,
+            revision: 1,
+            mcp_enabled: true,
+            skills_enabled: true,
+            web_search_mode: zenpie_api::WebSearchMode::Off,
+        },
+        agent_count: 0,
+        pool_count: 0,
+        key_count: 0,
+        healthy_keys: 0,
+    }));
+    let l = shell.live.as_ref().expect("live");
+    assert_eq!(l.local_connection, InstanceConnectionState::Running);
+    assert_eq!(l.local_connection.status(), Status::Ok);
+    assert_eq!(l.local_connection.label(), "运行中");
+    assert_eq!(l.local_version.as_deref(), Some("0.0.9-rc.3"));
+    assert_eq!(shell.gateway_endpoint_and_status().1, Status::Ok);
+
+    // 3. Unrelated business error updates toast/action status without poisoning instance health.
+    shell.apply_session_update(Update::Error("清理失效链接仅适用于本机工作区".into()));
+    let l = shell.live.as_ref().expect("live");
+    assert_eq!(l.status, Status::Error);
+    assert_eq!(l.local_connection, InstanceConnectionState::Running);
+    assert_eq!(shell.gateway_endpoint_and_status().1, Status::Ok);
+
+    // 4. Manual ShutdownDaemon marks local service Stopped even when followed by a Notice toast.
+    shell.apply_session_update(Update::LocalServiceState {
+        state: InstanceConnectionState::Stopped,
+        version: Some("0.0.9-rc.3".into()),
+    });
+    shell.apply_session_update(Update::Notice("本地服务已停止".into()));
+    let l = shell.live.as_ref().expect("live");
+    assert_eq!(l.status, Status::Ok);
+    assert_eq!(l.local_connection, InstanceConnectionState::Stopped);
+    assert_eq!(l.local_connection.status(), Status::Idle);
+    assert_eq!(l.local_connection.label(), "已停止");
+
+    // 5. Remote workspace disconnect updates both remote_connection and server list online flag.
+    shell.apply_session_update(Update::WorkspaceState {
+        active: WorkspaceTarget::Remote("srv-prod".into()),
+        local_inference_url: "http://127.0.0.1:3625".into(),
+        servers: vec![WorkspaceServerSummary {
+            id: "srv-prod".into(),
+            name: "Prod Node".into(),
+            zone: NetworkZone::Intranet,
+            inference_url: "http://10.0.0.2:3625".into(),
+            admin_url: Some("http://10.0.0.2:3626".into()),
+            manageable: true,
+            online: Some(true),
+            latency_ms: Some(8),
+            version: Some("0.0.9-rc.3".into()),
+            last_error: None,
+        }],
+    });
+    assert_eq!(
+        shell.live.as_ref().expect("live").active_connection(),
+        InstanceConnectionState::Running
+    );
+    shell.apply_session_update(Update::ActiveConnectionLost);
+    let l = shell.live.as_ref().expect("live");
+    assert_eq!(l.active_connection(), InstanceConnectionState::Disconnected);
+    assert_eq!(l.workspace_servers[0].online, Some(false));
+    assert_eq!(l.local_connection, InstanceConnectionState::Stopped);
 }

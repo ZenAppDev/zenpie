@@ -342,13 +342,13 @@ pub fn page_header_bar_with_title_slot(
         .justify_between()
         .gap(16.0)
         .children(|ui| {
-            ui.column().w_fill().gap(3.0).children(|ui| {
-                ui.row().items_center().gap(6.0).children(|ui| {
+            ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                     label(ui, type_scale::H1, p.text_primary, title);
                     title_slot(ui);
                 });
                 if let Some(sub) = subtitle {
-                    label(ui, type_scale::SUB, p.text_secondary, sub);
+                    label(ui, type_scale::SUB, p.text_secondary, sub).w_fill();
                 }
             });
             ui.row().items_center().gap(8.0).children(right);

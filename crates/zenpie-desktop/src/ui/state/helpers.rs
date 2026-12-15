@@ -3,11 +3,17 @@
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
-use zenpie_api::{MiddlewareBinding, ObserverBinding, PipelineConfig, PipelineStatus};
+use zenpie_api::{
+    MiddlewareBinding, ObserverBinding, PipelineConfig, PipelineStatus, PluginUiDescribe,
+};
+use zenpie_x::ota::UpdateState;
 
+use super::LiveMatrix;
 use crate::matrix::MatrixRow;
 use crate::pages::Status;
-use crate::session::WorkspaceTarget;
+use crate::session::{
+    Command, InstanceConnectionState, OtaSnapshot, WorkspaceServerSummary, WorkspaceTarget,
+};
 use crate::shell::{NavGroupId, PageId, PluginCategory, PluginSection};
 use crate::tokens::ThemePreset;
 use crate::ui::ShellView;
@@ -266,7 +272,10 @@ impl ShellView {
     }
 
     pub(in crate::ui) fn gateway_endpoint_and_status(&self) -> (String, Status) {
-        let status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
+        let status = self
+            .live
+            .as_ref()
+            .map_or(Status::Ok, |live| live.active_connection().status());
         if let Some(srv) = self.live.as_ref().and_then(|l| l.active_remote_server()) {
             return (srv.inference_url.clone(), status);
         }
@@ -298,4 +307,214 @@ impl ShellView {
             Some(id.to_string())
         }
     }
+}
+
+impl LiveMatrix {
+    pub(in crate::ui) fn active_connection(&self) -> InstanceConnectionState {
+        if self.active_workspace.is_local() {
+            self.local_connection
+        } else {
+            self.remote_connection
+        }
+    }
+
+    pub(in crate::ui) fn plugin_update_count(&self) -> usize {
+        self.local_plugins.as_ref().map_or(0, |s| s.update_count)
+    }
+
+    /// 查找指定插件的安全 SVG 图标源码（优先已安装插件，回退市场缓存图标）。
+    pub(in crate::ui) fn plugin_icon_svg(&self, plugin_id: &str) -> Option<&str> {
+        crate::plugins::resolve_plugin_icon_svg(
+            plugin_id,
+            self.local_plugins.as_ref(),
+            self.remote_catalog.as_ref(),
+        )
+    }
+
+    pub(in crate::ui) fn active_remote_server(&self) -> Option<&WorkspaceServerSummary> {
+        let id = self.active_workspace.remote_id()?;
+        self.workspace_servers.iter().find(|s| s.id == id)
+    }
+
+    /// Look up cached `PluginUiDescribe` for any active gateway/local plugin (e.g. `mcp-hub`,
+    /// `skills-hub`, `router-core`).
+    pub(in crate::ui) fn plugin_describe(&self, plugin_id: &str) -> Option<&PluginUiDescribe> {
+        self.plugin_ui_cache.get(plugin_id)
+    }
+
+    /// Trigger `Command::LoadPluginUi` once if `plugin_id` is not yet cached, loading, or errored.
+    pub(in crate::ui) fn ensure_plugin_ui_loaded(&self, plugin_id: &str) {
+        if !plugin_id.is_empty()
+            && !self.plugin_ui_cache.contains_key(plugin_id)
+            && !self.plugin_ui_loading.contains(plugin_id)
+            && !self.plugin_ui_errors.contains_key(plugin_id)
+        {
+            let _ = self.tx.send(Command::LoadPluginUi(plugin_id.to_string()));
+        }
+    }
+
+    /// Trigger `Command::LoadPluginUi` at most once per workspace session to probe plugin UI
+    /// capabilities (e.g. an active provider plugin whose `list-providers` is currently empty).
+    pub(in crate::ui) fn ensure_plugin_ui_probe_once(&self, plugin_id: &str) {
+        let pid = plugin_id.trim();
+        if pid.is_empty()
+            || self.plugin_ui_cache.contains_key(pid)
+            || self.plugin_ui_loading.contains(pid)
+            || self.plugin_ui_errors.contains_key(pid)
+        {
+            return;
+        }
+        let key = format!("ui-probe:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self.tx.send(Command::LoadPluginUi(pid.to_string()));
+        }
+    }
+
+    pub(in crate::ui) fn ensure_mcp_curated_meta_loaded(&self, plugin_id: &str) {
+        let pid = plugin_id.trim();
+        if pid.is_empty() || self.mcp_curated_meta_plugin.as_deref() == Some(pid) {
+            return;
+        }
+        let key = format!("mcp:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self.tx.send(Command::LoadMcpCuratedMeta(pid.to_string()));
+        }
+    }
+
+    pub(in crate::ui) fn ensure_skills_curated_meta_loaded(&self, plugin_id: &str) {
+        let pid = plugin_id.trim();
+        if pid.is_empty() || self.skills_curated_meta_plugin.as_deref() == Some(pid) {
+            return;
+        }
+        let key = format!("skills:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self
+                .tx
+                .send(Command::LoadSkillsCuratedMeta(pid.to_string()));
+        }
+    }
+
+    pub(in crate::ui) fn ensure_protocol_meta_loaded(&self, base_url: &str) {
+        let active_pid = self
+            .protocol
+            .active_plugin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                self.local_plugins.as_ref().and_then(|lp| {
+                    lp.installed
+                        .iter()
+                        .find(|r| r.active && r.slots.iter().any(|s| s == "protocol"))
+                        .map(|r| r.id.clone())
+                })
+            });
+        let Some(pid) = active_pid.filter(|s| s != "builtin") else {
+            return;
+        };
+        if self.protocol_meta_plugin.as_deref() == Some(pid.as_str()) {
+            return;
+        };
+        let key = format!("protocol:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self.tx.send(Command::LoadProtocolMeta {
+                plugin_id: pid,
+                base_url: base_url.to_string(),
+            });
+        }
+    }
+
+    pub(in crate::ui) fn ensure_custom_provider_presets_loaded(&self, plugin_id: &str) {
+        let pid = plugin_id.trim();
+        if pid.is_empty() || self.custom_provider_presets_plugin.as_deref() == Some(pid) {
+            return;
+        }
+        let key = format!("presets:{pid}");
+        if self
+            .meta_requests_sent
+            .lock()
+            .is_ok_and(|mut g| g.insert(key))
+        {
+            let _ = self
+                .tx
+                .send(Command::LoadCustomProviderPresets(pid.to_string()));
+        }
+    }
+}
+
+pub(in crate::ui) const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
+pub(super) const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
+const APPLIED_UPDATE_HINT_PREFIX: &str = "已更新到 v";
+
+/// Duration after which a one-time post-update TopBar notice (`已更新到 vX.Y.Z`) auto-dismisses.
+pub const APPLIED_NOTICE_AUTO_DISMISS: Duration = Duration::from_secs(8);
+/// Duration after which floating Shell toast notifications auto-dismiss.
+pub const TOAST_AUTO_DISMISS: Duration = Duration::from_secs(3);
+
+pub(in crate::ui) fn is_applied_update_hint(hint: &str) -> bool {
+    hint.starts_with(APPLIED_UPDATE_HINT_PREFIX)
+}
+
+pub(in crate::ui) fn dismiss_applied_ota_hint(ota_hint: &mut Option<String>) -> bool {
+    if ota_hint.as_deref().is_some_and(is_applied_update_hint) {
+        *ota_hint = None;
+        true
+    } else {
+        false
+    }
+}
+
+pub(in crate::ui) fn recover_startup_connection_status(
+    status: &mut Status,
+    message: &mut Option<String>,
+    has_overview: bool,
+) {
+    if *status == Status::Idle || (*status == Status::Error && !has_overview) {
+        *message = None;
+    }
+    *status = Status::Ok;
+}
+
+pub(in crate::ui) fn apply_ota_update(
+    ota_hint: &mut Option<String>,
+    live_message: &mut Option<String>,
+    live_ota: &mut Option<OtaSnapshot>,
+    ota: OtaSnapshot,
+) {
+    if let Some(hint) = &ota.topbar_hint {
+        *ota_hint = Some(hint.clone());
+    } else {
+        let preserve_applied_notice = ota_hint.as_deref().is_some_and(is_applied_update_hint);
+        if !preserve_applied_notice {
+            *ota_hint = None;
+        }
+    }
+
+    let clear_transient_message = match live_message.as_deref() {
+        Some(OTA_CHECKING_MESSAGE) => !matches!(ota.state, UpdateState::Checking),
+        Some(OTA_DOWNLOADING_MESSAGE) => !matches!(ota.state, UpdateState::Downloading { .. }),
+        _ => false,
+    };
+    if clear_transient_message {
+        *live_message = None;
+    }
+
+    *live_ota = Some(ota);
 }

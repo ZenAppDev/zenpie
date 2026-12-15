@@ -8,7 +8,6 @@ use cpui_icons::IconName;
 use super::gateway_quickstart::GatewayQuickStartState;
 use super::sheets_keys::{KeysZonesRenderCtx, KeysZonesSheetsState, render_keys_zones_sheets};
 use super::{network_zone_text, normalize_http_url};
-use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
@@ -26,6 +25,12 @@ pub(super) struct GatewayLayoutProbe {
     pub(super) active_tab: GatewayTab,
     pub(super) tab_rects: [Option<cpui::Rect>; 3],
     pub(super) endpoint_strip_rect: Option<cpui::Rect>,
+    pub(super) endpoint_identity_rect: Option<cpui::Rect>,
+    pub(super) endpoint_addrs_rect: Option<cpui::Rect>,
+    pub(super) zone_rules_card_rect: Option<cpui::Rect>,
+    pub(super) admin_keys_card_rect: Option<cpui::Rect>,
+    pub(super) admin_row_left_rect: Option<cpui::Rect>,
+    pub(super) admin_row_right_rect: Option<cpui::Rect>,
 }
 
 #[cfg(test)]
@@ -92,6 +97,26 @@ fn format_uptime_compact(secs: u64) -> Option<String> {
 }
 
 impl ShellView {
+    /// 计算「网关服务与密钥」页当前真实可用内容区宽度（扣除侧栏与页面内边距）及字体缩放系数。
+    pub(super) fn gateway_content_metrics(&self, ui: &Ui<'_>) -> (f32, f32) {
+        let window_w = ui.window_size().0;
+        let scale = self
+            .live
+            .as_ref()
+            .map_or(1.0, |l| crate::tokens::clamp_text_scale(l.prefs.text_scale));
+        if window_w <= 0.0 {
+            return (1120.0, scale);
+        }
+        let sb = if self.sidebar_collapsed || crate::tokens::sidebar_collapsed(window_w) {
+            size::SIDEBAR_COLLAPSED_W
+        } else {
+            size::SIDEBAR_W
+        };
+        let content_w =
+            (window_w - sb - 10.0 - 2.0 * size::CONTENT_PAD.1).clamp(320.0, size::CONTENT_MAX_W);
+        (content_w, scale)
+    }
+
     /// Dedicated local service & keys page (`PageId::Gateway`).
     pub(in crate::ui) fn live_gateway_bridge(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
@@ -125,7 +150,7 @@ impl ShellView {
             agents,
             instance_meta,
             safe_mode,
-            status,
+            active_conn,
             keys_rules_count,
             pipeline_count,
         ) = {
@@ -161,18 +186,14 @@ impl ShellView {
                 live.agents.clone(),
                 meta,
                 sm,
-                live.status,
+                live.active_connection(),
                 live.api_keys.len() + live.zone_profiles.len(),
                 live.pipeline.middlewares.len() + live.pipeline.observers.len(),
             )
         };
 
-        let status_label = match status {
-            Status::Ok => "运行中",
-            Status::Warn => "运行受限",
-            Status::Error => "未连接",
-            Status::Idle => "连接中",
-        };
+        let status = active_conn.status();
+        let status_label = active_conn.label();
 
         let mut restart_clicked = false;
         let mut stop_clicked = false;
@@ -219,12 +240,14 @@ impl ShellView {
                 );
 
                 // 2. 页面级 3 分段下划线导航栏（紧跟页头）
+                let (content_w, scale) = self.gateway_content_metrics(ui);
                 render_gateway_tabs_bar(
                     ui,
                     &p,
                     &mut state.active_tab,
                     keys_rules_count,
                     pipeline_count,
+                    content_w < 820.0 * scale,
                 );
 
                 // 3. 当前激活工作区滚动内容
@@ -296,7 +319,8 @@ impl ShellView {
         });
     }
 
-    /// 供 Tab 1 顶部独立展示的双色对比节点条：左浅灰区（网关实例 ID 与版本）+ 右纯白区（网关服务地址与管理接口地址）。
+    /// 供 Tab 1 顶部独立展示的双色对比节点条：
+    /// 宽屏下左右单行并排（左浅灰节点身份 + 右纯白接口地址），中窄窗口下自动切换为上下等宽满铺双层结构，避免半截背景与截断挤压。
     fn gateway_endpoints_strip(
         &mut self,
         ui: &mut Ui<'_>,
@@ -304,6 +328,8 @@ impl ShellView {
     ) -> Option<&'static str> {
         let p = self.palette;
         let hide = self.hide_accounts();
+        let (content_w, scale) = self.gateway_content_metrics(ui);
+        let single_row = content_w >= 920.0 * scale;
         let mut copy_action: Option<(String, &'static str)> = None;
         let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
         let version_tag = format_version_tag(&meta.version);
@@ -314,125 +340,202 @@ impl ShellView {
         } else {
             "—".into()
         };
-        let wide = ui.window_size().0 >= 1060.0 || ui.window_size().0 == 0.0;
 
-        let (_, strip_resp) = ui
-            .row()
-            .w_fill()
-            .p(1.0)
-            .rounded(size::CARD_RADIUS)
-            .bg(c_alpha(
-                p.canvas,
-                if p.is_translucent() { 0.84 } else { 1.0 },
-            ))
-            .border(1.0, c(p.hairline))
-            .flex_wrap()
-            .items_stretch()
-            .children_with_response(|ui| {
-                // 左浅灰区：节点身份（服务器图标 + 网关实例 ID + 实例版本/安全域/运行时长）
+        let render_identity_cells = |ui: &mut Ui<'_>| -> Option<(String, &'static str)> {
+            let mut copied = None;
+            ui.icon(IconName::Server)
+                .size(18.0)
+                .text_color(c(p.text_secondary));
+
+            // 网关实例 ID
+            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                label(ui, type_scale::CAPTION, p.text_tertiary, "网关实例 ID")
+                    .font_weight(weight(500));
                 ui.row()
                     .w_fill()
-                    .min_w(340.0)
-                    .when(wide, |r| r.max_w(470.0))
-                    .px(16.0)
-                    .py(12.0)
-                    .rounded(size::CARD_RADIUS - 1.0)
-                    .bg(c_alpha(p.surface_container_low, bg_alpha))
+                    .min_w(0.0)
                     .items_center()
-                    .gap(14.0)
+                    .gap(5.0)
                     .children(|ui| {
-                        ui.icon(IconName::Server)
-                            .size(18.0)
-                            .text_color(c(p.text_secondary));
-
-                        // 网关实例 ID
-                        ui.column().w_fill().min_w(140.0).gap(4.0).children(|ui| {
-                            label(ui, type_scale::CAPTION, p.text_tertiary, "网关实例 ID")
-                                .font_weight(weight(500));
-                            ui.row().items_center().gap(5.0).children(|ui| {
-                                mono_text(ui, p.text_primary, &display_instance_id)
-                                    .selectable()
-                                    .truncate();
-                                if has_instance_id
-                                    && compact_copy_icon_button(ui, &p, "复制网关实例 ID")
-                                {
-                                    copy_action =
-                                        Some((meta.instance_id.clone(), "已复制网关实例 ID"));
-                                }
-                            });
-                        });
-
-                        ui.row().w(1.0).h(32.0).bg(c(p.hairline));
-
-                        // 实例版本、安全域与运行时长
-                        ui.column().w_fill().min_w(140.0).gap(4.0).children(|ui| {
-                            label(ui, type_scale::CAPTION, p.text_tertiary, "实例版本")
-                                .font_weight(weight(500));
-                            ui.row().flex_wrap().items_center().gap(5.0).children(|ui| {
-                                subtle_pill(ui, &p, &version_tag);
-                                subtle_pill(ui, &p, meta.zone_label);
-                                if let Some(up) = &uptime_tag {
-                                    label(ui, type_scale::CAPTION, p.text_secondary, up)
-                                        .tabular_nums(true);
-                                }
-                            });
-                        });
-                    });
-
-                if wide {
-                    ui.row().w(1.0).bg(c(p.hairline));
-                }
-
-                // 右纯白区：网关服务地址 + 管理接口地址
-                ui.row()
-                    .w_fill()
-                    .min_w(360.0)
-                    .px(18.0)
-                    .py(12.0)
-                    .items_center()
-                    .gap(16.0)
-                    .children(|ui| {
-                        // 网关服务地址
-                        ui.column().w_fill().min_w(170.0).gap(4.0).children(|ui| {
-                            label(ui, type_scale::CAPTION, p.text_tertiary, "网关服务地址")
-                                .font_weight(weight(500));
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                mono_text(ui, p.text_primary, &meta.inference_url)
-                                    .selectable()
-                                    .truncate();
-                                if compact_copy_icon_button(ui, &p, "复制网关服务地址") {
-                                    copy_action =
-                                        Some((meta.inference_url.clone(), "已复制网关服务地址"));
-                                }
-                            });
-                        });
-
-                        ui.row().w(1.0).h(32.0).bg(c(p.hairline));
-
-                        // 管理接口地址
-                        ui.column().w_fill().min_w(170.0).gap(4.0).children(|ui| {
-                            label(ui, type_scale::CAPTION, p.text_tertiary, "管理接口地址")
-                                .font_weight(weight(500));
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                mono_text(ui, p.text_primary, &meta.admin_url)
-                                    .selectable()
-                                    .truncate();
-                                if compact_copy_icon_button(
-                                    ui,
-                                    &p,
-                                    "复制管理接口地址（仅用于桌面应用或受信任脚本）",
-                                ) {
-                                    copy_action =
-                                        Some((meta.admin_url.clone(), "已复制管理接口地址"));
-                                }
-                            });
-                        });
+                        mono_text(ui, p.text_primary, &display_instance_id)
+                            .selectable()
+                            .truncate();
+                        if has_instance_id && compact_copy_icon_button(ui, &p, "复制网关实例 ID")
+                        {
+                            copied = Some((meta.instance_id.clone(), "已复制网关实例 ID"));
+                        }
                     });
             });
 
+            ui.row().w(1.0).h(32.0).bg(c(p.hairline));
+
+            // 实例版本、安全域与运行时长
+            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                label(ui, type_scale::CAPTION, p.text_tertiary, "实例版本")
+                    .font_weight(weight(500));
+                ui.row()
+                    .w_fill()
+                    .min_w(0.0)
+                    .flex_wrap()
+                    .items_center()
+                    .gap(5.0)
+                    .children(|ui| {
+                        subtle_pill(ui, &p, &version_tag);
+                        subtle_pill(ui, &p, meta.zone_label);
+                        if let Some(up) = &uptime_tag {
+                            label(ui, type_scale::CAPTION, p.text_secondary, up).tabular_nums(true);
+                        }
+                    });
+            });
+            copied
+        };
+
+        let render_address_cells = |ui: &mut Ui<'_>| -> Option<(String, &'static str)> {
+            let mut copied = None;
+            // 网关服务地址
+            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                label(ui, type_scale::CAPTION, p.text_tertiary, "网关服务地址")
+                    .font_weight(weight(500));
+                ui.row()
+                    .w_fill()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(6.0)
+                    .children(|ui| {
+                        mono_text(ui, p.text_primary, &meta.inference_url)
+                            .selectable()
+                            .truncate();
+                        if compact_copy_icon_button(ui, &p, "复制网关服务地址") {
+                            copied = Some((meta.inference_url.clone(), "已复制网关服务地址"));
+                        }
+                    });
+            });
+
+            ui.row().w(1.0).h(32.0).bg(c(p.hairline));
+
+            // 管理接口地址
+            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                label(ui, type_scale::CAPTION, p.text_tertiary, "管理接口地址")
+                    .font_weight(weight(500));
+                ui.row()
+                    .w_fill()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(6.0)
+                    .children(|ui| {
+                        mono_text(ui, p.text_primary, &meta.admin_url)
+                            .selectable()
+                            .truncate();
+                        if compact_copy_icon_button(
+                            ui,
+                            &p,
+                            "复制管理接口地址（仅用于桌面应用或受信任脚本）",
+                        ) {
+                            copied = Some((meta.admin_url.clone(), "已复制管理接口地址"));
+                        }
+                    });
+            });
+            copied
+        };
+
+        #[cfg(test)]
+        let mut identity_rect_probe = None;
+        #[cfg(test)]
+        let mut addrs_rect_probe = None;
+
+        let card_bg = c_alpha(p.canvas, if p.is_translucent() { 0.84 } else { 1.0 });
+        let identity_bg = c_alpha(p.surface_container_low, bg_alpha);
+
+        let strip_resp = if single_row {
+            let (_, resp) = ui
+                .row()
+                .w_fill()
+                .p(1.0)
+                .rounded(size::CARD_RADIUS)
+                .bg(card_bg)
+                .border(1.0, c(p.hairline))
+                .items_stretch()
+                .children_with_response(|ui| {
+                    let (c1, id_resp) = ui
+                        .row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .max_w(470.0 * scale)
+                        .px(16.0)
+                        .py(12.0)
+                        .rounded(size::CARD_RADIUS - 1.0)
+                        .bg(identity_bg)
+                        .items_center()
+                        .gap(14.0)
+                        .children_with_response(render_identity_cells);
+                    ui.row().w(1.0).bg(c(p.hairline));
+                    let (c2, addr_resp) = ui
+                        .row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .px(18.0)
+                        .py(12.0)
+                        .items_center()
+                        .gap(16.0)
+                        .children_with_response(render_address_cells);
+                    copy_action = c1.or(c2);
+                    #[cfg(test)]
+                    {
+                        identity_rect_probe = Some(id_resp.rect());
+                        addrs_rect_probe = Some(addr_resp.rect());
+                    }
+                    #[cfg(not(test))]
+                    let _ = (id_resp, addr_resp);
+                });
+            resp
+        } else {
+            let (_, resp) = ui
+                .column()
+                .w_fill()
+                .p(1.0)
+                .rounded(size::CARD_RADIUS)
+                .bg(card_bg)
+                .border(1.0, c(p.hairline))
+                .children_with_response(|ui| {
+                    let (c1, id_resp) = ui
+                        .row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .px(16.0)
+                        .py(12.0)
+                        .rounded(size::CARD_RADIUS - 1.0)
+                        .bg(identity_bg)
+                        .items_center()
+                        .gap(14.0)
+                        .children_with_response(render_identity_cells);
+                    hairline_h(ui, &p);
+                    let (c2, addr_resp) = ui
+                        .row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .px(16.0)
+                        .py(12.0)
+                        .items_center()
+                        .gap(14.0)
+                        .children_with_response(render_address_cells);
+                    copy_action = c1.or(c2);
+                    #[cfg(test)]
+                    {
+                        identity_rect_probe = Some(id_resp.rect());
+                        addrs_rect_probe = Some(addr_resp.rect());
+                    }
+                    #[cfg(not(test))]
+                    let _ = (id_resp, addr_resp);
+                });
+            resp
+        };
+
         #[cfg(test)]
         LAST_GATEWAY_PROBE.with(|slot| {
-            slot.borrow_mut().endpoint_strip_rect = Some(strip_resp.rect());
+            let mut probe = slot.borrow_mut();
+            probe.endpoint_strip_rect = Some(strip_resp.rect());
+            probe.endpoint_identity_rect = identity_rect_probe;
+            probe.endpoint_addrs_rect = addrs_rect_probe;
         });
         #[cfg(not(test))]
         let _ = strip_resp;
@@ -471,6 +574,7 @@ fn render_gateway_tabs_bar(
     active_tab: &mut GatewayTab,
     keys_rules_count: usize,
     pipeline_count: usize,
+    compact: bool,
 ) {
     let tabs = [
         (
@@ -492,7 +596,14 @@ fn render_gateway_tabs_bar(
 
     #[cfg(test)]
     LAST_GATEWAY_PROBE.with(|slot| {
-        slot.borrow_mut().endpoint_strip_rect = None;
+        let mut probe = slot.borrow_mut();
+        probe.endpoint_strip_rect = None;
+        probe.endpoint_identity_rect = None;
+        probe.endpoint_addrs_rect = None;
+        probe.zone_rules_card_rect = None;
+        probe.admin_keys_card_rect = None;
+        probe.admin_row_left_rect = None;
+        probe.admin_row_right_rect = None;
     });
 
     ui.column().w_fill().children(|ui| {
@@ -500,7 +611,7 @@ fn render_gateway_tabs_bar(
             .w_fill()
             .flex_wrap()
             .items_end()
-            .gap(26.0)
+            .gap(if compact { 16.0 } else { 26.0 })
             .children(|ui| {
                 for (idx, (tab, title, badge)) in tabs.iter().enumerate() {
                     let selected = *tab == *active_tab;

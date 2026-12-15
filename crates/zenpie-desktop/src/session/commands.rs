@@ -221,6 +221,7 @@ pub(super) async fn dispatch_command(
         }
         Command::RefreshWorkspaceServers => {
             rt.managed_nodes = super::views::load_managed_nodes(rt.data_dir.clone()).await;
+            rt.refresh_local_health().await;
             rt.refresh_local_peers().await;
             rt.remote_health =
                 probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;

@@ -33,7 +33,8 @@ use crate::matrix::{Capability, MatrixRow};
 use crate::pages::Status;
 use crate::prefs::DesktopPrefs;
 use crate::session::{
-    LiveAgentRow, LiveOverview, OtaSnapshot, WorkspaceServerSummary, WorkspaceTarget,
+    InstanceConnectionState, LiveAgentRow, LiveOverview, OtaSnapshot, WorkspaceServerSummary,
+    WorkspaceTarget,
 };
 use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::updater::UpdatePreferences;
@@ -339,10 +340,15 @@ impl ShellView {
             self.inspected_plugin_id = Some(s("middleware-redact"));
         }
 
+        let preview_local_version = overview.status.version.clone();
+        let preview_local_conn = InstanceConnectionState::from_safe_mode(overview.status.safe_mode);
         let live = LiveMatrix {
             tx,
             active_workspace: WorkspaceTarget::Local,
             local_inference_url: s("http://127.0.0.1:3625"),
+            local_connection: preview_local_conn,
+            local_version: Some(preview_local_version),
+            remote_connection: InstanceConnectionState::Running,
             workspace_servers,
             remote_probe_testing: false,
             remote_probe_result: None,

@@ -752,3 +752,238 @@ async fn stop_running_daemon_falls_back_to_http_admin_shutdown_when_ipc_stop_fai
     let _ = ipc_task.await;
     let _ = http_task.await;
 }
+
+async fn spawn_mock_legacy_ipc_daemon(
+    runtime_dir: &Path,
+    version: &str,
+    port_release_delay: Duration,
+) -> (SocketAddr, Arc<AtomicBool>, tokio::task::JoinHandle<()>) {
+    std::fs::create_dir_all(runtime_dir).expect("mkdir runtime");
+    let ep = Endpoint::for_legacy_runtime(runtime_dir);
+    let ipc_server = IpcServer::bind(&ep).await.expect("bind legacy mock ipc");
+    let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock tcp");
+    let tcp_addr = tcp_listener.local_addr().expect("local addr");
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stopped_flag = Arc::clone(&stopped);
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let stop_tx = Arc::new(std::sync::Mutex::new(Some(stop_tx)));
+    let ver = version.to_string();
+    let addr_str = tcp_addr.to_string();
+
+    let task = tokio::spawn(async move {
+        let _ = ipc_server
+            .serve(
+                move |req| {
+                    let ver = ver.clone();
+                    let addr_str = addr_str.clone();
+                    let stop_tx = Arc::clone(&stop_tx);
+                    let stopped_flag = Arc::clone(&stopped_flag);
+                    async move {
+                        let v: serde_json::Value = serde_json::from_slice(&req).unwrap_or_default();
+                        match v.get("cmd").and_then(serde_json::Value::as_str) {
+                            Some("status") => serde_json::to_vec(&json!({
+                                "ok": {
+                                    "version": ver,
+                                    "inference_addr": addr_str,
+                                    "admin_addr": addr_str,
+                                }
+                            }))
+                            .unwrap_or_default(),
+                            Some("stop") => {
+                                stopped_flag.store(true, Ordering::SeqCst);
+                                if let Some(tx) = stop_tx
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .take()
+                                {
+                                    let _ = tx.send(());
+                                }
+                                br#"{"ok":"stopping"}"#.to_vec()
+                            }
+                            _ => br#"{"err":"unknown"}"#.to_vec(),
+                        }
+                    }
+                },
+                async {
+                    let _ = stop_rx.await;
+                },
+            )
+            .await;
+        if !port_release_delay.is_zero() {
+            tokio::time::sleep(port_release_delay).await;
+        }
+        drop(tcp_listener);
+    });
+
+    (tcp_addr, stopped, task)
+}
+
+fn write_fake_failing_serve_binary(dir: &Path, name: &str, stderr_line: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let path = dir.join(format!("{name}.cmd"));
+        std::fs::write(
+            &path,
+            format!("@echo off\r\necho {stderr_line} 1>&2\r\nexit /b 1\r\n"),
+        )
+        .expect("write failing cmd");
+        path
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho '{stderr_line}' >&2\nexit 1\n"),
+        )
+        .expect("write failing sh");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod +x");
+        path
+    }
+}
+
+#[tokio::test]
+async fn align_and_stop_drain_legacy_zenpied_ipc_endpoint() {
+    let tmp1 = tempfile::tempdir().expect("tempdir1");
+    let dirs1 = Dirs::under(tmp1.path());
+    dirs1.ensure().expect("ensure dirs1");
+    let bin_dir = tmp1.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+    let new_bin = write_fake_version_binary(&bin_dir, "zenpie-009", "zenpie 0.0.9");
+
+    let (addr1, stopped1, task1) =
+        spawn_mock_legacy_ipc_daemon(&dirs1.runtime, "0.0.6", Duration::from_millis(80)).await;
+    let outcome = align_running_daemon_version(&dirs1, &new_bin, "0.0.9", Duration::from_secs(5))
+        .await
+        .expect("align must drain legacy zenpied endpoint");
+    assert_eq!(
+        outcome,
+        AlignOutcome::DrainedStale {
+            from_version: "0.0.6".into(),
+            to_version: "0.0.9".into(),
+        }
+    );
+    assert!(stopped1.load(Ordering::SeqCst));
+    let rebound1 = tokio::net::TcpListener::bind(addr1)
+        .await
+        .expect("legacy zenpied port must be released");
+    drop(rebound1);
+    let _ = task1.await;
+
+    let tmp2 = tempfile::tempdir().expect("tempdir2");
+    let dirs2 = Dirs::under(tmp2.path());
+    dirs2.ensure().expect("ensure dirs2");
+    let (addr2, stopped2, task2) =
+        spawn_mock_legacy_ipc_daemon(&dirs2.runtime, "0.0.6", Duration::from_millis(60)).await;
+    let did_stop = stop_running_daemon(&dirs2.runtime, None, Duration::from_secs(5))
+        .await
+        .expect("stop_running_daemon must stop legacy zenpied");
+    assert!(did_stop);
+    assert!(stopped2.load(Ordering::SeqCst));
+    let rebound2 = tokio::net::TcpListener::bind(addr2)
+        .await
+        .expect("legacy zenpied port must be released after stop");
+    drop(rebound2);
+    let _ = task2.await;
+}
+
+#[tokio::test]
+async fn start_reclaims_orphaned_same_instance_daemon_and_fast_fails_foreign_port() {
+    // Part 1: Orphaned same-instance HTTP daemon (no IPC socket) is reclaimed via desktop-admin.key.
+    let tmp_orphan = tempfile::tempdir().expect("tempdir orphan");
+    let dirs_orphan = Dirs::under(tmp_orphan.path());
+    dirs_orphan.ensure().expect("ensure orphan dirs");
+    let secret = "zpa_orphan_reclaim_secret";
+    std::fs::write(
+        dirs_orphan.data.join(ADMIN_KEY_FILE),
+        serde_json::json!({ "id": "desktop-1", "secret": secret }).to_string(),
+    )
+    .expect("write admin key");
+
+    let orphan_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind orphan http");
+    let orphan_addr = orphan_listener.local_addr().expect("orphan addr");
+    let reclaimed = Arc::new(AtomicBool::new(false));
+    let reclaimed_bg = Arc::clone(&reclaimed);
+    let orphan_task = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = orphan_listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.contains(zenpie_api::paths::SHUTDOWN) && req.contains(secret) {
+                reclaimed_bg.store(true, Ordering::SeqCst);
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        }
+        drop(orphan_listener);
+    });
+
+    let bin_dir = tmp_orphan.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+    let fake_bin = write_fake_failing_serve_binary(
+        &bin_dir,
+        "zenpie-post-reclaim",
+        "fatal: post-reclaim stub",
+    );
+    let mut opts_orphan = DaemonOptions::new(&fake_bin);
+    opts_orphan.home = Some(tmp_orphan.path().to_path_buf());
+    opts_orphan.inference_addr = "127.0.0.1:0".into();
+    opts_orphan.admin_addr = orphan_addr.to_string();
+    opts_orphan.ready_timeout = Duration::from_secs(5);
+
+    let err_orphan = DaemonCtl::start(&opts_orphan)
+        .await
+        .expect_err("stub binary exits after orphan reclaim");
+    assert!(
+        reclaimed.load(Ordering::SeqCst),
+        "must issue authenticated HTTP shutdown to reclaim orphaned same-instance daemon"
+    );
+    assert!(err_orphan.to_string().contains("post-reclaim stub"));
+    let _ = orphan_task.await;
+
+    // Part 2: Foreign third-party listener holding inference port fails fast without 6x5s loop.
+    let tmp_foreign = tempfile::tempdir().expect("tempdir foreign");
+    let dirs_foreign = Dirs::under(tmp_foreign.path());
+    dirs_foreign.ensure().expect("ensure foreign dirs");
+    let foreign_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind foreign listener");
+    let foreign_addr = foreign_listener.local_addr().expect("foreign addr");
+    let foreign_bin_dir = tmp_foreign.path().join("bin");
+    std::fs::create_dir_all(&foreign_bin_dir).expect("mkdir foreign bin");
+    let conflict_bin = write_fake_failing_serve_binary(
+        &foreign_bin_dir,
+        "zenpie-addr-in-use",
+        "zenpie: 绑定 127.0.0.1:3625 失败：Address already in use (os error 48)",
+    );
+    let mut opts_foreign = DaemonOptions::new(&conflict_bin);
+    opts_foreign.home = Some(tmp_foreign.path().to_path_buf());
+    opts_foreign.inference_addr = foreign_addr.to_string();
+    opts_foreign.admin_addr = "127.0.0.1:0".into();
+    opts_foreign.ready_timeout = Duration::from_secs(10);
+
+    let started = Instant::now();
+    let err_foreign = DaemonCtl::start(&opts_foreign)
+        .await
+        .expect_err("foreign port holder must fail");
+    let elapsed = started.elapsed();
+    assert!(
+        err_foreign.to_string().contains("Address already in use"),
+        "unexpected error: {err_foreign}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "foreign port conflict must fail fast without 6x5s retry stall (elapsed={elapsed:?})"
+    );
+    drop(foreign_listener);
+}

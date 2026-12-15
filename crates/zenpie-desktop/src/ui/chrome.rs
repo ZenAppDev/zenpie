@@ -12,7 +12,7 @@ use super::motion::motion_for;
 use super::{ShellView, state};
 use crate::federation::zone_label;
 use crate::pages::Status;
-use crate::session::{Command, WorkspaceTarget};
+use crate::session::{Command, InstanceConnectionState, WorkspaceTarget};
 use crate::shell::{
     CapabilityPlugin, NavGroup, NavGroupId, NavItem, NavNode, NavSection, PageId, SettingsSection,
 };
@@ -204,7 +204,12 @@ impl ShellView {
             "Ctrl+K"
         };
         let hover_bg = state_layer_hover(&p, false);
-        let live_status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
+        let active_conn = self
+            .live
+            .as_ref()
+            .map_or(InstanceConnectionState::Running, |live| {
+                live.active_connection()
+            });
         let remote_label = self.active_remote_label();
         let is_remote = remote_label.is_some();
         let ota_hint = self.ota_hint.clone();
@@ -316,9 +321,17 @@ impl ShellView {
                             .hover(|s| s.bg(hover_bg))
                             .children_with_response(|ui| {
                                 if is_remote {
-                                    ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
+                                    if matches!(
+                                        active_conn,
+                                        InstanceConnectionState::Disconnected
+                                            | InstanceConnectionState::SafeMode
+                                    ) {
+                                        dot(ui, &p, active_conn.status());
+                                    } else {
+                                        ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
+                                    }
                                 } else {
-                                    dot(ui, &p, live_status);
+                                    dot(ui, &p, active_conn.status());
                                 }
                                 label(ui, type_scale::SUB, pill_fg, &pill_label)
                                     .font_semibold()
@@ -327,9 +340,8 @@ impl ShellView {
                                     if is_remote { p.info } else { p.text_secondary },
                                 ));
                             });
-                        if is_remote {
-                            ui.tooltip(&resp, &pill_label);
-                        }
+                        let ws_tip = format!("{} · {}", pill_label, active_conn.label());
+                        ui.tooltip(&resp, &ws_tip);
                         pointer_on_hover(ui, &resp);
                         ws_trigger = Some(resp);
                     });
@@ -780,7 +792,13 @@ impl ShellView {
         );
         let rail_w = size::SIDEBAR_W + (size::SIDEBAR_COLLAPSED_W - size::SIDEBAR_W) * t;
 
-        let (_, gw_status) = self.gateway_endpoint_and_status();
+        let active_conn = self
+            .live
+            .as_ref()
+            .map_or(InstanceConnectionState::Running, |live| {
+                live.active_connection()
+            });
+        let gw_status = active_conn.status();
         let is_remote = self.active_remote_label().is_some();
         let hover_bg = state_layer_hover(&p, false);
         let mut nav_action: Option<SidebarNavAction> = None;
@@ -859,18 +877,19 @@ impl ShellView {
                             }
                         }
 
-                        if gw_status != Status::Ok {
-                            let alert_text = match gw_status {
-                                Status::Warn => "运行受限",
-                                Status::Error => {
+                        if active_conn != InstanceConnectionState::Running {
+                            let alert_text = match active_conn {
+                                InstanceConnectionState::SafeMode => "运行受限",
+                                InstanceConnectionState::Disconnected => {
                                     if is_remote {
                                         "当前服务器未连接"
                                     } else {
                                         "本地服务未连接"
                                     }
                                 }
-                                Status::Idle => "正在连接…",
-                                Status::Ok => "",
+                                InstanceConnectionState::Stopped => "本地服务已停止",
+                                InstanceConnectionState::Connecting => "正在连接…",
+                                InstanceConnectionState::Running => "",
                             };
                             let pill_bg = if p.is_translucent() {
                                 c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.68 })

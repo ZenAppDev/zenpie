@@ -131,18 +131,19 @@ impl ShellView {
                 hairline_h(ui, &p);
                 ui.row()
                     .w_fill()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "当前未绑定网关中间件插件；可在插件市场安装脱敏、限流等请求处理组件。",
-                        )
-                        .w_fill();
+                        ui.column().w_fill().min_w(0.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "当前未绑定网关中间件插件；可在插件市场安装脱敏、限流等请求处理组件。",
+                            )
+                            .w_fill();
+                        });
                         if ui.button("前往插件市场").outline().clicked() {
                             open_plugins_cat =
                                 Some((PluginSection::Marketplace, PluginCategory::Middleware));
@@ -166,14 +167,13 @@ impl ShellView {
                     ui.row()
                         .w_fill()
                         .py(4.0)
-                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
                             ui.row()
                                 .w_fill()
-                                .min_w(260.0)
+                                .min_w(0.0)
                                 .items_center()
                                 .gap(12.0)
                                 .children(|ui| {
@@ -225,6 +225,7 @@ impl ShellView {
                                                 mw.timeout_ms
                                             ),
                                         )
+                                        .w_fill()
                                         .tabular_nums(true);
                                     });
                                 });
@@ -322,18 +323,19 @@ impl ShellView {
                 hairline_h(ui, &p);
                 ui.row()
                     .w_fill()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "当前未绑定运行观察器插件；可在插件市场安装用量统计或遥测上报组件。",
-                        )
-                        .w_fill();
+                        ui.column().w_fill().min_w(0.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "当前未绑定运行观察器插件；可在插件市场安装用量统计或遥测上报组件。",
+                            )
+                            .w_fill();
+                        });
                         if ui.button("前往插件市场").outline().clicked() {
                             open_plugins_cat =
                                 Some((PluginSection::Marketplace, PluginCategory::Observer));
@@ -366,12 +368,11 @@ impl ShellView {
                     ui.row()
                         .w_fill()
                         .py(4.0)
-                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.column().w_fill().min_w(260.0).gap(6.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(6.0).children(|ui| {
                                 ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                                     dot(ui, &p, st);
                                     label(ui, type_scale::BODY, p.text_primary, display_name)

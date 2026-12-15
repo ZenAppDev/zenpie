@@ -5,7 +5,7 @@ use cpui_icons::IconName;
 
 use crate::federation::zone_label;
 use crate::pages::Status;
-use crate::session::{Command, WorkspaceTarget};
+use crate::session::{Command, InstanceConnectionState, WorkspaceTarget};
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
@@ -58,14 +58,22 @@ impl ShellView {
             .as_ref()
             .map(|l| compact_host_port(&l.local_inference_url))
             .unwrap_or_else(|| "127.0.0.1:3625".into());
-        let local_version = if is_local_active {
-            self.live
-                .as_ref()
-                .and_then(|l| l.overview.as_ref())
-                .and_then(|ov| format_instance_version(&ov.status.version))
-                .or_else(|| format_instance_version(env!("CARGO_PKG_VERSION")))
-        } else {
-            format_instance_version(env!("CARGO_PKG_VERSION"))
+        let local_conn = self
+            .live
+            .as_ref()
+            .map_or(InstanceConnectionState::Running, |l| l.local_connection);
+        let local_version = match &self.live {
+            Some(live) => live
+                .local_version
+                .as_deref()
+                .or_else(|| {
+                    is_local_active
+                        .then_some(live.overview.as_ref())
+                        .flatten()
+                        .map(|ov| ov.status.version.as_str())
+                })
+                .and_then(format_instance_version),
+            None => format_instance_version(env!("CARGO_PKG_VERSION")),
         };
         let servers = self
             .live
@@ -110,7 +118,7 @@ impl ShellView {
                         .when(!is_local_active, |r| r.hover(|s| s.bg(hover_bg)))
                         .children_with_response(|ui| {
                             ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                dot(ui, &p, Status::Ok);
+                                dot(ui, &p, local_conn.status());
                                 ui.column().w_fill().gap(2.0).children(|ui| {
                                     ui.row().items_center().gap(6.0).children(|ui| {
                                         label(
@@ -158,7 +166,7 @@ impl ShellView {
                                         } else {
                                             p.text_secondary
                                         },
-                                        format_args!("{local_addr} · 运行中"),
+                                        format_args!("{local_addr} · {}", local_conn.label()),
                                     )
                                     .truncate();
                                 });

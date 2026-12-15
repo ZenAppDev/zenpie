@@ -339,7 +339,7 @@ async fn wait_for_distinct_windows_image_unmapped(
     Some(!is_windows_image_locked(bin))
 }
 
-async fn is_loopback_port_in_use(addr: SocketAddr) -> bool {
+pub(super) async fn is_loopback_port_in_use(addr: SocketAddr) -> bool {
     if !addr.ip().is_loopback() || addr.port() == 0 {
         return false;
     }
@@ -351,6 +351,15 @@ async fn is_loopback_port_in_use(addr: SocketAddr) -> bool {
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => true,
         Err(_) => false,
     }
+}
+
+pub(super) async fn any_loopback_port_in_use(addrs: &[SocketAddr]) -> bool {
+    for addr in addrs {
+        if is_loopback_port_in_use(*addr).await {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) async fn is_ipc_endpoint_still_bound(endpoint: &Endpoint) -> bool {
@@ -469,6 +478,7 @@ pub(super) async fn drain_stale_daemon_for_upgrade(
     }
     wait_graceful_or_force_terminate(endpoint, &prev_addrs, prev_pid, Some(bin), deadline, false)
         .await?;
+    endpoint.cleanup_stale_socket().await;
     let bin_buf = bin.to_path_buf();
     zenpie_x::ota::cleanup_previous_binaries(data_dir, std::slice::from_ref(&bin_buf));
     Ok(())
@@ -549,8 +559,64 @@ async fn confirm_ipc_stop_took_effect(endpoint: &Endpoint, budget: Duration) -> 
     }
 }
 
-/// Gracefully stop any local `zenpie serve` listening on `runtime_dir`'s IPC endpoint and wait
-/// until IPC, loopback TCP ports, and the daemon process exit cleanly.
+pub(super) async fn stop_daemon_on_endpoint(
+    endpoint: &Endpoint,
+    runtime_dir: &Path,
+    bin_path: Option<&Path>,
+    deadline: Duration,
+) -> Result<bool, DaemonError> {
+    let started = tokio::time::Instant::now();
+    match probe_ipc_state(endpoint).await {
+        IpcProbe::Ready(status) => {
+            let prev_addrs = extract_status_addrs(&status);
+            let prev_pid = extract_status_pid(&status);
+            let admin_addr = extract_status_admin_addr(&status);
+            let ipc_ok = ipc(endpoint, json!({"cmd": "stop"})).await.is_ok();
+            let need_http_fallback = if !ipc_ok {
+                true
+            } else {
+                !confirm_ipc_stop_took_effect(endpoint, IPC_STOP_CONFIRM_WAIT.min(deadline)).await
+            };
+            if need_http_fallback {
+                let _ = try_http_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
+            }
+            wait_graceful_or_force_terminate(
+                endpoint,
+                &prev_addrs,
+                prev_pid,
+                bin_path,
+                deadline.saturating_sub(started.elapsed()),
+                false,
+            )
+            .await?;
+            endpoint.cleanup_stale_socket().await;
+            Ok(true)
+        }
+        IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
+            let _ = ipc(endpoint, json!({"cmd": "stop"})).await;
+            let _ = try_http_admin_shutdown(runtime_dir, None).await;
+            wait_graceful_or_force_terminate(
+                endpoint,
+                &[],
+                None,
+                bin_path,
+                deadline.saturating_sub(started.elapsed()),
+                false,
+            )
+            .await?;
+            endpoint.cleanup_stale_socket().await;
+            Ok(true)
+        }
+        IpcProbe::NotRunning => {
+            endpoint.cleanup_stale_socket().await;
+            Ok(false)
+        }
+    }
+}
+
+/// Gracefully stop any local `zenpie serve` (including legacy `<= v0.0.6` `zenpied` IPC listeners)
+/// listening on `runtime_dir`'s IPC endpoint and wait until IPC, loopback TCP ports, and the
+/// daemon process exit cleanly.
 ///
 /// Returns `Ok(true)` if a running daemon was stopped, or `Ok(false)` if none was listening.
 pub async fn stop_running_daemon(
@@ -560,65 +626,26 @@ pub async fn stop_running_daemon(
 ) -> Result<bool, DaemonError> {
     let started = tokio::time::Instant::now();
     let endpoint = Endpoint::for_runtime(runtime_dir);
-    match probe_ipc_state(&endpoint).await {
-        IpcProbe::Ready(status) => {
-            let prev_addrs = extract_status_addrs(&status);
-            let prev_pid = extract_status_pid(&status);
-            let admin_addr = extract_status_admin_addr(&status);
-            let ipc_ok = ipc(&endpoint, json!({"cmd": "stop"})).await.is_ok();
-            let need_http_fallback = if !ipc_ok {
-                true
-            } else {
-                !confirm_ipc_stop_took_effect(&endpoint, IPC_STOP_CONFIRM_WAIT.min(deadline)).await
-            };
-            if need_http_fallback {
-                let _ = try_http_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
-            }
-            wait_graceful_or_force_terminate(
-                &endpoint,
-                &prev_addrs,
-                prev_pid,
-                bin_path,
-                deadline.saturating_sub(started.elapsed()),
-                false,
-            )
-            .await?;
-            Ok(true)
-        }
-        IpcProbe::Starting => {
-            let _ = ipc(&endpoint, json!({"cmd": "stop"})).await;
-            let _ = try_http_admin_shutdown(runtime_dir, None).await;
-            wait_graceful_or_force_terminate(
-                &endpoint,
-                &[],
-                None,
-                bin_path,
-                deadline.saturating_sub(started.elapsed()),
-                false,
-            )
-            .await?;
-            Ok(true)
-        }
-        IpcProbe::Stopping | IpcProbe::Busy => {
-            let _ = ipc(&endpoint, json!({"cmd": "stop"})).await;
-            let _ = try_http_admin_shutdown(runtime_dir, None).await;
-            wait_graceful_or_force_terminate(
-                &endpoint,
-                &[],
-                None,
-                bin_path,
-                deadline.saturating_sub(started.elapsed()),
-                false,
-            )
-            .await?;
-            Ok(true)
-        }
-        IpcProbe::NotRunning => {
-            // Only wait for Windows image lock if `bin_path` is a distinct executable (never self).
-            let _ = wait_for_distinct_windows_image_unmapped(bin_path, deadline).await;
-            Ok(false)
-        }
+    let stopped_primary =
+        stop_daemon_on_endpoint(&endpoint, runtime_dir, bin_path, deadline).await?;
+    let legacy_endpoint = Endpoint::for_legacy_runtime(runtime_dir);
+    let remaining = deadline.saturating_sub(started.elapsed());
+    let stopped_legacy = if !remaining.is_zero() {
+        stop_daemon_on_endpoint(&legacy_endpoint, runtime_dir, bin_path, remaining).await?
+    } else {
+        legacy_endpoint.cleanup_stale_socket().await;
+        false
+    };
+    if !stopped_primary && !stopped_legacy {
+        // Only wait for Windows image lock if `bin_path` is a distinct executable (never self).
+        let _ = wait_for_distinct_windows_image_unmapped(
+            bin_path,
+            deadline.saturating_sub(started.elapsed()),
+        )
+        .await;
+        return Ok(false);
     }
+    Ok(true)
 }
 
 /// Blocking wrapper around [`stop_running_daemon`] for synchronous startup/quit/install hooks.

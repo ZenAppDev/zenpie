@@ -340,15 +340,26 @@ fn stop_daemon_at_runtime(
     runtime_dir: &Path,
     deadline: std::time::Duration,
 ) -> Option<RunningDaemonAddresses> {
-    let endpoint = zenpie_x::ipc::Endpoint::for_runtime(runtime_dir);
+    let primary_ep = zenpie_x::ipc::Endpoint::for_runtime(runtime_dir);
+    let legacy_ep = zenpie_x::ipc::Endpoint::for_legacy_runtime(runtime_dir);
     let rt = runtime();
-    let status_raw = rt
-        .block_on(zenpie_x::ipc::call_with_timeout(
-            &endpoint,
-            br#"{"cmd":"status"}"#,
-            std::time::Duration::from_secs(3),
-        ))
-        .ok()?;
+    let (endpoint, status_raw) = match rt.block_on(zenpie_x::ipc::call_with_timeout(
+        &primary_ep,
+        br#"{"cmd":"status"}"#,
+        std::time::Duration::from_secs(3),
+    )) {
+        Ok(raw) => (primary_ep, raw),
+        Err(_) => {
+            let raw = rt
+                .block_on(zenpie_x::ipc::call_with_timeout(
+                    &legacy_ep,
+                    br#"{"cmd":"status"}"#,
+                    std::time::Duration::from_secs(3),
+                ))
+                .ok()?;
+            (legacy_ep, raw)
+        }
+    };
     let status_val: serde_json::Value = serde_json::from_slice(&status_raw).ok()?;
     let status = status_val.get("ok")?;
     let addrs = RunningDaemonAddresses {
@@ -450,6 +461,7 @@ fn stop_daemon_at_runtime(
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        endpoint.cleanup_stale_socket().await;
     });
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
     Some(addrs)

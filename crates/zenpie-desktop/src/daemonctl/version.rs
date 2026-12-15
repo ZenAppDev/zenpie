@@ -14,7 +14,7 @@ use zenpie_x::ipc::Endpoint;
 use super::DaemonError;
 use super::lifecycle::{
     IpcProbe, block_on_current_thread, drain_stale_daemon_for_upgrade, probe_ipc_state,
-    wait_for_endpoint_released,
+    stop_daemon_on_endpoint, wait_for_endpoint_released,
 };
 
 /// Timeout for probing the on-disk `zenpie --version` binary before attempting auto-upgrade.
@@ -250,41 +250,109 @@ pub async fn align_running_daemon_version(
     deadline: Duration,
 ) -> Result<AlignOutcome, DaemonError> {
     let endpoint = Endpoint::for_runtime(&dirs.runtime);
-    let running_status = match probe_ipc_state(&endpoint).await {
-        IpcProbe::Ready(status) => status,
-        IpcProbe::Stopping | IpcProbe::Busy => {
-            let _ = wait_for_endpoint_released(
-                &endpoint,
-                &[],
-                None,
-                Some(bin),
-                deadline.min(Duration::from_secs(5)),
-                false,
-            )
-            .await;
-            return Ok(AlignOutcome::NotRunning);
-        }
-        IpcProbe::Starting | IpcProbe::NotRunning => return Ok(AlignOutcome::NotRunning),
-    };
-    match evaluate_version_alignment(&endpoint, &running_status, Some(expected_version), bin).await
-    {
-        VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches => {
+    let legacy_endpoint = Endpoint::for_legacy_runtime(&dirs.runtime);
+    let (probed_endpoint, running_status, is_legacy_endpoint) =
+        match probe_ipc_state(&endpoint).await {
+            IpcProbe::Ready(status) => {
+                legacy_endpoint.cleanup_stale_socket().await;
+                (endpoint, status, false)
+            }
+            IpcProbe::Stopping | IpcProbe::Busy => {
+                let _ = wait_for_endpoint_released(
+                    &endpoint,
+                    &[],
+                    None,
+                    Some(bin),
+                    deadline.min(Duration::from_secs(5)),
+                    false,
+                )
+                .await;
+                return Ok(AlignOutcome::NotRunning);
+            }
+            IpcProbe::Starting => return Ok(AlignOutcome::NotRunning),
+            IpcProbe::NotRunning => match probe_ipc_state(&legacy_endpoint).await {
+                IpcProbe::Ready(legacy_status) => (legacy_endpoint, legacy_status, true),
+                IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
+                    let _ = stop_daemon_on_endpoint(
+                        &legacy_endpoint,
+                        &dirs.runtime,
+                        Some(bin),
+                        deadline.min(Duration::from_secs(5)),
+                    )
+                    .await;
+                    return Ok(AlignOutcome::NotRunning);
+                }
+                IpcProbe::NotRunning => {
+                    legacy_endpoint.cleanup_stale_socket().await;
+                    return Ok(AlignOutcome::NotRunning);
+                }
+            },
+        };
+    let decision = evaluate_version_alignment(
+        &probed_endpoint,
+        &running_status,
+        Some(expected_version),
+        bin,
+    )
+    .await;
+    match decision {
+        VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches
+            if !is_legacy_endpoint =>
+        {
             Ok(AlignOutcome::UpToDate)
         }
         VersionAlignmentDecision::RestartToUpgrade { running, expected } => {
-            mark_upgrade_attempted(&endpoint, &expected);
+            mark_upgrade_attempted(&probed_endpoint, &expected);
             tracing::info!(
                 running_version = %running,
                 expected_version = %expected,
+                legacy_ipc = is_legacy_endpoint,
                 bin = %bin.display(),
                 "detected stale local zenpie on startup; draining so desktop spawns updated version"
             );
-            drain_stale_daemon_for_upgrade(&endpoint, &running_status, &dirs.data, bin, deadline)
-                .await?;
+            drain_stale_daemon_for_upgrade(
+                &probed_endpoint,
+                &running_status,
+                &dirs.data,
+                bin,
+                deadline,
+            )
+            .await?;
             Ok(AlignOutcome::DrainedStale {
                 from_version: running,
                 to_version: expected,
             })
+        }
+        VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches
+            if is_legacy_endpoint =>
+        {
+            // Any daemon still listening on legacy `zenpied` cannot be attached via `zenpie` IPC;
+            // drain it once per session whenever the on-disk binary is a valid executable.
+            let expected_norm = normalize_version(expected_version)
+                .unwrap_or(expected_version)
+                .to_string();
+            if !has_attempted_upgrade(&probed_endpoint, &expected_norm) && bin.is_file() {
+                mark_upgrade_attempted(&probed_endpoint, &expected_norm);
+                let from_version = running_status
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .and_then(normalize_version)
+                    .unwrap_or("legacy")
+                    .to_string();
+                drain_stale_daemon_for_upgrade(
+                    &probed_endpoint,
+                    &running_status,
+                    &dirs.data,
+                    bin,
+                    deadline,
+                )
+                .await?;
+                return Ok(AlignOutcome::DrainedStale {
+                    from_version,
+                    to_version: expected_norm,
+                });
+            }
+            Ok(AlignOutcome::Skipped(decision))
         }
         other => {
             tracing::warn!(

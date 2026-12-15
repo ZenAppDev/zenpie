@@ -5,6 +5,8 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{KeySummary, NetworkZone, ZoneProfile};
 
+#[cfg(test)]
+use super::gateway::LAST_GATEWAY_PROBE;
 use super::gateway::compact_copy_icon_button;
 use super::network_zone_text;
 use super::sheets_keys::KeysZonesSheetsState;
@@ -46,7 +48,15 @@ impl ShellView {
         let mut remove_api_id: Option<String> = None;
         let mut remove_admin_id: Option<String> = None;
 
-        let wide = ui.window_size().0 >= 1040.0 || ui.window_size().0 == 0.0;
+        let (content_w, scale) = self.gateway_content_metrics(ui);
+        let two_col_cards = content_w >= 880.0 * scale;
+        let compact_table = content_w < 820.0 * scale;
+        let tool_col_w = if compact_table { 104.0 } else { KEY_TOOL_COL_W };
+        let act_col_w = if compact_table {
+            64.0
+        } else {
+            KEY_ACTIONS_COL_W
+        };
 
         // 1. 核心主卡：AI 调用密钥（内嵌一次性新密钥提示条 + 数据表格）
         outlined_card(ui, &p).children(|ui| {
@@ -105,7 +115,8 @@ impl ShellView {
                             type_scale::SUB,
                             p.text_secondary,
                             "点击右上角「创建密钥」即可为 AI 工具或自定义脚本生成独立密钥。",
-                        );
+                        )
+                        .w_fill();
                     });
             } else {
                 // 表格头行（外层 px(1.0) 让浅灰底严格落在外框 1px 边框内侧，左右边框连贯不遮挡）
@@ -118,19 +129,22 @@ impl ShellView {
                         .items_center()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.row().w_fill().min_w(180.0).children(|ui| {
+                            ui.row().w_fill().min_w(0.0).children(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "密钥名称与编号")
-                                    .font_weight(weight(500));
+                                    .font_weight(weight(500))
+                                    .truncate();
                             });
-                            ui.row().w(KEY_TOOL_COL_W).children(|ui| {
+                            ui.row().w(tool_col_w).min_w(0.0).children(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "绑定工具")
-                                    .font_weight(weight(500));
+                                    .font_weight(weight(500))
+                                    .truncate();
                             });
-                            ui.row().w_fill().min_w(160.0).children(|ui| {
+                            ui.row().w_fill().min_w(0.0).children(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "允许网络与环境")
-                                    .font_weight(weight(500));
+                                    .font_weight(weight(500))
+                                    .truncate();
                             });
-                            ui.row().w(KEY_ACTIONS_COL_W).justify_end().children(|ui| {
+                            ui.row().w(act_col_w).justify_end().children(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "操作")
                                     .font_weight(weight(500));
                             });
@@ -139,7 +153,8 @@ impl ShellView {
 
                 for key in &api_keys {
                     hairline_h(ui, &p);
-                    let (copy_id, remove_clicked) = self.settings_api_key_table_row(ui, key, hide);
+                    let (copy_id, remove_clicked) =
+                        self.settings_api_key_table_row(ui, key, hide, tool_col_w, act_col_w);
                     if copy_id {
                         copy_secret =
                             Some((key.id.clone(), "已复制密钥编号（仅编号，非密钥明文）"));
@@ -151,84 +166,110 @@ impl ShellView {
             }
         });
 
-        // 2. 底部黄金比例双副卡（宽屏 ~58% / 42% 等高并排，窄屏自动折行满宽堆叠）
-        ui.row()
-            .w_fill()
-            .flex_wrap()
-            .items_stretch()
-            .gap(16.0)
-            .children(|ui| {
-                // 左卡（~58%）：访问范围规则
-                outlined_card(ui, &p)
-                    .min_w(360.0)
-                    .p(18.0)
-                    .gap(12.0)
-                    .children(|ui| {
-                        section_heading(ui, &p, IconName::Shield, "访问范围规则", |ui| {
-                            if ui
-                                .button("新增规则")
-                                .icon(IconName::Plus)
-                                .outline()
-                                .clicked()
-                            {
-                                add_zone_profile = true;
-                            }
-                        });
-
-                        if zone_profiles.is_empty() {
-                            hairline_h(ui, &p);
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "创建访问范围规则后，可在创建 AI 调用密钥时绑定，防止局域网敏感项目误发送到公网服务器。",
-                            );
-                        } else {
-                            for zp in &zone_profiles {
-                                let (edited, removed) = self.settings_zone_profile_row(ui, zp);
-                                if edited {
-                                    edit_zone_profile = Some(zp.clone());
-                                }
-                                if removed {
-                                    remove_zone_id = Some(zp.id.clone());
-                                }
-                            }
+        // 2. 底部双副卡（宽屏 ~58% / 42% 等高并排；中窄窗口切换为满宽纵向堆叠，避免半宽塌缩）
+        let mut render_rules_card = |ui: &mut Ui<'_>| -> cpui::Rect {
+            let (_, resp) = outlined_card(ui, &p)
+                .min_w(0.0)
+                .p(18.0)
+                .gap(12.0)
+                .children_with_response(|ui| {
+                    section_heading(ui, &p, IconName::Shield, "访问范围规则", |ui| {
+                        if ui
+                            .button("新增规则")
+                            .icon(IconName::Plus)
+                            .outline()
+                            .clicked()
+                        {
+                            add_zone_profile = true;
                         }
                     });
 
-                // 右卡（~42%）：管理密钥
-                let admin_count = admin_keys.len();
-                outlined_card(ui, &p)
-                    .min_w(300.0)
-                    .when(wide, |r| r.max_w(456.0))
-                    .p(18.0)
-                    .gap(12.0)
-                    .children(|ui| {
-                        section_heading(ui, &p, IconName::Key, "管理密钥", |ui| {
-                            if ui
-                                .button("创建管理密钥")
-                                .icon(IconName::Plus)
-                                .outline()
-                                .clicked()
-                            {
-                                open_admin = true;
-                            }
-                        });
-
-                        for key in &admin_keys {
-                            if self.settings_admin_key_row(ui, key, admin_count <= 1, hide) {
-                                remove_admin_id = Some(key.id.clone());
-                            }
-                        }
-
+                    if zone_profiles.is_empty() {
+                        hairline_h(ui, &p);
                         label(
                             ui,
-                            type_scale::CAPTION,
-                            p.text_tertiary,
-                            "仅用于桌面端或受信任脚本管理本机配置，至少保留最后一把主控密钥。",
-                        );
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "创建访问范围规则后，可在创建 AI 调用密钥时绑定，防止局域网敏感项目误发送到公网服务器。",
+                        )
+                        .w_fill();
+                    } else {
+                        for zp in &zone_profiles {
+                            let (edited, removed) = self.settings_zone_profile_row(ui, zp);
+                            if edited {
+                                edit_zone_profile = Some(zp.clone());
+                            }
+                            if removed {
+                                remove_zone_id = Some(zp.id.clone());
+                            }
+                        }
+                    }
+                });
+            resp.rect()
+        };
+
+        let admin_count = admin_keys.len();
+        let mut render_admin_card = |ui: &mut Ui<'_>, max_w: Option<f32>| -> cpui::Rect {
+            let (_, resp) = outlined_card(ui, &p)
+                .min_w(0.0)
+                .when_some(max_w, |r, mw| r.max_w(mw))
+                .p(18.0)
+                .gap(12.0)
+                .children_with_response(|ui| {
+                    section_heading(ui, &p, IconName::Key, "管理密钥", |ui| {
+                        if ui
+                            .button("创建管理密钥")
+                            .icon(IconName::Plus)
+                            .outline()
+                            .clicked()
+                        {
+                            open_admin = true;
+                        }
                     });
+
+                    for key in &admin_keys {
+                        if self.settings_admin_key_row(ui, key, admin_count <= 1, hide) {
+                            remove_admin_id = Some(key.id.clone());
+                        }
+                    }
+
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_tertiary,
+                        "仅用于桌面端或受信任脚本管理本机配置，至少保留最后一把主控密钥。",
+                    )
+                    .w_fill();
+                });
+            resp.rect()
+        };
+
+        let (rules_rect, admin_rect) = if two_col_cards {
+            let mut r_rect = cpui::Rect::default();
+            let mut a_rect = cpui::Rect::default();
+            ui.row().w_fill().items_stretch().gap(16.0).children(|ui| {
+                r_rect = render_rules_card(ui);
+                a_rect = render_admin_card(ui, Some(456.0 * scale));
             });
+            (r_rect, a_rect)
+        } else {
+            let mut r_rect = cpui::Rect::default();
+            let mut a_rect = cpui::Rect::default();
+            ui.column().w_fill().gap(16.0).children(|ui| {
+                r_rect = render_rules_card(ui);
+                a_rect = render_admin_card(ui, None);
+            });
+            (r_rect, a_rect)
+        };
+
+        #[cfg(test)]
+        LAST_GATEWAY_PROBE.with(|slot| {
+            let mut probe = slot.borrow_mut();
+            probe.zone_rules_card_rect = Some(rules_rect);
+            probe.admin_keys_card_rect = Some(admin_rect);
+        });
+        #[cfg(not(test))]
+        let _ = (rules_rect, admin_rect);
 
         if open_api_key {
             sheets.open_api_key(ui);
@@ -321,7 +362,8 @@ impl ShellView {
 
                 ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                     ui.row()
-                        .min_w(220.0)
+                        .min_w(0.0)
+                        .max_w(320.0)
                         .px(10.0)
                         .py(5.0)
                         .rounded(size::COMPACT_CONTROL_RADIUS)
@@ -329,7 +371,9 @@ impl ShellView {
                         .border(1.0, c(p.hairline))
                         .items_center()
                         .children(|ui| {
-                            mono_text(ui, p.text_primary, &display_secret).selectable();
+                            mono_text(ui, p.text_primary, &display_secret)
+                                .selectable()
+                                .truncate();
                         });
 
                     if ui
@@ -354,6 +398,8 @@ impl ShellView {
         ui: &mut Ui<'_>,
         key: &KeySummary,
         hide: bool,
+        tool_col_w: f32,
+        act_col_w: f32,
     ) -> (bool, bool) {
         let p = self.palette;
         let hover_bg = state_layer_hover(&p, false);
@@ -377,40 +423,49 @@ impl ShellView {
             .gap(12.0)
             .children(|ui| {
                 // 列 1：名称 + 等宽编号与紧凑复制小图标
-                ui.column().w_fill().min_w(180.0).gap(3.0).children(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
                     label(ui, type_scale::BODY, p.text_primary, &shown_label)
                         .font_weight(weight(600))
                         .truncate();
-                    ui.row().items_center().gap(4.0).children(|ui| {
-                        mono_text(ui, p.text_secondary, &masked_id).truncate();
-                        if compact_copy_icon_button(
-                            ui,
-                            &p,
-                            "复制密钥编号（仅用于日志与 CLI 排查，非密钥明文）",
-                        ) {
-                            copy_clicked = true;
-                        }
-                    });
+                    ui.row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(4.0)
+                        .children(|ui| {
+                            mono_text(ui, p.text_secondary, &masked_id).truncate();
+                            if compact_copy_icon_button(
+                                ui,
+                                &p,
+                                "复制密钥编号（仅用于日志与 CLI 排查，非密钥明文）",
+                            ) {
+                                copy_clicked = true;
+                            }
+                        });
                 });
 
                 // 列 2：绑定工具
-                ui.row().w(KEY_TOOL_COL_W).items_center().children(|ui| {
-                    if let Some(agent) = key
-                        .agent
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        subtle_pill(ui, &p, agent);
-                    } else {
-                        label(ui, type_scale::CAPTION, p.text_tertiary, "全部工具");
-                    }
-                });
+                ui.row()
+                    .w(tool_col_w)
+                    .min_w(0.0)
+                    .items_center()
+                    .children(|ui| {
+                        if let Some(agent) = key
+                            .agent
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            subtle_pill(ui, &p, agent);
+                        } else {
+                            label(ui, type_scale::CAPTION, p.text_tertiary, "全部工具").truncate();
+                        }
+                    });
 
                 // 列 3：允许网络（语义软色徽章）、规则与环境
                 ui.row()
                     .w_fill()
-                    .min_w(160.0)
+                    .min_w(0.0)
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
@@ -444,7 +499,7 @@ impl ShellView {
 
                 // 列 4：操作
                 ui.row()
-                    .w(KEY_ACTIONS_COL_W)
+                    .w(act_col_w)
                     .justify_end()
                     .items_center()
                     .gap(6.0)
@@ -477,29 +532,45 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
-                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.column().w_fill().min_w(160.0).gap(4.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::BODY,
-                            p.text_primary,
-                            mask_account(raw_label, hide),
-                        )
-                        .font_weight(weight(600));
-                        ui.row().children(|ui| {
-                            mono_chip(ui, &p, mask_account(&key.id, hide));
+                    let (_, left_resp) = ui
+                        .column()
+                        .w_fill()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .children_with_response(|ui| {
+                            label(
+                                ui,
+                                type_scale::BODY,
+                                p.text_primary,
+                                mask_account(raw_label, hide),
+                            )
+                            .font_weight(weight(600))
+                            .truncate();
+                            ui.row().w_fill().min_w(0.0).children(|ui| {
+                                mono_chip(ui, &p, mask_account(&key.id, hide));
+                            });
                         });
+
+                    let (_, right_resp) = ui.row().items_center().children_with_response(|ui| {
+                        if is_last {
+                            subtle_pill(ui, &p, "保留最后一把");
+                        } else if ui.button("删除").danger().ghost().clicked() {
+                            remove_clicked = true;
+                        }
                     });
 
-                    if is_last {
-                        subtle_pill(ui, &p, "保留最后一把");
-                    } else if ui.button("删除").danger().ghost().clicked() {
-                        remove_clicked = true;
-                    }
+                    #[cfg(test)]
+                    LAST_GATEWAY_PROBE.with(|slot| {
+                        let mut probe = slot.borrow_mut();
+                        probe.admin_row_left_rect = Some(left_resp.rect());
+                        probe.admin_row_right_rect = Some(right_resp.rect());
+                    });
+                    #[cfg(not(test))]
+                    let _ = (left_resp, right_resp);
                 });
         });
 
@@ -530,12 +601,11 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
-                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    ui.column().w_fill().min_w(180.0).gap(5.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(5.0).children(|ui| {
                         label(
                             ui,
                             type_scale::BODY,
@@ -546,7 +616,8 @@ impl ShellView {
                                 zp.label.as_str()
                             },
                         )
-                        .font_weight(weight(600));
+                        .font_weight(weight(600))
+                        .truncate();
                         ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                             mono_chip(ui, &p, &zp.id);
                             subtle_pill(ui, &p, format!("允许网络: {zones_desc}"));
