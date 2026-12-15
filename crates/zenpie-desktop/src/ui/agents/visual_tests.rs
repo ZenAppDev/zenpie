@@ -380,6 +380,7 @@ fn preview_drawer_wraps_long_unbroken_diff_lines_without_clipping_header_or_foot
             zenpie_agent::Preview {
                 agent: "agent-pi".into(),
                 digest: "sha256:test".into(),
+                keychain: Vec::new(),
                 changes: vec![zenpie_agent::FileChange {
                     path: "~/.pi/agent/models_very_long_configuration_filename_for_stress_test.json"
                         .into(),

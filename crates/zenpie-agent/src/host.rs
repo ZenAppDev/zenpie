@@ -40,7 +40,7 @@ use crate::skills_external::{
     ExternalSkillDirs,
 };
 use crate::skills_library::LocalSettings;
-use crate::sync::{SyncError, SyncExecutor};
+use crate::sync::{KeychainRecord, KeychainStore, SyncError, SyncExecutor, os_keychain};
 
 pub(super) const LEDGER_FILE: &str = "agent-trust-ledger.toml";
 pub(super) const ACTIVE_FILE: &str = "agent-active.json";
@@ -183,6 +183,9 @@ pub struct AgentSyncRecord {
     /// 是否检测到手动漂移。
     #[serde(default)]
     pub drift_detected: bool,
+    /// 已写入系统钥匙串的条目（只存指纹）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keychain: Vec<KeychainRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,22 +263,28 @@ impl fmt::Debug for LocalHost {
 }
 
 impl LocalHost {
-    /// 以当前用户的配置目录启动本机插件宿主。
+    /// 以当前用户的配置目录启动本机插件宿主（接入当前平台的系统钥匙串）。
     pub fn open_for_current_user(data_dir: PathBuf) -> Result<Self, HostError> {
         let home =
             zenpie_x::dirs::home_dir().ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
-        Self::open(data_dir, FsLocalProbe::for_current_user(home))
+        Ok(
+            Self::open(data_dir, FsLocalProbe::for_current_user(home))?
+                .with_keychain(os_keychain()),
+        )
     }
 
-    /// 以当前用户的配置目录和完整 `Dirs` 启动本机插件宿主。
+    /// 以当前用户的配置目录和完整 `Dirs` 启动本机插件宿主（接入当前平台的系统钥匙串）。
     pub fn open_for_current_user_dirs(dirs: Dirs) -> Result<Self, HostError> {
         let home =
             zenpie_x::dirs::home_dir().ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
-        Self::open_with_dirs(dirs, FsLocalProbe::for_current_user(home))
+        Ok(
+            Self::open_with_dirs(dirs, FsLocalProbe::for_current_user(home))?
+                .with_keychain(os_keychain()),
+        )
     }
 
     /// 打开 `<data>`：插件在 `<data>/plugins`，账本、启用集合与回滚快照也放在 `<data>` 下。
-    /// `probe` 决定 `$HOME` / `$CONFIG_DIR` / `$WORKSPACE`（测试传沙箱目录）。
+    /// `probe` 决定 `$HOME` / `$CONFIG_DIR` / `$WORKSPACE`（测试传沙箱目录）；不接系统钥匙串。
     pub fn open(data_dir: impl Into<PathBuf>, probe: FsLocalProbe) -> Result<Self, HostError> {
         let data_dir = data_dir.into();
         let dirs = Dirs::from_data_dir(&data_dir);
@@ -369,6 +378,13 @@ impl LocalHost {
     /// 替换出站索引/下载 HTTP 客户端（如追加企业自签 CA 或测试 CA）。
     pub fn with_http_client(self, http: zenpie_x::ota::HttpClient) -> Self {
         *self.http.write().unwrap_or_else(PoisonError::into_inner) = http;
+        self
+    }
+
+    /// 替换系统钥匙串后端（`None` 关闭，计划里的钥匙串条目不进预览）。
+    #[must_use]
+    pub fn with_keychain(mut self, keychain: Option<Arc<dyn KeychainStore>>) -> Self {
+        self.executor = self.executor.with_keychain(keychain);
         self
     }
 

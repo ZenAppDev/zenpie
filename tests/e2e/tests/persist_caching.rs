@@ -345,6 +345,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
             before: None,
             after: Some("model = \"gpt-5\"\n".into()),
         }],
+        keychain: Vec::new(),
         digest: String::new(),
     };
     let digest =

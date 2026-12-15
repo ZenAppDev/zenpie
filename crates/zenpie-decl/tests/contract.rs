@@ -234,6 +234,7 @@ fn sync_op_keychain_roundtrips_and_has_stable_kind() {
         account: "zenpie-api-key".into(),
         env_key: Some("OPENAI_API_KEY".into()),
         value: Some("zpk_test".into()),
+        trusted_apps: vec!["dev.zed.Zed".into()],
     };
     assert_eq!(op.kind_str(), "keychain");
     let raw = serde_json::to_value(&op).expect("serialize keychain op");

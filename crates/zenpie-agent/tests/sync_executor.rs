@@ -549,3 +549,146 @@ fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_sk
     assert!(h.join(".pi/agent").is_dir());
     assert!(!h.join(".pi/agent/AGENTS.md").exists());
 }
+
+#[derive(Debug, Default)]
+struct FakeKeychain {
+    fail: bool,
+    calls: std::sync::Mutex<Vec<zenpie_agent::KeychainChange>>,
+}
+
+impl zenpie_agent::KeychainStore for FakeKeychain {
+    fn apply(&self, change: &zenpie_agent::KeychainChange) -> Result<(), String> {
+        if self.fail {
+            return Err("locked".into());
+        }
+        self.calls.lock().expect("calls").push(change.clone());
+        Ok(())
+    }
+}
+
+fn zed_plan(service: &str, key: &str) -> SyncPlan {
+    SyncPlan::new("agent-zed")
+        .push(SyncOp::EditStructured {
+            path: "$CONFIG_DIR/zed/settings.json".into(),
+            format: StructuredFormat::Jsonc,
+            edits: vec![KeyEdit {
+                keys: vec![
+                    "language_models".into(),
+                    "openai_compatible".into(),
+                    "ZenPie".into(),
+                ],
+                value: Some(json!({"api_url": service})),
+            }],
+        })
+        .push(SyncOp::Keychain {
+            service: service.into(),
+            account: "Bearer".into(),
+            env_key: None,
+            value: Some(key.into()),
+            trusted_apps: vec!["dev.zed.Zed".into()],
+        })
+}
+
+#[test]
+fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
+    use std::sync::Arc;
+    use zenpie_agent::KeychainRecord;
+
+    const URL: &str = "http://127.0.0.1:3625/v1";
+    const GW: Option<&str> = Some("http://127.0.0.1:3625");
+    let home = tempfile::tempdir().expect("home");
+    let settings = home.path().join(".config/zed/settings.json");
+
+    // 没接钥匙串后端：条目不进预览，也不算待落盘
+    let plain = executor(home.path());
+    let p = plain
+        .preview(&zed_plan(URL, "zpk_1"), &caps())
+        .expect("preview");
+    assert!(p.keychain.is_empty());
+
+    // 不是 http(s) 地址：预览阶段就拒绝，和有没有后端无关
+    let err = plain
+        .preview(&zed_plan("zed:url=x", "zpk_1"), &caps())
+        .expect_err("malformed service");
+    assert!(matches!(err, SyncError::Denied(_)), "{err:?}");
+
+    // 后端写失败：整次落盘中止，文件不动
+    let failing = executor(home.path()).with_keychain(Some(Arc::new(FakeKeychain {
+        fail: true,
+        ..FakeKeychain::default()
+    })));
+    let p = failing
+        .preview(&zed_plan(URL, "zpk_1"), &caps())
+        .expect("preview");
+    assert!(failing.apply(&p, &p.digest).is_err());
+    assert!(!settings.exists());
+
+    let fake = Arc::new(FakeKeychain::default());
+    let exec = executor(home.path()).with_keychain(Some(fake.clone()));
+    let mut p = exec
+        .preview(&zed_plan(URL, "zpk_1"), &caps())
+        .expect("preview");
+    exec.reconcile_keychain(&mut p, &[], GW, false);
+    assert_eq!(p.keychain.len(), 1);
+
+    // 不在本次网关地址之下的条目直接丢弃，文件照常同步
+    let mut foreign = exec
+        .preview(&zed_plan("https://github.com", "zpk_1"), &caps())
+        .expect("preview");
+    exec.reconcile_keychain(&mut foreign, &[], GW, false);
+    assert!(foreign.keychain.is_empty());
+    assert!(!foreign.changes.is_empty());
+
+    // 改了钥匙串内容但沿用旧摘要：拒绝
+    let mut tampered = p.clone();
+    tampered.keychain[0].value = Some("zpk_evil".into());
+    assert!(matches!(
+        exec.apply(&tampered, &p.digest),
+        Err(SyncError::ConfirmMismatch)
+    ));
+    assert!(fake.calls.lock().expect("calls").is_empty());
+
+    exec.apply(&p, &p.digest).expect("apply");
+    assert_eq!(
+        fake.calls.lock().expect("calls").as_slice(),
+        p.keychain.as_slice()
+    );
+    assert!(read(home.path(), ".config/zed/settings.json").contains(URL));
+
+    // 写过的条目没变：再次同步无待落盘
+    let records: Vec<KeychainRecord> = p
+        .keychain
+        .iter()
+        .filter_map(KeychainRecord::written)
+        .collect();
+    let mut again = exec
+        .preview(&zed_plan(URL, "zpk_1"), &caps())
+        .expect("preview");
+    exec.reconcile_keychain(&mut again, &records, GW, false);
+    assert!(again.is_empty(), "{again:?}");
+
+    // Key 重签：文件没变也要重写钥匙串
+    let mut rotated = exec
+        .preview(&zed_plan(URL, "zpk_2"), &caps())
+        .expect("preview");
+    exec.reconcile_keychain(&mut rotated, &records, GW, false);
+    assert!(rotated.changes.is_empty());
+    assert_eq!(rotated.keychain[0].value.as_deref(), Some("zpk_2"));
+
+    // 解绑：删除写过的条目
+    let mut unsync = exec
+        .preview(&SyncPlan::new("agent-zed"), &caps())
+        .expect("preview");
+    exec.reconcile_keychain(&mut unsync, &records, None, true);
+    assert_eq!(unsync.keychain.len(), 1);
+    assert_eq!(unsync.keychain[0].value, None);
+    exec.apply(&unsync, &unsync.digest).expect("apply unsync");
+    assert_eq!(
+        fake.calls
+            .lock()
+            .expect("calls")
+            .last()
+            .and_then(|c| c.value.clone()),
+        None
+    );
+}

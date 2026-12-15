@@ -726,7 +726,12 @@ pub(super) async fn dispatch_ops_command(
             match rt.host.apply(&preview, &digest) {
                 Ok(snap_id) => {
                     let mut notice = format!("{plugin_id} 配置已保存并写入");
-                    if let Some(delivery) = crate::agent_labels::auth_delivery_for(&plugin_id)
+                    if preview.keychain.iter().any(|c| c.value.is_some()) {
+                        notice = format!(
+                            "{plugin_id} 配置已保存并写入，API Key 已写入系统钥匙串（如工具仍提示认证，重启该工具即可）"
+                        );
+                    } else if let Some(delivery) =
+                        crate::agent_labels::auth_delivery_for(&plugin_id)
                         && delivery.kind == "desktop_key_store"
                     {
                         let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
