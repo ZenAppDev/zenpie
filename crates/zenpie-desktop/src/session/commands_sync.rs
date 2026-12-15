@@ -118,7 +118,7 @@ pub(super) async fn dispatch_sync_and_io_command(
                 if let Some(phrase) = resp.generated_sync_key {
                     let _ = tx.send(Update::GeneratedSyncKey(phrase));
                 }
-                let _ = tx.send(Update::Notice("多设备同步配置已保存".into()));
+                let _ = tx.send(Update::Notice("备份与同步配置已保存".into()));
                 if let Ok(st) = rt.admin.sync_status().await {
                     let _ = tx.send(Update::Sync(st));
                 }

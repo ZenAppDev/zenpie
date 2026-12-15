@@ -295,6 +295,9 @@ fn render_probe_status_strip(
 impl ShellView {
     /// 打开「连接远程服务器」一键粘贴配对弹窗（支持可选的 `zenpie://connect` 或地址预填）。
     pub(super) fn open_remote_pairing_sheet(&mut self, prefill: Option<String>) {
+        if self.is_remote_workspace() {
+            return;
+        }
         self.palette_open = false;
         if let Some(live) = &mut self.live {
             live.remote_probe_result = None;

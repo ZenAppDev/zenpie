@@ -12,9 +12,12 @@ use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, dot, drawer_header_bar, floating_page_drawer, hairline_h, label, mask_account, mono_chip,
-    mono_text, scroll_column, section_heading, subtle_pill, tonal_section,
+    mono_text, padded_page, page_header_bar, scroll_column, section_heading, subtle_pill,
+    tonal_section,
 };
 use crate::ui::motion::motion_for;
+
+const REMOTE_SERVERS_PAGE_STATE_KEY: &str = "settings-remote-servers-page-state";
 
 #[derive(Debug)]
 pub(super) struct PeerFormState {
@@ -151,6 +154,52 @@ impl PeerFormState {
 }
 
 impl ShellView {
+    /// 渲染「设置 -> 远程服务器」完整页面（受管远程服务器列表 + 联邦上游 Peer 表单抽屉）。
+    pub(super) fn live_remote_servers_settings_page(
+        &mut self,
+        ui: &mut Ui<'_>,
+        title: &str,
+        subtitle: &str,
+    ) {
+        let p = self.palette;
+        let tx = self.live.as_ref().map(|l| l.tx.clone());
+        let reduce_motion = self.reduce_motion();
+        let allow_escape = !self.palette_open
+            && !self.remote_sheet_open
+            && !self.models_ui.key_sheets.has_open_sheet();
+        let mut peer_sheet: PeerFormState = ui.local_mut(
+            REMOTE_SERVERS_PAGE_STATE_KEY,
+            PeerFormState::default,
+            std::mem::take,
+        );
+
+        ui.column().fill().overflow_hidden().children(|ui| {
+            padded_page(ui).gap(16.0).children(|ui| {
+                page_header_bar(ui, &p, title, Some(subtitle), |_| {});
+                scroll_column(ui).gap(16.0).children(|ui| {
+                    self.settings_federation_card(ui, &mut peer_sheet);
+                });
+            });
+
+            render_peer_sheet(
+                ui,
+                &p,
+                &mut peer_sheet,
+                tx.as_ref(),
+                reduce_motion,
+                allow_escape,
+            );
+        });
+
+        ui.local_mut(
+            REMOTE_SERVERS_PAGE_STATE_KEY,
+            PeerFormState::default,
+            |slot| {
+                *slot = peer_sheet;
+            },
+        );
+    }
+
     /// 渲染「远程服务器」列表卡片（支持一键粘贴配对、连接远程、手动添加上游与逐项管理）。
     pub(super) fn settings_federation_card(
         &mut self,

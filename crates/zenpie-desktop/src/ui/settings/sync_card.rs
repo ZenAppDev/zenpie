@@ -1,4 +1,4 @@
-//! 设置 -> 多设备同步（私有 Git 仓库加密同步卡片、恢复口令横幅、冲突裁决区与同步动作栏）。
+//! 设置 -> 备份与同步（私有 Git 仓库加密同步卡片、恢复口令横幅、冲突裁决区与同步动作栏）。
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -6,7 +6,6 @@ use zenpie_api::{
     SyncConfigDto, SyncConflictItem, SyncConflictPolicy, SyncResolutionChoice, SyncStatus,
 };
 
-use super::remote_peers::{PeerFormState, render_peer_sheet};
 use super::sheets_sync::{SyncDrawerCtx, SyncSheetsState, render_sync_sheets};
 use super::{truncate_preview, truncating_mono_chip};
 use crate::pages::Status;
@@ -25,12 +24,11 @@ const SYNC_PAGE_STATE_KEY: &str = "settings-sync-page-state";
 #[derive(Debug, Default)]
 struct SyncPageState {
     sheets: SyncSheetsState,
-    peer_sheet: PeerFormState,
     reveal_generated_key: bool,
 }
 
 impl ShellView {
-    /// 渲染「设置 -> 多设备同步」完整页面（Git 加密同步卡片 + 远程服务器卡片 + 相关抽屉）。
+    /// 渲染「设置 -> 备份与同步」完整页面（Git 加密同步卡片 + 离线快照与冲突抽屉）。
     pub(super) fn live_sync_settings_page(&mut self, ui: &mut Ui<'_>, title: &str, subtitle: &str) {
         let p = self.palette;
         let tx = self.live.as_ref().map(|l| l.tx.clone());
@@ -40,23 +38,14 @@ impl ShellView {
             && !self.models_ui.key_sheets.has_open_sheet();
         let mut state: SyncPageState =
             ui.local_mut(SYNC_PAGE_STATE_KEY, SyncPageState::default, std::mem::take);
-        let had_sync_open = state.sheets.any_open();
-        let had_peer_open = state.peer_sheet.open;
 
         ui.column().fill().overflow_hidden().children(|ui| {
             padded_page(ui).gap(16.0).children(|ui| {
                 page_header_bar(ui, &p, title, Some(subtitle), |_| {});
                 scroll_column(ui).gap(16.0).children(|ui| {
                     self.settings_sync_card(ui, &mut state.sheets, &mut state.reveal_generated_key);
-                    self.settings_federation_card(ui, &mut state.peer_sheet);
                 });
             });
-
-            if !had_sync_open && state.sheets.any_open() {
-                state.peer_sheet.open = false;
-            } else if !had_peer_open && state.peer_sheet.open {
-                state.sheets.close_all();
-            }
 
             render_sync_sheets(
                 ui,
@@ -67,14 +56,6 @@ impl ShellView {
                     reduce_motion,
                     allow_escape,
                 },
-            );
-            render_peer_sheet(
-                ui,
-                &p,
-                &mut state.peer_sheet,
-                tx.as_ref(),
-                reduce_motion,
-                allow_escape,
             );
         });
 
@@ -94,6 +75,7 @@ impl ShellView {
         let Some(live) = self.live.as_ref() else {
             return;
         };
+        let is_remote = !live.active_workspace.is_local();
         let sync = live.sync.clone().unwrap_or_default();
         let generated_key = live.generated_sync_key.clone();
         let rules_status_label =
@@ -132,7 +114,7 @@ impl ShellView {
                 ui,
                 &p,
                 IconName::GitBranch,
-                "多设备配置同步（私有仓库插件）",
+                "配置备份与同步（私有仓库插件）",
                 |ui| {
                     status_pill(
                         ui,
@@ -201,7 +183,7 @@ impl ShellView {
                 .justify_between()
                 .gap(16.0)
                 .children(|ui| {
-                    label(ui, type_scale::BODY, p.text_primary, "启用多设备同步");
+                    label(ui, type_scale::BODY, p.text_primary, "启用备份与同步");
                     if ui.switch(&mut enabled, "").changed() {
                         let mut next = sync.config.clone();
                         next.enabled = enabled;
@@ -306,7 +288,7 @@ impl ShellView {
                         );
                     });
                     ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("去编辑").ghost().clicked() {
+                        if ui.button("去编辑").ghost().disabled(is_remote).clicked() {
                             goto_agents_md = true;
                         }
                         if ui.switch(&mut sync_agents_md, "").changed() {
@@ -516,7 +498,12 @@ impl ShellView {
                             ),
                         )
                         .w_fill();
-                        if ui.button("前往 AI 工具").ghost().clicked() {
+                        if ui
+                            .button("前往 AI 工具")
+                            .ghost()
+                            .disabled(is_remote)
+                            .clicked()
+                        {
                             goto_agents = true;
                         }
                     });

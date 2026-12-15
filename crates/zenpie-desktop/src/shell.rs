@@ -20,8 +20,10 @@ pub enum SettingsSection {
     Network,
     /// 常规与托盘 (autostart, close-to-tray, local service lifecycle).
     General,
-    /// 多设备同步 (cross-device git sync & remote servers).
+    /// 备份与同步 (cross-device git backup/sync & offline snapshots).
     Sync,
+    /// 远程服务器 (managed remote servers & upstream peer connections).
+    RemoteServers,
     /// 关于 (version, software updates & release notes, current changelog, project links, contributors).
     About,
 }
@@ -33,6 +35,7 @@ impl SettingsSection {
         Self::Network,
         Self::General,
         Self::Sync,
+        Self::RemoteServers,
         Self::About,
     ];
 
@@ -43,6 +46,7 @@ impl SettingsSection {
             Self::Network => "network",
             Self::General => "general",
             Self::Sync => "sync",
+            Self::RemoteServers => "remote",
             Self::About => "about",
         }
     }
@@ -54,6 +58,7 @@ impl SettingsSection {
             "network" => Some(Self::Network),
             "general" => Some(Self::General),
             "sync" => Some(Self::Sync),
+            "remote" | "servers" => Some(Self::RemoteServers),
             "about" => Some(Self::About),
             _ => None,
         }
@@ -65,7 +70,8 @@ impl SettingsSection {
             Self::Appearance => "外观与字体",
             Self::Network => "网络与代理",
             Self::General => "常规与托盘",
-            Self::Sync => "多设备同步",
+            Self::Sync => "备份与同步",
+            Self::RemoteServers => "远程服务器",
             Self::About => "关于",
         }
     }
@@ -364,6 +370,19 @@ impl PageId {
             PageId::Overview | PageId::Plugins => None,
         }
     }
+
+    /// Whether this page only applies to the local GUI or local instance and is disabled when managing a remote server.
+    pub fn is_local_only(&self) -> bool {
+        matches!(
+            self,
+            PageId::Settings(
+                SettingsSection::Appearance
+                    | SettingsSection::General
+                    | SettingsSection::RemoteServers
+                    | SettingsSection::About
+            )
+        ) || self.parent_group().is_some_and(NavGroupId::is_local_only)
+    }
 }
 
 /// Active exclusive capability plugin descriptor reported by the service / local environment.
@@ -418,7 +437,7 @@ pub enum NavGroupId {
     ModelsGateway,
     /// 使用情况 (`用量与额度`, `请求记录`).
     Insights,
-    /// 设置 (`外观与字体`, `网络与代理`, `常规与托盘`, `多设备同步`, `日志与存储`, `关于`).
+    /// 设置 (`外观与字体`, `网络与代理`, `常规与托盘`, `备份与同步`, `远程服务器`, `日志与存储`, `关于`).
     Settings,
 }
 
@@ -440,6 +459,11 @@ impl NavGroupId {
             Self::Agents | Self::Capabilities | Self::ModelsGateway | Self::Insights => true,
             Self::Settings => false,
         }
+    }
+
+    /// Whether this navigation group only applies to the local instance and is disabled when managing a remote server.
+    pub const fn is_local_only(self) -> bool {
+        matches!(self, Self::Agents | Self::Capabilities)
     }
 }
 
@@ -475,6 +499,17 @@ impl NavGroup {
     /// Whether `page` matches any child item in this group.
     pub fn contains_page(&self, page: &PageId) -> bool {
         self.children.iter().any(|c| &c.page == page)
+    }
+
+    /// Effective destination when activating this group, skipping local-only pages when managing a remote instance.
+    pub fn default_page_for(&self, is_remote: bool) -> PageId {
+        if !is_remote || !self.default_page.is_local_only() {
+            return self.default_page.clone();
+        }
+        self.children
+            .iter()
+            .find(|c| !c.page.is_local_only())
+            .map_or_else(|| self.default_page.clone(), |c| c.page.clone())
     }
 }
 
@@ -674,6 +709,7 @@ impl NavModel {
             settings_section_item(SettingsSection::Network),
             settings_section_item(SettingsSection::General),
             settings_section_item(SettingsSection::Sync),
+            settings_section_item(SettingsSection::RemoteServers),
             leaf(PageId::Logs, "日志与存储", "日", NavSection::Footer),
             settings_section_item(SettingsSection::About),
         ];
@@ -805,6 +841,7 @@ mod tests {
             PageId::Settings(SettingsSection::Network),
             PageId::Settings(SettingsSection::General),
             PageId::Settings(SettingsSection::Sync),
+            PageId::Settings(SettingsSection::RemoteServers),
             PageId::Settings(SettingsSection::About),
         ] {
             assert_eq!(PageId::parse(&p.as_key()), Some(p));
@@ -960,5 +997,60 @@ mod tests {
             group.children.iter().map(|c| &c.page).collect::<Vec<_>>(),
             vec![&PageId::Skills, &PageId::GlobalRules]
         );
+    }
+
+    #[test]
+    fn local_only_flags_cover_agents_and_capabilities_exclusively() {
+        assert!(NavGroupId::Agents.is_local_only());
+        assert!(NavGroupId::Capabilities.is_local_only());
+        assert!(!NavGroupId::ModelsGateway.is_local_only());
+        assert!(!NavGroupId::Insights.is_local_only());
+        assert!(!NavGroupId::Settings.is_local_only());
+
+        for page in [
+            PageId::Agents,
+            PageId::AgentDefaults,
+            PageId::Mcp,
+            PageId::Skills,
+            PageId::GlobalRules,
+            PageId::Capability("custom-hub".into()),
+            PageId::Settings(SettingsSection::Appearance),
+            PageId::Settings(SettingsSection::General),
+            PageId::Settings(SettingsSection::RemoteServers),
+            PageId::Settings(SettingsSection::About),
+        ] {
+            assert!(page.is_local_only(), "{page:?} must be local-only");
+        }
+
+        for page in [
+            PageId::Overview,
+            PageId::Providers,
+            PageId::Routing,
+            PageId::Gateway,
+            PageId::Usage,
+            PageId::Requests,
+            PageId::Logs,
+            PageId::Plugins,
+            PageId::Settings(SettingsSection::Network),
+            PageId::Settings(SettingsSection::Sync),
+        ] {
+            assert!(
+                !page.is_local_only(),
+                "{page:?} must remain available remotely"
+            );
+        }
+
+        let nav = NavModel::build(&[]);
+        let settings_group = nav.group(NavGroupId::Settings).expect("settings group");
+        assert_eq!(
+            settings_group.default_page_for(false),
+            PageId::Settings(SettingsSection::Appearance)
+        );
+        assert_eq!(
+            settings_group.default_page_for(true),
+            PageId::Settings(SettingsSection::Network)
+        );
+        assert_eq!(SettingsSection::Sync.label(), "备份与同步");
+        assert_eq!(SettingsSection::RemoteServers.label(), "远程服务器");
     }
 }

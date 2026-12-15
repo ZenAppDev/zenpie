@@ -399,6 +399,7 @@ fn with_preview_live_renders_all_live_pages_offscreen() {
         (PageId::Settings(SettingsSection::Network), false),
         (PageId::Settings(SettingsSection::General), false),
         (PageId::Settings(SettingsSection::Sync), false),
+        (PageId::Settings(SettingsSection::RemoteServers), false),
         (PageId::Settings(SettingsSection::About), false),
     ];
 

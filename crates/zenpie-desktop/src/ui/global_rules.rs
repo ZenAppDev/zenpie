@@ -143,7 +143,7 @@ impl ShellView {
         };
 
         let (sync_status, sync_status_text) = if sync_enabled {
-            (Status::Ok, "已开启多设备同步")
+            (Status::Ok, "已开启备份与同步")
         } else if is_local {
             (Status::Idle, "仅保存在本机")
         } else {
@@ -168,7 +168,7 @@ impl ShellView {
         padded_page(ui).gap(14.0).children(|ui| {
             page_header_bar(ui, &p, "全局规则", Some(subtitle), |ui| {
                 if ui
-                    .button("多设备同步")
+                    .button("备份与同步")
                     .icon(IconName::Sync)
                     .outline()
                     .clicked()

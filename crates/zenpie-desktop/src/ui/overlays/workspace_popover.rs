@@ -1,6 +1,6 @@
 //! 顶栏 `280px` 工作区切换浮层（本机服务 + 受管远程节点列表 + 一键粘贴配对入口）。
 
-use cpui::{Align, Response, Side, Ui};
+use cpui::{Align, CursorIcon, Response, Side, Ui};
 use cpui_icons::IconName;
 
 use crate::federation::zone_label;
@@ -89,7 +89,6 @@ impl ShellView {
         enum Action {
             SelectScope(WorkspaceTarget),
             OpenRemotePairing(Option<String>),
-            RemoveRemote(String),
             ManageServers,
         }
         let mut action: Option<Action> = None;
@@ -215,7 +214,6 @@ impl ShellView {
                                     srv.latency_ms,
                                 );
                                 let row_hover = state_layer_hover(&p, is_sel);
-                                let mut removed = false;
 
                                 let (_, row_resp) = ui
                                     .row()
@@ -261,50 +259,32 @@ impl ShellView {
                                         ui.row().items_center().gap(4.0).children(|ui| {
                                             if srv.manageable {
                                                 info_pill(ui, &p, "可管理");
-                                                let (_, rm_resp) = ui
-                                                    .row()
-                                                    .size(22.0, 22.0)
-                                                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                    .hover(|s| s.bg(hover_bg))
-                                                    .center()
-                                                    .children_with_response(|ui| {
-                                                        ui.icon(IconName::Close)
-                                                            .size(11.5)
-                                                            .text_color(c(if is_sel {
-                                                                p.on_primary_container
-                                                            } else {
-                                                                p.text_tertiary
-                                                            }));
-                                                    });
-                                                pointer_on_hover(ui, &rm_resp);
-                                                if rm_resp.clicked() {
-                                                    removed = true;
-                                                }
                                             } else {
                                                 status_pill(ui, &p, Status::Idle, "仅调用");
                                             }
                                         });
                                     });
                                 pointer_on_hover(ui, &row_resp);
-                                if removed {
-                                    action = Some(Action::RemoveRemote(srv.id.clone()));
-                                } else if row_resp.clicked() {
+                                if row_resp.clicked() {
                                     if srv.manageable {
                                         action = Some(Action::SelectScope(
                                             WorkspaceTarget::Remote(srv.id.clone()),
                                         ));
-                                    } else {
+                                        ui.close_popover();
+                                    } else if active_target.is_local() {
                                         action = Some(Action::OpenRemotePairing(Some(
                                             srv.inference_url.clone(),
                                         )));
+                                        ui.close_popover();
                                     }
-                                    ui.close_popover();
                                 }
                             }
                         }
                     });
 
                     hairline_h(ui, &p);
+
+                    let local_only_disabled = !active_target.is_local();
 
                     // Paste-pairing trigger
                     let (_, pair_resp) = ui
@@ -314,22 +294,41 @@ impl ShellView {
                         .px(10.0)
                         .gap(8.0)
                         .rounded(size::COMPACT_TRACK_RADIUS)
-                        .hover(|s| s.bg(hover_bg))
+                        .when(local_only_disabled, |r| r.opacity(0.58))
+                        .when(!local_only_disabled, |r| r.hover(|s| s.bg(hover_bg)))
                         .items_center()
+                        .justify_between()
                         .children_with_response(|ui| {
-                            ui.icon(IconName::Plus)
-                                .size(14.0)
-                                .text_color(c(p.accent_text));
-                            label(ui, type_scale::SUB, p.accent_text, "连接远程服务器…")
-                                .font_semibold();
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                let fg = if local_only_disabled {
+                                    p.text_tertiary
+                                } else {
+                                    p.accent_text
+                                };
+                                ui.icon(IconName::Plus).size(14.0).text_color(c(fg));
+                                label(ui, type_scale::SUB, fg, "连接远程服务器…").font_semibold();
+                            });
+                            if local_only_disabled {
+                                ui.icon(IconName::Lock)
+                                    .size(12.0)
+                                    .text_color(c(p.text_secondary));
+                            }
                         });
-                    pointer_on_hover(ui, &pair_resp);
-                    if pair_resp.clicked() {
-                        action = Some(Action::OpenRemotePairing(None));
-                        ui.close_popover();
+                    if local_only_disabled {
+                        ui.tooltip(&pair_resp, "仅限本地实例");
+                        if pair_resp.hovered() {
+                            ui.set_cursor(CursorIcon::NotAllowed);
+                        }
+                    } else {
+                        pointer_on_hover(ui, &pair_resp);
+                        if pair_resp.clicked() {
+                            action = Some(Action::OpenRemotePairing(None));
+                            ui.close_popover();
+                        }
                     }
 
                     // Manage server list link
+                    let manage_disabled = local_only_disabled;
                     let (_, manage_resp) = ui
                         .row()
                         .w_fill()
@@ -337,18 +336,47 @@ impl ShellView {
                         .px(10.0)
                         .gap(8.0)
                         .rounded(size::COMPACT_TRACK_RADIUS)
-                        .hover(|s| s.bg(hover_bg))
+                        .when(manage_disabled, |r| r.opacity(0.58))
+                        .when(!manage_disabled, |r| r.hover(|s| s.bg(hover_bg)))
                         .items_center()
+                        .justify_between()
                         .children_with_response(|ui| {
-                            ui.icon(IconName::Gear)
-                                .size(13.5)
-                                .text_color(c(p.text_secondary));
-                            label(ui, type_scale::SUB, p.text_secondary, "管理服务器列表…");
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                ui.icon(IconName::Gear).size(13.5).text_color(c(
+                                    if manage_disabled {
+                                        p.text_tertiary
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                ));
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    if manage_disabled {
+                                        p.text_tertiary
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                    "管理服务器列表…",
+                                );
+                            });
+                            if manage_disabled {
+                                ui.icon(IconName::Lock)
+                                    .size(12.0)
+                                    .text_color(c(p.text_secondary));
+                            }
                         });
-                    pointer_on_hover(ui, &manage_resp);
-                    if manage_resp.clicked() {
-                        action = Some(Action::ManageServers);
-                        ui.close_popover();
+                    if manage_disabled {
+                        ui.tooltip(&manage_resp, "仅限本地实例");
+                        if manage_resp.hovered() {
+                            ui.set_cursor(CursorIcon::NotAllowed);
+                        }
+                    } else {
+                        pointer_on_hover(ui, &manage_resp);
+                        if manage_resp.clicked() {
+                            action = Some(Action::ManageServers);
+                            ui.close_popover();
+                        }
                     }
                 });
             });
@@ -362,13 +390,8 @@ impl ShellView {
             Some(Action::OpenRemotePairing(prefill)) => {
                 self.open_remote_pairing_sheet(prefill);
             }
-            Some(Action::RemoveRemote(id)) => {
-                if let Some(live) = &self.live {
-                    let _ = live.tx.send(Command::RemoveRemoteServer { id });
-                }
-            }
             Some(Action::ManageServers) => {
-                self.goto(PageId::Settings(SettingsSection::Sync));
+                self.goto(PageId::Settings(SettingsSection::RemoteServers));
             }
             None => {}
         }

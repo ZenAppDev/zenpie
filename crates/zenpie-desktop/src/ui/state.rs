@@ -5,6 +5,8 @@ mod helpers;
 mod navigation;
 mod preview_fixture;
 #[cfg(test)]
+mod remote_workspace_tests;
+#[cfg(test)]
 mod tests;
 pub(in crate::ui) mod usage_state;
 
@@ -424,6 +426,7 @@ impl ShellView {
                 servers,
             } => {
                 let changed = live.active_workspace != active;
+                let switched_to_remote = changed && !active.is_local();
                 live.active_workspace = active;
                 live.local_inference_url = local_inference_url;
                 live.workspace_servers = servers;
@@ -523,6 +526,11 @@ impl ShellView {
                     live.usage = usage_state::LiveUsageState::default();
                     crate::ui::agents::reset_agents_ui_for_workspace_switch();
                     self.clear_plugin_inspector();
+                }
+                if switched_to_remote {
+                    self.expanded_groups
+                        .remove(&crate::shell::NavGroupId::Settings);
+                    self.goto(crate::shell::PageId::Overview);
                 }
                 self.rebuild_nav();
             }

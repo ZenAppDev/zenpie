@@ -70,10 +70,6 @@ impl SyncSheetsState {
         self.conflict.item = None;
     }
 
-    pub(super) fn any_open(&self) -> bool {
-        self.config.open || self.snapshot.open || self.conflict.item.is_some()
-    }
-
     pub(super) fn open_config(&mut self, _ui: &mut Ui<'_>, base: SyncConfigDto, focus_key: bool) {
         self.close_all();
         let (github_owner, github_repo) =

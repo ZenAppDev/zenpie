@@ -76,32 +76,37 @@ impl ShellView {
             }
         }
 
-        let mut items = vec![
-            PaletteItem {
-                title: "总览".into(),
-                subtitle: overview_subtitle,
-                keywords: "overview dashboard home status".into(),
-                action: PaletteAction::Goto(PageId::Overview),
-            },
-            PaletteItem {
-                title: "AI 工具 · 工具配置".into(),
-                subtitle: "管理各款 AI 编程工具的模型、思考强度、上下文与 MCP/技能/规则同步，支持预览变更与还原".into(),
-                keywords: agent_keywords,
-                action: PaletteAction::Goto(PageId::Agents),
-            },
-            PaletteItem {
-                title: "AI 工具 · 默认策略".into(),
-                subtitle: "统一设置全局上下文上限、默认联网搜索方式与批量接入策略".into(),
-                keywords: "agents defaults policy context cap web search 全局上下文 联网搜索 默认接入策略".into(),
-                action: PaletteAction::Goto(PageId::AgentDefaults),
-            },
-            PaletteItem {
+        let is_remote = self.is_remote_workspace();
+        let mut items = vec![PaletteItem {
+            title: "总览".into(),
+            subtitle: overview_subtitle,
+            keywords: "overview dashboard home status".into(),
+            action: PaletteAction::Goto(PageId::Overview),
+        }];
+        if !is_remote {
+            items.extend([
+                PaletteItem {
+                    title: "AI 工具 · 工具配置".into(),
+                    subtitle: "管理各款 AI 编程工具的模型、思考强度、上下文与 MCP/技能/规则同步，支持预览变更与还原".into(),
+                    keywords: agent_keywords,
+                    action: PaletteAction::Goto(PageId::Agents),
+                },
+                PaletteItem {
+                    title: "AI 工具 · 默认策略".into(),
+                    subtitle: "统一设置全局上下文上限、默认联网搜索方式与批量接入策略".into(),
+                    keywords: "agents defaults policy context cap web search 全局上下文 联网搜索 默认接入策略".into(),
+                    action: PaletteAction::Goto(PageId::AgentDefaults),
+                },
+            ]);
+        }
+        if !is_remote {
+            items.push(PaletteItem {
                 title: "连接远程服务器…".into(),
                 subtitle: "一键粘贴 zenpie://connect 配对码连接云服务器或局域网 Docker".into(),
                 keywords: "remote server docker connect pairing nas".into(),
                 action: PaletteAction::OpenRemotePairing(None),
-            },
-        ];
+            });
+        }
 
         if let Some(live) = &self.live {
             if !live.active_workspace.is_local() {
@@ -128,38 +133,40 @@ impl ShellView {
             }
         }
 
-        if self.is_mcp_enabled() {
-            items.push(PaletteItem {
-                title: "工具与技能 · MCPs".into(),
-                subtitle: "管理内置与远程 MCPs、联网搜索源及可用工具分配".into(),
-                keywords: "capability mcp tools search web_search".into(),
-                action: PaletteAction::Goto(PageId::Mcp),
-            });
-        }
-        if self.is_skills_enabled() {
-            items.push(PaletteItem {
-                title: "工具与技能 · 技能库".into(),
-                subtitle: "浏览并管理 AI 技能指令文件（SKILL.md），按需同步给各 AI 工具".into(),
-                keywords: "capability skills library markdown".into(),
-                action: PaletteAction::Goto(PageId::Skills),
-            });
-        }
-        items.push(PaletteItem {
-            title: "工具与技能 · 全局规则".into(),
-            subtitle: "集中编写并保存所有 AI 工具共享的全局规则（AGENTS.md）".into(),
-            keywords: "rules global agents.md instructions markdown 规则 全局规则".into(),
-            action: PaletteAction::Goto(PageId::GlobalRules),
-        });
-        for cap in &self.capabilities {
-            if matches!(cap.slot.as_str(), "mcp" | "skills") {
-                continue;
+        if !is_remote {
+            if self.is_mcp_enabled() {
+                items.push(PaletteItem {
+                    title: "工具与技能 · MCPs".into(),
+                    subtitle: "管理内置与远程 MCPs、联网搜索源及可用工具分配".into(),
+                    keywords: "capability mcp tools search web_search".into(),
+                    action: PaletteAction::Goto(PageId::Mcp),
+                });
+            }
+            if self.is_skills_enabled() {
+                items.push(PaletteItem {
+                    title: "工具与技能 · 技能库".into(),
+                    subtitle: "浏览并管理 AI 技能指令文件（SKILL.md），按需同步给各 AI 工具".into(),
+                    keywords: "capability skills library markdown".into(),
+                    action: PaletteAction::Goto(PageId::Skills),
+                });
             }
             items.push(PaletteItem {
-                title: format!("工具与技能 · {}", cap.label),
-                subtitle: format!("已启用的扩展能力（{}）", cap.plugin_id),
-                keywords: format!("capability {} {}", cap.plugin_id, cap.slot),
-                action: PaletteAction::Goto(PageId::Capability(cap.plugin_id.clone())),
+                title: "工具与技能 · 全局规则".into(),
+                subtitle: "集中编写并保存所有 AI 工具共享的全局规则（AGENTS.md）".into(),
+                keywords: "rules global agents.md instructions markdown 规则 全局规则".into(),
+                action: PaletteAction::Goto(PageId::GlobalRules),
             });
+            for cap in &self.capabilities {
+                if matches!(cap.slot.as_str(), "mcp" | "skills") {
+                    continue;
+                }
+                items.push(PaletteItem {
+                    title: format!("工具与技能 · {}", cap.label),
+                    subtitle: format!("已启用的扩展能力（{}）", cap.plugin_id),
+                    keywords: format!("capability {} {}", cap.plugin_id, cap.slot),
+                    action: PaletteAction::Goto(PageId::Capability(cap.plugin_id.clone())),
+                });
+            }
         }
 
         items.extend([
@@ -205,42 +212,62 @@ impl ShellView {
                 keywords: "plugins marketplace catalog install official".into(),
                 action: PaletteAction::OpenPlugins(PluginSection::Marketplace, PluginCategory::All),
             },
-            PaletteItem {
+        ]);
+        if !is_remote {
+            items.push(PaletteItem {
                 title: "设置 · 外观与字体".into(),
                 subtitle: "切换主题风格、强调色、字体方案、字号缩放与界面动效".into(),
                 keywords: "settings appearance theme font scale zoom motion glass graphite".into(),
                 action: PaletteAction::Goto(PageId::Settings(SettingsSection::Appearance)),
-            },
-            PaletteItem {
-                title: "设置 · 网络与代理".into(),
-                subtitle: "配置系统、自定义或直连代理并测试连通性".into(),
-                keywords: "settings network proxy http socks gateway".into(),
-                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Network)),
-            },
-            PaletteItem {
+            });
+        }
+        items.push(PaletteItem {
+            title: "设置 · 网络与代理".into(),
+            subtitle: "配置系统、自定义或直连代理并测试连通性".into(),
+            keywords: "settings network proxy http socks gateway".into(),
+            action: PaletteAction::Goto(PageId::Settings(SettingsSection::Network)),
+        });
+        if !is_remote {
+            items.push(PaletteItem {
                 title: "设置 · 常规与托盘".into(),
                 subtitle: "设置开机启动、关闭时隐藏到托盘及重启本地服务".into(),
                 keywords: "settings general tray autostart service".into(),
                 action: PaletteAction::Goto(PageId::Settings(SettingsSection::General)),
-            },
-            PaletteItem {
-                title: "设置 · 多设备同步".into(),
-                subtitle: "通过私有 Git 仓库在多台电脑间同步配置".into(),
-                keywords: "settings sync remote git".into(),
-                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Sync)),
-            },
-            PaletteItem {
-                title: "设置 · 日志与存储".into(),
-                subtitle: "查看实时运行日志、本机历史日志文件与本地存储空间".into(),
-                keywords: "settings logs debug storage cache stream tail diagnostics 日志 调试 存储 缓存".into(),
-                action: PaletteAction::Goto(PageId::Logs),
-            },
-            PaletteItem {
+            });
+        }
+        items.push(PaletteItem {
+            title: "设置 · 备份与同步".into(),
+            subtitle: "通过私有 Git 仓库或离线快照备份与同步配置".into(),
+            keywords: "settings sync backup git snapshot 备份 同步 多设备同步".into(),
+            action: PaletteAction::Goto(PageId::Settings(SettingsSection::Sync)),
+        });
+        if !is_remote {
+            items.push(PaletteItem {
+                title: "设置 · 远程服务器".into(),
+                subtitle: "连接与管理云服务器或局域网中的 ZenPie 远程实例".into(),
+                keywords: "settings remote servers peers docker pairing 远程服务器 节点".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::RemoteServers)),
+            });
+        }
+        items.push(PaletteItem {
+            title: "设置 · 日志与存储".into(),
+            subtitle: "查看实时运行日志、历史日志文件与存储空间".into(),
+            keywords:
+                "settings logs debug storage cache stream tail diagnostics 日志 调试 存储 缓存"
+                    .into(),
+            action: PaletteAction::Goto(PageId::Logs),
+        });
+        if !is_remote {
+            items.push(PaletteItem {
                 title: "设置 · 关于".into(),
                 subtitle: "查看当前版本号、版本更新内容、软件更新、项目地址与贡献者".into(),
-                keywords: "settings about ota update version changelog contributors github 关于 更新 版本 贡献者".into(),
+                keywords:
+                    "settings about ota update version changelog contributors github 关于 更新 版本 贡献者"
+                        .into(),
                 action: PaletteAction::Goto(PageId::Settings(SettingsSection::About)),
-            },
+            });
+        }
+        items.extend([
             PaletteItem {
                 title: "切换浅色 / 深色模式".into(),
                 subtitle: "在当前主题系列的浅色与深色外观间即时切换".into(),
@@ -314,19 +341,23 @@ impl ShellView {
                 keywords: "refresh plugins market discover".into(),
                 action: PaletteAction::RefreshPlugins,
             });
-            items.push(PaletteItem {
-                title: "检查软件更新".into(),
-                subtitle: "检查是否有新版 ZenPie 可用".into(),
-                keywords: "check ota update version".into(),
-                action: PaletteAction::CheckUpdates,
-            });
+            if !is_remote {
+                items.push(PaletteItem {
+                    title: "检查软件更新".into(),
+                    subtitle: "检查是否有新版 ZenPie 可用".into(),
+                    keywords: "check ota update version".into(),
+                    action: PaletteAction::CheckUpdates,
+                });
+            }
         }
         items
     }
 
     /// 返回当前搜索词下的有效候选列表（若粘贴了 `zenpie://connect` 配对串，优先返回一键连接动作）。
     pub(in crate::ui) fn effective_palette_items(&self) -> Vec<PaletteItem> {
-        if let Some(pairing_item) = pairing_uri_palette_item(&self.palette_query) {
+        if !self.is_remote_workspace()
+            && let Some(pairing_item) = pairing_uri_palette_item(&self.palette_query)
+        {
             return vec![pairing_item];
         }
         let all = self.command_palette_items();
@@ -434,9 +465,10 @@ impl ShellView {
             }
         }
 
+        let is_remote = self.is_remote_workspace();
         let filtered = self.effective_palette_items();
         let selected = self.palette_selected.min(filtered.len().saturating_sub(1));
-        let is_pairing_query = looks_like_pairing_uri(&self.palette_query);
+        let is_pairing_query = !is_remote && looks_like_pairing_uri(&self.palette_query);
         let scrim_alpha = if p.is_dark() { 0.48 } else { 0.24 } * shown;
         let (sh_blur, sh_off, sh_col) = overlay_shadow(&p);
 
@@ -483,16 +515,19 @@ impl ShellView {
 
                                 let input_resp = ui
                                     .text_input(&mut self.palette_query)
-                                    .placeholder(
-                                        "搜索页面、插件、主题，或粘贴 zenpie://connect 配对码…",
-                                    )
+                                    .placeholder(if is_remote {
+                                        "搜索页面、插件或主题…"
+                                    } else {
+                                        "搜索页面、插件、主题，或粘贴 zenpie://connect 配对码…"
+                                    })
                                     .w_fill()
                                     .unframed()
                                     .autofocus()
                                     .response();
                                 if input_resp.changed() {
                                     self.palette_selected = 0;
-                                    if looks_like_pairing_uri(&self.palette_query)
+                                    if !is_remote
+                                        && looks_like_pairing_uri(&self.palette_query)
                                         && input_resp.pasted()
                                     {
                                         execute_action = Some(PaletteAction::OpenRemotePairing(

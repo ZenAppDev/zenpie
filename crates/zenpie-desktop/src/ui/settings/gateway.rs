@@ -73,6 +73,17 @@ struct GatewayInstanceMeta {
     admin_url: String,
 }
 
+pub(super) fn resolve_gateway_zone_label(
+    is_remote: bool,
+    overview_zone: Option<zenpie_api::NetworkZone>,
+) -> &'static str {
+    if is_remote {
+        "远程"
+    } else {
+        overview_zone.map_or("本机", network_zone_text)
+    }
+}
+
 fn format_version_tag(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -152,6 +163,7 @@ impl ShellView {
 
         let (
             tx,
+            is_remote,
             zone_profiles,
             agents,
             instance_meta,
@@ -161,12 +173,13 @@ impl ShellView {
             pipeline_count,
         ) = {
             let live = self.live.as_ref().expect("live checked above");
+            let is_remote = !live.active_workspace.is_local();
             let (meta, sm) = match &live.overview {
                 Some(ov) => (
                     GatewayInstanceMeta {
                         instance_id: ov.status.instance_id.clone(),
                         version: ov.status.version.clone(),
-                        zone_label: network_zone_text(ov.status.zone),
+                        zone_label: resolve_gateway_zone_label(is_remote, Some(ov.status.zone)),
                         uptime_secs: ov.status.uptime_secs,
                         inference_url: normalize_http_url(&ov.status.inference_addr),
                         admin_url: normalize_http_url(&ov.status.admin_addr),
@@ -177,7 +190,7 @@ impl ShellView {
                     GatewayInstanceMeta {
                         instance_id: String::new(),
                         version: String::new(),
-                        zone_label: "本机",
+                        zone_label: resolve_gateway_zone_label(is_remote, None),
                         uptime_secs: 0,
                         inference_url: normalize_http_url(&live.local_inference_url),
                         admin_url: "http://127.0.0.1:3626".to_string(),
@@ -188,6 +201,7 @@ impl ShellView {
             live.ensure_protocol_meta_loaded(&meta.inference_url);
             (
                 Some(live.tx.clone()),
+                is_remote,
                 live.zone_profiles.clone(),
                 live.agents.clone(),
                 meta,
@@ -224,26 +238,28 @@ impl ShellView {
                         status_pill(ui, &p, status, status_label);
                     },
                     |ui| {
-                        if ui
-                            .button("重启服务")
-                            .icon(IconName::Refresh)
-                            .outline()
-                            .icon_only()
-                            .tooltip("重启本地服务")
-                            .clicked()
-                        {
-                            restart_clicked = true;
-                        }
-                        if ui
-                            .button("停止服务")
-                            .icon(IconName::Power)
-                            .danger()
-                            .outline()
-                            .icon_only()
-                            .tooltip("停止本地服务（将断开网关监听）")
-                            .clicked()
-                        {
-                            stop_clicked = true;
+                        if !is_remote {
+                            if ui
+                                .button("重启服务")
+                                .icon(IconName::Refresh)
+                                .outline()
+                                .icon_only()
+                                .tooltip("重启本地服务")
+                                .clicked()
+                            {
+                                restart_clicked = true;
+                            }
+                            if ui
+                                .button("停止服务")
+                                .icon(IconName::Power)
+                                .danger()
+                                .outline()
+                                .icon_only()
+                                .tooltip("停止本地服务（将断开网关监听）")
+                                .clicked()
+                            {
+                                stop_clicked = true;
+                            }
                         }
                     },
                 );
