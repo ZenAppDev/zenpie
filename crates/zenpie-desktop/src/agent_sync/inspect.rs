@@ -297,11 +297,10 @@ pub fn inspect_agent_private_state_in_dirs_with_detect(
                         .unwrap_or(false);
                     if owned_by_plugin {
                         state.managed_skill_names.push(name);
-                    } else if std::fs::read_dir(entry.path())
-                        .ok()
-                        .and_then(|mut it| it.next())
-                        .is_some()
+                    } else if std::fs::symlink_metadata(entry.path().join("SKILL.md"))
+                        .is_ok_and(|meta| meta.is_file())
                     {
+                        // 技能根目录可能与应用数据库共用。只有含普通 SKILL.md 的私有目录才参与接管清理。
                         state.private_skill_names.push(name);
                     }
                 }
@@ -405,4 +404,39 @@ pub fn collect_private_skill_prune_files(
     out.sort();
     out.dedup();
     out
+}
+
+#[cfg(test)]
+#[test]
+fn zed_takeover_excludes_prompt_database_from_private_skills_and_pruning() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path();
+    let plugins = home.join("plugins");
+    let config = home.join(".config");
+    let prompts = config.join("zed/prompts");
+    let db = prompts.join("prompts-library-db.0.mdb");
+    std::fs::create_dir_all(plugins.join("agent-zed")).expect("plugin dir");
+    std::fs::write(
+        plugins.join("agent-zed/plugin.toml"),
+        r#"agent_paths = ["$CONFIG_DIR/zed/prompts/**"]"#,
+    )
+    .expect("manifest");
+    std::fs::create_dir_all(&db).expect("database dir");
+    std::fs::write(db.join("data.mdb"), [0xff, 0xfe]).expect("binary data");
+    std::fs::write(db.join("lock.mdb"), [0; 8]).expect("lock file");
+    std::fs::create_dir_all(prompts.join("notes")).expect("notes dir");
+    std::fs::write(prompts.join("notes/README.md"), "notes").expect("unrelated text");
+    std::fs::create_dir_all(prompts.join("review/refs")).expect("skill dir");
+    std::fs::write(prompts.join("review/SKILL.md"), "# Review").expect("skill");
+    std::fs::write(prompts.join("review/refs/check.md"), "check").expect("skill reference");
+
+    let state = inspect_agent_private_state_in_dirs(&plugins, "agent-zed", home, &config);
+    assert_eq!(state.private_skill_names, ["review"]);
+    assert_eq!(
+        collect_private_skill_prune_files(&plugins, "agent-zed", home, &config, &BTreeSet::new()),
+        [
+            "$CONFIG_DIR/zed/prompts/review/SKILL.md",
+            "$CONFIG_DIR/zed/prompts/review/refs/check.md",
+        ]
+    );
 }
