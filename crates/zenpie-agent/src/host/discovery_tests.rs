@@ -736,8 +736,14 @@ cardinality = "multi"
     let bad_scheme_err = host
         .preview_repo_json(&dirs.cache, "ftp://github.com/community/agent-demo", None)
         .await
-        .expect_err("non-http scheme must fail");
-    assert!(bad_scheme_err.to_string().contains("http:// 或 https://"));
+        .expect_err("non-https scheme must fail");
+    assert!(bad_scheme_err.to_string().contains("必须是 https 地址"));
+
+    let plain_http_err = host
+        .preview_repo_json(&dirs.cache, "http://github.com/community/agent-demo", None)
+        .await
+        .expect_err("plain http without release_api_url must fail");
+    assert!(plain_http_err.to_string().contains("必须是 https 地址"));
 
     let diff_v1 = host
         .preview_repo_json(

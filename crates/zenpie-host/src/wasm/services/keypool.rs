@@ -94,7 +94,7 @@ pub struct PersistedKeyHealth {
 /// 基于 [`zenpie_core::KeyPool`] 的注册表（脱敏明文表经 `ArcSwap` 无锁快照维护）。
 #[derive(Default)]
 pub struct HostKeyPools {
-    pools: Mutex<BTreeMap<(String, String), Arc<PoolEntry>>>,
+    pools: Mutex<BTreeMap<String, BTreeMap<String, Arc<PoolEntry>>>>,
     redact_secrets: ArcSwap<Vec<String>>,
     on_report: Mutex<Option<KeyPoolReportHook>>,
     on_change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -103,8 +103,16 @@ pub struct HostKeyPools {
 impl fmt::Debug for HostKeyPools {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let keys: Vec<(&str, &str)> = pools
+            .iter()
+            .flat_map(|(plugin_id, by_pool)| {
+                by_pool
+                    .keys()
+                    .map(move |pool_id| (plugin_id.as_str(), pool_id.as_str()))
+            })
+            .collect();
         f.debug_struct("HostKeyPools")
-            .field("pools", &pools.keys().collect::<Vec<_>>())
+            .field("pools", &keys)
             .finish()
     }
 }
@@ -129,9 +137,13 @@ impl HostKeyPools {
         }
     }
 
-    fn refresh_redact_snapshot(&self, pools: &BTreeMap<(String, String), Arc<PoolEntry>>) {
+    fn refresh_redact_snapshot(&self, pools: &BTreeMap<String, BTreeMap<String, Arc<PoolEntry>>>) {
         let mut secrets = Vec::new();
-        for raw in pools.values().flat_map(|entry| entry.secrets.values()) {
+        for raw in pools
+            .values()
+            .flat_map(|by_pool| by_pool.values())
+            .flat_map(|entry| entry.secrets.values())
+        {
             if raw.len() >= 4 {
                 secrets.push(raw.clone());
             }
@@ -162,19 +174,28 @@ impl HostKeyPools {
             last_leased: Mutex::new(None),
         };
         let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-        pools.insert(
-            (plugin_id.to_string(), pool_id.to_string()),
-            Arc::new(entry),
-        );
+        if let Some(by_pool) = pools.get_mut(plugin_id) {
+            by_pool.insert(pool_id.to_string(), Arc::new(entry));
+        } else {
+            let mut by_pool = BTreeMap::new();
+            by_pool.insert(pool_id.to_string(), Arc::new(entry));
+            pools.insert(plugin_id.to_string(), by_pool);
+        }
         self.refresh_redact_snapshot(&pools);
     }
 
     /// 移除一个 KeyPool（立即释放内存中的明文缓存），返回该池是否存在。
     pub fn remove(&self, plugin_id: &str, pool_id: &str) -> bool {
         let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-        let removed = pools
-            .remove(&(plugin_id.to_string(), pool_id.to_string()))
-            .is_some();
+        let removed = if let Some(by_pool) = pools.get_mut(plugin_id) {
+            let hit = by_pool.remove(pool_id).is_some();
+            if by_pool.is_empty() {
+                pools.remove(plugin_id);
+            }
+            hit
+        } else {
+            false
+        };
         if removed {
             self.refresh_redact_snapshot(&pools);
         }
@@ -187,9 +208,16 @@ impl HostKeyPools {
         F: FnMut(&str, &str) -> bool,
     {
         let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = pools.len();
-        pools.retain(|(plugin_id, pool_id), _| keep(plugin_id, pool_id));
-        if pools.len() != before {
+        let mut changed = false;
+        pools.retain(|plugin_id, by_pool| {
+            let before = by_pool.len();
+            by_pool.retain(|pool_id, _| keep(plugin_id, pool_id));
+            if by_pool.len() != before {
+                changed = true;
+            }
+            !by_pool.is_empty()
+        });
+        if changed {
             self.refresh_redact_snapshot(&pools);
         }
     }
@@ -208,7 +236,8 @@ impl HostKeyPools {
         self.pools
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&(plugin_id.to_string(), pool_id.to_string()))
+            .get(plugin_id)
+            .and_then(|by_pool| by_pool.get(pool_id))
             .cloned()
     }
 
@@ -239,10 +268,10 @@ impl HostKeyPools {
         true
     }
 
-    /// 池内当前是否还有处于 `Healthy` / `HalfOpen` 状态的可用 Key。
+    /// 池内当前是否还有处于 `Healthy` / `HalfOpen` / 已到期冷却状态的可用 Key（纯只读查询，不推进轮询游标）。
     pub fn has_available_key(&self, plugin_id: &str, pool_id: &str) -> bool {
         self.entry(plugin_id, pool_id)
-            .is_some_and(|e| e.pool.acquire().is_ok())
+            .is_some_and(|e| e.pool.has_available())
     }
 
     /// 某个池的健康快照。
@@ -264,31 +293,35 @@ impl HostKeyPools {
     pub fn export_health(&self, now_unix_ms: u64) -> Vec<PersistedKeyHealth> {
         let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
         let mut out = Vec::new();
-        for ((plugin_id, pool_id), entry) in pools.iter() {
-            for slot in entry.pool.snapshot() {
-                match slot.health() {
-                    zenpie_core::Health::Invalid => out.push(PersistedKeyHealth {
-                        plugin_id: plugin_id.clone(),
-                        pool_id: pool_id.clone(),
-                        key_id: slot.id.0,
-                        status: "invalid".into(),
-                        cooldown_until_unix_ms: None,
-                        consecutive_failures: entry.pool.consecutive_failures(slot.id),
-                    }),
-                    zenpie_core::Health::Cooldown => {
-                        if let Some(rem) = entry.pool.remaining_cooldown(slot.id) {
-                            let rem_ms = u64::try_from(rem.as_millis()).unwrap_or(u64::MAX);
-                            out.push(PersistedKeyHealth {
-                                plugin_id: plugin_id.clone(),
-                                pool_id: pool_id.clone(),
-                                key_id: slot.id.0,
-                                status: "cooldown".into(),
-                                cooldown_until_unix_ms: Some(now_unix_ms.saturating_add(rem_ms)),
-                                consecutive_failures: entry.pool.consecutive_failures(slot.id),
-                            });
+        for (plugin_id, by_pool) in pools.iter() {
+            for (pool_id, entry) in by_pool {
+                for slot in entry.pool.snapshot() {
+                    match slot.health() {
+                        zenpie_core::Health::Invalid => out.push(PersistedKeyHealth {
+                            plugin_id: plugin_id.clone(),
+                            pool_id: pool_id.clone(),
+                            key_id: slot.id.0,
+                            status: "invalid".into(),
+                            cooldown_until_unix_ms: None,
+                            consecutive_failures: entry.pool.consecutive_failures(slot.id),
+                        }),
+                        zenpie_core::Health::Cooldown => {
+                            if let Some(rem) = entry.pool.remaining_cooldown(slot.id) {
+                                let rem_ms = u64::try_from(rem.as_millis()).unwrap_or(u64::MAX);
+                                out.push(PersistedKeyHealth {
+                                    plugin_id: plugin_id.clone(),
+                                    pool_id: pool_id.clone(),
+                                    key_id: slot.id.0,
+                                    status: "cooldown".into(),
+                                    cooldown_until_unix_ms: Some(
+                                        now_unix_ms.saturating_add(rem_ms),
+                                    ),
+                                    consecutive_failures: entry.pool.consecutive_failures(slot.id),
+                                });
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
@@ -299,7 +332,10 @@ impl HostKeyPools {
     pub fn restore_health(&self, records: &[PersistedKeyHealth], now_unix_ms: u64) {
         let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
         for rec in records {
-            let Some(entry) = pools.get(&(rec.plugin_id.clone(), rec.pool_id.clone())) else {
+            let Some(entry) = pools
+                .get(&rec.plugin_id)
+                .and_then(|by_pool| by_pool.get(&rec.pool_id))
+            else {
                 continue;
             };
             match rec.status.as_str() {

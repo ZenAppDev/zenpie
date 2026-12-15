@@ -260,7 +260,7 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
                 )));
                 break;
             }
-            backed_up.push((target.clone(), previous.clone(), had_existing));
+            backed_up.push((target.clone(), previous, had_existing));
             if let Err(e) = rename_with_retry(incoming, target) {
                 replace_err = Some(OtaError::Replace(format!(
                     "替换目标 {} 失败：{e}",

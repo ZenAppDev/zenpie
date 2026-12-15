@@ -246,12 +246,23 @@ pub(super) fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("无法打开目录 {}：{e}", dir.display()))
 }
 
+#[cfg(test)]
 pub(super) fn parse_status_view(
     raw: &serde_json::Value,
     fallback: Option<&StatusView>,
 ) -> Option<StatusView> {
-    if let Some(nested) = raw.get("status").filter(|v| v.is_object())
-        && let Ok(view) = serde_json::from_value::<StatusView>(nested.clone())
+    parse_status_view_owned(raw.clone(), fallback)
+}
+
+fn parse_status_view_owned(
+    mut raw: serde_json::Value,
+    fallback: Option<&StatusView>,
+) -> Option<StatusView> {
+    if let Some(nested) = raw
+        .as_object_mut()
+        .filter(|m| m.get("status").is_some_and(serde_json::Value::is_object))
+        .and_then(|m| m.remove("status"))
+        && let Ok(view) = serde_json::from_value::<StatusView>(nested)
         && (view.summary.is_some() || !view.items.is_empty() || !view.notices.is_empty())
     {
         return Some(view);
@@ -261,7 +272,7 @@ pub(super) fn parse_status_view(
             || obj.contains_key("items")
             || obj.contains_key("notices")
             || obj.contains_key("tone");
-        if looks_like_status && let Ok(view) = serde_json::from_value::<StatusView>(raw.clone()) {
+        if looks_like_status && let Ok(view) = serde_json::from_value::<StatusView>(raw) {
             return Some(view);
         }
     }
@@ -290,84 +301,88 @@ pub(super) async fn fetch_plugin_ui(
     local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> (Option<PluginUiDescribe>, Option<StatusView>, Option<String>) {
-    let is_local = local_host.is_some_and(|h| h.has_plugin(plugin_id));
-    let describe_res: Result<PluginUiDescribe, String> = if is_local {
-        let host = local_host.expect("checked is_local");
-        match host
-            .ui_call(
-                plugin_id,
-                "describe",
-                serde_json::json!({ "module": "default" }),
-            )
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|v| serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string()))
-        {
-            Ok(d) => Ok(d),
-            Err(local_err) => admin
-                .plugin_ui_describe(plugin_id, "default")
+    let local_target = local_host.filter(|h| h.has_plugin(plugin_id));
+    let describe_fut = async {
+        if let Some(host) = local_target {
+            match host
+                .ui_call(
+                    plugin_id,
+                    "describe",
+                    serde_json::json!({ "module": "default" }),
+                )
                 .await
-                .map_err(|_| local_err),
-        }
-    } else {
-        match admin.plugin_ui_describe(plugin_id, "default").await {
-            Ok(d) => Ok(d),
-            Err(gw_err) => {
-                if let Some(host) = local_host {
-                    host.ui_call(
-                        plugin_id,
-                        "describe",
-                        serde_json::json!({ "module": "default" }),
-                    )
+                .map_err(|e| e.to_string())
+                .and_then(|v| {
+                    serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
+                }) {
+                Ok(d) => Ok(d),
+                Err(local_err) => admin
+                    .plugin_ui_describe(plugin_id, "default")
                     .await
-                    .map_err(|_| gw_err.to_string())
-                    .and_then(|v| {
-                        serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
-                    })
-                } else {
-                    Err(gw_err.to_string())
+                    .map_err(|_| local_err),
+            }
+        } else {
+            match admin.plugin_ui_describe(plugin_id, "default").await {
+                Ok(d) => Ok(d),
+                Err(gw_err) => {
+                    if let Some(host) = local_host {
+                        host.ui_call(
+                            plugin_id,
+                            "describe",
+                            serde_json::json!({ "module": "default" }),
+                        )
+                        .await
+                        .map_err(|_| gw_err.to_string())
+                        .and_then(|v| {
+                            serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
+                        })
+                    } else {
+                        Err(gw_err.to_string())
+                    }
+                }
+            }
+        }
+    };
+    let render_fut = async {
+        if let Some(host) = local_target {
+            match host
+                .ui_call(
+                    plugin_id,
+                    "render-view",
+                    serde_json::json!({ "module": "default", "query": {} }),
+                )
+                .await
+            {
+                Ok(v) => Ok(v),
+                Err(local_err) => admin
+                    .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
+                    .await
+                    .map_err(|_| local_err.to_string()),
+            }
+        } else {
+            match admin
+                .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
+                .await
+            {
+                Ok(v) => Ok(v),
+                Err(gw_err) => {
+                    if let Some(host) = local_host {
+                        host.ui_call(
+                            plugin_id,
+                            "render-view",
+                            serde_json::json!({ "module": "default", "query": {} }),
+                        )
+                        .await
+                        .map_err(|_| gw_err.to_string())
+                    } else {
+                        Err(gw_err.to_string())
+                    }
                 }
             }
         }
     };
 
-    let render_res: Result<serde_json::Value, String> = if is_local {
-        let host = local_host.expect("checked is_local");
-        match host
-            .ui_call(
-                plugin_id,
-                "render-view",
-                serde_json::json!({ "module": "default", "query": {} }),
-            )
-            .await
-        {
-            Ok(v) => Ok(v),
-            Err(local_err) => admin
-                .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
-                .await
-                .map_err(|_| local_err.to_string()),
-        }
-    } else {
-        match admin
-            .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
-            .await
-        {
-            Ok(v) => Ok(v),
-            Err(gw_err) => {
-                if let Some(host) = local_host {
-                    host.ui_call(
-                        plugin_id,
-                        "render-view",
-                        serde_json::json!({ "module": "default", "query": {} }),
-                    )
-                    .await
-                    .map_err(|_| gw_err.to_string())
-                } else {
-                    Err(gw_err.to_string())
-                }
-            }
-        }
-    };
+    let (describe_res, render_res) = tokio::join!(describe_fut, render_fut);
 
     let (describe, desc_err) = match describe_res {
         Ok(d) => (Some(d), None),
@@ -375,7 +390,7 @@ pub(super) async fn fetch_plugin_ui(
     };
     let fallback_status = describe.as_ref().and_then(|d| d.status.as_ref());
     let (status_view, render_err) = match render_res {
-        Ok(raw) => (parse_status_view(&raw, fallback_status), None),
+        Ok(raw) => (parse_status_view_owned(raw, fallback_status), None),
         Err(e) => (fallback_status.cloned(), Some(e)),
     };
     let error = if describe.is_none() && status_view.is_none() {

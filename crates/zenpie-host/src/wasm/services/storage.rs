@@ -124,10 +124,18 @@ impl DirStorage {
         }
 
         let mut map = self.volatile.lock().unwrap_or_else(PoisonError::into_inner);
-        let store = map.entry(plugin_id.to_string()).or_default();
-        let (actual_ver, old_len, existed) = match store.entries.get(key) {
-            Some(e) => (e.version, e.payload.len(), true),
-            None => (0, 0, false),
+        let (actual_ver, old_len, existed, current_keys, current_total) = match map.get(plugin_id) {
+            Some(store) => match store.entries.get(key) {
+                Some(e) => (
+                    e.version,
+                    e.payload.len(),
+                    true,
+                    store.entries.len(),
+                    store.total_bytes,
+                ),
+                None => (0, 0, false, store.entries.len(), store.total_bytes),
+            },
+            None => (0, 0, false, 0, 0),
         };
         if let Some(expected) = expected_ver
             && actual_ver != expected
@@ -137,14 +145,13 @@ impl DirStorage {
                 "易失存储键并发版本冲突",
             ));
         }
-        if !existed && store.entries.len() >= MAX_VOLATILE_KEYS_PER_PLUGIN {
+        if !existed && current_keys >= MAX_VOLATILE_KEYS_PER_PLUGIN {
             return Err(PluginError::new(
                 ErrorCode::QuotaExhausted,
                 format!("单插件 mem.* 键数超过 {MAX_VOLATILE_KEYS_PER_PLUGIN} 上限"),
             ));
         }
-        let new_total = store
-            .total_bytes
+        let new_total = current_total
             .saturating_sub(old_len)
             .saturating_add(payload.len());
         if new_total > MAX_VOLATILE_BYTES_PER_PLUGIN {
@@ -153,14 +160,27 @@ impl DirStorage {
                 format!("单插件 mem.* 总字节超过 {MAX_VOLATILE_BYTES_PER_PLUGIN} 上限"),
             ));
         }
-        store.entries.insert(
-            key.to_string(),
-            VolatileEntry {
-                version: actual_ver.wrapping_add(1),
-                cas_framed,
-                payload: payload.to_vec(),
-            },
-        );
+        let next_version = actual_ver.wrapping_add(1).max(1);
+        let store = if let Some(existing) = map.get_mut(plugin_id) {
+            existing
+        } else {
+            map.entry(plugin_id.to_string()).or_default()
+        };
+        if let Some(entry) = store.entries.get_mut(key) {
+            entry.version = next_version;
+            entry.cas_framed = cas_framed;
+            entry.payload.clear();
+            entry.payload.extend_from_slice(payload);
+        } else {
+            store.entries.insert(
+                key.to_string(),
+                VolatileEntry {
+                    version: next_version,
+                    cas_framed,
+                    payload: payload.to_vec(),
+                },
+            );
+        }
         store.total_bytes = new_total;
         Ok(())
     }

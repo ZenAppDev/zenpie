@@ -2,12 +2,13 @@
 
 use zenpie_api::{ADMIN_HEADER, Event, paths};
 
-use super::{AdminClient, ClientError, build_http, http_err};
+use super::{AdminClient, ClientError, http_err};
 
 impl AdminClient {
-    /// 订阅事件流（SSE）。
+    /// 订阅事件流（SSE），直接复用客户端已构建的无请求上限 `reqwest::Client` 与 TLS 配置。
     pub async fn events(&self) -> Result<EventStream, ClientError> {
-        let resp = build_http(None)?
+        let resp = self
+            .http
             .get(format!("{}{}", self.base, paths::EVENTS))
             .header(ADMIN_HEADER, &self.admin_key)
             .header("accept", "text/event-stream")
@@ -40,11 +41,17 @@ impl EventStream {
     pub async fn next(&mut self) -> Option<Result<Event, ClientError>> {
         loop {
             if let Some(pos) = find_frame_end(&self.buf) {
-                let frame: Vec<u8> = self.buf.drain(..pos).collect();
-                while self.buf.first().is_some_and(|b| *b == b'\n' || *b == b'\r') {
-                    self.buf.remove(0);
+                let ev = parse_frame(&self.buf[..pos]);
+                let mut skip = pos;
+                while self
+                    .buf
+                    .get(skip)
+                    .is_some_and(|b| *b == b'\n' || *b == b'\r')
+                {
+                    skip += 1;
                 }
-                if let Some(ev) = parse_frame(&frame) {
+                self.buf.drain(..skip);
+                if let Some(ev) = ev {
                     return Some(ev);
                 }
                 continue;
@@ -66,17 +73,25 @@ fn find_frame_end(buf: &[u8]) -> Option<usize> {
 
 fn parse_frame(frame: &[u8]) -> Option<Result<Event, ClientError>> {
     let text = String::from_utf8_lossy(frame);
-    let data: Vec<&str> = text
+    let mut lines = text
         .lines()
-        .filter_map(|l| l.strip_prefix("data:").map(str::trim_start))
-        .collect();
-    if data.is_empty() {
-        return None;
-    }
-    Some(
-        serde_json::from_str::<Event>(&data.join("\n"))
-            .map_err(|e| ClientError::Decode(e.to_string())),
-    )
+        .filter_map(|l| l.strip_prefix("data:").map(str::trim_start));
+    let first = lines.next()?;
+    let parsed = match lines.next() {
+        None => serde_json::from_str::<Event>(first),
+        Some(second) => {
+            let mut combined = String::with_capacity(first.len() + 1 + second.len());
+            combined.push_str(first);
+            combined.push('\n');
+            combined.push_str(second);
+            for line in lines {
+                combined.push('\n');
+                combined.push_str(line);
+            }
+            serde_json::from_str::<Event>(&combined)
+        }
+    };
+    Some(parsed.map_err(|e| ClientError::Decode(e.to_string())))
 }
 
 #[cfg(test)]

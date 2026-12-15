@@ -2,8 +2,6 @@
 //! whisper-thin concentric architectural rings, standby guide rails, and active/10s-retained
 //! cubic Bezier signal conduits rendered via CPUI [`Painter`].
 
-use std::collections::BTreeMap;
-
 use cpui::Painter;
 
 use super::engine::{FlowDirection, FlowFlight, HubRipple};
@@ -170,17 +168,6 @@ fn paint_active_and_retained_conduits(
     };
     let hover_active = scene.hovered.is_some();
 
-    let agent_port_map: BTreeMap<&str, Vec2> = layout
-        .agents
-        .iter()
-        .map(|n| (n.key.as_str(), n.port))
-        .collect();
-    let provider_port_map: BTreeMap<&str, Vec2> = layout
-        .providers
-        .iter()
-        .map(|n| (n.key.as_str(), n.port))
-        .collect();
-
     let base_alpha = if dark { 0.14 } else { 0.12 };
     let dimmed_alpha = base_alpha * 0.45;
     let hover_col = signal.outbound_line.alpha(if dark { 0.65 } else { 0.56 });
@@ -258,7 +245,12 @@ fn paint_active_and_retained_conduits(
         let op = flight.opacity(now_secs);
         let exiting = !flight.is_active();
 
-        if let Some(&agent_pt) = agent_port_map.get(flight.agent_key.as_str()) {
+        if let Some(agent_pt) = layout
+            .agents
+            .iter()
+            .find(|n| n.key == flight.agent_key)
+            .map(|n| n.port)
+        {
             let in_curve = CubicBezier::agent_to_hub(agent_pt, layout.ingress);
             if flight.is_error {
                 paint_bezier_stroke(
@@ -284,6 +276,7 @@ fn paint_active_and_retained_conduits(
                         (signal.thinking(), 0.55 * flight.thinking_breath(now_secs))
                     }
                     zenpie_api::RequestPhase::ToolCalling => (signal.tool_calling(), 0.65 * op),
+                    zenpie_api::RequestPhase::Cancelled => (signal.tool_calling(), 0.45 * op),
                     _ => (signal.outbound(), op),
                 };
                 paint_signal_rail(painter, in_curve, (0.0, 1.0), intensity, exiting, style);
@@ -308,7 +301,11 @@ fn paint_active_and_retained_conduits(
         }
 
         if !flight.is_error
-            && let Some(&provider_pt) = provider_port_map.get(flight.provider_key.as_str())
+            && let Some(provider_pt) = layout
+                .providers
+                .iter()
+                .find(|n| n.key == flight.provider_key)
+                .map(|n| n.port)
         {
             let out_curve = CubicBezier::hub_to_provider(layout.egress, provider_pt);
             let (style, intensity) = match flight.phase {
@@ -316,6 +313,7 @@ fn paint_active_and_retained_conduits(
                     (signal.thinking(), flight.thinking_breath(now_secs))
                 }
                 zenpie_api::RequestPhase::ToolCalling => (signal.tool_calling(), op),
+                zenpie_api::RequestPhase::Cancelled => (signal.tool_calling(), 0.45 * op),
                 zenpie_api::RequestPhase::Answering | zenpie_api::RequestPhase::Completed => {
                     (signal.returning(), op)
                 }

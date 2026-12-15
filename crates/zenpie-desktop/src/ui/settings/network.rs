@@ -843,39 +843,9 @@ pub(super) fn build_agent_route_rows(
     out
 }
 
-pub(super) fn split_trailing_paren(name: &str) -> (&str, Option<&str>) {
-    let trimmed = name.trim();
-    for (open, close) in [('(', ')'), ('（', '）')] {
-        if let Some(rest) = trimmed.strip_suffix(close)
-            && let Some((head, inner)) = rest.rsplit_once(open)
-        {
-            let (h, i) = (head.trim(), inner.trim());
-            if !h.is_empty() && !i.is_empty() {
-                return (h, Some(i));
-            }
-        }
-    }
-    (trimmed, None)
-}
-
-pub(super) fn is_raw_ascii_slug(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
-
-pub(super) fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let n = prefix.len();
-    (s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(prefix)).then(|| &s[n..])
-}
-
-pub(super) fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
-    let n = suffix.len();
-    (s.len() >= n
-        && s.is_char_boundary(s.len() - n)
-        && s[s.len() - n..].eq_ignore_ascii_case(suffix))
-    .then(|| &s[..s.len() - n])
-}
+pub(super) use crate::agent_labels::{
+    is_raw_ascii_slug, split_trailing_paren, strip_prefix_ci, strip_suffix_ci,
+};
 
 pub(super) fn clean_brand_text(plugin_id: &str, raw: &str) -> Option<String> {
     let mut s = raw.trim();

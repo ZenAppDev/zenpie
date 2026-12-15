@@ -38,8 +38,9 @@ impl LocalHost {
 
     /// 当前已启用且在本机真实检测到可执行二进制的 Agent 模块名。
     pub fn detected_agent_ids(&self) -> Vec<String> {
-        let detections = lock(&self.agent_detections).clone();
-        lock(&self.records)
+        let records = lock(&self.records);
+        let detections = lock(&self.agent_detections);
+        records
             .iter()
             .filter(|(id, r)| {
                 r.state == LocalState::Active
@@ -267,7 +268,7 @@ impl LocalHost {
             .collect();
         let mut keep = BTreeSet::new();
         for (id, rec) in &mut records {
-            let Some(c) = rec.candidate.clone() else {
+            let Some(c) = rec.candidate.as_ref() else {
                 continue;
             };
             rec.state = match report.outcome(id) {
@@ -278,8 +279,8 @@ impl LocalHost {
                     let dir = &dirs[id];
                     let result = match loaded.get(id) {
                         Some(sha) if *sha == c.sha256 => Ok(()),
-                        Some(_) => self.loader.reload(dir, &c).await.map(|_| ()),
-                        None => self.loader.activate(dir, &c).await.map(|_| ()),
+                        Some(_) => self.loader.reload(dir, c).await.map(|_| ()),
+                        None => self.loader.activate(dir, c).await.map(|_| ()),
                     };
                     match result {
                         Ok(()) => {

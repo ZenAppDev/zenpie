@@ -45,37 +45,48 @@ pub(super) async fn federated_traces(
         let (Some(url), Some(key)) = (&n.admin_url, &n.admin_key) else {
             continue;
         };
-        if let Ok(client) = AdminClient::new(url.clone(), key.clone()) {
-            remotes.register_managed(
-                InstanceConfig {
-                    id: n.id.clone(),
-                    name: n.name.clone(),
-                    zone: n.zone,
-                    env: n.env.clone(),
-                    inference_url: n.inference_url.clone(),
-                    admin_url: n.admin_url.clone(),
-                    is_local: false,
-                },
-                client,
-            );
-        }
+        let client = admin.with_shared_http(url.as_str(), key.as_str());
+        remotes.register_managed(
+            InstanceConfig {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                zone: n.zone,
+                env: n.env.clone(),
+                inference_url: n.inference_url.clone(),
+                admin_url: n.admin_url.clone(),
+                is_local: false,
+            },
+            client,
+        );
     }
+    let remotes = std::sync::Arc::new(remotes);
     let mut lookups = 0;
-    let mut rows = Vec::with_capacity(entries.len());
-    for e in &entries {
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, e) in entries.iter().enumerate() {
         let forwarded = e
             .hops
             .iter()
             .any(|h| h.target == "peer" && h.status.is_some());
-        let linked = if forwarded && !nodes.is_empty() && lookups < TRACE_LINK_LOOKUPS {
+        if forwarded && lookups < TRACE_LINK_LOOKUPS {
             lookups += 1;
-            remotes.trace_request(&e.request_id).await
-        } else {
-            Vec::new()
-        };
-        rows.push(trace_row(e, &linked));
+            let req_id = e.request_id.clone();
+            let remotes = std::sync::Arc::clone(&remotes);
+            join_set.spawn(async move { (idx, remotes.trace_request(&req_id).await) });
+        }
     }
-    rows
+    let mut linked_by_idx: Vec<Vec<crate::client::NodeTrace>> = vec![Vec::new(); entries.len()];
+    while let Some(res) = join_set.join_next().await {
+        if let Ok((idx, linked)) = res
+            && let Some(slot) = linked_by_idx.get_mut(idx)
+        {
+            *slot = linked;
+        }
+    }
+    entries
+        .iter()
+        .zip(&linked_by_idx)
+        .map(|(e, linked)| trace_row(e, linked))
+        .collect()
 }
 
 pub(super) async fn push_traces(
@@ -247,10 +258,19 @@ pub(super) async fn push_runtime_views(
     if let Some(router_cfg) = &router_cfg_opt {
         let _ = tx.send(Update::RouterConfig(router_cfg.clone()));
     }
-    let router_status_opt = router_st_res.ok();
-    if let Some(router_status) = &router_status_opt {
-        let _ = tx.send(Update::RouterStatus(router_status.clone()));
-    }
+    let status_router_pid = match router_st_res {
+        Ok(router_status) => {
+            let pid = router_status
+                .plugin_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let _ = tx.send(Update::RouterStatus(router_status));
+            pid
+        }
+        Err(_) => None,
+    };
     let active_router_id = plugins
         .iter()
         .find(|p| {
@@ -258,13 +278,7 @@ pub(super) async fn push_runtime_views(
                 && p.slots.iter().any(|s| s.slot == "router")
         })
         .map(|p| p.id.as_str())
-        .or_else(|| {
-            router_status_opt
-                .as_ref()
-                .and_then(|rs| rs.plugin_id.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
+        .or(status_router_pid.as_deref());
     let router_active = active_router_id.is_some();
 
     let (mcp_settings_res, router_settings_res) = tokio::join!(
@@ -392,16 +406,19 @@ pub(super) async fn push_runtime_views(
     if let Ok(pipeline) = pipeline_res {
         let _ = tx.send(Update::Pipeline(pipeline));
     }
-    let protocol_opt = proto_res.ok();
-    if let Some(protocol) = &protocol_opt {
-        let _ = tx.send(Update::Protocol(protocol.clone()));
-    }
-    let active_proto_pid = protocol_opt
-        .as_ref()
-        .and_then(|p| p.active_plugin.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "builtin")
-        .map(str::to_string);
+    let active_proto_pid = match proto_res {
+        Ok(protocol) => {
+            let pid = protocol
+                .active_plugin
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "builtin")
+                .map(str::to_string);
+            let _ = tx.send(Update::Protocol(protocol));
+            pid
+        }
+        Err(_) => None,
+    };
     let base_url_for_meta = inference_url.as_deref().unwrap_or("http://127.0.0.1:3625");
 
     let (mcp_meta, skills_meta, proto_meta, custom_presets) = tokio::join!(
@@ -531,6 +548,26 @@ pub(super) async fn push_monitor_views(
     }
     if let Ok(fm) = flow_metrics_res {
         let _ = tx.send(Update::FlowMetrics(fm));
+    }
+}
+
+/// Reconcile desktop's active in-flight IDs against the gateway's authoritative
+/// `/api/v1/requests/inflight` snapshot so missed/lagged SSE terminal events
+/// (e.g. client Esc cancel / 499) cannot leave stale entries stuck in `连接中`.
+pub(super) async fn reconcile_inflight_snapshot(
+    admin: &AdminClient,
+    active_ids: &mut std::collections::BTreeSet<String>,
+    tx: &UnboundedSender<Update>,
+) {
+    if let Ok(items) = admin.inflight_requests().await {
+        active_ids.clear();
+        active_ids.extend(
+            items
+                .iter()
+                .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
+                .map(|f| f.request_id.clone()),
+        );
+        let _ = tx.send(Update::InFlightSnapshot(items));
     }
 }
 

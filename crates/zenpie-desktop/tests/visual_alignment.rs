@@ -50,7 +50,7 @@ fn all_17_pages() -> Vec<PageId> {
         PageId::Settings(SettingsSection::Network),
         PageId::Settings(SettingsSection::General),
         PageId::Settings(SettingsSection::Sync),
-        PageId::Settings(SettingsSection::Storage),
+        PageId::Settings(SettingsSection::About),
     ]
 }
 

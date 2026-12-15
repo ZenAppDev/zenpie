@@ -89,6 +89,7 @@ fn default_server_name_from_url(url: &str) -> String {
 pub(super) async fn probe_remote_server(
     admin_url: &str,
     admin_key: &str,
+    http_template: Option<&AdminClient>,
 ) -> Result<RemoteProbeReport, String> {
     let clean_url = admin_url.trim().trim_end_matches('/');
     let clean_key = admin_key.trim();
@@ -100,8 +101,11 @@ pub(super) async fn probe_remote_server(
     }
     let (normalized_admin, _) = derive_endpoints(clean_url, None, None)
         .map_err(|e| format!("服务器地址格式不正确：{e}"))?;
-    let client = AdminClient::new(normalized_admin.clone(), clean_key.to_string())
-        .map_err(|e| format!("无法初始化服务器连接：{e}"))?;
+    let client = match http_template {
+        Some(base) => base.with_shared_http(normalized_admin.as_str(), clean_key),
+        None => AdminClient::new(normalized_admin.as_str(), clean_key)
+            .map_err(|e| format!("无法初始化服务器连接：{e}"))?,
+    };
 
     let started = Instant::now();
     let status = match tokio::time::timeout(Duration::from_secs(6), client.status()).await {
@@ -161,7 +165,7 @@ pub(super) async fn connect_remote_server(
     local_admin: &AdminClient,
     req: ConnectRemoteRequest,
 ) -> Result<ConnectedRemoteOutcome, String> {
-    let probe = probe_remote_server(&req.admin_url, &req.admin_key).await?;
+    let probe = probe_remote_server(&req.admin_url, &req.admin_key, Some(local_admin)).await?;
 
     let inference_url = if req.inference_url.trim().is_empty() {
         probe.inference_url.clone()
@@ -222,21 +226,20 @@ pub(super) async fn connect_remote_server(
             provided_api_key
         } else {
             // 若配对串未附带 `api_key`，通过已验证的管理接口自动签发一把本机转发专用调用密钥。
-            match AdminClient::new(probe.admin_url.clone(), req.admin_key.trim().to_string()) {
-                Ok(remote_client) => remote_client
-                    .add_api_key(&NewKeyRequest {
-                        label: "desktop-local-forwarding".into(),
-                        agent: None,
-                        models: Vec::new(),
-                        allowed_zones: Vec::new(),
-                        allowed_envs: Vec::new(),
-                        profile: None,
-                    })
-                    .await
-                    .ok()
-                    .map(|issued| issued.secret),
-                Err(_) => None,
-            }
+            let remote_client =
+                local_admin.with_shared_http(probe.admin_url.as_str(), req.admin_key.trim());
+            remote_client
+                .add_api_key(&NewKeyRequest {
+                    label: "desktop-local-forwarding".into(),
+                    agent: None,
+                    models: Vec::new(),
+                    allowed_zones: Vec::new(),
+                    allowed_envs: Vec::new(),
+                    profile: None,
+                })
+                .await
+                .ok()
+                .map(|issued| issued.secret)
         };
 
         let allow_http = req.allow_insecure_http || inference_url.starts_with("http://");
@@ -371,6 +374,7 @@ pub(super) fn build_workspace_summaries(
 /// 并发刷新所有已配置管理密钥的远程服务器在线状态与延迟。
 pub(super) async fn probe_all_managed_servers(
     managed: &[DesktopNodeRecord],
+    http_template: Option<&AdminClient>,
 ) -> BTreeMap<String, RemoteHealthEntry> {
     let mut handles = Vec::new();
     for rec in managed {
@@ -381,8 +385,9 @@ pub(super) async fn probe_all_managed_servers(
             continue;
         }
         let id = rec.id.clone();
+        let template = http_template.cloned();
         handles.push(tokio::spawn(async move {
-            let entry = match probe_remote_server(&url, &key).await {
+            let entry = match probe_remote_server(&url, &key, template.as_ref()).await {
                 Ok(rep) => RemoteHealthEntry {
                     online: true,
                     latency_ms: Some(rep.latency_ms),

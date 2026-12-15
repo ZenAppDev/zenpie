@@ -3,7 +3,7 @@
 //! 遵循严格 Core/Plugin 边界与零历史包袱原则：
 //! - 宿主不再维护 500 条历史请求环形缓冲（历史持久化与统计全部归属 `usage-recorder` 观察者插件）；
 //! - 宿主仅保留**纯瞬态内存**的 `InFlightRegistry`，追踪当前正在进行中的推理与 MCP 请求阶段
-//!   （`routing` → `thinking` / `tool_calling` / `answering` → `completed` / `failed`）；
+//!   （`routing` → `thinking` / `tool_calling` / `answering` → `completed` / `failed` / `cancelled`）；
 //! - 通过 RAII [`InFlightGuard`] 确保流式连接异常断开、取消（499）或任务 drop 时立即清理并广播终态，
 //!   彻底消除实时流转图的僵尸请求与硬编码 10s 滞留。
 
@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwapOption;
 use serde_json::{Value, json};
 pub(crate) use zenpie_api::{InFlightRequest, RequestPhase};
 use zenpie_api::{RequestTrace, TraceHop, TraceToolCall};
@@ -40,12 +41,14 @@ struct PhaseUpdate<'a> {
 
 type PhaseEmitSink = Arc<dyn Fn(Value) + Send + Sync>;
 
+struct PhaseSinkBox(PhaseEmitSink);
+
 /// 线程安全瞬态在途请求注册表。
 #[derive(Default)]
 pub(crate) struct InFlightRegistry {
     next_seq: AtomicU64,
     entries: Mutex<BTreeMap<String, InFlightEntry>>,
-    emit_sink: Mutex<Option<PhaseEmitSink>>,
+    emit_sink: ArcSwapOption<PhaseSinkBox>,
 }
 
 impl std::fmt::Debug for InFlightRegistry {
@@ -63,13 +66,16 @@ fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl InFlightRegistry {
     /// 绑定 `request.phase` SSE 广播回调（通常由 `Shared` 初始化时绑定 `s.emit("request.phase", payload)`）。
     pub(crate) fn set_emit_sink(&self, sink: PhaseEmitSink) {
-        *lock_unpoison(&self.emit_sink) = Some(sink);
+        self.emit_sink.store(Some(Arc::new(PhaseSinkBox(sink))));
+    }
+
+    fn has_sink(&self) -> bool {
+        self.emit_sink.load().is_some()
     }
 
     fn emit(&self, payload: Value) {
-        let sink = lock_unpoison(&self.emit_sink).clone();
-        if let Some(cb) = sink {
-            cb(payload);
+        if let Some(sink) = self.emit_sink.load_full() {
+            (sink.0)(payload);
         }
     }
 
@@ -89,7 +95,9 @@ impl InFlightRegistry {
         });
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = req.request_id.clone();
-        let payload = build_phase_payload(&req, None, None, now_ms);
+        let payload = self
+            .has_sink()
+            .then(|| build_phase_payload(&req, None, None, now_ms));
         {
             let mut map = lock_unpoison(&self.entries);
             if map.len() >= MAX_INFLIGHT_ENTRIES
@@ -110,12 +118,15 @@ impl InFlightRegistry {
                 },
             );
         }
-        self.emit(payload);
+        if let Some(payload) = payload {
+            self.emit(payload);
+        }
         InFlightGuard {
             registry: Arc::clone(self),
             request_id,
             seq,
             finished: false,
+            on_drop_cancel: None,
         }
     }
 
@@ -127,14 +138,16 @@ impl InFlightRegistry {
         provider: Option<&str>,
         model: Option<&str>,
         now_ms: u64,
-    ) -> Option<Value> {
+    ) {
         let provider = provider.map(str::trim).filter(|s| !s.is_empty());
         let model = model.map(str::trim).filter(|s| !s.is_empty());
         let payload = {
             let mut map = lock_unpoison(&self.entries);
-            let entry = map.get_mut(request_id)?;
+            let Some(entry) = map.get_mut(request_id) else {
+                return;
+            };
             if entry.seq != seq {
-                return None;
+                return;
             }
             let mut changed = false;
             if let Some(p) = provider
@@ -150,17 +163,19 @@ impl InFlightRegistry {
                 changed = true;
             }
             if !changed {
-                return None;
+                return;
             }
             entry.last_emit_ms = now_ms;
-            build_phase_payload(&entry.req, None, None, now_ms)
+            self.has_sink()
+                .then(|| build_phase_payload(&entry.req, None, None, now_ms))
         };
-        self.emit(payload.clone());
-        Some(payload)
+        if let Some(payload) = payload {
+            self.emit(payload);
+        }
     }
 
     /// 推进在途请求的流式阶段；阶段切换、工具名变化或首次观测 TTFT 立即发送，同阶段更新按 150ms 节流。
-    fn update_phase(&self, request_id: &str, seq: u64, update: PhaseUpdate<'_>) -> Option<Value> {
+    fn update_phase(&self, request_id: &str, seq: u64, update: PhaseUpdate<'_>) {
         let PhaseUpdate {
             phase,
             active_tool,
@@ -170,9 +185,11 @@ impl InFlightRegistry {
         } = update;
         let payload = {
             let mut map = lock_unpoison(&self.entries);
-            let entry = map.get_mut(request_id)?;
+            let Some(entry) = map.get_mut(request_id) else {
+                return;
+            };
             if entry.seq != seq {
-                return None;
+                return;
             }
 
             let phase_changed = entry.req.phase != phase;
@@ -208,16 +225,18 @@ impl InFlightRegistry {
                 || phase.is_terminal()
                 || now_ms.saturating_sub(entry.last_emit_ms) >= PHASE_THROTTLE_MS;
             if !must_emit {
-                return None;
+                return;
             }
             entry.last_emit_ms = now_ms;
-            build_phase_payload(&entry.req, None, None, now_ms)
+            self.has_sink()
+                .then(|| build_phase_payload(&entry.req, None, None, now_ms))
         };
-        self.emit(payload.clone());
-        Some(payload)
+        if let Some(payload) = payload {
+            self.emit(payload);
+        }
     }
 
-    /// 结束一条在途请求：立刻从表移除并广播终态（`completed` / `failed`），绝不滞留。
+    /// 结束一条在途请求：立刻从表移除并广播终态（`completed` / `failed` / `cancelled`），绝不滞留。
     fn finish(
         &self,
         request_id: &str,
@@ -226,24 +245,31 @@ impl InFlightRegistry {
         status: u16,
         total_ms: u64,
         now_ms: u64,
-    ) -> Option<Value> {
+    ) {
         let mut entry = {
             let mut map = lock_unpoison(&self.entries);
             if map.get(request_id).is_none_or(|e| e.seq != seq) {
-                return None;
+                return;
             }
-            map.remove(request_id)?
+            let Some(entry) = map.remove(request_id) else {
+                return;
+            };
+            entry
         };
+        if !self.has_sink() {
+            return;
+        }
         entry.req.phase = if ok {
             RequestPhase::Completed
+        } else if status == 499 {
+            RequestPhase::Cancelled
         } else {
             RequestPhase::Failed
         };
         entry.req.phase_since_ms = now_ms;
         entry.req.active_tool = None;
         let payload = build_phase_payload(&entry.req, Some(status), Some(total_ms), now_ms);
-        self.emit(payload.clone());
-        Some(payload)
+        self.emit(payload);
     }
 
     /// 返回当前全部在途请求快照（按开始时间升序，供 `GET /api/v1/requests/inflight`），
@@ -292,18 +318,34 @@ impl InFlightRegistry {
     }
 }
 
-/// 绑定单条请求生命周期的 RAII 守卫：未显式 `complete()` 而提前 drop 时自动上报 `failed`（499）。
+type DropCancelHook = Box<dyn FnOnce(u64, Option<String>, Option<String>) + Send + Sync>;
+
+/// 绑定单条请求生命周期的 RAII 守卫：未显式 `complete()` 而提前 drop 时自动上报 `cancelled`（499）。
 pub(crate) struct InFlightGuard {
     registry: Arc<InFlightRegistry>,
     request_id: String,
     seq: u64,
     finished: bool,
+    on_drop_cancel: Option<DropCancelHook>,
 }
 
 impl InFlightGuard {
     #[cfg(test)]
     pub(crate) fn request_id(&self) -> &str {
         &self.request_id
+    }
+
+    /// 注册客户端中途取消（守卫提前 drop 且未 `complete`）时触发的补录回调（如上报 `request.failed` 499 观察者事件）。
+    pub(crate) fn set_on_drop_cancel(
+        &mut self,
+        cb: impl FnOnce(u64, Option<String>, Option<String>) + Send + Sync + 'static,
+    ) {
+        self.on_drop_cancel = Some(Box::new(cb));
+    }
+
+    /// 解除提前 drop 取消回调（交由流式遥测任务接管后续 499 上报）。
+    pub(crate) fn clear_on_drop_cancel(&mut self) {
+        self.on_drop_cancel = None;
     }
 
     pub(crate) fn set_target(&self, provider: Option<&str>, model: Option<&str>, now_ms: u64) {
@@ -335,6 +377,7 @@ impl InFlightGuard {
     /// 显式结束在途请求并阻止 `Drop` 重复上报取消。
     pub(crate) fn complete(mut self, ok: bool, status: u16, total_ms: u64, now_ms: u64) {
         self.finished = true;
+        self.on_drop_cancel = None;
         self.registry
             .finish(&self.request_id, self.seq, ok, status, total_ms, now_ms);
     }
@@ -344,12 +387,21 @@ impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if !self.finished {
             let now_ms = zenpie_x::now_unix_ms();
-            let total_ms = lock_unpoison(&self.registry.entries)
+            let (total_ms, provider, model) = lock_unpoison(&self.registry.entries)
                 .get(&self.request_id)
                 .filter(|e| e.seq == self.seq)
-                .map_or(0, |e| now_ms.saturating_sub(e.req.started_at_ms));
+                .map_or((0, None, None), |e| {
+                    (
+                        now_ms.saturating_sub(e.req.started_at_ms),
+                        e.req.provider.clone(),
+                        e.req.model.clone(),
+                    )
+                });
             self.registry
                 .finish(&self.request_id, self.seq, false, 499, total_ms, now_ms);
+            if let Some(cb) = self.on_drop_cancel.take() {
+                cb(total_ms, provider, model);
+            }
         }
     }
 }
@@ -619,7 +671,7 @@ mod tests {
         let events = lock_unpoison(&emitted);
         assert_eq!(events.len(), 2);
         assert_eq!(events[1]["request_id"], "req_abort");
-        assert_eq!(events[1]["phase"], "failed");
+        assert_eq!(events[1]["phase"], "cancelled");
         assert_eq!(events[1]["status"], 499);
     }
 

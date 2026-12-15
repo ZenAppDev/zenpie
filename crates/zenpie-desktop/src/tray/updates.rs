@@ -110,7 +110,7 @@ impl SyncWorker {
     }
 
     pub(super) async fn handle_check_updates(&mut self) {
-        if self.store.snapshot().update_phase.is_busy() {
+        if self.store.read(|s| s.update_phase.is_busy()) {
             return;
         }
         self.mark_checking_updates();
@@ -164,7 +164,7 @@ impl SyncWorker {
     }
 
     pub(super) async fn handle_update_now(&mut self) {
-        if self.store.snapshot().update_phase.is_busy() {
+        if self.store.read(|s| s.update_phase.is_busy()) {
             return;
         }
         let Some(mut u) = self.take_refreshed_updater() else {

@@ -82,14 +82,18 @@ pub(super) async fn probe_ipc_state(endpoint: &Endpoint) -> IpcProbe {
                 };
             }
         };
-    let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
+    let Ok(mut v) = serde_json::from_slice::<Value>(&raw) else {
         return IpcProbe::Stopping;
     };
-    match (v.get("ok"), v.get("err")) {
-        (Some(ok), _) => IpcProbe::Ready(ok.clone()),
-        (_, Some(e)) => classify_ipc_err_message(e.as_str().unwrap_or("未知错误")),
-        _ => IpcProbe::Busy,
+    if let Some(map) = v.as_object_mut() {
+        if let Some(ok) = map.remove("ok") {
+            return IpcProbe::Ready(ok);
+        }
+        if let Some(e) = map.get("err") {
+            return classify_ipc_err_message(e.as_str().unwrap_or("未知错误"));
+        }
     }
+    IpcProbe::Busy
 }
 
 pub(super) async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, DaemonError> {
@@ -97,14 +101,18 @@ pub(super) async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, Daemon
     let raw = zenpie_x::ipc::call_with_timeout(endpoint, &bytes, IPC_CALL_TIMEOUT)
         .await
         .map_err(|e| DaemonError::Ipc(format!("{}：{e}", endpoint.display())))?;
-    let v: Value = serde_json::from_slice(&raw).map_err(|e| DaemonError::Ipc(e.to_string()))?;
-    match (v.get("ok"), v.get("err")) {
-        (Some(ok), _) => Ok(ok.clone()),
-        (_, Some(e)) => Err(DaemonError::Ipc(
-            e.as_str().unwrap_or("未知错误").to_string(),
-        )),
-        _ => Err(DaemonError::Ipc("响应格式错误".into())),
+    let mut v: Value = serde_json::from_slice(&raw).map_err(|e| DaemonError::Ipc(e.to_string()))?;
+    if let Some(map) = v.as_object_mut() {
+        if let Some(ok) = map.remove("ok") {
+            return Ok(ok);
+        }
+        if let Some(e) = map.get("err") {
+            return Err(DaemonError::Ipc(
+                e.as_str().unwrap_or("未知错误").to_string(),
+            ));
+        }
     }
+    Err(DaemonError::Ipc("响应格式错误".into()))
 }
 
 pub(super) fn block_on_current_thread<T, F>(fut: F) -> Result<T, DaemonError>

@@ -347,6 +347,8 @@ fn atomic_replace_rolls_back_when_target_fails() {
         ],
         relaunch_target: Some(primary.clone()),
         relaunch_args: vec!["--gui".into()],
+        release_notes: None,
+        notes_url: None,
     };
     let mpath = update_dir.join("manifest.json");
     fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
@@ -428,6 +430,8 @@ fn atomic_replace_is_idempotent_and_renders_unix_script() {
         }],
         relaunch_target: Some(binary.clone()),
         relaunch_args: vec!["--home".into(), "/tmp/a b".into(), "serve".into()],
+        release_notes: None,
+        notes_url: None,
     };
     let mpath = update_dir.join("manifest.json");
     fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
@@ -464,6 +468,8 @@ fn reconcile_circuit_breaks_after_three_attempts() {
         }],
         relaunch_target: None,
         relaunch_args: Vec::new(),
+        release_notes: None,
+        notes_url: None,
     };
     fs::write(
         update_dir.join("manifest.json"),
@@ -496,6 +502,8 @@ fn reconcile_applied_cleans_staging() {
         entries: vec![],
         relaunch_target: None,
         relaunch_args: Vec::new(),
+        release_notes: None,
+        notes_url: None,
     };
     fs::write(
         update_dir.join("manifest.json"),
@@ -874,4 +882,38 @@ fn is_pid_alive_treats_unreaped_zombie_child_as_exited() {
     let status = child.wait().expect("reap zombie child");
     assert!(status.success());
     assert!(!replace::is_pid_alive(pid));
+}
+
+#[test]
+fn release_offer_parses_trimmed_body_and_manifest_defaults_missing_notes() {
+    let dl_base = "https://github.com/ZenAppDev/zenpie";
+    let asset = "zenpie-v0.0.9-x86_64-pc-windows-msvc.zip";
+    let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.8");
+    cfg.os = "windows".into();
+    cfg.arch = "x86_64".into();
+    let current = SemVer::parse("0.0.8").expect("semver");
+
+    let mut rel = make_release_json(dl_base, "v0.0.9", false, false, asset);
+    rel["body"] = serde_json::json!("  ## Highlights\n- Faster routing\n  ");
+    let parsed = parse_single_release(rel.to_string().as_bytes()).expect("parse");
+    let offer = release_to_offer(parsed, &cfg, &current)
+        .expect("offer ok")
+        .expect("has offer");
+    assert_eq!(
+        offer.release_notes.as_deref(),
+        Some("## Highlights\n- Faster routing")
+    );
+
+    rel["body"] = serde_json::json!("   \n\t  ");
+    let blank_parsed = parse_single_release(rel.to_string().as_bytes()).expect("parse blank");
+    let blank_offer = release_to_offer(blank_parsed, &cfg, &current)
+        .expect("blank offer ok")
+        .expect("has blank offer");
+    assert_eq!(blank_offer.release_notes, None);
+
+    let legacy_manifest: PendingManifest =
+        serde_json::from_str(r#"{"version":"0.0.9","family":"zenpie","entries":[]}"#)
+            .expect("legacy manifest deserializes");
+    assert_eq!(legacy_manifest.release_notes, None);
+    assert_eq!(legacy_manifest.notes_url, None);
 }

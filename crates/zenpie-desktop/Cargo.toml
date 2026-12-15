@@ -25,7 +25,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio.workspace = true
 tracing.workspace = true
 # 纯 Rust 零 C 即时模式 UI 与内置图标集
 cpui = { workspace = true }

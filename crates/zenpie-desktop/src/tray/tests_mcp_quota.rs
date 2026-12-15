@@ -325,3 +325,56 @@ fn tray_inflight_phase_event_upserts_live_phases_and_removes_terminal() {
     assert!(super::snapshot::apply_inflight_phase_event(&store, req));
     assert!(store.snapshot().in_flight.is_empty());
 }
+
+#[test]
+fn tray_cancelled_phase_499_recent_and_compact_token_carry_match_contract() {
+    use zenpie_api::{InFlightRequest, RequestPhase, RequestTrace};
+
+    // Unified formatter carry boundaries match ui::usage::format_token_count.
+    assert_eq!(super::format_compact_tokens(1_500), "1.5K");
+    assert_eq!(super::format_compact_tokens(999_950), "1M");
+    assert_eq!(super::format_compact_tokens(999_995_000), "1B");
+    assert_eq!(super::format_compact_tokens(1_250_000_000), "1.25B");
+
+    // In-flight RequestPhase::Cancelled labels as "已取消" and evicts active entry immediately.
+    let store = TrayStore::new(TraySnapshot::default());
+    let mut req = InFlightRequest {
+        request_id: "req-tray-cancel".into(),
+        kind: "inference".into(),
+        agent: Some("claude".into()),
+        provider: Some("zenmux".into()),
+        model: Some("deepseek-v4.1-flash".into()),
+        phase: RequestPhase::Routing,
+        ..InFlightRequest::default()
+    };
+    assert!(super::snapshot::apply_inflight_phase_event(
+        &store,
+        req.clone()
+    ));
+    assert_eq!(store.snapshot().in_flight.len(), 1);
+
+    req.phase = RequestPhase::Cancelled;
+    assert_eq!(
+        super::snapshot::inflight_to_tray_item(&req).phase_label,
+        "已取消"
+    );
+    assert!(super::snapshot::apply_inflight_phase_event(&store, req));
+    assert!(store.snapshot().in_flight.is_empty());
+
+    // Recent 499 trace is treated as non-error cancelled (status 499, is_error == false).
+    let traces = vec![RequestTrace {
+        request_id: "req-499".into(),
+        started_at_ms: 1_700_000_000_000,
+        kind: "inference".into(),
+        agent: Some("claude".into()),
+        model: Some("deepseek-v4.1-flash".into()),
+        status: 499,
+        total_ms: 420,
+        error_summary: Some("client_canceled".into()),
+        ..RequestTrace::default()
+    }];
+    let recent = super::snapshot::build_recent_requests(&traces, 10);
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].status, 499);
+    assert!(!recent[0].is_error);
+}

@@ -58,6 +58,7 @@ pub use theme_sync::{
     BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set, cached_font_file_count,
     cpui_appearance, palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
 };
+pub(crate) use usage::format_token_count;
 
 const BRAND_ICON_LIGHT_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");

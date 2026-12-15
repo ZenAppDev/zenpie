@@ -330,16 +330,19 @@ fn populated_live_matrix() -> LiveMatrix {
     live.ota = Some(OtaSnapshot {
         prefs: Default::default(),
         state: UpdateState::Available(ReleaseOffer {
-            version: "0.0.3".into(),
-            tag: "v0.0.3".into(),
+            version: "0.0.9".into(),
+            tag: "v0.0.9".into(),
             asset_name: "zenpie.zip".into(),
-            download_url: "https://zenappdev.com/releases/v0.0.3".into(),
-            checksum_url: "https://zenappdev.com/releases/v0.0.3.sha256".into(),
-            notes_url: None,
+            download_url: "https://zenappdev.com/releases/v0.0.9".into(),
+            checksum_url: "https://zenappdev.com/releases/v0.0.9.sha256".into(),
+            notes_url: Some("https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.9".into()),
+            release_notes: Some(
+                "### Added\n\n- 设置页新增「关于」子页，展示版本号、更新说明、项目地址与贡献者。\n\n### Changed\n\n- 本地存储空间移入「日志与存储」页面，支持一键清理缓存。".into(),
+            ),
             is_zip: true,
             is_prerelease: false,
         }),
-        topbar_hint: None,
+        topbar_hint: Some("更新可用 v0.0.9".into()),
         auto_disabled: false,
     });
     live.sync = Some(SyncStatus {
@@ -430,7 +433,8 @@ fn offscreen_renders_all_settings_sections_gateway_and_remote_sheet() {
         PageId::Settings(SettingsSection::Network),
         PageId::Settings(SettingsSection::General),
         PageId::Settings(SettingsSection::Sync),
-        PageId::Settings(SettingsSection::Storage),
+        PageId::Logs,
+        PageId::Settings(SettingsSection::About),
     ];
 
     for (page, mode) in pages
@@ -866,7 +870,7 @@ fn owned_pages_render_cleanly_at_max_text_scale_across_compact_and_wide_viewport
         PageId::Settings(SettingsSection::Network),
         PageId::Settings(SettingsSection::General),
         PageId::Settings(SettingsSection::Sync),
-        PageId::Settings(SettingsSection::Storage),
+        PageId::Settings(SettingsSection::About),
     ];
 
     for (w, h) in [(960.0_f32, 680.0_f32), (1440.0_f32, 900.0_f32)] {
@@ -903,4 +907,144 @@ fn owned_pages_render_cleanly_at_max_text_scale_across_compact_and_wide_viewport
             }
         }
     }
+}
+
+fn dump_about_shot_if_requested(name: &str, snap: &cpui::Snapshot) {
+    let Ok(dir) = std::env::var("ZENPIE_ABOUT_VISUAL_DUMP_DIR") else {
+        return;
+    };
+    if dir.trim().is_empty() {
+        return;
+    }
+    let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+    for &px in &snap.pixels {
+        rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 0xFF]);
+    }
+    let bmp = cpui::Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
+    let png = cpui::ClipboardImage::from_bitmap(&bmp)
+        .expect("png encode")
+        .into_png();
+    let path = std::path::PathBuf::from(dir).join(name);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, png).expect("write visual screenshot");
+}
+
+#[core::prelude::v1::test]
+fn about_page_renders_disconnected_available_and_ready_update_notes() {
+    use zenpie_x::ota::{AssetFamily, PendingManifest, PreparedUpdate};
+
+    let fonts = crate::ui::build_font_set(None, None);
+    let mut off = Offscreen::with_fonts(1440.0, 960.0, 1.0, &fonts).expect("offscreen surface");
+    let mut ctx = Context::new(crate::ui::palette_to_cpui_theme(&LIGHT, true));
+    ctx.set_locale(cpui::Locale::zh_cn());
+
+    // 1. Disconnected (before local daemon finishes booting): About still renders identity, changelog, links & contributors.
+    let mut disconnected = ShellView::new(
+        PageId::Settings(SettingsSection::About),
+        ThemeMode::Light,
+        false,
+    );
+    disconnected.reduce_motion = true;
+    ctx.frame(&mut off, &mut disconnected);
+    ctx.frame(&mut off, &mut disconnected);
+    assert!(!off.snapshot().pixels.is_empty());
+
+    // 2. Available update with real GitHub Release notes (light): verify visual diff vs UpToDate.
+    let mut up_to_date_app = ShellView::new(
+        PageId::Settings(SettingsSection::About),
+        ThemeMode::Light,
+        false,
+    )
+    .with_preview_live();
+    up_to_date_app.reduce_motion = true;
+    ctx.frame(&mut off, &mut up_to_date_app);
+    ctx.frame(&mut off, &mut up_to_date_app);
+    let up_to_date_pixels = off.snapshot().pixels.clone();
+
+    let mut available_app = ShellView::new(
+        PageId::Settings(SettingsSection::About),
+        ThemeMode::Light,
+        false,
+    )
+    .with_preview_live();
+    available_app.reduce_motion = true;
+    available_app.ota_hint = Some("更新可用 v0.0.9".into());
+    if let Some(live) = &mut available_app.live {
+        live.ota = Some(OtaSnapshot {
+            prefs: Default::default(),
+            state: UpdateState::Available(ReleaseOffer {
+                version: "0.0.9".into(),
+                tag: "v0.0.9".into(),
+                asset_name: "zenpie-v0.0.9-x86_64-pc-windows-msvc.zip".into(),
+                download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.9/zenpie-v0.0.9-x86_64-pc-windows-msvc.zip".into(),
+                checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.9/zenpie-v0.0.9-x86_64-pc-windows-msvc.zip.sha256".into(),
+                notes_url: Some("https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.9".into()),
+                release_notes: Some(
+                    "### Added\n\n- 设置页重构并新增「关于」子页：展示版本号、当前版本更新内容、新版本更新说明、项目地址与贡献者。\n- 软件更新支持直接展示 GitHub Release 更新正文，升级前一眼看清改了什么。\n\n### Changed\n\n- 本地存储空间与缓存清理迁移至「设置 → 日志与存储」页面。\n\n### Fixed\n\n- 修复客户端手动取消请求时流转图长时间滞留「连接中」的问题。\n\n**Full Changelog**: https://github.com/ZenAppDev/zenpie/compare/v0.0.8...v0.0.9".into(),
+                ),
+                is_zip: true,
+                is_prerelease: false,
+            }),
+            topbar_hint: Some("更新可用 v0.0.9".into()),
+            auto_disabled: false,
+        });
+    }
+    ctx.frame(&mut off, &mut available_app);
+    ctx.frame(&mut off, &mut available_app);
+    assert_ne!(
+        up_to_date_pixels,
+        off.snapshot().pixels,
+        "About page with available update & release notes must visually differ from UpToDate"
+    );
+    dump_about_shot_if_requested("after-settings-about-update-available.png", off.snapshot());
+
+    // 3. Tall full-page render (1440x1480) to inspect all 4 cards including Project Links & Contributors.
+    let mut tall_off = Offscreen::with_fonts(1440.0, 1480.0, 1.0, &fonts).expect("tall offscreen");
+    ctx.frame(&mut tall_off, &mut up_to_date_app);
+    ctx.frame(&mut tall_off, &mut up_to_date_app);
+    assert!(!tall_off.snapshot().pixels.is_empty());
+    dump_about_shot_if_requested("after-settings-about-full-light.png", tall_off.snapshot());
+
+    // 4. Ready (staged update with persisted release_notes, dark): About renders staged notes & restart action cleanly.
+    let mut ready_app = ShellView::new(
+        PageId::Settings(SettingsSection::About),
+        ThemeMode::Dark,
+        false,
+    )
+    .with_preview_live();
+    ready_app.reduce_motion = true;
+    ready_app.ota_hint = Some("重启以更新".into());
+    if let Some(live) = &mut ready_app.live {
+        live.ota = Some(OtaSnapshot {
+            prefs: Default::default(),
+            state: UpdateState::Ready(PreparedUpdate {
+                version: "0.0.9-rc.4".into(),
+                manifest_path: std::path::PathBuf::from("manifest.json"),
+                manifest: PendingManifest {
+                    version: "0.0.9-rc.4".into(),
+                    family: AssetFamily::Zenpie,
+                    entries: Vec::new(),
+                    relaunch_target: None,
+                    relaunch_args: vec!["--gui".into()],
+                    release_notes: Some(
+                        "## What's Changed\n* feat(desktop): 新增关于页与更新说明展示 by @Jorben in https://github.com/ZenAppDev/zenpie/pull/150\n* feat(desktop): 将存储空间移入日志与存储页 by @MCapricorns in https://github.com/ZenAppDev/zenpie/pull/151\n\n**Full Changelog**: https://github.com/ZenAppDev/zenpie/compare/v0.0.9-rc.3...v0.0.9-rc.4".into(),
+                    ),
+                    notes_url: Some(
+                        "https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.9-rc.4".into(),
+                    ),
+                },
+            }),
+            topbar_hint: Some("重启以更新".into()),
+            auto_disabled: false,
+        });
+    }
+    let dark_palette = crate::tokens::DARK;
+    let mut dark_ctx = Context::new(crate::ui::palette_to_cpui_theme(&dark_palette, true));
+    dark_ctx.set_locale(cpui::Locale::zh_cn());
+    dark_ctx.frame(&mut off, &mut ready_app);
+    dark_ctx.frame(&mut off, &mut ready_app);
+    assert!(!off.snapshot().pixels.is_empty());
+    dump_about_shot_if_requested("after-settings-about-ready-dark.png", off.snapshot());
 }

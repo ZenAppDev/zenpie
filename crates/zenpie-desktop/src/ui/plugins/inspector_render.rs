@@ -48,10 +48,10 @@ impl PluginInspectorState {
     fn render_update_banner(&mut self, ui: &mut Ui<'_>) -> Option<InspectorHostAction> {
         let p = self.palette;
         let mut host_action = None;
+        let mut next_notice: Option<String> = None;
 
-        match self.row.update.clone() {
+        match self.row.update.as_ref() {
             Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) if !self.row.pinned => {
-                let id_upd = self.row.id.clone();
                 let host = self.row.host;
                 tonal_section(ui, &p)
                     .p(12.0)
@@ -71,11 +71,12 @@ impl PluginInspectorState {
                             .w_fill();
                         });
                         if ui.button(format!("更新 v{latest}")).primary().clicked() {
+                            let id_upd = self.row.id.clone();
                             let _ = self.tx.send(Command::PreviewUpdate {
                                 id: id_upd.clone(),
                                 host,
                             });
-                            self.notice = Some(format!("正在准备更新 {id_upd}…"));
+                            next_notice = Some(format!("正在准备更新 {id_upd}…"));
                         }
                     });
             }
@@ -108,8 +109,7 @@ impl PluginInspectorState {
                 let switchable = self
                     .diagnostic
                     .as_ref()
-                    .and_then(|d| d.switchable_source_id.clone());
-                let id_sw = self.row.id.clone();
+                    .and_then(|d| d.switchable_source_id.as_deref());
                 let host = self.row.host;
                 tonal_section(ui, &p)
                     .p(12.0)
@@ -128,7 +128,7 @@ impl PluginInspectorState {
                                 } else {
                                     p.text_secondary
                                 },
-                                if let Some(src) = &switchable {
+                                if let Some(src) = switchable {
                                     format!(
                                         "当前为本地/单仓库来源，可切换至插件来源「{src}」自动检测更新。"
                                     )
@@ -140,20 +140,21 @@ impl PluginInspectorState {
                         });
                         if switchable.is_some() && ui.button("切换官方源").outline().clicked()
                         {
-                            let _ = self
-                                .tx
-                                .send(Command::SwitchPluginToRegistrySource { id: id_sw, host });
-                            self.notice = Some("正在切换至已订阅插件来源…".into());
+                            let _ = self.tx.send(Command::SwitchPluginToRegistrySource {
+                                id: self.row.id.clone(),
+                                host,
+                            });
+                            next_notice = Some("正在切换至已订阅插件来源…".into());
                         }
                     });
             }
             Some(PluginUpdateStatus::SourceUnavailable { reason, .. }) => {
                 let rep = self.diagnostic.as_ref().and_then(|d| {
-                    d.replacement_id.clone().map(|id| {
+                    d.replacement_id.as_deref().map(|id| {
                         (
                             id,
-                            d.replacement_name.clone(),
-                            d.replacement_source_id.clone(),
+                            d.replacement_name.as_deref(),
+                            d.replacement_source_id.as_deref(),
                             d.replacement_is_local,
                         )
                     })
@@ -169,11 +170,9 @@ impl PluginInspectorState {
                         .justify_between()
                         .gap(10.0)
                         .children(|ui| {
-                            let msg = if let Some((ref rep_id, ref rep_name, _, _)) = rep {
-                                let lbl = rep_name
-                                    .as_deref()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or(rep_id.as_str());
+                            let msg = if let Some((rep_id, rep_name, _, _)) = rep {
+                                let lbl =
+                                    rep_name.filter(|s| !s.trim().is_empty()).unwrap_or(rep_id);
                                 format!(
                                     "原插件已更名或下架，建议迁移至替代插件「{lbl}」（{rep_id}）。"
                                 )
@@ -184,20 +183,19 @@ impl PluginInspectorState {
                                 label(ui, type_scale::SUB, p.warn, msg).w_fill();
                             });
                             if let Some((rep_id, rep_name, rep_src, rep_local)) = rep {
-                                let lbl = rep_name
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or_else(|| rep_id.clone());
+                                let lbl =
+                                    rep_name.filter(|s| !s.trim().is_empty()).unwrap_or(rep_id);
                                 let rep_host = if rep_local {
                                     PluginHost::Local
                                 } else {
                                     PluginHost::Gateway
                                 };
                                 if ui.button(format!("安装 {lbl}")).primary().clicked() {
-                                    self.notice = Some(format!("正在加载替代插件 {rep_id}…"));
+                                    next_notice = Some(format!("正在加载替代插件 {rep_id}…"));
                                     host_action = Some(InspectorHostAction::PreviewInstall {
-                                        id: rep_id,
-                                        display_name: lbl,
-                                        source: rep_src,
+                                        id: rep_id.to_owned(),
+                                        display_name: lbl.to_owned(),
+                                        source: rep_src.map(str::to_owned),
                                         host: rep_host,
                                     });
                                 }
@@ -222,6 +220,10 @@ impl PluginInspectorState {
                     });
             }
             _ => {}
+        }
+
+        if let Some(msg) = next_notice {
+            self.notice = Some(msg);
         }
 
         host_action

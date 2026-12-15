@@ -285,11 +285,12 @@ pub(crate) async fn sync_missing_catalog_icons(
         };
         let expected_stamp = cache_stamp(item);
         let cached_stamp = std::fs::read_to_string(&ver_path).ok();
-        let has_valid_svg = svg_path.is_file()
+        if cached_stamp.as_deref() == Some(expected_stamp.as_str())
+            && svg_path.is_file()
             && std::fs::read_to_string(&svg_path)
                 .ok()
-                .is_some_and(|s| validate_plugin_icon_svg(&s));
-        if has_valid_svg && cached_stamp.as_deref() == Some(expected_stamp.as_str()) {
+                .is_some_and(|s| validate_plugin_icon_svg(&s))
+        {
             continue;
         }
         let Some(url) = catalog_icon_url(index_url, &item.entry.path) else {

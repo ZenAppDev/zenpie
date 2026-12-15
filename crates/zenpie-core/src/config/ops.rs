@@ -61,16 +61,14 @@ impl GatewayConfig {
             .iter()
             .map(|k| {
                 let context = key_context(plugin_id, pool_id, k.id);
-                let secret =
-                    key.open(&context, &k.secret)
-                        .map_err(|source| ConfigError::Crypto {
-                            context: context.clone(),
-                            source,
-                        })?;
+                let secret = key
+                    .open(&context, &k.secret)
+                    .map_err(|source| ConfigError::Crypto { context, source })?;
                 Ok(PlainKey {
                     id: k.id,
                     label: k.label.clone(),
-                    secret: String::from_utf8_lossy(&secret).into_owned(),
+                    secret: String::from_utf8(secret)
+                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
                     weight: k.weight,
                     priority: k.priority,
                 })
@@ -113,7 +111,8 @@ impl GatewayConfig {
         let plain = key
             .open(&context, &peer.api_key)
             .map_err(|source| ConfigError::Crypto { context, source })?;
-        Ok(String::from_utf8_lossy(&plain).into_owned())
+        Ok(String::from_utf8(plain)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
     }
 
     /// 往池里加一把 Key（明文在这里加密），返回分配的 id。

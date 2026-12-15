@@ -88,9 +88,9 @@ impl PipelineManager {
         let desired: BTreeMap<String, ObserverConfigRecord> = cfg
             .pipeline
             .observers
-            .into_iter()
+            .iter()
             .filter(|o| o.enabled && active_set.contains(&o.plugin_id))
-            .map(|o| (o.plugin_id.clone(), o))
+            .map(|o| (o.plugin_id.clone(), o.clone()))
             .collect();
 
         let mut to_drain: Vec<(String, ObserverWorker)> = Vec::new();
@@ -151,6 +151,30 @@ impl PipelineManager {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_test_observer_sink(
+        &self,
+        events: &[&str],
+    ) -> mpsc::UnboundedReceiver<Value> {
+        let (tx, mut rx) = mpsc::channel::<Arc<ObserverEvent>>(64);
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if let Ok(val) = serde_json::from_slice::<Value>(&ev.wire_args) {
+                    let _ = out_tx.send(val);
+                }
+            }
+        });
+        let target = ObserverTarget {
+            plugin_id: "test-observer".to_string(),
+            events: events.iter().map(|s| (*s).to_string()).collect(),
+            tx,
+            metrics: Arc::new(ObserverMetrics::default()),
+        };
+        self.obs_targets.store(Arc::new(vec![target]));
+        out_rx
+    }
+
     fn rebuild_targets(&self, workers: &BTreeMap<String, ObserverWorker>) {
         let mut targets = Vec::with_capacity(workers.len());
         for (id, w) in workers {
@@ -163,13 +187,10 @@ impl PipelineManager {
                 });
             }
         }
-        *self
-            .obs_targets
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = targets;
+        self.obs_targets.store(Arc::new(targets));
     }
 
-    /// 非阻塞发射一条标准观察者事件（绝不阻塞请求热路径；自动执行宿主强制脱敏守门）。
+    /// 非阻塞发射一条标准观察者事件（绝不阻塞请求热路径；无锁读取观察者目标并自动执行宿主强制脱敏守门）。
     pub(crate) fn emit_event(
         &self,
         shared: &Shared,
@@ -177,21 +198,8 @@ impl PipelineManager {
         payload: Value,
         extra_secrets: &[&str],
     ) {
-        let targets: Vec<ObserverTarget> = {
-            let guard = self
-                .obs_targets
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.is_empty() {
-                return;
-            }
-            guard
-                .iter()
-                .filter(|t| t.events.contains(event_type))
-                .cloned()
-                .collect()
-        };
-        if targets.is_empty() {
+        let targets_snap = self.obs_targets.load();
+        if targets_snap.is_empty() || !targets_snap.iter().any(|t| t.events.contains(event_type)) {
             return;
         }
 
@@ -214,7 +222,11 @@ impl PipelineManager {
             wire_args: Arc::from(wire_bytes),
         });
 
-        for target in targets {
+        for target in targets_snap
+            .iter()
+            .filter(|t| t.events.contains(event_type))
+        {
+            let mut acquired_half_open_probe = false;
             match target.metrics.circuit_state(now) {
                 ObserverCircuitState::Open => {
                     target
@@ -236,6 +248,7 @@ impl PipelineManager {
                             .fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
+                    acquired_half_open_probe = true;
                 }
                 ObserverCircuitState::Closed | _ => {}
             }
@@ -245,11 +258,13 @@ impl PipelineManager {
                     target.metrics.queued.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    // 若占用了半开探测槽则归还
-                    target
-                        .metrics
-                        .half_open_probe_in_flight
-                        .store(false, Ordering::Release);
+                    // 仅当本次确实占用了半开探测槽才归还，避免误清另一并发探针标志
+                    if acquired_half_open_probe {
+                        target
+                            .metrics
+                            .half_open_probe_in_flight
+                            .store(false, Ordering::Release);
+                    }
                     let dropped = target
                         .metrics
                         .dropped_events
@@ -274,10 +289,12 @@ impl PipelineManager {
                     }
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
-                    target
-                        .metrics
-                        .half_open_probe_in_flight
-                        .store(false, Ordering::Release);
+                    if acquired_half_open_probe {
+                        target
+                            .metrics
+                            .half_open_probe_in_flight
+                            .store(false, Ordering::Release);
+                    }
                 }
             }
         }

@@ -215,20 +215,31 @@ impl Instance {
                         .pending
                         .take()
                         .ok_or_else(|| Self::trap("挂起但没有待办操作"))?;
-                    let inputs: Vec<Val> = match op {
+                    let mut resume_buf = [Val::I64(0)];
+                    let inputs: &[Val] = match op {
                         Op::Return(bytes) => {
                             if let Some(tx) = early.take() {
                                 let _ = tx.send(Ok(Some(bytes)));
                             }
                             streaming = true;
                             last_progress = Instant::now();
-                            Vec::new()
+                            &[]
                         }
                         other => {
                             let limit = if streaming {
                                 Instant::now() + opts.stream_idle_timeout
                             } else {
                                 opts.deadline
+                            };
+                            let streaming_writers = if streaming {
+                                self.store
+                                    .data()
+                                    .scope
+                                    .as_ref()
+                                    .map(|s| lock(&s.bodies).active_writers())
+                                    .unwrap_or_default()
+                            } else {
+                                Vec::new()
                             };
                             let op_fut =
                                 tokio::time::timeout_at(limit, run_op(&mut self.store, other));
@@ -240,15 +251,28 @@ impl Instance {
                                     }
                                     res = op_fut => res.map_err(|_| CallError::Timeout)??,
                                 }
+                            } else if streaming && !streaming_writers.is_empty() {
+                                tokio::select! {
+                                    biased;
+                                    () = async {
+                                        for tx in &streaming_writers {
+                                            tx.closed().await;
+                                        }
+                                    } => {
+                                        return Err(CallError::Cancelled);
+                                    }
+                                    res = op_fut => res.map_err(|_| CallError::Timeout)??,
+                                }
                             } else {
                                 op_fut.await.map_err(|_| CallError::Timeout)??
                             };
                             last_progress = Instant::now();
-                            vec![Val::I64(r)]
+                            resume_buf[0] = Val::I64(r);
+                            &resume_buf
                         }
                     };
                     self.store.set_fuel(opts.fuel_slice).map_err(Self::trap)?;
-                    rc = trap.resume(&mut self.store, &inputs, &mut out);
+                    rc = trap.resume(&mut self.store, inputs, &mut out);
                 }
                 Ok(ResumableCall::OutOfFuel(more)) => {
                     if !streaming && early.as_ref().is_some_and(oneshot::Sender::is_closed) {
@@ -353,23 +377,21 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
                 let err = PluginError::invalid_input(format!("未知读句柄 {body}"));
                 return Ok(store.data_mut().put_err(&err));
             };
-            let next = stream.next_chunk().await;
-            let mut chunk = match next {
-                None => {
-                    lock(&table).put_back(body, stream);
-                    return Ok(STATUS_NONE);
+            // 空块不能用 OK(0) 表达（原始字节约定要求 n >= 1），循环跳过空块避免递归 Box::pin。
+            let mut chunk = loop {
+                match stream.next_chunk().await {
+                    None => {
+                        lock(&table).put_back(body, stream);
+                        return Ok(STATUS_NONE);
+                    }
+                    Some(Err(e)) => {
+                        lock(&table).put_back(body, stream);
+                        return Ok(store.data_mut().put_err(&e));
+                    }
+                    Some(Ok(c)) if c.is_empty() => continue,
+                    Some(Ok(c)) => break c,
                 }
-                Some(Err(e)) => {
-                    lock(&table).put_back(body, stream);
-                    return Ok(store.data_mut().put_err(&e));
-                }
-                Some(Ok(c)) => c,
             };
-            if chunk.is_empty() {
-                // 空块不能用 OK(0) 表达（原始字节约定要求 n >= 1），直接读下一块。
-                lock(&table).put_back(body, stream);
-                return Box::pin(run_op(store, Op::ReadChunk { body, ptr, cap })).await;
-            }
             if chunk.len() > cap as usize {
                 let rest: Bytes = chunk.split_off(cap as usize);
                 stream = stream.push_front(rest);

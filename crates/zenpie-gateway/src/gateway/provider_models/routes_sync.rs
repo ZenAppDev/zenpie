@@ -1056,7 +1056,7 @@ pub(super) fn sync_routes_for_entries(
         return Ok(Vec::new());
     };
     let router_id = active_router.plugin_id;
-    let mut preview_cfg = s.config();
+    let mut preview_cfg = (*s.config()).clone();
     let (preview_added, preview_pruned, preview_healed) =
         sync_routes_with_router_id(&mut preview_cfg, Some(&router_id), entries, active_plugins);
     if preview_added.is_empty() && preview_pruned == 0 && preview_healed == 0 {

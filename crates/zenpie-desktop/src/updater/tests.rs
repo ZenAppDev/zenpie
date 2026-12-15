@@ -7,7 +7,8 @@ fn sample_offer() -> ReleaseOffer {
         asset_name: "zenpie-v99.0.0-x86_64-pc-windows-msvc.zip".into(),
         download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v99.0.0/zenpie-v99.0.0-x86_64-pc-windows-msvc.zip".into(),
         checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v99.0.0/zenpie-v99.0.0-x86_64-pc-windows-msvc.zip.sha256".into(),
-        notes_url: None,
+        notes_url: Some("https://github.com/ZenAppDev/zenpie/releases/tag/v99.0.0".into()),
+        release_notes: Some("### Added\n- 新增「关于」页面并展示新版本更新内容".into()),
         is_zip: true,
         is_prerelease: false,
     }
@@ -135,6 +136,8 @@ fn has_pending_update_and_manifest_drain_targets_validate_staged_manifest() {
             entries,
             relaunch_target: Some(bin_target.clone()),
             relaunch_args: vec!["--gui".into()],
+            release_notes: None,
+            notes_url: None,
         };
         std::fs::write(
             &manifest_path,
@@ -190,6 +193,8 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
         }],
         relaunch_target: Some(current_exe.clone()),
         relaunch_args: Vec::new(),
+        release_notes: None,
+        notes_url: None,
     };
     std::fs::write(
         &manifest_path,
@@ -324,6 +329,7 @@ fn switching_channel_updates_config_clears_stale_offer_and_formats_prerelease_hi
         download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.2-rc.1/zenpie-v0.0.2-rc.1-x86_64-pc-windows-msvc.zip".into(),
         checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.2-rc.1/zenpie-v0.0.2-rc.1-x86_64-pc-windows-msvc.zip.sha256".into(),
         notes_url: None,
+        release_notes: Some("## What's Changed\n* fix: prerelease update notes".into()),
         is_zip: true,
         is_prerelease: true,
     };
@@ -410,6 +416,8 @@ fn staged_manifest_on_disk_hydrates_ready_state() {
         }],
         relaunch_target: Some(exe.clone()),
         relaunch_args: vec!["--gui".into()],
+        release_notes: Some("### Fixed\n- 修复暂存更新说明透传".into()),
+        notes_url: Some("https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.2".into()),
     };
     std::fs::write(
         update_dir.join("manifest.json"),
@@ -423,4 +431,12 @@ fn staged_manifest_on_disk_hydrates_ready_state() {
     assert!(updater.hydrate_from_shared_or_staged());
     assert!(updater.is_ready());
     assert_eq!(updater.topbar_hint().as_deref(), Some("重启以更新"));
+    assert_eq!(
+        updater.active_release_notes(),
+        Some("### Fixed\n- 修复暂存更新说明透传")
+    );
+    assert_eq!(
+        updater.active_notes_url(),
+        Some("https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.2")
+    );
 }

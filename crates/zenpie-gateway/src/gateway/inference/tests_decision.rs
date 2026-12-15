@@ -413,6 +413,7 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
             path_target: None,
             mw_rewrote_request: false,
             orig_model: Some("peer1/claude-sonnet-4-6"),
+            pre_parsed_request: None,
             tb: &mut tb,
         },
     )
@@ -485,6 +486,7 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
             path_target: None,
             mw_rewrote_request: false,
             orig_model: Some("peer1/gpt-5.2"),
+            pre_parsed_request: None,
             tb: &mut tb2,
         },
     )
@@ -714,6 +716,7 @@ async fn passthrough_external_router_mismatched_candidate_skips_without_protocol
             path_target: None,
             mw_rewrote_request: false,
             orig_model: Some("bge-m3"),
+            pre_parsed_request: None,
             tb: &mut tb,
         },
     )
@@ -776,6 +779,7 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
             path_target: None,
             mw_rewrote_request: false,
             orig_model: Some("smart-chat"),
+            pre_parsed_request: None,
             tb: &mut tb1,
         },
     )
@@ -836,6 +840,7 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
             path_target: None,
             mw_rewrote_request: false,
             orig_model: Some("smart-chat"),
+            pre_parsed_request: None,
             tb: &mut tb2,
         },
     )

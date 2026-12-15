@@ -23,7 +23,9 @@ pub enum RequestPhase {
     Answering,
     /// 请求已正常结束（终态，随后立即从在途表移除）。
     Completed,
-    /// 请求失败或被取消（终态，随后立即从在途表移除）。
+    /// 请求被客户端主动取消，如按下 Esc 或断开连接（终态、非错误，HTTP 499，随后立即从在途表移除）。
+    Cancelled,
+    /// 请求失败（终态，随后立即从在途表移除）。
     Failed,
 }
 
@@ -36,13 +38,14 @@ impl RequestPhase {
             Self::ToolCalling => "tool_calling",
             Self::Answering => "answering",
             Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
             Self::Failed => "failed",
         }
     }
 
-    /// 是否属于终态（`completed` / `failed`）。
+    /// 是否属于终态（`completed` / `cancelled` / `failed`）。
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed)
+        matches!(self, Self::Completed | Self::Cancelled | Self::Failed)
     }
 }
 

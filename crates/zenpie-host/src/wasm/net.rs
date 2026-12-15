@@ -3,7 +3,6 @@
 //! 响应体由后台任务逐块泵进 [`Body::Channel`]：插件原样转交句柄时，字节直接从 `reqwest` 流到下游，
 //! 不进 Wasm 线性内存（03-plugin-abi.md 的「设计原则」一节：大块数据走句柄直通）。
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -38,24 +37,45 @@ impl From<&zenpie_x::proxy::ResolvedProxy> for ProxyPoolKey {
     }
 }
 
+impl ProxyPoolKey {
+    fn matches(&self, resolved: &zenpie_x::proxy::ResolvedProxy) -> bool {
+        self.mode == resolved.mode
+            && self.http == resolved.http
+            && self.https == resolved.https
+            && self.all == resolved.all
+            && self.no_proxy == resolved.no_proxy
+    }
+}
+
+type ProxyClientPool = Vec<(ProxyPoolKey, Arc<reqwest::Client>)>;
+
 /// 基于 `reqwest::Client` 的传输（支持默认客户端 [`ArcSwap`] 无锁热替换与按作用域分流的有界代理客户端池）。
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: Arc<ArcSwap<reqwest::Client>>,
     base_config: Arc<ArcSwap<zenpie_core::net::NetConfig>>,
     filter_dangerous_dns: bool,
-    pool: Arc<RwLock<BTreeMap<ProxyPoolKey, Arc<reqwest::Client>>>>,
+    pool: Arc<RwLock<ProxyClientPool>>,
     default_timeout: Duration,
 }
 
 impl ReqwestTransport {
     /// 用已配置好的客户端构造（见 [`zenpie_core::net::http_client`]）。
     pub fn new(client: reqwest::Client) -> Self {
+        Self::with_client_and_config(client, zenpie_core::net::NetConfig::default(), false)
+    }
+
+    /// 用已配置好的客户端与基线网络配置构造（避免启动期重复构造两次 `reqwest::Client`）。
+    pub fn with_client_and_config(
+        client: reqwest::Client,
+        config: zenpie_core::net::NetConfig,
+        filter_dangerous_dns: bool,
+    ) -> Self {
         Self {
             client: Arc::new(ArcSwap::from_pointee(client)),
-            base_config: Arc::new(ArcSwap::from_pointee(zenpie_core::net::NetConfig::default())),
-            filter_dangerous_dns: false,
-            pool: Arc::new(RwLock::new(BTreeMap::new())),
+            base_config: Arc::new(ArcSwap::from_pointee(config)),
+            filter_dangerous_dns,
+            pool: Arc::new(RwLock::new(Vec::new())),
             default_timeout: Duration::from_secs(60),
         }
     }
@@ -65,13 +85,7 @@ impl ReqwestTransport {
         config: &zenpie_core::net::NetConfig,
     ) -> Result<Self, zenpie_core::net::NetError> {
         let client = zenpie_core::net::http_client(config)?;
-        Ok(Self {
-            client: Arc::new(ArcSwap::from_pointee(client)),
-            base_config: Arc::new(ArcSwap::from_pointee(config.clone())),
-            filter_dangerous_dns: false,
-            pool: Arc::new(RwLock::new(BTreeMap::new())),
-            default_timeout: Duration::from_secs(60),
-        })
+        Ok(Self::with_client_and_config(client, config.clone(), false))
     }
 
     /// 按插件 [`zenpie_core::net::NetConfig`] 构造，并记住基线 TLS/超时/DNS 策略供作用域代理池复用。
@@ -80,13 +94,11 @@ impl ReqwestTransport {
         filter_dangerous_dns: bool,
     ) -> Result<Self, zenpie_core::net::NetError> {
         let client = zenpie_core::net::plugin_http_client(config, filter_dangerous_dns)?;
-        Ok(Self {
-            client: Arc::new(ArcSwap::from_pointee(client)),
-            base_config: Arc::new(ArcSwap::from_pointee(config.clone())),
+        Ok(Self::with_client_and_config(
+            client,
+            config.clone(),
             filter_dangerous_dns,
-            pool: Arc::new(RwLock::new(BTreeMap::new())),
-            default_timeout: Duration::from_secs(60),
-        })
+        ))
     }
 
     /// 原子热替换默认 `reqwest::Client` 并清空作用域代理池。
@@ -130,15 +142,16 @@ impl ReqwestTransport {
         &self,
         resolved: &zenpie_x::proxy::ResolvedProxy,
     ) -> Result<Arc<reqwest::Client>, PluginError> {
-        let key = ProxyPoolKey::from(resolved);
-        if let Some(hit) = self
+        if let Some((_, hit)) = self
             .pool
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
+            .iter()
+            .find(|(k, _)| k.matches(resolved))
         {
             return Ok(Arc::clone(hit));
         }
+        let key = ProxyPoolKey::from(resolved);
         let mut cfg = (**self.base_config.load()).clone();
         cfg.no_proxy = resolved.is_direct();
         cfg.resolved_proxy = Some(resolved.clone());
@@ -151,13 +164,13 @@ impl ReqwestTransport {
             })?,
         );
         let mut pool = self.pool.write().unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = pool.get(&key) {
+        if let Some((_, existing)) = pool.iter().find(|(k, _)| *k == key) {
             return Ok(Arc::clone(existing));
         }
         if pool.len() >= MAX_POOLED_PROXY_CLIENTS {
-            let _ = pool.pop_first();
+            pool.remove(0);
         }
-        pool.insert(key, Arc::clone(&built));
+        pool.push((key, Arc::clone(&built)));
         Ok(built)
     }
 }

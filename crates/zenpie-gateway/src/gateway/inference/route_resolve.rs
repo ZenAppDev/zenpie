@@ -584,6 +584,51 @@ pub(super) fn ms_since(t0: Instant) -> u64 {
     t0.elapsed().as_millis() as u64
 }
 
+pub(super) fn is_multipart_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.trim_start()
+                .as_bytes()
+                .get(..10)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"multipart/"))
+        })
+}
+
+pub(super) fn extract_multipart_model(headers: &HeaderMap, body: &[u8]) -> Option<String> {
+    let ct = headers.get("content-type")?.to_str().ok()?;
+    let boundary = ct.split(';').find_map(|part| {
+        let trimmed = part.trim();
+        let (k, v) = trimmed.split_once('=')?;
+        k.trim()
+            .eq_ignore_ascii_case("boundary")
+            .then(|| v.trim().trim_matches('"'))
+            .filter(|b| !b.is_empty())
+    })?;
+    let delim = format!("--{boundary}");
+    let text = String::from_utf8_lossy(body);
+    for section in text.split(&delim).skip(1) {
+        if section.starts_with("--") {
+            break;
+        }
+        let Some((hdrs, rest)) = section
+            .split_once("\r\n\r\n")
+            .or_else(|| section.split_once("\n\n"))
+        else {
+            continue;
+        };
+        let lower_hdrs = hdrs.to_ascii_lowercase();
+        if lower_hdrs.contains("name=\"model\"") || lower_hdrs.contains("name=model") {
+            let val = rest.trim_matches(|c| matches!(c, '\r' | '\n' | ' ' | '\t'));
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

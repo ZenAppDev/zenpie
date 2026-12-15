@@ -58,7 +58,8 @@ pub(super) async fn dispatch_sync_and_io_command(
                 if res.applied {
                     rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
                     rt.refresh_local_peers().await;
-                    rt.remote_health = probe_all_managed_servers(&rt.managed_nodes).await;
+                    rt.remote_health =
+                        probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;
                     rt.emit_workspace_state(tx);
                     if rt.active_workspace.is_local() {
                         push_global_rules(&rt.config_dir, tx);
@@ -158,7 +159,9 @@ pub(super) async fn dispatch_sync_and_io_command(
                         );
                         rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
                         rt.refresh_local_peers().await;
-                        rt.remote_health = probe_all_managed_servers(&rt.managed_nodes).await;
+                        rt.remote_health =
+                            probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin))
+                                .await;
                         rt.emit_workspace_state(tx);
                         if rt.active_workspace.is_local() {
                             push_global_rules(&rt.config_dir, tx);

@@ -298,6 +298,8 @@ pub(super) fn extract_win32_hwnd(ui: &Ui<'_>) -> isize {
 /// CPUI immediate-mode system tray mini popover view (`440px × 392px` at `1.0x`, zero scroll).
 pub struct TrayPopoverView {
     store: TrayStore,
+    cached_rev: u64,
+    cached_snap: Arc<TraySnapshot>,
     prefs: DesktopPrefs,
     anchor: Option<TrayAnchor>,
     anchor_edge: PopoverAnchorEdge,
@@ -358,7 +360,8 @@ impl TrayPopoverView {
         on_event: PopoverEventCallback,
         on_dismiss: PopoverDismissCallback,
     ) -> Self {
-        let snap = store.snapshot();
+        let rev = store.revision();
+        let snap = Arc::new(store.snapshot());
         let tab = normalize_tab(
             PopoverTab::Agents,
             snap.summary.mcp_enabled,
@@ -366,6 +369,8 @@ impl TrayPopoverView {
         );
         Self {
             store,
+            cached_rev: rev,
+            cached_snap: snap,
             prefs,
             anchor: None,
             anchor_edge,
@@ -413,9 +418,20 @@ impl TrayPopoverView {
 
     /// Programmatically select a tab (used in headless tests).
     pub fn set_tab(&mut self, tab: PopoverTab) {
-        let snap = self.store.snapshot();
-        self.tab = normalize_tab(tab, snap.summary.mcp_enabled, snap.summary.skills_enabled);
+        let (mcp, skills) = self
+            .store
+            .read(|s| (s.summary.mcp_enabled, s.summary.skills_enabled));
+        self.tab = normalize_tab(tab, mcp, skills);
         self.context_picker_agent = None;
+    }
+
+    fn current_snapshot(&mut self) -> Arc<TraySnapshot> {
+        let rev = self.store.revision();
+        if rev != self.cached_rev {
+            self.cached_snap = Arc::new(self.store.snapshot());
+            self.cached_rev = rev;
+        }
+        Arc::clone(&self.cached_snap)
     }
 
     fn target_physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
@@ -568,7 +584,7 @@ impl TrayPopoverView {
             return;
         }
 
-        let snap = self.store.snapshot();
+        let snap = self.current_snapshot();
         let system_is_dark = ui.theme().is_dark();
         let palette = self.prefs.resolve_palette(system_is_dark);
         let desired_backdrop = (popover_backdrop(&palette), palette.is_dark());

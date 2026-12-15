@@ -1,12 +1,13 @@
-//! `PageId::Logs` (`日志与调试`) workspace view: live stream & local rolling log file browser
-//! with fixed timestamp / level badge / source column widths and local-timezone timestamps.
+//! `PageId::Logs` (`日志与存储`) workspace view: local storage breakdown & cache cleanup,
+//! plus live stream & local rolling log file browser with fixed timestamp / level badge / source
+//! column widths and local-timezone timestamps.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{LogEntry, LogFileInfo};
+use zenpie_api::{LogEntry, LogFileInfo, StorageStats};
 
 use super::format_unix_secs_short;
 use super::log_parser::{
@@ -14,18 +15,19 @@ use super::log_parser::{
 };
 use crate::pages::Status;
 use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
+use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, empty_state_card, hairline_h, label, mono_text, padded_page, page_header_bar,
+    c, c_alpha, empty_state_card, hairline_h, label, mono_text, padded_page, page_header_bar,
     pointer_on_hover, scroll_column, section_divider, segmented_control, state_layer_hover,
-    status_pill, tonal_section, weight,
+    status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::state::format_bytes;
 
 #[derive(Debug, Clone, Default)]
 struct LogsWorkspaceState {
     mode: usize,
+    storage_collapsed: bool,
     search: String,
     selected_log_file: Option<String>,
     pending_tail_file: Option<String>,
@@ -92,13 +94,183 @@ impl LogsWorkspaceState {
 
 enum LogsAction {
     OpenLogsDir,
+    ClearCache,
     LoadLogFiles,
     LoadLogTail(String),
     CopyTail,
 }
 
+fn storage_total_bytes(stats: &StorageStats) -> u64 {
+    stats
+        .source_bytes
+        .saturating_add(stats.cache_bytes)
+        .saturating_add(stats.logs_bytes)
+        .saturating_add(stats.state_bytes)
+}
+
+fn render_logs_storage_card(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    storage: Option<&StorageStats>,
+    collapsed: &mut bool,
+    actions: &mut Vec<LogsAction>,
+) {
+    let home_dir = storage.map_or("~/.zenpie", |s| s.home_dir.as_str());
+    let total_label = storage
+        .map(|s| format!("共 {}", format_bytes(storage_total_bytes(s))))
+        .unwrap_or_else(|| "统计中…".into());
+    let tile_bg = if p.is_translucent() {
+        c_alpha(p.surface_container_high, 0.78)
+    } else {
+        c(p.surface_container_high)
+    };
+    let hover_bg = state_layer_hover(p, false);
+
+    tonal_section(ui, p)
+        .px(16.0)
+        .py(12.0)
+        .gap(10.0)
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .children(|ui| {
+                    let (_, toggle_resp) = ui
+                        .row()
+                        .min_w(0.0)
+                        .px(6.0)
+                        .py(3.0)
+                        .rounded(size::COMPACT_TRACK_RADIUS)
+                        .hover(|s| s.bg(hover_bg))
+                        .items_center()
+                        .gap(7.0)
+                        .children_with_response(|ui| {
+                            ui.icon(if *collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(13.0)
+                            .text_color(c(p.text_secondary));
+                            ui.icon(IconName::HardDrive)
+                                .size(14.0)
+                                .text_color(c(p.text_secondary));
+                            label(ui, type_scale::BODY, p.text_primary, "本地存储空间")
+                                .font_weight(weight(600));
+                            subtle_pill(ui, p, &total_label);
+                            ui.row()
+                                .px(7.0)
+                                .py(2.0)
+                                .rounded(size::COMPACT_CONTROL_RADIUS)
+                                .bg(tile_bg)
+                                .items_center()
+                                .children(|ui| {
+                                    mono_text(ui, p.text_secondary, home_dir).truncate();
+                                });
+                        });
+                    pointer_on_hover(ui, &toggle_resp);
+                    ui.tooltip(
+                        &toggle_resp,
+                        if *collapsed {
+                            "展开本地存储空间明细"
+                        } else {
+                            "折叠存储空间明细以留出更多日志空间"
+                        },
+                    );
+                    if toggle_resp.clicked() {
+                        *collapsed = !*collapsed;
+                    }
+
+                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                        if *collapsed && let Some(s) = storage {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                format!(
+                                    "缓存 {} · 日志 {}",
+                                    format_bytes(s.cache_bytes),
+                                    format_bytes(s.logs_bytes)
+                                ),
+                            )
+                            .tabular_nums(true);
+                        }
+                        if ui
+                            .button("清理缓存")
+                            .icon(IconName::Trash)
+                            .tooltip("仅删除 cache/ 可重建临时文件，不影响配置、密钥与技能库")
+                            .outline()
+                            .clicked()
+                        {
+                            actions.push(LogsAction::ClearCache);
+                        }
+                    });
+                });
+
+            if !*collapsed {
+                let source_size = storage
+                    .map(|s| format_bytes(s.source_bytes))
+                    .unwrap_or_else(|| "—".into());
+                let cache_size = storage
+                    .map(|s| format_bytes(s.cache_bytes))
+                    .unwrap_or_else(|| "—".into());
+                let logs_size = storage
+                    .map(|s| format_bytes(s.logs_bytes))
+                    .unwrap_or_else(|| "—".into());
+                let state_size = storage
+                    .map(|s| format_bytes(s.state_bytes))
+                    .unwrap_or_else(|| "—".into());
+
+                let storage_cols = if ui.window_size().0 < 920.0 { 2 } else { 4 };
+                ui.grid_cols(storage_cols)
+                    .w_fill()
+                    .gap(8.0)
+                    .items_stretch()
+                    .children(|ui| {
+                        let tiles = [
+                            ("配置与数据", source_size.as_str(), "config/ 与 data/"),
+                            ("临时缓存", cache_size.as_str(), "cache/（可安全清理）"),
+                            ("运行日志", logs_size.as_str(), "logs/（历史日志文件）"),
+                            ("运行态数据", state_size.as_str(), "state/（本地运行状态）"),
+                        ];
+                        for (title, val, hint) in tiles {
+                            ui.column()
+                                .w_fill()
+                                .min_w(0.0)
+                                .px(12.0)
+                                .py(9.0)
+                                .gap(2.0)
+                                .rounded(size::CARD_RADIUS)
+                                .bg(tile_bg)
+                                .children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(6.0)
+                                        .children(|ui| {
+                                            label(ui, type_scale::CAPTION, p.text_secondary, title)
+                                                .truncate();
+                                            label(ui, type_scale::BODY, p.text_primary, val)
+                                                .font_weight(weight(600))
+                                                .tabular_nums(true)
+                                                .truncate();
+                                        });
+                                    label(ui, type_scale::CAPTION, p.text_tertiary, hint)
+                                        .w_fill()
+                                        .truncate();
+                                });
+                        }
+                    });
+            }
+        });
+}
+
 impl ShellView {
-    /// Render `PageId::Logs` (`日志与调试`): live stream & local rolling file browser.
+    /// Render `PageId::Logs` (`日志与存储`): local storage breakdown, live stream & rolling log files.
     pub(super) fn live_logs_page(&mut self, ui: &mut Ui<'_>) {
         let Some(live) = self.live.as_ref() else {
             return;
@@ -128,12 +300,12 @@ impl ShellView {
         let level_options = ["全部", "Info", "Warn", "Error"];
         let mut actions: Vec<LogsAction> = Vec::new();
 
-        padded_page(ui).gap(14.0).children(|ui| {
+        padded_page(ui).gap(12.0).children(|ui| {
             page_header_bar(
                 ui,
                 &p,
-                "日志与调试",
-                Some("查看本地服务实时日志流，或浏览保存于本机的历史日志文件"),
+                "日志与存储",
+                Some("查看本地服务实时日志流、浏览本机历史日志文件并管理本地存储空间"),
                 |ui| {
                     if sse_connected {
                         status_pill(ui, &p, Status::Ok, "实时同步中");
@@ -142,13 +314,21 @@ impl ShellView {
                     }
                     if ui
                         .button("打开日志文件夹")
-                        .icon(IconName::HardDrive)
+                        .icon(IconName::FileText)
                         .outline()
                         .clicked()
                     {
                         actions.push(LogsAction::OpenLogsDir);
                     }
                 },
+            );
+
+            render_logs_storage_card(
+                ui,
+                &p,
+                live.storage.as_ref(),
+                &mut state.storage_collapsed,
+                &mut actions,
             );
 
             // Toolbar: mode segment on left, level filter + search box on right
@@ -225,6 +405,9 @@ impl ShellView {
                 match act {
                     LogsAction::OpenLogsDir => {
                         let _ = live.tx.send(Command::OpenLogsDir);
+                    }
+                    LogsAction::ClearCache => {
+                        let _ = live.tx.send(Command::ClearCache);
                     }
                     LogsAction::LoadLogFiles => {
                         let _ = live.tx.send(Command::LoadLogFiles);
@@ -661,7 +844,30 @@ fn render_file_browser(
 
 #[cfg(test)]
 mod tests {
-    use super::LogsWorkspaceState;
+    use zenpie_api::StorageStats;
+
+    use super::{LogsWorkspaceState, storage_total_bytes};
+
+    #[core::prelude::v1::test]
+    fn storage_total_bytes_sums_all_buckets_with_saturation() {
+        let stats = StorageStats {
+            home_dir: "~/.zenpie".into(),
+            source_bytes: 3_420_000,
+            cache_bytes: 18_900_000,
+            logs_bytes: 2_150_000,
+            state_bytes: 640_000,
+        };
+        assert_eq!(storage_total_bytes(&stats), 25_110_000);
+
+        let maxed = StorageStats {
+            home_dir: "~/.zenpie".into(),
+            source_bytes: u64::MAX,
+            cache_bytes: 10,
+            logs_bytes: 0,
+            state_bytes: 0,
+        };
+        assert_eq!(storage_total_bytes(&maxed), u64::MAX);
+    }
 
     #[core::prelude::v1::test]
     fn sync_from_live_preserves_selected_file_and_loading_until_target_arrives() {

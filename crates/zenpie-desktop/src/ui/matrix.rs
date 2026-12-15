@@ -13,6 +13,8 @@ mod mcp_guided_sheet;
 mod mcp_header;
 mod mcp_oauth_sheet;
 mod mcp_sources_sheet;
+#[cfg(test)]
+mod mcp_tools_disclosure_tests;
 pub(super) mod paste_import;
 mod paste_skill_steps;
 mod shell_entry;
@@ -24,7 +26,7 @@ mod skills_repo_sheet;
 mod tests;
 mod third_party;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
@@ -158,6 +160,8 @@ pub(super) struct MatrixWorkbenchState {
     pending_delete_mcp: Option<String>,
     pending_delete_skill: Option<String>,
     auto_tested_mcp_servers: BTreeMap<String, bool>,
+    /// MCP server / reflected tool entry IDs whose "提供的接口" section is expanded (default collapsed).
+    expanded_mcp_tools: BTreeSet<String>,
     skill_md_page: usize,
     skill_md_loaded_key: Option<(String, String)>,
     skill_md_content: Option<String>,
@@ -187,6 +191,10 @@ pub(super) struct MatrixAlignmentProbes {
     pub(super) mcp_sources_drawer_rendered: bool,
     pub(super) mcp_sources_count_rendered: usize,
     pub(super) skills_dir_card_count: usize,
+    pub(super) mcp_tools_disclosure_header_rect: Option<cpui::Rect>,
+    pub(super) mcp_tools_disclosure_chevron_rect: Option<cpui::Rect>,
+    pub(super) mcp_tools_disclosure_expanded: Option<bool>,
+    pub(super) mcp_tools_items_rendered: usize,
 }
 
 impl MatrixWorkbenchState {
@@ -210,6 +218,9 @@ impl MatrixWorkbenchState {
         }
         self.last_capability = Some(props.capability);
 
+        if self.in_flight_cells.is_empty() {
+            return;
+        }
         let now = Instant::now();
         let mut resolved_keys = Vec::new();
         let mut earliest_dim_delay: Option<Duration> = None;
@@ -253,10 +264,45 @@ impl MatrixWorkbenchState {
         }
     }
 
-    pub(super) fn cell_is_busy_dimmed(&self, key: &(String, String)) -> bool {
+    pub(super) fn cell_is_busy_dimmed(&self, row_id: &str, col_id: &str) -> bool {
+        if self.in_flight_cells.is_empty() {
+            return false;
+        }
         self.in_flight_cells
-            .get(key)
-            .is_some_and(|f| f.started_at.elapsed() >= Duration::from_millis(300))
+            .iter()
+            .find(|((r, c), _)| r == row_id && c == col_id)
+            .is_some_and(|(_, f)| f.started_at.elapsed() >= Duration::from_millis(300))
+    }
+
+    pub(super) fn failed_cell(&self, row_id: &str, col_id: &str) -> Option<&FailedCellToggle> {
+        if self.failed_cells.is_empty() {
+            return None;
+        }
+        self.failed_cells
+            .iter()
+            .find(|((r, c), _)| r == row_id && c == col_id)
+            .map(|(_, entry)| entry)
+    }
+
+    pub(super) fn mcp_tools_expanded(&self, entry_key: &str) -> bool {
+        self.expanded_mcp_tools.contains(entry_key)
+    }
+
+    pub(super) fn set_mcp_tools_expanded(&mut self, entry_key: &str, expanded: bool) {
+        if expanded {
+            if !self.expanded_mcp_tools.contains(entry_key) {
+                self.expanded_mcp_tools.insert(entry_key.to_string());
+            }
+        } else {
+            self.expanded_mcp_tools.remove(entry_key);
+        }
+    }
+
+    pub(super) fn active_query(&self, cap: Capability) -> &str {
+        match cap {
+            Capability::Mcp => self.mcp_query.as_str(),
+            Capability::Skills => self.skills_query.as_str(),
+        }
     }
 
     pub(super) fn active_tab(&self, cap: Capability) -> MatrixPageTab {
@@ -434,10 +480,10 @@ impl MatrixWorkbenchState {
 
         ui.column().fill().overflow_hidden().children(|ui| {
             padded_page(ui).gap(12.0).children(|ui| {
-                let failed_row_ids: Vec<String> = self
+                let failed_row_ids: Vec<&str> = self
                     .failed_cells
                     .keys()
-                    .map(|(rid, _)| rid.clone())
+                    .map(|(rid, _)| rid.as_str())
                     .collect();
                 let precomputed_rows = (active_tab == MatrixPageTab::Assigned)
                     .then(|| app_grid::compute_display_rows(props, &failed_row_ids));

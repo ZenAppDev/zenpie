@@ -21,8 +21,7 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 
 use crate::archive::STREAM_CHUNK_BYTES;
-use crate::atomic_write;
-use crate::dirs::restrict_file;
+use crate::atomic_write_restricted;
 
 /// AES-256 密钥字节长度。
 pub const AES_256_KEY_LEN: usize = 32;
@@ -279,8 +278,7 @@ pub fn load_or_create_master_key_bytes(key_file: &Path) -> Result<[u8; 32], Cryp
     }
     let mut key = [0u8; 32];
     random_bytes(&mut key)?;
-    atomic_write(key_file, format!("{}\n", hex_lower(&key)).as_bytes())
-        .and_then(|()| restrict_file(key_file))
+    atomic_write_restricted(key_file, format!("{}\n", hex_lower(&key)).as_bytes())
         .map_err(|e| CryptoPrimitiveError::Io(e.to_string()))?;
     Ok(key)
 }
@@ -294,14 +292,21 @@ pub fn seal_enc_v1(
     let mut nonce = [0u8; AES_GCM_NONCE_LEN];
     random_bytes(&mut nonce)?;
     let dk = hkdf_sha256_32(Some(b"zenpie"), master_key, b"enc:v1");
-    let ct = aes_256_gcm_seal(&dk, &nonce, context.as_bytes(), plaintext);
-    let mut blob = Vec::with_capacity(AES_GCM_NONCE_LEN + ct.len());
+    let mut blob = Vec::with_capacity(AES_GCM_NONCE_LEN + plaintext.len() + AES_GCM_TAG_LEN);
     blob.extend_from_slice(&nonce);
-    blob.extend_from_slice(&ct);
-    Ok(format!(
-        "{MASTER_KEY_PREFIX}{}",
-        base64::engine::general_purpose::STANDARD.encode(blob)
-    ))
+    blob.extend_from_slice(plaintext);
+    let mut tag = [0u8; AES_GCM_TAG_LEN];
+    AesGcm::new(&dk).encrypt(
+        &nonce,
+        context.as_bytes(),
+        &mut blob[AES_GCM_NONCE_LEN..],
+        &mut tag,
+    );
+    blob.extend_from_slice(&tag);
+    let mut out = String::with_capacity(MASTER_KEY_PREFIX.len() + blob.len().div_ceil(3) * 4);
+    out.push_str(MASTER_KEY_PREFIX);
+    base64::engine::general_purpose::STANDARD.encode_string(&blob, &mut out);
+    Ok(out)
 }
 
 /// 使用主密钥解密 `enc:v1:` 密文（校验 AAD 上下文与认证标签）。
@@ -313,17 +318,25 @@ pub fn open_enc_v1(
     let body = sealed
         .strip_prefix(MASTER_KEY_PREFIX)
         .ok_or(CryptoPrimitiveError::Decrypt)?;
-    let blob = base64::engine::general_purpose::STANDARD
+    let mut blob = base64::engine::general_purpose::STANDARD
         .decode(body)
         .map_err(|_| CryptoPrimitiveError::Decrypt)?;
     if blob.len() < AES_GCM_NONCE_LEN + AES_GCM_TAG_LEN {
         return Err(CryptoPrimitiveError::Decrypt);
     }
-    let (nonce_slice, ct) = blob.split_at(AES_GCM_NONCE_LEN);
     let mut nonce = [0u8; AES_GCM_NONCE_LEN];
-    nonce.copy_from_slice(nonce_slice);
+    nonce.copy_from_slice(&blob[..AES_GCM_NONCE_LEN]);
+    let tag_start = blob.len() - AES_GCM_TAG_LEN;
+    let mut tag = [0u8; AES_GCM_TAG_LEN];
+    tag.copy_from_slice(&blob[tag_start..]);
     let dk = hkdf_sha256_32(Some(b"zenpie"), master_key, b"enc:v1");
-    aes_256_gcm_open(&dk, &nonce, context.as_bytes(), ct)
+    let ct_len = tag_start - AES_GCM_NONCE_LEN;
+    blob.copy_within(AES_GCM_NONCE_LEN..tag_start, 0);
+    blob.truncate(ct_len);
+    AesGcm::new(&dk)
+        .decrypt(&nonce, context.as_bytes(), &mut blob, &tag)
+        .map_err(|_| CryptoPrimitiveError::Decrypt)?;
+    Ok(blob)
 }
 
 #[cfg(test)]

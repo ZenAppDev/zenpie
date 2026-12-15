@@ -10,7 +10,7 @@ use axum::response::Response;
 use serde_json::{Value, json};
 use zenpie_api::{InFlightRequest, NetworkZone, PipelineSurface, RequestPhase, federation_headers};
 use zenpie_host::Slot;
-use zenpie_host::bus::CallContext;
+use zenpie_host::bus::{BoxFuture, CallContext};
 
 use super::auth::{
     Caller, FederationContext, authenticate_for, check_federation_headers_for, pipeline_error_for,
@@ -21,8 +21,9 @@ use super::dispatch_peer::dispatch_peer_candidate;
 use super::dispatch_provider::dispatch_provider_candidate;
 use super::reasoning::{body_mentions_reasoning, inspect_inbound};
 use super::route_resolve::{
-    OutcomeSession, RouteCandidate, RouteQuery, collect_forward_headers_with_extra, ms_since,
-    report_clear_affinity, resolve_provider_qualified_candidates, resolve_route_candidates,
+    OutcomeSession, RouteCandidate, RouteQuery, collect_forward_headers_with_extra,
+    extract_multipart_model, is_multipart_content_type, ms_since, report_clear_affinity,
+    resolve_provider_qualified_candidates, resolve_route_candidates,
 };
 use super::telemetry::{
     ServedModelSlot, StreamCompletionContext, build_inference_observer_event, summarize_error_text,
@@ -112,46 +113,6 @@ struct ProxyTarget<'a> {
     path_target: Option<&'a PathModelTarget>,
 }
 
-fn is_multipart_content_type(headers: &HeaderMap) -> bool {
-    headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("multipart/"))
-}
-
-fn extract_multipart_model(headers: &HeaderMap, body: &[u8]) -> Option<String> {
-    let ct = headers.get("content-type")?.to_str().ok()?;
-    let boundary = ct.split(';').find_map(|part| {
-        let trimmed = part.trim();
-        let (k, v) = trimmed.split_once('=')?;
-        k.trim()
-            .eq_ignore_ascii_case("boundary")
-            .then(|| v.trim().trim_matches('"'))
-            .filter(|b| !b.is_empty())
-    })?;
-    let delim = format!("--{boundary}");
-    let text = String::from_utf8_lossy(body);
-    for section in text.split(&delim).skip(1) {
-        if section.starts_with("--") {
-            break;
-        }
-        let Some((hdrs, rest)) = section
-            .split_once("\r\n\r\n")
-            .or_else(|| section.split_once("\n\n"))
-        else {
-            continue;
-        };
-        let lower_hdrs = hdrs.to_ascii_lowercase();
-        if lower_hdrs.contains("name=\"model\"") || lower_hdrs.contains("name=model") {
-            let val = rest.trim_matches(|c| matches!(c, '\r' | '\n' | ' ' | '\t'));
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
-}
-
 async fn proxy_inner(
     s: Arc<Shared>,
     mut headers: HeaderMap,
@@ -182,18 +143,27 @@ async fn proxy_inner(
     tb.trace.via = fed.via.clone();
     tb.trace.agent = effective_agent.clone();
 
+    let mut pre_parsed_request: Option<Value> = None;
     let orig_model = match path_target {
         Some(g) => Some(g.model.clone()),
         None if protocol.is_passthrough() && is_multipart_content_type(&headers) => {
             extract_multipart_model(&headers, &body)
         }
-        None => serde_json::from_slice::<InboundEnvelope<'_>>(&body)
+        None if protocol.is_passthrough() => serde_json::from_slice::<InboundEnvelope<'_>>(&body)
             .ok()
             .and_then(|env| env.model.map(std::borrow::Cow::into_owned)),
+        None => match serde_json::from_slice::<Value>(&body) {
+            Ok(v @ Value::Object(_)) => {
+                let m = v.get("model").and_then(Value::as_str).map(str::to_string);
+                pre_parsed_request = Some(v);
+                m
+            }
+            _ => None,
+        },
     };
 
     let started_ms = tb.trace.started_at_ms;
-    let guard = s.inflight.register(InFlightRequest {
+    let mut guard = s.inflight.register(InFlightRequest {
         request_id: fed.request_id.clone(),
         instance_id: s.instance_id().to_string(),
         kind: "inference".into(),
@@ -208,6 +178,42 @@ async fn proxy_inner(
         active_tool: None,
         output_tokens_est: None,
     });
+    // 客户端在建连/路由阶段主动断开（如按下 Esc）时，Drop 除立即清理在途并推送 `cancelled` 外，
+    // 还补发 499 `client_canceled` 观察者记录，保证用量历史与流转图状态一致。
+    {
+        let s_cancel = Arc::clone(&s);
+        let cancel_req_id = fed.request_id.clone();
+        let cancel_agent = effective_agent.clone();
+        let cancel_key_id = caller.key_id.clone();
+        let cancel_proto = protocol.as_str().to_string();
+        let cancel_secret = presented_key.clone();
+        guard.set_on_drop_cancel(move |total_ms, provider, model| {
+            let zone = s_cancel.config().zone.clone();
+            let secrets: Vec<&str> = cancel_secret.iter().map(String::as_str).collect();
+            s_cancel.pipeline.emit_event(
+                &s_cancel,
+                "request.failed",
+                json!({
+                    "request_id": cancel_req_id,
+                    "instance_id": s_cancel.instance_id(),
+                    "started_at_ms": started_ms,
+                    "surface": "inference",
+                    "agent_id": cancel_agent,
+                    "key_id": cancel_key_id,
+                    "model": model,
+                    "provider": provider,
+                    "inbound_protocol": cancel_proto,
+                    "zone": zone,
+                    "status": 499,
+                    "error_code": "client_canceled",
+                    "error_summary": "客户端已取消请求",
+                    "stage": "client_disconnect",
+                    "latency_ms": total_ms,
+                }),
+                &secrets,
+            );
+        });
+    }
 
     s.pipeline.emit_event(
         &s,
@@ -221,38 +227,41 @@ async fn proxy_inner(
         &extra_secrets,
     );
 
-    let cfg_zone = s.config().zone;
-    let mut mw_ctx = MiddlewareContext {
-        request_id: fed.request_id.clone(),
-        surface: PipelineSurface::Inference,
-        protocol: Some(protocol.as_str().to_string()),
-        model_in_path: protocol.model_in_path,
-        agent_id: effective_agent.clone(),
-        model: orig_model.clone(),
-        target_zone: Some(cfg_zone.clone()),
-        short_circuited_by: None,
-        middleware_meta: BTreeMap::new(),
-        trace_ids: Vec::new(),
-    };
-
+    let mut mw_ctx: Option<MiddlewareContext> = None;
     let mut passed_mws = Vec::new();
     let mut mw_rewrote_request = false;
     if s.pipeline
         .has_active_middlewares(&s, PipelineSurface::Inference)
     {
+        let cfg_zone = s.config().zone.clone();
+        let initial_mw_ctx = MiddlewareContext {
+            request_id: fed.request_id.clone(),
+            surface: PipelineSurface::Inference,
+            protocol: Some(protocol.as_str().to_string()),
+            model_in_path: protocol.model_in_path,
+            agent_id: effective_agent.clone(),
+            model: orig_model.clone(),
+            target_zone: Some(cfg_zone.clone()),
+            short_circuited_by: None,
+            middleware_meta: BTreeMap::new(),
+            trace_ids: Vec::new(),
+        };
         let p_req = PipelineRequest {
             method: "POST".into(),
             url: path.to_string(),
             headers,
             body,
         };
-        match s.pipeline.run_on_request(&s, p_req, mw_ctx).await {
+        match s.pipeline.run_on_request(&s, p_req, initial_mw_ctx).await {
             OnRequestOutcome::Continue { req, ctx, passed } => {
                 headers = req.headers;
                 body = req.body;
-                mw_ctx = ctx;
                 passed_mws = passed;
                 mw_rewrote_request = !passed_mws.is_empty();
+                if mw_rewrote_request {
+                    pre_parsed_request = None;
+                }
+                mw_ctx = Some(ctx);
             }
             OnRequestOutcome::ShortCircuit {
                 resp,
@@ -292,9 +301,21 @@ async fn proxy_inner(
                 );
                 return final_resp.into_axum();
             }
-            OnRequestOutcome::FailClosed { plugin_id, message } => {
+            other @ (OnRequestOutcome::FailClosed { .. }
+            | OnRequestOutcome::ScopeViolation { .. }) => {
+                let (status, code, plugin_id, message, resp) = match other {
+                    OnRequestOutcome::FailClosed { plugin_id, message } => {
+                        let r = fail_closed_response(&plugin_id, &message);
+                        (502u16, "middleware_failed", plugin_id, message, r)
+                    }
+                    OnRequestOutcome::ScopeViolation { plugin_id, message } => {
+                        let r = scope_violation_response(&plugin_id, &message);
+                        (403u16, "scope_violation", plugin_id, message, r)
+                    }
+                    _ => unreachable!(),
+                };
                 let elapsed = ms_since(req_t0);
-                guard.complete(false, 502, elapsed, s.now_ms());
+                guard.complete(false, status, elapsed, s.now_ms());
                 s.pipeline.emit_event(
                     &s,
                     "request.failed",
@@ -307,8 +328,8 @@ async fn proxy_inner(
                         "key_id": caller.key_id,
                         "model": orig_model,
                         "inbound_protocol": protocol.as_str(),
-                        "status": 502,
-                        "error_code": "middleware_failed",
+                        "status": status,
+                        "error_code": code,
                         "error_summary": message,
                         "plugin_id": plugin_id,
                         "stage": "middleware.on_request",
@@ -316,46 +337,12 @@ async fn proxy_inner(
                     }),
                     &extra_secrets,
                 );
-                return attach_pipeline_request_id(
-                    fail_closed_response(&plugin_id, &message),
-                    &fed.request_id,
-                )
-                .into_axum();
-            }
-            OnRequestOutcome::ScopeViolation { plugin_id, message } => {
-                let elapsed = ms_since(req_t0);
-                guard.complete(false, 403, elapsed, s.now_ms());
-                s.pipeline.emit_event(
-                    &s,
-                    "request.failed",
-                    json!({
-                        "request_id": fed.request_id,
-                        "instance_id": s.instance_id(),
-                        "started_at_ms": started_ms,
-                        "surface": "inference",
-                        "agent_id": effective_agent,
-                        "key_id": caller.key_id,
-                        "model": orig_model,
-                        "inbound_protocol": protocol.as_str(),
-                        "status": 403,
-                        "error_code": "scope_violation",
-                        "error_summary": message,
-                        "plugin_id": plugin_id,
-                        "stage": "middleware.on_request",
-                        "latency_ms": elapsed,
-                    }),
-                    &extra_secrets,
-                );
-                return attach_pipeline_request_id(
-                    scope_violation_response(&plugin_id, &message),
-                    &fed.request_id,
-                )
-                .into_axum();
+                return attach_pipeline_request_id(resp, &fed.request_id).into_axum();
             }
         }
     }
 
-    let (p_resp, dmeta) = proxy_dispatch_with_guard(
+    let (p_resp, dmeta) = (Box::pin(proxy_dispatch_with_guard(
         Arc::clone(&s),
         ProxyDispatchArgs {
             caller: &caller,
@@ -368,19 +355,23 @@ async fn proxy_inner(
             path_target,
             mw_rewrote_request,
             orig_model: orig_model.as_deref(),
+            pre_parsed_request,
             tb,
         },
         Some(&guard),
-    )
-    .await;
+    )) as BoxFuture<'_, (PipelineResponse, DispatchMeta)>)
+        .await;
 
-    let final_resp = if passed_mws.is_empty() {
-        p_resp
+    let mut mw_trace_ids = Vec::new();
+    let final_resp = if let Some(mut ctx) = mw_ctx.take()
+        && !passed_mws.is_empty()
+    {
+        ctx.target_zone = Some(dmeta.zone.clone());
+        let resp = s.pipeline.run_on_response(p_resp, &ctx, passed_mws).await;
+        mw_trace_ids = ctx.trace_ids;
+        resp
     } else {
-        mw_ctx.target_zone = Some(dmeta.zone.clone());
-        s.pipeline
-            .run_on_response(p_resp, &mw_ctx, passed_mws)
-            .await
+        p_resp
     };
     let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
     let status = final_resp.status.as_u16();
@@ -394,7 +385,7 @@ async fn proxy_inner(
         s.now_ms(),
     );
 
-    let mut init_trace = tb.trace.clone();
+    let mut init_trace = std::mem::take(&mut tb.trace);
     init_trace.status = status;
     init_trace.total_ms = elapsed;
     if status >= 400 && init_trace.error_summary.is_none() {
@@ -416,7 +407,7 @@ async fn proxy_inner(
             &init_trace,
             &dmeta,
             protocol.as_str(),
-            &mw_ctx.trace_ids,
+            &mw_trace_ids,
             status,
             false,
         );
@@ -431,10 +422,15 @@ async fn proxy_inner(
         .headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+        .is_some_and(|ct| {
+            ct.as_bytes()
+                .windows(17)
+                .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
+        });
     let expect_stream = dmeta.stream;
     let telemetry_spec = s.protocol.telemetry_spec(&s, protocol.as_str()).await;
     let extra_secrets_owned: Vec<String> = presented_key.into_iter().collect();
+    guard.clear_on_drop_cancel();
     let final_resp = wrap_telemetry_body(
         Arc::clone(&s),
         protocol.clone(),
@@ -444,7 +440,7 @@ async fn proxy_inner(
             guard,
             trace: init_trace,
             dmeta,
-            middleware_trace: mw_ctx.trace_ids,
+            middleware_trace: mw_trace_ids,
             extra_secrets: extra_secrets_owned,
             inbound_protocol: protocol.as_str().to_string(),
             hint_sse,
@@ -477,22 +473,23 @@ pub(super) fn resolve_peer_target_protocol(
     if let Some(p) = candidate_protocol.filter(|p| !p.trim().is_empty()) {
         return normalize_protocol(p);
     }
-    let catalogs = s.peers.catalogs();
-    let Some((_, cat)) = catalogs.get(peer_id) else {
-        return inbound.to_string();
-    };
-    let Some(entry) = cat.models.iter().find(|m| m.id == remote_model) else {
-        return inbound.to_string();
-    };
-    if entry.protocols.is_empty() || supports_any(&entry.protocols, &[inbound]) {
-        return inbound.to_string();
-    }
-    for target in translatable_targets {
-        if entry.protocols.iter().any(|p| same_protocol(p, target)) {
-            return target.clone();
+    s.peers.with_peer_catalog(peer_id, |cat| {
+        let Some(cat) = cat else {
+            return inbound.to_string();
+        };
+        let Some(entry) = cat.models.iter().find(|m| m.id == remote_model) else {
+            return inbound.to_string();
+        };
+        if entry.protocols.is_empty() || supports_any(&entry.protocols, &[inbound]) {
+            return inbound.to_string();
         }
-    }
-    inbound.to_string()
+        for target in translatable_targets {
+            if entry.protocols.iter().any(|p| same_protocol(p, target)) {
+                return target.clone();
+            }
+        }
+        inbound.to_string()
+    })
 }
 
 /// 核对联邦 Peer 的 `FederationCatalog` 是否允许以非对话透传协议 `inbound` 单跳转发 `remote_model`
@@ -505,14 +502,15 @@ pub(super) fn peer_catalog_supports_passthrough(
     remote_model: &str,
     inbound: &str,
 ) -> bool {
-    let catalogs = s.peers.catalogs();
-    let Some((_, cat)) = catalogs.get(peer_id) else {
-        return true;
-    };
-    let Some(entry) = cat.models.iter().find(|m| m.id == remote_model) else {
-        return true;
-    };
-    entry.protocols.is_empty() || supports_any(&entry.protocols, &[inbound])
+    s.peers.with_peer_catalog(peer_id, |cat| {
+        let Some(cat) = cat else {
+            return true;
+        };
+        let Some(entry) = cat.models.iter().find(|m| m.id == remote_model) else {
+            return true;
+        };
+        entry.protocols.is_empty() || supports_any(&entry.protocols, &[inbound])
+    })
 }
 
 fn is_passthrough_candidate_compatible(
@@ -555,6 +553,7 @@ pub(super) struct ProxyDispatchArgs<'a> {
     pub(super) path_target: Option<&'a PathModelTarget>,
     pub(super) mw_rewrote_request: bool,
     pub(super) orig_model: Option<&'a str>,
+    pub(super) pre_parsed_request: Option<Value>,
     pub(super) tb: &'a mut TraceBuilder,
 }
 
@@ -572,7 +571,7 @@ impl CandidateStep {
 
 pub(super) struct DispatchState<'a> {
     pub(super) s: Arc<Shared>,
-    pub(super) cfg_snapshot: zenpie_core::config::GatewayConfig,
+    pub(super) cfg_snapshot: Arc<zenpie_core::config::GatewayConfig>,
     pub(super) local_zone: NetworkZone,
     pub(super) proto_cfg: zenpie_core::config::ProtocolConfigRecord,
     pub(super) is_passthrough: bool,
@@ -631,6 +630,7 @@ async fn proxy_dispatch_with_guard(
         path_target,
         mw_rewrote_request,
         orig_model,
+        pre_parsed_request,
         tb,
     } = args;
     let cfg_snapshot = s.config();
@@ -663,19 +663,22 @@ async fn proxy_dispatch_with_guard(
                 false,
             )
         } else {
-            let req_val: Value = match serde_json::from_slice(body) {
-                Ok(v @ Value::Object(_)) => v,
-                _ => {
-                    return (
-                        pipeline_error_for(
-                            protocol,
-                            StatusCode::BAD_REQUEST,
-                            "invalid_request",
-                            "请求体必须是 JSON 对象",
-                        ),
-                        default_meta,
-                    );
-                }
+            let req_val: Value = match pre_parsed_request {
+                Some(v @ Value::Object(_)) => v,
+                _ => match serde_json::from_slice(body) {
+                    Ok(v @ Value::Object(_)) => v,
+                    _ => {
+                        return (
+                            pipeline_error_for(
+                                protocol,
+                                StatusCode::BAD_REQUEST,
+                                "invalid_request",
+                                "请求体必须是 JSON 对象",
+                            ),
+                            default_meta,
+                        );
+                    }
+                },
             };
             let raw_model = req_val
                 .get("model")
@@ -1031,11 +1034,16 @@ async fn proxy_dispatch_with_guard(
         } else {
             i + 1 < total
         };
-        let step = if candidate.is_peer() {
-            dispatch_peer_candidate(&mut state, candidate, has_next, guard).await
+        let step_fut: BoxFuture<'_, CandidateStep> = if candidate.is_peer() {
+            Box::pin(dispatch_peer_candidate(
+                &mut state, candidate, has_next, guard,
+            ))
         } else {
-            dispatch_provider_candidate(&mut state, candidate, has_next, guard).await
+            Box::pin(dispatch_provider_candidate(
+                &mut state, candidate, has_next, guard,
+            ))
         };
+        let step = step_fut.await;
         match step {
             CandidateStep::Next => continue,
             CandidateStep::Stop => break,

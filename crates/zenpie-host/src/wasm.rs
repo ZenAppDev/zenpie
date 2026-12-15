@@ -661,33 +661,30 @@ impl WasmPlugin {
         tokio::spawn(async move {
             let mut early = Some(tx);
             let result = inst.call(&export, &args, opts, &mut early).await;
-            let failed = result.as_ref().err().cloned();
             {
                 let mut table = lock(&task_bodies);
-                match &failed {
+                match &result {
                     // 提前返回之后陷阱：以 body-finish(err) 语义结束全部管道（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
-                    Some(e) => {
+                    Err(e) => {
                         let err = e.clone().into_plugin_error();
-                        for w in table.writer_handles() {
-                            table.finish(w, Some(err.clone()));
-                        }
+                        table.finish_all_writers(&err);
                     }
-                    None => table.close_writers(),
+                    Ok(_) => table.close_writers(),
                 }
             }
             let data = inst.store.data_mut();
             data.scope = None;
             data.inbox = None;
             data.pending = None;
-            match &failed {
-                Some(CallError::Cancelled) => {
+            match &result {
+                Err(CallError::Cancelled) => {
                     // 调用方主动取消：半途实例已不可安全复用，直接丢弃释放许可，但不计入插件陷阱统计。
                 }
-                Some(_) => {
+                Err(_) => {
                     this.stats.traps.fetch_add(1, Ordering::Relaxed);
                     // 陷阱的实例直接丢弃（03-plugin-abi.md 的「加载器的七个阶段」一节）。
                 }
-                None => {
+                Ok(_) => {
                     this.release(inst);
                 }
             }
@@ -832,9 +829,12 @@ async fn invoke_provider_call_over_bus(
     let mut value =
         unwrap_result(out.value.take().unwrap_or(Value::Null)).map_err(BusError::Plugin)?;
     if let Some(map) = value.as_object_mut()
-        && let Some(handle) = map.get("body").and_then(Value::as_u64)
+        && let Some(handle) = map
+            .get("body")
+            .and_then(Value::as_u64)
+            .and_then(|h| u32::try_from(h).ok())
     {
-        if let Some(mut body) = out.take_body(handle as u32) {
+        if let Some(mut body) = out.take_body(handle) {
             let mut raw = Vec::new();
             while let Some(chunk) = body.next_chunk().await {
                 let chunk = chunk.map_err(BusError::Plugin)?;

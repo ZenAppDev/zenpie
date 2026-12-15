@@ -1,22 +1,118 @@
 //! `zenpie-decl 1.1` 只读 `DeclNode`（键值对、表格、进度条、图表、链接）渲染层（CPUI 即时模式）。
 
-use cpui::Ui;
+use cpui::{Sizing, Ui};
 use zenpie_decl::DeclNode;
 
 use super::inspector::PluginInspectorState;
-use super::search::record_debug_bounds;
+use super::search::{record_debug_bounds, record_debug_bounds_lazy};
 use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{c, hairline_h, label, mask_account, mono_text, tonal_section, weight};
 
 /// 只读 `DeclNode::Table` 最大直接展示行数，超出部分在底部汇总提示。
 pub(super) const DECL_TABLE_ROW_LIMIT: usize = 40;
-/// 只读表格首列固定宽度，其余列平分剩余宽度并自动多行折行。
-const DECL_TABLE_FIRST_COL_W: f32 = 104.0;
-/// 只读键值对左列固定宽度。
-const DECL_KV_LABEL_COL_W: f32 = 116.0;
+/// 只读表格相邻列之间的右内边距间距（逻辑像素）。
+const DECL_TABLE_COL_GAP: f32 = 10.0;
+/// 只读键值对左列占比（与 `520px` 抽屉内 ~`116px` 视觉宽度一致，且严格约束右列绝不溢出）。
+const DECL_KV_LABEL_FRAC: f32 = 0.27;
+/// 只读键值对右列占比。
+const DECL_KV_VALUE_FRAC: f32 = 1.0 - DECL_KV_LABEL_FRAC;
+/// 只读键值对两列之间的右内边距间距。
+const DECL_KV_COL_GAP: f32 = 12.0;
 
-/// 只读 `DeclNode::KeyValue` 行：严格约束在 `520px` 抽屉宽度内自动多行折行，绝不横向溢出。
+fn cell_visual_units(text: &str) -> f32 {
+    let mut units = 0.0_f32;
+    for ch in text.trim().chars() {
+        units += if ch.is_ascii() { 1.0 } else { 1.8 };
+    }
+    units
+}
+
+/// 根据表头与可见行内容计算各列的稳定百分比宽度（总和恒为 `1.0`）。
+///
+/// 使用 `Sizing::Percent` 而非 `w_fill()`（`Sizing::Grow`）确保超长无空格字符串
+/// （如长邮箱/路径/哈希）不会撑大 `min_content` 挤出右侧列，同时保持表头与全部数据行严格垂直对齐。
+pub(super) fn compute_table_column_fractions(columns: &[String], rows: &[Vec<String>]) -> Vec<f32> {
+    let visible_rows = &rows[..rows.len().min(DECL_TABLE_ROW_LIMIT)];
+    let col_count = columns
+        .len()
+        .max(visible_rows.iter().map(Vec::len).max().unwrap_or(0));
+    if col_count == 0 {
+        return Vec::new();
+    }
+    if col_count == 1 {
+        return vec![1.0];
+    }
+
+    let mut weights = Vec::with_capacity(col_count);
+    let mut cell_units = Vec::with_capacity(visible_rows.len());
+    for ix in 0..col_count {
+        let header_u = columns
+            .get(ix)
+            .map_or(0.0, |s| cell_visual_units(s))
+            .min(28.0);
+        cell_units.clear();
+        for row in visible_rows {
+            if let Some(cell) = row.get(ix) {
+                let u = cell_visual_units(cell);
+                if u > 0.0 {
+                    cell_units.push(u.min(72.0));
+                }
+            }
+        }
+        let body_u = if cell_units.is_empty() {
+            header_u
+        } else {
+            cell_units.sort_by(f32::total_cmp);
+            let p75_idx = (cell_units.len() * 3 / 4).min(cell_units.len() - 1);
+            let p75 = cell_units[p75_idx];
+            let max_u = *cell_units.last().unwrap_or(&p75);
+            (p75 * 0.65 + max_u * 0.35).min(64.0)
+        };
+        let eff = header_u.max(body_u).max(5.0);
+        weights.push(eff.powf(0.65));
+    }
+
+    let total: f32 = weights.iter().sum::<f32>().max(f32::EPSILON);
+    let mut fracs: Vec<f32> = weights.into_iter().map(|w| w / total).collect();
+
+    // Clamp every column to a readable floor so short columns (e.g. "类别", "次数") never collapse,
+    // redistributing the delta proportionally across wider columns.
+    let min_frac = (0.13_f32).min(0.85 / col_count as f32);
+    for _ in 0..4 {
+        let mut deficit = 0.0_f32;
+        let mut slack_sum = 0.0_f32;
+        for f in &mut fracs {
+            if *f < min_frac {
+                deficit += min_frac - *f;
+                *f = min_frac;
+            } else {
+                slack_sum += *f - min_frac;
+            }
+        }
+        if deficit <= 1e-5 || slack_sum <= 1e-5 {
+            break;
+        }
+        for f in &mut fracs {
+            if *f > min_frac {
+                let take = deficit * ((*f - min_frac) / slack_sum);
+                *f = (*f - take).max(min_frac);
+            }
+        }
+    }
+
+    let sum: f32 = fracs.iter().sum::<f32>().max(f32::EPSILON);
+    for f in &mut fracs {
+        *f /= sum;
+    }
+    if let Some((last, head)) = fracs.split_last_mut() {
+        let head_sum: f32 = head.iter().sum();
+        *last = (1.0 - head_sum).max(0.0);
+    }
+    fracs
+}
+
+/// 只读 `DeclNode::KeyValue` 行：严格约束在 `520px` 抽屉宽度内自动多行折行（含超长无空格串），绝不横向溢出。
 pub(super) fn render_decl_key_value_row(
     shell: &ShellView,
     ui: &mut Ui<'_>,
@@ -28,17 +124,17 @@ pub(super) fn render_decl_key_value_row(
         .row()
         .w_fill()
         .items_start()
-        .gap(12.0)
         .children_with_response(|ui| {
             ui.column()
-                .w(DECL_KV_LABEL_COL_W)
+                .w(Sizing::Percent(DECL_KV_LABEL_FRAC))
                 .min_w(0.0)
+                .pr(DECL_KV_COL_GAP)
                 .children(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, key_label).w_fill();
                 });
             let (_, val_resp) = ui
                 .column()
-                .w_fill()
+                .w(Sizing::Percent(DECL_KV_VALUE_FRAC))
                 .min_w(0.0)
                 .children_with_response(|ui| {
                     label(ui, type_scale::BODY, p.text_primary, value)
@@ -155,36 +251,45 @@ impl PluginInspectorState {
                 render_decl_key_value_row(shell, ui, p, k, &masked);
             }
             DeclNode::Table { columns, rows } => {
+                let col_fracs = compute_table_column_fractions(columns, rows);
+                let col_count = col_fracs.len();
                 ui.column()
                     .w_fill()
                     .rounded(8.0)
                     .bg(c(p.surface_container_high))
                     .children(|ui| {
-                        ui.row()
+                        let (_, hdr_resp) = ui
+                            .row()
                             .w_fill()
                             .px(10.0)
                             .py(7.0)
-                            .gap(10.0)
                             .items_start()
-                            .children(|ui| {
-                                for (ix, col) in columns.iter().enumerate() {
-                                    if ix == 0 {
-                                        ui.column().w(DECL_TABLE_FIRST_COL_W).min_w(0.0).children(
-                                            |ui| {
-                                                label(ui, type_scale::SUB, p.text_secondary, col)
-                                                    .font_weight(weight(600))
-                                                    .w_fill();
-                                            },
-                                        );
+                            .children_with_response(|ui| {
+                                for (ix, &frac) in col_fracs.iter().enumerate() {
+                                    let col_title = columns.get(ix).map_or("", String::as_str);
+                                    let pad_r = if ix + 1 < col_count {
+                                        DECL_TABLE_COL_GAP
                                     } else {
-                                        ui.column().w_fill().min_w(0.0).children(|ui| {
-                                            label(ui, type_scale::SUB, p.text_secondary, col)
+                                        0.0
+                                    };
+                                    let (_, cell_resp) = ui
+                                        .column()
+                                        .w(Sizing::Percent(frac))
+                                        .min_w(0.0)
+                                        .pr(pad_r)
+                                        .children_with_response(|ui| {
+                                            label(ui, type_scale::SUB, p.text_secondary, col_title)
                                                 .font_weight(weight(600))
                                                 .w_fill();
                                         });
-                                    }
+                                    record_debug_bounds_lazy(
+                                        shell,
+                                        || format!("inspector-table-hdr-c-{ix}"),
+                                        cell_resp.rect(),
+                                    );
                                 }
                             });
+                        record_debug_bounds(shell, "inspector-table-hdr", hdr_resp.rect());
                         hairline_h(ui, p);
 
                         for (r_idx, row) in rows.iter().take(DECL_TABLE_ROW_LIMIT).enumerate() {
@@ -196,26 +301,21 @@ impl PluginInspectorState {
                                     .w_fill()
                                     .px(10.0)
                                     .py(6.0)
-                                    .gap(10.0)
                                     .items_start()
                                     .children_with_response(|ui| {
-                                        for (ix, value) in row.iter().enumerate() {
-                                            if ix == 0 {
-                                                ui.column()
-                                                    .w(DECL_TABLE_FIRST_COL_W)
-                                                    .min_w(0.0)
-                                                    .children(|ui| {
-                                                        label(
-                                                            ui,
-                                                            type_scale::SUB,
-                                                            p.text_primary,
-                                                            value,
-                                                        )
-                                                        .w_fill()
-                                                        .selectable();
-                                                    });
+                                        for (ix, &frac) in col_fracs.iter().enumerate() {
+                                            let value = row.get(ix).map_or("", String::as_str);
+                                            let pad_r = if ix + 1 < col_count {
+                                                DECL_TABLE_COL_GAP
                                             } else {
-                                                ui.column().w_fill().min_w(0.0).children(|ui| {
+                                                0.0
+                                            };
+                                            let (_, cell_resp) = ui
+                                                .column()
+                                                .w(Sizing::Percent(frac))
+                                                .min_w(0.0)
+                                                .pr(pad_r)
+                                                .children_with_response(|ui| {
                                                     label(
                                                         ui,
                                                         type_scale::SUB,
@@ -225,13 +325,17 @@ impl PluginInspectorState {
                                                     .w_fill()
                                                     .selectable();
                                                 });
-                                            }
+                                            record_debug_bounds_lazy(
+                                                shell,
+                                                || format!("inspector-table-r{r_idx}-c{ix}"),
+                                                cell_resp.rect(),
+                                            );
                                         }
                                     })
                             });
-                            record_debug_bounds(
+                            record_debug_bounds_lazy(
                                 shell,
-                                format!("inspector-table-row-{r_idx}"),
+                                || format!("inspector-table-row-{r_idx}"),
                                 row_resp.rect(),
                             );
                         }
@@ -271,15 +375,22 @@ impl PluginInspectorState {
                     p.accent
                 };
                 ui.column().w_fill().gap(5.0).children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(8.0)
-                        .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, m_label).w_fill();
-                            label(ui, type_scale::SUB, p.text_primary, format!("{pct}%"));
-                        });
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column()
+                            .w(Sizing::Percent(0.84))
+                            .min_w(0.0)
+                            .pr(8.0)
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, m_label).w_fill();
+                            });
+                        ui.column()
+                            .w(Sizing::Percent(0.16))
+                            .min_w(0.0)
+                            .items_end()
+                            .children(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, format!("{pct}%"));
+                            });
+                    });
                     ui.row()
                         .w(220.0)
                         .h(7.0)
@@ -368,19 +479,36 @@ mod tests {
     use zenpie_decl::DeclNode;
 
     use super::{
-        DECL_KV_LABEL_COL_W, DECL_TABLE_FIRST_COL_W, DECL_TABLE_ROW_LIMIT, PluginInspectorState,
+        DECL_KV_LABEL_FRAC, DECL_KV_VALUE_FRAC, DECL_TABLE_ROW_LIMIT, PluginInspectorState,
+        compute_table_column_fractions,
     };
     use crate::plugins::{InstalledPluginRow, PluginHost};
     use crate::shell::PageId;
-    use crate::tokens::{LIGHT, MAX_TEXT_SCALE, ThemeMode};
+    use crate::tokens::{DARK, LIGHT, MAX_TEXT_SCALE, ThemeMode};
     use crate::ui::ShellView;
     use crate::ui::theme_sync::apply_theme_to_ui;
 
     #[core::prelude::v1::test]
     fn decl_table_and_kv_layout_constants_match_spec() {
         assert_eq!(DECL_TABLE_ROW_LIMIT, 40);
-        assert_eq!(DECL_TABLE_FIRST_COL_W, 104.0);
-        assert_eq!(DECL_KV_LABEL_COL_W, 116.0);
+        assert!((DECL_KV_LABEL_FRAC + DECL_KV_VALUE_FRAC - 1.0).abs() < 1e-6);
+        let fracs = compute_table_column_fractions(
+            &[
+                "类别".into(),
+                "原始内容 → 脱敏替换值".into(),
+                "次数".into(),
+                "最近时间".into(),
+            ],
+            &[vec![
+                "邮箱".into(),
+                "22653841+MCapricorns@users.noreply.github.com → {{EMAIL_s7t613xo}}".into(),
+                "56".into(),
+                "2026-12-15 00:55:35 UTC".into(),
+            ]],
+        );
+        assert_eq!(fracs.len(), 4);
+        assert!((fracs.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(fracs[1] > fracs[0] && fracs[1] > fracs[2] && fracs[1] > fracs[3]);
     }
 
     struct DeclNodeScaleHarness {
@@ -512,6 +640,196 @@ mod tests {
             "Multi-line replacement pair must wrap vertically without 2-line clamp truncation (short_h={}, long_h={})",
             short_rect.h,
             long_rect.h
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn decl_table_unbroken_long_token_never_overflows_or_misaligns_columns() {
+        let (tx, _rx) = unbounded_channel();
+        let row = InstalledPluginRow {
+            id: "middleware-redact".into(),
+            name: "隐私脱敏".into(),
+            version: "0.0.7".into(),
+            kind: "wasm".into(),
+            host: PluginHost::Gateway,
+            slots: vec!["middleware".into()],
+            enabled: true,
+            active: true,
+            can_rollback: false,
+            pinned: false,
+            state_label: "运行中".into(),
+            source: "official".into(),
+            update: None,
+            pending_reasons: Vec::new(),
+            sha256: None,
+            capabilities: serde_json::Value::Null,
+        };
+        let shell = ShellView::new(PageId::Plugins, ThemeMode::Dark, false);
+        super::super::search::clear_debug_bounds(&shell);
+
+        let redact_section = DeclNode::Section {
+            title: "最近脱敏替换明细".into(),
+            children: vec![DeclNode::Table {
+                columns: vec![
+                    "类别".into(),
+                    "原始内容 → 脱敏替换值".into(),
+                    "次数".into(),
+                    "最近时间".into(),
+                ],
+                rows: vec![
+                    vec![
+                        "用户名".into(),
+                        r"C:\Users\szw → C:\Users\xltjyi".into(),
+                        "47317".into(),
+                        "2026-12-15 00:55:35 UTC".into(),
+                    ],
+                    vec![
+                        "IP".into(),
+                        "14.44.17.14 → {{IP_0wu987rz}}".into(),
+                        "197".into(),
+                        "2026-12-15 00:55:35 UTC".into(),
+                    ],
+                    vec![
+                        "邮箱".into(),
+                        "thisbelove@me.com → {{EMAIL_gwz9fx7p}}".into(),
+                        "6653".into(),
+                        "2026-12-15 00:55:35 UTC".into(),
+                    ],
+                    vec![
+                        "邮箱".into(),
+                        "22653841+MCapricorns@users.noreply.github.com → {{EMAIL_s7t613xo}}".into(),
+                        "56".into(),
+                        "2026-12-15 00:55:35 UTC".into(),
+                    ],
+                    vec![
+                        "密钥".into(),
+                        "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ → {{SECRET_99x8a}}".into(),
+                        "12".into(),
+                        "2026-12-15 00:55:35 UTC".into(),
+                    ],
+                ],
+            }],
+        };
+
+        struct TableHarness {
+            shell: ShellView,
+            inspector: PluginInspectorState,
+            node: DeclNode,
+            container_rect: Option<Rect>,
+        }
+
+        impl App for TableHarness {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                apply_theme_to_ui(
+                    ui,
+                    self.shell.theme_preset,
+                    self.shell.appearance_mode,
+                    self.shell.accent,
+                    1.0,
+                    true,
+                );
+                let p = DARK;
+                ui.column()
+                    .fill()
+                    .bg(crate::ui::components::c(p.canvas))
+                    .p(20.0)
+                    .children(|ui| {
+                        // 520px inspector drawer minus 20px padding each side = 480px.
+                        let (_, resp) = ui.column().w(480.0).children_with_response(|ui| {
+                            let _ = self.inspector.render_decl_node(&self.shell, ui, &self.node);
+                        });
+                        self.container_rect = Some(resp.rect());
+                    });
+            }
+        }
+
+        let mut harness = TableHarness {
+            shell,
+            inspector: PluginInspectorState::new(DARK, false, tx, row, "隐私脱敏详情".into()),
+            node: redact_section,
+            container_rect: None,
+        };
+
+        let fonts = crate::ui::build_font_set(None, None);
+        let mut off = Offscreen::with_fonts(520.0, 560.0, 2.0, &fonts).expect("offscreen");
+        let mut ctx = Context::new(Theme::dark());
+        ctx.set_locale(cpui::Locale::zh_cn());
+        ctx.frame(&mut off, &mut harness);
+        ctx.frame(&mut off, &mut harness);
+
+        if let Some(dump_dir) = std::env::var_os("ZENPIE_DUMP_DECL_TABLE_DIR") {
+            let snap = off.snapshot();
+            let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+            for &px in &snap.pixels {
+                rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 0xFF]);
+            }
+            let bmp = cpui::Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
+            let png = cpui::ClipboardImage::from_bitmap(&bmp)
+                .expect("png encode")
+                .into_png();
+            let out_dir = std::path::PathBuf::from(dump_dir);
+            std::fs::create_dir_all(&out_dir).expect("create dump dir");
+            std::fs::write(out_dir.join("decl_table_fixed.png"), png).expect("write png");
+        }
+
+        let container = harness.container_rect.expect("container rect");
+        let bounds = super::super::search::read_plugins_ui(
+            &harness.shell,
+            std::collections::BTreeMap::new(),
+            |st| st.debug_bounds.clone(),
+        );
+        let hdr = *bounds.get("inspector-table-hdr").expect("header rect");
+        assert!(
+            hdr.h > 10.0,
+            "table header must have positive rendered height: hdr={hdr:?}"
+        );
+        assert!(
+            hdr.right() <= container.right() + 0.5,
+            "table header must stay within container: hdr={hdr:?}, container={container:?}"
+        );
+
+        let hdr_cols: Vec<Rect> = (0..4)
+            .map(|c_idx| {
+                *bounds
+                    .get(&format!("inspector-table-hdr-c-{c_idx}"))
+                    .expect("header col rect")
+            })
+            .collect();
+
+        for r_idx in 0..5 {
+            let row_rect = *bounds
+                .get(&format!("inspector-table-row-{r_idx}"))
+                .expect("row rect");
+            assert!(
+                row_rect.h > 10.0,
+                "row {r_idx} must have positive rendered height: row={row_rect:?}"
+            );
+            assert!(
+                row_rect.right() <= container.right() + 0.5,
+                "row {r_idx} overflowed container: row={row_rect:?}, container={container:?}"
+            );
+            for (c_idx, hdr_col) in hdr_cols.iter().enumerate() {
+                let cell = *bounds
+                    .get(&format!("inspector-table-r{r_idx}-c{c_idx}"))
+                    .expect("cell rect");
+                assert!(
+                    cell.h > 10.0,
+                    "row {r_idx} col {c_idx} must have positive height: cell={cell:?}"
+                );
+                assert!(
+                    cell.right() <= row_rect.right() + 0.5,
+                    "row {r_idx} col {c_idx} overflowed row: cell={cell:?}, row={row_rect:?}"
+                );
+                assert!(
+                    (cell.x - hdr_col.x).abs() <= 0.5 && (cell.w - hdr_col.w).abs() <= 0.5,
+                    "row {r_idx} col {c_idx} misaligned with header: cell={cell:?}, hdr={hdr_col:?}"
+                );
+            }
+        }
+        let email_row = *bounds.get("inspector-table-row-3").expect("email row");
+        assert!(
+            email_row.h > hdr.h + 12.0,
+            "long unbroken GitHub noreply email must wrap onto multiple lines inside col 2: email_row={email_row:?}, hdr={hdr:?}"
         );
     }
 }

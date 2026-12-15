@@ -18,6 +18,83 @@ use crate::gateway::pipeline::PipelineResponse;
 use crate::gateway::protocol::TelemetrySpec;
 use crate::gateway::trace::{InFlightGuard, apply_telemetry_to_trace};
 
+/// 无协议插件时的通用流式阶段判定（覆盖 OpenAI Chat / Responses / Anthropic / Gemini 常见增量事件）。
+pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option<String>)> {
+    let has_str = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+    let openai_tool = val
+        .pointer("/choices/0/delta/tool_calls")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty());
+    let is_tool = openai_tool.is_some()
+        || val
+            .pointer("/choices/0/delta/function_call")
+            .is_some_and(|v| !v.is_null())
+        || matches!(
+            ev_type,
+            "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta"
+        )
+        || (ev_type == "response.output_item.added"
+            && matches!(
+                val.pointer("/item/type").and_then(Value::as_str),
+                Some("function_call" | "custom_tool_call" | "web_search_call")
+            ))
+        || (ev_type == "content_block_start"
+            && val.pointer("/content_block/type").and_then(Value::as_str) == Some("tool_use"))
+        || (ev_type == "content_block_delta"
+            && val.pointer("/delta/type").and_then(Value::as_str) == Some("input_json_delta"))
+        || val
+            .pointer("/candidates/0/content/parts/0/functionCall")
+            .is_some_and(|v| !v.is_null());
+    if is_tool {
+        let tool_name = openai_tool
+            .and_then(|arr| arr.last())
+            .and_then(|tc| tc.pointer("/function/name"))
+            .and_then(Value::as_str)
+            .or_else(|| val.pointer("/content_block/name").and_then(Value::as_str))
+            .or_else(|| val.pointer("/item/name").and_then(Value::as_str))
+            .or_else(|| {
+                val.pointer("/candidates/0/content/parts/0/functionCall/name")
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        return Some((RequestPhase::ToolCalling, tool_name));
+    }
+    let is_thinking = has_str(val.pointer("/choices/0/delta/reasoning_content"))
+        || has_str(val.pointer("/choices/0/delta/reasoning"))
+        || (matches!(
+            ev_type,
+            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta"
+        ) && has_str(val.get("delta")))
+        || (ev_type == "response.output_item.added"
+            && val.pointer("/item/type").and_then(Value::as_str) == Some("reasoning"))
+        || (ev_type == "content_block_start"
+            && val.pointer("/content_block/type").and_then(Value::as_str) == Some("thinking"))
+        || (ev_type == "content_block_delta" && has_str(val.pointer("/delta/thinking")))
+        || (val
+            .pointer("/candidates/0/content/parts/0/thought")
+            .and_then(Value::as_bool)
+            == Some(true)
+            && has_str(val.pointer("/candidates/0/content/parts/0/text")));
+    if is_thinking {
+        return Some((RequestPhase::Thinking, None));
+    }
+    let is_answering = has_str(val.pointer("/choices/0/delta/content"))
+        || (matches!(
+            ev_type,
+            "response.output_text.delta" | "response.refusal.delta"
+        ) && has_str(val.get("delta")))
+        || (ev_type == "content_block_delta" && has_str(val.pointer("/delta/text")))
+        || (val
+            .pointer("/candidates/0/content/parts/0/thought")
+            .and_then(Value::as_bool)
+            != Some(true)
+            && has_str(val.pointer("/candidates/0/content/parts/0/text")));
+    is_answering.then_some((RequestPhase::Answering, None))
+}
+
 /// 组装推向观察者管线（`request.completed` / `request.failed`）的完整事件载荷。
 pub(in crate::gateway::inference) fn build_inference_observer_event(
     trace: &RequestTrace,
@@ -74,7 +151,12 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
         "middleware_trace": middleware_trace,
     });
     if !ok && let Value::Object(ref mut m) = ev {
-        m.insert("error_code".into(), Value::String(format!("http_{status}")));
+        let code = if status == 499 {
+            "client_canceled".to_string()
+        } else {
+            format!("http_{status}")
+        };
+        m.insert("error_code".into(), Value::String(code));
         m.insert("stage".into(), Value::String(dmeta.target_type.to_string()));
     }
     ev
@@ -308,6 +390,68 @@ pub(in crate::gateway::inference) fn wrap_telemetry_body(
     )
 }
 
+fn finalize_telemetry_completion(
+    s: &Arc<Shared>,
+    status: u16,
+    stream_err: bool,
+    client_dropped: bool,
+    tracker: StreamTelemetryTracker,
+    completion: StreamCompletionContext,
+    #[cfg(test)] test_event_tx: Option<tokio::sync::oneshot::Sender<(&'static str, Value)>>,
+) {
+    let StreamCompletionContext {
+        guard,
+        mut trace,
+        dmeta,
+        middleware_trace,
+        extra_secrets,
+        inbound_protocol,
+        ..
+    } = completion;
+    let final_tel = tracker.finish();
+    apply_telemetry_to_trace(&mut trace, final_tel);
+    if let Some(upstream_model) = dmeta
+        .upstream_served_model
+        .as_ref()
+        .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        .filter(|m| !m.trim().is_empty())
+    {
+        trace.served_model = Some(upstream_model);
+    }
+    let stream_ok = !stream_err && !client_dropped;
+    let final_status = if stream_err {
+        502
+    } else if client_dropped {
+        if trace.error_summary.is_none() {
+            trace.error_summary = Some("客户端已取消请求".to_string());
+        }
+        499
+    } else {
+        status
+    };
+    trace.status = final_status;
+    guard.complete(stream_ok, final_status, trace.total_ms, s.now_ms());
+    let ev_type = if stream_ok {
+        "request.completed"
+    } else {
+        "request.failed"
+    };
+    let ev = build_inference_observer_event(
+        &trace,
+        &dmeta,
+        &inbound_protocol,
+        &middleware_trace,
+        final_status,
+        stream_ok,
+    );
+    #[cfg(test)]
+    if let Some(ev_tx) = test_event_tx {
+        let _ = ev_tx.send((ev_type, ev.clone()));
+    }
+    let secret_refs: Vec<&str> = extra_secrets.iter().map(String::as_str).collect();
+    s.pipeline.emit_event(s, ev_type, ev, &secret_refs);
+}
+
 fn wrap_telemetry_body_inner(
     s: Arc<Shared>,
     protocol: InboundProtocol,
@@ -318,24 +462,46 @@ fn wrap_telemetry_body_inner(
     #[cfg(test)] test_event_tx: Option<tokio::sync::oneshot::Sender<(&'static str, Value)>>,
 ) -> PipelineResponse {
     let status = resp.status.as_u16();
-    let mut inner_body = std::mem::replace(&mut resp.body, Body::empty());
+    let inner_body = std::mem::replace(&mut resp.body, Body::empty());
     let inner_hold = std::mem::take(&mut resp.hold);
+    // 已完整缓冲在内存中的响应（典型非流式推理 JSON）：同步提取遥测并立即收尾，零任务零通道开销。
+    if let Body::Bytes(chunks) = inner_body {
+        let mut tracker = StreamTelemetryTracker::with_spec(
+            protocol,
+            telemetry_spec,
+            completion.hint_sse,
+            req_t0,
+        )
+        .with_expect_stream(completion.expect_stream);
+        for chunk in &chunks {
+            tracker.feed(chunk);
+        }
+        drop(inner_hold);
+        finalize_telemetry_completion(
+            &s,
+            status,
+            false,
+            false,
+            tracker,
+            completion,
+            #[cfg(test)]
+            test_event_tx,
+        );
+        resp.body = Body::Bytes(chunks);
+        return resp;
+    }
+
+    let mut inner_body = inner_body;
     let (tx, observed_body) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
     tokio::spawn(async move {
         let _hold = inner_hold;
-        let StreamCompletionContext {
-            guard,
-            mut trace,
-            dmeta,
-            middleware_trace,
-            extra_secrets,
-            inbound_protocol,
-            hint_sse,
-            expect_stream,
-        } = completion;
-        let mut tracker =
-            StreamTelemetryTracker::with_spec(protocol, telemetry_spec, hint_sse, req_t0)
-                .with_expect_stream(expect_stream);
+        let mut tracker = StreamTelemetryTracker::with_spec(
+            protocol,
+            telemetry_spec,
+            completion.hint_sse,
+            req_t0,
+        )
+        .with_expect_stream(completion.expect_stream);
         let mut stream_err = false;
         let mut client_dropped = false;
         loop {
@@ -355,7 +521,7 @@ fn wrap_telemetry_body_inner(
                     let newly_got_ttft = tracker.feed(&chunk);
                     let send_ok = tx.send(Ok(chunk)).await.is_ok();
                     if let Some(phase) = tracker.current_phase {
-                        guard.update_phase(
+                        completion.guard.update_phase(
                             phase,
                             tracker.active_tool.as_deref(),
                             tracker.ttft_ms,
@@ -363,7 +529,7 @@ fn wrap_telemetry_body_inner(
                             s.now_ms(),
                         );
                     } else if newly_got_ttft {
-                        guard.update_phase(
+                        completion.guard.update_phase(
                             RequestPhase::Answering,
                             None,
                             tracker.ttft_ms,
@@ -386,45 +552,16 @@ fn wrap_telemetry_body_inner(
         // 客户端取消或流结束后立即释放上游响应体与插件句柄，再收尾在途与观察者事件。
         drop(inner_body);
         drop(_hold);
-        let final_tel = tracker.finish();
-        apply_telemetry_to_trace(&mut trace, final_tel);
-        if let Some(upstream_model) = dmeta
-            .upstream_served_model
-            .as_ref()
-            .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).clone())
-            .filter(|m| !m.trim().is_empty())
-        {
-            trace.served_model = Some(upstream_model);
-        }
-        let stream_ok = !stream_err && !client_dropped;
-        let final_status = if stream_err {
-            502
-        } else if client_dropped {
-            499
-        } else {
-            status
-        };
-        trace.status = final_status;
-        guard.complete(stream_ok, final_status, trace.total_ms, s.now_ms());
-        let ev_type = if stream_ok {
-            "request.completed"
-        } else {
-            "request.failed"
-        };
-        let ev = build_inference_observer_event(
-            &trace,
-            &dmeta,
-            &inbound_protocol,
-            &middleware_trace,
-            final_status,
-            stream_ok,
+        finalize_telemetry_completion(
+            &s,
+            status,
+            stream_err,
+            client_dropped,
+            tracker,
+            completion,
+            #[cfg(test)]
+            test_event_tx,
         );
-        #[cfg(test)]
-        if let Some(ev_tx) = test_event_tx {
-            let _ = ev_tx.send((ev_type, ev.clone()));
-        }
-        let secret_refs: Vec<&str> = extra_secrets.iter().map(String::as_str).collect();
-        s.pipeline.emit_event(&s, ev_type, ev, &secret_refs);
     });
     resp.body = observed_body;
     resp
@@ -556,7 +693,7 @@ mod tests {
         let done_slot = Arc::new(Mutex::new(Some(done_tx)));
         let sink_slot = Arc::clone(&done_slot);
         shared.inflight.set_emit_sink(Arc::new(move |ev| {
-            if ev["phase"] == "failed"
+            if ev["phase"] == "cancelled"
                 && let Some(tx) = sink_slot
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

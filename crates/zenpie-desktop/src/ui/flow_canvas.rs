@@ -232,11 +232,11 @@ fn lane_y_positions(count: usize, height: f32, pill_h: f32) -> Vec<f32> {
 impl FlowLayout {
     /// Compute balanced symmetric 3-column coordinates adapting smoothly from narrow (`460px`)
     /// to ultrawide (`1560px`) desktop viewports.
-    pub(crate) fn compute(
+    pub(crate) fn compute<S: AsRef<str>>(
         width: f32,
         height: f32,
-        agent_keys: &[String],
-        provider_keys: &[String],
+        agent_keys: &[S],
+        provider_keys: &[S],
     ) -> Self {
         let w = width.max(360.0);
         let h = height.max(180.0);
@@ -272,7 +272,7 @@ impl FlowLayout {
             let top = cy - agent_pill_h * 0.5;
             let bottom = cy + agent_pill_h * 0.5;
             agents.push(NodePosition {
-                key: key.clone(),
+                key: key.as_ref().to_owned(),
                 port: Vec2::new(right, cy),
                 pill_bounds: (left, top, right, bottom),
             });
@@ -293,7 +293,7 @@ impl FlowLayout {
             let top = cy - provider_pill_h * 0.5;
             let bottom = cy + provider_pill_h * 0.5;
             providers.push(NodePosition {
-                key: key.clone(),
+                key: key.as_ref().to_owned(),
                 port: Vec2::new(left, cy),
                 pill_bounds: (left, top, right, bottom),
             });

@@ -719,7 +719,7 @@ pub fn read_log_tail(logs_dir: &Path, path: &Path, max_lines: usize) -> io::Resu
     let text = String::from_utf8_lossy(&raw);
     let body = if truncated {
         text.split_once('\n')
-            .map_or(text.as_ref(), |(_, rest)| rest)
+            .map_or_else(|| text.as_ref(), |(_, rest)| rest)
     } else {
         text.as_ref()
     };

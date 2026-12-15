@@ -573,7 +573,7 @@ impl TrayPopoverView {
                 c_alpha(0x8B5CF6, if p.is_dark() { 0.24 } else { 0.14 }),
                 c(if p.is_dark() { 0xC4B5FD } else { 0x6D28D9 }),
             ),
-            RequestPhase::ToolCalling => (
+            RequestPhase::ToolCalling | RequestPhase::Cancelled => (
                 p.warn,
                 c_alpha(p.warn, if p.is_dark() { 0.22 } else { 0.14 }),
                 c(p.warn),
@@ -644,7 +644,14 @@ impl TrayPopoverView {
         fill_height: bool,
     ) -> (bool, Rect) {
         let hover_bg = state_layer_hover(p, false);
-        let dot_color = if req.is_error { p.error } else { p.ok };
+        let is_cancelled = req.status == 499 && !req.is_error;
+        let dot_color = if is_cancelled {
+            p.warn
+        } else if req.is_error {
+            p.error
+        } else {
+            p.ok
+        };
         let tool_badge_bg = c_alpha(p.primary_container, if p.is_dark() { 0.72 } else { 0.86 });
         let sub_text = match &req.tokens_label {
             Some(tok) => format!("{} · {tok}", req.agent_label),
@@ -670,7 +677,9 @@ impl TrayPopoverView {
                                 .text_size(12.5)
                                 .font_weight(weight(500))
                                 .line_height(15.0)
-                                .text_color(c(if req.is_error {
+                                .text_color(c(if is_cancelled {
+                                    p.warn
+                                } else if req.is_error {
                                     p.error
                                 } else {
                                     p.text_primary
@@ -702,12 +711,19 @@ impl TrayPopoverView {
                 });
 
                 ui.column().items_end().gap(1.0).children(|ui| {
-                    ui.text(&req.latency_label)
+                    let right_label = if is_cancelled {
+                        "已取消"
+                    } else {
+                        req.latency_label.as_str()
+                    };
+                    ui.text(right_label)
                         .text_size(12.0)
                         .font_weight(weight(500))
                         .line_height(15.0)
                         .tabular_nums(true)
-                        .text_color(c(if req.is_error {
+                        .text_color(c(if is_cancelled {
+                            p.warn
+                        } else if req.is_error {
                             p.error
                         } else {
                             p.text_primary

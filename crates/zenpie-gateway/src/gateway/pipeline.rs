@@ -13,12 +13,12 @@ pub(crate) mod usage_plugin;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::{Body as AxumBody, Bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use base64::Engine as _;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -218,17 +218,36 @@ pub(crate) fn redact_observer_text(
     extra_secrets: &[&str],
     text: &str,
 ) -> String {
-    let mut out = keypools.redact(text);
-    for secret in extra_secrets {
-        if secret.len() >= 4 && out.contains(*secret) {
-            out = out.replace(*secret, "••••");
-        }
-    }
-    let out = redact_static_secrets(&out);
-    redact_inline_url_credentials(&out)
+    redact_observer_cow(keypools, extra_secrets, text).into_owned()
 }
 
-/// 递归就地脱敏 JSON `Value` 中的所有字符串叶子（避免整棵树 `to_string` -> `from_str` 往返解析）。
+fn redact_observer_cow<'a>(
+    keypools: &HostKeyPools,
+    extra_secrets: &[&str],
+    text: &'a str,
+) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let kp_redacted = keypools.redact(text);
+    let mut cur: Cow<'a, str> = if kp_redacted == text {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(kp_redacted)
+    };
+    for secret in extra_secrets {
+        if secret.len() >= 4 && cur.contains(*secret) {
+            cur = Cow::Owned(cur.replace(*secret, "••••"));
+        }
+    }
+    if let Cow::Owned(s) = redact_static_secrets_cow(&cur) {
+        cur = Cow::Owned(s);
+    }
+    if let Cow::Owned(s) = redact_inline_url_credentials_cow(&cur) {
+        cur = Cow::Owned(s);
+    }
+    cur
+}
+
+/// 递归就地脱敏 JSON `Value` 中的所有字符串叶子（避免整棵树 `to_string` -> `from_str` 往返解析；无命中的叶子零分配）。
 pub(crate) fn redact_value_in_place(
     keypools: &HostKeyPools,
     extra_secrets: &[&str],
@@ -236,11 +255,11 @@ pub(crate) fn redact_value_in_place(
 ) {
     match val {
         Value::String(s) => {
-            if !s.is_empty() {
-                let redacted = redact_observer_text(keypools, extra_secrets, s);
-                if redacted != *s {
-                    *s = redacted;
-                }
+            if !s.is_empty()
+                && let std::borrow::Cow::Owned(redacted) =
+                    redact_observer_cow(keypools, extra_secrets, s)
+            {
+                *s = redacted;
             }
         }
         Value::Array(arr) => {
@@ -272,9 +291,14 @@ fn is_enc_token_byte(b: u8) -> bool {
 /// 统一零正则词法扫描脱敏：`Bearer <token>`、`enc:sync:v1:`、`enc:v1:`、
 /// `zpk_` / `zpa_` / `sk-` / `vela_ctrl_` / `ghp_` / `github_pat_` / `tvly-`。
 pub(crate) fn redact_static_secrets(input: &str) -> String {
+    redact_static_secrets_cow(input).into_owned()
+}
+
+fn redact_static_secrets_cow(input: &str) -> std::borrow::Cow<'_, str> {
     let bytes = input.as_bytes();
     let len = bytes.len();
-    let mut out = String::with_capacity(len);
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
     let mut i = 0;
     while i < len {
         let prev_is_token = i > 0 && is_token_char(bytes[i - 1]);
@@ -293,8 +317,10 @@ pub(crate) fn redact_static_secrets(input: &str) -> String {
                     end += 1;
                 }
                 if end - start >= 4 {
-                    out.push_str(&input[i..start]);
-                    out.push_str("••••");
+                    let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                    buf.push_str(&input[last_copied..start]);
+                    buf.push_str("••••");
+                    last_copied = end;
                     i = end;
                     continue;
                 }
@@ -315,7 +341,10 @@ pub(crate) fn redact_static_secrets(input: &str) -> String {
                     end += 1;
                 }
                 if end - tok_start >= 4 {
-                    out.push_str("••••");
+                    let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                    buf.push_str(&input[last_copied..i]);
+                    buf.push_str("••••");
+                    last_copied = end;
                     i = end;
                     continue;
                 }
@@ -343,39 +372,66 @@ pub(crate) fn redact_static_secrets(input: &str) -> String {
                     end += 1;
                 }
                 if end - (i + plen) >= 4 {
-                    out.push_str("••••");
+                    let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                    buf.push_str(&input[last_copied..i]);
+                    buf.push_str("••••");
+                    last_copied = end;
                     i = end;
                     continue;
                 }
             }
         }
         let ch = input[i..].chars().next().unwrap_or('\0');
-        out.push(ch);
         i += ch.len_utf8();
     }
-    out
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            std::borrow::Cow::Owned(buf)
+        }
+        None => std::borrow::Cow::Borrowed(input),
+    }
 }
 
 /// 遮盖文本中 URL 内联认证口令（`scheme://user:pass@host`）。
-pub(crate) fn redact_inline_url_credentials(text: &str) -> String {
+fn redact_inline_url_credentials_cow(text: &str) -> std::borrow::Cow<'_, str> {
     if !(text.contains("://") && text.contains('@')) {
-        return text.to_string();
+        return std::borrow::Cow::Borrowed(text);
     }
-    text.split_whitespace()
-        .map(|token| {
-            if token.contains("://") && token.contains('@') {
-                let trimmed = token.trim_matches(|c: char| {
-                    matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';')
-                });
-                let redacted = zenpie_x::proxy::redact_proxy_url(trimmed);
-                if redacted != trimmed {
-                    return token.replacen(trimmed, &redacted, 1);
-                }
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let token = &text[start..i];
+        if token.contains("://") && token.contains('@') {
+            let trimmed = token.trim_matches(|c: char| {
+                matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';')
+            });
+            let redacted = zenpie_x::proxy::redact_proxy_url(trimmed);
+            if redacted != trimmed {
+                let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                buf.push_str(&text[last_copied..start]);
+                buf.push_str(&token.replacen(trimmed, &redacted, 1));
+                last_copied = i;
             }
-            token.to_string()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+        }
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&text[last_copied..]);
+            std::borrow::Cow::Owned(buf)
+        }
+        None => std::borrow::Cow::Borrowed(text),
+    }
 }
 
 // ------------------------------------------------------------------ 管线请求与响应载体
@@ -464,37 +520,49 @@ impl PipelineResponse {
         }
     }
 
-    /// 转为发回客户端的 axum `Response`。
-    pub(crate) fn into_axum(self) -> Response {
-        let mut builder = Response::builder().status(self.status);
-        for (k, v) in &self.headers {
-            if DROP_RESPONSE_HEADERS
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(k.as_str()))
-            {
-                continue;
-            }
-            builder = builder.header(k.clone(), v.clone());
+    /// 转为发回客户端的 axum `Response`（就地清理逐跳头；单块内存响应零流封装直出）。
+    pub(crate) fn into_axum(mut self) -> Response {
+        for name in DROP_RESPONSE_HEADERS {
+            self.headers.remove(*name);
         }
-        let stream = futures_util::stream::unfold(
-            (self.body, self.hold, self.leases),
-            |(mut body, hold, leases)| async move {
-                match body.next_chunk().await {
-                    Some(Ok(chunk)) => Some((Ok::<_, std::io::Error>(chunk), (body, hold, leases))),
-                    Some(Err(e)) => {
-                        Some((Err(std::io::Error::other(e.message)), (body, hold, leases)))
-                    }
-                    None => None,
+        let axum_body = if self.hold.is_empty() && self.leases.is_empty() {
+            match self.body {
+                Body::Bytes(chunks) if chunks.is_empty() => AxumBody::empty(),
+                Body::Bytes(mut chunks) if chunks.len() == 1 => {
+                    AxumBody::from(chunks.pop_front().unwrap_or_default())
                 }
-            },
-        );
-        builder.body(AxumBody::from_stream(stream)).unwrap_or_else(|_| {
-            (
-                StatusCode::BAD_GATEWAY,
-                axum::Json(json!({"error": {"type": "bad_response", "code": "bad_response", "message": "响应头不合法"}})),
-            )
-                .into_response()
-        })
+                other => AxumBody::from_stream(futures_util::stream::unfold(
+                    other,
+                    |mut body| async move {
+                        match body.next_chunk().await {
+                            Some(Ok(chunk)) => Some((Ok::<_, std::io::Error>(chunk), body)),
+                            Some(Err(e)) => Some((Err(std::io::Error::other(e.message)), body)),
+                            None => None,
+                        }
+                    },
+                )),
+            }
+        } else {
+            let stream = futures_util::stream::unfold(
+                (self.body, self.hold, self.leases),
+                |(mut body, hold, leases)| async move {
+                    match body.next_chunk().await {
+                        Some(Ok(chunk)) => {
+                            Some((Ok::<_, std::io::Error>(chunk), (body, hold, leases)))
+                        }
+                        Some(Err(e)) => {
+                            Some((Err(std::io::Error::other(e.message)), (body, hold, leases)))
+                        }
+                        None => None,
+                    }
+                },
+            );
+            AxumBody::from_stream(stream)
+        };
+        let mut resp = Response::new(axum_body);
+        *resp.status_mut() = self.status;
+        *resp.headers_mut() = self.headers;
+        resp
     }
 }
 
@@ -581,7 +649,7 @@ pub(crate) struct PipelineManager {
     mw_metrics: Mutex<BTreeMap<String, Arc<MiddlewareMetrics>>>,
     obs_metrics: Mutex<BTreeMap<String, Arc<ObserverMetrics>>>,
     obs_workers: tokio::sync::Mutex<BTreeMap<String, ObserverWorker>>,
-    obs_targets: RwLock<Vec<ObserverTarget>>,
+    obs_targets: arc_swap::ArcSwap<Vec<ObserverTarget>>,
 }
 
 impl Default for PipelineManager {
@@ -590,7 +658,7 @@ impl Default for PipelineManager {
             mw_metrics: Mutex::new(BTreeMap::new()),
             obs_metrics: Mutex::new(BTreeMap::new()),
             obs_workers: tokio::sync::Mutex::new(BTreeMap::new()),
-            obs_targets: RwLock::new(Vec::new()),
+            obs_targets: arc_swap::ArcSwap::from_pointee(Vec::new()),
         }
     }
 }

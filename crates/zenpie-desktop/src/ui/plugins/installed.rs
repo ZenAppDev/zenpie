@@ -672,7 +672,7 @@ impl ShellView {
                 });
             }
             InstalledRowAction::UpgradeApp => {
-                self.goto(PageId::Settings(SettingsSection::Storage));
+                self.goto(PageId::Settings(SettingsSection::About));
             }
             InstalledRowAction::Inspect { id } => {
                 self.open_plugin_inspector(id);

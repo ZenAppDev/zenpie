@@ -112,10 +112,10 @@ pub(super) fn render_agent_detail_card(
     flags: AgentDetailViewFlags<'_>,
     actions: &mut Vec<AgentUiAction>,
 ) {
-    let pid = row.plugin_id.clone();
-    let agent_id = canonical_agent_id(&pid);
-    let display_name = friendly_tool_name(&pid, &row.name);
-    let policy = row.policy.clone();
+    let pid = row.plugin_id.as_str();
+    let agent_id = canonical_agent_id(pid);
+    let display_name = friendly_tool_name(pid, &row.name);
+    let policy = &row.policy;
     let mode = policy.mode;
     let is_local = live.active_workspace.is_local();
     let is_detected_active = row.active && row.detected;
@@ -185,7 +185,7 @@ pub(super) fn render_agent_detail_card(
                     ui.row().min_w(0.0).items_center().gap(14.0).children(|ui| {
                         if is_detected_active {
                             let mut sync_on = mode != AgentOwnershipMode::Private;
-                            ui.key(("agent-sync-switch", pid.as_str()), |ui| {
+                            ui.key(("agent-sync-switch", pid), |ui| {
                                 if ui.switch(&mut sync_on, "").changed() {
                                     let mut next = policy.clone();
                                     next.mode = if sync_on {
@@ -194,7 +194,7 @@ pub(super) fn render_agent_detail_card(
                                         AgentOwnershipMode::Private
                                     };
                                     actions.push(AgentUiAction::ApplyPolicy {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                         policy: next,
                                     });
                                 }
@@ -271,7 +271,7 @@ pub(super) fn render_agent_detail_card(
                     if !row.active {
                         ui.row().items_center().gap(8.0).children(|ui| {
                             if ui.button("启用插件").primary().clicked() {
-                                actions.push(AgentUiAction::EnablePlugin(pid.clone()));
+                                actions.push(AgentUiAction::EnablePlugin(pid.to_owned()));
                             }
                         });
                     } else if is_detected_active {
@@ -296,7 +296,7 @@ pub(super) fn render_agent_detail_card(
                                         .clicked()
                                 {
                                     actions.push(AgentUiAction::RollbackSync {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                         snapshot: snap.clone(),
                                         close_preview: false,
                                     });
@@ -315,7 +315,7 @@ pub(super) fn render_agent_detail_card(
                                     .clicked()
                                 {
                                     actions.push(AgentUiAction::PlanUnsync {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                     });
                                 }
                             }
@@ -329,7 +329,7 @@ pub(super) fn render_agent_detail_card(
                                     .clicked()
                                 {
                                     actions.push(AgentUiAction::PlanSync {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                         policy: policy.clone(),
                                     });
                                 }
@@ -344,7 +344,7 @@ pub(super) fn render_agent_detail_card(
                                     .clicked()
                                 {
                                     actions.push(AgentUiAction::PlanSync {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                         policy: policy.clone(),
                                     });
                                 }
@@ -505,8 +505,8 @@ fn render_config_tab(
     let is_local = ctx.is_local;
     let sub_card_bg = ctx.sub_card_bg;
     let sub_card_border = ctx.sub_card_border;
-    let pid = row.plugin_id.clone();
-    let policy = row.policy.clone();
+    let pid = row.plugin_id.as_str();
+    let policy = &row.policy;
     let hover_bg = state_layer_hover(p, false);
 
     let pinned_model = policy
@@ -525,9 +525,9 @@ fn render_config_tab(
         (None, None, None) => "选择模型".to_string(),
     };
 
-    let reasoning_efforts: Vec<String> = resolved_model
-        .map(|e| e.reasoning_efforts.clone())
-        .unwrap_or_default();
+    let reasoning_efforts: &[String] = resolved_model
+        .map(|e| e.reasoning_efforts.as_slice())
+        .unwrap_or(&[]);
     let has_both_off_none = reasoning_efforts
         .iter()
         .any(|e| e.eq_ignore_ascii_case("off"))
@@ -549,7 +549,7 @@ fn render_config_tab(
     let effective_effort = resolve_effective_agent_effort(
         policy.reasoning_effort.as_deref(),
         gateway_effort,
-        &reasoning_efforts,
+        reasoning_efforts,
     );
 
     let explicit_context_cap = live
@@ -632,7 +632,7 @@ fn render_config_tab(
                         pointer_on_hover(ui, &model_resp);
                         if model_resp.clicked() {
                             actions.push(AgentUiAction::OpenModelSheet {
-                                plugin_id: pid.clone(),
+                                plugin_id: pid.to_owned(),
                                 agent_name: display_name.to_string(),
                                 policy: policy.clone(),
                                 model_policy: live.model_policy.clone(),
@@ -700,7 +700,7 @@ fn render_config_tab(
                                     .min_w(140.0)
                                     .gap(6.0)
                                     .children(|ui| {
-                                        ui.key(("agent-effort-slider", pid.as_str()), |ui| {
+                                        ui.key(("agent-effort-slider", pid), |ui| {
                                             if ui
                                                 .slider(&mut slider_idx, 0..=max_idx)
                                                 .step(1)
@@ -766,7 +766,7 @@ fn render_config_tab(
                                     .clicked()
                                 {
                                     actions.push(AgentUiAction::SaveEffort {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                         agent_id: agent_id.to_string(),
                                         current_policy: policy.clone(),
                                         current_model_policy: live.model_policy.clone(),
@@ -778,7 +778,7 @@ fn render_config_tab(
                                     && let Some(next_level) = reasoning_efforts.get(next_i)
                                 {
                                     actions.push(AgentUiAction::SaveEffort {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                         agent_id: agent_id.to_string(),
                                         current_policy: policy.clone(),
                                         current_model_policy: live.model_policy.clone(),
@@ -816,7 +816,7 @@ fn render_config_tab(
                         };
                         if inline_choice_pill(ui, p, &follow_label, is_follow_global, true) {
                             actions.push(AgentUiAction::SaveContextCap {
-                                plugin_id: pid.clone(),
+                                plugin_id: pid.to_owned(),
                                 display_name: display_name.to_string(),
                                 current_model_policy: live.model_policy.clone(),
                                 cap: None,
@@ -827,7 +827,7 @@ fn render_config_tab(
                             let selected = explicit_context_cap == Some(tokens);
                             if inline_choice_pill(ui, p, preset_label, selected, true) {
                                 actions.push(AgentUiAction::SaveContextCap {
-                                    plugin_id: pid.clone(),
+                                    plugin_id: pid.to_owned(),
                                     display_name: display_name.to_string(),
                                     current_model_policy: live.model_policy.clone(),
                                     cap: Some(tokens),
@@ -870,7 +870,7 @@ fn render_config_tab(
                                 if ui.button("预览变更").outline().clicked() {
                                     with_agents_ui(|s| s.context_resync_hint_agent = None);
                                     actions.push(AgentUiAction::PlanSync {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                         policy: policy.clone(),
                                     });
                                 }

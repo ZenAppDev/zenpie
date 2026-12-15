@@ -424,14 +424,28 @@ impl StreamTelemetryTracker {
         }
     }
 
-    /// 无协议插件时的极简通用 `usage` 兜底：保留直通协议的基础用量、模型名与结束原因提取。
+    /// 无协议插件时的通用 `usage` 与阶段兜底：覆盖 OpenAI Chat / Responses / Anthropic / Gemini
+    /// 常见流式字段，避免未加载 `protocol-bridge` 时流转图长期停留在「连接中」。
     fn inspect_generic_fallback(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
-        if detect_ttft && non_empty_str(val.pointer("/choices/0/delta/content")) {
+        if detect_ttft && let Some((phase, tool)) = stream::detect_fallback_phase(val) {
             if self.ttft_ms.is_none() {
                 self.ttft_ms = Some(now_ms);
             }
-            self.current_phase = Some(RequestPhase::Answering);
-            self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
+            if phase == RequestPhase::Thinking {
+                self.reasoning_observed = true;
+            }
+            self.current_phase = Some(phase);
+            match phase {
+                RequestPhase::ToolCalling => {
+                    if let Some(name) = tool {
+                        self.active_tool = Some(name);
+                    }
+                }
+                _ => {
+                    self.active_tool = None;
+                    self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
+                }
+            }
         }
         if let Some(m) = first_trimmed_str_slice(val, FALLBACK_MODEL_PATHS) {
             self.served_model = Some(m.to_string());

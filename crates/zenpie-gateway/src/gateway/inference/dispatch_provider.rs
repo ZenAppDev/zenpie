@@ -368,21 +368,12 @@ pub(super) async fn dispatch_provider_candidate(
                     .expect("retry loop requires buffered body"),
             ),
         };
-        let call_upstream_path = upstream_path.clone();
-        let call_headers_json = headers_json.clone();
-        let call_provider = provider.clone();
-        let call_pool = pool.clone();
         let call = plugin
-            .call_with_bodies(
-                &provider_ctx,
-                "provider",
-                "call",
-                vec![attempt_body],
-                move |h| {
+            .call_with_bodies(&provider_ctx, "provider", "call", vec![attempt_body], |h| {
                 serde_json::to_vec(&json!({
-                    "provider-id": call_provider,
-                    "cred": {"pool": call_pool},
-                    "req": {"method": "POST", "url": call_upstream_path, "headers": call_headers_json, "body": h[0], "timeout-ms": 600_000},
+                    "provider-id": &provider,
+                    "cred": {"pool": &pool},
+                    "req": {"method": "POST", "url": &upstream_path, "headers": &headers_json, "body": h[0], "timeout-ms": 600_000},
                 }))
                 .unwrap_or_default()
             })
@@ -427,7 +418,7 @@ pub(super) async fn dispatch_provider_candidate(
                 return CandidateStep::Next;
             }
         };
-        let resp = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
+        let mut resp = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
             Ok(r) => r,
             Err(e) => {
                 let aff_break = should_break_affinity(None, Some(e.code));
@@ -469,13 +460,21 @@ pub(super) async fn dispatch_provider_candidate(
                 return CandidateStep::Stop;
             }
         };
-        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
-        let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let status = resp
+            .get("status")
+            .and_then(Value::as_u64)
+            .and_then(|s| u16::try_from(s).ok())
+            .unwrap_or(502);
+        let handle = resp
+            .get("body")
+            .and_then(Value::as_u64)
+            .and_then(|h| u32::try_from(h).ok())
+            .unwrap_or(0);
         let upstream = out.take_body(handle).unwrap_or_else(Body::empty);
         let upstream_headers_wire = resp
-            .get("headers")
-            .and_then(Value::as_array)
-            .cloned()
+            .get_mut("headers")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
             .unwrap_or_default();
 
         // Transient 502/503/504 gateway glitches: retry cleanly without blacklisting the key.
@@ -494,12 +493,11 @@ pub(super) async fn dispatch_provider_candidate(
         if status == 429 {
             let err_bytes = upstream.collect().await.unwrap_or_default();
             let retry_after = parse_retry_after_header(&upstream_headers_wire);
-            let quota_markers = s
-                .protocol
-                .cached_table()
-                .map(|t| t.quota_exhausted_markers.clone())
-                .unwrap_or_default();
-            if is_confirmed_quota_exhaustion(&err_bytes, &quota_markers) {
+            let cached_table = s.protocol.cached_table();
+            let quota_markers = cached_table
+                .as_deref()
+                .map_or(&[][..], |t| t.quota_exhausted_markers.as_slice());
+            if is_confirmed_quota_exhaustion(&err_bytes, quota_markers) {
                 s.keypools
                     .report_last_quota_exhausted(&candidate.plugin, &pool, retry_after);
                 if quota_rotations == 0
@@ -609,43 +607,41 @@ pub(super) async fn dispatch_provider_candidate(
                     {
                         sent_effort = Some(clamped.clone());
                         tb.trace.reasoning_effort = Some(clamped);
-                        let retry_provider = provider.clone();
-                        let retry_pool = pool.clone();
-                        let retry_path = upstream_path.clone();
-                        let retry_headers = headers_json.clone();
                         if let Ok(mut retry_out) = plugin
                             .call_with_bodies(
-                                ctx,
+                                &provider_ctx,
                                 "provider",
                                 "call",
                                 vec![Body::from_bytes(rewritten.body)],
-                                move |h| {
+                                |h| {
                                     serde_json::to_vec(&json!({
-                                        "provider-id": retry_provider,
-                                        "cred": {"pool": retry_pool},
-                                        "req": {"method": "POST", "url": retry_path, "headers": retry_headers, "body": h[0], "timeout-ms": 600_000},
+                                        "provider-id": &provider,
+                                        "cred": {"pool": &pool},
+                                        "req": {"method": "POST", "url": &upstream_path, "headers": &headers_json, "body": h[0], "timeout-ms": 600_000},
                                     }))
                                     .unwrap_or_default()
                                 },
                             )
                             .await
-                            && let Ok(retry_resp) =
+                            && let Ok(mut retry_resp) =
                                 unwrap_result(retry_out.value.take().unwrap_or(Value::Null))
                         {
                             out = retry_out;
                             status = retry_resp
                                 .get("status")
                                 .and_then(Value::as_u64)
-                                .unwrap_or(502) as u16;
+                                .and_then(|s| u16::try_from(s).ok())
+                                .unwrap_or(502);
                             let h2 = retry_resp
                                 .get("body")
                                 .and_then(Value::as_u64)
-                                .unwrap_or(0) as u32;
+                                .and_then(|h| u32::try_from(h).ok())
+                                .unwrap_or(0);
                             upstream = out.take_body(h2).unwrap_or_else(Body::empty);
                             upstream_headers_wire = retry_resp
-                                .get("headers")
-                                .and_then(Value::as_array)
-                                .cloned()
+                                .get_mut("headers")
+                                .and_then(Value::as_array_mut)
+                                .map(std::mem::take)
                                 .unwrap_or_default();
                         } else {
                             upstream = Body::from_bytes(err_bytes);

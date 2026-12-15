@@ -885,3 +885,168 @@ fn trace_drawer_renders_full_translated_protocol_and_filters_mcp_noise_rows() {
         assert!(!snap.pixels.is_empty());
     }
 }
+
+#[core::prelude::v1::test]
+fn format_token_count_supports_k_m_b_and_clean_carry_boundaries() {
+    let cases: &[(u64, &str)] = &[
+        (0, "0"),
+        (1, "1"),
+        (950, "950"),
+        (999, "999"),
+        (1_000, "1K"),
+        (1_500, "1.5K"),
+        (12_400, "12.4K"),
+        (282_000, "282K"),
+        (337_300, "337.3K"),
+        (999_949, "999.9K"),
+        // Carry promotion across K -> M boundary (never emits "1000K")
+        (999_950, "1M"),
+        (999_999, "1M"),
+        (1_000_000, "1M"),
+        (2_000_000, "2M"),
+        (46_900_000, "46.9M"),
+        (47_240_000, "47.24M"),
+        (890_500_000, "890.5M"),
+        (999_900_000, "999.9M"),
+        (999_994_999, "999.99M"),
+        // Carry promotion across M -> B boundary (never emits "1000M")
+        (999_995_000, "1B"),
+        (999_999_999, "1B"),
+        (1_000_000_000, "1B"),
+        (1_050_000_000, "1.05B"),
+        (1_200_000_000, "1.2B"),
+        (1_230_000_000, "1.23B"),
+        (12_400_000_000, "12.4B"),
+        (12_340_000_000, "12.34B"),
+        (123_456_789_000, "123.46B"),
+        (1_000_000_000_000, "1000B"),
+    ];
+    for &(input, expected) in cases {
+        assert_eq!(
+            format_token_count(input),
+            expected,
+            "unexpected token format for {input}"
+        );
+    }
+    assert!(format_token_count(u64::MAX).ends_with('B'));
+}
+
+#[core::prelude::v1::test]
+fn inflight_snapshot_eviction_blocks_stale_cancelled_resurrection_and_499_renders_cancelled() {
+    use zenpie_api::{InFlightRequest, RequestPhase};
+
+    let mut usage = crate::ui::state::usage_state::LiveUsageState::default();
+    usage.apply_phase_event(InFlightRequest {
+        request_id: "req_esc_cancel".into(),
+        kind: "inference".into(),
+        agent: Some("claude".into()),
+        provider: Some("zenmux".into()),
+        model: Some("deepseek-v4.1-flash".into()),
+        phase: RequestPhase::Routing,
+        started_at_ms: 10_000,
+        phase_since_ms: 10_000,
+        ..InFlightRequest::default()
+    });
+    assert_eq!(usage.inflight.len(), 1);
+
+    // Gateway dropped the cancelled flight -> empty snapshot clears active inflight and records terminal.
+    usage.set_inflight_snapshot(Vec::new());
+    assert!(usage.inflight.is_empty());
+    assert_eq!(usage.recent_terminal.len(), 1);
+    assert_eq!(usage.recent_terminal[0].req.request_id, "req_esc_cancel");
+
+    // Late out-of-order SSE Routing frame must NOT resurrect the cancelled flight.
+    usage.apply_phase_event(InFlightRequest {
+        request_id: "req_esc_cancel".into(),
+        kind: "inference".into(),
+        provider: Some("zenmux".into()),
+        phase: RequestPhase::Routing,
+        started_at_ms: 10_000,
+        phase_since_ms: 10_200,
+        ..InFlightRequest::default()
+    });
+    assert!(
+        usage.inflight.is_empty(),
+        "late SSE frame must not resurrect a vanished/cancelled in-flight request"
+    );
+
+    // Explicit `RequestPhase::Cancelled` SSE event removes flight as non-error Cancelled terminal.
+    usage.apply_phase_event(InFlightRequest {
+        request_id: "req_esc_sse".into(),
+        kind: "inference".into(),
+        agent: Some("claude".into()),
+        provider: Some("zenmux".into()),
+        model: Some("deepseek-v4.1-flash".into()),
+        phase: RequestPhase::Routing,
+        started_at_ms: 20_000,
+        phase_since_ms: 20_000,
+        ..InFlightRequest::default()
+    });
+    assert_eq!(usage.inflight.len(), 1);
+    usage.apply_phase_event(InFlightRequest {
+        request_id: "req_esc_sse".into(),
+        kind: "inference".into(),
+        phase: RequestPhase::Cancelled,
+        ..InFlightRequest::default()
+    });
+    assert!(usage.inflight.is_empty());
+    let sse_term = usage
+        .recent_terminal
+        .iter()
+        .find(|t| t.req.request_id == "req_esc_sse")
+        .expect("cancelled terminal entry");
+    assert_eq!(sse_term.req.phase, RequestPhase::Cancelled);
+    assert!(
+        !sse_term.is_error,
+        "client cancel must not be marked as error"
+    );
+    assert_eq!(sse_term.req.provider.as_deref(), Some("zenmux"));
+
+    // Prune via persisted 499 trace also marks terminal as non-error `RequestPhase::Cancelled`.
+    usage.apply_phase_event(InFlightRequest {
+        request_id: "req_esc_trace".into(),
+        kind: "inference".into(),
+        provider: Some("zenmux".into()),
+        phase: RequestPhase::Routing,
+        started_at_ms: 30_000,
+        phase_since_ms: 30_000,
+        ..InFlightRequest::default()
+    });
+    usage.prune_completed_traces(&[TraceRow {
+        request_id: "req_esc_trace".into(),
+        status: 499,
+        error_summary: Some("client disconnected".into()),
+        ..TraceRow::default()
+    }]);
+    assert!(usage.inflight.is_empty());
+    let trace_term = usage
+        .recent_terminal
+        .iter()
+        .find(|t| t.req.request_id == "req_esc_trace")
+        .expect("pruned 499 terminal entry");
+    assert_eq!(trace_term.req.phase, RequestPhase::Cancelled);
+    assert!(!trace_term.is_error);
+
+    // A 499 trace row in Requests is classified as Status::Warn and renders cleanly.
+    let cancelled_trace = TraceRow {
+        request_id: "req_esc_cancel".into(),
+        started_at_ms: zenpie_x::now_unix_ms().saturating_sub(1_000),
+        kind: "inference".into(),
+        agent: "claude".into(),
+        target: "deepseek-v4.1-flash".into(),
+        provider: "zenmux".into(),
+        status: 499,
+        total_ms: 420,
+        error_summary: Some("client disconnected".into()),
+        ..TraceRow::default()
+    };
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    live.traces = vec![cancelled_trace];
+    let mut shell = ShellView::new(PageId::Requests, ThemeMode::Dark, false);
+    shell.live = Some(live);
+    let mut target = Offscreen::new(1240.0, 800.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::dark());
+    ctx.frame(&mut target, &mut shell);
+    ctx.frame(&mut target, &mut shell);
+    assert!(!target.snapshot().pixels.is_empty());
+}

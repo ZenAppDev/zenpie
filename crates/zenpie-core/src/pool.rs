@@ -122,6 +122,31 @@ pub enum AcquireError {
     NoUsableKey,
 }
 
+/// 单次冷却上限（365 天），防止恶意或损坏的超大 `Retry-After` 导致 `Instant + Duration` 溢出 panic。
+const MAX_COOLDOWN: Duration = Duration::from_secs(365 * 86_400);
+
+fn saturating_cooldown_until(now: Instant, wait: Duration) -> Instant {
+    now.checked_add(wait.min(MAX_COOLDOWN))
+        .or_else(|| now.checked_add(Duration::from_secs(86_400)))
+        .unwrap_or(now)
+}
+
+fn weighted_pick(slots: &[KeySlot], mut point: u64) -> KeyId {
+    let mut last = KeyId(0);
+    for s in slots
+        .iter()
+        .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
+    {
+        last = s.id;
+        let weight = u64::from(s.weight.max(1));
+        if point < weight {
+            return s.id;
+        }
+        point -= weight;
+    }
+    last
+}
+
 /// 一组可调度的 Key。
 #[derive(Debug)]
 pub struct KeyPool {
@@ -156,6 +181,18 @@ impl KeyPool {
     /// 池是否为空。
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// 只读判断池内是否存在立即可用的 Key（健康、半开或冷却已到期），
+    /// 不推进轮询游标，也不将槽位状态推进为 `HalfOpen`。
+    pub fn has_available(&self) -> bool {
+        let now = self.clock.now();
+        let slots = self.slots.lock().expect("池锁不可中毒");
+        slots.iter().any(|s| match s.health {
+            Health::Healthy | Health::HalfOpen => true,
+            Health::Cooldown => s.cooldown_until.is_some_and(|until| now >= until),
+            Health::Invalid => false,
+        })
     }
 
     /// 取一个可用 Key。
@@ -218,20 +255,7 @@ impl KeyPool {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         x ^= x >> 33;
-        let mut point = x % total;
-        let mut last = KeyId(0);
-        for s in slots
-            .iter()
-            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
-        {
-            last = s.id;
-            let weight = u64::from(s.weight.max(1));
-            if point < weight {
-                return s.id;
-            }
-            point -= weight;
-        }
-        last
+        weighted_pick(slots, x % total)
     }
 
     fn pick_round_robin(&self, slots: &[KeySlot]) -> KeyId {
@@ -241,20 +265,7 @@ impl KeyPool {
             .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
             .map(|s| u64::from(s.weight.max(1)))
             .sum();
-        let mut point = self.cursor.fetch_add(1, Ordering::Relaxed) % total;
-        let mut last = KeyId(0);
-        for s in slots
-            .iter()
-            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
-        {
-            last = s.id;
-            let weight = u64::from(s.weight.max(1));
-            if point < weight {
-                return s.id;
-            }
-            point -= weight;
-        }
-        last
+        weighted_pick(slots, self.cursor.fetch_add(1, Ordering::Relaxed) % total)
     }
 
     /// 回报一次调用结果，驱动状态机。
@@ -287,7 +298,7 @@ impl KeyPool {
                 let wait =
                     retry_after.unwrap_or_else(|| self.backoff_for(slot.consecutive_failures));
                 slot.health = Health::Cooldown;
-                slot.cooldown_until = Some(now + wait);
+                slot.cooldown_until = Some(saturating_cooldown_until(now, wait));
             }
             Report::InvalidCredential => {
                 slot.health = Health::Invalid;
@@ -353,7 +364,7 @@ impl KeyPool {
                     && !rem.is_zero()
                 {
                     slot.health = Health::Cooldown;
-                    slot.cooldown_until = Some(now + rem);
+                    slot.cooldown_until = Some(saturating_cooldown_until(now, rem));
                 }
             }
             Health::Healthy | Health::HalfOpen => {

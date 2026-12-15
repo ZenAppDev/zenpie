@@ -184,7 +184,8 @@ fn parse_manifest_ui_label(raw: &str) -> Option<String> {
     None
 }
 
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+/// UTF-8-safe ASCII case-insensitive prefix strip (shared across desktop parsers and UI).
+pub(crate) fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let n = prefix.len();
     if s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(prefix) {
         Some(&s[n..])
@@ -193,7 +194,8 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+/// UTF-8-safe ASCII case-insensitive suffix strip (shared across desktop parsers and UI).
+pub(crate) fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     let n = suffix.len();
     if s.len() >= n
         && s.is_char_boundary(s.len() - n)
@@ -203,6 +205,30 @@ fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     } else {
         None
     }
+}
+
+/// Split a trailing ASCII or full-width parenthetical suffix, returning `(head, Some(inner))`
+/// when both segments are non-empty.
+pub(crate) fn split_trailing_paren(name: &str) -> (&str, Option<&str>) {
+    let trimmed = name.trim();
+    for (open, close) in [('(', ')'), ('（', '）')] {
+        if let Some(rest) = trimmed.strip_suffix(close)
+            && let Some((head, inner)) = rest.rsplit_once(open)
+        {
+            let (h, i) = (head.trim(), inner.trim());
+            if !h.is_empty() && !i.is_empty() {
+                return (h, Some(i));
+            }
+        }
+    }
+    (trimmed, None)
+}
+
+/// Return `true` when `s` is a non-empty lowercase ASCII slug (`[a-z0-9_-]+`).
+pub(crate) fn is_raw_ascii_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 fn title_case_word(word: &str) -> String {

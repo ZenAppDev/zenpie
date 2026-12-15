@@ -559,17 +559,34 @@ impl ProtocolManager {
                     self.translations_failed.fetch_add(1, Ordering::Relaxed);
                     TranslationError::Failed(e.to_string())
                 })?;
-            let outcome = unwrap_result(out.value.take().unwrap_or(Value::Null)).map_err(|e| {
-                if e.code == ErrorCode::InvalidInput {
-                    TranslationError::Rejected(e.message)
-                } else {
-                    self.translations_failed.fetch_add(1, Ordering::Relaxed);
-                    TranslationError::Failed(e.message)
-                }
-            })?;
-            let req_obj = outcome.get("req").ok_or_else(|| {
-                TranslationError::Failed("translate-request 返回缺少 req 字段".into())
-            })?;
+            let mut outcome =
+                unwrap_result(out.value.take().unwrap_or(Value::Null)).map_err(|e| {
+                    if e.code == ErrorCode::InvalidInput {
+                        TranslationError::Rejected(e.message)
+                    } else {
+                        self.translations_failed.fetch_add(1, Ordering::Relaxed);
+                        TranslationError::Failed(e.message)
+                    }
+                })?;
+            let warnings = sanitize_warnings(outcome.get("warnings"));
+            let meta = outcome
+                .as_object_mut()
+                .and_then(|m| m.remove("meta"))
+                .filter(|v| !v.is_null());
+            if let Some(m) = &meta
+                && super::pipeline::json_byte_len(m) > MAX_META_BYTES
+            {
+                self.translations_failed.fetch_add(1, Ordering::Relaxed);
+                return Err(TranslationError::Failed(format!(
+                    "translate-request meta 超过上限 {MAX_META_BYTES} 字节"
+                )));
+            }
+            let mut req_obj = outcome
+                .as_object_mut()
+                .and_then(|m| m.remove("req"))
+                .ok_or_else(|| {
+                    TranslationError::Failed("translate-request 返回缺少 req 字段".into())
+                })?;
             let out_url = req_obj
                 .get("url")
                 .and_then(Value::as_str)
@@ -579,25 +596,19 @@ impl ProtocolManager {
                     TranslationError::Failed("translate-request 返回缺少有效 req.url".into())
                 })?
                 .to_string();
-            let out_headers = req_obj
-                .get("headers")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let out_body = match req_obj.get("body").and_then(Value::as_u64) {
-                Some(h) => out.take_body(h as u32).unwrap_or_else(Body::empty),
+            let out_body = match req_obj
+                .get("body")
+                .and_then(Value::as_u64)
+                .and_then(|h| u32::try_from(h).ok())
+            {
+                Some(h) => out.take_body(h).unwrap_or_else(Body::empty),
                 None => Body::empty(),
             };
-            let meta = outcome.get("meta").filter(|v| !v.is_null()).cloned();
-            if let Some(m) = &meta
-                && super::pipeline::json_byte_len(m) > MAX_META_BYTES
-            {
-                self.translations_failed.fetch_add(1, Ordering::Relaxed);
-                return Err(TranslationError::Failed(format!(
-                    "translate-request meta 超过上限 {MAX_META_BYTES} 字节"
-                )));
-            }
-            let warnings = sanitize_warnings(outcome.get("warnings"));
+            let out_headers = req_obj
+                .get_mut("headers")
+                .and_then(Value::as_array_mut)
+                .map(std::mem::take)
+                .unwrap_or_default();
             return Ok(TranslatedRequest {
                 lease: ProtocolLease(lease),
                 url: out_url,
@@ -636,7 +647,7 @@ impl ProtocolManager {
         let val: Value = serde_json::from_slice(&raw).map_err(|e| {
             TranslationError::Failed(format!("mock translate-request JSON 无效：{e}"))
         })?;
-        let outcome = unwrap_result(val).map_err(|e| {
+        let mut outcome = unwrap_result(val).map_err(|e| {
             if e.code == ErrorCode::InvalidInput {
                 TranslationError::Rejected(e.message)
             } else {
@@ -644,23 +655,29 @@ impl ProtocolManager {
                 TranslationError::Failed(e.message)
             }
         })?;
-        let req_obj = outcome.get("req").ok_or_else(|| {
-            TranslationError::Failed("translate-request 返回缺少 req 字段".into())
-        })?;
+        let warnings = sanitize_warnings(outcome.get("warnings"));
+        let meta = outcome
+            .as_object_mut()
+            .and_then(|m| m.remove("meta"))
+            .filter(|v| !v.is_null());
+        let mut req_obj = outcome
+            .as_object_mut()
+            .and_then(|m| m.remove("req"))
+            .ok_or_else(|| {
+                TranslationError::Failed("translate-request 返回缺少 req 字段".into())
+            })?;
         let out_url = req_obj
             .get("url")
             .and_then(Value::as_str)
             .filter(|u| !u.is_empty())
             .unwrap_or("/")
             .to_string();
-        let out_headers = req_obj
-            .get("headers")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
         let out_body = Body::from_bytes(decode_mock_body(req_obj.get("body")));
-        let meta = outcome.get("meta").filter(|v| !v.is_null()).cloned();
-        let warnings = sanitize_warnings(outcome.get("warnings"));
+        let out_headers = req_obj
+            .get_mut("headers")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
         Ok(TranslatedRequest {
             lease: ProtocolLease(lease),
             url: out_url,
@@ -722,8 +739,13 @@ impl ProtocolManager {
             let out_status = resp_obj
                 .get("status")
                 .and_then(Value::as_u64)
-                .unwrap_or(u64::from(status)) as u16;
-            let out_body_handle = resp_obj.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+                .and_then(|s| u16::try_from(s).ok())
+                .unwrap_or(status);
+            let out_body_handle = resp_obj
+                .get("body")
+                .and_then(Value::as_u64)
+                .and_then(|h| u32::try_from(h).ok())
+                .unwrap_or(0);
             let out_body = out.take_body(out_body_handle).unwrap_or_else(Body::empty);
             let out_headers = decode_wire_response_headers(resp_obj.get("headers"), drop_headers);
             let warnings = sanitize_warnings(outcome.get("warnings"));
@@ -771,7 +793,8 @@ impl ProtocolManager {
         let out_status = resp_obj
             .get("status")
             .and_then(Value::as_u64)
-            .unwrap_or(u64::from(status)) as u16;
+            .and_then(|s| u16::try_from(s).ok())
+            .unwrap_or(status);
         let out_body = Body::from_bytes(decode_mock_body(resp_obj.get("body")));
         let out_headers = decode_wire_response_headers(resp_obj.get("headers"), drop_headers);
         let warnings = sanitize_warnings(outcome.get("warnings"));
@@ -843,15 +866,19 @@ impl ProtocolManager {
                 Ok(o) => o,
                 Err(e) => return Err(TranslationError::Failed(e.to_string())),
             };
-            let outcome = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
+            let mut outcome = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
                 Ok(v) => v,
                 Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),
                 Err(e) => return Err(TranslationError::Failed(e.message)),
             };
-            let req_obj = outcome.get("req").cloned().unwrap_or(Value::Null);
-            let out_body = match req_obj.get("body").and_then(Value::as_u64) {
+            let out_body = match outcome
+                .get("req")
+                .and_then(|r| r.get("body"))
+                .and_then(Value::as_u64)
+                .and_then(|h| u32::try_from(h).ok())
+            {
                 Some(h) => out
-                    .take_body(h as u32)
+                    .take_body(h)
                     .unwrap_or_else(Body::empty)
                     .collect()
                     .await
@@ -859,7 +886,10 @@ impl ProtocolManager {
                     .unwrap_or_default(),
                 None => Bytes::new(),
             };
-            let meta = outcome.get("meta").cloned().unwrap_or(Value::Null);
+            let meta = outcome
+                .as_object_mut()
+                .and_then(|m| m.remove("meta"))
+                .unwrap_or(Value::Null);
             return Ok(Some(ControlRequestOutput {
                 body: out_body,
                 meta,
@@ -888,16 +918,17 @@ impl ProtocolManager {
             }
         };
         let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-        let outcome = match unwrap_result(val) {
+        let mut outcome = match unwrap_result(val) {
             Ok(v) => v,
             Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),
             Err(e) => return Err(TranslationError::Failed(e.message)),
         };
-        let req_obj = outcome.get("req").cloned().unwrap_or(Value::Null);
-        Ok(Some(ControlRequestOutput {
-            body: decode_mock_body(req_obj.get("body")),
-            meta: outcome.get("meta").cloned().unwrap_or(Value::Null),
-        }))
+        let body = decode_mock_body(outcome.get("req").and_then(|r| r.get("body")));
+        let meta = outcome
+            .as_object_mut()
+            .and_then(|m| m.remove("meta"))
+            .unwrap_or(Value::Null);
+        Ok(Some(ControlRequestOutput { body, meta }))
     }
 
     /// 调用 `Slot::Protocol` 的响应侧控制操作（`parse-effort-refusal` / `ws-parse-emit-round` / `ws-emit-searches` / `ws-finish`）。
@@ -948,10 +979,14 @@ impl ProtocolManager {
                 Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),
                 Err(e) => return Err(TranslationError::Failed(e.message)),
             };
-            let resp_obj = outcome.get("resp").cloned().unwrap_or(Value::Null);
-            let bytes = match resp_obj.get("body").and_then(Value::as_u64) {
+            let bytes = match outcome
+                .get("resp")
+                .and_then(|r| r.get("body"))
+                .and_then(Value::as_u64)
+                .and_then(|h| u32::try_from(h).ok())
+            {
                 Some(h) => out
-                    .take_body(h as u32)
+                    .take_body(h)
                     .unwrap_or_else(Body::empty)
                     .collect()
                     .await
@@ -987,8 +1022,9 @@ impl ProtocolManager {
             Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),
             Err(e) => return Err(TranslationError::Failed(e.message)),
         };
-        let resp_obj = outcome.get("resp").cloned().unwrap_or(Value::Null);
-        Ok(Some(decode_mock_body(resp_obj.get("body"))))
+        Ok(Some(decode_mock_body(
+            outcome.get("resp").and_then(|r| r.get("body")),
+        )))
     }
 
     /// 供 `GET /api/v1/protocol` 返回的完整运行态快照（纯插件化，无内置兜底伪装）。

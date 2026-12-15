@@ -3,10 +3,14 @@
 //! - `keys_zones` & `sheets_keys`: AI call keys, admin keys, and network range rules.
 //! - `network`: multi-proxy gateway table, scope routing, live connectivity test, and confirmed save.
 //! - `general_storage`: autostart, tray behavior, default web search mode, Windows shortcuts,
-//!   local service control, disk storage breakdown, and software updates.
+//!   and local service control.
+//! - `about` & `about_notes`: version info, software updates & release notes preview, bundled
+//!   current-version changelog, project links, and contributors.
 //! - `sync_card`, `remote_peers`, & `sheets_sync`: multi-device Git config sync, offline
 //!   snapshots, conflict resolution modal, and remote server connections.
 
+mod about;
+mod about_notes;
 mod gateway;
 mod gateway_pipeline;
 mod gateway_quickstart;
@@ -131,9 +135,10 @@ pub(super) fn split_csv(raw: &str) -> Vec<String> {
 }
 
 pub(super) use super::hub_drawer::open_external_url;
+pub(in crate::ui) use about_notes::summarize_release_notes_tooltip;
 
 impl ShellView {
-    /// Dispatcher for 2nd-level Settings sub-pages (`Appearance` / `Network` / `General` / `Sync` / `Storage`).
+    /// Dispatcher for 2nd-level Settings sub-pages (`Appearance` / `Network` / `General` / `Sync` / `About`).
     pub(super) fn live_settings_section(&mut self, ui: &mut Ui<'_>, section: SettingsSection) {
         match section {
             SettingsSection::Appearance => {
@@ -142,6 +147,10 @@ impl ShellView {
             }
             SettingsSection::Network => {
                 self.live_network_settings_page(ui);
+                return;
+            }
+            SettingsSection::About => {
+                self.live_about_settings_page(ui);
                 return;
             }
             _ => {}
@@ -169,11 +178,9 @@ impl ShellView {
                 "多设备同步",
                 "通过私有 Git 仓库在多台个人电脑间同步配置，并连接远程服务器",
             ),
-            SettingsSection::Storage => (
-                "存储与更新",
-                "查看本地数据占用、打开日志文件夹并检查软件版本更新",
-            ),
-            SettingsSection::Appearance | SettingsSection::Network => ("设置", ""),
+            SettingsSection::Appearance | SettingsSection::Network | SettingsSection::About => {
+                ("设置", "")
+            }
         };
 
         if section == SettingsSection::Sync {
@@ -183,19 +190,14 @@ impl ShellView {
 
         padded_page(ui).gap(16.0).children(|ui| {
             page_header_bar(ui, &p, title, Some(subtitle), |_| {});
-            scroll_column(ui).gap(16.0).children(|ui| match section {
-                SettingsSection::General => {
+            scroll_column(ui).gap(16.0).children(|ui| {
+                if section == SettingsSection::General {
                     self.settings_startup_tray_card(ui);
                     self.settings_websearch_mode_card(ui);
                     #[cfg(target_os = "windows")]
                     self.settings_windows_install_card(ui);
                     self.settings_local_service_card(ui);
                 }
-                SettingsSection::Storage => {
-                    self.settings_storage_card(ui);
-                    self.settings_ota_card(ui);
-                }
-                SettingsSection::Appearance | SettingsSection::Network | SettingsSection::Sync => {}
             });
         });
     }

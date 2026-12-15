@@ -2,6 +2,7 @@
 //! restrained semantic channel palette, crisp rounded pill cards, 10-second retention progress bars,
 //! sleek signal conduits, architectural hub arc, official 4-facet ZenPie emblem, and width-safe text.
 
+use std::borrow::Cow;
 use std::f32::consts::TAU;
 
 use cpui::{
@@ -154,25 +155,15 @@ impl CanvasLabelStyle {
     }
 }
 
-/// Stroke a single smooth round-capped polyline onto `painter`.
-pub(super) fn paint_polyline_stroke(
-    painter: &mut Painter<'_>,
-    pts: &[Vec2],
-    width: f32,
-    color: Color,
-) {
-    if pts.len() < 2 || width <= 0.1 || color.a <= 0.003 {
+/// Stroke an already-built `Path` with round caps and joins when visible.
+fn stroke_round_path(painter: &mut Painter<'_>, path: &Path, width: f32, color: Color) {
+    if width <= 0.1 || color.a <= 0.003 {
         return;
-    }
-    let mut path = Path::new();
-    path.move_to(pts[0].x, pts[0].y);
-    for pt in &pts[1..] {
-        path.line_to(pt.x, pt.y);
     }
     let style = StrokeStyle::new(width)
         .cap(LineCap::Round)
         .join(LineJoin::Round);
-    painter.stroke_path(&path, style, color);
+    painter.stroke_path(path, style, color);
 }
 
 /// Paint a restrained, high-clarity signal rail along `range = (t_start, t_end)` of `curve`.
@@ -193,47 +184,64 @@ pub(super) fn paint_signal_rail(
         return;
     }
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-    let steps = (((hi - lo) * 28.0).ceil() as usize).clamp(8, 28);
-    let pts = curve.sample_range(lo, hi, steps);
+
+    // Build a single Path and reuse it across halo / line / core strokes.
+    // Full-span rails use an exact cubic Bezier with zero Vec allocation.
+    let mut path = Path::new();
+    if lo == 0.0 && hi == 1.0 {
+        path.move_to(curve.p0.x, curve.p0.y).cubic_to(
+            curve.p1.x, curve.p1.y, curve.p2.x, curve.p2.y, curve.p3.x, curve.p3.y,
+        );
+    } else {
+        let steps = (((hi - lo) * 28.0).ceil() as usize).clamp(8, 28);
+        let pts = curve.sample_range(lo, hi, steps);
+        if pts.len() < 2 {
+            return;
+        }
+        path.move_to(pts[0].x, pts[0].y);
+        for pt in &pts[1..] {
+            path.line_to(pt.x, pt.y);
+        }
+    }
     let dark = style.dark;
 
     if is_retained {
-        paint_polyline_stroke(
+        stroke_round_path(
             painter,
-            &pts,
+            &path,
             if dark { 5.2 } else { 4.4 },
             style
                 .halo
                 .alpha((if dark { 0.14 } else { 0.10 }) * intensity),
         );
-        paint_polyline_stroke(
+        stroke_round_path(
             painter,
-            &pts,
+            &path,
             1.75,
             style
                 .line
                 .alpha((if dark { 0.72 } else { 0.68 }) * intensity),
         );
     } else {
-        paint_polyline_stroke(
+        stroke_round_path(
             painter,
-            &pts,
+            &path,
             if dark { 7.5 } else { 6.2 },
             style
                 .halo
                 .alpha((if dark { 0.22 } else { 0.14 }) * intensity),
         );
-        paint_polyline_stroke(
+        stroke_round_path(
             painter,
-            &pts,
+            &path,
             2.2,
             style
                 .line
                 .alpha((if dark { 0.88 } else { 0.84 }) * intensity),
         );
-        paint_polyline_stroke(
+        stroke_round_path(
             painter,
-            &pts,
+            &path,
             0.95,
             style
                 .core
@@ -258,17 +266,16 @@ pub(super) fn paint_signal_pulse(
         FlowDirection::Reverse => (head_t + tail_span).min(1.0),
     };
 
-    let steps = 12usize;
-    let mut samples = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let frac = i as f32 / steps as f32;
+    const STEPS: usize = 12;
+    let mut samples = [Vec2::default(); STEPS + 1];
+    for (i, slot) in samples.iter_mut().enumerate() {
+        let frac = i as f32 / STEPS as f32;
         let t = tail_t + (head_t - tail_t) * frac;
-        samples.push(curve.point_at(t));
+        *slot = curve.point_at(t);
     }
 
-    let total_segs = samples.len().saturating_sub(1).max(1);
-    for i in 0..total_segs {
-        let frac = (i + 1) as f32 / total_segs as f32;
+    for i in 0..STEPS {
+        let frac = (i + 1) as f32 / STEPS as f32;
         let eased = frac * frac;
         let p0 = (samples[i].x, samples[i].y);
         let p1 = (samples[i + 1].x, samples[i + 1].y);
@@ -601,41 +608,49 @@ pub(super) fn paint_zenpie_symbol(
 }
 
 /// Measure and truncate `text` with `…` so it strictly fits within `max_width_px`.
-pub(super) fn truncate_to_width(
+/// Returns `Cow::Borrowed` with zero allocation when `text` already fits.
+pub(super) fn truncate_to_width<'a>(
     painter: &Painter<'_>,
     font: Font,
-    text: &str,
+    text: &'a str,
     max_width_px: f32,
-) -> String {
+) -> Cow<'a, str> {
     if text.is_empty() || max_width_px <= 4.0 {
-        return String::new();
+        return Cow::Borrowed("");
     }
     if painter.measure(font, text) <= max_width_px {
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
     let ellipsis = "…";
     let ell_w = painter.measure(font, ellipsis);
     if ell_w >= max_width_px {
-        return String::new();
+        return Cow::Borrowed("");
     }
-    let chars: Vec<char> = text.chars().collect();
+    let ends: Vec<usize> = text
+        .char_indices()
+        .skip(1)
+        .map(|(idx, _)| idx)
+        .chain(std::iter::once(text.len()))
+        .collect();
     let mut lo = 0usize;
-    let mut hi = chars.len();
+    let mut hi = ends.len();
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        let cand: String = chars[..mid].iter().collect();
-        if painter.measure(font, &cand) + ell_w <= max_width_px {
+        let prefix = &text[..ends[mid - 1]];
+        if painter.measure(font, prefix) + ell_w <= max_width_px {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
     if lo == 0 {
-        return String::new();
+        return Cow::Borrowed("");
     }
-    let mut out: String = chars[..lo].iter().collect();
+    let byte_end = ends[lo - 1];
+    let mut out = String::with_capacity(byte_end + ellipsis.len());
+    out.push_str(&text[..byte_end]);
     out.push('…');
-    out
+    Cow::Owned(out)
 }
 
 /// Paint a crisp single-line canvas text label aligned left, center, or right relative to `anchor`.

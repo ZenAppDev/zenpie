@@ -388,6 +388,8 @@ async fn write_frame(stdin: &mut ChildStdin, value: &Value) -> Result<(), Plugin
 struct LineReader {
     stdout: ChildStdout,
     buf: Vec<u8>,
+    /// 堆分配的 16 KiB 读缓冲，避免进入 async 状态机帧（消除 ~16 KiB future 栈膨胀）。
+    chunk: Box<[u8]>,
 }
 
 impl LineReader {
@@ -395,6 +397,7 @@ impl LineReader {
         Self {
             stdout,
             buf: Vec::with_capacity(16 * 1024),
+            chunk: vec![0u8; 16 * 1024].into_boxed_slice(),
         }
     }
 
@@ -418,16 +421,15 @@ impl LineReader {
             if self.buf.len() >= MAX_LINE_BYTES {
                 return Err(PluginError::internal("stdio 子进程单行响应超过 8 MiB"));
             }
-            let mut chunk = [0u8; 16 * 1024];
             let n = self
                 .stdout
-                .read(&mut chunk)
+                .read(&mut self.chunk)
                 .await
                 .map_err(|e| PluginError::internal(format!("读取 stdio 子进程失败：{e}")))?;
             if n == 0 {
                 return Err(PluginError::internal("stdio 子进程在响应前退出"));
             }
-            self.buf.extend_from_slice(&chunk[..n]);
+            self.buf.extend_from_slice(&self.chunk[..n]);
         }
     }
 }

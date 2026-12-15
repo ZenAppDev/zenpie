@@ -209,8 +209,7 @@ async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Ne
         let actual_hash = hash_secret(&k);
         shared
             .config
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .load()
             .admin_keys
             .iter()
             .any(|r| verify_secret_hash(&actual_hash, &r.sha256))

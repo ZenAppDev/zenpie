@@ -216,7 +216,7 @@ impl RouterConfig {
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|r| serde_json::from_value::<RouteGroupConfig>(r.clone()).ok())
+                    .filter_map(|r| RouteGroupConfig::deserialize(r).ok())
                     .filter(|r| !r.name.trim().is_empty())
                     .collect()
             })
@@ -316,10 +316,10 @@ impl RouterConfig {
                         && c.model == upstream_model
                     {
                         let key = (
-                            c.plugin.clone(),
-                            c.provider.clone(),
-                            c.pool.clone(),
-                            c.model.clone(),
+                            c.plugin.as_deref(),
+                            c.provider.as_deref(),
+                            c.pool.as_deref(),
+                            c.model.as_str(),
                         );
                         if !seen.contains(&key) {
                             seen.push(key);

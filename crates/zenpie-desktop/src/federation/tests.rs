@@ -257,3 +257,24 @@ fn admin_keys_persist_directly_in_0600_file_and_upsert_remove_work_cleanly() {
     assert_eq!(after_rm[0].id, "home-nas");
     assert_eq!(after_rm[0].admin_key.as_deref(), Some("zpa_home"));
 }
+
+#[test]
+fn node_store_upsert_and_remove_refuse_to_wipe_corrupt_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store = DesktopNodeStore::in_data_dir(tmp.path());
+    std::fs::write(store.path(), b"{corrupt json").expect("write corrupt");
+
+    let err_upsert = store
+        .upsert(sample_records().into_iter().next().expect("sample"))
+        .expect_err("corrupt file must not be silently overwritten");
+    assert!(matches!(err_upsert, FederationError::Json(_)));
+
+    let err_remove = store
+        .remove("corp-gpu")
+        .expect_err("corrupt file must not be silently overwritten");
+    assert!(matches!(err_remove, FederationError::Json(_)));
+    assert_eq!(
+        std::fs::read_to_string(store.path()).expect("read intact"),
+        "{corrupt json"
+    );
+}

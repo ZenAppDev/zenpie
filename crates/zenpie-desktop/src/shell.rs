@@ -22,8 +22,8 @@ pub enum SettingsSection {
     General,
     /// 多设备同步 (cross-device git sync & remote servers).
     Sync,
-    /// 存储与更新 (`~/.zenpie` disk usage, cache cleanup, pure-Rust OTA).
-    Storage,
+    /// 关于 (version, software updates & release notes, current changelog, project links, contributors).
+    About,
 }
 
 impl SettingsSection {
@@ -33,7 +33,7 @@ impl SettingsSection {
         Self::Network,
         Self::General,
         Self::Sync,
-        Self::Storage,
+        Self::About,
     ];
 
     /// Stable key segment for CLI & persistence (`settings:<key>`).
@@ -43,7 +43,7 @@ impl SettingsSection {
             Self::Network => "network",
             Self::General => "general",
             Self::Sync => "sync",
-            Self::Storage => "storage",
+            Self::About => "about",
         }
     }
 
@@ -54,7 +54,7 @@ impl SettingsSection {
             "network" => Some(Self::Network),
             "general" => Some(Self::General),
             "sync" => Some(Self::Sync),
-            "storage" => Some(Self::Storage),
+            "about" => Some(Self::About),
             _ => None,
         }
     }
@@ -66,7 +66,7 @@ impl SettingsSection {
             Self::Network => "网络与代理",
             Self::General => "常规与托盘",
             Self::Sync => "多设备同步",
-            Self::Storage => "存储与更新",
+            Self::About => "关于",
         }
     }
 }
@@ -290,7 +290,7 @@ pub enum PageId {
     Usage,
     /// 使用情况 · 请求记录.
     Requests,
-    /// 设置 · 日志与调试.
+    /// 设置 · 日志与存储.
     Logs,
     /// 扩展 · 插件管理.
     Plugins,
@@ -411,7 +411,7 @@ pub enum NavGroupId {
     ModelsGateway,
     /// 使用情况 (`用量与额度`, `请求记录`).
     Insights,
-    /// 设置 (`外观与字体`, `网络与代理`, `常规与托盘`, `多设备同步`, `存储与更新`).
+    /// 设置 (`外观与字体`, `网络与代理`, `常规与托盘`, `多设备同步`, `日志与存储`, `关于`).
     Settings,
 }
 
@@ -638,24 +638,28 @@ impl NavModel {
             NavSection::Extend,
         )));
 
-        let mut settings_children: Vec<NavItem> = SettingsSection::ALL
-            .iter()
-            .map(|&sec| {
-                let glyph = sec
-                    .label()
-                    .chars()
-                    .next()
-                    .map(|c| c.to_string())
-                    .unwrap_or_default();
-                leaf(
-                    PageId::Settings(sec),
-                    sec.label(),
-                    &glyph,
-                    NavSection::Footer,
-                )
-            })
-            .collect();
-        settings_children.push(leaf(PageId::Logs, "日志与调试", "日", NavSection::Footer));
+        let settings_section_item = |sec: SettingsSection| {
+            let glyph = sec
+                .label()
+                .chars()
+                .next()
+                .map(|c| c.to_string())
+                .unwrap_or_default();
+            leaf(
+                PageId::Settings(sec),
+                sec.label(),
+                &glyph,
+                NavSection::Footer,
+            )
+        };
+        let settings_children = vec![
+            settings_section_item(SettingsSection::Appearance),
+            settings_section_item(SettingsSection::Network),
+            settings_section_item(SettingsSection::General),
+            settings_section_item(SettingsSection::Sync),
+            leaf(PageId::Logs, "日志与存储", "日", NavSection::Footer),
+            settings_section_item(SettingsSection::About),
+        ];
 
         nodes.push(NavNode::Group(NavGroup {
             id: NavGroupId::Settings,
@@ -740,7 +744,7 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
         PageId::Gateway => "服务与密钥".into(),
         PageId::Usage => "用量与额度".into(),
         PageId::Requests => "请求记录".into(),
-        PageId::Logs => "日志与调试".into(),
+        PageId::Logs => "日志与存储".into(),
         PageId::Plugins => "插件管理".into(),
         PageId::Settings(sec) => format!("设置 · {}", sec.label()),
         PageId::Capability(_) => "未知页面".into(),
@@ -780,7 +784,7 @@ mod tests {
             PageId::Settings(SettingsSection::Network),
             PageId::Settings(SettingsSection::General),
             PageId::Settings(SettingsSection::Sync),
-            PageId::Settings(SettingsSection::Storage),
+            PageId::Settings(SettingsSection::About),
         ] {
             assert_eq!(PageId::parse(&p.as_key()), Some(p));
         }
@@ -794,6 +798,7 @@ mod tests {
         );
         assert_eq!(PageId::parse("models"), None);
         assert_eq!(PageId::parse("settings:logs"), None);
+        assert_eq!(PageId::parse("settings:storage"), None);
         assert_eq!(PageId::Logs.parent_group(), Some(NavGroupId::Settings));
         assert_eq!(PageId::parse("nope"), None);
     }

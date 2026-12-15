@@ -10,7 +10,7 @@ use crate::prefs::DesktopPrefs;
 use crate::tokens::{WindowBackdrop, clamp_text_scale};
 use crate::tray::{
     POPUP_OUTSIDE_CLICK_GRACE, PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher,
-    QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent, TrayStore,
+    QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent, TraySnapshot, TrayStore,
     TrayUpdatePhase, compute_quick_menu_placement, configure_popup_hwnd_with_bounds,
     format_endpoint_url, hide_popup_window, logical_rect_to_physical, sample_popup_focus,
     tray_gateway_menu_label, tray_update_phase_label,
@@ -36,6 +36,8 @@ pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
 /// Sleek `248px` CPUI frosted right-click quick menu view.
 pub struct TrayMenuView {
     store: TrayStore,
+    cached_rev: u64,
+    cached_snap: Arc<TraySnapshot>,
     prefs: DesktopPrefs,
     anchor: Option<TrayAnchor>,
     copied_addr: bool,
@@ -70,8 +72,12 @@ impl TrayMenuView {
         on_event: PopoverEventCallback,
         on_dismiss: PopoverDismissCallback,
     ) -> Self {
+        let cached_rev = store.revision();
+        let cached_snap = Arc::new(store.snapshot());
         Self {
             store,
+            cached_rev,
+            cached_snap,
             prefs,
             anchor: None,
             copied_addr: false,
@@ -211,13 +217,22 @@ impl TrayMenuView {
         true
     }
 
+    fn current_snapshot(&mut self) -> Arc<TraySnapshot> {
+        let rev = self.store.revision();
+        if rev != self.cached_rev {
+            self.cached_snap = Arc::new(self.store.snapshot());
+            self.cached_rev = rev;
+        }
+        Arc::clone(&self.cached_snap)
+    }
+
     /// Render the CPUI right-click quick menu into `ui`.
     pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
         if !self.poll_window_lifecycle(ui) {
             return;
         }
 
-        let snap = self.store.snapshot();
+        let snap = self.current_snapshot();
         let system_is_dark = ui.theme().is_dark();
         let p = self.prefs.resolve_palette(system_is_dark);
         let desired_backdrop = (popover_backdrop(&p), p.is_dark());

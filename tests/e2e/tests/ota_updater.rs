@@ -686,6 +686,8 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         }],
         relaunch_target: Some(installed_bin.clone()),
         relaunch_args: Vec::new(),
+        release_notes: None,
+        notes_url: None,
     };
     let manifest_v3_path = update_dir.join("manifest.json");
     fs::write(
@@ -765,6 +767,8 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         ],
         relaunch_target: Some(rb_first.clone()),
         relaunch_args: Vec::new(),
+        release_notes: None,
+        notes_url: None,
     };
     let rb_mpath = rb_upd.join("manifest.json");
     fs::write(

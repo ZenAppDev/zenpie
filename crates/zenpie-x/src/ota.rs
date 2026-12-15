@@ -384,6 +384,9 @@ pub struct ReleaseOffer {
     pub checksum_url: String,
     /// Release 页面地址（供用户查阅变更摘要）。
     pub notes_url: Option<String>,
+    /// Release 更新说明正文（来自 GitHub Release `body`，去空白后为空则为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
     /// 是否 `.zip` 归档（Windows 为 true，Unix 为 false）。
     pub is_zip: bool,
     /// 是否为预发布版本（GitHub 标记为 `prerelease` 或版本号含预发布段）。
@@ -419,6 +422,12 @@ pub struct PendingManifest {
     /// `relaunch = true` 时传给主程序的命令行参数（如桌面端 `["--gui"]` 或服务端 `["serve", ...]`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relaunch_args: Vec<String>,
+    /// Release 更新说明正文（从 `ReleaseOffer` 透传，供已就绪态展示更新内容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
+    /// Release 页面地址（从 `ReleaseOffer` 透传）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_url: Option<String>,
 }
 
 /// 下载并持久化暂存完成的结果。
@@ -537,6 +546,8 @@ struct GithubRelease {
     #[serde(default)]
     html_url: Option<String>,
     #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
@@ -651,6 +662,10 @@ fn release_to_offer(
 
     let checksum_url = format!("{}.sha256", asset.browser_download_url);
     let is_prerelease = release.prerelease || latest.is_prerelease();
+    let release_notes = release
+        .body
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     Ok(Some(ReleaseOffer {
         version: latest.to_string(),
         tag: release.tag_name,
@@ -658,6 +673,7 @@ fn release_to_offer(
         download_url: asset.browser_download_url.clone(),
         checksum_url,
         notes_url: release.html_url,
+        release_notes,
         is_zip: ext == "zip",
         is_prerelease,
     }))

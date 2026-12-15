@@ -42,9 +42,9 @@ pub use catalog::{
     resolve_installed_source_id,
 };
 pub use staging::{
-    Staged, UpdateDiff, apply, download, has_rollback_snapshot, load_valid_staged,
-    remove_staged_meta, resolve_standalone_release, rollback, save_staged_meta, stage_archive,
-    stage_dir, stage_standalone_archive, validate_download_url,
+    Staged, UpdateDiff, apply, check_min_host_version, download, has_rollback_snapshot,
+    load_valid_staged, remove_staged_meta, resolve_standalone_release, rollback, save_staged_meta,
+    stage_archive, stage_dir, stage_standalone_archive, validate_download_url,
 };
 
 /// 官方索引源 id。

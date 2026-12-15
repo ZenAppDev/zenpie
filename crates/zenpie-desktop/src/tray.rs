@@ -888,17 +888,10 @@ pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
     }
 }
 
-/// Format token counts compactly (`842`, `12.4K`, `1.85M`).
+/// Format token counts compactly (`842`, `12.4K`, `1.85M`, `1.2B`), delegating to the
+/// unified integer formatter in `ui::usage::format_token_count` for clean boundary carry.
 pub fn format_compact_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.2}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 10_000 {
-        format!("{:.1}K", tokens as f64 / 1_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.2}K", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
+    crate::ui::format_token_count(tokens)
 }
 
 /// Format uptime duration in plain everyday Chinese.
@@ -983,9 +976,17 @@ impl TrayStore {
         self.revision.load(Ordering::Acquire)
     }
 
+    /// Inspect the shared snapshot under a read lock without cloning it.
+    pub fn read<R>(&self, inspect: impl FnOnce(&TraySnapshot) -> R) -> R {
+        match self.inner.read() {
+            Ok(guard) => inspect(&guard),
+            Err(poisoned) => inspect(&poisoned.into_inner()),
+        }
+    }
+
     /// Clone a point-in-time snapshot without blocking writers.
     pub fn snapshot(&self) -> TraySnapshot {
-        self.inner.read().map(|g| g.clone()).unwrap_or_default()
+        self.read(Clone::clone)
     }
 
     /// Mutate the shared snapshot atomically and bump revision.

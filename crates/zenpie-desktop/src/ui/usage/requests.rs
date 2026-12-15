@@ -315,16 +315,13 @@ impl ShellView {
             .map(|(i, _)| i)
             .collect();
 
-        let selected_id = live.selected_trace_id.clone();
-        let selected_trace = selected_id
-            .as_deref()
-            .and_then(|id| {
-                live.traces
-                    .iter()
-                    .find(|t| t.request_id == id && !is_mcp_noise_trace(t))
-            })
-            .cloned();
-        let selected_model_meta = selected_trace.as_ref().and_then(|tr| {
+        let selected_id = live.selected_trace_id.as_deref();
+        let selected_trace = selected_id.and_then(|id| {
+            live.traces
+                .iter()
+                .find(|t| t.request_id == id && !is_mcp_noise_trace(t))
+        });
+        let selected_model_meta = selected_trace.and_then(|tr| {
             let find_meta = |cand: &str| {
                 let c = cand.trim();
                 if c.is_empty() {
@@ -351,7 +348,7 @@ impl ShellView {
             .usage
             .inflight
             .iter()
-            .filter(|fl| !is_mcp_noise_inflight_req(fl))
+            .filter(|fl| !fl.phase.is_terminal() && !is_mcp_noise_inflight_req(fl))
             .collect();
         let inflight_count = visible_inflight.len();
 
@@ -416,6 +413,7 @@ impl ShellView {
                                     zenpie_api::RequestPhase::Thinking => "思考中",
                                     zenpie_api::RequestPhase::ToolCalling => "调用工具",
                                     zenpie_api::RequestPhase::Answering => "回答中",
+                                    zenpie_api::RequestPhase::Cancelled => "已取消",
                                     _ => "处理中",
                                 };
                                 let agent = fl
@@ -492,8 +490,7 @@ impl ShellView {
                                 filtered_indices.iter().take(120).copied().enumerate()
                             {
                                 let t = &live.traces[trace_idx];
-                                let selected =
-                                    selected_id.as_deref() == Some(t.request_id.as_str());
+                                let selected = selected_id == Some(t.request_id.as_str());
                                 if row_idx > 0 {
                                     hairline_h(ui, &p);
                                 }
@@ -507,7 +504,7 @@ impl ShellView {
             });
 
             // Right-side 580px floating trace detail drawer (overlaps page without squeezing)
-            if let Some(trace) = &selected_trace {
+            if let Some(trace) = selected_trace {
                 let mut card_state = live.usage.context_card.clone();
                 let drawer = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
                     super::trace_drawer::render_trace_drawer(
@@ -816,12 +813,19 @@ fn render_request_compact_row(
                                 .center()
                                 .bg(c_alpha(status_fg, if p.is_dark() { 0.16 } else { 0.10 }))
                                 .children(|ui| {
-                                    ui.text(t.status)
-                                        .mono()
-                                        .tabular_nums(true)
-                                        .text_size(12.0)
-                                        .font_weight(weight(600))
-                                        .text_color(c(status_fg));
+                                    if t.status == 499 {
+                                        ui.text("已取消")
+                                            .text_size(12.0)
+                                            .font_weight(weight(600))
+                                            .text_color(c(status_fg));
+                                    } else {
+                                        ui.text(t.status)
+                                            .mono()
+                                            .tabular_nums(true)
+                                            .text_size(12.0)
+                                            .font_weight(weight(600))
+                                            .text_color(c(status_fg));
+                                    }
                                 });
 
                             ui.row().w(14.0).justify_end().children(|ui| {

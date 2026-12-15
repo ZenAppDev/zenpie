@@ -204,13 +204,12 @@ impl ShellView {
             &live.plugin_ui_cache,
             live.custom_provider_presets_plugin.as_deref(),
         );
-        let active_plugin_ids: BTreeSet<String> =
-            caps.iter().map(|c| c.plugin_id.clone()).collect();
+        let active_plugin_ids: BTreeSet<&str> = caps.iter().map(|c| c.plugin_id.as_str()).collect();
         if custom_plugin_id.is_none() {
             for pl in installed.iter().filter(|pl| {
                 (pl.active || pl.enabled)
                     && pl.slots.iter().any(|s| s == "provider")
-                    && !active_plugin_ids.contains(&pl.id)
+                    && !active_plugin_ids.contains(pl.id.as_str())
             }) {
                 live.ensure_plugin_ui_probe_once(&pl.id);
             }
@@ -244,7 +243,7 @@ impl ShellView {
             .iter()
             .filter(|pl| {
                 (!pl.active || !pl.enabled || !pl.pending_reasons.is_empty())
-                    && !active_plugin_ids.contains(&pl.id)
+                    && !active_plugin_ids.contains(pl.id.as_str())
                     && is_model_provider_plugin(&live.providers, installed, &pl.id)
             })
             .cloned()

@@ -820,11 +820,11 @@ impl ShellView {
                                             citem
                                                 .local_hash
                                                 .as_deref()
-                                                .map_or("—", |h| &h[..h.len().min(8)]),
+                                                .map_or("—", |h| &h[..h.floor_char_boundary(8)]),
                                             citem
                                                 .remote_hash
                                                 .as_deref()
-                                                .map_or("—", |h| &h[..h.len().min(8)]),
+                                                .map_or("—", |h| &h[..h.floor_char_boundary(8)]),
                                         ),
                                     );
                                 });

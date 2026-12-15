@@ -320,7 +320,9 @@ impl ShellView {
             auto_update_plugins,
             tx_clone,
         ) = {
-            let live = self.live.as_ref().expect("live checked");
+            let Some(live) = self.live.as_ref() else {
+                return;
+            };
             let installed = live
                 .local_plugins
                 .as_ref()

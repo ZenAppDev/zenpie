@@ -117,8 +117,9 @@ pub fn render_macos_plist(cfg: &AutostartConfig) -> String {
         "        <string>{}</string>\n",
         xml_escape(&cfg.program.to_string_lossy())
     ));
+    use std::fmt::Write as _;
     for a in &cfg.args {
-        args.push_str(&format!("        <string>{}</string>\n", xml_escape(a)));
+        let _ = writeln!(args, "        <string>{}</string>", xml_escape(a));
     }
     let associated_bundles = if cfg.associated_bundle_ids.is_empty() {
         String::new()
@@ -126,7 +127,7 @@ pub fn render_macos_plist(cfg: &AutostartConfig) -> String {
         let mut items = String::new();
         for id in &cfg.associated_bundle_ids {
             if !id.is_empty() {
-                items.push_str(&format!("        <string>{}</string>\n", xml_escape(id)));
+                let _ = writeln!(items, "        <string>{}</string>", xml_escape(id));
             }
         }
         if items.is_empty() {

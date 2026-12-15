@@ -27,7 +27,60 @@ fn current_unix_ms() -> u64 {
 ///
 /// Reset immediately when navigating away from `PageId::Overview` or hiding to tray
 /// so idle CPU stays at `0.0%`.
-type CachedFlowLayout = ((u32, u32, Vec<String>, Vec<String>), FlowLayout);
+/// Cached `(width_bits, height_bits)` + computed [`FlowLayout`] reused across `paint_scene`
+/// and pointer `hit_test` with zero per-frame key cloning on steady-state 60fps frames.
+type CachedFlowLayout = ((u32, u32), FlowLayout);
+
+fn layout_matches_snapshot(
+    cached: &CachedFlowLayout,
+    w: f32,
+    h: f32,
+    snapshot: &FlowSnapshot,
+) -> bool {
+    let ((cw, ch), layout) = cached;
+    *cw == w.to_bits()
+        && *ch == h.to_bits()
+        && layout.agents.len() == snapshot.agents.len()
+        && layout.providers.len() == snapshot.providers.len()
+        && layout
+            .agents
+            .iter()
+            .zip(&snapshot.agents)
+            .all(|(pos, node)| pos.key == node.key)
+        && layout
+            .providers
+            .iter()
+            .zip(&snapshot.providers)
+            .all(|(pos, node)| pos.key == node.key)
+}
+
+fn ensure_cached_layout<'a>(
+    slot: &'a mut Option<CachedFlowLayout>,
+    w: f32,
+    h: f32,
+    snapshot: &FlowSnapshot,
+) -> &'a FlowLayout {
+    if !slot
+        .as_ref()
+        .is_some_and(|c| layout_matches_snapshot(c, w, h, snapshot))
+    {
+        *slot = None;
+    }
+    &slot
+        .get_or_insert_with(|| {
+            let agent_keys: Vec<&str> = snapshot.agents.iter().map(|a| a.key.as_str()).collect();
+            let provider_keys: Vec<&str> = snapshot
+                .providers
+                .iter()
+                .map(|pr| pr.key.as_str())
+                .collect();
+            (
+                (w.to_bits(), h.to_bits()),
+                FlowLayout::compute(w, h, &agent_keys, &provider_keys),
+            )
+        })
+        .1
+}
 
 #[derive(Debug)]
 pub(in crate::ui) struct FlowCanvasView {
@@ -100,10 +153,8 @@ impl FlowCanvasView {
             AnimationCadence::Idle => {}
         }
 
-        let agent_keys: Vec<String> = snapshot.agents.iter().map(|a| a.key.clone()).collect();
-        let provider_keys: Vec<String> =
-            snapshot.providers.iter().map(|pr| pr.key.clone()).collect();
         let hovered = self.hovered.as_ref();
+        let cached_layout = &mut self.cached_layout;
         let dark = palette.is_dark();
 
         let stage_bg = if dark {
@@ -149,11 +200,11 @@ impl FlowCanvasView {
                             .aria_label("实时请求流拓扑画布")
                             .paint(|painter| {
                                 let (w, h) = painter.size();
-                                let layout = FlowLayout::compute(w, h, &agent_keys, &provider_keys);
+                                let layout = ensure_cached_layout(cached_layout, w, h, &snapshot);
                                 let args = FlowSceneArgs {
                                     palette,
                                     snapshot: &snapshot,
-                                    layout: &layout,
+                                    layout,
                                     flights,
                                     ripples,
                                     halo_angle_deg: halo_angle,
@@ -184,24 +235,13 @@ impl FlowCanvasView {
             && let Some((px, py)) = ui.pointer()
         {
             let local = Vec2::new(px - canvas_rect.x, py - canvas_rect.y);
-            let layout_key = (
-                canvas_rect.w.to_bits(),
-                canvas_rect.h.to_bits(),
-                agent_keys,
-                provider_keys,
+            let layout = ensure_cached_layout(
+                &mut self.cached_layout,
+                canvas_rect.w,
+                canvas_rect.h,
+                &snapshot,
             );
-            let needs_layout = self
-                .cached_layout
-                .as_ref()
-                .is_none_or(|(k, _)| k != &layout_key);
-            if needs_layout {
-                let computed =
-                    FlowLayout::compute(canvas_rect.w, canvas_rect.h, &layout_key.2, &layout_key.3);
-                self.cached_layout = Some((layout_key, computed));
-            }
-            self.cached_layout
-                .as_ref()
-                .and_then(|(_, l)| l.hit_test(local))
+            layout.hit_test(local)
         } else {
             None
         };
@@ -448,18 +488,28 @@ fn render_bottom_flow_strip(
                         col.alpha(if p.is_dark() { 0.16 } else { 0.10 }),
                     )
                 } else {
-                    let col = if fl.is_error {
-                        signal.error_line
+                    let (col, text) = if fl.is_cancelled() {
+                        (signal.tool_line, "已取消")
+                    } else if fl.is_error {
+                        (signal.error_line, "失败")
                     } else {
-                        signal.return_line
+                        (signal.return_line, "已完成")
                     };
                     (
                         col,
-                        if fl.is_error { "失败" } else { "已完成" }.to_string(),
+                        text.to_string(),
                         col,
                         col.alpha(if p.is_dark() { 0.14 } else { 0.09 }),
                     )
                 }
+            } else if item.is_cancelled {
+                let col = c(p.warn);
+                (
+                    col,
+                    "已取消".to_string(),
+                    col,
+                    col.alpha(if p.is_dark() { 0.14 } else { 0.09 }),
+                )
             } else {
                 let col = if item.is_error {
                     c(p.error)

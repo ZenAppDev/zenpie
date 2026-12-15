@@ -6,23 +6,7 @@ use zenpie_api::{
     UsageSummaryDto, paths,
 };
 
-use super::{AdminClient, ClientError};
-
-fn encode_query_component(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                use std::fmt::Write;
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    out
-}
+use super::{AdminClient, ClientError, encode_query};
 
 impl AdminClient {
     /// 获取当前瞬态在途请求快照（供实时流转图与托盘冷启动水合）。
@@ -37,7 +21,7 @@ impl AdminClient {
 
     /// 按时间范围（`today` / `24h` / `7d` / `30d` / `all`）获取汇总用量与分桶统计。
     pub async fn usage_summary(&self, range: &str) -> Result<UsageSummaryDto, ClientError> {
-        let q = encode_query_component(range.trim());
+        let q = encode_query(range.trim());
         self.get(&format!("{}?range={q}", paths::USAGE_SUMMARY))
             .await
     }
@@ -47,7 +31,7 @@ impl AdminClient {
         &self,
         request_id: &str,
     ) -> Result<TraceDetailDto, ClientError> {
-        let id = encode_query_component(request_id.trim());
+        let id = encode_query(request_id.trim());
         self.get(&format!("{}/{id}", paths::USAGE_TRACES)).await
     }
 
@@ -58,13 +42,13 @@ impl AdminClient {
         kind: Option<&str>,
         item_name: Option<&str>,
     ) -> Result<TracePreviewDto, ClientError> {
-        let id = encode_query_component(request_id.trim());
+        let id = encode_query(request_id.trim());
         let mut params = Vec::new();
         if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
-            params.push(format!("kind={}", encode_query_component(k)));
+            params.push(format!("kind={}", encode_query(k)));
         }
         if let Some(it) = item_name.map(str::trim).filter(|s| !s.is_empty()) {
-            params.push(format!("item={}", encode_query_component(it)));
+            params.push(format!("item={}", encode_query(it)));
         }
         let path = if params.is_empty() {
             format!("{}/{id}/preview", paths::USAGE_TRACES)

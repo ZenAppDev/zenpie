@@ -376,9 +376,9 @@ fn pair_keys(
     let pairing_uri =
         build_pairing_uri(&admin_url, &admin_key.secret, Some(&api_key.secret), &name);
     let payload = PairingOutput {
-        pairing_uri: pairing_uri.clone(),
-        admin_url: admin_url.clone(),
-        inference_url: inference_url.clone(),
+        pairing_uri,
+        admin_url,
+        inference_url,
         name,
         label: label.to_string(),
         admin_key,
@@ -391,12 +391,12 @@ fn pair_keys(
     println!("已签发远程服务器连接配对码（密钥明文仅本次显示，请妥善保存）：");
     println!("  桌面端连接配对码：");
     println!("    {}", payload.pairing_uri);
-    println!("  管理接口地址：{admin_url}");
+    println!("  管理接口地址：{}", payload.admin_url);
     println!(
         "  管理密钥（{}）：{}",
         payload.admin_key.id, payload.admin_key.secret
     );
-    println!("  AI 工具调用地址：{inference_url}/v1");
+    println!("  AI 工具调用地址：{}/v1", payload.inference_url);
     println!(
         "  AI 调用密钥（{}）：{}",
         payload.api_key.id, payload.api_key.secret
@@ -674,22 +674,22 @@ pub(super) fn format_first_boot_box(
         Some(&boot.api_key.secret),
         &name,
     );
+    use std::fmt::Write as _;
+
     let mut out = String::new();
     out.push_str("╭──────────────────────────────────────────────────────────────╮\n");
     out.push_str("│ ZenPie 首次启动：连接信息与初始密钥（仅本次显示，请立即保存） │\n");
     out.push_str("╰──────────────────────────────────────────────────────────────╯\n");
     out.push_str("  桌面端连接配对码（打开桌面端“连接远程服务器”粘贴即可一键连接）：\n");
-    out.push_str(&format!("    {pairing_uri}\n\n"));
-    out.push_str(&format!("  管理接口地址：{admin_url}\n"));
-    out.push_str(&format!(
-        "  管理密钥（仅首次显示）：{}\n\n",
-        boot.admin_key.secret
-    ));
-    out.push_str(&format!("  AI 工具调用地址：{inference_url}/v1\n"));
-    out.push_str(&format!(
-        "  AI 调用密钥（仅首次显示）：{}\n\n",
+    let _ = writeln!(out, "    {pairing_uri}\n");
+    let _ = writeln!(out, "  管理接口地址：{admin_url}");
+    let _ = writeln!(out, "  管理密钥（仅首次显示）：{}\n", boot.admin_key.secret);
+    let _ = writeln!(out, "  AI 工具调用地址：{inference_url}/v1");
+    let _ = writeln!(
+        out,
+        "  AI 调用密钥（仅首次显示）：{}\n",
         boot.api_key.secret
-    ));
+    );
     out.push_str("  后续随时签发新的配对码或密钥：\n");
     out.push_str("    zenpie key pair --url http://<服务器地址>:3626\n");
     out.push_str("    zenpie key add --admin --label <设备名>\n");

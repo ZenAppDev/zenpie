@@ -991,3 +991,93 @@ fn cpui_offscreen_live_flow_renders_clean_single_provider_and_unclipped_pills() 
         std::fs::write(dir.join("live_flow_preview.png"), png).expect("write png");
     }
 }
+
+#[core::prelude::v1::test]
+fn cancelled_flight_exits_promptly_as_cancelled_without_error_ripple_or_stale_connecting() {
+    let mut engine = FlowEngine::new();
+    let t0_ms = 1_760_000_000_000_u64;
+    let routing_req = sample_inflight(
+        "req_esc_cancel",
+        "claude",
+        "zenmux",
+        "deepseek-v4.1-flash",
+        RequestPhase::Routing,
+        t0_ms,
+        t0_ms,
+    );
+
+    // 1. Flight enters Routing ("连接中").
+    let empty_term = VecDeque::new();
+    engine.sync_inflight(
+        std::slice::from_ref(&routing_req),
+        &empty_term,
+        1.0,
+        t0_ms + 50,
+    );
+    engine.advance(1.0);
+    assert!(engine.has_live_flights());
+    assert_eq!(engine.flights().len(), 1);
+    assert_eq!(engine.flights()[0].phase_badge(1.0), "连接中");
+
+    // 2. User presses Esc -> gateway emits RequestPhase::Cancelled (removed from inflight,
+    // recorded in recent_terminal with phase == Cancelled).
+    let mut cancelled_req = routing_req.clone();
+    cancelled_req.phase = RequestPhase::Cancelled;
+    let mut recent_term = VecDeque::new();
+    recent_term.push_back(TerminalFlight {
+        req: cancelled_req,
+        is_error: false,
+        recorded_at_ms: t0_ms + 300,
+    });
+    engine.sync_inflight(&[], &recent_term, 1.3, t0_ms + 300);
+    engine.advance(1.3);
+
+    assert!(
+        !engine.has_live_flights(),
+        "cancelled flight must immediately leave active Connecting state"
+    );
+    assert_eq!(engine.flights().len(), 1);
+    let fl = &engine.flights()[0];
+    assert!(fl.is_cancelled());
+    assert!(
+        !fl.is_error,
+        "manual client cancel must not be marked error"
+    );
+    assert_eq!(fl.phase_badge(1.3), "已取消");
+    assert!(
+        !engine.ripples().iter().any(|r| r.kind == RippleKind::Error),
+        "client cancel must not emit red error ripple"
+    );
+
+    // 3. Snapshot ticker shows "已取消" (not "进行中", not error) for both exiting flight and 499 trace.
+    let cancel_trace = sample_trace(
+        "req_esc_499_hist",
+        t0_ms,
+        "claude",
+        "zenmux",
+        499,
+        (300, None, None),
+    );
+    let snap = build_snapshot_from_parts(FlowSnapshotInput {
+        traces: std::slice::from_ref(&cancel_trace),
+        active_flights: engine.flights(),
+        flow_metrics: None,
+        agent_rows: &[],
+        providers: &[],
+        keypools: &[],
+        overview: None,
+        gateway_online: true,
+        now_ms: t0_ms + 300,
+    });
+    assert_eq!(snap.ticker[0].latency_label, "已取消");
+    assert!(snap.ticker[0].is_cancelled && !snap.ticker[0].is_error);
+    assert!(snap.ticker[1].is_cancelled && !snap.ticker[1].is_error);
+
+    // 4. After COMPLETION_EXIT_SECS (0.8s), flight is completely pruned and cadence returns to Idle.
+    engine.advance(1.3 + f64::from(COMPLETION_EXIT_SECS) + 0.05);
+    assert!(engine.flights().is_empty());
+    assert_eq!(
+        engine.repaint_cadence(1.3 + f64::from(COMPLETION_EXIT_SECS) + 0.5),
+        AnimationCadence::Idle
+    );
+}
