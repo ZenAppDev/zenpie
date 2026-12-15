@@ -5,6 +5,8 @@ mod helpers;
 mod navigation;
 mod preview_fixture;
 #[cfg(test)]
+mod remote_workspace_tests;
+#[cfg(test)]
 mod tests;
 pub(in crate::ui) mod usage_state;
 
