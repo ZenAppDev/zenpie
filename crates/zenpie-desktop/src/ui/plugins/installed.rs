@@ -151,11 +151,10 @@ enum InstalledRowAction {
 
 impl ShellView {
     pub(super) fn render_installed_update_banner(&mut self, ui: &mut Ui<'_>) {
-        let update_count = self
-            .live
-            .as_ref()
-            .and_then(|l| l.local_plugins.as_ref())
-            .map_or(0, |l| l.update_count);
+        let (update_count, batch_updating) = self.live.as_ref().map_or((0, false), |l| {
+            let count = l.local_plugins.as_ref().map_or(0, |lp| lp.update_count);
+            (count, l.batch_updating_plugins)
+        });
         if update_count == 0 {
             return;
         }
@@ -186,27 +185,59 @@ impl ShellView {
                     )
                     .w_fill();
                 });
-                let hover_bg = state_layer_hover(&p, false);
-                let (_, update_link_resp) = ui
-                    .row()
-                    .items_center()
-                    .px(8.0)
-                    .py(4.0)
-                    .rounded(size::COMPACT_CONTROL_RADIUS)
-                    .hover(|s| s.bg(hover_bg))
-                    .children_with_response(|ui| {
-                        label(ui, type_scale::SUB, p.accent_text(), "一键更新常规插件")
-                            .font_weight(weight(500));
-                    });
-                pointer_on_hover(ui, &update_link_resp);
-                if update_link_resp.clicked() {
-                    apply_safe = true;
+                if batch_updating {
+                    let (_, loading_resp) = ui
+                        .row()
+                        .items_center()
+                        .gap(6.0)
+                        .px(8.0)
+                        .py(4.0)
+                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                        .children_with_response(|ui| {
+                            ui.spinner().size(13.0);
+                            label(ui, type_scale::SUB, p.text_secondary, "正在更新…")
+                                .font_weight(weight(500));
+                        });
+                    record_debug_bounds(
+                        self,
+                        "plugins-installed-update-banner-action",
+                        loading_resp.rect(),
+                    );
+                    record_debug_bounds(
+                        self,
+                        "plugins-installed-update-banner-loading",
+                        loading_resp.rect(),
+                    );
+                } else {
+                    let hover_bg = state_layer_hover(&p, false);
+                    let (_, update_link_resp) = ui
+                        .row()
+                        .items_center()
+                        .px(8.0)
+                        .py(4.0)
+                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                        .hover(|s| s.bg(hover_bg))
+                        .children_with_response(|ui| {
+                            label(ui, type_scale::SUB, p.accent_text(), "一键更新插件")
+                                .font_weight(weight(500));
+                        });
+                    pointer_on_hover(ui, &update_link_resp);
+                    record_debug_bounds(
+                        self,
+                        "plugins-installed-update-banner-action",
+                        update_link_resp.rect(),
+                    );
+                    if update_link_resp.clicked() {
+                        apply_safe = true;
+                    }
                 }
             });
         record_debug_bounds(self, "plugins-installed-update-banner", resp.rect());
 
         if apply_safe && let Some(live) = &mut self.live {
-            let _ = live.tx.send(Command::ApplySafePluginUpdates);
+            if live.tx.send(Command::ApplySafePluginUpdates).is_ok() {
+                live.batch_updating_plugins = true;
+            }
             live.message = Some("正在检查并更新无需新权限的插件…".into());
         }
     }

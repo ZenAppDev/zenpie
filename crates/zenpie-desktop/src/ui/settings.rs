@@ -14,6 +14,7 @@ mod about_notes;
 mod gateway;
 mod gateway_pipeline;
 mod gateway_quickstart;
+mod gateway_quickstart_cards;
 #[cfg(test)]
 mod gateway_tests;
 mod general_storage;
@@ -32,6 +33,7 @@ use cpui_icons::IconName;
 use zenpie_api::WebSearchMode;
 
 pub(super) use crate::federation::{normalize_http_url, zone_label as network_zone_text};
+pub(in crate::ui) use gateway::GatewayTab;
 
 use crate::shell::SettingsSection;
 use crate::tokens::{Palette, size, type_scale};

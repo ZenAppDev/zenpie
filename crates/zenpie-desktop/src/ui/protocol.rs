@@ -19,12 +19,16 @@ pub(in crate::ui) use copy::{
     normalize_status_summary,
 };
 
-pub(in crate::ui) use matrix_view::ProtocolWorkspaceState;
+pub(in crate::ui) use detail_view::{render_compat_policy_controls, render_target_mapping_chip};
 #[cfg(test)]
 pub(in crate::ui) use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W};
+pub(in crate::ui) use matrix_view::{
+    ProtocolAction, ProtocolWorkspaceState, endpoint_list_protocols, passthrough_list_protocols,
+    render_protocol_engine_drawer_body,
+};
 #[cfg(test)]
 pub(in crate::ui) use snippets::PROTOCOL_MATRIX_ROW_LABEL_W;
-pub(in crate::ui) use snippets::{ProtocolSnippetsView, expand_snippet_base_url};
+pub(in crate::ui) use snippets::expand_snippet_base_url;
 
 /// Built-in native codec identifier returned by `GET /api/v1/protocol` when active.
 pub(super) const BUILTIN_PROTOCOL_ID: &str = "builtin";
@@ -573,28 +577,6 @@ pub(in crate::ui) fn format_protocol_row_badge(
     }
 }
 
-pub(in crate::ui) fn format_runtime_stats(status: &ProtocolStatus, active: bool) -> String {
-    let mut parts = Vec::new();
-    if status.active_streams > 0 {
-        parts.push(format!("进行中 {} 条流", status.active_streams));
-    }
-    if status.translations_ok > 0 || status.translations_failed > 0 {
-        parts.push(format!("已转换 {} 次", status.translations_ok));
-        if status.translations_failed > 0 {
-            parts.push(format!("失败 {} 次", status.translations_failed));
-        }
-    }
-    if parts.is_empty() {
-        if active {
-            "相同协议直接转发 · 不同协议自动转换".into()
-        } else {
-            "当前暂无不同协议转换记录".into()
-        }
-    } else {
-        parts.join(" · ")
-    }
-}
-
 pub(in crate::ui) fn summarize_configured_provider_protocols(
     caps: &[ProviderCapabilityInfo],
     keypools: &[PoolStatus],
@@ -819,11 +801,8 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn runtime_stats_and_provider_summary_use_plain_chinese() {
+    fn provider_summary_uses_plain_chinese() {
         let cat = sample_protocol_catalog();
-        let idle = ProtocolStatus::default();
-        assert!(format_runtime_stats(&idle, true).contains("相同协议直接转发"));
-        assert!(format_runtime_stats(&idle, false).contains("暂无"));
 
         let caps = vec![ProviderCapabilityInfo {
             plugin_id: "provider-glm".into(),

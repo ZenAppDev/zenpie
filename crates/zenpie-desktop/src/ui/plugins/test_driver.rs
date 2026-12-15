@@ -109,6 +109,7 @@ impl ShellView {
             local_plugins: Some(LocalPluginsSnapshot::default()),
             remote_catalog: None,
             catalog_syncing: false,
+            batch_updating_plugins: false,
             storage: None,
             sync: None,
             generated_sync_key: None,
@@ -348,6 +349,11 @@ impl ShellView {
         self.apply_session_update(Update::InstallPreviewReady { request_id, dialog });
     }
 
+    /// 模拟后台返回常规插件批量更新进行中或已结束状态（驱动真实 `apply_session_update` 路径）。
+    pub fn deliver_safe_plugin_updates_running(&mut self, running: bool) {
+        self.apply_session_update(Update::SafePluginUpdatesRunning(running));
+    }
+
     /// 模拟后台返回安装预览失败结果（驱动真实 `apply_session_update` 路径）。
     pub fn deliver_install_preview_failed(&mut self, request_id: u64, error: impl Into<String>) {
         self.apply_session_update(Update::InstallPreviewFailed {
@@ -415,8 +421,12 @@ mod tests {
             |slot: &str| native_settings_page(&[slot.to_string()]).and_then(|n| n.routing_section);
         assert_eq!(page("router"), Some(PageId::Routing));
         assert_eq!(section("router"), Some(RoutingSection::Routes));
-        assert_eq!(page("protocol"), Some(PageId::Routing));
-        assert_eq!(section("protocol"), Some(RoutingSection::Protocol));
+        assert_eq!(page("protocol"), Some(PageId::Gateway));
+        assert_eq!(section("protocol"), None);
+        assert_eq!(
+            native_settings_page(&["protocol".to_string()]).and_then(|n| n.gateway_tab),
+            Some(crate::ui::settings::GatewayTab::QuickStart)
+        );
         assert_eq!(page("provider"), Some(PageId::Providers));
         assert_eq!(page("agent"), Some(PageId::Agents));
         assert_eq!(page("mcp"), Some(PageId::Mcp));

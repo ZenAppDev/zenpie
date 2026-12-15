@@ -171,8 +171,8 @@ impl ShellView {
             },
             PaletteItem {
                 title: "服务与密钥".into(),
-                subtitle: "查看服务接口地址、签发 AI 调用密钥与访问范围规则".into(),
-                keywords: "gateway api keys token access".into(),
+                subtitle: "查看服务接口地址、AI 调用密钥、快速接入代码与协议兼容策略".into(),
+                keywords: "gateway api keys token access protocol curl sdk 协议 兼容".into(),
                 action: PaletteAction::Goto(PageId::Gateway),
             },
             PaletteItem {

@@ -1,7 +1,6 @@
 //! Flattened `路由与转发` (`PageId::Routing`) workspace:
-//! - Unified compact top header with segmented tabs:
-//!   `路由线路` | `协议兼容` | conditional `请求处理顺序`
-//! - Full-height Master-Detail 2-pane workspaces for `路由线路` and `协议兼容`
+//! - Unified compact top header with `路由线路` and conditional `请求处理顺序`
+//! - Full-height Master-Detail 2-pane workspace for `路由线路`
 //!   (aligned with `模型供应商`), plus padded scrollable workspace for pipeline ordering.
 
 use cpui::Ui;
@@ -23,7 +22,6 @@ use crate::ui::components::{
     section_heading, segmented_control, state_layer_hover, status_color, status_pill,
     tonal_section, weight,
 };
-use crate::ui::protocol::{format_runtime_stats, resolve_engine_state};
 use crate::ui::state::pipeline_status_to_config;
 use crate::ui::svg_icon::render_plugin_icon;
 
@@ -209,10 +207,8 @@ impl ShellView {
             resolve_routing_section(self.models_ui.routing_section, has_middlewares);
         self.models_ui.routing_section = active_section;
 
-        let mut sections: Vec<(RoutingSection, String)> = vec![
-            (RoutingSection::Routes, "路由线路".to_string()),
-            (RoutingSection::Protocol, "协议兼容".to_string()),
-        ];
+        let mut sections: Vec<(RoutingSection, String)> =
+            vec![(RoutingSection::Routes, "路由线路".to_string())];
         if has_middlewares {
             sections.push((RoutingSection::Pipeline, "请求处理顺序".to_string()));
         }
@@ -228,7 +224,7 @@ impl ShellView {
             .bg(c(p.canvas))
             .overflow_hidden()
             .children(|ui| {
-                // Unified compact top header bar: title + segmented tabs + right engine pill
+                // Unified compact top header bar: title + conditional segmented tabs + right engine pill
                 ui.row()
                     .w_fill()
                     .px(20.0)
@@ -244,7 +240,9 @@ impl ShellView {
                             .gap(14.0)
                             .children(|ui| {
                                 label(ui, type_scale::H1, p.text_primary, "路由与转发");
-                                if let Some(idx) = segmented_control(ui, &p, &labels, selected_idx)
+                                if sections.len() > 1
+                                    && let Some(idx) =
+                                        segmented_control(ui, &p, &labels, selected_idx)
                                     && let Some((chosen, _)) = sections.get(idx)
                                 {
                                     self.models_ui.routing_section = *chosen;
@@ -297,7 +295,6 @@ impl ShellView {
                                 }
                             }
                         }
-                        RoutingSection::Protocol => self.protocol_translation_section(ui),
                         RoutingSection::Pipeline => padded_scroll_section(ui, |ui| {
                             self.middleware_order_section(ui);
                         }),
@@ -338,32 +335,6 @@ impl ShellView {
                 });
                 if let Some(act) = triggered {
                     self.apply_router_banner_action(act);
-                }
-            }
-            RoutingSection::Protocol => {
-                let Some(live) = self.live.as_ref() else {
-                    return;
-                };
-                let installed = live
-                    .local_plugins
-                    .as_ref()
-                    .map(|lp| lp.installed.as_slice())
-                    .unwrap_or(&[]);
-                let connected = live.overview.is_some() || live.snapshot_loaded;
-                let state = resolve_engine_state(&live.protocol, installed, connected);
-                let stats = format_runtime_stats(&live.protocol, state.is_active());
-                let mut open_matrix = false;
-                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                    status_pill(ui, &p, state.status(), state.pill_label());
-                    if live.protocol.translations_ok > 0 || live.protocol.active_streams > 0 {
-                        label(ui, type_scale::CAPTION, p.text_secondary, &stats);
-                    }
-                    if ui.button("引擎与矩阵").ghost().clicked() {
-                        open_matrix = true;
-                    }
-                });
-                if open_matrix {
-                    self.models_ui.protocol_ui.matrix_drawer_open = true;
                 }
             }
             RoutingSection::Pipeline => {}

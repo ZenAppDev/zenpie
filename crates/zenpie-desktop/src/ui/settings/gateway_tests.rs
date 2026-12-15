@@ -307,7 +307,7 @@ fn rich_gateway_shell() -> (ShellView, tokio::sync::mpsc::UnboundedReceiver<Comm
                 },
                 InstalledPluginRow {
                     id: "obs-remote".into(),
-                    name: "远端遥测上报".into(),
+                    name: "远端异步上报".into(),
                     version: "0.1.0".into(),
                     kind: "wasm".into(),
                     slots: vec!["observer".into()],
@@ -422,13 +422,40 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         probe2.endpoint_strip_rect.is_none(),
         "Tab 2 must NOT render the Tab 1 endpoint strip"
     );
+    let qs_rect = probe2
+        .quickstart_card_rect
+        .expect("Tab 2 unified quickstart card bounds");
+    let matrix_rect = probe2
+        .matrix_card_rect
+        .expect("Tab 2 4x4 matrix card bounds");
+    let policy_rect = probe2
+        .policy_card_rect
+        .expect("Tab 2 compatibility policy card bounds");
+    assert!(
+        qs_rect.h >= 240.0,
+        "Tab 2 unified master-detail card must not collapse (qs={qs_rect:?})"
+    );
+    assert!(
+        qs_rect.y < matrix_rect.y
+            && (matrix_rect.y - policy_rect.y).abs() <= 6.0
+            && matrix_rect.x < policy_rect.x,
+        "Tab 2 bottom 4x4 matrix and compatibility policy cards must align side-by-side below quickstart card at 1440px (qs={qs_rect:?}, matrix={matrix_rect:?}, policy={policy_rect:?})"
+    );
     assert!(
         find_bounds_containing(&ctx, "复制示例").is_some(),
         "Tab 2 must render snippets copy action"
     );
     assert!(
-        find_bounds_containing(&ctx, "复制路径").is_some(),
-        "Tab 2 must render protocol endpoint path copy actions"
+        find_bounds_containing(&ctx, "复制地址").is_some(),
+        "Tab 2 must render selected protocol endpoint copy action"
+    );
+    assert!(
+        find_bounds_containing(&ctx, "AI 工具同步").is_some(),
+        "Tab 2 must render AI tool sync shortcut"
+    );
+    assert!(
+        find_bounds_containing(&ctx, "管理引擎").is_some(),
+        "Tab 2 must render protocol engine drawer trigger"
     );
     if let Some(dir) = &dump_dir {
         let _ = std::fs::write(
@@ -436,6 +463,32 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
             encode_png(off.snapshot()),
         );
     }
+
+    // 2b. 点击「管理引擎」打开侧滑引擎抽屉，验证抽屉打开并渲染核心组件入口
+    let engine_btn = find_bounds_containing(&ctx, "管理引擎").expect("engine drawer button");
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        engine_btn.x + engine_btn.w * 0.5,
+        engine_btn.y + engine_btn.h * 0.5,
+    );
+    assert!(
+        app.models_ui.protocol_ui.matrix_drawer_open,
+        "clicking 管理引擎 must open the slide-over engine drawer"
+    );
+    assert!(
+        find_bounds_containing(&ctx, "前往插件市场安装").is_some(),
+        "protocol engine drawer must render core protocol plugin slot controls"
+    );
+    if let Some(dir) = &dump_dir {
+        let _ = std::fs::write(
+            format!("{dir}/cpui-tab2-engine-drawer.png"),
+            encode_png(off.snapshot()),
+        );
+    }
+    app.models_ui.protocol_ui.matrix_drawer_open = false;
+    ctx.frame(&mut off, &mut app);
 
     // 3. 点击切换到 Tab 3：中间件与观察器
     click_point(

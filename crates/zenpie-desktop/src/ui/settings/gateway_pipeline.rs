@@ -304,7 +304,7 @@ impl ShellView {
                                 ui,
                                 type_scale::CAPTION,
                                 p.text_tertiary,
-                                "异步记录用量、上下文与远端遥测，不阻塞主链路响应",
+                                "异步记录用量与请求上下文，不阻塞主链路响应",
                             );
                         });
 
@@ -332,7 +332,7 @@ impl ShellView {
                                 ui,
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "当前未绑定运行观察器插件；可在插件市场安装用量统计或遥测上报组件。",
+                                "当前未绑定运行观察器插件；可在插件市场安装用量统计组件。",
                             )
                             .w_fill();
                         });
@@ -360,7 +360,7 @@ impl ShellView {
                     };
                     let mut enabled = obs.enabled;
                     let dest_tag = if *is_remote {
-                        "远端遥测推送"
+                        "远端异步上报"
                     } else {
                         "本地加密存储"
                     };

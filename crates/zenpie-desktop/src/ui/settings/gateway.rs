@@ -2,7 +2,7 @@
 //! 精简页头 + 3 分段工作区（密钥与访问规则 / 快速接入代码 / 中间件与观察器）
 //! 与右侧密钥/访问规则表单抽屉。
 
-use cpui::Ui;
+use cpui::{Key, Ui};
 use cpui_icons::IconName;
 
 use super::gateway_quickstart::GatewayQuickStartState;
@@ -12,9 +12,13 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, hairline_h, label, mask_account, mono_text, padded_page, page_header_bar,
-    page_header_bar_with_title_slot, pointer_on_hover, scroll_column, state_layer_hover,
-    status_pill, subtle_pill, tonal_section, weight,
+    c, c_alpha, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mask_account,
+    mono_text, padded_page, page_header_bar, page_header_bar_with_title_slot, pointer_on_hover,
+    scroll_column, state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
+};
+use crate::ui::protocol::{
+    ProtocolAction, ProtocolMatrixModel, format_capability_summary, installed_protocol_plugins,
+    render_protocol_engine_drawer_body, resolve_engine_state,
 };
 
 const GATEWAY_LOCAL_STATE_KEY: &str = "settings-gateway-page-state";
@@ -31,6 +35,9 @@ pub(super) struct GatewayLayoutProbe {
     pub(super) admin_keys_card_rect: Option<cpui::Rect>,
     pub(super) admin_row_left_rect: Option<cpui::Rect>,
     pub(super) admin_row_right_rect: Option<cpui::Rect>,
+    pub(super) quickstart_card_rect: Option<cpui::Rect>,
+    pub(super) matrix_card_rect: Option<cpui::Rect>,
+    pub(super) policy_card_rect: Option<cpui::Rect>,
 }
 
 #[cfg(test)]
@@ -41,11 +48,11 @@ std::thread_local! {
 
 /// 三个页面级任务导向工作区 Tab。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum GatewayTab {
+pub(in crate::ui) enum GatewayTab {
     /// Tab 1：独立接口地址条 + 一次性新密钥横幅 + AI 调用密钥表 + 访问范围规则 & 管理密钥。
     #[default]
     KeysAndRules,
-    /// Tab 2：调用示例（curl / Python SDK）+ 各协议接口路径 + 4×4 协议兼容矩阵。
+    /// Tab 2：协议引擎状态条 + 统一端点与调用示例主从工作区 + 4×4 协议兼容矩阵与兼容策略。
     QuickStart,
     /// Tab 3：请求链路拓扑条 + 网关中间件排序与开关 + 运行观察器队列与刷盘。
     Pipeline,
@@ -53,7 +60,6 @@ pub(super) enum GatewayTab {
 
 #[derive(Debug, Default)]
 struct GatewayPageState {
-    active_tab: GatewayTab,
     sheets: KeysZonesSheetsState,
     quickstart: GatewayQuickStartState,
 }
@@ -198,10 +204,13 @@ impl ShellView {
         let mut restart_clicked = false;
         let mut stop_clicked = false;
         let mut copy_notice: Option<String> = None;
+        let mut protocol_actions: Vec<ProtocolAction> = Vec::new();
         let reduce_motion = self.reduce_motion();
         let allow_escape = !self.palette_open
             && !self.remote_sheet_open
             && !self.models_ui.key_sheets.has_open_sheet();
+        let protocol_drawer_open = self.gateway_tab == GatewayTab::QuickStart
+            && self.models_ui.protocol_ui.matrix_drawer_open;
 
         ui.column().fill().overflow_hidden().children(|ui| {
             padded_page(ui).gap(14.0).children(|ui| {
@@ -241,14 +250,19 @@ impl ShellView {
 
                 // 2. 页面级 3 分段下划线导航栏（紧跟页头）
                 let (content_w, scale) = self.gateway_content_metrics(ui);
+                let prev_tab = self.gateway_tab;
                 render_gateway_tabs_bar(
                     ui,
                     &p,
-                    &mut state.active_tab,
+                    &mut self.gateway_tab,
                     keys_rules_count,
                     pipeline_count,
                     content_w < 820.0 * scale,
                 );
+                if prev_tab == GatewayTab::QuickStart && self.gateway_tab != GatewayTab::QuickStart
+                {
+                    self.models_ui.protocol_ui.matrix_drawer_open = false;
+                }
 
                 // 3. 当前激活工作区滚动内容
                 scroll_column(ui).gap(16.0).children(|ui| {
@@ -256,7 +270,7 @@ impl ShellView {
                         self.settings_safe_mode_banner(ui);
                     }
 
-                    match state.active_tab {
+                    match self.gateway_tab {
                         GatewayTab::KeysAndRules => {
                             if let Some(msg) = self.gateway_endpoints_strip(ui, &instance_meta) {
                                 copy_notice = Some(msg.into());
@@ -264,13 +278,12 @@ impl ShellView {
                             self.settings_keys_and_rules_workspace(ui, &mut state.sheets);
                         }
                         GatewayTab::QuickStart => {
-                            if let Some(msg) = self.gateway_quickstart_tab(
+                            self.gateway_quickstart_tab(
                                 ui,
                                 &instance_meta.inference_url,
                                 &mut state.quickstart,
-                            ) {
-                                copy_notice = Some(msg);
-                            }
+                                &mut protocol_actions,
+                            );
                         }
                         GatewayTab::Pipeline => {
                             self.gateway_pipeline_tab(ui);
@@ -288,11 +301,63 @@ impl ShellView {
                     zone_profiles: &zone_profiles,
                     agents: &agents,
                     reduce_motion,
-                    allow_escape,
+                    allow_escape: allow_escape && !protocol_drawer_open,
                 },
             );
+
+            if protocol_drawer_open {
+                if allow_escape && !state.sheets.has_open_sheet() && ui.take_key(Key::Escape) {
+                    protocol_actions.push(ProtocolAction::CloseMatrixDrawer);
+                } else if let Some(live) = self.live.as_ref() {
+                    let installed = live
+                        .local_plugins
+                        .as_ref()
+                        .map(|lp| lp.installed.as_slice())
+                        .unwrap_or(&[]);
+                    let ext_plugins: Vec<_> = installed_protocol_plugins(installed)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    let connected = live.overview.is_some() || live.snapshot_loaded;
+                    let engine_state = resolve_engine_state(&live.protocol, installed, connected);
+                    let matrix = ProtocolMatrixModel::from_capabilities(
+                        live.protocol.capabilities.as_ref(),
+                        live.protocol_catalog.as_ref(),
+                    );
+                    let cap_summary = format_capability_summary(&engine_state, &matrix);
+                    let out = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
+                        if drawer_header_bar(ui, &p, "协议转换引擎", Some(&cap_summary)).clicked()
+                        {
+                            protocol_actions.push(ProtocolAction::CloseMatrixDrawer);
+                        }
+                        scroll_column(ui).children(|ui| {
+                            ui.column()
+                                .w_fill()
+                                .px(20.0)
+                                .py(16.0)
+                                .gap(16.0)
+                                .children(|ui| {
+                                    render_protocol_engine_drawer_body(
+                                        ui,
+                                        &p,
+                                        live,
+                                        &engine_state,
+                                        &ext_plugins,
+                                        &mut protocol_actions,
+                                    );
+                                });
+                        });
+                    });
+                    if out.outside_clicked {
+                        protocol_actions.push(ProtocolAction::CloseMatrixDrawer);
+                    }
+                }
+            }
         });
 
+        if !protocol_actions.is_empty() {
+            self.apply_protocol_actions(protocol_actions);
+        }
         if let Some(notice) = copy_notice {
             if let Some(live) = &mut self.live {
                 live.message = Some(notice.clone());
@@ -307,7 +372,7 @@ impl ShellView {
         }
 
         #[cfg(test)]
-        let final_active_tab = state.active_tab;
+        let final_active_tab = self.gateway_tab;
 
         ui.local_mut(GATEWAY_LOCAL_STATE_KEY, GatewayPageState::default, |slot| {
             *slot = state;
@@ -604,6 +669,9 @@ fn render_gateway_tabs_bar(
         probe.admin_keys_card_rect = None;
         probe.admin_row_left_rect = None;
         probe.admin_row_right_rect = None;
+        probe.quickstart_card_rect = None;
+        probe.matrix_card_rect = None;
+        probe.policy_card_rect = None;
     });
 
     ui.column().w_fill().children(|ui| {

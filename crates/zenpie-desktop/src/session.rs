@@ -631,6 +631,7 @@ pub(crate) enum Update {
     RemoteCatalog(RemoteCatalogSnapshot),
     CatalogIcons(std::collections::BTreeMap<String, String>),
     CatalogSyncing(bool),
+    SafePluginUpdatesRunning(bool),
     Storage(StorageStats),
     Sync(SyncStatus),
     GeneratedSyncKey(String),

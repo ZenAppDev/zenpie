@@ -583,7 +583,7 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
         "clicking outside the sources drawer must dismiss it"
     );
 
-    // 5. On 已安装 tab, 「自动更新常规插件」 sits right-aligned inside the category filter bar (row 2)
+    // 5. On 已安装 tab, 「自动更新插件」 sits right-aligned inside the category filter bar (row 2)
     h.shell
         .open_plugins(PluginSection::Installed, PluginCategory::All);
     h.draw();
@@ -599,6 +599,87 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
         auto_upd_rect.x > inst_row2.x + inst_row2.w * 0.65
             && auto_upd_rect.y >= inst_row2.y - 2.0
             && auto_upd_rect.bottom() <= inst_row2.bottom() + 2.0,
-        "自动更新常规插件 ({auto_upd_rect:?}) must align right inside installed category filter bar ({inst_row2:?})"
+        "自动更新插件 ({auto_upd_rect:?}) must align right inside installed category filter bar ({inst_row2:?})"
+    );
+}
+
+#[core::prelude::v1::test]
+fn one_click_update_link_enters_loading_immediately_and_blocks_duplicate_clicks() {
+    let (mut h, mut tap) = TestHarness::new();
+    let local = LocalPluginsSnapshot {
+        installed: vec![sample_installed("provider-zenmux", "ZenMux", "provider")],
+        update_count: 1,
+        ..LocalPluginsSnapshot::default()
+    };
+    h.shell.seed_plugin_test_state(local, None);
+    h.shell
+        .open_plugins(PluginSection::Installed, PluginCategory::All);
+    h.draw();
+    while tap.try_recv().is_some() {}
+
+    assert!(
+        h.shell
+            .plugin_debug_bounds("plugins-installed-update-banner")
+            .is_some(),
+        "update banner must render when update_count > 0"
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("plugins-installed-update-banner-loading")
+            .is_none(),
+        "update link must start in idle clickable state"
+    );
+
+    // First click dispatches ApplySafeUpdates once and switches to loading state immediately
+    h.click_bounds("plugins-installed-update-banner-action");
+    let mut apply_events = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::ApplySafeUpdates) {
+            apply_events += 1;
+        }
+    }
+    assert_eq!(
+        apply_events, 1,
+        "first click must dispatch ApplySafeUpdates exactly once"
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("plugins-installed-update-banner-loading")
+            .is_some(),
+        "clicking update link must transition immediately into loading state"
+    );
+
+    // Second click while loading must be ignored (no duplicate ApplySafeUpdates command)
+    h.click_bounds("plugins-installed-update-banner-action");
+    let mut duplicate_events = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::ApplySafeUpdates) {
+            duplicate_events += 1;
+        }
+    }
+    assert_eq!(
+        duplicate_events, 0,
+        "clicking while loading must not trigger duplicate ApplySafeUpdates"
+    );
+
+    // Once backend finishes (e.g. high-risk update still remaining so banner stays visible), link recovers
+    h.shell.deliver_safe_plugin_updates_running(false);
+    h.draw();
+    assert!(
+        h.shell
+            .plugin_debug_bounds("plugins-installed-update-banner-loading")
+            .is_none(),
+        "finishing batch update must restore clickable state"
+    );
+    h.click_bounds("plugins-installed-update-banner-action");
+    let mut recovered_events = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::ApplySafeUpdates) {
+            recovered_events += 1;
+        }
+    }
+    assert_eq!(
+        recovered_events, 1,
+        "update link must be clickable again after batch update finishes"
     );
 }
