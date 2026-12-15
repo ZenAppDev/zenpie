@@ -1,8 +1,8 @@
 //! Flattened `路由与转发` (`PageId::Routing`) workspace:
-//! - Top segmented tabs:
-//!   `自动备用路线` | `思考强度` | `接口协议兼容 (4×4)` | conditional `请求处理顺序`
-//! - Inline route composer, `200px` aligned alias editor, context/thinking policy,
-//!   centered `4×4` format compatibility matrix, and middleware ordering panel.
+//! - Unified compact top header with segmented tabs:
+//!   `路由线路` | `协议兼容` | `思考强度` | conditional `请求处理顺序`
+//! - Full-height Master-Detail 2-pane workspaces for `路由线路` and `协议兼容`
+//!   (aligned with `模型供应商`), plus padded scrollable workspaces for policy & pipeline.
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -19,10 +19,11 @@ use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, empty_state_card, hairline_h, label, padded_page, page_header_bar, pointer_on_hover,
-    scroll_column, section_heading, segmented_control, state_layer_hover, status_color,
-    status_pill, tonal_section, weight,
+    c, dot, empty_state_card, hairline_h, label, padded_page, pointer_on_hover, scroll_column,
+    section_heading, segmented_control, state_layer_hover, status_color, status_pill,
+    tonal_section, weight,
 };
+use crate::ui::protocol::{format_runtime_stats, resolve_engine_state};
 use crate::ui::state::pipeline_status_to_config;
 use crate::ui::svg_icon::render_plugin_icon;
 
@@ -180,6 +181,14 @@ fn resolve_routing_section(selected: RoutingSection, has_middlewares: bool) -> R
     }
 }
 
+fn padded_scroll_section(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
+    padded_page(ui).gap(14.0).children(|ui| {
+        scroll_column(ui).children(|ui| {
+            ui.column().w_fill().pb(24.0).gap(16.0).children(body);
+        });
+    });
+}
+
 enum MiddlewareAction {
     MoveUp(usize),
     MoveDown(usize),
@@ -200,20 +209,10 @@ impl ShellView {
             resolve_routing_section(self.models_ui.routing_section, has_middlewares);
         self.models_ui.routing_section = active_section;
 
-        let proto_count = live
-            .protocol
-            .capabilities
-            .as_ref()
-            .map(|c| c.protocols.len())
-            .filter(|&n| n > 0);
-        let proto_tab_label = match proto_count {
-            Some(n) => format!("接口协议兼容 ({n}×{n})"),
-            None => "接口协议兼容".to_string(),
-        };
         let mut sections: Vec<(RoutingSection, String)> = vec![
-            (RoutingSection::Routes, "自动备用路线".to_string()),
+            (RoutingSection::Routes, "路由线路".to_string()),
+            (RoutingSection::Protocol, "协议兼容".to_string()),
             (RoutingSection::ModelPolicy, "思考强度".to_string()),
-            (RoutingSection::Protocol, proto_tab_label),
         ];
         if has_middlewares {
             sections.push((RoutingSection::Pipeline, "请求处理顺序".to_string()));
@@ -224,33 +223,42 @@ impl ShellView {
             .position(|(sec, _)| *sec == active_section)
             .unwrap_or(0);
         let labels: Vec<&str> = sections.iter().map(|(_, l)| l.as_str()).collect();
-        let subtitle = match proto_count {
-            Some(n) => format!(
-                "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考强度，以及 {n}×{n} 接口协议互转"
-            ),
-            None => {
-                "设置主模型限流或故障时的自动备用路线、各 AI 工具上下文上限与思考强度，以及接口协议互转"
-                    .to_string()
-            }
-        };
 
-        padded_page(ui).gap(14.0).children(|ui| {
-            page_header_bar(ui, &p, "路由与转发", Some(&subtitle), |_| {});
-
-            ui.row().items_center().children(|ui| {
-                if let Some(idx) = segmented_control(ui, &p, &labels, selected_idx)
-                    && let Some((chosen, _)) = sections.get(idx)
-                {
-                    self.models_ui.routing_section = *chosen;
-                }
-            });
-
-            let current_section = self.models_ui.routing_section;
-            scroll_column(ui).children(|ui| {
-                ui.column()
+        ui.column()
+            .fill()
+            .bg(c(p.canvas))
+            .overflow_hidden()
+            .children(|ui| {
+                // Unified compact top header bar: title + segmented tabs + right engine pill
+                ui.row()
                     .w_fill()
-                    .pb(24.0)
-                    .gap(16.0)
+                    .px(20.0)
+                    .py(11.0)
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(12.0)
+                    .children(|ui| {
+                        ui.row()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(14.0)
+                            .children(|ui| {
+                                label(ui, type_scale::H1, p.text_primary, "路由与转发");
+                                if let Some(idx) = segmented_control(ui, &p, &labels, selected_idx)
+                                    && let Some((chosen, _)) = sections.get(idx)
+                                {
+                                    self.models_ui.routing_section = *chosen;
+                                }
+                            });
+                        self.render_routing_header_status(ui);
+                    });
+                hairline_h(ui, &p);
+
+                let current_section = self.models_ui.routing_section;
+                ui.column()
+                    .fill()
+                    .overflow_hidden()
                     .children(|ui| match current_section {
                         RoutingSection::Routes => {
                             let availability = self
@@ -265,7 +273,9 @@ impl ShellView {
                                 .unwrap_or(RouterEngineAvailability::Loading);
 
                             if availability.is_blocked() {
-                                self.render_router_missing_gate(ui, &availability);
+                                padded_scroll_section(ui, |ui| {
+                                    self.render_router_missing_gate(ui, &availability);
+                                });
                             } else {
                                 if let RouterEngineAvailability::Active(ref plugin_id) =
                                     availability
@@ -273,7 +283,6 @@ impl ShellView {
                                 {
                                     live.ensure_plugin_ui_loaded(plugin_id);
                                 }
-                                self.router_engine_status_banner(ui);
                                 if let Some(live) = self.live.as_ref() {
                                     let caps = effective_provider_capabilities(live);
                                     let router_cfg = effective_router_config(
@@ -289,20 +298,82 @@ impl ShellView {
                                 }
                             }
                         }
-                        RoutingSection::ModelPolicy => {
+                        RoutingSection::Protocol => self.protocol_translation_section(ui),
+                        RoutingSection::ModelPolicy => padded_scroll_section(ui, |ui| {
                             if let Some(live) = self.live.as_ref() {
                                 self.models_ui.policy_panel.render(ui, &p, live);
                             }
-                        }
-                        RoutingSection::Protocol => {
-                            self.protocol_translation_section(ui);
-                        }
-                        RoutingSection::Pipeline => {
+                        }),
+                        RoutingSection::Pipeline => padded_scroll_section(ui, |ui| {
                             self.middleware_order_section(ui);
-                        }
+                        }),
                     });
             });
-        });
+    }
+
+    fn render_routing_header_status(&mut self, ui: &mut Ui<'_>) {
+        let p = self.palette;
+        match self.models_ui.routing_section {
+            RoutingSection::Routes => {
+                let Some(live) = self.live.as_ref() else {
+                    return;
+                };
+                let banner = resolve_router_engine_banner(
+                    live.router_status.as_ref(),
+                    live.local_plugins.as_ref(),
+                );
+                let mut triggered: Option<RouterBannerAction> = None;
+                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                    let short_status = match banner.status {
+                        Status::Ok => "路由引擎正常",
+                        Status::Warn => banner.pill,
+                        Status::Idle => "读取引擎中",
+                        Status::Error => "路由异常",
+                    };
+                    status_pill(ui, &p, banner.status, short_status);
+                    if let Some((lbl, act)) = &banner.secondary_action
+                        && ui.button(*lbl).ghost().clicked()
+                    {
+                        triggered = Some(act.clone());
+                    }
+                    if let Some((lbl, act)) = &banner.primary_action
+                        && ui.button(*lbl).primary().clicked()
+                    {
+                        triggered = Some(act.clone());
+                    }
+                });
+                if let Some(act) = triggered {
+                    self.apply_router_banner_action(act);
+                }
+            }
+            RoutingSection::Protocol => {
+                let Some(live) = self.live.as_ref() else {
+                    return;
+                };
+                let installed = live
+                    .local_plugins
+                    .as_ref()
+                    .map(|lp| lp.installed.as_slice())
+                    .unwrap_or(&[]);
+                let connected = live.overview.is_some() || live.snapshot_loaded;
+                let state = resolve_engine_state(&live.protocol, installed, connected);
+                let stats = format_runtime_stats(&live.protocol, state.is_active());
+                let mut open_matrix = false;
+                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                    status_pill(ui, &p, state.status(), state.pill_label());
+                    if live.protocol.translations_ok > 0 || live.protocol.active_streams > 0 {
+                        label(ui, type_scale::CAPTION, p.text_secondary, &stats);
+                    }
+                    if ui.button("引擎与矩阵").ghost().clicked() {
+                        open_matrix = true;
+                    }
+                });
+                if open_matrix {
+                    self.models_ui.protocol_ui.matrix_drawer_open = true;
+                }
+            }
+            RoutingSection::ModelPolicy | RoutingSection::Pipeline => {}
+        }
     }
 
     fn apply_router_banner_action(&mut self, act: RouterBannerAction) {
@@ -381,53 +452,6 @@ impl ShellView {
                 }
             });
         });
-        if let Some(act) = triggered {
-            self.apply_router_banner_action(act);
-        }
-    }
-
-    fn router_engine_status_banner(&mut self, ui: &mut Ui<'_>) {
-        let p = self.palette;
-        let Some(live) = self.live.as_ref() else {
-            return;
-        };
-        let banner =
-            resolve_router_engine_banner(live.router_status.as_ref(), live.local_plugins.as_ref());
-        let mut triggered: Option<RouterBannerAction> = None;
-
-        tonal_section(ui, &p)
-            .p(14.0)
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(14.0)
-            .children(|ui| {
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                        dot(ui, &p, banner.status);
-                        label(ui, type_scale::BODY, p.text_primary, &banner.title)
-                            .font_weight(weight(600));
-                        status_pill(ui, &p, banner.status, banner.pill);
-                    });
-                    label(ui, type_scale::SUB, p.text_secondary, &banner.detail).w_fill();
-                });
-
-                if banner.primary_action.is_some() || banner.secondary_action.is_some() {
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        if let Some((lbl, act)) = &banner.secondary_action
-                            && ui.button(*lbl).outline().clicked()
-                        {
-                            triggered = Some(act.clone());
-                        }
-                        if let Some((lbl, act)) = &banner.primary_action
-                            && ui.button(*lbl).primary().clicked()
-                        {
-                            triggered = Some(act.clone());
-                        }
-                    });
-                }
-            });
-
         if let Some(act) = triggered {
             self.apply_router_banner_action(act);
         }

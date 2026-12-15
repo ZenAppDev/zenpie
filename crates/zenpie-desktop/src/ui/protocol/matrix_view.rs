@@ -1,15 +1,23 @@
-//! Inline `4×4` interface protocol compatibility workspace (`接口协议兼容 (4×4)` tab on
-//! `PageId::Routing`, plus compact matrix card reused by `ui/settings.rs`).
+//! Master-Detail 2-pane interface protocol compatibility workspace (`协议兼容` tab on
+//! `PageId::Routing`), plus compact `4×4` matrix card reused by `ui/settings/gateway.rs`:
+//! - Left `248px` master rail: chat protocol endpoints + non-chat passthrough endpoints + base URL
+//! - Right detail workspace: full endpoint URL & auth quick links, `1×N` target provider mapping
+//!   chips, protocol-synced curl/Python snippets, and compact compatibility policy strip
+//! - Floating drawer (`查看完整 4×4 矩阵`): telemetry strip, centered `4×4` matrix, and core
+//!   protocol plugin slot management.
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{ProtocolCapabilities, ProtocolConfig, ProtocolLossyMode, protocol_headers};
+use zenpie_api::{ProtocolCapabilities, ProtocolConfig, ProtocolLossyMode};
 
+use super::detail_view::{
+    ChatDetailArgs, render_chat_protocol_detail, render_passthrough_detail,
+    render_protocol_empty_detail,
+};
 use super::snippets::render_inline_4x4_matrix;
 use super::{
-    ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, ProtocolSnippetsView,
-    ProtocolSpec, build_gateway_endpoint_url, format_capability_summary, format_protocol_row_badge,
-    format_runtime_stats, installed_protocol_plugins, normalize_gateway_base_url, protocol_spec,
+    ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, format_capability_summary,
+    installed_protocol_plugins, normalize_gateway_base_url, normalize_protocol_id, protocol_spec,
     resolve_engine_state, summarize_configured_provider_protocols,
 };
 use crate::pages::Status;
@@ -19,52 +27,28 @@ use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, hairline_v, label, metric_text, mono_chip, section_heading,
-    segmented_control, status_pill, subtle_pill, tonal_section, weight,
+    c, dot, drawer_header_bar, floating_page_drawer_sized, hairline_h, hairline_v, label,
+    metric_text, mono_chip, mono_text, pointer_on_hover, scroll_column, section_heading,
+    state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::models::RoutingSection;
 use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::render_plugin_icon;
 
-/// Strict left-aligned label column width shared by chat & passthrough endpoint tables.
+/// Fixed width of the `协议兼容` left master rail.
+pub(in crate::ui) const PROTOCOL_RAIL_W: f32 = 248.0;
+/// Strict left-aligned label column width retained for alignment contract tests.
+#[cfg(test)]
 pub(in crate::ui) const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 204.0;
-/// Fixed right-aligned copy button column width for endpoint rows.
+/// Fixed right-aligned copy button column width retained for alignment contract tests.
+#[cfg(test)]
 pub(in crate::ui) const PROTOCOL_ENDPOINT_COPY_COL_W: f32 = 118.0;
 
-fn render_endpoint_detail_and_copy(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    spec: &ProtocolSpec,
-    full_url: Option<&str>,
-    actions: &mut Vec<ProtocolAction>,
-) {
-    ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-        ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
-            mono_chip(ui, p, &spec.method_path);
-        });
-        label(
-            ui,
-            type_scale::SUB,
-            p.text_secondary,
-            format!("{} · {}", spec.typical_clients, spec.usage_note),
-        )
-        .w_fill();
-    });
-
-    if let Some(url) = full_url {
-        ui.row()
-            .w(PROTOCOL_ENDPOINT_COPY_COL_W)
-            .justify_end()
-            .children(|ui| {
-                if ui.button("复制地址").icon(IconName::Copy).ghost().clicked() {
-                    ui.copy_text(url);
-                    actions.push(ProtocolAction::CopyNotice(format!(
-                        "已复制 {} 接口地址",
-                        spec.label
-                    )));
-                }
-            });
-    }
+/// Window-scoped UI state for the Master-Detail `协议兼容` workspace.
+#[derive(Debug, Default)]
+pub(in crate::ui) struct ProtocolWorkspaceState {
+    pub(in crate::ui) selected_protocol: Option<String>,
+    pub(in crate::ui) matrix_drawer_open: bool,
 }
 
 fn endpoint_list_protocols(
@@ -105,12 +89,12 @@ fn passthrough_list_protocols(
             .pairs
             .iter()
             .flat_map(|p| [p.from.as_str(), p.to.as_str()])
-            .map(super::normalize_protocol_id)
+            .map(normalize_protocol_id)
             .collect();
         let items: Vec<String> = caps
             .protocols
             .iter()
-            .map(|p| super::normalize_protocol_id(p))
+            .map(|p| normalize_protocol_id(p))
             .filter(|p| !p.is_empty() && !pair_set.contains(p))
             .collect();
         if !items.is_empty() {
@@ -120,7 +104,39 @@ fn passthrough_list_protocols(
     Vec::new()
 }
 
-enum ProtocolAction {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SelectedProtocolKind {
+    Chat(String),
+    Passthrough(String),
+    Empty,
+}
+
+fn resolve_selected_protocol(
+    saved: Option<&str>,
+    chat_protos: &[String],
+    passthrough_protos: &[String],
+) -> SelectedProtocolKind {
+    if let Some(want) = saved {
+        if let Some(p) = chat_protos.iter().find(|id| id.as_str() == want) {
+            return SelectedProtocolKind::Chat(p.clone());
+        }
+        if let Some(p) = passthrough_protos.iter().find(|id| id.as_str() == want) {
+            return SelectedProtocolKind::Passthrough(p.clone());
+        }
+    }
+    if let Some(first) = chat_protos.first() {
+        return SelectedProtocolKind::Chat(first.clone());
+    }
+    if let Some(first) = passthrough_protos.first() {
+        return SelectedProtocolKind::Passthrough(first.clone());
+    }
+    SelectedProtocolKind::Empty
+}
+
+pub(super) enum ProtocolAction {
+    SelectProtocol(String),
+    OpenMatrixDrawer,
+    CloseMatrixDrawer,
     EnablePlugin(String),
     DisablePlugin(String),
     OpenPlugins(PluginSection, PluginCategory),
@@ -130,13 +146,13 @@ enum ProtocolAction {
 }
 
 impl ShellView {
-    /// Jump directly to the inline `接口协议兼容 (4×4)` tab on `PageId::Routing`.
+    /// Jump directly to the `协议兼容` tab on `PageId::Routing`.
     pub fn open_protocol_details(&mut self) {
         self.models_ui.routing_section = RoutingSection::Protocol;
         self.goto(PageId::Routing);
     }
 
-    /// Full inline `接口协议兼容` workspace rendered inside `PageId::Routing`.
+    /// Full Master-Detail `协议兼容` workspace rendered inside `PageId::Routing`.
     pub(in crate::ui) fn protocol_translation_section(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
@@ -166,7 +182,6 @@ impl ShellView {
         let caps = live.protocol.capabilities.as_ref();
         let matrix = ProtocolMatrixModel::from_capabilities(caps, catalog);
         let cap_summary = format_capability_summary(&state, &matrix);
-        let stats_note = format_runtime_stats(&live.protocol, state.is_active());
         let provider_context = summarize_configured_provider_protocols(
             &live.provider_capabilities,
             &live.keypools,
@@ -174,6 +189,15 @@ impl ShellView {
             catalog,
             caps,
         );
+        let chat_protos = endpoint_list_protocols(&matrix, catalog);
+        let passthrough_protos = passthrough_list_protocols(catalog, caps);
+        let selected = resolve_selected_protocol(
+            self.models_ui.protocol_ui.selected_protocol.as_deref(),
+            &chat_protos,
+            &passthrough_protos,
+        );
+        let drawer_open = self.models_ui.protocol_ui.matrix_drawer_open;
+
         let max_instances = if live.protocol.max_instances > 0 {
             live.protocol.max_instances
         } else {
@@ -186,156 +210,151 @@ impl ShellView {
 
         let mut actions: Vec<ProtocolAction> = Vec::new();
 
-        ui.column().w_fill().gap(18.0).children(|ui| {
-            // 1. Engine overview & 3-column telemetry strip
-            tonal_section(ui, &p).p(16.0).gap(12.0).children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                            dot(ui, &p, state.status());
-                            label(ui, type_scale::BODY, p.text_primary, state.engine_title())
-                                .font_weight(weight(600));
-                            status_pill(ui, &p, state.status(), state.pill_label());
-                            label(ui, type_scale::SUB, p.text_secondary, &cap_summary);
-                        });
-                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, &stats_note);
-                            if let Some(gen_num) = generation {
-                                subtle_pill(ui, &p, format!("配置版本 #{gen_num}"));
-                            }
-                        });
-                    });
-
-                hairline_h(ui, &p);
-
-                ui.row().w_fill().pt(4.0).children(|ui| {
-                    render_stat_cell(
+        ui.column()
+            .fill()
+            .min_w(0.0)
+            .bg(c(p.canvas))
+            .overflow_hidden()
+            .children(|ui| {
+                ui.row().fill().min_w(0.0).overflow_hidden().children(|ui| {
+                    // Left master rail (chat protocols + passthrough endpoints)
+                    render_protocol_left_rail(
                         ui,
                         &p,
-                        false,
-                        "累计转换请求",
-                        &translations_ok.to_string(),
-                        &if translations_failed > 0 {
-                            format!("失败 {translations_failed} 次")
-                        } else {
-                            "不同协议自动互转次数".into()
+                        ProtocolRailArgs {
+                            base_url: &base_url,
+                            state: &state,
+                            chat_protos: &chat_protos,
+                            passthrough_protos: &passthrough_protos,
+                            selected: &selected,
+                            catalog,
+                            caps,
                         },
+                        &mut actions,
                     );
-                    render_stat_cell(
-                        ui,
-                        &p,
-                        true,
-                        "当前活跃流",
-                        &active_streams.to_string(),
-                        &format!("并发上限 {max_instances}"),
-                    );
-                    render_stat_cell(
-                        ui,
-                        &p,
-                        true,
-                        "不兼容参数处理",
-                        if cfg.lossy_mode == ProtocolLossyMode::Strict {
-                            "严格校验"
-                        } else {
-                            "尽量兼容"
-                        },
-                        if matrix.supports_strict {
-                            "支持双档切换"
-                        } else {
-                            "仅支持尽量兼容"
-                        },
-                    );
-                });
 
-                if let ProtocolEngineState::ExternalDisabled { installed_ids } = &state {
-                    ui.row()
-                        .w_fill()
-                        .px(12.0)
-                        .py(10.0)
-                        .rounded(size::CARD_RADIUS)
-                        .bg(c(p.warn_soft))
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(10.0)
+                    // Right detail workspace
+                    ui.column()
+                        .fill()
+                        .min_w(0.0)
+                        .overflow_hidden()
                         .children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .min_w(220.0)
-                                .items_center()
-                                .gap(8.0)
-                                .children(|ui| {
-                                    ui.icon(IconName::Warning).size(15.0).text_color(c(p.warn));
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_primary,
-                                        format!(
-                                            "已安装外部协议转换组件（{}）但当前未启用；启用该组件后即可恢复跨协议自动互转。",
-                                            installed_ids.join("、")
-                                        ),
-                                    )
-                                    .w_fill();
-                                });
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
-                                if let Some(pid) = installed_ids.first()
-                                    && ui.button("启用组件").primary().clicked()
-                                {
-                                    actions.push(ProtocolAction::EnablePlugin(pid.clone()));
-                                }
-                                if ui.button("核心组件管理").outline().clicked() {
-                                    actions.push(ProtocolAction::OpenPlugins(
-                                        PluginSection::Installed,
-                                        PluginCategory::Core,
-                                    ));
-                                }
+                            scroll_column(ui).children(|ui| {
+                                ui.column()
+                                    .w_fill()
+                                    .min_w(0.0)
+                                    .px(24.0)
+                                    .py(18.0)
+                                    .gap(16.0)
+                                    .children(|ui| match &selected {
+                                        SelectedProtocolKind::Chat(proto_id) => {
+                                            render_chat_protocol_detail(
+                                                ui,
+                                                &p,
+                                                ChatDetailArgs {
+                                                    proto_id,
+                                                    base_url: &base_url,
+                                                    cfg: &cfg,
+                                                    state: &state,
+                                                    matrix: &matrix,
+                                                    catalog,
+                                                    caps,
+                                                    snippets,
+                                                    provider_context: &provider_context,
+                                                },
+                                                &mut actions,
+                                            );
+                                        }
+                                        SelectedProtocolKind::Passthrough(proto_id) => {
+                                            render_passthrough_detail(
+                                                ui,
+                                                &p,
+                                                proto_id,
+                                                &base_url,
+                                                catalog,
+                                                caps,
+                                                &mut actions,
+                                            );
+                                        }
+                                        SelectedProtocolKind::Empty => {
+                                            render_protocol_empty_detail(
+                                                ui,
+                                                &p,
+                                                &base_url,
+                                                &state,
+                                                &mut actions,
+                                            );
+                                        }
+                                    });
                             });
                         });
+                });
+
+                // Floating drawer for full 4×4 matrix, telemetry stats, and core engine slot
+                if drawer_open {
+                    let out = floating_page_drawer_sized(ui, &p, 680.0, 0.0, 1.0, |ui| {
+                        if drawer_header_bar(
+                            ui,
+                            &p,
+                            "完整 4×4 协议兼容矩阵与引擎",
+                            Some(&cap_summary),
+                        )
+                        .clicked()
+                        {
+                            actions.push(ProtocolAction::CloseMatrixDrawer);
+                        }
+                        scroll_column(ui).children(|ui| {
+                            ui.column()
+                                .w_fill()
+                                .px(20.0)
+                                .py(16.0)
+                                .gap(16.0)
+                                .children(|ui| {
+                                    render_telemetry_card(
+                                        ui,
+                                        &p,
+                                        &state,
+                                        &cfg,
+                                        &matrix,
+                                        (
+                                            translations_ok,
+                                            translations_failed,
+                                            active_streams,
+                                            max_instances,
+                                            generation,
+                                        ),
+                                    );
+                                    render_inline_4x4_matrix(
+                                        ui, &p, &state, &matrix, catalog, caps,
+                                    );
+                                    render_slot_block(
+                                        ui,
+                                        &p,
+                                        live,
+                                        &state,
+                                        &ext_plugins,
+                                        &mut actions,
+                                    );
+                                });
+                        });
+                    });
+                    if out.outside_clicked {
+                        actions.push(ProtocolAction::CloseMatrixDrawer);
+                    }
                 }
             });
 
-            // 2. Inline format compatibility matrix
-            render_inline_4x4_matrix(ui, &p, &state, &matrix, catalog, caps);
-
-            // 3. Copyable local AI endpoint URLs (strictly 164px left column)
-            render_endpoints_block(
-                ui,
-                &p,
-                EndpointsBlockArgs {
-                    base_url: &base_url,
-                    state: &state,
-                    matrix: &matrix,
-                    catalog,
-                    caps,
-                    provider_context: &provider_context,
-                },
-                &mut actions,
-            );
-
-            // 4. Inline curl / Python SDK snippets
-            if let Some(notice) =
-                ProtocolSnippetsView::render_with_copy_notice(ui, &p, &base_url, snippets)
-            {
-                actions.push(ProtocolAction::CopyNotice(notice.into()));
-            }
-
-            // 5. Compatibility mode switch
-            render_compat_block(ui, &p, &cfg, &state, &matrix, &mut actions);
-
-            // 6. Non-chat direct-forwarding endpoints (strictly 164px left column)
-            render_passthrough_block(ui, &p, &base_url, catalog, caps, &mut actions);
-
-            // 7. Core format component slot card
-            render_slot_block(ui, &p, live, &state, &ext_plugins, &mut actions);
-        });
-
         for action in actions {
             match action {
+                ProtocolAction::SelectProtocol(id) => {
+                    self.models_ui.protocol_ui.selected_protocol = Some(id);
+                }
+                ProtocolAction::OpenMatrixDrawer => {
+                    self.models_ui.protocol_ui.matrix_drawer_open = true;
+                }
+                ProtocolAction::CloseMatrixDrawer => {
+                    self.models_ui.protocol_ui.matrix_drawer_open = false;
+                }
                 ProtocolAction::EnablePlugin(id) => {
                     if let Some(live) = &self.live {
                         let _ = live.tx.send(Command::SwitchExclusive {
@@ -376,6 +395,268 @@ impl ShellView {
     }
 }
 
+struct ProtocolRailArgs<'a> {
+    base_url: &'a str,
+    state: &'a ProtocolEngineState,
+    chat_protos: &'a [String],
+    passthrough_protos: &'a [String],
+    selected: &'a SelectedProtocolKind,
+    catalog: Option<&'a ProtocolCatalogMeta>,
+    caps: Option<&'a ProtocolCapabilities>,
+}
+
+fn render_protocol_left_rail(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    args: ProtocolRailArgs<'_>,
+    actions: &mut Vec<ProtocolAction>,
+) {
+    let hover_bg = state_layer_hover(p, false);
+    let rail_w = PROTOCOL_RAIL_W;
+
+    ui.row().w(rail_w + 1.0).h_fill().children(|ui| {
+        ui.column()
+            .w(rail_w)
+            .h_fill()
+            .bg(c(p.surface_container))
+            .children(|ui| {
+                if let ProtocolEngineState::ExternalDisabled { installed_ids } = args.state {
+                    ui.column()
+                        .w_fill()
+                        .p(10.0)
+                        .gap(6.0)
+                        .bg(c(p.warn_soft))
+                        .children(|ui| {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_primary,
+                                "协议转换组件已停用，当前仅支持同协议直转。",
+                            );
+                            if let Some(pid) = installed_ids.first()
+                                && ui.button("立即启用组件").primary().clicked()
+                            {
+                                actions.push(ProtocolAction::EnablePlugin(pid.clone()));
+                            }
+                        });
+                    hairline_h(ui, p);
+                }
+
+                scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
+                    ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_tertiary,
+                            format!("对话协议端点（{}）", args.chat_protos.len()),
+                        )
+                        .font_weight(weight(600));
+                    });
+
+                    for proto_id in args.chat_protos {
+                        let spec = protocol_spec(proto_id, args.catalog, args.caps);
+                        let is_sel = matches!(args.selected, SelectedProtocolKind::Chat(s) if s == proto_id);
+                        let title_fg = if is_sel {
+                            p.on_primary_container
+                        } else {
+                            p.text_primary
+                        };
+                        let sub_fg = if is_sel {
+                            p.on_primary_container
+                        } else {
+                            p.text_tertiary
+                        };
+                        ui.key(proto_id, |ui| {
+                            let (_, resp) = ui
+                                .column()
+                                .w_fill()
+                                .px(10.0)
+                                .py(8.0)
+                                .gap(2.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .when(is_sel, |d| d.bg(c(p.primary_container)))
+                                .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
+                                .children_with_response(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(6.0)
+                                        .children(|ui| {
+                                            label(ui, type_scale::SUB, title_fg, &spec.label)
+                                                .font_weight(weight(if is_sel { 600 } else { 500 }))
+                                                .truncate();
+                                            dot(
+                                                ui,
+                                                p,
+                                                if args.state.is_active() {
+                                                    Status::Ok
+                                                } else {
+                                                    Status::Idle
+                                                },
+                                            );
+                                        });
+                                    mono_text(ui, sub_fg, &spec.method_path).truncate();
+                                });
+                            pointer_on_hover(ui, &resp);
+                            if resp.clicked() {
+                                actions.push(ProtocolAction::SelectProtocol(proto_id.clone()));
+                            }
+                        });
+                    }
+
+                    if !args.passthrough_protos.is_empty() {
+                        ui.column()
+                            .w_fill()
+                            .py(4.0)
+                            .children(|ui| hairline_h(ui, p));
+                        ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                format!("非对话直转接口（{}）", args.passthrough_protos.len()),
+                            )
+                            .font_weight(weight(600));
+                        });
+
+                        for proto_id in args.passthrough_protos {
+                            let spec = protocol_spec(proto_id, args.catalog, args.caps);
+                            let is_sel = matches!(args.selected, SelectedProtocolKind::Passthrough(s) if s == proto_id);
+                            let title_fg = if is_sel {
+                                p.on_primary_container
+                            } else {
+                                p.text_primary
+                            };
+                            let sub_fg = if is_sel {
+                                p.on_primary_container
+                            } else {
+                                p.text_tertiary
+                            };
+                            ui.key(proto_id, |ui| {
+                                let (_, resp) = ui
+                                    .column()
+                                    .w_fill()
+                                    .px(10.0)
+                                    .py(7.0)
+                                    .gap(2.0)
+                                    .rounded(size::COMPACT_TRACK_RADIUS)
+                                    .when(is_sel, |d| d.bg(c(p.primary_container)))
+                                    .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
+                                    .children_with_response(|ui| {
+                                        ui.row()
+                                            .w_fill()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(6.0)
+                                            .children(|ui| {
+                                                label(ui, type_scale::SUB, title_fg, &spec.label)
+                                                    .font_weight(weight(if is_sel {
+                                                        600
+                                                    } else {
+                                                        500
+                                                    }))
+                                                    .truncate();
+                                                subtle_pill(ui, p, "直转");
+                                            });
+                                        mono_text(ui, sub_fg, &spec.method_path).truncate();
+                                    });
+                                pointer_on_hover(ui, &resp);
+                                if resp.clicked() {
+                                    actions.push(ProtocolAction::SelectProtocol(proto_id.clone()));
+                                }
+                            });
+                        }
+                    }
+                });
+
+                hairline_h(ui, p);
+                ui.column().w_fill().p(10.0).gap(6.0).children(|ui| {
+                    if ui
+                        .button("复制接口根地址")
+                        .icon(IconName::Copy)
+                        .outline()
+                        .w_fill()
+                        .clicked()
+                    {
+                        ui.copy_text(args.base_url);
+                        actions.push(ProtocolAction::CopyNotice("已复制 AI 接口根地址".into()));
+                    }
+                });
+            });
+        hairline_v(ui, p);
+    });
+}
+
+fn render_telemetry_card(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    state: &ProtocolEngineState,
+    cfg: &ProtocolConfig,
+    matrix: &ProtocolMatrixModel,
+    metrics: (u64, u64, usize, usize, Option<u64>),
+) {
+    let (translations_ok, translations_failed, active_streams, max_instances, generation) = metrics;
+    tonal_section(ui, p).p(14.0).gap(10.0).children(|ui| {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(8.0)
+            .children(|ui| {
+                ui.row().items_center().gap(8.0).children(|ui| {
+                    dot(ui, p, state.status());
+                    label(ui, type_scale::BODY, p.text_primary, state.engine_title())
+                        .font_weight(weight(600));
+                    status_pill(ui, p, state.status(), state.pill_label());
+                });
+                if let Some(gen_num) = generation {
+                    subtle_pill(ui, p, format!("配置版本 #{gen_num}"));
+                }
+            });
+        hairline_h(ui, p);
+        ui.row().w_fill().pt(2.0).children(|ui| {
+            render_stat_cell(
+                ui,
+                p,
+                false,
+                "累计转换请求",
+                &translations_ok.to_string(),
+                &if translations_failed > 0 {
+                    format!("失败 {translations_failed} 次")
+                } else {
+                    "不同协议自动互转次数".into()
+                },
+            );
+            render_stat_cell(
+                ui,
+                p,
+                true,
+                "当前活跃流",
+                &active_streams.to_string(),
+                &format!("并发上限 {max_instances}"),
+            );
+            render_stat_cell(
+                ui,
+                p,
+                true,
+                "不兼容参数处理",
+                if cfg.lossy_mode == ProtocolLossyMode::Strict {
+                    "严格校验"
+                } else {
+                    "尽量兼容"
+                },
+                if matrix.supports_strict {
+                    "支持双档切换"
+                } else {
+                    "仅支持尽量兼容"
+                },
+            );
+        });
+    });
+}
+
 fn render_stat_cell(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -390,280 +671,13 @@ fn render_stat_cell(
     ui.column()
         .w_fill()
         .min_w(0.0)
-        .px(14.0)
+        .px(12.0)
         .gap(2.0)
         .children(|ui| {
-            label(ui, type_scale::SUB, p.text_secondary, title);
+            label(ui, type_scale::CAPTION, p.text_secondary, title);
             metric_text(ui, p.text_primary, value);
-            label(ui, type_scale::SUB, p.text_tertiary, note);
+            label(ui, type_scale::CAPTION, p.text_tertiary, note);
         });
-}
-
-struct EndpointsBlockArgs<'a> {
-    base_url: &'a str,
-    state: &'a ProtocolEngineState,
-    matrix: &'a ProtocolMatrixModel,
-    catalog: Option<&'a ProtocolCatalogMeta>,
-    caps: Option<&'a ProtocolCapabilities>,
-    provider_context: &'a str,
-}
-
-fn render_endpoints_block(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    args: EndpointsBlockArgs<'_>,
-    actions: &mut Vec<ProtocolAction>,
-) {
-    let EndpointsBlockArgs {
-        base_url,
-        state,
-        matrix,
-        catalog,
-        caps,
-        provider_context,
-    } = args;
-    let display_protos = endpoint_list_protocols(matrix, catalog);
-    ui.column().w_fill().gap(8.0).children(|ui| {
-        section_heading(
-            ui,
-            p,
-            IconName::Globe,
-            "AI 接口地址与一键复制",
-            |ui| {
-                ui.row()
-                    .flex_wrap()
-                    .justify_end()
-                    .items_center()
-                    .gap(6.0)
-                    .children(|ui| {
-                        if ui
-                            .button("复制 AI 接口根地址")
-                            .icon(IconName::Copy)
-                            .outline()
-                            .clicked()
-                        {
-                            ui.copy_text(base_url);
-                            actions
-                                .push(ProtocolAction::CopyNotice("已复制 AI 接口根地址".into()));
-                        }
-                        if ui.button("AI 工具同步").ghost().clicked() {
-                            actions.push(ProtocolAction::Goto(PageId::Agents));
-                        }
-                        if ui.button("AI 调用密钥").ghost().clicked() {
-                            actions.push(ProtocolAction::Goto(PageId::Gateway));
-                        }
-                    });
-            },
-        );
-
-        tonal_section(ui, p).children(|ui| {
-            if display_protos.is_empty() {
-                ui.row().w_fill().px(14.0).py(12.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        format!(
-                            "当前未启用接口协议转换插件，可直接将同协议客户端接入 {base_url}；安装接口协议转换插件后即可显示全协议端点列表。"
-                        ),
-                    )
-                    .w_fill();
-                });
-            }
-            for (idx, proto_id) in display_protos.iter().enumerate() {
-                let spec = protocol_spec(proto_id, catalog, caps);
-                let full_url = build_gateway_endpoint_url(base_url, proto_id, catalog, caps);
-                let row_badge = format_protocol_row_badge(matrix, proto_id, state.is_active());
-                if idx > 0 {
-                    hairline_h(ui, p);
-                }
-                ui.key(proto_id, |ui| {
-                    ui.row()
-                        .w_fill()
-                        .px(14.0)
-                        .py(10.0)
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.column()
-                                .w(PROTOCOL_ENDPOINT_LEFT_COL_W)
-                                .min_w(0.0)
-                                .gap(2.0)
-                                .children(|ui| {
-                                    label(ui, type_scale::BODY, p.text_primary, &spec.label)
-                                        .font_weight(weight(600))
-                                        .w_fill();
-                                    label(ui, type_scale::SUB, p.text_tertiary, &row_badge)
-                                        .w_fill();
-                                });
-
-                            render_endpoint_detail_and_copy(
-                                ui,
-                                p,
-                                &spec,
-                                full_url.as_deref(),
-                                actions,
-                            );
-                        });
-                });
-            }
-        });
-
-        label(ui, type_scale::SUB, p.text_secondary, provider_context);
-    });
-}
-
-fn render_compat_block(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    cfg: &ProtocolConfig,
-    state: &ProtocolEngineState,
-    matrix: &ProtocolMatrixModel,
-    actions: &mut Vec<ProtocolAction>,
-) {
-    let is_strict = cfg.lossy_mode == ProtocolLossyMode::Strict;
-    let strict_supported = !state.is_active() || matrix.supports_strict;
-    let mut expose_warn = cfg.expose_warning_header;
-
-    tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap(12.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
-                    label(ui, type_scale::BODY, p.text_primary, "参数不兼容时的处理")
-                        .font_weight(weight(600));
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "尽量兼容会自动忽略目标协议不支持的专属参数（如 cache_control、logprobs、seed）以保证正常回复；严格校验则直接返回 400 错误。",
-                    );
-                });
-                if strict_supported {
-                    if let Some(idx) = segmented_control(
-                        ui,
-                        p,
-                        &["尽量兼容", "严格校验"],
-                        usize::from(is_strict),
-                    ) {
-                        actions.push(ProtocolAction::SaveProtocol(ProtocolConfig {
-                            lossy_mode: if idx == 1 {
-                                ProtocolLossyMode::Strict
-                            } else {
-                                ProtocolLossyMode::BestEffort
-                            },
-                            ..cfg.clone()
-                        }));
-                    }
-                } else {
-                    subtle_pill(ui, p, "当前组件仅支持尽量兼容");
-                }
-            });
-
-        hairline_h(ui, p);
-
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                    label(ui, type_scale::BODY, p.text_primary, "在响应头附带转换提示")
-                        .font_weight(weight(500));
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        format!(
-                            "发生参数忽略或降级时，在响应头附加 {} 方便排查（同时记录在请求记录中）。",
-                            protocol_headers::TRANSLATION_WARNINGS
-                        ),
-                    );
-                });
-                if ui.switch(&mut expose_warn, "").changed() {
-                    actions.push(ProtocolAction::SaveProtocol(ProtocolConfig {
-                        expose_warning_header: expose_warn,
-                        ..cfg.clone()
-                    }));
-                }
-            });
-    });
-}
-
-fn render_passthrough_block(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    base_url: &str,
-    catalog: Option<&ProtocolCatalogMeta>,
-    caps: Option<&ProtocolCapabilities>,
-    actions: &mut Vec<ProtocolAction>,
-) {
-    let passthrough_protos = passthrough_list_protocols(catalog, caps);
-    if passthrough_protos.is_empty() {
-        return;
-    }
-    ui.column().w_fill().gap(8.0).children(|ui| {
-        section_heading(
-            ui,
-            p,
-            IconName::Share,
-            "向量、重排与媒体直转接口 · 按原协议直接转发（不参与对话协议互转）",
-            |_| {},
-        );
-
-        tonal_section(ui, p).children(|ui| {
-            for (idx, proto_id) in passthrough_protos.iter().enumerate() {
-                let spec = protocol_spec(proto_id, catalog, caps);
-                let full_url = build_gateway_endpoint_url(base_url, proto_id, catalog, caps);
-                if idx > 0 {
-                    hairline_h(ui, p);
-                }
-                ui.key(proto_id, |ui| {
-                    ui.row()
-                        .w_fill()
-                        .px(14.0)
-                        .py(10.0)
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.column()
-                                .w(PROTOCOL_ENDPOINT_LEFT_COL_W)
-                                .min_w(0.0)
-                                .items_start()
-                                .gap(2.0)
-                                .children(|ui| {
-                                    label(ui, type_scale::BODY, p.text_primary, &spec.label)
-                                        .font_weight(weight(600))
-                                        .w_fill();
-                                    subtle_pill(ui, p, "按原协议直转");
-                                });
-
-                            render_endpoint_detail_and_copy(
-                                ui,
-                                p,
-                                &spec,
-                                full_url.as_deref(),
-                                actions,
-                            );
-                        });
-                });
-            }
-        });
-
-        label(
-            ui,
-            type_scale::SUB,
-            p.text_secondary,
-            "共用同一把 AI 调用密钥，支持多密钥轮换、故障自动切换与转发至远程服务器；同步 AI 编程工具时会自动过滤这类非对话模型。",
-        );
-    });
 }
 
 fn render_slot_block(
@@ -677,7 +691,7 @@ fn render_slot_block(
     ui.column().w_fill().gap(8.0).children(|ui| {
         section_heading(ui, p, IconName::Cpu, "核心协议转换引擎", |_| {});
 
-        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+        tonal_section(ui, p).p(14.0).gap(10.0).children(|ui| {
             label(
                 ui,
                 type_scale::SUB,
@@ -695,16 +709,12 @@ fn render_slot_block(
                     .children(|ui| {
                         label(
                             ui,
-                            type_scale::BODY,
+                            type_scale::SUB,
                             p.text_primary,
-                            "当前未安装接口协议转换插件（同协议直连转发）",
+                            "当前未安装外部协议转换插件",
                         )
                         .font_weight(weight(500));
-                        if ui
-                            .button("前往插件市场安装")
-                            .outline()
-                            .clicked()
-                        {
+                        if ui.button("前往插件市场安装").outline().clicked() {
                             actions.push(ProtocolAction::OpenPlugins(
                                 PluginSection::Marketplace,
                                 PluginCategory::Core,
@@ -746,7 +756,11 @@ fn render_slot_block(
                                             16.0,
                                             p.text_primary,
                                         );
-                                        dot(ui, p, if is_active { Status::Ok } else { Status::Idle });
+                                        dot(
+                                            ui,
+                                            p,
+                                            if is_active { Status::Ok } else { Status::Idle },
+                                        );
                                         label(ui, type_scale::BODY, p.text_primary, display_name)
                                             .font_weight(weight(500));
                                         mono_chip(ui, p, format!("v{}", plugin.version));

@@ -2,9 +2,10 @@
 //! - `模型供应商` (`PageId::Providers`): 2-Pane Master-Detail (`260px` Left Rail + Right 3-Tab
 //!   Workspace `密钥与接入 | 可用模型 (enabled/total) | 连接设置与诊断`, plus OAuth Login &
 //!   Custom Endpoint dialogs);
-//! - `路由与转发` (`PageId::Routing`): Top Segmented Tabs (`自动备用路线 | 思考强度 |
-//!   接口协议兼容 (4×4) | 请求处理顺序`) with inline route composer, `200px`-aligned alias table,
-//!   context/thinking policy, and inline `4×4` format compatibility matrix.
+//! - `路由与转发` (`PageId::Routing`): Compact unified header with Top Segmented Tabs
+//!   (`路由线路 | 协议兼容 | 思考强度 | 请求处理顺序`), Master-Detail 2-pane workspaces for
+//!   `路由线路` (260px rail + detail/composer canvas + route-scoped aliases) and `协议兼容`
+//!   (248px protocol rail + 1×N target mapping + code snippets + full 4×4 matrix drawer).
 
 mod capabilities;
 mod catalog;
@@ -23,6 +24,7 @@ mod route_aliases;
 pub(super) mod route_catalog;
 mod route_composer;
 mod route_editor;
+mod route_rail;
 mod route_schema;
 #[cfg(test)]
 mod route_tests;
@@ -60,6 +62,7 @@ use self::route_editor::RouteEditorState;
 use super::ShellView;
 use super::components::{c, empty_state_card, hairline_h, scroll_column};
 use super::key_sheet::KeySheetHost;
+use super::protocol::ProtocolWorkspaceState;
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::session::Command;
@@ -106,6 +109,7 @@ pub(super) struct ModelsWindowState {
     custom_std_overlay: ProviderStdOverlayState,
     policy_panel: ModelPolicyPanelState,
     route_editor: RouteEditorState,
+    pub(in crate::ui) protocol_ui: ProtocolWorkspaceState,
     pub(in crate::ui) key_sheets: KeySheetHost,
 }
 

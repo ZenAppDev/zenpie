@@ -1,17 +1,16 @@
-//! Inline 2-input `+ 添加别名` model alias table (strictly aligned at `200px` key column)
-//! and folded auto-synced routes (`已自动同步的模型路线`) for `RouteEditorState`.
+//! Route-scoped alias chips (associated directly under the selected route in the Master-Detail
+//! detail pane) plus the standalone `200px`-aligned model alias table for unassociated aliases.
 
 use cpui::Ui;
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::RouterRouteDto;
 
-use super::route_editor::{PAGE_SIZE, RouteEditorSnapshot, RouteEditorState};
-use crate::session::Command;
+use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, hairline_h, info_pill, label, mono_text, pointer_on_hover, section_heading,
-    state_layer_hover, tonal_section, weight,
+    c, hairline_h, label, mono_text, pointer_on_hover, section_heading, state_layer_hover,
+    tonal_section, weight,
 };
 use crate::ui::key_sheet::sheet_error_box;
 
@@ -21,11 +20,169 @@ pub(in crate::ui) const ALIAS_KEY_COL_W: f32 = 200.0;
 pub(in crate::ui) const ALIAS_ROW_ACTIONS_W: f32 = 132.0;
 
 impl RouteEditorState {
+    /// Render aliases directly scoped to `route_name` inside the Master-Detail right canvas.
+    pub(super) fn render_route_scoped_aliases(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        tx: &UnboundedSender<crate::session::Command>,
+        snap: &RouteEditorSnapshot,
+        route_name: &str,
+        read_only: bool,
+    ) {
+        let is_validating_alias = self.is_validating_alias();
+        let scoped: Vec<String> = snap
+            .router_cfg
+            .aliases
+            .iter()
+            .filter(|(_, target)| target.as_str() == route_name)
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        let mut delete_key: Option<String> = None;
+        let mut add_submit = false;
+        let mut cancel_add = false;
+
+        ui.column().w_fill().gap(8.0).children(|ui| {
+            section_heading(
+                ui,
+                p,
+                IconName::Terminal,
+                format!("快捷别名（指向此线路 · {}）", scoped.len()),
+                |ui| {
+                    if !read_only
+                        && !self.route_alias_add_open
+                        && ui.button("+ 添加别名").outline().clicked()
+                    {
+                        self.route_alias_add_open = true;
+                        self.alias_error = None;
+                    }
+                },
+            );
+
+            tonal_section(ui, p).p(14.0).gap(10.0).children(|ui| {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    format!("在 AI 工具中填写以下任意短名，将自动路由到 {route_name}。"),
+                );
+
+                if scoped.is_empty() && !self.route_alias_add_open {
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_tertiary,
+                        "暂未为此线路设置简称别名，点击右上角「+ 添加别名」即可快速绑定。",
+                    );
+                } else if !scoped.is_empty() {
+                    ui.flow().w_fill().gap(8.0).children(|ui| {
+                        for alias_k in &scoped {
+                            ui.key(alias_k, |ui| {
+                                ui.row()
+                                    .px(10.0)
+                                    .py(5.0)
+                                    .gap(6.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .bg(c(p.surface_container_high))
+                                    .items_center()
+                                    .children(|ui| {
+                                        mono_text(ui, p.text_primary, alias_k)
+                                            .font_weight(weight(600));
+                                        if !read_only
+                                            && ui
+                                                .button("移除别名")
+                                                .icon(IconName::Close)
+                                                .icon_only()
+                                                .tooltip("删除此别名")
+                                                .ghost()
+                                                .clicked()
+                                        {
+                                            delete_key = Some(alias_k.clone());
+                                        }
+                                    });
+                            });
+                        }
+                    });
+                }
+
+                if !read_only && self.route_alias_add_open {
+                    hairline_h(ui, p);
+                    if let Some(err) = &self.alias_error {
+                        sheet_error_box(ui, p, err);
+                    }
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(8.0)
+                        .children(|ui| {
+                            ui.row().w_fill().min_w(180.0).children(|ui| {
+                                let resp = ui
+                                    .text_input(&mut self.route_alias_input)
+                                    .placeholder(&snap.router_schema.alias_key_placeholder)
+                                    .w_fill();
+                                if resp.submitted() && !is_validating_alias {
+                                    add_submit = true;
+                                }
+                            });
+                            label(ui, type_scale::SUB, p.text_tertiary, "→");
+                            mono_text(ui, p.accent_text(), route_name).font_weight(weight(600));
+                            ui.row().items_center().gap(4.0).children(|ui| {
+                                if ui
+                                    .button("取消")
+                                    .ghost()
+                                    .disabled(is_validating_alias)
+                                    .clicked()
+                                {
+                                    cancel_add = true;
+                                }
+                                if ui
+                                    .button(if is_validating_alias {
+                                        "校验中…"
+                                    } else {
+                                        "添加"
+                                    })
+                                    .primary()
+                                    .disabled(is_validating_alias)
+                                    .clicked()
+                                {
+                                    add_submit = true;
+                                }
+                            });
+                        });
+                }
+            });
+        });
+
+        if !read_only {
+            if cancel_add {
+                self.route_alias_add_open = false;
+                self.route_alias_input.clear();
+                self.alias_error = None;
+            } else if add_submit {
+                self.editing_alias_original = None;
+                self.alias_key_text = self.route_alias_input.trim().to_string();
+                self.alias_target_text = route_name.to_string();
+                self.save_alias(tx, snap);
+                if self.alias_error.is_none() {
+                    self.route_alias_input.clear();
+                    self.route_alias_add_open = false;
+                }
+            }
+            if let Some(k_del) = delete_key {
+                let mut next = snap.router_cfg.clone();
+                next.aliases.remove(&k_del);
+                self.dispatch_save(tx, snap, next);
+            }
+        }
+    }
+
     pub(super) fn render_aliases_section(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &UnboundedSender<crate::session::Command>,
         snap: &RouteEditorSnapshot,
         (custom_routes, auto_routes): (&[&RouterRouteDto], &[&RouterRouteDto]),
         read_only: bool,
@@ -259,187 +416,6 @@ impl RouteEditorState {
                 let mut next = snap.router_cfg.clone();
                 next.aliases.remove(&k_del);
                 self.dispatch_save(tx, snap, next);
-            }
-        }
-    }
-
-    pub(super) fn render_auto_routes_disclosure(
-        &mut self,
-        ui: &mut Ui<'_>,
-        p: &Palette,
-        tx: &UnboundedSender<Command>,
-        snap: &RouteEditorSnapshot,
-        auto_routes: Vec<&RouterRouteDto>,
-        read_only: bool,
-    ) {
-        let hover_bg = state_layer_hover(p, false);
-        let mut set_default: Option<String> = None;
-        let mut promote_route: Option<RouterRouteDto> = None;
-
-        tonal_section(ui, p).children(|ui| {
-            let (_, header_resp) = ui
-                .row()
-                .w_fill()
-                .px(16.0)
-                .py(12.0)
-                .hover(|h| h.bg(hover_bg))
-                .items_center()
-                .justify_between()
-                .children_with_response(|ui| {
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        ui.icon(if self.show_auto_routes {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(14.0)
-                        .text_color(c(p.text_secondary));
-                        label(
-                            ui,
-                            type_scale::BODY,
-                            p.text_primary,
-                            format!("已自动同步的模型路线（{}）", auto_routes.len()),
-                        )
-                        .font_weight(weight(600));
-                    });
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.accent_text(),
-                        if self.show_auto_routes {
-                            "收起"
-                        } else {
-                            "展开查看"
-                        },
-                    );
-                });
-            pointer_on_hover(ui, &header_resp);
-            if header_resp.clicked() {
-                self.show_auto_routes = !self.show_auto_routes;
-            }
-
-            if self.show_auto_routes {
-                hairline_h(ui, p);
-                ui.column().w_fill().p(14.0).gap(10.0).children(|ui| {
-                    let search_resp = ui
-                        .text_input(&mut self.auto_query)
-                        .placeholder("搜索已自动同步的模型或供应商…")
-                        .icon(IconName::Search)
-                        .clearable()
-                        .w_fill();
-                    if search_resp.changed() {
-                        self.auto_page = 0;
-                    }
-
-                    let q = self.auto_query.trim().to_ascii_lowercase();
-                    let filtered: Vec<&RouterRouteDto> = auto_routes
-                        .iter()
-                        .copied()
-                        .filter(|r| {
-                            q.is_empty()
-                                || r.name.to_ascii_lowercase().contains(&q)
-                                || r.candidates
-                                    .iter()
-                                    .any(|cand| cand.model.to_ascii_lowercase().contains(&q))
-                        })
-                        .collect();
-                    let total_auto = filtered.len();
-                    let total_pages = total_auto.div_ceil(PAGE_SIZE).max(1);
-                    let cur_page = self.auto_page.min(total_pages - 1);
-                    let slice = &filtered
-                        [cur_page * PAGE_SIZE..((cur_page + 1) * PAGE_SIZE).min(total_auto)];
-
-                    for route in slice.iter().copied() {
-                        let is_def =
-                            snap.router_cfg.default_route.as_deref() == Some(route.name.as_str());
-                        ui.key(&route.name, |ui| {
-                            ui.row()
-                                .w_fill()
-                                .px(10.0)
-                                .py(8.0)
-                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                .bg(c(p.surface_container_high))
-                                .items_center()
-                                .justify_between()
-                                .gap(10.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().gap(4.0).children(|ui| {
-                                        ui.row().items_center().gap(6.0).children(|ui| {
-                                            mono_text(ui, p.text_primary, &route.name);
-                                            if is_def {
-                                                info_pill(ui, p, "默认");
-                                            }
-                                        });
-                                        Self::render_candidate_chain(ui, snap, route, p);
-                                    });
-                                    if !read_only {
-                                        ui.row().items_center().justify_end().gap(4.0).children(
-                                            |ui| {
-                                                if !is_def
-                                                    && ui.button("设为默认").ghost().clicked()
-                                                {
-                                                    set_default = Some(route.name.clone());
-                                                }
-                                                if ui.button("转为备用路线").outline().clicked()
-                                                {
-                                                    promote_route = Some(route.clone());
-                                                }
-                                            },
-                                        );
-                                    }
-                                });
-                        });
-                    }
-
-                    if total_pages > 1 {
-                        let prev = cur_page.saturating_sub(1);
-                        let next_p = (cur_page + 1).min(total_pages - 1);
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .justify_between()
-                            .children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    p.text_tertiary,
-                                    format!(
-                                        "第 {} / {total_pages} 页（共 {total_auto} 条）",
-                                        cur_page + 1
-                                    ),
-                                );
-                                ui.row().gap(4.0).children(|ui| {
-                                    if ui
-                                        .button("上一页")
-                                        .ghost()
-                                        .disabled(cur_page == 0)
-                                        .clicked()
-                                    {
-                                        self.auto_page = prev;
-                                    }
-                                    if ui
-                                        .button("下一页")
-                                        .ghost()
-                                        .disabled(cur_page + 1 >= total_pages)
-                                        .clicked()
-                                    {
-                                        self.auto_page = next_p;
-                                    }
-                                });
-                            });
-                    }
-                });
-            }
-        });
-
-        if !read_only {
-            if let Some(name) = set_default {
-                let mut next = snap.router_cfg.clone();
-                next.default_route = Some(name);
-                self.dispatch_save(tx, snap, next);
-            }
-            if let Some(route) = promote_route {
-                self.open_edit_composer(snap, route, true);
             }
         }
     }
