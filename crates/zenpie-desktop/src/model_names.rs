@@ -1,8 +1,11 @@
 //! 桌面展示用名称。路由、去重和配置写入始终使用原始模型 ID。
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use zenpie_api::ProviderModelItem;
+
+use crate::agent_sync::AgentModelDetail;
 
 pub(crate) fn bare_id<'a>(id: &'a str, provider: &str) -> &'a str {
     id.strip_prefix(provider.strip_prefix("peer:").unwrap_or(provider))
@@ -76,6 +79,36 @@ pub(crate) fn agent_title(id: &str, item: Option<&ProviderModelItem>, label: &st
         .filter(|base| !base.is_empty())
         .unwrap_or(name);
     title(id, name, item.and_then(catalog_name)).into_owned()
+}
+
+/// Agent 同步下发的展示名：`{可读名称} ({供应商标签})`。没有供应商标签时不生成。
+pub(crate) fn agent_display_name(
+    model_id: &str,
+    provider_id: Option<&str>,
+    provider_label: Option<&str>,
+    item: Option<&ProviderModelItem>,
+) -> Option<String> {
+    let label = provider_label.map(str::trim).filter(|s| !s.is_empty())?;
+    let base = provider_id.map_or(model_id, |pid| bare_id(model_id, pid.trim()));
+    let title = agent_title(base, item, label);
+    Some(format!("{title} ({label})"))
+}
+
+/// 同一来源可能同时提供点号与连字符两种 ID。重名时保留完整 ID，便于在工具中区分。
+pub(crate) fn disambiguate_duplicate_names(details: &mut [AgentModelDetail]) {
+    let mut names = BTreeMap::new();
+    for detail in details.iter() {
+        if let Some(name) = &detail.display_name {
+            *names.entry(name.clone()).or_insert(0) += 1;
+        }
+    }
+    for detail in details {
+        if let Some(name) = &mut detail.display_name
+            && names[name] > 1
+        {
+            *name = format!("{name} [{}]", detail.id);
+        }
+    }
 }
 
 fn version_part(s: &str) -> bool {

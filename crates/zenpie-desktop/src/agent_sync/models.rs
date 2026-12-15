@@ -15,6 +15,7 @@ use super::protocols::{
     is_pure_passthrough_protocols, provider_item_is_pure_passthrough,
 };
 use super::{AgentModelDetail, AgentSyncPolicy};
+use crate::model_names::{agent_display_name, bare_id, disambiguate_duplicate_names};
 
 fn capabilities_supports_images(capabilities: &Option<Value>) -> Option<bool> {
     let caps = capabilities.as_ref()?.as_object()?;
@@ -603,20 +604,6 @@ fn evaluate_router_models(
     (gateway_default, models, inactive_route_names)
 }
 
-fn format_model_display_name(
-    model_id: &str,
-    provider_id: Option<&str>,
-    provider_label: Option<&str>,
-    item: Option<&ProviderModelItem>,
-) -> Option<String> {
-    let label = provider_label.map(str::trim).filter(|s| !s.is_empty())?;
-    let base = provider_id.map_or(model_id, |pid| {
-        crate::model_names::bare_id(model_id, pid.trim())
-    });
-    let title = crate::model_names::agent_title(base, item, label);
-    Some(format!("{title} ({label})"))
-}
-
 fn min_positive(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a.filter(|&v| v > 0), b.filter(|&v| v > 0)) {
         (Some(x), Some(y)) => Some(x.min(y)),
@@ -766,8 +753,7 @@ pub fn build_agent_model_details(
         } else {
             lbl_raw.to_string()
         };
-        let display_name =
-            format_model_display_name(model_id, Some(prov_id), Some(&lbl), Some(item));
+        let display_name = agent_display_name(model_id, Some(prov_id), Some(&lbl), Some(item));
         let (max_tokens, max_output_tokens) = apply_limits(
             item.limit.as_ref().and_then(|l| l.context),
             item.limit.as_ref().and_then(|l| l.output),
@@ -860,10 +846,10 @@ pub fn build_agent_model_details(
                     reasoning_efforts = zenpie_api::normalize_effort_list(&fallback_efforts);
                 }
                 let named_item = provider.as_deref().and_then(|pid| {
-                    let bare = crate::model_names::bare_id(id, pid);
+                    let bare = bare_id(id, pid);
                     pm_by_provider_model.get(&(pid, bare)).map(|(_, _, m)| *m)
                 });
-                let display_name = format_model_display_name(
+                let display_name = agent_display_name(
                     id,
                     provider.as_deref(),
                     provider_label.as_deref(),
@@ -934,12 +920,8 @@ pub fn build_agent_model_details(
                 let named_item = pm_by_provider_model
                     .get(&(first_prov.as_str(), cands[0].1.as_str()))
                     .map(|(_, _, m)| *m);
-                let display_name = format_model_display_name(
-                    id,
-                    Some(&first_prov),
-                    Some(&combined_label),
-                    named_item,
-                );
+                let display_name =
+                    agent_display_name(id, Some(&first_prov), Some(&combined_label), named_item);
                 let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
                 return AgentModelDetail {
                     id: id.to_string(),
@@ -967,20 +949,7 @@ pub fn build_agent_model_details(
         })
         .collect();
 
-    // 同一来源可能同时提供点号与连字符两种 ID。重名时保留完整 ID，便于在工具中区分。
-    let mut names = BTreeMap::new();
-    for detail in &details {
-        if let Some(name) = &detail.display_name {
-            *names.entry(name.clone()).or_insert(0) += 1;
-        }
-    }
-    for detail in &mut details {
-        if let Some(name) = &mut detail.display_name
-            && names[name] > 1
-        {
-            *name = format!("{name} [{}]", detail.id);
-        }
-    }
+    disambiguate_duplicate_names(&mut details);
     details
 }
 
