@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 use zenpie_api::{
-    ModelPolicyDto, PeerInfo, PoolStatus, ProviderCapabilityInfo, ProviderModelsEntry,
-    RouterCandidateDto, RouterConfigDto, RouterRouteDto,
+    InferenceModelItem, ModelPolicyDto, PeerInfo, PoolStatus, ProviderCapabilityInfo,
+    ProviderModelsEntry, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
 };
 
 use crate::hub::{
@@ -37,6 +37,7 @@ pub(super) struct RoutePeerOption {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) model_count: usize,
+    pub(super) models: Vec<RouteModelOption>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,10 +68,65 @@ impl RouteCatalog {
                 },
                 ..RouterCandidateDto::default()
             }
+        } else if let Some(peer) = self.peers.first() {
+            let first_model = peer.models.first();
+            RouterCandidateDto {
+                target: Some("peer".to_string()),
+                peer_id: Some(peer.id.clone()),
+                model: first_model.map(|m| m.id.clone()).unwrap_or_default(),
+                protocol: None,
+                protocols: Vec::new(),
+                ..RouterCandidateDto::default()
+            }
         } else {
             RouterCandidateDto::default()
         }
     }
+}
+
+fn build_peer_model_options(
+    peer: &PeerInfo,
+    detailed_models: &[InferenceModelItem],
+) -> Vec<RouteModelOption> {
+    let prefix = format!("{}/", peer.id);
+    let mut seen = BTreeSet::new();
+    if !peer.models.is_empty() {
+        return peer
+            .models
+            .iter()
+            .filter_map(|m| {
+                let raw = m.id.trim();
+                let model_id = raw.strip_prefix(&prefix).unwrap_or(raw).to_string();
+                if model_id.is_empty() || !seen.insert(model_id.clone()) {
+                    return None;
+                }
+                Some(RouteModelOption {
+                    id: model_id,
+                    protocols: m.protocols.clone(),
+                })
+            })
+            .collect();
+    }
+
+    let expected_owner = format!("peer:{}", peer.id);
+    detailed_models
+        .iter()
+        .filter_map(|item| {
+            let belongs = item.owned_by == expected_owner || item.id.starts_with(&prefix);
+            if !belongs {
+                return None;
+            }
+            let raw = item.id.trim();
+            let model_id = raw.strip_prefix(&prefix).unwrap_or(raw).to_string();
+            if model_id.is_empty() || !seen.insert(model_id.clone()) {
+                return None;
+            }
+            Some(RouteModelOption {
+                id: model_id,
+                protocols: item.protocols.clone(),
+            })
+        })
+        .collect()
 }
 
 pub(super) fn build_route_catalog(
@@ -78,6 +134,7 @@ pub(super) fn build_route_catalog(
     keypools: &[PoolStatus],
     provider_models: &[ProviderModelsEntry],
     peers: &[PeerInfo],
+    detailed_models: &[InferenceModelItem],
 ) -> RouteCatalog {
     let mut provider_opts = Vec::new();
     for cap in caps {
@@ -161,10 +218,15 @@ pub(super) fn build_route_catalog(
 
     let peer_opts = peers
         .iter()
-        .map(|pr| RoutePeerOption {
-            id: pr.id.clone(),
-            name: pr.name.clone(),
-            model_count: pr.model_count,
+        .map(|pr| {
+            let models = build_peer_model_options(pr, detailed_models);
+            let model_count = pr.model_count.max(models.len());
+            RoutePeerOption {
+                id: pr.id.clone(),
+                name: pr.name.clone(),
+                model_count,
+                models,
+            }
         })
         .collect();
 

@@ -1,6 +1,6 @@
 //! 「插件市场」响应式 2/3 列富信息卡片网格渲染层（CPUI 即时模式）。
 
-use cpui::Ui;
+use cpui::{Rect, Ui};
 use cpui_icons::IconName;
 
 use super::marketplace_model::{
@@ -364,8 +364,11 @@ impl ShellView {
             },
         };
 
+        let is_updating = self.live.as_ref().is_some_and(|l| l.is_plugin_updating(id));
         let hover_bg = state_layer_hover(&p, false);
         let mut action = None;
+        let mut update_btn_rect: Option<Rect> = None;
+        let mut update_loading_rect: Option<Rect> = None;
 
         let (_, card_resp) = ui.key(format!("market-card-{id}"), |ui| {
             tonal_section(ui, &p)
@@ -487,18 +490,38 @@ impl ShellView {
                                             latest_version,
                                             ..
                                         } => {
-                                            if ui
-                                                .button(format!("更新 v{latest_version}"))
-                                                .primary()
-                                                .clicked()
-                                            {
+                                            let btn_label = if is_updating {
+                                                "更新中…".to_string()
+                                            } else {
+                                                format!("更新 v{latest_version}")
+                                            };
+                                            let (clicked, upd_resp) = ui
+                                                .row()
+                                                .items_center()
+                                                .children_with_response(|ui| {
+                                                    ui.button(btn_label)
+                                                        .primary()
+                                                        .loading(is_updating)
+                                                        .clicked()
+                                                });
+                                            update_btn_rect = Some(upd_resp.rect());
+                                            if is_updating {
+                                                update_loading_rect = Some(upd_resp.rect());
+                                            }
+                                            if clicked {
                                                 action =
                                                     Some(MarketplaceCardAction::PreviewUpdate {
                                                         id: id.clone(),
                                                         host,
                                                     });
                                             }
-                                            if ui.button("卸载").danger().ghost().clicked() {
+                                            if ui
+                                                .button("卸载")
+                                                .danger()
+                                                .ghost()
+                                                .disabled(is_updating)
+                                                .clicked()
+                                            {
                                                 action =
                                                     Some(MarketplaceCardAction::RequestRemove(
                                                         remove_model.clone(),
@@ -522,6 +545,20 @@ impl ShellView {
                                     format!("marketplace-cta-{id}"),
                                     cta_resp.rect(),
                                 );
+                                if let Some(rect) = update_btn_rect {
+                                    record_debug_bounds(
+                                        self,
+                                        format!("marketplace-update-{id}"),
+                                        rect,
+                                    );
+                                }
+                                if let Some(rect) = update_loading_rect {
+                                    record_debug_bounds(
+                                        self,
+                                        format!("marketplace-update-loading-{id}"),
+                                        rect,
+                                    );
+                                }
                             });
                     });
                 })
@@ -551,13 +588,7 @@ impl ShellView {
                 });
             }
             MarketplaceCardAction::PreviewUpdate { id, host } => {
-                if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::PreviewUpdate {
-                        id: id.clone(),
-                        host,
-                    });
-                    live.message = Some(format!("正在准备更新 {id}…"));
-                }
+                self.start_plugin_update(id, host);
             }
             MarketplaceCardAction::RequestRemove(model) => {
                 if let Some(live) = &mut self.live {

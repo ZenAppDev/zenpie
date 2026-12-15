@@ -3,7 +3,9 @@
 
 use cpui::{Context, Offscreen, Theme};
 use serde_json::Value;
-use zenpie_api::{CapabilityDiff, PluginUpdateDiff, RegistryEntryInfo, RegistrySlot};
+use zenpie_api::{
+    CapabilityDiff, PluginUpdateDiff, PluginUpdateStatus, RegistryEntryInfo, RegistrySlot,
+};
 use zenpie_desktop::plugins::{
     ApprovalDialogModel, CatalogPluginRow, InstalledPluginRow, LocalPluginsSnapshot,
     PluginDispatchedEvent, PluginDrawerRequest, PluginDrawerResponse, PluginHost, PluginSessionTap,
@@ -681,5 +683,271 @@ fn one_click_update_link_enters_loading_immediately_and_blocks_duplicate_clicks(
     assert_eq!(
         recovered_events, 1,
         "update link must be clickable again after batch update finishes"
+    );
+}
+
+#[core::prelude::v1::test]
+fn plugin_update_buttons_enter_loading_across_installed_marketplace_and_inspector() {
+    let (mut h, mut tap) = TestHarness::new();
+    let mut row = sample_installed("provider-zenmux", "ZenMux", "provider");
+    row.update = Some(PluginUpdateStatus::UpdateAvailable {
+        id: "provider-zenmux".into(),
+        installed: "1.0.0".into(),
+        latest: "1.1.0".into(),
+        summary: None,
+        changelog_url: None,
+    });
+    let local = LocalPluginsSnapshot {
+        installed: vec![row],
+        update_count: 1,
+        ..LocalPluginsSnapshot::default()
+    };
+    let remote = RemoteCatalogSnapshot {
+        catalog: vec![CatalogPluginRow {
+            source_id: "official".into(),
+            host: PluginHost::Gateway,
+            entry: RegistryEntryInfo {
+                id: "provider-zenmux".into(),
+                name: "ZenMux".into(),
+                version: "1.1.0".into(),
+                tag: "provider-zenmux-v1.1.0".into(),
+                abi_version: "1.0".into(),
+                kind: "wasm".into(),
+                targets: vec!["*".into()],
+                slots: vec![RegistrySlot {
+                    slot: "provider".into(),
+                    cardinality: "multi".into(),
+                }],
+                description: "ZenMux provider plugin".into(),
+                download_url: "https://example.com/provider-zenmux-1.1.0.zenpie-plugin".into(),
+                sha256: "1".repeat(64),
+                published_at: "2026-12-10T00:00:00Z".into(),
+                ..RegistryEntryInfo::default()
+            },
+            installed: true,
+            new_in_registry: false,
+            incompatible: None,
+        }],
+        ..RemoteCatalogSnapshot::default()
+    };
+    h.shell.seed_plugin_test_state(local, Some(remote));
+    h.shell
+        .open_plugins(PluginSection::Installed, PluginCategory::All);
+    h.draw();
+    while tap.try_recv().is_some() {}
+
+    // 1. Installed row update button enters loading immediately, blocks duplicates,
+    //    and does not leak clicks into opening the inspector drawer.
+    assert!(
+        h.shell
+            .plugin_debug_bounds("installed-plugin-update-provider-zenmux")
+            .is_some()
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("installed-plugin-update-loading-provider-zenmux")
+            .is_none()
+    );
+    h.click_bounds("installed-plugin-update-provider-zenmux");
+    let mut preview_events = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::PreviewUpdate { ref id, .. } if id == "provider-zenmux")
+        {
+            preview_events += 1;
+        }
+    }
+    assert_eq!(
+        preview_events, 1,
+        "first click must dispatch PreviewUpdate once"
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("installed-plugin-update-loading-provider-zenmux")
+            .is_some(),
+        "installed row update button must transition to loading state immediately"
+    );
+    assert_eq!(h.shell.inspected_plugin_id(), None);
+
+    h.click_bounds("installed-plugin-update-provider-zenmux");
+    let mut duplicate_events = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::PreviewUpdate { .. }) {
+            duplicate_events += 1;
+        }
+    }
+    assert_eq!(
+        duplicate_events, 0,
+        "clicking loading update button must not dispatch duplicate PreviewUpdate"
+    );
+    assert_eq!(
+        h.shell.inspected_plugin_id(),
+        None,
+        "clicking loading update button must not open inspector drawer"
+    );
+
+    h.shell.deliver_plugin_updating("provider-zenmux", false);
+    h.draw();
+    assert!(
+        h.shell
+            .plugin_debug_bounds("installed-plugin-update-loading-provider-zenmux")
+            .is_none(),
+        "finishing update must clear loading state on installed row button"
+    );
+
+    // 2. Batch safe update also reflects loading state on individual update buttons.
+    h.shell.deliver_safe_plugin_updates_running(true);
+    h.draw();
+    assert!(
+        h.shell
+            .plugin_debug_bounds("installed-plugin-update-loading-provider-zenmux")
+            .is_some(),
+        "batch update must show loading state on individual plugin update buttons"
+    );
+    h.shell.deliver_safe_plugin_updates_running(false);
+    h.draw();
+    assert!(
+        h.shell
+            .plugin_debug_bounds("installed-plugin-update-loading-provider-zenmux")
+            .is_none()
+    );
+
+    // 3. Marketplace card update button enters loading immediately and blocks duplicates.
+    h.shell
+        .open_plugins(PluginSection::Marketplace, PluginCategory::All);
+    h.draw();
+    while tap.try_recv().is_some() {}
+    assert!(
+        h.shell
+            .plugin_debug_bounds("marketplace-update-provider-zenmux")
+            .is_some()
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("marketplace-update-loading-provider-zenmux")
+            .is_none()
+    );
+    h.click_bounds("marketplace-update-provider-zenmux");
+    let mut market_events = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::PreviewUpdate { ref id, .. } if id == "provider-zenmux")
+        {
+            market_events += 1;
+        }
+    }
+    assert_eq!(market_events, 1);
+    assert!(
+        h.shell
+            .plugin_debug_bounds("marketplace-update-loading-provider-zenmux")
+            .is_some(),
+        "marketplace card update button must transition to loading state immediately"
+    );
+    h.click_bounds("marketplace-update-provider-zenmux");
+    let mut market_dups = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::PreviewUpdate { .. }) {
+            market_dups += 1;
+        }
+    }
+    assert_eq!(market_dups, 0);
+    h.shell.deliver_plugin_updating("provider-zenmux", false);
+    h.draw();
+    assert!(
+        h.shell
+            .plugin_debug_bounds("marketplace-update-loading-provider-zenmux")
+            .is_none()
+    );
+
+    // 4. Inspector drawer update button enters loading immediately and blocks duplicates.
+    h.shell
+        .open_plugins(PluginSection::Installed, PluginCategory::All);
+    h.shell.open_plugin_inspector("provider-zenmux".into());
+    h.draw();
+    while let Some(ev) = tap.try_recv() {
+        if let PluginDispatchedEvent::DrawerAction {
+            request: PluginDrawerRequest::LoadDetail { id, host, module },
+            reply,
+        } = ev
+        {
+            let _ = reply.send(Ok(PluginDrawerResponse::Detail(
+                zenpie_desktop::plugins::PluginDetailSnapshot {
+                    id,
+                    host,
+                    module,
+                    granted_hosts: Vec::new(),
+                    settings: serde_json::json!({}),
+                },
+            )));
+        }
+    }
+    h.draw();
+    assert!(
+        h.shell
+            .plugin_debug_bounds("inspector-update-plugin")
+            .is_some()
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("inspector-update-plugin-loading")
+            .is_none()
+    );
+    h.click_bounds("inspector-update-plugin");
+    let mut insp_events = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::PreviewUpdate { ref id, .. } if id == "provider-zenmux")
+        {
+            insp_events += 1;
+        }
+    }
+    assert_eq!(insp_events, 1);
+    assert!(
+        h.shell
+            .plugin_debug_bounds("inspector-update-plugin-loading")
+            .is_some(),
+        "inspector update button must transition to loading state immediately"
+    );
+    h.click_bounds("inspector-update-plugin");
+    let mut insp_dups = 0usize;
+    while let Some(ev) = tap.try_recv() {
+        if matches!(ev, PluginDispatchedEvent::PreviewUpdate { .. }) {
+            insp_dups += 1;
+        }
+    }
+    assert_eq!(insp_dups, 0);
+
+    // 5. Confirming a high-risk update approval modal puts the plugin update button into loading
+    //    until backend clears updating state.
+    let mut update_dialog = sample_approval_dialog("provider-zenmux", "1.1.0");
+    update_dialog.from_version = Some("1.0.0".into());
+    h.shell.deliver_plugin_updating("provider-zenmux", false);
+    h.shell.deliver_approval_dialog(update_dialog);
+    h.draw();
+    assert!(
+        h.shell
+            .plugin_debug_bounds("approval-modal-confirm")
+            .is_some()
+    );
+    h.click_bounds("approval-modal-confirm");
+    assert!(
+        h.shell.plugin_debug_bounds("approval-modal").is_none(),
+        "confirming update modal must close it"
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("inspector-update-plugin-loading")
+            .is_some(),
+        "confirming update modal must switch inspector update button to loading state"
+    );
+    assert!(
+        h.shell
+            .plugin_debug_bounds("installed-plugin-update-loading-provider-zenmux")
+            .is_some(),
+        "confirming update modal must switch installed row update button to loading state"
+    );
+    h.shell.deliver_plugin_updating("provider-zenmux", false);
+    h.draw();
+    assert!(
+        h.shell
+            .plugin_debug_bounds("inspector-update-plugin-loading")
+            .is_none()
     );
 }

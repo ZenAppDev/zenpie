@@ -245,7 +245,9 @@ impl ShellView {
             items.push(PaletteItem {
                 title: "设置 · 远程服务器".into(),
                 subtitle: "连接与管理云服务器或局域网中的 ZenPie 远程实例".into(),
-                keywords: "settings remote servers peers docker pairing 远程服务器 节点".into(),
+                keywords:
+                    "settings remote servers peers docker pairing ops cli 远程服务器 节点 运维 指令"
+                        .into(),
                 action: PaletteAction::Goto(PageId::Settings(SettingsSection::RemoteServers)),
             });
         }

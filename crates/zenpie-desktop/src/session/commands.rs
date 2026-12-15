@@ -35,6 +35,20 @@ pub(super) enum CommandFlow {
     Break,
 }
 
+struct PluginUpdatingGuard {
+    plugin_id: String,
+    tx: UnboundedSender<Update>,
+}
+
+impl Drop for PluginUpdatingGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Update::PluginUpdating {
+            plugin_id: self.plugin_id.clone(),
+            updating: false,
+        });
+    }
+}
+
 /// 纯函数：根据发生安装、启用、更新、回退或重载的插件列表，决定应刷新的模型目录范围 `(plugin_id, provider_id)`。
 ///
 /// - 未启用或未激活（如仅安装、停用、待确认或加载失败）的插件不触发刷新；
@@ -623,43 +637,53 @@ pub(super) async fn dispatch_command(
                 let _ = tx.send(Update::Error(e.to_string()));
             }
         },
-        Command::PreviewUpdate { id, host: h } => match rt.plugins.preview_update(&id, h).await {
-            Ok(dialog) if dialog_allows_safe_auto_update(&dialog) => {
-                let sha = dialog.new_combined_sha256.clone();
-                match rt.plugins.confirm_and_apply(&dialog, &sha).await {
-                    Ok(res) => {
-                        let msg = if res.applied {
-                            format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
-                        } else {
-                            format!(
-                                "{} 更新失败，已恢复到 v{}",
-                                dialog.plugin_id,
-                                res.rolled_back.unwrap_or_default()
-                            )
-                        };
-                        let _ = tx.send(Update::Notice(msg));
-                        let local = refresh_after_plugin_mutation(rt, tx).await;
-                        if res.applied {
-                            maybe_spawn_plugin_model_refresh(
-                                rt,
-                                tx,
-                                local.as_ref(),
-                                &[dialog.plugin_id.as_str()],
-                            );
+        Command::PreviewUpdate { id, host: h } => {
+            let _ = tx.send(Update::PluginUpdating {
+                plugin_id: id.clone(),
+                updating: true,
+            });
+            let _guard = PluginUpdatingGuard {
+                plugin_id: id.clone(),
+                tx: tx.clone(),
+            };
+            match rt.plugins.preview_update(&id, h).await {
+                Ok(dialog) if dialog_allows_safe_auto_update(&dialog) => {
+                    let sha = dialog.new_combined_sha256.clone();
+                    match rt.plugins.confirm_and_apply(&dialog, &sha).await {
+                        Ok(res) => {
+                            let msg = if res.applied {
+                                format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
+                            } else {
+                                format!(
+                                    "{} 更新失败，已恢复到 v{}",
+                                    dialog.plugin_id,
+                                    res.rolled_back.unwrap_or_default()
+                                )
+                            };
+                            let _ = tx.send(Update::Notice(msg));
+                            let local = refresh_after_plugin_mutation(rt, tx).await;
+                            if res.applied {
+                                maybe_spawn_plugin_model_refresh(
+                                    rt,
+                                    tx,
+                                    local.as_ref(),
+                                    &[dialog.plugin_id.as_str()],
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e.to_string()));
                         }
                     }
-                    Err(e) => {
-                        let _ = tx.send(Update::Error(e.to_string()));
-                    }
+                }
+                Ok(dialog) => {
+                    let _ = tx.send(Update::Approval(dialog));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
                 }
             }
-            Ok(dialog) => {
-                let _ = tx.send(Update::Approval(dialog));
-            }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        },
+        }
         Command::PreviewInstall {
             request_id,
             id,
@@ -687,6 +711,16 @@ pub(super) async fn dispatch_command(
             confirmed_sha256,
             enable_after_install,
         } => {
+            let _updating_guard = dialog.from_version.is_some().then(|| {
+                let _ = tx.send(Update::PluginUpdating {
+                    plugin_id: dialog.plugin_id.clone(),
+                    updating: true,
+                });
+                PluginUpdatingGuard {
+                    plugin_id: dialog.plugin_id.clone(),
+                    tx: tx.clone(),
+                }
+            });
             let apply_enable = dialog
                 .from_version
                 .is_none()

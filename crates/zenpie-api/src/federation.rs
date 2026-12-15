@@ -117,6 +117,9 @@ pub struct PeerInfo {
     /// 已镜像对方自有模型数。
     #[serde(default)]
     pub model_count: usize,
+    /// 已镜像对方自有模型列表（旧版服务端缺省为空）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<FederationModel>,
     /// 已镜像对方自有 MCP 工具数。
     #[serde(default)]
     pub mcp_tool_count: usize,

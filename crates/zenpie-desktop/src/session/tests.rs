@@ -114,6 +114,7 @@ fn build_workspace_summaries_merges_managed_and_inference_only_peers() {
             latency_ms: Some(12),
             last_error: None,
             model_count: 0,
+            models: Vec::new(),
             mcp_tool_count: 0,
             revision: 1,
             proxy: None,
@@ -132,6 +133,7 @@ fn build_workspace_summaries_merges_managed_and_inference_only_peers() {
             latency_ms: Some(45),
             last_error: None,
             model_count: 0,
+            models: Vec::new(),
             mcp_tool_count: 0,
             revision: 1,
             proxy: None,
@@ -1069,4 +1071,44 @@ fn batch_update_model_refresh_target_ignores_rolled_back_and_scopes_by_slot() {
         batch_update_model_refresh_target(&local, &disabled_tools),
         None
     );
+}
+
+#[core::prelude::v1::test]
+fn build_live_overview_remote_skills_follows_remote_server_state() {
+    use zenpie_api::NetworkZone;
+
+    use super::GatewayStatus;
+    use super::runtime_views::build_live_overview;
+
+    let base_status = |skills_enabled: bool| GatewayStatus {
+        version: "0.1.0".into(),
+        instance_id: "inst_remote".into(),
+        zone: NetworkZone::Intranet,
+        federation_protocol_version: 1,
+        inference_addr: "10.0.0.2:3625".into(),
+        admin_addr: "10.0.0.2:3626".into(),
+        uptime_secs: 10,
+        safe_mode: false,
+        revision: 1,
+        mcp_enabled: false,
+        skills_enabled,
+        web_search_mode: zenpie_api::WebSearchMode::Off,
+        active_requests: 0,
+        idle_secs: 0,
+    };
+
+    // Remote server with no skills plugin and status.skills_enabled == false must keep it false.
+    let ov_disabled = build_live_overview(base_status(false), None, false, &[]);
+    assert!(
+        !ov_disabled.status.skills_enabled,
+        "remote server without skills plugin must not force skills_enabled = true"
+    );
+
+    // Remote server with an active gateway skills plugin enables Skills.
+    let ov_plugin = build_live_overview(base_status(false), None, true, &[]);
+    assert!(ov_plugin.status.skills_enabled);
+
+    // Remote server explicitly advertising skills_enabled = true keeps it enabled.
+    let ov_status = build_live_overview(base_status(true), None, false, &[]);
+    assert!(ov_status.status.skills_enabled);
 }

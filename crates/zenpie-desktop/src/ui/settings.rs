@@ -5,8 +5,8 @@
 //! - `general_storage`: autostart, tray behavior, Windows shortcuts, and local service control.
 //! - `about` & `about_notes`: version info, software updates & release notes preview, bundled
 //!   current-version changelog, project links, and contributors.
-//! - `sync` (`sync/*`) & `remote_peers`: multi-device config sync, offline backup/migration,
-//!   conflict resolution drawer, and remote server connections.
+//! - `sync` (`sync/*`), `remote_peers` & `remote_ops`: multi-device config sync, offline
+//!   backup/migration, conflict resolution drawer, remote server connections, and server ops CLI guide.
 
 mod about;
 mod about_notes;
@@ -22,6 +22,7 @@ mod general_storage;
 mod keys_zones;
 mod network;
 mod network_routing;
+mod remote_ops;
 mod remote_peers;
 mod sheets_keys;
 mod sync;

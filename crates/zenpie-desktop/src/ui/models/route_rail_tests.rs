@@ -232,3 +232,197 @@ fn custom_route_rail_items_render_visible_name_and_select_on_click() {
         Some(format!("route::{long_name}").as_str())
     );
 }
+
+#[core::prelude::v1::test]
+fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
+    use serde_json::Value;
+    use zenpie_api::{
+        FederationModel, InferenceModelItem, NetworkZone, PeerHealth, PeerInfo, RouterStatus,
+    };
+
+    use super::catalog::effective_provider_capabilities;
+    use super::route_catalog::build_route_catalog;
+    use super::route_editor::RouteEditorState;
+    use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
+    use crate::session::Command;
+
+    let peer_direct = PeerInfo {
+        id: "cloud-hk".into(),
+        name: "香港服务器".into(),
+        zone: NetworkZone::External,
+        inference_url: "https://hk.example.com".into(),
+        enabled: true,
+        health: PeerHealth::Online,
+        model_count: 2,
+        models: vec![
+            FederationModel {
+                id: "gpt-5".into(),
+                protocols: vec!["openai_chat".into()],
+                health: "healthy".into(),
+                upstream_summary: None,
+            },
+            FederationModel {
+                id: "claude-sonnet-4".into(),
+                protocols: vec!["anthropic".into()],
+                health: "healthy".into(),
+                upstream_summary: None,
+            },
+        ],
+        ..PeerInfo::default()
+    };
+    let peer_legacy = PeerInfo {
+        id: "home-nas".into(),
+        name: "家里 NAS".into(),
+        zone: NetworkZone::Intranet,
+        inference_url: "http://192.168.1.50:3625".into(),
+        enabled: true,
+        health: PeerHealth::Online,
+        model_count: 1,
+        models: Vec::new(),
+        ..PeerInfo::default()
+    };
+    let detailed = vec![InferenceModelItem {
+        id: "home-nas/qwen3-coder".into(),
+        owned_by: "peer:home-nas".into(),
+        protocols: vec!["openai_chat".into()],
+        ..InferenceModelItem::default()
+    }];
+
+    let catalog = build_route_catalog(
+        &[],
+        &[],
+        &[],
+        &[peer_direct.clone(), peer_legacy],
+        &detailed,
+    );
+    assert_eq!(catalog.peers.len(), 2);
+    assert_eq!(
+        catalog.peers[0]
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["gpt-5", "claude-sonnet-4"]
+    );
+    assert_eq!(
+        catalog.peers[1]
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["qwen3-coder"]
+    );
+
+    // Render inline route composer with a remote peer candidate and open model picker
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    live.local_plugins = Some(LocalPluginsSnapshot {
+        installed: vec![InstalledPluginRow {
+            id: "router-core".into(),
+            name: "路由核心".into(),
+            version: "1.0.0".into(),
+            kind: "wasm".into(),
+            host: PluginHost::Gateway,
+            slots: vec!["router".into()],
+            source: "official".into(),
+            enabled: true,
+            active: true,
+            state_label: "运行中".into(),
+            sha256: None,
+            update: None,
+            can_rollback: false,
+            pinned: false,
+            pending_reasons: Vec::new(),
+            capabilities: Value::Null,
+        }],
+        ..LocalPluginsSnapshot::default()
+    });
+    live.router_status = Some(RouterStatus {
+        plugin_id: Some("router-core".into()),
+        ..RouterStatus::default()
+    });
+    live.plugin_ui_cache
+        .insert("router-core".into(), sample_router_describe());
+    live.peers = vec![peer_direct];
+    live.router_config = RouterConfigDto {
+        default_route: Some("coding".into()),
+        routes: vec![RouterRouteDto {
+            name: "coding".into(),
+            strategy: "failover".into(),
+            allow_cross_zone_fallback: true,
+            allow_protocol_translation: true,
+            auto_discovered: false,
+            decision: None,
+            candidates: vec![RouterCandidateDto {
+                target: Some("peer".into()),
+                peer_id: Some("cloud-hk".into()),
+                model: "gpt-5".into(),
+                protocol: Some("openai_chat".into()),
+                protocols: vec!["openai_chat".into(), "anthropic".into()],
+                ..RouterCandidateDto::default()
+            }],
+        }],
+        aliases: BTreeMap::new(),
+    };
+
+    let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, false);
+    shell.live = Some(live);
+
+    let snap = {
+        let live_ref = shell.live.as_ref().expect("live");
+        let caps = effective_provider_capabilities(live_ref);
+        RouteEditorState::build_snapshot(live_ref, &caps, &live_ref.router_config)
+    };
+    let route = shell.live.as_ref().expect("live").router_config.routes[0].clone();
+    shell
+        .models_ui
+        .route_editor
+        .open_edit_composer(&snap, route, false);
+    shell.models_ui.route_editor.composer_open_model_picker = Some(0);
+
+    let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
+    let mut ctx = Context::new(Theme::light());
+    ctx.frame(&mut off, &mut shell);
+    ctx.frame(&mut off, &mut shell);
+
+    let texts: Vec<String> = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "模型 (2) ▾"),
+        "remote peer candidate in route composer must expose selectable models button, got {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "claude-sonnet-4"),
+        "opening remote peer model picker must list remote peer models, got {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("OpenAI Chat") || t.contains("Anthropic Messages")),
+        "route composer must not display model protocol pills when adding/editing candidates, got {texts:?}"
+    );
+
+    // Saving the composed route strips pinned static protocols from peer candidates so
+    // router-core keeps them in primary order and gateway resolves protocols dynamically.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut no_plugin_snap = snap.clone();
+    no_plugin_snap.router_schema.plugin_id = None;
+    shell
+        .models_ui
+        .route_editor
+        .save_composed_route(&tx, &no_plugin_snap);
+    let saved_cfg = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|cmd| match cmd {
+            Command::SaveRouterConfig(cfg) => Some(cfg),
+            _ => None,
+        })
+        .expect("saving composed route must emit SaveRouterConfig");
+    let peer_cand = &saved_cfg.routes[0].candidates[0];
+    assert_eq!(peer_cand.target.as_deref(), Some("peer"));
+    assert_eq!(peer_cand.peer_id.as_deref(), Some("cloud-hk"));
+    assert_eq!(peer_cand.protocol, None);
+    assert!(peer_cand.protocols.is_empty());
+}

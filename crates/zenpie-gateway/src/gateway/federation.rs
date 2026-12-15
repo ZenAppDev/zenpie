@@ -256,6 +256,10 @@ pub(crate) fn build_peer_http(
 }
 
 fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
+    let models = rt
+        .catalog
+        .as_ref()
+        .map_or_else(Vec::new, |c| c.models.clone());
     PeerInfo {
         id: rec.id.clone(),
         name: if rec.name.is_empty() {
@@ -276,7 +280,8 @@ fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
         },
         latency_ms: rt.latency_ms,
         last_error: rt.last_error.clone(),
-        model_count: rt.catalog.as_ref().map_or(0, |c| c.models.len()),
+        model_count: models.len(),
+        models,
         mcp_tool_count: rt.catalog.as_ref().map_or(0, |c| c.mcp_tools.len()),
         revision: rt.catalog.as_ref().map_or(0, |c| c.revision),
         proxy: rec.proxy.clone(),
@@ -775,5 +780,64 @@ mod tests {
         ] {
             assert!(!is_loopback_peer_url(url), "expected non-loopback: {url}");
         }
+    }
+
+    #[test]
+    fn to_peer_info_exposes_cached_catalog_models() {
+        use super::{PeerRuntime, to_peer_info};
+        use zenpie_api::{FederationCatalog, FederationModel, NetworkZone, PeerHealth};
+        use zenpie_core::config::PeerRecord;
+
+        let rec = PeerRecord {
+            id: "cloud-hk".into(),
+            name: "香港服务器".into(),
+            zone: "external".into(),
+            env: None,
+            inference_url: "https://hk.example.com".into(),
+            admin_url: None,
+            api_key: String::new(),
+            proxy: None,
+            extra_roots: Vec::new(),
+            allow_insecure_http: false,
+            enabled: true,
+        };
+        let rt = PeerRuntime {
+            health: PeerHealth::Online,
+            latency_ms: Some(18),
+            last_error: None,
+            consecutive_failures: 0,
+            instance_id: Some("inst_hk".into()),
+            catalog: Some(FederationCatalog {
+                protocol_version: 1,
+                instance_id: "inst_hk".into(),
+                name: "香港服务器".into(),
+                zone: NetworkZone::External,
+                env: None,
+                revision: 4,
+                capabilities: vec!["inference".into()],
+                models: vec![
+                    FederationModel {
+                        id: "gpt-5".into(),
+                        protocols: vec!["openai_chat".into(), "openai_responses".into()],
+                        health: "healthy".into(),
+                        upstream_summary: None,
+                    },
+                    FederationModel {
+                        id: "claude-sonnet-4".into(),
+                        protocols: vec!["anthropic".into()],
+                        health: "degraded".into(),
+                        upstream_summary: Some("2/3 Key 正常".into()),
+                    },
+                ],
+                mcp_tools: Vec::new(),
+            }),
+        };
+
+        let info = to_peer_info(&rec, &rt);
+        assert_eq!(info.model_count, 2);
+        assert_eq!(info.models.len(), 2);
+        assert_eq!(info.models[0].id, "gpt-5");
+        assert_eq!(info.models[1].id, "claude-sonnet-4");
+        assert_eq!(info.models[1].health, "degraded");
     }
 }

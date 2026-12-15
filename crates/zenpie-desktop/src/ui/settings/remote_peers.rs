@@ -154,7 +154,7 @@ impl PeerFormState {
 }
 
 impl ShellView {
-    /// 渲染「设置 -> 远程服务器」完整页面（受管远程服务器列表 + 联邦上游 Peer 表单抽屉）。
+    /// 渲染「设置 -> 远程服务器」完整页面（受管远程服务器列表 + 运维常用指令 + 联邦上游 Peer 表单抽屉）。
     pub(super) fn live_remote_servers_settings_page(
         &mut self,
         ui: &mut Ui<'_>,
@@ -178,6 +178,7 @@ impl ShellView {
                 page_header_bar(ui, &p, title, Some(subtitle), |_| {});
                 scroll_column(ui).gap(16.0).children(|ui| {
                     self.settings_federation_card(ui, &mut peer_sheet);
+                    self.settings_remote_ops_card(ui);
                 });
             });
 

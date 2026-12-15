@@ -17,6 +17,7 @@ mod plugin_fields;
 mod plugin_tab;
 mod pool_card;
 mod rail;
+mod remote_peer_detail;
 mod route_aliases;
 pub(super) mod route_catalog;
 mod route_composer;
@@ -47,13 +48,16 @@ use self::catalog::{
 use self::custom_std::{CustomStdOutcome, ProviderStdOverlayState};
 use self::header::{
     HeaderAction, InactiveDetailAction, ProviderHeaderParams, ProviderPluginToggle,
-    render_inactive_provider_detail, render_provider_header, render_remote_peer_detail,
+    render_inactive_provider_detail, render_provider_header,
 };
 use self::keys_tab::{KeysTabAction, ProviderKeysTabState, build_keys_tab_snapshot};
 use self::login_sheet::{LoginTargetSpec, ProviderLoginOverlayState};
 use self::models_tab::{ModelsTabAction, ProviderModelsTabState, build_models_tab_snapshot};
 use self::plugin_tab::{PluginTabAction, ProviderPluginTabState, build_plugin_tab_snapshot};
 use self::rail::{ProviderRailParams, RailAction, render_provider_left_rail};
+use self::remote_peer_detail::{
+    RemotePeerDetailAction, RemotePeerDetailState, render_remote_peer_detail,
+};
 use self::route_editor::RouteEditorState;
 use super::ShellView;
 use super::components::{c, empty_state_card, hairline_h, scroll_column};
@@ -79,6 +83,7 @@ pub(super) enum ProviderDetailTab {
 pub(super) struct ModelsWindowState {
     pub(super) selected_group: Option<String>,
     pub(super) provider_search_query: String,
+    remote_peer_detail: RemotePeerDetailState,
     pub(super) location_filter: usize,
     pub(super) inactive_folded_open: bool,
     pub(super) provider_tab: ProviderDetailTab,
@@ -221,8 +226,13 @@ impl ShellView {
             .iter()
             .filter(|pr| {
                 q_lower.is_empty()
+                    || pr.id.to_ascii_lowercase().contains(&q_lower)
                     || pr.name.to_ascii_lowercase().contains(&q_lower)
                     || pr.inference_url.to_ascii_lowercase().contains(&q_lower)
+                    || pr
+                        .models
+                        .iter()
+                        .any(|m| m.id.to_ascii_lowercase().contains(&q_lower))
             })
             .cloned()
             .collect();
@@ -253,7 +263,7 @@ impl ShellView {
         let mut rail_action: Option<RailAction> = None;
         let mut open_market_empty = false;
         let mut open_custom_empty: Option<String> = None;
-        let mut probe_peer_id: Option<String> = None;
+        let mut remote_peer_action: Option<RemotePeerDetailAction> = None;
         let mut inactive_action: Option<InactiveDetailAction> = None;
 
         // Pre-build snapshot for selected brand group so right workspace borrows `self.models_ui` cleanly
@@ -310,6 +320,12 @@ impl ShellView {
             self.models_ui.maybe_consume_pending_key_input(group, snap);
         }
 
+        self.models_ui
+            .remote_peer_detail
+            .sync_and_poll(ui, selected_peer.as_ref().map(|p| p.id.as_str()));
+
+        // Right detail workspace
+        let detailed_models = live.detailed_models.clone();
         ui.row().fill().bg(c(p.canvas)).overflow_hidden().children(|ui| {
             // Left 260px master rail
             rail_action = render_provider_left_rail(
@@ -331,9 +347,13 @@ impl ShellView {
             // Right detail workspace
             ui.column().fill().children(|ui| {
                 if let Some(peer) = &selected_peer {
-                    if render_remote_peer_detail(ui, &p, peer) {
-                        probe_peer_id = Some(peer.id.clone());
-                    }
+                    remote_peer_action = render_remote_peer_detail(
+                        ui,
+                        &p,
+                        peer,
+                        &detailed_models,
+                        &mut self.models_ui.remote_peer_detail,
+                    );
                 } else if let Some(inactive) = &selected_inactive {
                     inactive_action = render_inactive_provider_detail(
                         ui,
@@ -502,8 +522,23 @@ impl ShellView {
         if open_market_empty {
             self.open_plugins(PluginSection::Marketplace, PluginCategory::Provider);
         }
-        if let Some(peer_id) = probe_peer_id {
-            let _ = tx.send(Command::ProbePeer { id: peer_id });
+        if let Some(act) = remote_peer_action {
+            match act {
+                RemotePeerDetailAction::Probe(peer_id) => {
+                    let _ = tx.send(Command::ProbePeer { id: peer_id });
+                }
+                RemotePeerDetailAction::CopyModelId(model_id) => {
+                    ui.copy_text(&model_id);
+                    self.models_ui
+                        .remote_peer_detail
+                        .mark_copied(ui, model_id.clone());
+                    let msg = format!("已复制模型 ID：{model_id}");
+                    if let Some(live) = &mut self.live {
+                        live.message = Some(msg.clone());
+                    }
+                    self.push_toast(msg, false);
+                }
+            }
         }
         if let Some(act) = inactive_action {
             match act {

@@ -799,11 +799,19 @@ impl ShellView {
                 st.approval_checksums_key = None;
             });
             if let Some(live) = &mut self.live {
-                let _ = live.tx.send(Command::ConfirmApply {
-                    dialog: dialog_clone,
-                    confirmed_sha256: sha_clone,
-                    enable_after_install,
-                });
+                let updating_id = (!is_first_install).then(|| dialog_clone.plugin_id.clone());
+                if live
+                    .tx
+                    .send(Command::ConfirmApply {
+                        dialog: dialog_clone,
+                        confirmed_sha256: sha_clone,
+                        enable_after_install,
+                    })
+                    .is_ok()
+                    && let Some(plugin_id) = updating_id
+                {
+                    live.updating_plugins.insert(plugin_id);
+                }
                 live.approval = None;
                 live.message = Some(if !is_first_install {
                     "正在更新插件…".into()

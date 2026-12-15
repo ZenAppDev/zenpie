@@ -5,18 +5,16 @@
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{PeerHealth, PeerInfo};
 
 use super::ProviderDetailTab;
 use super::catalog::ProviderBrandGroup;
-use crate::federation::zone_label;
 use crate::hub::ProviderStdInstance;
 use crate::pages::Status;
 use crate::plugins::{InstalledPluginRow, PluginHost};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, dot, empty_state_card, hairline_h, label, mono_text, pointer_on_hover, scroll_column,
-    state_layer_hover, status_color, status_pill, subtle_pill, tonal_section, weight,
+    c, dot, empty_state_card, hairline_h, label, pointer_on_hover, scroll_column,
+    state_layer_hover, status_pill, subtle_pill, weight,
 };
 use crate::ui::key_sheet::format_protocols_line;
 use crate::ui::svg_icon::plugin_icon_badge;
@@ -439,69 +437,6 @@ pub(super) fn render_inactive_provider_detail(
     });
 
     action
-}
-
-pub(super) fn render_remote_peer_detail(ui: &mut Ui<'_>, p: &Palette, peer: &PeerInfo) -> bool {
-    let st = match peer.health {
-        PeerHealth::Online => Status::Ok,
-        PeerHealth::Degraded => Status::Warn,
-        PeerHealth::Unreachable | _ => Status::Error,
-    };
-    let health_label = match peer.health {
-        PeerHealth::Online => "在线可用",
-        PeerHealth::Degraded => "响应缓慢",
-        PeerHealth::Unreachable | _ => "无法连接",
-    };
-    let status_fg = status_color(p, st);
-    let mut probe_clicked = false;
-
-    scroll_column(ui).p(24.0).gap(16.0).children(|ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .children(|ui| {
-                ui.row().items_center().gap(10.0).children(|ui| {
-                    dot(ui, p, st);
-                    label(ui, type_scale::H1, p.text_primary, &peer.name);
-                    status_pill(ui, p, st, health_label);
-                    label(ui, type_scale::SUB, status_fg, &peer.id);
-                });
-                if ui
-                    .button("测试连接")
-                    .icon(IconName::Refresh)
-                    .outline()
-                    .clicked()
-                {
-                    probe_clicked = true;
-                }
-            });
-
-        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
-            ui.row().w_fill().justify_between().children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, "远程服务器地址");
-                mono_text(ui, p.text_primary, &peer.inference_url);
-            });
-            ui.row().w_fill().justify_between().children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, "网络位置");
-                label(ui, type_scale::BODY, p.text_primary, zone_label(peer.zone))
-                    .font_weight(weight(500));
-            });
-            ui.row().w_fill().justify_between().children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, "远程可用模型数");
-                label(
-                    ui,
-                    type_scale::BODY,
-                    p.text_primary,
-                    format!("{} 个模型", peer.model_count),
-                )
-                .font_weight(weight(500));
-            });
-        });
-    });
-
-    probe_clicked
 }
 
 #[cfg(test)]

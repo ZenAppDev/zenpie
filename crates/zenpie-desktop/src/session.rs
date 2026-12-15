@@ -633,6 +633,10 @@ pub(crate) enum Update {
     CatalogIcons(std::collections::BTreeMap<String, String>),
     CatalogSyncing(bool),
     SafePluginUpdatesRunning(bool),
+    PluginUpdating {
+        plugin_id: String,
+        updating: bool,
+    },
     Storage(StorageStats),
     Sync(SyncStatus),
     GeneratedSyncKey(String),

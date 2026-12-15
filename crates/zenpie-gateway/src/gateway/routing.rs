@@ -103,10 +103,10 @@ pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> Ro
     }
 }
 
-/// 判断一次上游失败是否应当打破会话亲和（401/403/429/5xx 或非参数类传输/超时错误打破；常规 4xx 保持）。
+/// 判断一次上游失败是否应当打破会话亲和（401/403/404/429/5xx 或非参数类传输/超时错误打破；常规 4xx 保持）。
 pub(crate) fn should_break_affinity(status: Option<u16>, code: Option<ErrorCode>) -> bool {
     if let Some(st) = status {
-        return st == 401 || st == 403 || st == 429 || st >= 500;
+        return st == 401 || st == 403 || st == 404 || st == 429 || st >= 500;
     }
     !matches!(code, Some(ErrorCode::InvalidInput))
 }
@@ -463,13 +463,13 @@ mod tests {
 
     #[test]
     fn on_outcome_error_classification_matches_spec() {
-        for st in [401, 403, 429, 500, 502, 503, 504] {
+        for st in [401, 403, 404, 429, 500, 502, 503, 504] {
             assert!(
                 should_break_affinity(Some(st), None),
                 "HTTP {st} 应打破亲和"
             );
         }
-        for st in [400, 404, 413, 422] {
+        for st in [400, 413, 422] {
             assert!(
                 !should_break_affinity(Some(st), None),
                 "HTTP {st} 不应打破亲和"

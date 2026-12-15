@@ -150,6 +150,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) remote_catalog: Option<RemoteCatalogSnapshot>,
     pub(in crate::ui) catalog_syncing: bool,
     pub(in crate::ui) batch_updating_plugins: bool,
+    pub(in crate::ui) updating_plugins: BTreeSet<String>,
     pub(in crate::ui) storage: Option<StorageStats>,
     pub(in crate::ui) sync: Option<SyncStatus>,
     pub(in crate::ui) generated_sync_key: Option<String>,
@@ -292,6 +293,7 @@ impl ShellView {
             remote_catalog: None,
             catalog_syncing: false,
             batch_updating_plugins: false,
+            updating_plugins: BTreeSet::new(),
             storage: None,
             sync: None,
             generated_sync_key: None,
@@ -462,6 +464,10 @@ impl ShellView {
                     live.selected.clear();
                     live.drafts.clear();
                     live.overview = None;
+                    live.snapshot_loaded = false;
+                    live.mcp_enabled = false;
+                    live.skills_enabled = false;
+                    self.capabilities.clear();
                     live.keypools.clear();
                     live.providers.clear();
                     live.provider_capabilities.clear();
@@ -506,6 +512,7 @@ impl ShellView {
                     live.plugin_action_latest.clear();
                     live.plugin_action_running.clear();
                     live.batch_updating_plugins = false;
+                    live.updating_plugins.clear();
                     live.mcp_curated_meta = McpCuratedCatalogMeta::default();
                     live.mcp_curated_meta_plugin = None;
                     live.skills_curated_meta = SkillsCuratedCatalogMeta::default();
@@ -832,6 +839,16 @@ impl ShellView {
             }
             Update::CatalogSyncing(syncing) => live.catalog_syncing = syncing,
             Update::SafePluginUpdatesRunning(running) => live.batch_updating_plugins = running,
+            Update::PluginUpdating {
+                plugin_id,
+                updating,
+            } => {
+                if updating {
+                    live.updating_plugins.insert(plugin_id);
+                } else {
+                    live.updating_plugins.remove(&plugin_id);
+                }
+            }
             Update::Storage(stats) => live.storage = Some(stats),
             Update::Sync(sync) => live.sync = Some(sync),
             Update::GeneratedSyncKey(phrase) => live.generated_sync_key = Some(phrase),

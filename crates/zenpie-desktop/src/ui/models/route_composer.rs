@@ -19,7 +19,7 @@ use crate::ui::components::{
     bounded_scroll_box, c, hairline_h, info_pill, label, mono_text, pointer_on_hover,
     state_layer_hover, subtle_pill, weight,
 };
-use crate::ui::key_sheet::{format_protocols_line, sheet_error_box};
+use crate::ui::key_sheet::sheet_error_box;
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
 
 #[derive(Debug, Clone)]
@@ -134,6 +134,14 @@ impl RouteEditorState {
             if dto.model.is_empty() {
                 self.composer_error = Some("请为每个节点选择或输入模型名称".into());
                 return;
+            }
+            let is_peer = dto.target.as_deref() == Some("peer")
+                || dto.peer_id.as_deref().is_some_and(|s| !s.trim().is_empty());
+            if is_peer {
+                // 远程服务器候选交由网关按实时 FederationCatalog 决议直通或跨协议转换，
+                // 不静态写死协议，避免 router-core 误将该节点降档到备用供应商之后。
+                dto.protocol = None;
+                dto.protocols.clear();
             }
             candidates.push(dto);
         }
@@ -297,7 +305,16 @@ impl RouteEditorState {
                         };
 
                         let provider_models = if is_peer {
-                            &[][..]
+                            let pid = self.composer_candidates[idx]
+                                .dto
+                                .peer_id
+                                .as_deref()
+                                .unwrap_or_default();
+                            snap.catalog
+                                .peers
+                                .iter()
+                                .find(|pr| pr.id == pid)
+                                .map_or(&[][..], |pr| pr.models.as_slice())
                         } else {
                             snap.catalog
                                 .providers
@@ -309,15 +326,6 @@ impl RouteEditorState {
                                             == self.composer_candidates[idx].dto.provider.as_deref()
                                 })
                                 .map_or(&[][..], |opt| opt.models.as_slice())
-                        };
-
-                        let proto_tags = if !self.composer_candidates[idx].dto.protocols.is_empty()
-                        {
-                            self.composer_candidates[idx].dto.protocols.clone()
-                        } else if let Some(pr) = &self.composer_candidates[idx].dto.protocol {
-                            vec![pr.clone()]
-                        } else {
-                            Vec::new()
                         };
 
                         let prov_open = self.composer_open_provider_picker == Some(idx);
@@ -401,13 +409,6 @@ impl RouteEditorState {
                                                             self.composer_model_filter.clear();
                                                         }
                                                     }
-                                                    if !proto_tags.is_empty() {
-                                                        subtle_pill(
-                                                            ui,
-                                                            p,
-                                                            format_protocols_line(&proto_tags),
-                                                        );
-                                                    }
                                                 });
 
                                             ui.row().items_center().gap(2.0).children(|ui| {
@@ -480,12 +481,19 @@ impl RouteEditorState {
                                             for peer in &snap.catalog.peers {
                                                 let peer_lbl = format!("远程服务器：{}", peer.name);
                                                 if ui.button(&peer_lbl).outline().clicked() {
+                                                    let first_m = peer.models.first();
                                                     let cand = &mut self.composer_candidates[idx];
+                                                    let next_model = first_m
+                                                        .map(|m| m.id.clone())
+                                                        .unwrap_or_else(|| cand.dto.model.clone());
                                                     cand.dto.target = Some("peer".into());
                                                     cand.dto.peer_id = Some(peer.id.clone());
                                                     cand.dto.plugin = None;
                                                     cand.dto.provider = None;
                                                     cand.dto.pool = None;
+                                                    cand.dto.protocol = None;
+                                                    cand.dto.protocols.clear();
+                                                    cand.dto.model = next_model;
                                                     self.composer_form.bools.insert(
                                                         "allow_cross_zone_fallback".into(),
                                                         true,
@@ -500,7 +508,11 @@ impl RouteEditorState {
                                     if model_open && !provider_models.is_empty() {
                                         ui.column().w_fill().pt(4.0).gap(6.0).children(|ui| {
                                             ui.text_input(&mut self.composer_model_filter)
-                                                .placeholder("筛选该供应商的可用模型…")
+                                                .placeholder(if is_peer {
+                                                    "筛选该远程服务器的可用模型…"
+                                                } else {
+                                                    "筛选该供应商的可用模型…"
+                                                })
                                                 .icon(IconName::Search)
                                                 .clearable()
                                                 .w_fill();
@@ -539,15 +551,21 @@ impl RouteEditorState {
                                                             let cand =
                                                                 &mut self.composer_candidates[idx];
                                                             cand.dto.model = m.id.clone();
-                                                            cand.dto.protocol = (m.protocols.len()
-                                                                == 1)
-                                                                .then(|| m.protocols[0].clone());
-                                                            cand.dto.protocols =
-                                                                if m.protocols.len() > 1 {
-                                                                    m.protocols.clone()
-                                                                } else {
-                                                                    Vec::new()
-                                                                };
+                                                            if is_peer {
+                                                                cand.dto.protocol = None;
+                                                                cand.dto.protocols.clear();
+                                                            } else {
+                                                                cand.dto.protocol =
+                                                                    (m.protocols.len() == 1).then(
+                                                                        || m.protocols[0].clone(),
+                                                                    );
+                                                                cand.dto.protocols =
+                                                                    if m.protocols.len() > 1 {
+                                                                        m.protocols.clone()
+                                                                    } else {
+                                                                        Vec::new()
+                                                                    };
+                                                            }
                                                             self.composer_open_model_picker = None;
                                                         }
                                                     }

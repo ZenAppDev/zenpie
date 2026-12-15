@@ -165,6 +165,7 @@ impl RouteEditorState {
             &live.keypools,
             &live.provider_models.providers,
             &live.peers,
+            &live.detailed_models,
         );
         let legacy_base = is_legacy_router_only(&live.router_config, &live.router_settings)
             .then(|| live.router_settings.clone());
