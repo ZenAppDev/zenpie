@@ -607,16 +607,14 @@ fn format_model_display_name(
     model_id: &str,
     provider_id: Option<&str>,
     provider_label: Option<&str>,
+    item: Option<&ProviderModelItem>,
 ) -> Option<String> {
     let label = provider_label.map(str::trim).filter(|s| !s.is_empty())?;
-    let base = match provider_id.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(pid) => model_id
-            .strip_prefix(&format!("{pid}/"))
-            .filter(|rest| !rest.is_empty())
-            .unwrap_or(model_id),
-        None => model_id,
-    };
-    Some(format!("{base} ({label})"))
+    let base = provider_id.map_or(model_id, |pid| {
+        crate::model_names::bare_id(model_id, pid.trim())
+    });
+    let title = crate::model_names::agent_title(base, item, label);
+    Some(format!("{title} ({label})"))
 }
 
 fn min_positive(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -768,7 +766,8 @@ pub fn build_agent_model_details(
         } else {
             lbl_raw.to_string()
         };
-        let display_name = format_model_display_name(model_id, Some(prov_id), Some(&lbl));
+        let display_name =
+            format_model_display_name(model_id, Some(prov_id), Some(&lbl), Some(item));
         let (max_tokens, max_output_tokens) = apply_limits(
             item.limit.as_ref().and_then(|l| l.context),
             item.limit.as_ref().and_then(|l| l.output),
@@ -785,7 +784,7 @@ pub fn build_agent_model_details(
         }
     };
 
-    models
+    let mut details: Vec<_> = models
         .iter()
         .filter(|raw| {
             let id = raw.trim();
@@ -860,8 +859,16 @@ pub fn build_agent_model_details(
                     }
                     reasoning_efforts = zenpie_api::normalize_effort_list(&fallback_efforts);
                 }
-                let display_name =
-                    format_model_display_name(id, provider.as_deref(), provider_label.as_deref());
+                let named_item = provider.as_deref().and_then(|pid| {
+                    let bare = crate::model_names::bare_id(id, pid);
+                    pm_by_provider_model.get(&(pid, bare)).map(|(_, _, m)| *m)
+                });
+                let display_name = format_model_display_name(
+                    id,
+                    provider.as_deref(),
+                    provider_label.as_deref(),
+                    named_item,
+                );
                 let supports_images = catalog_items
                     .iter()
                     .find_map(|item| capabilities_supports_images(&item.capabilities));
@@ -924,8 +931,15 @@ pub fn build_agent_model_details(
                     }
                 }
                 let combined_label = labels.join(" → ");
-                let display_name =
-                    format_model_display_name(id, Some(&first_prov), Some(&combined_label));
+                let named_item = pm_by_provider_model
+                    .get(&(first_prov.as_str(), cands[0].1.as_str()))
+                    .map(|(_, _, m)| *m);
+                let display_name = format_model_display_name(
+                    id,
+                    Some(&first_prov),
+                    Some(&combined_label),
+                    named_item,
+                );
                 let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
                 return AgentModelDetail {
                     id: id.to_string(),
@@ -951,7 +965,23 @@ pub fn build_agent_model_details(
                 ..AgentModelDetail::default()
             }
         })
-        .collect()
+        .collect();
+
+    // 同一来源可能同时提供点号与连字符两种 ID。重名时保留完整 ID，便于在工具中区分。
+    let mut names = BTreeMap::new();
+    for detail in &details {
+        if let Some(name) = &detail.display_name {
+            *names.entry(name.clone()).or_insert(0) += 1;
+        }
+    }
+    for detail in &mut details {
+        if let Some(name) = &mut detail.display_name
+            && names[name] > 1
+        {
+            *name = format!("{name} [{}]", detail.id);
+        }
+    }
+    details
 }
 
 /// Return the highest active thinking effort level supported by a model.

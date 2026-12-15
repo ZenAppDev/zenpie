@@ -20,6 +20,7 @@ pub mod federation;
 mod hub;
 mod local_import;
 pub mod matrix;
+mod model_names;
 pub mod pages;
 pub mod plugins;
 pub mod prefs;

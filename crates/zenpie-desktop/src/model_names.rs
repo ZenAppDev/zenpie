@@ -1,0 +1,185 @@
+//! 桌面展示用名称。路由、去重和配置写入始终使用原始模型 ID。
+
+use std::borrow::Cow;
+
+use zenpie_api::ProviderModelItem;
+
+pub(crate) fn bare_id<'a>(id: &'a str, provider: &str) -> &'a str {
+    id.strip_prefix(provider.strip_prefix("peer:").unwrap_or(provider))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(id)
+}
+
+// 目录是可选插件。保留有额外信息的原名，仅统一 ID、大小写、分隔符和省略品牌的写法。
+fn same_spelling(name: &str, canonical: &str) -> bool {
+    let separator = |c: char| c.is_whitespace() || matches!(c, '-' | '_');
+    let matches = |candidate: &str| {
+        let mut expected = candidate.split(separator).filter(|w| !w.is_empty());
+        name.split(separator).filter(|w| !w.is_empty()).all(|word| {
+            expected
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case(word))
+        }) && expected.next().is_none()
+    };
+    matches(canonical)
+        || canonical
+            .split_once(separator)
+            .is_some_and(|(brand, rest)| {
+                !brand.is_empty() && brand.chars().all(char::is_alphabetic) && matches(rest)
+            })
+}
+
+fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, str> {
+    let name = name.trim();
+    let placeholder = name.is_empty() || name.eq_ignore_ascii_case(id);
+    if let Some(canonical) = catalog
+        && (placeholder || same_spelling(name, canonical))
+    {
+        return Cow::Borrowed(canonical);
+    }
+    if !placeholder {
+        return Cow::Borrowed(name);
+    }
+    guess_title(id).map_or(Cow::Borrowed(id), Cow::Owned)
+}
+
+fn catalog_name(item: &ProviderModelItem) -> Option<&str> {
+    item.capabilities
+        .as_ref()?
+        .get("catalog_name")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != item.id && !s.contains(char::is_control))
+}
+
+pub(crate) fn item_title(item: &ProviderModelItem) -> Cow<'_, str> {
+    title(&item.id, &item.name, catalog_name(item))
+}
+
+pub(crate) fn matches_search(item: &ProviderModelItem, query: &str) -> bool {
+    item.id.to_ascii_lowercase().contains(query)
+        || item_title(item).to_ascii_lowercase().contains(query)
+}
+
+/// 工具会另行标注来源，避免重复展示供应商插件附带的同一标签。
+pub(crate) fn agent_title(id: &str, item: Option<&ProviderModelItem>, label: &str) -> String {
+    let item = item.filter(|m| m.id.trim() == id);
+    let name = item.map_or("", |m| m.name.trim());
+    let strip_label = |suffix: &str| {
+        name.strip_suffix(')')?
+            .strip_suffix(suffix)?
+            .strip_suffix(" (")
+    };
+    let name = strip_label(label)
+        .or_else(|| strip_label(label.split_once(" (")?.0))
+        .filter(|base| !base.is_empty())
+        .unwrap_or(name);
+    title(id, name, item.and_then(catalog_name)).into_owned()
+}
+
+fn version_part(s: &str) -> bool {
+    (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn guess_title(id: &str) -> Option<String> {
+    if let Some(rest) = id.strip_prefix("claude-") {
+        let (family, version) = rest.split_once('-')?;
+        let family = match family {
+            "opus" => "Opus",
+            "sonnet" => "Sonnet",
+            "haiku" => "Haiku",
+            "mythos" => "Mythos",
+            _ => return None,
+        };
+        return match version.split_once(['.', '-']) {
+            Some((major, minor)) if version_part(major) && version_part(minor) => {
+                Some(format!("Claude {family} {major}.{minor}"))
+            }
+            None if version_part(version) => Some(format!("Claude {family} {version}")),
+            _ => None,
+        };
+    }
+    let rest = id.strip_prefix("gpt-")?;
+    let (version, variant) = rest.split_at(rest.find('-').unwrap_or(rest.len()));
+    let valid = match version.split_once('.') {
+        Some((major, minor)) => version_part(major) && version_part(minor),
+        None => version_part(version),
+    };
+    if !valid {
+        return None;
+    }
+    let suffix = match variant {
+        "" => "",
+        "-mini" => " mini",
+        "-nano" => " nano",
+        "-pro" => " Pro",
+        "-codex" => " Codex",
+        "-codex-spark" => " Codex Spark",
+        _ => return None,
+    };
+    Some(format!("GPT-{version}{suffix}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_precedes_local_rules_and_preserves_distinct_names() {
+        let mut item = ProviderModelItem {
+            id: "claude-sonnet-5.5".into(),
+            name: "claude-sonnet-5.5".into(),
+            capabilities: Some(serde_json::json!({"catalog_name":"Claude Sonnet 5.5 Extended"})),
+            ..Default::default()
+        };
+        assert_eq!(item_title(&item), "Claude Sonnet 5.5 Extended");
+        assert!(matches_search(&item, "extended"));
+        assert_eq!(
+            agent_title(&item.id, Some(&item), "Kiro (AWS)"),
+            "Claude Sonnet 5.5 Extended"
+        );
+        item.name = "Sonnet-5.5-Extended".into();
+        assert_eq!(item_title(&item), "Claude Sonnet 5.5 Extended");
+        item.name = "Team Sonnet (1M)".into();
+        assert_eq!(item_title(&item), "Team Sonnet (1M)");
+        item.name.clear();
+        item.capabilities = None;
+        assert_eq!(item_title(&item), "Claude Sonnet 5.5");
+    }
+
+    #[test]
+    fn searches_the_title_and_the_original_id() {
+        let item = ProviderModelItem {
+            id: "claude-opus-5.5".into(),
+            ..Default::default()
+        };
+        assert!(matches_search(&item, "claude opus 5.5"));
+        assert!(matches_search(&item, "opus-5.5"));
+        assert!(!matches_search(&item, "opus 5.6"));
+    }
+
+    #[test]
+    fn formats_only_recognized_ids_and_keeps_explicit_names() {
+        for (id, expected) in [
+            ("claude-opus-5.5", "Claude Opus 5.5"),
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("claude-sonnet-4", "Claude Sonnet 4"),
+            ("gpt-5.4-mini", "GPT-5.4 mini"),
+            ("gpt-5.3-codex-spark", "GPT-5.3 Codex Spark"),
+        ] {
+            assert_eq!(title(id, "", None), expected);
+            assert_eq!(title(id, id, None), expected);
+            assert_eq!(title(id, " Custom (1M) ", None), "Custom (1M)");
+        }
+        for id in [
+            "claude-opus-5.5-thinking",
+            "claude-opus-5.",
+            "custom-route",
+            "gpt-5-",
+            "gpt-5-local",
+        ] {
+            assert_eq!(title(id, "", None), id);
+        }
+    }
+}

@@ -14,7 +14,7 @@ use crate::agent_sync::AgentSyncPolicy;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, floating_page_drawer, hairline_h, label, mono_text, pointer_on_hover,
+    bounded_scroll_box, c, floating_page_drawer, hairline_h, label, pointer_on_hover,
     scroll_column, state_layer_hover, weight,
 };
 
@@ -344,6 +344,9 @@ pub(super) fn render_agent_model_picker_body(
                             if !entry.provider_label.is_empty() {
                                 meta_parts.push(entry.provider_label.clone());
                             }
+                            if entry.id != entry.display_model {
+                                meta_parts.push(entry.id.clone());
+                            }
                             if let Some(ctx) = entry.effective_context {
                                 if entry.context_capped {
                                     meta_parts.push(format!(
@@ -377,14 +380,15 @@ pub(super) fn render_agent_model_picker_body(
                                     .gap(12.0)
                                     .children_with_response(|ui| {
                                         ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                                            mono_text(
+                                            label(
                                                 ui,
+                                                type_scale::BODY,
                                                 if is_selected {
                                                     p.on_primary_container()
                                                 } else {
                                                     p.text_primary
                                                 },
-                                                &entry.id,
+                                                &entry.display_model,
                                             )
                                             .font_weight(weight(if is_selected {
                                                 600

@@ -132,8 +132,7 @@ impl ProviderModelsTabState {
                 if q.is_empty() {
                     return true;
                 }
-                m.id.to_ascii_lowercase().contains(&q)
-                    || m.name.to_ascii_lowercase().contains(&q)
+                crate::model_names::matches_search(m, &q)
                     || m.owned_by
                         .as_deref()
                         .is_some_and(|o| o.to_ascii_lowercase().contains(&q))
@@ -382,9 +381,7 @@ impl ProviderModelsTabState {
                                 hairline_h(ui, p);
                             }
                             let mut is_on = self.enabled_set.contains(&m.id);
-                            let display_name = (!m.name.trim().is_empty()
-                                && !m.name.eq_ignore_ascii_case(&m.id))
-                            .then_some(m.name.as_str());
+                            let primary_title = crate::model_names::item_title(m);
                             let ctx_tag = m
                                 .limit
                                 .as_ref()
@@ -407,7 +404,6 @@ impl ProviderModelsTabState {
                                 .map(|proto| format_protocol_name(proto))
                                 .take(2)
                                 .collect();
-                            let primary_title = display_name.unwrap_or(m.id.as_str());
 
                             ui.key(&m.id, |ui| {
                                 ui.row()
@@ -430,11 +426,11 @@ impl ProviderModelsTabState {
                                                 } else {
                                                     p.text_secondary
                                                 },
-                                                primary_title,
+                                                &primary_title,
                                             )
                                             .font_weight(weight(if is_on { 600 } else { 500 }))
                                             .truncate();
-                                            if display_name.is_some() {
+                                            if primary_title != m.id {
                                                 mono_text(ui, p.text_tertiary, &m.id).truncate();
                                             }
                                         });

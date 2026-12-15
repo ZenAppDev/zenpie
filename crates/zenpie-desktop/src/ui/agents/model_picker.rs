@@ -9,6 +9,7 @@ use crate::agent_sync::{
     AgentSyncPolicy, available_agent_models_with_keypools, is_provider_entry_configured,
     reconcile_effort_for_model,
 };
+use crate::model_names::{agent_title, bare_id};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ModelPickerEntry {
@@ -39,7 +40,11 @@ impl ModelPickerEntry {
         }
     }
 
-    /// Whether a saved model ID (bare or `{provider_id}/{display_model}`) refers to this entry.
+    fn bare_model_id(&self) -> &str {
+        bare_id(&self.id, &self.provider_id)
+    }
+
+    /// Match saved IDs independently of the human-readable title.
     pub(super) fn matches_model_id(&self, raw: &str) -> bool {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -50,16 +55,8 @@ impl ModelPickerEntry {
                 && trimmed
                     .strip_prefix(self.provider_id.as_str())
                     .and_then(|rest| rest.strip_prefix('/'))
-                    == Some(self.display_model.as_str()))
+                    == Some(self.bare_model_id()))
     }
-}
-
-fn strip_provider_prefix<'a>(raw_id: &'a str, provider: &str) -> &'a str {
-    raw_id
-        .strip_prefix(provider)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .filter(|r| !r.is_empty())
-        .unwrap_or(raw_id)
 }
 
 /// Build model picker entries from `detailed_models` + `provider_models`, keeping only enabled
@@ -190,7 +187,7 @@ pub(super) fn build_model_picker_entries_for_router(
                 continue;
             }
             seen_ids.insert(raw_id.to_owned());
-            let display_model = strip_provider_prefix(raw_id, peer).to_owned();
+            let display_model = agent_title(bare_id(raw_id, peer), None, "");
             let native_ctx = item.limit.as_ref().and_then(|l| l.context);
             let (effective_context, context_capped) = make_ctx(native_ctx);
             entries.push(ModelPickerEntry {
@@ -207,13 +204,13 @@ pub(super) fn build_model_picker_entries_for_router(
         }
 
         let mut is_multi_provider = false;
-        let (provider_id, provider_label, display_model): (&str, String, &str) =
+        let (provider_id, provider_label, bare): (&str, String, &str) =
             if !item.providers.is_empty() {
                 let active_origins: Vec<&zenpie_api::ModelProviderOrigin> = item
                     .providers
                     .iter()
                     .filter(|o| {
-                        let bare = strip_provider_prefix(raw_id, &o.provider);
+                        let bare = bare_id(raw_id, &o.provider);
                         origin_is_active(&o.provider, bare)
                     })
                     .collect();
@@ -235,7 +232,7 @@ pub(super) fn build_model_picker_entries_for_router(
                         }
                     })
                     .collect();
-                let disp = strip_provider_prefix(raw_id, pid);
+                let disp = bare_id(raw_id, pid);
                 (pid, labels.join(" → "), disp)
             } else if let Some(matches) = pm_by_bare.get(raw_id)
                 && let Some(&(pid, lbl, _)) = matches.first()
@@ -269,14 +266,14 @@ pub(super) fn build_model_picker_entries_for_router(
                 ("", String::new(), raw_id)
             };
 
-        let collided = bare_provider_count.get(display_model).copied().unwrap_or(0) > 1;
+        let collided = bare_provider_count.get(bare).copied().unwrap_or(0) > 1;
 
         let effective_id = if !is_multi_provider && !provider_id.is_empty() {
-            if !seen_provider_models.insert((provider_id, display_model)) {
+            if !seen_provider_models.insert((provider_id, bare)) {
                 continue;
             }
             if !router_active || collided {
-                format!("{provider_id}/{display_model}")
+                format!("{provider_id}/{bare}")
             } else {
                 raw_id.to_owned()
             }
@@ -290,13 +287,13 @@ pub(super) fn build_model_picker_entries_for_router(
             continue;
         }
 
-        let exact_pm = pm_by_pair.get(&(provider_id, display_model));
+        let exact_pm = pm_by_pair.get(&(provider_id, bare));
         let mut native_ctx = exact_pm
             .and_then(|(_, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
             .or_else(|| {
                 if exact_pm.is_none() {
                     pm_by_bare
-                        .get(display_model)
+                        .get(bare)
                         .and_then(|matches| matches.first())
                         .and_then(|(_, _, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
                 } else {
@@ -313,7 +310,7 @@ pub(super) fn build_model_picker_entries_for_router(
                 efforts = &pm_item.reasoning_efforts;
             }
         } else if (native_ctx.is_none() || efforts.is_empty())
-            && let Some(matches) = pm_by_bare.get(display_model)
+            && let Some(matches) = pm_by_bare.get(bare)
             && let Some((_, _, pm_item)) = matches.first()
         {
             if native_ctx.is_none() {
@@ -327,7 +324,7 @@ pub(super) fn build_model_picker_entries_for_router(
         let (effective_context, context_capped) = make_ctx(native_ctx);
         entries.push(ModelPickerEntry {
             id: effective_id,
-            display_model: display_model.to_owned(),
+            display_model: agent_title(bare, exact_pm.map(|(_, m)| *m), &provider_label),
             provider_id: provider_id.to_owned(),
             provider_label,
             native_context: native_ctx,
@@ -370,7 +367,7 @@ pub(super) fn build_model_picker_entries_for_router(
                 let (effective_context, context_capped) = make_ctx(native_ctx);
                 entries.push(ModelPickerEntry {
                     id: candidate_id,
-                    display_model: bare.to_owned(),
+                    display_model: agent_title(bare, Some(m), lbl),
                     provider_id: pid.to_owned(),
                     provider_label: lbl.to_owned(),
                     native_context: native_ctx,
@@ -389,7 +386,7 @@ pub(super) fn build_model_picker_entries_for_router(
             let already_represented = seen_ids.contains(&id)
                 || entries
                     .iter()
-                    .any(|e| e.matches_model_id(&id) || e.display_model == id);
+                    .any(|e| e.matches_model_id(&id) || e.bare_model_id() == id);
             if already_represented {
                 continue;
             }
@@ -432,7 +429,7 @@ pub(super) fn resolve_model_entry<'a>(
         .iter()
         .find(|e| e.id == trimmed)
         .or_else(|| entries.iter().find(|e| e.matches_model_id(trimmed)))
-        .or_else(|| entries.iter().find(|e| e.display_model == trimmed))
+        .or_else(|| entries.iter().find(|e| e.bare_model_id() == trimmed))
 }
 
 /// Compute updated `(AgentSyncPolicy, ModelPolicyDto)` when switching an agent's default model.

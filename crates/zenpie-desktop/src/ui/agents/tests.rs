@@ -31,6 +31,54 @@ fn build_model_picker_entries(
 }
 
 #[test]
+fn model_picker_formats_kiro_names_without_changing_saved_ids() {
+    let pm = ProviderModelsResponse {
+        providers: vec![ProviderModelsEntry {
+            provider_id: "kiro".into(),
+            label: "Kiro".into(),
+            models: vec![ProviderModelItem {
+                id: "claude-opus-5.5".into(),
+                name: "claude-opus-5.5".into(),
+                enabled: true,
+                reasoning_efforts: vec!["high".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for router_active in [false, true] {
+        let entries = build_model_picker_entries_for_router(
+            &[],
+            &pm,
+            &serde_json::Value::Null,
+            &ModelPolicyDto::default(),
+            "zed",
+            None,
+            router_active,
+        );
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.inline_label(), "Claude Opus 5.5 · Kiro");
+        assert_eq!(
+            entry.id,
+            if router_active {
+                "claude-opus-5.5"
+            } else {
+                "kiro/claude-opus-5.5"
+            }
+        );
+        assert!(entry.matches_model_id("kiro/claude-opus-5.5"));
+        assert_eq!(
+            resolve_model_entry("claude-opus-5.5", &entries),
+            Some(entry)
+        );
+        assert!(resolve_model_entry("Claude Opus 5.5", &entries).is_none());
+        assert!(resolve_model_entry("kiro/Claude Opus 5.5", &entries).is_none());
+    }
+}
+
+#[test]
 fn effort_labels_map_exact_plugin_levels() {
     assert_eq!(effort_display_label("off", false), "off");
     assert_eq!(effort_display_label("none", false), "off");

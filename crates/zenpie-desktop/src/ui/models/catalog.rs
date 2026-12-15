@@ -556,10 +556,7 @@ pub(super) fn provider_matches_search(
             entry
                 .models
                 .iter()
-                .filter(|m| {
-                    m.id.to_ascii_lowercase().contains(&q)
-                        || m.name.to_ascii_lowercase().contains(&q)
-                })
+                .filter(|m| crate::model_names::matches_search(m, &q))
                 .map(|m| m.id.clone())
                 .collect()
         })
