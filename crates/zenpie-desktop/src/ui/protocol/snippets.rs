@@ -7,7 +7,8 @@ use zenpie_api::ProtocolCapabilities;
 
 use super::{
     MatrixCell, ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel,
-    ProtocolSnippetsMeta, canonical_chat_protocol_label, normalize_gateway_base_url, protocol_spec,
+    ProtocolSnippetsMeta, canonical_chat_protocol_label, normalize_gateway_base_url,
+    normalize_protocol_id, protocol_spec,
 };
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -46,12 +47,14 @@ struct SnippetsLocalState {
 pub(in crate::ui) struct ProtocolSnippetsView;
 
 impl ProtocolSnippetsView {
-    /// Render the interactive snippet card and return `Some(notice)` when the user copies a snippet.
-    pub(in crate::ui) fn render_with_copy_notice(
+    /// Render the interactive snippet card optionally pinned to `selected_protocol` (used by the
+    /// Master-Detail `协议兼容` workspace so code snippets follow the left protocol selection).
+    pub(in crate::ui) fn render_for_protocol_with_copy_notice(
         ui: &mut Ui<'_>,
         p: &Palette,
         base_url: &str,
         snippets: Option<&ProtocolSnippetsMeta>,
+        selected_protocol: Option<&str>,
     ) -> Option<&'static str> {
         let mut st = ui.local("protocol-snippets-state", SnippetsLocalState::default);
         let mut copied_now = false;
@@ -126,7 +129,15 @@ impl ProtocolSnippetsView {
             return copied_now.then_some("已复制网关地址");
         }
 
-        if st.format_tab >= items.len() {
+        let pinned_idx = selected_protocol.and_then(|want| {
+            let norm_want = normalize_protocol_id(want);
+            items
+                .iter()
+                .position(|s| normalize_protocol_id(&s.protocol_id) == norm_want)
+        });
+        if let Some(idx) = pinned_idx {
+            st.format_tab = idx;
+        } else if st.format_tab >= items.len() {
             st.format_tab = 0;
         }
         let tab_labels: Vec<&str> = items
@@ -174,9 +185,15 @@ impl ProtocolSnippetsView {
                     .flex_wrap()
                     .gap(8.0)
                     .children(|ui| {
-                        if let Some(idx) = segmented_control(ui, p, &tab_labels, st.format_tab) {
-                            st.format_tab = idx;
-                            st.copied_hint = None;
+                        if pinned_idx.is_none() {
+                            if let Some(idx) = segmented_control(ui, p, &tab_labels, st.format_tab)
+                            {
+                                st.format_tab = idx;
+                                st.copied_hint = None;
+                            }
+                        } else if let Some(lbl) = tab_labels.get(st.format_tab) {
+                            label(ui, type_scale::SUB, p.text_secondary, *lbl)
+                                .font_weight(weight(600));
                         }
                         ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                             if let Some(idx) =

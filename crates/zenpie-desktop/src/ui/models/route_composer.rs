@@ -79,6 +79,17 @@ impl RouteEditorState {
         self.composer_open = true;
     }
 
+    pub(super) fn open_edit_composer_adding_backup(
+        &mut self,
+        snap: &RouteEditorSnapshot,
+        route: RouterRouteDto,
+    ) {
+        self.open_edit_composer(snap, route, false);
+        self.composer_candidates.push(CandidateDraftRow {
+            dto: snap.catalog.default_candidate_dto(),
+        });
+    }
+
     pub(super) fn save_composed_route(
         &mut self,
         tx: &UnboundedSender<Command>,

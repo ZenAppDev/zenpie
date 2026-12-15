@@ -9,6 +9,83 @@ use super::protocols::filter_chat_live_models;
 use super::*;
 
 #[test]
+fn sync_names_distinguish_kiro_ids_and_keep_route_aliases() {
+    let catalog = ProviderModelsResponse {
+        providers: vec![ProviderModelsEntry {
+            provider_id: "kiro".into(),
+            label: "Kiro (AWS)".into(),
+            status: ProviderModelFetchStatus::Ok,
+            models: [
+                ("claude-opus-5.5", "claude-opus-5.5"),
+                ("claude-opus-5-5", ""),
+                ("claude-sonnet-4", "Sonnet Custom (Kiro)"),
+                ("glm-5.3", "glm-5.3"),
+            ]
+            .into_iter()
+            .map(|(id, name)| ProviderModelItem {
+                id: id.into(),
+                name: name.into(),
+                capabilities: (id == "glm-5.3").then(|| json!({"catalog_name":"GLM-5.3"})),
+                enabled: true,
+                ..Default::default()
+            })
+            .collect(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let router = json!({"routes":[
+        {"name":"fast", "candidates":[{"provider":"kiro","model":"claude-sonnet-4"}]}
+    ]});
+    let live = [InferenceModelItem {
+        id: "kiro/claude-opus-5.5".into(),
+        providers: vec![zenpie_api::ModelProviderOrigin {
+            provider: "kiro".into(),
+            label: "Kiro (AWS)".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let ids = [
+        live[0].id.clone(),
+        "claude-sonnet-4".into(),
+        "fast".into(),
+        "glm-5.3".into(),
+    ];
+    let details = build_agent_model_details(&ids, &live, Some(&catalog), Some(&router), None, None);
+    assert_eq!(details[0].id, ids[0]);
+    assert_eq!(
+        details[0].display_name.as_deref(),
+        Some("Claude Opus 5.5 (Kiro (AWS))")
+    );
+    assert_eq!(
+        details[1].display_name.as_deref(),
+        Some("Sonnet Custom (Kiro (AWS))")
+    );
+    assert_eq!(
+        details[2].display_name.as_deref(),
+        Some("fast (Kiro (AWS))")
+    );
+
+    assert_eq!(
+        details[3].display_name.as_deref(),
+        Some("GLM-5.3 (Kiro (AWS))")
+    );
+    assert_eq!(details[3].id, "glm-5.3");
+
+    let both = [ids[0].clone(), "kiro/claude-opus-5-5".into()];
+    let details = build_agent_model_details(&both, &live, Some(&catalog), None, None, None);
+    assert_eq!(details.len(), both.len());
+    for (detail, id) in details.iter().zip(&both) {
+        assert_eq!(&detail.id, id);
+        assert_eq!(
+            detail.display_name,
+            Some(format!("Claude Opus 5.5 (Kiro (AWS)) [{id}]"))
+        );
+    }
+}
+
+#[test]
 fn available_and_merged_models_filter_disabled_legacy_routes_and_unconfigured_providers() {
     // Legacy routes (without `auto_discovered: true`) pointing to disabled ZenMux models
     // and an unconfigured GLM Pay-As-You-Go variant MUST be filtered out.

@@ -474,7 +474,7 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
     assert_eq!(details[0].id, "claude-sonnet-4");
     assert_eq!(
         details[0].display_name.as_deref(),
-        Some("claude-sonnet-4 (Anthropic)")
+        Some("Claude Sonnet 4 (Anthropic)")
     );
     assert_eq!(details[0].provider.as_deref(), Some("anthropic"));
     assert_eq!(details[0].provider_label.as_deref(), Some("Anthropic"));
@@ -490,7 +490,7 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
     // Provider prefix stripped in human-facing display_name
     assert_eq!(
         details[1].display_name.as_deref(),
-        Some("claude-sonnet-4 (GitHub Copilot)")
+        Some("Claude Sonnet 4 (GitHub Copilot)")
     );
     // Smaller 128k model MUST NOT be inflated to 200k!
     assert_eq!(details[1].max_tokens, Some(128_000));
@@ -577,7 +577,7 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
     );
     assert_eq!(
         sync_input["gateway"]["model_details"][0]["display_name"],
-        "claude-sonnet-4 (Anthropic)"
+        "Claude Sonnet 4 (Anthropic)"
     );
     assert_eq!(
         sync_input["gateway"]["model_details"][0]["max_tokens"],

@@ -514,3 +514,235 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         build_validate_alias_call("a1", "coding", &snap.router_cfg.aliases, Some("a1"));
     assert_eq!(edit_alias_call["input"]["existing_aliases"], json!({}));
 }
+
+#[core::prelude::v1::test]
+fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
+    use zenpie_api::{ProtocolCapabilities, ProtocolPair};
+
+    use super::route_editor::ROUTE_RAIL_W;
+
+    assert!((ROUTE_RAIL_W - 260.0).abs() < f32::EPSILON);
+
+    let (mut live, _rx) = LiveMatrix::new_for_test();
+    live.router_status = Some(active_router_status());
+    live.plugin_ui_cache
+        .insert("router-core".into(), sample_router_describe());
+    live.router_config = RouterConfigDto {
+        default_route: Some("coding".into()),
+        aliases: BTreeMap::from([
+            ("default-chat".into(), "coding".into()),
+            ("cheap".into(), "fast".into()),
+        ]),
+        routes: vec![
+            RouterRouteDto {
+                name: "coding".into(),
+                strategy: "failover".into(),
+                candidates: vec![
+                    RouterCandidateDto {
+                        target: Some("provider".into()),
+                        provider: Some("anthropic".into()),
+                        model: "claude-sonnet-4".into(),
+                        protocol: Some("anthropic".into()),
+                        ..RouterCandidateDto::default()
+                    },
+                    RouterCandidateDto {
+                        target: Some("provider".into()),
+                        provider: Some("openrouter".into()),
+                        model: "claude-sonnet-4".into(),
+                        protocol: Some("openai_chat".into()),
+                        ..RouterCandidateDto::default()
+                    },
+                ],
+                ..RouterRouteDto::default()
+            },
+            RouterRouteDto {
+                name: "fast".into(),
+                strategy: "round_robin".into(),
+                candidates: vec![RouterCandidateDto {
+                    target: Some("provider".into()),
+                    provider: Some("openai".into()),
+                    model: "gpt-4.1-mini".into(),
+                    protocol: Some("openai_chat".into()),
+                    ..RouterCandidateDto::default()
+                }],
+                ..RouterRouteDto::default()
+            },
+        ],
+    };
+
+    let protos = ["openai_chat", "openai_responses", "anthropic", "gemini"];
+    let mut pairs = Vec::new();
+    for from in protos {
+        for to in protos {
+            if from != to {
+                pairs.push(ProtocolPair {
+                    from: from.into(),
+                    to: to.into(),
+                    streaming: true,
+                });
+            }
+        }
+    }
+    live.protocol.active_plugin = Some("builtin".into());
+    live.protocol.capabilities = Some(ProtocolCapabilities {
+        schema_version: 1,
+        protocols: protos.iter().map(|s| (*s).into()).collect(),
+        pairs,
+        supports_strict: true,
+        endpoints: Vec::new(),
+        ..ProtocolCapabilities::default()
+    });
+
+    let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
+    shell.live = Some(live);
+    shell.models_ui.routing_section = RoutingSection::Routes;
+
+    // 1. Master-Detail route selection changes rendered detail canvas
+    let coding_px = render_routing_offscreen(&mut shell, false);
+    shell.models_ui.route_editor.selected_item = Some("route::fast".into());
+    let fast_px = render_routing_offscreen(&mut shell, false);
+    assert_ne!(
+        coding_px, fast_px,
+        "selecting another custom route in left rail must update right detail canvas"
+    );
+
+    // 2. Expanding inline route-scoped alias composer updates canvas
+    shell.models_ui.route_editor.route_alias_add_open = true;
+    let alias_open_px = render_routing_offscreen(&mut shell, false);
+    assert_ne!(
+        fast_px, alias_open_px,
+        "opening route-scoped inline alias input must update detail canvas"
+    );
+
+    // 3. Master-Detail protocol selection + floating 4×4 matrix drawer
+    shell.models_ui.routing_section = RoutingSection::Protocol;
+    shell.models_ui.protocol_ui.selected_protocol = Some("openai_chat".into());
+    let proto_openai_px = render_routing_offscreen(&mut shell, false);
+
+    shell.models_ui.protocol_ui.selected_protocol = Some("anthropic".into());
+    let proto_anthropic_px = render_routing_offscreen(&mut shell, false);
+    assert_ne!(
+        proto_openai_px, proto_anthropic_px,
+        "selecting another protocol in left rail must update 1×N mapping and detail workspace"
+    );
+
+    shell.models_ui.protocol_ui.matrix_drawer_open = true;
+    let drawer_px = render_routing_offscreen(&mut shell, false);
+    assert_ne!(
+        proto_anthropic_px, drawer_px,
+        "opening full 4×4 matrix floating drawer must overlay the protocol workspace"
+    );
+
+    if let Ok(dump_dir) = std::env::var("ZENPIE_DUMP_ROUTING_PNG") {
+        let dir = std::path::PathBuf::from(dump_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let fonts = crate::ui::build_font_set(None, None);
+        let dump_frame = |sh: &mut ShellView, dark: bool, filename: &str| {
+            let preset = if dark {
+                crate::tokens::ThemePreset::GraphiteDark
+            } else {
+                crate::tokens::ThemePreset::GraphiteLight
+            };
+            let appearance = if dark {
+                crate::tokens::AppearanceMode::Dark
+            } else {
+                crate::tokens::AppearanceMode::Light
+            };
+            let palette =
+                crate::tokens::Palette::for_preset(preset, crate::tokens::AccentPreset::Graphite);
+            sh.theme_preset = preset;
+            sh.appearance_mode = appearance;
+            sh.palette = palette;
+            let mut off = Offscreen::with_fonts(1280.0, 820.0, 2.0, &fonts).expect("offscreen");
+            let mut ctx = Context::new(crate::ui::palette_to_cpui_theme(&palette, true));
+            ctx.set_locale(cpui::Locale::zh_cn());
+            ctx.frame(&mut off, sh);
+            ctx.frame(&mut off, sh);
+            let snap = off.snapshot();
+            let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+            for &px in &snap.pixels {
+                rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 0xFF]);
+            }
+            let bmp = cpui::Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bmp");
+            let png = cpui::ClipboardImage::from_bitmap(&bmp)
+                .expect("png")
+                .into_png();
+            std::fs::write(dir.join(filename), png).expect("write png");
+        };
+
+        if let Some(l) = shell.live.as_mut() {
+            l.protocol_catalog = serde_json::from_value(json!({
+                "base_url": "http://127.0.0.1:8787",
+                "supports_strict": true,
+                "protocols": [
+                    {
+                        "id": "openai_chat", "category": "chat",
+                        "label": "OpenAI Chat", "short_label": "OpenAI Chat",
+                        "method": "POST", "endpoint_path": "/v1/chat/completions",
+                        "method_path": "POST /v1/chat/completions",
+                        "typical_clients": "Cursor · ChatBox · OpenCode",
+                        "usage_note": "最通用的对话接口协议"
+                    },
+                    {
+                        "id": "anthropic", "category": "chat",
+                        "label": "Anthropic Messages", "short_label": "Anthropic",
+                        "method": "POST", "endpoint_path": "/v1/messages",
+                        "method_path": "POST /v1/messages",
+                        "typical_clients": "Claude Code · Cline",
+                        "usage_note": "Claude 原生工具调用协议"
+                    },
+                    {
+                        "id": "openai_responses", "category": "chat",
+                        "label": "OpenAI Responses", "short_label": "Responses",
+                        "method": "POST", "endpoint_path": "/v1/responses",
+                        "method_path": "POST /v1/responses",
+                        "typical_clients": "Codex CLI · OpenAI 新版 SDK",
+                        "usage_note": "支持推理与多模态响应流"
+                    },
+                    {
+                        "id": "gemini", "category": "chat",
+                        "label": "Google Gemini", "short_label": "Gemini",
+                        "method": "POST", "endpoint_path": "/v1beta/models/{model}:generateContent",
+                        "method_path": "POST /v1beta/models/...",
+                        "typical_clients": "Gemini CLI · Google SDK",
+                        "usage_note": "Gemini 原生接口协议"
+                    },
+                    {
+                        "id": "embeddings", "category": "passthrough",
+                        "label": "向量 Embeddings", "short_label": "Embeddings",
+                        "method": "POST", "endpoint_path": "/v1/embeddings",
+                        "method_path": "POST /v1/embeddings",
+                        "typical_clients": "向量检索与知识库客户端",
+                        "usage_note": "按原协议直接转发"
+                    }
+                ]
+            }))
+            .ok();
+            l.protocol_snippets = serde_json::from_value(json!({
+                "base_url": "http://127.0.0.1:8787",
+                "snippets": [
+                    {
+                        "protocol_id": "anthropic",
+                        "label": "Anthropic Messages",
+                        "short_label": "Anthropic",
+                        "curl": "curl -X POST {base_url}/v1/messages \\\n  -H \"x-api-key: $ZENPIE_API_KEY\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":\"coding\",\"max_tokens\":1024,\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}'",
+                        "python_sdk": "from anthropic import Anthropic\nclient = Anthropic(base_url=\"{base_url}\", api_key=\"$ZENPIE_API_KEY\")"
+                    }
+                ]
+            })).ok();
+        }
+
+        shell.models_ui.routing_section = RoutingSection::Routes;
+        shell.models_ui.route_editor.selected_item = Some("route::coding".into());
+        shell.models_ui.route_editor.route_alias_add_open = false;
+        dump_frame(&mut shell, false, "actual-routes-light.png");
+
+        shell.models_ui.routing_section = RoutingSection::Protocol;
+        shell.models_ui.protocol_ui.selected_protocol = Some("anthropic".into());
+        shell.models_ui.protocol_ui.matrix_drawer_open = false;
+        dump_frame(&mut shell, false, "actual-protocol-light.png");
+
+        shell.models_ui.protocol_ui.matrix_drawer_open = true;
+        dump_frame(&mut shell, true, "actual-protocol-drawer-dark.png");
+    }
+}
