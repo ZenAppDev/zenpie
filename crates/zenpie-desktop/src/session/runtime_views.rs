@@ -643,3 +643,45 @@ pub(super) fn spawn_external_skills_scan(
         let _ = tx.send(Update::ExternalSkillsLoading(false));
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use zenpie_api::{NetworkZone, Status as GatewayStatus, WebSearchMode};
+
+    use super::build_live_overview;
+
+    #[test]
+    fn build_live_overview_remote_skills_follows_remote_server_state() {
+        let base_status = |skills_enabled: bool| GatewayStatus {
+            version: "0.1.0".into(),
+            instance_id: "inst_remote".into(),
+            zone: NetworkZone::Intranet,
+            federation_protocol_version: 1,
+            inference_addr: "10.0.0.2:3625".into(),
+            admin_addr: "10.0.0.2:3626".into(),
+            uptime_secs: 10,
+            safe_mode: false,
+            revision: 1,
+            mcp_enabled: false,
+            skills_enabled,
+            web_search_mode: WebSearchMode::Off,
+            active_requests: 0,
+            idle_secs: 0,
+        };
+
+        // Remote server with no skills plugin and status.skills_enabled == false must keep it false.
+        let ov_disabled = build_live_overview(base_status(false), None, false, &[]);
+        assert!(
+            !ov_disabled.status.skills_enabled,
+            "remote server without skills plugin must not force skills_enabled = true"
+        );
+
+        // Remote server with an active gateway skills plugin enables Skills.
+        let ov_plugin = build_live_overview(base_status(false), None, true, &[]);
+        assert!(ov_plugin.status.skills_enabled);
+
+        // Remote server explicitly advertising skills_enabled = true keeps it enabled.
+        let ov_status = build_live_overview(base_status(true), None, false, &[]);
+        assert!(ov_status.status.skills_enabled);
+    }
+}

@@ -2,18 +2,24 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 use zenpie_agent::LocalHost;
 
 use super::Update;
+use super::plugin_sync::{push_plugins_local, spawn_catalog_sync};
 use super::views::{
-    build_plugin_action_call, fetch_plugin_ui, push_runtime_views, resolve_local_ui_fallback_plugin,
+    build_plugin_action_call, fetch_plugin_ui, push_runtime_views,
+    resolve_local_ui_fallback_plugin, snapshot,
 };
+use super::worker::WorkspaceRuntime;
 use crate::client::AdminClient;
 use crate::hub::{CustomProviderPresetsMeta, parse_custom_provider_presets};
 use crate::matrix::catalog::McpCuratedCatalogMeta;
 use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
+use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse};
 use crate::ui::protocol::{
     ProtocolCatalogMeta, ProtocolSnippetsMeta, parse_protocol_catalog_meta,
     parse_protocol_snippets_meta,
@@ -325,4 +331,134 @@ pub(super) fn spawn_invoke_plugin_action(
             }
         }
     });
+}
+
+/// 处理插件管理抽屉与详情检查器发出的同步/异步 RPC（来源管理、仓库安装预览、详情读写）。
+pub(super) async fn handle_plugin_drawer_action(
+    rt: &mut WorkspaceRuntime,
+    request: PluginDrawerRequest,
+    reply: oneshot::Sender<Result<PluginDrawerResponse, String>>,
+    tx: &UnboundedSender<Update>,
+) {
+    match request {
+        PluginDrawerRequest::ListSources => {
+            let out = rt
+                .plugins
+                .sources()
+                .await
+                .map(PluginDrawerResponse::Sources)
+                .map_err(|e| e.to_string());
+            let _ = reply.send(out);
+            rt.wake_ui();
+        }
+        PluginDrawerRequest::AddSource {
+            id,
+            repository,
+            index_url,
+        } => {
+            let out = match rt
+                .plugins
+                .add_source(&id, &repository, index_url.as_deref())
+                .await
+            {
+                Ok(_) => {
+                    let _ = tx.send(Update::Notice(format!("已添加插件来源 {id}")));
+                    spawn_catalog_sync(rt.make_sync_ctx(tx), true, false);
+                    rt.plugins
+                        .sources()
+                        .await
+                        .map(PluginDrawerResponse::Sources)
+                        .map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = reply.send(out);
+            rt.wake_ui();
+        }
+        PluginDrawerRequest::RemoveSource { id } => {
+            let out = match rt.plugins.remove_source(&id).await {
+                Ok(()) => {
+                    let _ = tx.send(Update::Notice(format!("已移除插件来源 {id}")));
+                    push_plugins_local(&rt.plugins, false, tx).await;
+                    rt.plugins
+                        .sources()
+                        .await
+                        .map(PluginDrawerResponse::Sources)
+                        .map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = reply.send(out);
+            rt.wake_ui();
+        }
+        PluginDrawerRequest::PreviewInstallRepo { repository } => {
+            let out = match rt.plugins.preview_install_repo(&repository).await {
+                Ok(dialog) => {
+                    let _ = tx.send(Update::Approval(dialog));
+                    Ok(PluginDrawerResponse::PreviewReady)
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = reply.send(out);
+            rt.wake_ui();
+        }
+        PluginDrawerRequest::LoadDetail {
+            id,
+            host: h,
+            module,
+        } => {
+            let plugins = rt.plugins.clone();
+            let wake_slot = rt.wake_slot.clone();
+            tokio::spawn(async move {
+                let out = match tokio::time::timeout(
+                    Duration::from_secs(15),
+                    plugins.load_plugin_detail(&id, h, &module),
+                )
+                .await
+                {
+                    Ok(res) => res
+                        .map(PluginDrawerResponse::Detail)
+                        .map_err(|e| e.to_string()),
+                    Err(_) => Err("读取插件配置超时，请点击右上角刷新重试".into()),
+                };
+                let _ = reply.send(out);
+                super::notify_wake_slot(&wake_slot);
+            });
+        }
+        PluginDrawerRequest::SaveDetail {
+            id,
+            host: h,
+            module,
+            granted_hosts,
+            settings,
+        } => {
+            match rt
+                .plugins
+                .save_plugin_detail(&id, h, &module, granted_hosts.as_deref(), &settings)
+                .await
+            {
+                Ok(detail) => {
+                    let _ = reply.send(Ok(PluginDrawerResponse::Detail(detail)));
+                    rt.wake_ui();
+                    let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
+                    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                        let _ = tx.send(s);
+                    }
+                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    let (describe, status_view, error) =
+                        fetch_plugin_ui(&rt.admin, rt.active_local_host(), &id).await;
+                    let _ = tx.send(Update::PluginUiLoaded {
+                        plugin_id: id,
+                        describe,
+                        status_view,
+                        error,
+                    });
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(e.to_string()));
+                    rt.wake_ui();
+                }
+            }
+        }
+    }
 }
