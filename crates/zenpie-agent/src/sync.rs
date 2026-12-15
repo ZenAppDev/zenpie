@@ -9,8 +9,11 @@
 //!
 //! 插件只给出计划，所有路径由宿主按插件声明的 `agent_paths` 重新展开和复核。
 
+mod keychain;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml, edit_yaml};
 use serde::{Deserialize, Serialize};
@@ -19,6 +22,8 @@ use zenpie_decl::{StructuredFormat, SyncOp, SyncPlan};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
 use zenpie_x::crypto::sha256_hex;
+
+pub use keychain::{KeychainChange, KeychainRecord, KeychainStore, os_keychain};
 
 /// 受管 Skill 目录里的跟踪清单。
 pub const SKILL_MANIFEST: &str = ".zenpie-managed.json";
@@ -85,38 +90,23 @@ fn safe_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Non-file OS keychain operation extracted from a [`SyncPlan`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeychainChange {
-    /// OS keychain service name.
-    pub service: String,
-    /// Keychain account/key name.
-    pub account: String,
-    /// Optional environment variable hint.
-    pub env_key: Option<String>,
-    /// New secret value, or `None` to remove the entry.
-    pub value: Option<String>,
-}
-
-/// Extract all [`SyncOp::Keychain`] entries from a [`SyncPlan`] in declaration order.
-pub fn keychain_ops(plan: &SyncPlan) -> Vec<KeychainChange> {
-    plan.operations
-        .iter()
-        .filter_map(|op| match op {
-            SyncOp::Keychain {
-                service,
-                account,
-                env_key,
-                value,
-            } => Some(KeychainChange {
-                service: service.clone(),
-                account: account.clone(),
-                env_key: env_key.clone(),
-                value: value.clone(),
-            }),
-            _ => None,
-        })
-        .collect()
+fn keychain_change(op: &SyncOp) -> Option<KeychainChange> {
+    match op {
+        SyncOp::Keychain {
+            service,
+            account,
+            env_key,
+            value,
+            trusted_apps,
+        } => Some(KeychainChange {
+            service: service.clone(),
+            account: account.clone(),
+            env_key: env_key.clone(),
+            value: value.clone(),
+            trusted_apps: trusted_apps.clone(),
+        }),
+        _ => None,
+    }
 }
 
 /// 一个文件的变更（`None` 表示文件不存在 / 删除）。
@@ -139,6 +129,9 @@ pub struct Preview {
     pub agent: String,
     /// 有实际差异的文件（按写入顺序）。
     pub changes: Vec<FileChange>,
+    /// 待写入或删除的系统钥匙串条目（落盘时先于文件执行）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keychain: Vec<KeychainChange>,
     /// 变更摘要：确认时必须原样回传。
     pub digest: String,
 }
@@ -146,12 +139,17 @@ pub struct Preview {
 impl Preview {
     /// 无需落盘。
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.changes.is_empty() && self.keychain.is_empty()
     }
 }
 
-fn digest_of(changes: &[FileChange]) -> String {
-    sha256_hex(&serde_json::to_vec(changes).unwrap_or_default())
+fn digest_of(changes: &[FileChange], keychain: &[KeychainChange]) -> String {
+    let bytes = if keychain.is_empty() {
+        serde_json::to_vec(changes)
+    } else {
+        serde_json::to_vec(&(changes, keychain))
+    };
+    sha256_hex(&bytes.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -375,15 +373,42 @@ impl Work {
 pub struct SyncExecutor {
     probe: FsLocalProbe,
     snapshots: PathBuf,
+    keychain: Option<Arc<dyn KeychainStore>>,
 }
 
 impl SyncExecutor {
     /// `probe` 决定 `$HOME` / `$CONFIG_DIR` / `$WORKSPACE`；`snapshots` 存放回滚快照。
+    /// 默认不接系统钥匙串：计划里的钥匙串条目不进预览。
     pub fn new(probe: FsLocalProbe, snapshots: impl Into<PathBuf>) -> Self {
         Self {
             probe,
             snapshots: snapshots.into(),
+            keychain: None,
         }
+    }
+
+    /// 接入系统钥匙串后端（`None` 关闭）。
+    #[must_use]
+    pub fn with_keychain(mut self, keychain: Option<Arc<dyn KeychainStore>>) -> Self {
+        self.keychain = keychain;
+        self
+    }
+
+    /// 按已写记录收敛预览里的钥匙串条目并重算摘要（见 [`KeychainRecord`]）：
+    /// 写入只保留 `gateway`（本次传给插件的 `gateway.base_url`）之下的条目。
+    pub fn reconcile_keychain(
+        &self,
+        preview: &mut Preview,
+        recorded: &[KeychainRecord],
+        gateway: Option<&str>,
+        unsync: bool,
+    ) {
+        if self.keychain.is_none() {
+            return;
+        }
+        let planned = std::mem::take(&mut preview.keychain);
+        preview.keychain = keychain::reconcile(planned, recorded, gateway, unsync);
+        preview.digest = digest_of(&preview.changes, &preview.keychain);
     }
 
     fn resolve(&self, caps: &Capabilities, virt: &str) -> Result<PathBuf, SyncError> {
@@ -401,6 +426,7 @@ impl SyncExecutor {
             )));
         }
         let mut work = Work::default();
+        let mut keychain: Vec<KeychainChange> = Vec::new();
         for op in &plan.operations {
             match op {
                 SyncOp::EditStructured {
@@ -456,12 +482,16 @@ impl SyncExecutor {
                     let real = self.resolve(caps, path)?;
                     work.slot(path, real)?.after = content.clone();
                 }
-                SyncOp::Keychain { service, .. } => {
-                    if service.trim().is_empty() {
-                        return Err(SyncError::Denied("钥匙串操作缺少 service 名称".into()));
+                SyncOp::Keychain { .. } => {
+                    let Some(change) = keychain_change(op) else {
+                        continue;
+                    };
+                    keychain::validate(&change)?;
+                    if self.keychain.is_some() {
+                        keychain
+                            .retain(|c| c.service != change.service || c.account != change.account);
+                        keychain.push(change);
                     }
-                    // Keychain entries are non-file credential updates applied by the host UI/shell
-                    // after user confirmation via `keychain_ops(plan)`.
                 }
                 other => return Err(SyncError::Unsupported(other.kind_str().to_string())),
             }
@@ -473,8 +503,9 @@ impl SyncExecutor {
             .collect();
         Ok(Preview {
             agent: plan.agent.clone(),
-            digest: digest_of(&changes),
+            digest: digest_of(&changes, &keychain),
             changes,
+            keychain,
         })
     }
 
@@ -560,7 +591,9 @@ impl SyncExecutor {
 
     /// 用户在原生确认框核对后回传 `confirmed_digest`：快照 → 写入。返回快照 id（用于一键回滚）。
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, SyncError> {
-        if confirmed_digest != preview.digest || digest_of(&preview.changes) != preview.digest {
+        if confirmed_digest != preview.digest
+            || digest_of(&preview.changes, &preview.keychain) != preview.digest
+        {
             return Err(SyncError::ConfirmMismatch);
         }
         if !safe_token(&preview.agent) {
@@ -569,6 +602,16 @@ impl SyncExecutor {
         for c in &preview.changes {
             if read_text(&c.real, &c.path)? != c.before {
                 return Err(SyncError::Stale(c.path.clone()));
+            }
+        }
+        if !preview.keychain.is_empty() {
+            let store = self
+                .keychain
+                .as_ref()
+                .ok_or_else(|| SyncError::Unsupported("当前平台不支持系统钥匙串".into()))?;
+            for change in &preview.keychain {
+                keychain::validate(change)?;
+                store.apply(change).map_err(SyncError::Io)?;
             }
         }
         let mut created: Vec<PathBuf> = Vec::new();

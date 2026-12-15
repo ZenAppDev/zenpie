@@ -19,7 +19,7 @@ pub(super) fn render_agent_preview_drawer(
     preview: &zenpie_agent::Preview,
     actions: &mut Vec<AgentUiAction>,
 ) {
-    let has_changes = !preview.changes.is_empty();
+    let has_changes = !preview.is_empty();
     let row_opt = live.agent_rows.iter().find(|r| r.plugin_id == pid);
     let display_name = row_opt
         .map(|r| friendly_tool_name(&r.plugin_id, &r.name))
@@ -91,16 +91,57 @@ pub(super) fn render_agent_preview_drawer(
                                 );
                             });
                     } else {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            format!(
-                                "即将修改 {} 个文件，写入前会自动备份原文件，随时可一键还原。",
-                                preview.changes.len()
-                            ),
-                        )
-                        .w_fill();
+                        if !preview.changes.is_empty() {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                format!(
+                                    "即将修改 {} 个文件，写入前会自动备份原文件，随时可一键还原。",
+                                    preview.changes.len()
+                                ),
+                            )
+                            .w_fill();
+                        }
+                        for kc in &preview.keychain {
+                            let (kind_label, kind_color, detail) = if kc.value.is_some() {
+                                (
+                                    "写入钥匙串",
+                                    p.ok,
+                                    format!(
+                                        "API Key 写入系统钥匙串（账号 {}），工具直接读取，无需手动粘贴；一键还原不会撤回这一项。",
+                                        kc.account
+                                    ),
+                                )
+                            } else {
+                                (
+                                    "删除钥匙串条目",
+                                    p.error,
+                                    format!("删除 ZenPie 写入的系统钥匙串条目（账号 {}）。", kc.account),
+                                )
+                            };
+                            tonal_section(ui, p)
+                                .min_w(0.0)
+                                .p(12.0)
+                                .gap(3.0)
+                                .children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .min_w(0.0)
+                                        .items_start()
+                                        .justify_between()
+                                        .gap(8.0)
+                                        .children(|ui| {
+                                            ui.column().w_fill().min_w(0.0).children(|ui| {
+                                                mono_text(ui, p.text_primary, &kc.service)
+                                                    .w_fill()
+                                                    .selectable();
+                                            });
+                                            label(ui, type_scale::SUB, kind_color, kind_label);
+                                        });
+                                    label(ui, type_scale::SUB, p.text_secondary, detail).w_fill();
+                                });
+                        }
                         for ch in &preview.changes {
                             let (kind_label, kind_color) = match (&ch.before, &ch.after) {
                                 (None, Some(_)) => ("新建", p.ok),

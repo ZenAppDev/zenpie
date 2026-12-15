@@ -42,8 +42,6 @@ pub struct AgentAuthDelivery {
     pub kind: String,
     /// Agent key identifier under `AgentKeyStore` (e.g. `"zed"`).
     pub agent_key_id: String,
-    /// Optional OS keychain account template.
-    pub keychain_account_template: Option<String>,
     /// Human-readable guidance notice rendered after sync and in the agent detail panel.
     pub notice: String,
 }
@@ -488,13 +486,10 @@ impl AgentLabelRegistry {
                     let agent_key_id = str_field(ad, "agent_key_id")
                         .unwrap_or(&canonical_id)
                         .to_string();
-                    let keychain_account_template =
-                        str_field(ad, "keychain_account_template").map(str::to_string);
                     let notice = str_field(ad, "notice").unwrap_or_default().to_string();
                     AgentAuthDelivery {
                         kind,
                         agent_key_id,
-                        keychain_account_template,
                         notice,
                     }
                 });

@@ -13,16 +13,27 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use zenpie_agent::{LocalHost, LocalState};
+use zenpie_agent::{KeychainChange, KeychainStore, LocalHost, LocalState};
 use zenpie_desktop::agent_sync::{
     AgentKeyStore, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy,
     plan_agent_sync_with_store, plan_agent_sync_with_store_options,
-    plan_agent_sync_with_store_policy,
+    plan_agent_sync_with_store_policy, plan_agent_unsync,
 };
 use zenpie_desktop::client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions};
 use zenpie_e2e::official::install_official;
 use zenpie_host::wasm::FsLocalProbe;
+
+/// 记录宿主要写入的钥匙串条目，绝不碰真实系统钥匙串。
+#[derive(Debug, Default)]
+struct FakeKeychain(std::sync::Mutex<Vec<KeychainChange>>);
+
+impl KeychainStore for FakeKeychain {
+    fn apply(&self, change: &KeychainChange) -> Result<(), String> {
+        self.0.lock().expect("fake keychain").push(change.clone());
+        Ok(())
+    }
+}
 
 async fn activate_gateway_plugin(admin: &AdminClient, id: &str) {
     admin.enable(id).await.expect("enable gateway plugin");
@@ -608,5 +619,116 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     assert!(
         store.get("zed").expect("read zed key").is_some(),
         "agent-zed 的 API Key 应直接落盘在 .zenpie/data/desktop-agent-keys.json"
+    );
+}
+
+/// 两仓接缝：真实 agent-zed wasm 生成的 `keychain` 操作 → decl 解析 → `LocalHost` 按本次
+/// `gateway.base_url` 收敛 → apply 交给钥匙串后端；没变不重写，解绑删除。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_zed_sync_hands_gateway_key_to_keychain_and_unsync_deletes_it() {
+    let zenpie_home = tempfile::tempdir().expect("zenpie home");
+    let user_home = tempfile::tempdir().expect("sandbox user home");
+    let zh = zenpie_home.path();
+    let uh = user_home.path();
+    install_official(zh, "agents/zed");
+    let config_dir = zh.join("config");
+    std::fs::create_dir_all(&config_dir).expect("mkdir config");
+
+    let daemon = Daemon::start(zh, &DaemonOptions::default());
+    let admin = daemon.admin_client();
+    let inference_url = daemon.inference_url();
+
+    let data_dir = zh.join("data");
+    let keychain = std::sync::Arc::new(FakeKeychain::default());
+    let host = LocalHost::open(&data_dir, FsLocalProbe::new(uh).with_path_env(None))
+        .expect("open local host")
+        .with_keychain(Some(keychain.clone()));
+    host.refresh().await.expect("refresh local host");
+    activate_local_plugin(&host, "agent-zed").await;
+    let store = AgentKeyStore::in_data_dir(&data_dir);
+
+    let os_config = uh.join(".config");
+    let preview = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-zed",
+        &AgentSyncPolicy::default(),
+        Some(uh),
+        Some(&os_config),
+    )
+    .await
+    .expect("zed plan");
+    let (_, zed_key) = store
+        .get("zed")
+        .expect("read zed key")
+        .expect("zed key issued");
+    let api_url = format!("{}/v1", inference_url.trim_end_matches('/'));
+    assert_eq!(
+        preview.keychain,
+        vec![KeychainChange {
+            service: api_url.clone(),
+            account: "Bearer".into(),
+            env_key: None,
+            value: Some(zed_key),
+            trusted_apps: vec!["dev.zed.Zed".into(), "dev.zed.Zed-Preview".into()],
+        }]
+    );
+    host.apply(&preview, &preview.digest).expect("apply zed");
+    assert_eq!(
+        keychain.0.lock().expect("fake keychain").as_slice(),
+        preview.keychain.as_slice(),
+        "apply 必须把钥匙串条目交给后端写入"
+    );
+    let settings: Value =
+        serde_json::from_str(&read_text(uh, ".config/zed/settings.json")).expect("zed settings");
+    assert_eq!(
+        settings["language_models"]["openai_compatible"]["ZenPie"]["api_url"],
+        json!(api_url),
+        "钥匙串 service 必须和 Zed 的 api_url 一致，Zed 才找得到"
+    );
+
+    let again = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-zed",
+        &AgentSyncPolicy::default(),
+        Some(uh),
+        Some(&os_config),
+    )
+    .await
+    .expect("zed replan");
+    assert!(
+        again.keychain.is_empty(),
+        "写过且没变的钥匙串条目不应再进预览：{:?}",
+        again.keychain
+    );
+
+    let unsync = plan_agent_unsync(&host, "agent-zed", Some(uh), Some(&os_config))
+        .await
+        .expect("zed unsync");
+    assert_eq!(unsync.keychain.len(), 1);
+    assert_eq!(
+        (
+            unsync.keychain[0].service.as_str(),
+            unsync.keychain[0].value.as_ref()
+        ),
+        (api_url.as_str(), None)
+    );
+    host.apply(&unsync, &unsync.digest).expect("apply unsync");
+    assert_eq!(
+        keychain
+            .0
+            .lock()
+            .expect("fake keychain")
+            .last()
+            .map(|c| c.value.clone()),
+        Some(None),
+        "解绑必须删除 ZenPie 写过的钥匙串条目"
     );
 }

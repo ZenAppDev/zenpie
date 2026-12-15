@@ -746,6 +746,11 @@ pub(super) async fn dispatch_ops_command(
                             .await;
                         }
                     }
+                    if preview.keychain.iter().any(|c| c.value.is_some()) {
+                        notice = format!(
+                            "{plugin_id} 配置已保存并写入，API Key 已写入系统钥匙串（如工具仍提示认证，重启该工具即可）"
+                        );
+                    }
                     let _ = crate::agent_sync::prune_stale_agent_api_keys(
                         &rt.local_admin,
                         &store,

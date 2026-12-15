@@ -14,7 +14,7 @@ use zenpie_host::{
 };
 use zenpie_x::crypto::sha256_hex;
 
-use crate::sync::Preview;
+use crate::sync::{KeychainRecord, Preview};
 
 use super::{
     ACTIVE_FILE, AgentSyncRecord, HostError, LEDGER_FILE, LocalHost, LocalPlugin, LocalState,
@@ -543,6 +543,11 @@ impl LocalHost {
         input: Value,
     ) -> Result<Preview, HostError> {
         let candidate = self.active_agent(id)?;
+        // 钥匙串写入只认宿主自己传给插件的网关地址，插件改不了
+        let gateway = input
+            .pointer("/gateway/base_url")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let out = self
             .call_agent(id, function, json!({"agent-id": agent_id, "input": input}))
             .await?;
@@ -555,9 +560,21 @@ impl LocalHost {
                 plan.agent
             )));
         }
-        Ok(self
+        let mut preview = self
             .executor
-            .preview(&plan, &candidate.manifest.capabilities)?)
+            .preview(&plan, &candidate.manifest.capabilities)?;
+        let recorded = lock(&self.sync_state)
+            .agents
+            .get(id)
+            .map(|rec| rec.keychain.clone())
+            .unwrap_or_default();
+        self.executor.reconcile_keychain(
+            &mut preview,
+            &recorded,
+            gateway.as_deref(),
+            function == "plan-unsync",
+        );
+        Ok(preview)
     }
 
     /// `plan-sync` → 预览（不落盘）。
@@ -585,11 +602,15 @@ impl LocalHost {
         let snap_id = self.executor.apply(preview, confirmed_digest)?;
         let bytes = {
             let mut state = lock(&self.sync_state);
-            let mut managed_files_sha256 = state
-                .agents
-                .get(&preview.agent)
+            let prev = state.agents.get(&preview.agent);
+            let mut managed_files_sha256 = prev
                 .map(|prev| prev.managed_files_sha256.clone())
                 .unwrap_or_default();
+            let mut keychain = prev.map(|prev| prev.keychain.clone()).unwrap_or_default();
+            for change in &preview.keychain {
+                keychain.retain(|r| r.service != change.service || r.account != change.account);
+                keychain.extend(KeychainRecord::written(change));
+            }
             for ch in &preview.changes {
                 match &ch.after {
                     Some(after) => {
@@ -606,6 +627,7 @@ impl LocalHost {
                 last_synced_at: zenpie_x::now_unix_secs(),
                 managed_files_sha256,
                 drift_detected: false,
+                keychain,
             };
             state.agents.insert(preview.agent.clone(), rec);
             serde_json::to_vec_pretty(&*state).map_err(io)?

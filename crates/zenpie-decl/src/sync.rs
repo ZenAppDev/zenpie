@@ -83,7 +83,8 @@ pub enum SyncOp {
     },
     /// 写入或清理平台系统钥匙串条目（如 Agent 客户端的网关 API Key，避免硬编码特定插件 ID）。
     Keychain {
-        /// 系统钥匙串服务名（如网关 URL 或客户端凭据服务标识）。
+        /// 系统钥匙串服务名：网关的 http(s) 地址（如 `http://127.0.0.1:3625/v1`）。宿主只写入
+        /// 本次传给插件的 `gateway.base_url` 之下的条目；macOS 写成 Internet Password 的 server。
         service: String,
         /// 账号或条目标识（如 `"api_key"` / 用户名）。
         #[serde(default)]
@@ -94,6 +95,9 @@ pub enum SyncOp {
         /// 凭据值；`None` 表示解绑并删除该钥匙串条目。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
+        /// 免授权读取该条目的 App bundle id（macOS 钥匙串 ACL，如 `"dev.zed.Zed"`）。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        trusted_apps: Vec<String>,
     },
 }
 

@@ -521,6 +521,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
                 after: Some(r#"{"defaultModel":"m1"}"#.into()),
             },
         ],
+        keychain: Vec::new(),
         digest: "d1".into(),
     };
     let real_digest_full = zenpie_x::crypto::sha256_hex(
@@ -547,6 +548,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
     let preview_partial = Preview {
         agent: "agent-pi".into(),
         changes: partial_changes,
+        keychain: Vec::new(),
         digest: partial_digest.clone(),
     };
     host.apply(&preview_partial, &partial_digest)
@@ -568,6 +570,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
     let preview_empty = Preview {
         agent: "agent-pi".into(),
         changes: Vec::new(),
+        keychain: Vec::new(),
         digest: empty_digest.clone(),
     };
     host.apply(&preview_empty, &empty_digest)
