@@ -44,7 +44,9 @@ fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, st
     if !placeholder {
         return Cow::Borrowed(name);
     }
-    guess_title(id).map_or(Cow::Borrowed(id), Cow::Owned)
+    // 仅大小写不同的上游名称（如 `GLM-5.4`）在无法推断时仍优于原始 ID。
+    let fallback = if name.is_empty() { id } else { name };
+    guess_title(id).map_or(Cow::Borrowed(fallback), Cow::Owned)
 }
 
 fn catalog_name(item: &ProviderModelItem) -> Option<&str> {
@@ -214,5 +216,11 @@ mod tests {
         ] {
             assert_eq!(title(id, "", None), id);
         }
+        assert_eq!(title("glm-5.4", "GLM-5.4", None), "GLM-5.4");
+        assert_eq!(title("gpt-5.4", "GPT-5.4", None), "GPT-5.4");
+        assert_eq!(
+            title("claude-opus-5.5", "CLAUDE-OPUS-5.5", None),
+            "Claude Opus 5.5"
+        );
     }
 }
