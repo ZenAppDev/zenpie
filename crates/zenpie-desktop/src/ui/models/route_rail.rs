@@ -5,6 +5,8 @@
 //! - Folded auto-synced provider models (auto-expanded when searching)
 //! - Footer showing the active default fallback route with quick clear button.
 
+use std::time::{Duration, Instant};
+
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::RouterRouteDto;
@@ -19,11 +21,61 @@ use crate::ui::components::{
 };
 
 const AUTO_ROUTE_LIMIT: usize = 24;
+const COPIED_BADGE_DURATION: Duration = Duration::from_millis(1500);
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static LAST_ROUTE_COPY_BUTTONS: std::cell::RefCell<Vec<(String, cpui::Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn route_copy_icon_button(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    name: &str,
+    selected: bool,
+    copied: bool,
+) -> bool {
+    let hover_bg = state_layer_hover(p, selected);
+    let icon_color = if copied {
+        p.ok
+    } else if selected {
+        p.on_primary_container
+    } else {
+        p.text_secondary
+    };
+    let tip = if copied {
+        format!("已复制 {name}")
+    } else {
+        format!("复制 {name}")
+    };
+    let (_, resp) = ui
+        .row()
+        .size(22.0, 22.0)
+        .rounded(size::COMPACT_CONTROL_RADIUS)
+        .hover(|s| s.bg(hover_bg))
+        .center()
+        .children_with_response(|ui| {
+            ui.icon(if copied {
+                IconName::Check
+            } else {
+                IconName::Copy
+            })
+            .size(12.5)
+            .text_color(c(icon_color));
+        });
+    #[cfg(test)]
+    LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().push((name.to_string(), resp.rect())));
+    ui.tooltip(&resp, &tip);
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
 
 pub(super) struct RouteRailOutcome {
     pub(super) clicked_selection: Option<String>,
     pub(super) clicked_new: bool,
     pub(super) clear_default: bool,
+    pub(super) copied_route: Option<String>,
 }
 
 pub(super) struct RouteRailParams<'a> {
@@ -56,6 +108,18 @@ impl RouteEditorState {
         let mut clicked_selection: Option<String> = None;
         let mut clicked_new = false;
         let mut clear_default = false;
+        let mut copied_route: Option<String> = None;
+        #[cfg(test)]
+        LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().clear());
+
+        let now = Instant::now();
+        if let Some((_, until)) = &self.copied_route {
+            if now >= *until {
+                self.copied_route = None;
+            } else {
+                ui.request_repaint_after(until.saturating_duration_since(now));
+            }
+        }
 
         let filtered_custom: Vec<&RouterRouteDto> = custom_routes
             .iter()
@@ -175,38 +239,73 @@ impl RouteEditorState {
                             };
 
                             ui.key(&route.name, |ui| {
+                                let mut copy_clicked = false;
+                                let is_copied = self
+                                    .copied_route
+                                    .as_ref()
+                                    .is_some_and(|(n, _)| n == &route.name);
                                 let (_, resp) = ui
-                                    .column()
+                                    .row()
                                     .w_fill()
                                     .px(10.0)
                                     .py(8.0)
-                                    .gap(3.0)
+                                    .gap(6.0)
+                                    .items_center()
+                                    .justify_between()
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .when(is_sel, |d| d.bg(c(p.primary_container)))
                                     .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
                                     .children_with_response(|ui| {
-                                        ui.row()
+                                        ui.column()
                                             .w_fill()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(6.0)
+                                            .min_w(0.0)
+                                            .overflow_hidden()
+                                            .gap(3.0)
                                             .children(|ui| {
-                                                mono_text(ui, title_fg, &route.name)
-                                                    .font_weight(weight(if is_sel {
-                                                        600
-                                                    } else {
-                                                        500
-                                                    }))
+                                                ui.row()
+                                                    .w_fill()
+                                                    .min_w(0.0)
+                                                    .items_center()
+                                                    .gap(6.0)
+                                                    .children(|ui| {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .min_w(0.0)
+                                                            .overflow_hidden()
+                                                            .children(|ui| {
+                                                                mono_text(
+                                                                    ui,
+                                                                    title_fg,
+                                                                    &route.name,
+                                                                )
+                                                                .font_weight(weight(if is_sel {
+                                                                    600
+                                                                } else {
+                                                                    500
+                                                                }))
+                                                                .truncate();
+                                                            });
+                                                        if is_def {
+                                                            info_pill(ui, p, "默认");
+                                                        }
+                                                    });
+                                                label(ui, type_scale::CAPTION, sub_fg, &sub_line)
                                                     .truncate();
-                                                if is_def {
-                                                    info_pill(ui, p, "默认");
-                                                }
                                             });
-                                        label(ui, type_scale::CAPTION, sub_fg, &sub_line)
-                                            .truncate();
+                                        if route_copy_icon_button(
+                                            ui,
+                                            p,
+                                            &route.name,
+                                            is_sel,
+                                            is_copied,
+                                        ) {
+                                            copy_clicked = true;
+                                        }
                                     });
                                 pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
+                                if copy_clicked {
+                                    copied_route = Some(route.name.clone());
+                                } else if resp.clicked() {
                                     clicked_selection = Some(format!("route::{}", route.name));
                                 }
                             });
@@ -301,6 +400,11 @@ impl RouteEditorState {
                                         p.text_primary
                                     };
                                     ui.key(&route.name, |ui| {
+                                        let mut copy_clicked = false;
+                                        let is_copied = self
+                                            .copied_route
+                                            .as_ref()
+                                            .is_some_and(|(n, _)| n == &route.name);
                                         let (_, resp) = ui
                                             .row()
                                             .w_fill()
@@ -313,13 +417,38 @@ impl RouteEditorState {
                                             .when(is_sel, |d| d.bg(c(p.primary_container)))
                                             .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
                                             .children_with_response(|ui| {
-                                                mono_text(ui, fg, &route.name).truncate();
-                                                if is_def {
-                                                    info_pill(ui, p, "默认");
+                                                ui.row()
+                                                    .w_fill()
+                                                    .min_w(0.0)
+                                                    .items_center()
+                                                    .gap(6.0)
+                                                    .children(|ui| {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .min_w(0.0)
+                                                            .overflow_hidden()
+                                                            .children(|ui| {
+                                                                mono_text(ui, fg, &route.name)
+                                                                    .truncate();
+                                                            });
+                                                        if is_def {
+                                                            info_pill(ui, p, "默认");
+                                                        }
+                                                    });
+                                                if route_copy_icon_button(
+                                                    ui,
+                                                    p,
+                                                    &route.name,
+                                                    is_sel,
+                                                    is_copied,
+                                                ) {
+                                                    copy_clicked = true;
                                                 }
                                             });
                                         pointer_on_hover(ui, &resp);
-                                        if resp.clicked() {
+                                        if copy_clicked {
+                                            copied_route = Some(route.name.clone());
+                                        } else if resp.clicked() {
                                             clicked_selection =
                                                 Some(format!("auto::{}", route.name));
                                         }
@@ -375,10 +504,17 @@ impl RouteEditorState {
             hairline_v(ui, p);
         });
 
+        if let Some(ref name) = copied_route {
+            ui.copy_text(name);
+            self.copied_route = Some((name.clone(), Instant::now() + COPIED_BADGE_DURATION));
+            ui.request_repaint_after(COPIED_BADGE_DURATION);
+        }
+
         RouteRailOutcome {
             clicked_selection,
             clicked_new,
             clear_default,
+            copied_route,
         }
     }
 }

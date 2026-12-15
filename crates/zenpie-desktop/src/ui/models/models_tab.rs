@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use cpui::Ui;
+use cpui::{Align, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem};
@@ -107,35 +107,66 @@ impl ProviderModelsTabState {
         let _ = tx.send(Command::UpdateProviderModelsSelection(req));
     }
 
+    fn matches_scope_filter(&self, m: &ProviderModelItem, q: &str) -> bool {
+        let cap_ok = match self.cap_filter {
+            ModelCapabilityFilter::All => true,
+            ModelCapabilityFilter::Enabled => self.enabled_set.contains(&m.id),
+            ModelCapabilityFilter::Reasoning => model_has_reasoning(m),
+            ModelCapabilityFilter::Vision => model_has_vision(m),
+            ModelCapabilityFilter::ImageGen => model_has_image_gen(m),
+            ModelCapabilityFilter::VideoGen => model_has_video_gen(m),
+            ModelCapabilityFilter::WebSearch => model_has_web_search(m),
+        };
+        if !cap_ok {
+            return false;
+        }
+        if q.is_empty() {
+            return true;
+        }
+        crate::model_names::matches_search(m, q)
+            || m.owned_by
+                .as_deref()
+                .is_some_and(|o| o.to_ascii_lowercase().contains(q))
+    }
+
+    /// Model indices matching the active search query and capability filter
+    /// (independent of the `已启用` visibility toggle so `全部启用` still enables
+    /// disabled models while `全部停用` matches the visible enabled set).
+    fn batch_target_indices(&self, models: &[ProviderModelItem]) -> Vec<usize> {
+        let q = self.search_query.trim().to_ascii_lowercase();
+        models
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| self.matches_scope_filter(m, &q))
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    fn apply_batch_enabled(&mut self, models: &[ProviderModelItem], enable: bool) -> bool {
+        let mut changed = false;
+        for idx in self.batch_target_indices(models) {
+            let Some(m) = models.get(idx) else {
+                continue;
+            };
+            if enable {
+                if self.enabled_set.insert(m.id.clone()) {
+                    changed = true;
+                }
+            } else if self.enabled_set.remove(&m.id) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn filtered_indices(&self, models: &[ProviderModelItem]) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
         models
             .iter()
             .enumerate()
             .filter(|(_, m)| {
-                let is_on = self.enabled_set.contains(&m.id);
-                if self.only_enabled && !is_on {
-                    return false;
-                }
-                let cap_ok = match self.cap_filter {
-                    ModelCapabilityFilter::All => true,
-                    ModelCapabilityFilter::Enabled => is_on,
-                    ModelCapabilityFilter::Reasoning => model_has_reasoning(m),
-                    ModelCapabilityFilter::Vision => model_has_vision(m),
-                    ModelCapabilityFilter::ImageGen => model_has_image_gen(m),
-                    ModelCapabilityFilter::VideoGen => model_has_video_gen(m),
-                    ModelCapabilityFilter::WebSearch => model_has_web_search(m),
-                };
-                if !cap_ok {
-                    return false;
-                }
-                if q.is_empty() {
-                    return true;
-                }
-                crate::model_names::matches_search(m, &q)
-                    || m.owned_by
-                        .as_deref()
-                        .is_some_and(|o| o.to_ascii_lowercase().contains(&q))
+                (!self.only_enabled || self.enabled_set.contains(&m.id))
+                    && self.matches_scope_filter(m, &q)
             })
             .map(|(idx, _)| idx)
             .collect()
@@ -157,7 +188,6 @@ impl ProviderModelsTabState {
             .iter()
             .filter(|m| self.enabled_set.contains(&m.id))
             .count();
-        let filtered = self.filtered_indices(&snap.models);
         let router_locked = snap.router_availability.is_blocked();
 
         let mut action: Option<ModelsTabAction> = None;
@@ -290,44 +320,102 @@ impl ProviderModelsTabState {
                             });
                         });
 
-                    // Row 2: Lightweight capability filter chips (without duplicated `已启用`)
-                    ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
-                        for cap in ModelCapabilityFilter::ALL {
-                            if cap == ModelCapabilityFilter::Enabled {
-                                continue;
-                            }
-                            let active = self.cap_filter == cap;
-                            let (_, resp) = ui
-                                .row()
-                                .h(28.0)
-                                .px(10.0)
-                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                .items_center()
-                                .bg(c(if active {
-                                    p.primary_container
-                                } else {
-                                    p.surface_container
-                                }))
-                                .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
-                                .children_with_response(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::CAPTION,
-                                        if active {
-                                            p.accent_text
+                    // Row 2: Capability filter chips (left) + batch actions dropdown (right)
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(8.0)
+                        .children(|ui| {
+                            ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
+                                for cap in ModelCapabilityFilter::ALL {
+                                    if cap == ModelCapabilityFilter::Enabled {
+                                        continue;
+                                    }
+                                    let active = self.cap_filter == cap;
+                                    let (_, resp) = ui
+                                        .row()
+                                        .h(28.0)
+                                        .px(10.0)
+                                        .rounded(size::COMPACT_TRACK_RADIUS)
+                                        .items_center()
+                                        .bg(c(if active {
+                                            p.primary_container
                                         } else {
-                                            p.text_secondary
-                                        },
-                                        cap.label(),
-                                    )
-                                    .font_weight(weight(if active { 600 } else { 500 }));
-                                });
-                            pointer_on_hover(ui, &resp);
-                            if resp.clicked() {
-                                self.cap_filter = cap;
+                                            p.surface_container
+                                        }))
+                                        .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
+                                        .children_with_response(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                if active {
+                                                    p.accent_text
+                                                } else {
+                                                    p.text_secondary
+                                                },
+                                                cap.label(),
+                                            )
+                                            .font_weight(weight(if active { 600 } else { 500 }));
+                                        });
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        self.cap_filter = cap;
+                                    }
+                                }
+                            });
+
+                            let batch_targets = self.batch_target_indices(&snap.models);
+                            let batch_total = batch_targets.len();
+                            let batch_enabled = batch_targets
+                                .iter()
+                                .filter(|&&idx| {
+                                    snap.models
+                                        .get(idx)
+                                        .is_some_and(|m| self.enabled_set.contains(&m.id))
+                                })
+                                .count();
+                            let batch_disabled = router_locked || batch_total == 0;
+                            let can_enable_all = !batch_disabled && batch_enabled < batch_total;
+                            let can_disable_all = !batch_disabled && batch_enabled > 0;
+                            let is_filtered_scope = batch_total < total;
+
+                            let batch_trigger = ui
+                                .button("批量操作 ▾")
+                                .outline()
+                                .disabled(batch_disabled)
+                                .tooltip(if router_locked {
+                                    "请先安装并启用智能路由组件"
+                                } else if is_filtered_scope {
+                                    "对当前筛选结果执行批量启用或停用"
+                                } else {
+                                    "批量启用或停用当前供应商模型"
+                                })
+                                .response();
+                            if !batch_disabled {
+                                ui.dropdown_menu(&batch_trigger)
+                                    .align(Align::End)
+                                    .children(|ui| {
+                                        if ui
+                                            .menu_item("全部启用")
+                                            .disabled(!can_enable_all)
+                                            .clicked()
+                                            && self.apply_batch_enabled(&snap.models, true)
+                                        {
+                                            selection_dirty = true;
+                                        }
+                                        if ui
+                                            .menu_item("全部停用")
+                                            .disabled(!can_disable_all)
+                                            .clicked()
+                                            && self.apply_batch_enabled(&snap.models, false)
+                                        {
+                                            selection_dirty = true;
+                                        }
+                                    });
                             }
-                        }
-                    });
+                        });
 
                     if let Some(err) = &snap.fetch_error {
                         sheet_error_box(ui, p, err);
@@ -335,6 +423,8 @@ impl ProviderModelsTabState {
                 });
 
             hairline_h(ui, p);
+
+            let filtered = self.filtered_indices(&snap.models);
 
             // Scrollable full-height inline model list
             scroll_column(ui).px(24.0).py(14.0).gap(10.0).children(|ui| {
@@ -555,5 +645,203 @@ pub(super) fn build_models_tab_snapshot(
             live.router_status.as_ref(),
             live.local_plugins.as_ref(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cpui::{Context, Offscreen, Theme};
+    use serde_json::json;
+    use zenpie_api::{
+        ProviderCapabilityInfo, ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry,
+        ProviderModelsResponse, RouterStatus,
+    };
+
+    use super::{ModelCapabilityFilter, ProviderModelsTabState};
+    use crate::session::Command;
+    use crate::shell::PageId;
+    use crate::tokens::ThemeMode;
+    use crate::ui::ShellView;
+    use crate::ui::models::ProviderDetailTab;
+    use crate::ui::state::LiveMatrix;
+
+    fn sample_models() -> Vec<ProviderModelItem> {
+        vec![
+            ProviderModelItem {
+                id: "o3-reasoner".into(),
+                name: "o3 Reasoner".into(),
+                reasoning_efforts: vec!["high".into()],
+                capabilities: Some(json!({ "reasoning": true })),
+                enabled: true,
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "o4-mini".into(),
+                name: "o4 Mini".into(),
+                reasoning_efforts: vec!["medium".into()],
+                capabilities: Some(json!({ "reasoning": true })),
+                enabled: false,
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "gpt-4.1".into(),
+                name: "GPT-4.1".into(),
+                enabled: true,
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "gpt-4o-mini".into(),
+                name: "GPT-4o Mini".into(),
+                enabled: false,
+                ..ProviderModelItem::default()
+            },
+        ]
+    }
+
+    fn click_label(ctx: &mut Context, off: &mut Offscreen, shell: &mut ShellView, label: &str) {
+        let bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("expected accessibility node with label {label:?}"));
+        let cx = ((bounds.x0 + bounds.x1) * 0.5) as f32;
+        let cy = ((bounds.y0 + bounds.y1) * 0.5) as f32;
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(off, shell);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(off, shell);
+        ctx.input.released = false;
+        ctx.frame(off, shell);
+    }
+
+    #[core::prelude::v1::test]
+    fn batch_toggle_handles_all_filtered_and_only_enabled_views() {
+        let models = sample_models();
+        let mut st = ProviderModelsTabState {
+            enabled_set: ["o3-reasoner".into(), "gpt-4.1".into()].into(),
+            cap_filter: ModelCapabilityFilter::Reasoning,
+            ..ProviderModelsTabState::default()
+        };
+
+        // Capability filter (`深度思考`) only affects reasoning models.
+        assert!(st.apply_batch_enabled(&models, true));
+        assert!(st.enabled_set.contains("o3-reasoner"));
+        assert!(st.enabled_set.contains("o4-mini"));
+        assert!(!st.enabled_set.contains("gpt-4o-mini"));
+        assert!(!st.apply_batch_enabled(&models, true));
+
+        // Disabling filtered reasoning models leaves non-reasoning enabled models intact.
+        assert!(st.apply_batch_enabled(&models, false));
+        assert!(!st.enabled_set.contains("o3-reasoner"));
+        assert!(!st.enabled_set.contains("o4-mini"));
+        assert!(st.enabled_set.contains("gpt-4.1"));
+
+        // With `only_enabled = true`, `全部启用` still enables matching disabled models.
+        st.cap_filter = ModelCapabilityFilter::All;
+        st.only_enabled = true;
+        assert!(st.apply_batch_enabled(&models, true));
+        assert_eq!(st.enabled_set.len(), models.len());
+        assert!(st.apply_batch_enabled(&models, false));
+        assert!(st.enabled_set.is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn batch_actions_dropdown_renders_on_filter_row_right_and_dispatches_updates() {
+        let (mut live, mut rx) = LiveMatrix::new_for_test();
+        live.router_status = Some(RouterStatus {
+            plugin_id: Some("router-core".into()),
+            ..RouterStatus::default()
+        });
+        live.provider_capabilities = vec![ProviderCapabilityInfo {
+            plugin_id: "provider-openai".into(),
+            plugin_name: "OpenAI".into(),
+            provider_id: "openai-main".into(),
+            name: "OpenAI".into(),
+            auth: vec!["api_key".into()],
+            protocols: vec!["openai_chat".into()],
+            ..ProviderCapabilityInfo::default()
+        }];
+        live.provider_models = ProviderModelsResponse {
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-openai".into(),
+                provider_id: "openai-main".into(),
+                label: "OpenAI".into(),
+                pool: "openai-main".into(),
+                status: ProviderModelFetchStatus::Ok,
+                selection_mode: "allowlist".into(),
+                models: sample_models(),
+                ..ProviderModelsEntry::default()
+            }],
+            ..ProviderModelsResponse::default()
+        };
+
+        let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+        shell.live = Some(live);
+        shell.models_ui.selected_group = Some("provider-openai".into());
+        shell.models_ui.provider_tab = ProviderDetailTab::Models;
+
+        let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::light());
+        ctx.frame(&mut off, &mut shell);
+        ctx.frame(&mut off, &mut shell);
+
+        // Verify `批量操作 ▾` sits to the right of the last filter chip (`联网搜索`) on the same row.
+        let chip_bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("联网搜索") || n.value() == Some("联网搜索"))
+            .and_then(|(_, n)| n.bounds())
+            .expect("联网搜索 chip bounds");
+        let batch_bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("批量操作 ▾"))
+            .and_then(|(_, n)| n.bounds())
+            .expect("批量操作 ▾ button bounds");
+        assert!(
+            batch_bounds.x0 > chip_bounds.x1,
+            "batch dropdown must be to the right of filter chips: {batch_bounds:?} vs {chip_bounds:?}"
+        );
+        assert!(
+            ((batch_bounds.y0 + batch_bounds.y1) * 0.5 - (chip_bounds.y0 + chip_bounds.y1) * 0.5)
+                .abs()
+                <= 6.0,
+            "batch dropdown must align on the filter chip row: {batch_bounds:?} vs {chip_bounds:?}"
+        );
+
+        // Open dropdown and click `全部启用`.
+        click_label(&mut ctx, &mut off, &mut shell, "批量操作 ▾");
+        click_label(&mut ctx, &mut off, &mut shell, "全部启用");
+        let enable_req = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                Command::UpdateProviderModelsSelection(req) => Some(req),
+                _ => None,
+            })
+            .last()
+            .expect("clicking 全部启用 must dispatch UpdateProviderModelsSelection");
+        assert_eq!(enable_req.enabled.len(), 4);
+
+        // Open dropdown again and click `全部停用`.
+        click_label(&mut ctx, &mut off, &mut shell, "批量操作 ▾");
+        click_label(&mut ctx, &mut off, &mut shell, "全部停用");
+        let disable_req = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                Command::UpdateProviderModelsSelection(req) => Some(req),
+                _ => None,
+            })
+            .last()
+            .expect("clicking 全部停用 must dispatch UpdateProviderModelsSelection");
+        assert!(
+            disable_req.enabled.is_empty(),
+            "clicking 全部停用 must disable all models: {disable_req:?}"
+        );
     }
 }
