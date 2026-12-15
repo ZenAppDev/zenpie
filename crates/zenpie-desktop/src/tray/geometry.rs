@@ -246,9 +246,9 @@ pub fn infer_anchor_edge(
     }
 }
 
-/// Compute clamped logical popup bounds anchored `6px` away from the tray icon / cursor rect,
-/// left-aligned to the tray icon's left edge (`anchor.anchor_rect.x`) and clamped safely inside
-/// `anchor.work_area`.
+/// Compute clamped logical popup bounds anchored `6px` away from the tray icon / cursor rect:
+/// horizontally centered beneath top-bar icons (macOS) and left-aligned above bottom-taskbar
+/// icons (Windows), clamped safely inside `anchor.work_area`.
 ///
 /// Guarantees the popup stays strictly inside `anchor.work_area` across single-display,
 /// negative-coordinate secondary displays, HiDPI displays, top menubar, bottom taskbar, and
@@ -275,7 +275,17 @@ pub fn compute_anchored_popup_placement(
     let height = clamped_desired_h.min(max_fit_h).min(work.height.max(1.0));
 
     let raw_x = if anchor.anchor_rect.x.is_finite() {
-        anchor.anchor_rect.x
+        match anchor.edge {
+            PopoverAnchorEdge::Top => {
+                let anchor_w = if anchor.anchor_rect.width.is_finite() {
+                    anchor.anchor_rect.width.max(0.0)
+                } else {
+                    0.0
+                };
+                anchor.anchor_rect.x + anchor_w * 0.5 - width * 0.5
+            }
+            PopoverAnchorEdge::Bottom => anchor.anchor_rect.x,
+        }
     } else {
         work.right() - width - POPOVER_SCREEN_MARGIN
     };
@@ -356,4 +366,27 @@ pub fn resolve_anchor(raw_physical_rect: Option<(f64, f64, f64, f64)>) -> Option
         .ok()
         .and_then(|g| *g)
         .and_then(|probe| probe(raw_physical_rect))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_menubar_popover_centers_under_status_icon_and_clamps_on_wide_display() {
+        let wide_work = RectF::new(0.0, 25.0, 2560.0, 1345.0);
+        let mid_right_icon = RectF::new(1600.0, 0.0, 28.0, 25.0);
+        let centered_anchor = TrayAnchor {
+            anchor_rect: mid_right_icon,
+            work_area: wide_work,
+            edge: PopoverAnchorEdge::Top,
+            scale_factor: 2.0,
+            display_id_raw: None,
+        };
+        let centered = compute_popover_placement(&centered_anchor, POPOVER_FIXED_HEIGHT);
+        let icon_center_x = mid_right_icon.x + mid_right_icon.width * 0.5;
+        let pop_center_x = centered.bounds.x + centered.bounds.width * 0.5;
+        assert!((pop_center_x - icon_center_x).abs() < 0.01);
+        assert_eq!(centered.bounds.y, wide_work.y + POPOVER_EDGE_GAP);
+    }
 }
