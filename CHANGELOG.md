@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
 - 远程服务器工作区现已端到端支持「MCPs」与「技能库」管理：解锁侧栏与命令面板的远程「MCPs」和「技能库」入口（保持「AI 工具」与本机「全局规则」锁定隔离），网关新增只读 `GET /api/v1/skills/{id}/markdown` 端点（旧版服务器返回 404 时平滑降级），桌面端在远程工作区展示醒目顶部横幅，MCP 拦截本机命令行 `stdio` 并完整开放 HTTP / SSE / OAuth 与工具分配，技能库在本地完成检索与安全审阅后直接安装、预览 `SKILL.md`、调整分配与删除远程技能，绝不触碰本机 AI 工具配置。
@@ -304,7 +306,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...v0.1.0
 [0.0.9]: https://github.com/ZenAppDev/zenpie/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/ZenAppDev/zenpie/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6...v0.0.7
