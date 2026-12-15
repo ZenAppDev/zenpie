@@ -37,8 +37,9 @@ use zenpie_x::ipc::Endpoint;
 #[cfg(test)]
 use self::lifecycle::classify_ipc_err_message;
 use self::lifecycle::{
-    IpcProbe, StartingWait, collect_loopback_addrs, drain_stale_daemon_for_upgrade,
-    extract_status_addrs, extract_status_pid, ipc, is_ipc_endpoint_still_bound, probe_ipc_state,
+    IpcProbe, StartingWait, any_loopback_port_in_use, collect_loopback_addrs,
+    drain_stale_daemon_for_upgrade, extract_status_addrs, extract_status_pid, ipc,
+    is_ipc_endpoint_still_bound, probe_ipc_state, stop_daemon_on_endpoint, try_http_admin_shutdown,
     wait_for_endpoint_released, wait_for_ports_or_daemon_before_spawn, wait_for_starting_daemon,
     wait_graceful_or_force_terminate,
 };
@@ -154,16 +155,21 @@ fn start_lock_for(endpoint: &Endpoint) -> Arc<tokio::sync::Mutex<()>> {
     )
 }
 
-fn is_transient_spawn_failure(log_tail: &str) -> bool {
+fn is_port_conflict_failure(log_tail: &str) -> bool {
     let lower = log_tail.to_ascii_lowercase();
-    log_tail.contains("已有 zenpie 网关实例")
-        || log_tail.contains("正在启动中")
-        || log_tail.contains("正在排空停止")
-        || lower.contains("10048")
+    lower.contains("10048")
         || lower.contains("addrinuse")
         || lower.contains("address already in use")
         || lower.contains("only one usage of each socket address")
         || log_tail.contains("只允许使用一次")
+}
+
+fn is_transient_spawn_failure(log_tail: &str) -> bool {
+    log_tail.contains("已有 zenpie 网关实例")
+        || log_tail.contains("已有 zenpied 网关实例")
+        || log_tail.contains("正在启动中")
+        || log_tail.contains("正在排空停止")
+        || is_port_conflict_failure(log_tail)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -366,6 +372,7 @@ impl DaemonCtl {
     pub async fn start(opts: &DaemonOptions) -> Result<Self, DaemonError> {
         let dirs = dirs_of(opts.home.as_deref())?;
         let endpoint = Endpoint::for_runtime(&dirs.runtime);
+        let legacy_endpoint = Endpoint::for_legacy_runtime(&dirs.runtime);
         let start_lock = start_lock_for(&endpoint);
         let _serial = start_lock.lock().await;
 
@@ -484,16 +491,91 @@ impl DaemonCtl {
                     continue;
                 }
                 IpcProbe::NotRunning => {
-                    let port_wait = PRE_SPAWN_PORT_WAIT_BUDGET.min(opts.ready_timeout);
-                    if wait_for_ports_or_daemon_before_spawn(
-                        &endpoint,
-                        &configured_addrs,
-                        port_wait,
-                    )
-                    .await
-                    {
-                        continue;
+                    match probe_ipc_state(&legacy_endpoint).await {
+                        IpcProbe::Ready(legacy_status) => {
+                            let from_ver = legacy_status
+                                .get("version")
+                                .and_then(Value::as_str)
+                                .and_then(normalize_version)
+                                .map(str::to_string);
+                            tracing::info!(
+                                legacy_version = ?from_ver,
+                                endpoint = %legacy_endpoint.display(),
+                                "legacy zenpied IPC daemon detected; draining before spawning updated zenpie"
+                            );
+                            drain_stale_daemon_for_upgrade(
+                                &legacy_endpoint,
+                                &legacy_status,
+                                &dirs.data,
+                                &opts.bin,
+                                DEFAULT_STOP_TIMEOUT,
+                            )
+                            .await?;
+                            upgraded_from = from_ver;
+                            continue;
+                        }
+                        IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
+                            let _ = stop_daemon_on_endpoint(
+                                &legacy_endpoint,
+                                &dirs.runtime,
+                                Some(&opts.bin),
+                                DEFAULT_STOP_TIMEOUT,
+                            )
+                            .await;
+                            continue;
+                        }
+                        IpcProbe::NotRunning => {
+                            legacy_endpoint.cleanup_stale_socket().await;
+                        }
                     }
+
+                    let mut unowned_port_occupied = false;
+                    if any_loopback_port_in_use(&configured_addrs).await {
+                        let initial_wait = Duration::from_millis(800).min(opts.ready_timeout);
+                        if wait_for_ports_or_daemon_before_spawn(
+                            &endpoint,
+                            &configured_addrs,
+                            initial_wait,
+                        )
+                        .await
+                        {
+                            continue;
+                        }
+                        if any_loopback_port_in_use(&configured_addrs).await {
+                            if try_http_admin_shutdown(&dirs.runtime, Some(&opts.admin_addr)).await
+                            {
+                                tracing::info!(
+                                    admin_addr = %opts.admin_addr,
+                                    "reclaimed orphaned local zenpie daemon via authenticated HTTP shutdown"
+                                );
+                                let port_wait = PRE_SPAWN_PORT_WAIT_BUDGET.min(opts.ready_timeout);
+                                if wait_for_ports_or_daemon_before_spawn(
+                                    &endpoint,
+                                    &configured_addrs,
+                                    port_wait,
+                                )
+                                .await
+                                {
+                                    continue;
+                                }
+                            } else {
+                                let settle_wait =
+                                    Duration::from_millis(700).min(opts.ready_timeout);
+                                if wait_for_ports_or_daemon_before_spawn(
+                                    &endpoint,
+                                    &configured_addrs,
+                                    settle_wait,
+                                )
+                                .await
+                                {
+                                    continue;
+                                }
+                            }
+                            unowned_port_occupied =
+                                any_loopback_port_in_use(&configured_addrs).await;
+                        }
+                    }
+
                     match spawn(opts, &dirs, &endpoint).await? {
                         SpawnOutcome::Ready(child) => {
                             return Self::finalize_connected(
@@ -518,6 +600,15 @@ impl DaemonCtl {
                                 );
                                 tokio::time::sleep(Duration::from_millis(150)).await;
                                 continue;
+                            }
+                            if unowned_port_occupied
+                                && is_port_conflict_failure(&tail)
+                                && matches!(
+                                    probe_ipc_state(&legacy_endpoint).await,
+                                    IpcProbe::NotRunning
+                                )
+                            {
+                                return Err(DaemonError::NotReady(tail));
                             }
                             if is_transient_spawn_failure(&tail) && attempt + 1 < MAX_START_ATTEMPTS
                             {

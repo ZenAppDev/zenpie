@@ -9,13 +9,17 @@ mod tests;
 pub(in crate::ui) mod usage_state;
 
 pub(in crate::ui) use appearance::FontDownloadOutcome;
+#[cfg(test)]
+use helpers::OTA_DOWNLOADING_MESSAGE;
 use helpers::initial_install_info;
 pub use helpers::{
-    DiffKind, DiffLine, compact_host_port, format_bytes, format_synced_ago,
-    pipeline_status_to_config, unified_diff_lines,
+    APPLIED_NOTICE_AUTO_DISMISS, DiffKind, DiffLine, TOAST_AUTO_DISMISS, compact_host_port,
+    format_bytes, format_synced_ago, pipeline_status_to_config, unified_diff_lines,
 };
 pub(in crate::ui) use helpers::{
-    PaletteAction, PaletteItem, RowKey, filter_palette_items, row_key,
+    OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem, RowKey, apply_ota_update,
+    dismiss_applied_ota_hint, filter_palette_items, is_applied_update_hint,
+    recover_startup_connection_status, row_key,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +35,6 @@ use zenpie_api::{
     ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto,
     RouterStatus, StatusView, StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
 };
-use zenpie_x::ota::UpdateState;
 
 use super::ShellView;
 use super::protocol::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
@@ -48,8 +51,8 @@ use crate::plugins::{
 };
 use crate::prefs::DesktopPrefs;
 use crate::session::{
-    self, Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, RemoteProbeReport,
-    Update, WorkspaceServerSummary, WorkspaceTarget,
+    self, Command, InstanceConnectionState, IssuedKeyBanner, LiveAgentRow, LiveOverview,
+    OtaSnapshot, RemoteProbeReport, Update, WorkspaceServerSummary, WorkspaceTarget,
 };
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::size;
@@ -83,6 +86,9 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) tx: UnboundedSender<Command>,
     pub(in crate::ui) active_workspace: WorkspaceTarget,
     pub(in crate::ui) local_inference_url: String,
+    pub(in crate::ui) local_connection: InstanceConnectionState,
+    pub(in crate::ui) local_version: Option<String>,
+    pub(in crate::ui) remote_connection: InstanceConnectionState,
     pub(in crate::ui) workspace_servers: Vec<WorkspaceServerSummary>,
     pub(in crate::ui) remote_probe_testing: bool,
     pub(in crate::ui) remote_probe_result: Option<Result<RemoteProbeReport, String>>,
@@ -181,208 +187,6 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) message: Option<String>,
 }
 
-impl LiveMatrix {
-    pub(in crate::ui) fn plugin_update_count(&self) -> usize {
-        self.local_plugins.as_ref().map_or(0, |s| s.update_count)
-    }
-
-    /// 查找指定插件的安全 SVG 图标源码（优先已安装插件，回退市场缓存图标）。
-    pub(in crate::ui) fn plugin_icon_svg(&self, plugin_id: &str) -> Option<&str> {
-        crate::plugins::resolve_plugin_icon_svg(
-            plugin_id,
-            self.local_plugins.as_ref(),
-            self.remote_catalog.as_ref(),
-        )
-    }
-
-    pub(in crate::ui) fn active_remote_server(&self) -> Option<&WorkspaceServerSummary> {
-        let id = self.active_workspace.remote_id()?;
-        self.workspace_servers.iter().find(|s| s.id == id)
-    }
-
-    /// Look up cached `PluginUiDescribe` for any active gateway/local plugin (e.g. `mcp-hub`,
-    /// `skills-hub`, `router-core`).
-    pub(in crate::ui) fn plugin_describe(&self, plugin_id: &str) -> Option<&PluginUiDescribe> {
-        self.plugin_ui_cache.get(plugin_id)
-    }
-
-    /// Trigger `Command::LoadPluginUi` once if `plugin_id` is not yet cached, loading, or errored.
-    pub(in crate::ui) fn ensure_plugin_ui_loaded(&self, plugin_id: &str) {
-        if !plugin_id.is_empty()
-            && !self.plugin_ui_cache.contains_key(plugin_id)
-            && !self.plugin_ui_loading.contains(plugin_id)
-            && !self.plugin_ui_errors.contains_key(plugin_id)
-        {
-            let _ = self.tx.send(Command::LoadPluginUi(plugin_id.to_string()));
-        }
-    }
-
-    /// Trigger `Command::LoadPluginUi` at most once per workspace session to probe plugin UI
-    /// capabilities (e.g. an active provider plugin whose `list-providers` is currently empty).
-    pub(in crate::ui) fn ensure_plugin_ui_probe_once(&self, plugin_id: &str) {
-        let pid = plugin_id.trim();
-        if pid.is_empty()
-            || self.plugin_ui_cache.contains_key(pid)
-            || self.plugin_ui_loading.contains(pid)
-            || self.plugin_ui_errors.contains_key(pid)
-        {
-            return;
-        }
-        let key = format!("ui-probe:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self.tx.send(Command::LoadPluginUi(pid.to_string()));
-        }
-    }
-
-    pub(in crate::ui) fn ensure_mcp_curated_meta_loaded(&self, plugin_id: &str) {
-        let pid = plugin_id.trim();
-        if pid.is_empty() || self.mcp_curated_meta_plugin.as_deref() == Some(pid) {
-            return;
-        }
-        let key = format!("mcp:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self.tx.send(Command::LoadMcpCuratedMeta(pid.to_string()));
-        }
-    }
-
-    pub(in crate::ui) fn ensure_skills_curated_meta_loaded(&self, plugin_id: &str) {
-        let pid = plugin_id.trim();
-        if pid.is_empty() || self.skills_curated_meta_plugin.as_deref() == Some(pid) {
-            return;
-        }
-        let key = format!("skills:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self
-                .tx
-                .send(Command::LoadSkillsCuratedMeta(pid.to_string()));
-        }
-    }
-
-    pub(in crate::ui) fn ensure_protocol_meta_loaded(&self, base_url: &str) {
-        let active_pid = self
-            .protocol
-            .active_plugin
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                self.local_plugins.as_ref().and_then(|lp| {
-                    lp.installed
-                        .iter()
-                        .find(|r| r.active && r.slots.iter().any(|s| s == "protocol"))
-                        .map(|r| r.id.clone())
-                })
-            });
-        let Some(pid) = active_pid.filter(|s| s != "builtin") else {
-            return;
-        };
-        if self.protocol_meta_plugin.as_deref() == Some(pid.as_str()) {
-            return;
-        }
-        let key = format!("protocol:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self.tx.send(Command::LoadProtocolMeta {
-                plugin_id: pid,
-                base_url: base_url.to_string(),
-            });
-        }
-    }
-
-    pub(in crate::ui) fn ensure_custom_provider_presets_loaded(&self, plugin_id: &str) {
-        let pid = plugin_id.trim();
-        if pid.is_empty() || self.custom_provider_presets_plugin.as_deref() == Some(pid) {
-            return;
-        }
-        let key = format!("presets:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self
-                .tx
-                .send(Command::LoadCustomProviderPresets(pid.to_string()));
-        }
-    }
-}
-
-pub(super) const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
-const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
-const APPLIED_UPDATE_HINT_PREFIX: &str = "已更新到 v";
-
-/// Duration after which a one-time post-update TopBar notice (`已更新到 vX.Y.Z`) auto-dismisses.
-pub const APPLIED_NOTICE_AUTO_DISMISS: Duration = Duration::from_secs(8);
-/// Duration after which floating Shell toast notifications auto-dismiss.
-pub const TOAST_AUTO_DISMISS: Duration = Duration::from_secs(3);
-
-pub(super) fn is_applied_update_hint(hint: &str) -> bool {
-    hint.starts_with(APPLIED_UPDATE_HINT_PREFIX)
-}
-
-pub(super) fn dismiss_applied_ota_hint(ota_hint: &mut Option<String>) -> bool {
-    if ota_hint.as_deref().is_some_and(is_applied_update_hint) {
-        *ota_hint = None;
-        true
-    } else {
-        false
-    }
-}
-
-pub(super) fn recover_startup_connection_status(
-    status: &mut Status,
-    message: &mut Option<String>,
-    has_overview: bool,
-) {
-    if *status == Status::Idle || (*status == Status::Error && !has_overview) {
-        *message = None;
-    }
-    *status = Status::Ok;
-}
-
-pub(super) fn apply_ota_update(
-    ota_hint: &mut Option<String>,
-    live_message: &mut Option<String>,
-    live_ota: &mut Option<OtaSnapshot>,
-    ota: OtaSnapshot,
-) {
-    if let Some(hint) = &ota.topbar_hint {
-        *ota_hint = Some(hint.clone());
-    } else {
-        let preserve_applied_notice = ota_hint.as_deref().is_some_and(is_applied_update_hint);
-        if !preserve_applied_notice {
-            *ota_hint = None;
-        }
-    }
-
-    let clear_transient_message = match live_message.as_deref() {
-        Some(OTA_CHECKING_MESSAGE) => !matches!(ota.state, UpdateState::Checking),
-        Some(OTA_DOWNLOADING_MESSAGE) => !matches!(ota.state, UpdateState::Downloading { .. }),
-        _ => false,
-    };
-    if clear_transient_message {
-        *live_message = None;
-    }
-
-    *live_ota = Some(ota);
-}
-
 impl ShellView {
     /// Attach CPUI's [`cpui::Waker`] so every background session update wakes `App::update` with zero polling.
     pub fn attach_waker(&mut self, waker: cpui::Waker) {
@@ -420,6 +224,9 @@ impl ShellView {
             tx,
             active_workspace: WorkspaceTarget::Local,
             local_inference_url: "http://127.0.0.1:3625".into(),
+            local_connection: InstanceConnectionState::Connecting,
+            local_version: None,
+            remote_connection: InstanceConnectionState::Connecting,
             workspace_servers: vec![],
             remote_probe_testing: false,
             remote_probe_result: None,
@@ -615,7 +422,33 @@ impl ShellView {
                 live.active_workspace = active;
                 live.local_inference_url = local_inference_url;
                 live.workspace_servers = servers;
+                if let Some(remote_id) = live.active_workspace.remote_id()
+                    && let Some(srv) = live.workspace_servers.iter().find(|s| s.id == remote_id)
+                {
+                    match srv.online {
+                        Some(true) if !live.remote_connection.is_online() => {
+                            live.remote_connection = InstanceConnectionState::Running;
+                        }
+                        Some(false) => {
+                            live.remote_connection = InstanceConnectionState::Disconnected;
+                        }
+                        _ => {}
+                    }
+                }
                 if changed {
+                    live.overview = None;
+                    if !live.active_workspace.is_local() {
+                        live.remote_connection = live
+                            .active_remote_server()
+                            .and_then(|s| s.online)
+                            .map_or(InstanceConnectionState::Connecting, |online| {
+                                if online {
+                                    InstanceConnectionState::Running
+                                } else {
+                                    InstanceConnectionState::Disconnected
+                                }
+                            });
+                    }
                     live.selected_log_file = None;
                     live.log_tail_content.clear();
                     live.selected_trace_id = None;
@@ -645,6 +478,26 @@ impl ShellView {
                 }
                 self.rebuild_nav();
             }
+            Update::LocalServiceState { state, version } => {
+                live.local_connection = state;
+                if let Some(ver) = version {
+                    live.local_version = Some(ver);
+                }
+            }
+            Update::ActiveConnectionLost => {
+                if live.active_workspace.is_local() {
+                    if live.local_connection != InstanceConnectionState::Stopped {
+                        live.local_connection = InstanceConnectionState::Disconnected;
+                    }
+                } else {
+                    live.remote_connection = InstanceConnectionState::Disconnected;
+                    if let Some(id) = live.active_workspace.remote_id().map(str::to_string)
+                        && let Some(srv) = live.workspace_servers.iter_mut().find(|s| s.id == id)
+                    {
+                        srv.online = Some(false);
+                    }
+                }
+            }
             Update::RemoteProbeTesting(testing) => live.remote_probe_testing = testing,
             Update::RemoteProbeResult(res) => live.remote_probe_result = Some(res),
             Update::RemoteConnectBusy(busy) => live.remote_connect_busy = busy,
@@ -662,6 +515,14 @@ impl ShellView {
                 live.agents = agents;
                 live.reflected_tools = reflected_tools;
                 live.snapshot_loaded = true;
+                let next_conn = InstanceConnectionState::from_safe_mode(
+                    live.overview.as_ref().is_some_and(|o| o.status.safe_mode),
+                );
+                if live.active_workspace.is_local() {
+                    live.local_connection = next_conn;
+                } else {
+                    live.remote_connection = next_conn;
+                }
                 recover_startup_connection_status(
                     &mut live.status,
                     &mut live.message,
@@ -670,6 +531,19 @@ impl ShellView {
                 self.rebuild_nav();
             }
             Update::Overview(ov) => {
+                let conn = InstanceConnectionState::from_safe_mode(ov.status.safe_mode);
+                if live.active_workspace.is_local() {
+                    live.local_connection = conn;
+                    live.local_version = Some(ov.status.version.clone());
+                } else {
+                    live.remote_connection = conn;
+                    if let Some(id) = live.active_workspace.remote_id().map(str::to_string)
+                        && let Some(srv) = live.workspace_servers.iter_mut().find(|s| s.id == id)
+                    {
+                        srv.online = Some(true);
+                        srv.version = Some(ov.status.version.clone());
+                    }
+                }
                 live.mcp_enabled = ov.status.mcp_enabled;
                 live.skills_enabled = ov.status.skills_enabled;
                 live.web_search_policy.mode = ov.status.web_search_mode;
@@ -981,12 +855,28 @@ impl ShellView {
                 live.sse_connected = connected;
                 if !connected {
                     live.usage.clear_inflight();
-                } else if live.status != Status::Ok {
-                    recover_startup_connection_status(
-                        &mut live.status,
-                        &mut live.message,
-                        live.overview.is_some(),
+                } else {
+                    let next_conn = InstanceConnectionState::from_safe_mode(
+                        live.overview.as_ref().is_some_and(|o| o.status.safe_mode),
                     );
+                    if live.active_workspace.is_local() {
+                        live.local_connection = next_conn;
+                    } else {
+                        live.remote_connection = next_conn;
+                        if let Some(id) = live.active_workspace.remote_id().map(str::to_string)
+                            && let Some(srv) =
+                                live.workspace_servers.iter_mut().find(|s| s.id == id)
+                        {
+                            srv.online = Some(true);
+                        }
+                    }
+                    if live.status != Status::Ok {
+                        recover_startup_connection_status(
+                            &mut live.status,
+                            &mut live.message,
+                            live.overview.is_some(),
+                        );
+                    }
                 }
             }
             Update::ProviderPluginInstalled { plugin_id } => {

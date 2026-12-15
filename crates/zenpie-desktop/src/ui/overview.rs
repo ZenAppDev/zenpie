@@ -107,7 +107,13 @@ impl ShellView {
         let mcp_enabled = self.is_mcp_enabled();
         let gateway_copied = self.gateway_copied;
         let (endpoint_url, gw_status) = self.gateway_endpoint_and_status();
-        let gw_online = !matches!(gw_status, Status::Error);
+        let active_conn = self
+            .live
+            .as_ref()
+            .map_or(crate::session::InstanceConnectionState::Running, |l| {
+                l.active_connection()
+            });
+        let gw_online = active_conn.is_online();
 
         // Escape dismisses the right-side trace detail drawer when no modal overlay is open.
         let has_selected = self
@@ -127,12 +133,7 @@ impl ShellView {
         let now_ms = zenpie_x::now_unix_ms();
         let today = summarize_today_traces(&live.traces, now_ms);
 
-        let service_status_label = match &live.overview {
-            Some(ov) if ov.status.safe_mode => "运行受限",
-            Some(_) => "运行中",
-            None if live.status == Status::Error => "未连接",
-            None => "连接中",
-        };
+        let service_status_label = active_conn.label();
 
         let visible_traces: Vec<&TraceRow> = live
             .traces

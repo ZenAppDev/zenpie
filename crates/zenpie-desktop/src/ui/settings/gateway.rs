@@ -8,7 +8,6 @@ use cpui_icons::IconName;
 use super::gateway_quickstart::GatewayQuickStartState;
 use super::sheets_keys::{KeysZonesRenderCtx, KeysZonesSheetsState, render_keys_zones_sheets};
 use super::{network_zone_text, normalize_http_url};
-use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
@@ -125,7 +124,7 @@ impl ShellView {
             agents,
             instance_meta,
             safe_mode,
-            status,
+            active_conn,
             keys_rules_count,
             pipeline_count,
         ) = {
@@ -161,18 +160,14 @@ impl ShellView {
                 live.agents.clone(),
                 meta,
                 sm,
-                live.status,
+                live.active_connection(),
                 live.api_keys.len() + live.zone_profiles.len(),
                 live.pipeline.middlewares.len() + live.pipeline.observers.len(),
             )
         };
 
-        let status_label = match status {
-            Status::Ok => "运行中",
-            Status::Warn => "运行受限",
-            Status::Error => "未连接",
-            Status::Idle => "连接中",
-        };
+        let status = active_conn.status();
+        let status_label = active_conn.label();
 
         let mut restart_clicked = false;
         let mut stop_clicked = false;

@@ -24,7 +24,7 @@ use crate::plugins::{
     PluginSessionTap, RemoteCatalogSnapshot,
 };
 use crate::prefs::DesktopPrefs;
-use crate::session::{Command, Update, WorkspaceTarget};
+use crate::session::{Command, InstanceConnectionState, Update, WorkspaceTarget};
 use crate::shell::{CapabilityPlugin, PluginCategory, PluginSection};
 use crate::ui::ShellView;
 use crate::ui::state::{ApprovalModalState, LiveMatrix};
@@ -48,6 +48,9 @@ impl ShellView {
             tx: cmd_tx,
             active_workspace: WorkspaceTarget::Local,
             local_inference_url: "http://127.0.0.1:3625".into(),
+            local_connection: InstanceConnectionState::Running,
+            local_version: Some(env!("CARGO_PKG_VERSION").into()),
+            remote_connection: InstanceConnectionState::Running,
             workspace_servers: Vec::new(),
             remote_probe_testing: false,
             remote_probe_result: None,

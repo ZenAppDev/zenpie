@@ -52,6 +52,55 @@ use crate::ui::protocol::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::updater::UpdatePreferences;
 use crate::win_install::InstallInfo;
 
+/// 网关实例连接健康态（严格独立于瞬态操作反馈 `live.status` / `live.message`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum InstanceConnectionState {
+    /// 正在启动或建立管理连接。
+    #[default]
+    Connecting,
+    /// 实例在线且正常提供服务。
+    Running,
+    /// 实例在线但处于安全受限模式（`safe_mode == true`）。
+    SafeMode,
+    /// 用户已主动停止本机服务。
+    Stopped,
+    /// 实例启动失败或实时连接中断。
+    Disconnected,
+}
+
+impl InstanceConnectionState {
+    pub(crate) fn status(self) -> crate::pages::Status {
+        match self {
+            Self::Running => crate::pages::Status::Ok,
+            Self::SafeMode => crate::pages::Status::Warn,
+            Self::Connecting | Self::Stopped => crate::pages::Status::Idle,
+            Self::Disconnected => crate::pages::Status::Error,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Running => "运行中",
+            Self::SafeMode => "运行受限",
+            Self::Connecting => "连接中",
+            Self::Stopped => "已停止",
+            Self::Disconnected => "未连接",
+        }
+    }
+
+    pub(crate) fn is_online(self) -> bool {
+        matches!(self, Self::Running | Self::SafeMode)
+    }
+
+    pub(crate) fn from_safe_mode(safe_mode: bool) -> Self {
+        if safe_mode {
+            Self::SafeMode
+        } else {
+            Self::Running
+        }
+    }
+}
+
 /// 桌面端当前操控的工作区目标：本机服务 vs 单台受管远程服务器。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum WorkspaceTarget {
@@ -471,6 +520,11 @@ pub(crate) enum Update {
         local_inference_url: String,
         servers: Vec<WorkspaceServerSummary>,
     },
+    LocalServiceState {
+        state: InstanceConnectionState,
+        version: Option<String>,
+    },
+    ActiveConnectionLost,
     RemoteProbeTesting(bool),
     RemoteProbeResult(Result<RemoteProbeReport, String>),
     RemoteConnectBusy(bool),

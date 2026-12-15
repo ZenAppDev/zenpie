@@ -35,7 +35,7 @@ use super::views::{
     push_remote_global_rules, push_runtime_views, push_traces, remote_agent_rows,
     session_autostart_config, snapshot, spawn_external_skills_scan,
 };
-use super::{Command, Update, WorkspaceTarget};
+use super::{Command, InstanceConnectionState, Update, WorkspaceTarget};
 use crate::autostart;
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, FederationError};
@@ -70,7 +70,6 @@ pub(super) fn should_run_periodic_ota_check(
             UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)
         )
 }
-
 /// 后端 SSE 事件到本地视图刷新动作的纯分类映射。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SseAction {
@@ -172,6 +171,10 @@ pub(super) async fn wait_startup_retry_backoff_with_opener(
                 None | Some(Command::CloseForTray) => return StartupBackoffOutcome::Exit,
                 Some(Command::RestartDaemon) => {
                     let _ = tx.send(Update::Notice("正在重试启动本地服务…".into()));
+                    let _ = tx.send(Update::LocalServiceState {
+                        state: InstanceConnectionState::Connecting,
+                        version: None,
+                    });
                     return StartupBackoffOutcome::RetryNow;
                 }
                 Some(Command::SetAutostart(enabled)) => {
@@ -257,6 +260,9 @@ pub(super) struct WorkspaceRuntime {
     pub(super) ctl: Option<DaemonCtl>,
     pub(super) local_admin: AdminClient,
     pub(super) local_inference_url: String,
+    pub(super) local_daemon_stopped: bool,
+    pub(super) local_connection: InstanceConnectionState,
+    pub(super) local_version: Option<String>,
     pub(super) local_peers: Vec<PeerInfo>,
     pub(super) host: Arc<LocalHost>,
     pub(super) active_workspace: WorkspaceTarget,
@@ -337,7 +343,26 @@ impl WorkspaceRuntime {
         })
     }
 
+    pub(super) async fn refresh_local_health(&mut self) {
+        if self.local_daemon_stopped {
+            self.local_connection = InstanceConnectionState::Stopped;
+            return;
+        }
+        match tokio::time::timeout(Duration::from_secs(2), self.local_admin.status()).await {
+            Ok(Ok(st)) => {
+                self.local_connection = InstanceConnectionState::from_safe_mode(st.safe_mode);
+                self.local_version = Some(st.version);
+            }
+            _ => {
+                self.local_connection = InstanceConnectionState::Disconnected;
+            }
+        }
+    }
+
     pub(super) async fn refresh_local_peers(&mut self) {
+        if self.local_daemon_stopped {
+            return;
+        }
         if let Ok(peers) = self.local_admin.peers().await {
             self.local_peers = peers;
         }
@@ -346,6 +371,10 @@ impl WorkspaceRuntime {
     pub(super) fn emit_workspace_state(&self, tx: &UnboundedSender<Update>) {
         let servers =
             build_workspace_summaries(&self.managed_nodes, &self.local_peers, &self.remote_health);
+        let _ = tx.send(Update::LocalServiceState {
+            state: self.local_connection,
+            version: self.local_version.clone(),
+        });
         let _ = tx.send(Update::WorkspaceState {
             active: self.active_workspace.clone(),
             local_inference_url: self.local_inference_url.clone(),
@@ -385,6 +414,7 @@ impl WorkspaceRuntime {
                 self.sse_reconnect_at = None;
                 let _ = tx.send(Update::SseConnected(false));
                 self.persist_workspace_scope();
+                self.refresh_local_health().await;
                 self.refresh_local_peers().await;
                 self.emit_workspace_state(tx);
 
@@ -567,6 +597,10 @@ pub(super) async fn run(
                     }
                 }
                 let delay = Duration::from_secs(startup_retry_delay_secs(start_attempt));
+                let _ = tx.send(Update::LocalServiceState {
+                    state: InstanceConnectionState::Disconnected,
+                    version: None,
+                });
                 if tx
                     .send(Update::Error(format!(
                         "本地服务暂未就绪，正在自动重试：{e}"
@@ -626,6 +660,13 @@ pub(super) async fn run(
     );
 
     let managed_nodes = load_managed_nodes(data_dir.clone()).await;
+    let initial_local_status = local_admin.status().await.ok();
+    let initial_local_connection = initial_local_status
+        .as_ref()
+        .map_or(InstanceConnectionState::Running, |s| {
+            InstanceConnectionState::from_safe_mode(s.safe_mode)
+        });
+    let initial_local_version = initial_local_status.map(|s| s.version);
     let local_peers = local_admin.peers().await.unwrap_or_default();
 
     let mut updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
@@ -651,6 +692,9 @@ pub(super) async fn run(
         ctl: Some(ctl),
         local_admin: local_admin.clone(),
         local_inference_url: local_inference_url.clone(),
+        local_daemon_stopped: false,
+        local_connection: initial_local_connection,
+        local_version: initial_local_version,
         local_peers,
         host: Arc::clone(&host),
         active_workspace: WorkspaceTarget::Local,
@@ -784,7 +828,9 @@ pub(super) async fn run(
     let mut active_inflight_ids: BTreeSet<String> = BTreeSet::new();
 
     loop {
-        if rt.stream.is_none()
+        let local_intentionally_stopped = rt.active_workspace.is_local() && rt.local_daemon_stopped;
+        if !local_intentionally_stopped
+            && rt.stream.is_none()
             && rt
                 .sse_reconnect_at
                 .is_none_or(|at| tokio::time::Instant::now() >= at)
@@ -793,6 +839,13 @@ pub(super) async fn run(
                 Ok(Ok(s)) => {
                     rt.stream = Some(s);
                     rt.sse_reconnect_at = None;
+                    if rt.active_workspace.is_local() && !rt.local_connection.is_online() {
+                        rt.refresh_local_health().await;
+                        let _ = tx.send(Update::LocalServiceState {
+                            state: rt.local_connection,
+                            version: rt.local_version.clone(),
+                        });
+                    }
                     let _ = tx.send(Update::SseConnected(true));
                     // Hydrate active_inflight_ids immediately on cold-start & SSE reconnect
                     // (and evict any flights that finished or were cancelled while disconnected).
@@ -804,7 +857,15 @@ pub(super) async fn run(
                     .await;
                 }
                 Ok(Err(e)) => {
+                    if rt.active_workspace.is_local() {
+                        rt.local_connection = InstanceConnectionState::Disconnected;
+                    } else if let Some(id) = rt.active_workspace.remote_id()
+                        && let Some(h) = rt.remote_health.get_mut(id)
+                    {
+                        h.online = false;
+                    }
                     let _ = tx.send(Update::SseConnected(false));
+                    let _ = tx.send(Update::ActiveConnectionLost);
                     if tx.send(Update::Error(e.to_string())).is_err() {
                         break;
                     }
@@ -812,7 +873,15 @@ pub(super) async fn run(
                         Some(tokio::time::Instant::now() + Duration::from_secs(2));
                 }
                 Err(_) => {
+                    if rt.active_workspace.is_local() {
+                        rt.local_connection = InstanceConnectionState::Disconnected;
+                    } else if let Some(id) = rt.active_workspace.remote_id()
+                        && let Some(h) = rt.remote_health.get_mut(id)
+                    {
+                        h.online = false;
+                    }
                     let _ = tx.send(Update::SseConnected(false));
+                    let _ = tx.send(Update::ActiveConnectionLost);
                     if tx
                         .send(Update::Error("连接实时事件流超时，正在自动重试…".into()))
                         .is_err()
@@ -965,6 +1034,22 @@ pub(super) async fn run(
                     active_inflight_ids.clear();
                     rt.sse_reconnect_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
                     let _ = tx.send(Update::SseConnected(false));
+                    if !(rt.active_workspace.is_local() && rt.local_daemon_stopped)
+                        && !matches!(
+                            tokio::time::timeout(Duration::from_millis(800), rt.admin.status())
+                                .await,
+                            Ok(Ok(_))
+                        )
+                    {
+                        if rt.active_workspace.is_local() {
+                            rt.local_connection = InstanceConnectionState::Disconnected;
+                        } else if let Some(id) = rt.active_workspace.remote_id()
+                            && let Some(h) = rt.remote_health.get_mut(id)
+                        {
+                            h.online = false;
+                        }
+                        let _ = tx.send(Update::ActiveConnectionLost);
+                    }
                 }
             }
         }

@@ -20,7 +20,7 @@ use super::views::{
     push_runtime_views, remote_agent_rows, rules_snapshot_from_dto, snapshot,
 };
 use super::worker::{OtaBgEvent, WorkspaceRuntime};
-use super::{Command, IssuedKeyBanner, Update};
+use super::{Command, InstanceConnectionState, IssuedKeyBanner, Update};
 use crate::autostart::{self, EnableOutcome};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::matrix::Matrix;
@@ -262,6 +262,11 @@ pub(super) async fn dispatch_ops_command(
                 ));
                 return CommandFlow::Continue;
             }
+            rt.local_connection = InstanceConnectionState::Connecting;
+            let _ = tx.send(Update::LocalServiceState {
+                state: InstanceConnectionState::Connecting,
+                version: rt.local_version.clone(),
+            });
             let _ = tx.send(Update::Notice("正在重启本地服务…".into()));
             if let Some(c) = rt.ctl.take() {
                 let _ = c.stop().await;
@@ -271,6 +276,7 @@ pub(super) async fn dispatch_ops_command(
             }
             match DaemonCtl::start(&DaemonOptions::new(rt.daemon_path.clone())).await {
                 Ok(new_ctl) => {
+                    rt.local_daemon_stopped = false;
                     rt.local_inference_url = new_ctl.inference_url().to_string();
                     rt.local_admin = new_ctl.admin().clone();
                     rt.inference_url = rt.local_inference_url.clone();
@@ -286,6 +292,7 @@ pub(super) async fn dispatch_ops_command(
                     rt.stream = None;
                     rt.sse_reconnect_at = None;
                     let _ = tx.send(Update::SseConnected(false));
+                    rt.refresh_local_health().await;
                     rt.refresh_local_peers().await;
                     rt.emit_workspace_state(tx);
                     if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
@@ -296,10 +303,16 @@ pub(super) async fn dispatch_ops_command(
                     let _ = tx.send(Update::Notice("本地服务已重启".into()));
                 }
                 Err(e) => {
+                    rt.local_daemon_stopped = false;
+                    rt.local_connection = InstanceConnectionState::Disconnected;
                     rt.stream = None;
                     rt.sse_reconnect_at =
                         Some(tokio::time::Instant::now() + Duration::from_secs(2));
                     let _ = tx.send(Update::SseConnected(false));
+                    let _ = tx.send(Update::LocalServiceState {
+                        state: InstanceConnectionState::Disconnected,
+                        version: rt.local_version.clone(),
+                    });
                     let _ = tx.send(Update::Error(format!("重启本地服务失败：{e}")));
                 }
             }
@@ -322,10 +335,15 @@ pub(super) async fn dispatch_ops_command(
             };
             match res {
                 Ok(()) => {
+                    rt.local_daemon_stopped = true;
+                    rt.local_connection = InstanceConnectionState::Stopped;
                     rt.stream = None;
-                    rt.sse_reconnect_at =
-                        Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                    rt.sse_reconnect_at = None;
                     let _ = tx.send(Update::SseConnected(false));
+                    let _ = tx.send(Update::LocalServiceState {
+                        state: InstanceConnectionState::Stopped,
+                        version: rt.local_version.clone(),
+                    });
                     let _ = tx.send(Update::Notice("本地服务已停止".into()));
                 }
                 Err(e) => {

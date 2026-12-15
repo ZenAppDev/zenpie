@@ -649,6 +649,13 @@ async fn startup_retry_backoff_caps_delay_and_responds_to_restart_and_close() {
         upd_rx.try_recv(),
         Ok(Update::Notice(msg)) if msg.contains("重试启动")
     ));
+    assert!(matches!(
+        upd_rx.try_recv(),
+        Ok(Update::LocalServiceState {
+            state: crate::session::InstanceConnectionState::Connecting,
+            version: None,
+        })
+    ));
 
     cmd_tx.send(Command::CloseForTray).expect("send close");
     let outcome = wait_startup_retry_backoff(

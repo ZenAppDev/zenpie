@@ -18,6 +18,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 /// 单条消息上限：1 MiB。
 pub const MAX_MESSAGE: usize = 1 << 20;
 
+/// `v0.0.6` 及更早版本本地服务使用的历史 IPC 端点名（供升级排空兼容探测）。
+pub const LEGACY_RUNTIME_ENDPOINT_NAME: &str = "zenpied";
+
 /// Windows 命名管道返回 `ERROR_PIPE_BUSY (231)` 时的默认连接等待上限，防止对未服务/卡死管道无限自旋。
 pub const DEFAULT_PIPE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -34,6 +37,21 @@ impl Endpoint {
     /// 某个运行期目录对应的默认 `zenpie` 端点（每个实例一个）。
     pub fn for_runtime(runtime: &Path) -> Self {
         Self::for_named(runtime, "zenpie")
+    }
+
+    /// 某个运行期目录下 `v0.0.6` 及更早版本使用的历史 `zenpied` 端点（仅用于旧进程探测与升级排空）。
+    pub fn for_legacy_runtime(runtime: &Path) -> Self {
+        Self::for_named(runtime, LEGACY_RUNTIME_ENDPOINT_NAME)
+    }
+
+    /// Unix 上若端点套接字文件存在但已无存活监听进程，顺手清理残留文件；Windows 命名管道无需操作。
+    pub async fn cleanup_stale_socket(&self) {
+        #[cfg(unix)]
+        {
+            if self.path.exists() && tokio::net::UnixStream::connect(&self.path).await.is_err() {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
     }
 
     /// 某个运行期目录下指定名称的命名端点（例如桌面端使用 `"zenpie-desktop"`）。
