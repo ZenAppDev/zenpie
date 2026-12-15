@@ -11,7 +11,10 @@ use super::snapshot::{
     open_local_host_refreshed,
 };
 use super::worker::{SyncCommand, SyncWorker};
-use super::{TraySnapshot, TrayStore};
+use super::{
+    TRAY_CONTEXT_PRESETS, TraySnapshot, TrayStore, format_tray_context_cap,
+    matches_context_cap_preset,
+};
 
 fn sample_agent_manifest(id: &str, name: &str, module: &str, binary: &str) -> String {
     format!(
@@ -250,4 +253,44 @@ async fn traffic_and_inflight_agents_surface_in_tray_even_without_plugin_or_host
     assert_eq!(snap.agents[0].agent_id, "tray-traffic-alpha");
     assert_eq!(snap.agents[0].active_model, "deepseek-v4.1-flash");
     assert_eq!(snap.agents[0].mode_label, "已接入流量");
+}
+
+#[test]
+fn tray_context_cap_formatting_and_presets_match_desktop_ui() {
+    for &(tokens, expected) in &[
+        (128_000, "128K"),
+        (131_072, "128K"),
+        (200_000, "200K"),
+        (256_000, "256K"),
+        (262_144, "256K"),
+        (512_000, "512K"),
+        (524_288, "512K"),
+        (1_000_000, "1M"),
+        (1_048_576, "1M"),
+    ] {
+        assert_eq!(format_tray_context_cap(tokens), expected);
+    }
+    assert_eq!(
+        TRAY_CONTEXT_PRESETS,
+        &[
+            ("128K", 128_000),
+            ("200K", 200_000),
+            ("256K", 256_000),
+            ("512K", 512_000),
+            ("1M", 1_000_000),
+        ]
+    );
+    // Both canonical decimal and legacy binary values highlight their matching decimal preset.
+    for (legacy, canonical) in [
+        (131_072, 128_000),
+        (262_144, 256_000),
+        (524_288, 512_000),
+        (1_048_576, 1_000_000),
+    ] {
+        assert!(matches_context_cap_preset(Some(canonical), Some(canonical)));
+        assert!(matches_context_cap_preset(Some(legacy), Some(canonical)));
+        assert!(matches_context_cap_preset(Some(canonical), Some(legacy)));
+    }
+    assert!(matches_context_cap_preset(None, None));
+    assert!(!matches_context_cap_preset(Some(512_000), Some(256_000)));
 }

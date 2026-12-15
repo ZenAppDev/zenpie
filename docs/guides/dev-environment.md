@@ -92,7 +92,7 @@ cargo test --locked -p zenpie-e2e
 | --- | --- |
 | 离线检查插件目录，执行加载器 Stage 0–2 | `cargo run --locked -p zenpie --no-default-features -- plugins list --plugins-dir path/to/plugins` |
 | 离线预览插件的声明式页面 | `cargo run --locked -p zenpie-preview -- path/to/plugin` |
-| 管理远程服务器配对码、管理密钥与 AI 调用密钥 | `cargo run --locked -p zenpie --no-default-features -- key list`（支持 `add` / `pair` / `remove`） |
+| 管理远程服务器配对码、管理密钥与 AI 调用密钥 | `cargo run --locked -p zenpie --no-default-features -- key list`（支持 `add` / `pair` / `remove` / `rotate`） |
 | 查看安全模式和插件异常停用状态 | `cargo run --locked -p zenpie --no-default-features -- safe-mode --state-dir path/to/state status` |
 | 检查依赖边界及许可证 | `cargo test --locked -p zenpie-deps-guard` 和 `cargo deny check bans licenses sources`（需安装 `cargo-deny`） |
 | 运行 Wasm 代理性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench wasm_proxy_perf -- --quick` |

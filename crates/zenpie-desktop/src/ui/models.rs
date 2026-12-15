@@ -732,9 +732,20 @@ mod tests {
             derive_std_instance_id("", "", "https://api.deepseek.com/v1"),
             "deepseek"
         );
+        assert_eq!(parse_context_tokens_input("128K"), Ok(Some(128_000)));
         assert_eq!(parse_context_tokens_input("200K"), Ok(Some(200_000)));
+        assert_eq!(parse_context_tokens_input("256K"), Ok(Some(256_000)));
+        assert_eq!(parse_context_tokens_input("512K"), Ok(Some(512_000)));
         assert_eq!(parse_context_tokens_input("1M"), Ok(Some(1_000_000)));
         assert_eq!(parse_context_tokens_input("不限制"), Ok(None));
+        assert!(super::route_catalog::matches_context_preset(
+            Some(524_288),
+            Some(512_000)
+        ));
+        assert!(super::route_catalog::matches_context_preset(
+            Some(512_000),
+            Some(512_000)
+        ));
 
         let m_reason = ProviderModelItem {
             id: "reasoning-model".into(),

@@ -558,7 +558,13 @@ mod tests {
         assert_eq!(extras.len(), 1);
         assert_eq!(extras[0].pool, "zenmux-management");
         assert_eq!(extras[0].purpose.as_deref(), Some("quota"));
+        assert_eq!(format_context_tokens(128_000), "128K");
         assert_eq!(format_context_tokens(131_072), "128K");
+        assert_eq!(format_context_tokens(256_000), "256K");
+        assert_eq!(format_context_tokens(262_144), "256K");
+        assert_eq!(format_context_tokens(512_000), "512K");
+        assert_eq!(format_context_tokens(524_288), "512K");
+        assert_eq!(format_context_tokens(1_000_000), "1M");
         assert_eq!(format_context_tokens(1_048_576), "1M");
         assert_eq!(format_protocol_name("anthropic"), "Anthropic Messages");
         let all: Vec<String> = (1..=10).map(|i| format!("m-{i}")).collect();

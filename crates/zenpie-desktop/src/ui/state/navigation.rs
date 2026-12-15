@@ -132,7 +132,7 @@ impl ShellView {
                 live.models_tab = 1;
                 let _ = live.tx.send(Command::EnsureProviderModelsFresh);
             }
-            PageId::Agents => {
+            PageId::Agents | PageId::AgentDefaults => {
                 let _ = live.tx.send(Command::EnsureProviderModelsFresh);
             }
             PageId::Plugins if live.remote_catalog.is_none() && !live.catalog_syncing => {

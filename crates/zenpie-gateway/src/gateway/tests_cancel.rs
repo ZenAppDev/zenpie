@@ -402,3 +402,173 @@ async fn live_tcp_esc_mid_stream_and_keepalive_headers_clear_inflight_499() {
     gw.shutdown();
     gw.wait().await;
 }
+
+async fn wait_for_terminal_phase_sse(
+    events_rx: &mut broadcast::Receiver<Event>,
+    label: &str,
+) -> Value {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match events_rx.recv().await {
+                Ok(ev)
+                    if ev.event == "request.phase"
+                        && matches!(
+                            ev.data.get("phase").and_then(Value::as_str),
+                            Some("completed" | "cancelled" | "failed")
+                        ) =>
+                {
+                    return ev.data;
+                }
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => panic!("{label}: events channel closed unexpectedly: {e}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{label}: timed out waiting for terminal SSE request.phase"))
+}
+
+async fn wait_for_observer_terminal(
+    obs_rx: &mut mpsc::UnboundedReceiver<Value>,
+    label: &str,
+) -> Value {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(ev) = obs_rx.recv().await {
+            if matches!(
+                ev.get("event-type").and_then(Value::as_str),
+                Some("request.completed" | "request.failed")
+            ) {
+                return ev;
+            }
+        }
+        panic!("{label}: observer channel closed before terminal event");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{label}: timed out waiting for observer terminal event"))
+}
+
+#[tokio::test]
+async fn live_tcp_client_close_after_model_finish_completes_200_instead_of_499() {
+    let send_done_mode = Arc::new(AtomicBool::new(true));
+    let upstream_dropped = Arc::new(AtomicBool::new(false));
+    let mode_srv = Arc::clone(&send_done_mode);
+    let dropped_srv = Arc::clone(&upstream_dropped);
+
+    // Upstream sends the complete SSE answer (with finish_reason + usage + optional [DONE])
+    // and then stalls before sending HTTP chunked EOF, simulating remote server / proxy tail lag
+    // while SDK clients (openai-node / pi / Claude Code) immediately close the TCP socket on [DONE]
+    // or finish_reason.
+    let peer_app = catalog_router("finish-then-lag-eof").route(
+        "/v1/chat/completions",
+        post(move || {
+            let include_done = mode_srv.load(Ordering::SeqCst);
+            let dropped = Arc::clone(&dropped_srv);
+            async move {
+                let mut chunks: Vec<&'static str> = vec![
+                    "data: {\"model\":\"gpt-5\",\"choices\":[{\"delta\":{\"content\":\"All set!\"}}]}\n\n",
+                    if include_done {
+                        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":88}}\n\n"
+                    } else {
+                        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":52}}\n\n"
+                    },
+                ];
+                if include_done {
+                    chunks.push("data: [DONE]\n\n");
+                }
+                let body = AxumBody::from_stream(futures_util::stream::unfold(
+                    (chunks.into_iter(), DropFlag(dropped)),
+                    |(mut iter, flag)| async move {
+                        if let Some(chunk) = iter.next() {
+                            Some((Ok::<_, std::io::Error>(chunk), (iter, flag)))
+                        } else {
+                            std::future::pending::<()>().await;
+                            let _ = flag;
+                            None
+                        }
+                    },
+                ));
+                let mut resp = Response::new(body);
+                resp.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/event-stream"),
+                );
+                resp
+            }
+        }),
+    );
+
+    let (_tmp, gw, peer_handle, api_secret) =
+        setup_gateway_with_peer(peer_app, "finish-then-lag-eof").await;
+    let mut events_rx = gw.shared.events.subscribe();
+    let mut obs_rx = gw
+        .shared
+        .pipeline
+        .install_test_observer_sink(&["request.failed", "request.completed"]);
+
+    let cases = [
+        (true, "keep-alive", "[DONE]", "stop", 88u64),
+        (true, "close", "[DONE]", "stop", 88u64),
+        (false, "keep-alive", "\"tool_calls\"", "tool_calls", 52u64),
+    ];
+
+    for (include_done, conn_header, needle, expected_stop, expected_out_tokens) in cases {
+        send_done_mode.store(include_done, Ordering::SeqCst);
+        upstream_dropped.store(false, Ordering::SeqCst);
+
+        let mut stream = send_raw_chat_request(
+            gw.inference_addr,
+            &api_secret,
+            "peer-slow/finish-then-lag-eof",
+            conn_header,
+        )
+        .await;
+
+        let mut acc = Vec::new();
+        let mut buf = [0u8; 1024];
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !String::from_utf8_lossy(&acc).contains(needle) {
+                let n = stream.read(&mut buf).await.expect("read sse chunk");
+                assert!(n > 0, "unexpected EOF before receiving {needle}");
+                acc.extend_from_slice(&buf[..n]);
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {needle} ({conn_header})"));
+
+        // Client SDK immediately closes TCP socket right after reading terminal SSE frame.
+        drop(stream);
+
+        let label = format!("completed-then-close(done={include_done}, {conn_header})");
+        wait_for_inflight_zero(&gw.shared, &label).await;
+
+        let sse = wait_for_terminal_phase_sse(&mut events_rx, &label).await;
+        assert_eq!(sse["phase"], "completed", "{label}: {sse}");
+        assert_eq!(sse["status"], 200, "{label}: {sse}");
+
+        let obs = wait_for_observer_terminal(&mut obs_rx, &label).await;
+        assert_eq!(obs["event-type"], "request.completed", "{label}: {obs}");
+        assert_eq!(obs["payload"]["status"], 200, "{label}: {obs}");
+        assert_eq!(
+            obs["payload"]["stop_reason"], expected_stop,
+            "{label}: {obs}"
+        );
+        assert_eq!(
+            obs["payload"]["usage"]["output_tokens"], expected_out_tokens,
+            "{label}: {obs}"
+        );
+        assert!(obs["payload"]["error_summary"].is_null(), "{label}: {obs}");
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !upstream_dropped.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{label}: upstream connection leaked after client close"));
+    }
+
+    peer_handle.abort();
+    gw.shutdown();
+    gw.wait().await;
+}

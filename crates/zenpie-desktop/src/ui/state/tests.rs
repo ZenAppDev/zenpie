@@ -382,6 +382,7 @@ fn with_preview_live_renders_all_live_pages_offscreen() {
         (PageId::Overview, false),
         (PageId::Agents, false),
         (PageId::Agents, true),
+        (PageId::AgentDefaults, false),
         (PageId::GlobalRules, false),
         (PageId::Mcp, false),
         (PageId::Skills, false),
@@ -690,6 +691,7 @@ fn opening_models_agents_or_provider_tools_views_triggers_swr_models_fresh() {
         PageId::Providers,
         PageId::Routing,
         PageId::Agents,
+        PageId::AgentDefaults,
         PageId::Capability("catalog-tools".into()),
     ] {
         shell.navigate_to(page.clone());
@@ -953,6 +955,8 @@ fn instance_connection_state_stays_consistent_and_isolated_from_action_errors() 
             mcp_enabled: true,
             skills_enabled: true,
             web_search_mode: zenpie_api::WebSearchMode::Off,
+            active_requests: 0,
+            idle_secs: 0,
         },
         agent_count: 0,
         pool_count: 0,

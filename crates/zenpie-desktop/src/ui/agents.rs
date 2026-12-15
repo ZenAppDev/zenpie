@@ -1,6 +1,8 @@
-//! Live AI Tools page (`AI 工具`): 2-pane Master-Detail tool selector & tabbed tool detail
-//! workspace, global context/search/policy sections, and unified 520px in-page floating drawers
-//! for preview/rollback and model selection.
+//! Live AI Tools 2-subpage workspace (`AI 工具` -> `工具配置` + `默认策略`):
+//! - `PageId::Agents` (`工具配置`): Full-height 2-pane Master-Detail tool selector & tabbed
+//!   tool detail workspace with 520px floating preview/model drawers.
+//! - `PageId::AgentDefaults` (`默认策略`): Dedicated global policy form (global context cap,
+//!   default web search mode, batch default integration policy) with zero cross-page duplication.
 
 mod actions;
 mod detail;
@@ -24,18 +26,19 @@ use zenpie_api::{ModelPolicyDto, WebSearchMode};
 
 use actions::{agent_sync_fingerprint, resolve_agent_has_pending_changes};
 use detail::{AgentDetailTab, AgentDetailViewFlags, render_agent_detail_card};
-use model_picker::{ModelPickerEntry, build_model_picker_entries_for_router};
+use model_picker::{ModelPickerEntry, build_model_picker_entries_for_router, resolve_model_entry};
 use sections::{
     render_agent_rail_item, render_agent_router_missing_banner,
     render_global_context_limit_section, render_global_strategy_strip,
-    render_web_search_mode_section,
+    render_web_search_mode_section, web_search_short_label,
 };
 use sheets::{AgentDefaultModelSheetState, clear_agent_sheet_states, render_agent_model_sheet};
 
 use super::ShellView;
 use super::components::{
-    c, empty_state_card, floating_page_drawer, label, page_header_bar,
-    page_header_bar_with_title_slot, scroll_column, tonal_section,
+    c, empty_state_card, floating_page_drawer, hairline_h, label, page_header_bar,
+    page_header_bar_with_title_slot, pointer_on_hover, scroll_column, segmented_control,
+    state_layer_hover, tonal_section, weight,
 };
 use super::models::resolve_router_engine_availability;
 use crate::agent_sync::{
@@ -46,22 +49,36 @@ use crate::plugins::PluginHost;
 use crate::session::LiveAgentRow;
 use crate::tokens::{sidebar_collapsed, size, type_scale};
 
-/// Unified context window presets shared with `ui/models.rs` for 1-click inline switching.
-pub(super) const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = &[
-    ("128K", 131_072),
-    ("200K", 200_000),
-    ("256K", 262_144),
-    ("512K", 524_288),
-    ("1M", 1_048_576),
-];
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(super) struct AgentsLayoutProbe {
+    pub(super) rail_rect: Option<cpui::Rect>,
+    pub(super) detail_card_rect: Option<cpui::Rect>,
+    pub(super) config_subcard_rect: Option<cpui::Rect>,
+    pub(super) context_row_rect: Option<cpui::Rect>,
+    pub(super) last_config_row_rect: Option<cpui::Rect>,
+    pub(super) defaults_ctx_card_rect: Option<cpui::Rect>,
+    pub(super) defaults_web_card_rect: Option<cpui::Rect>,
+    pub(super) defaults_policy_card_rect: Option<cpui::Rect>,
+    pub(super) collapsed_switcher_rect: Option<cpui::Rect>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static LAST_AGENTS_PROBE: std::cell::RefCell<AgentsLayoutProbe> =
+        std::cell::RefCell::new(AgentsLayoutProbe::default());
+}
+
+/// Unified decimal context window presets shared with tray popover & model policy controls.
+pub(super) const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = crate::tray::TRAY_CONTEXT_PRESETS;
 
 pub(super) const GLOBAL_CONTEXT_LIMIT_PRESETS: &[(&str, Option<u64>)] = &[
     ("不限制", None),
-    ("128K", Some(131_072)),
+    ("128K", Some(128_000)),
     ("200K", Some(200_000)),
-    ("256K", Some(262_144)),
-    ("512K", Some(524_288)),
-    ("1M", Some(1_048_576)),
+    ("256K", Some(256_000)),
+    ("512K", Some(512_000)),
+    ("1M", Some(1_000_000)),
 ];
 
 pub(super) const AGENT_WEB_SEARCH_MODES: [(WebSearchMode, &str, &str); 4] = [
@@ -84,7 +101,6 @@ struct AgentsUiState {
     selected_agent: Option<String>,
     search_query: String,
     detail_tab: AgentDetailTab,
-    context_resync_hint_agent: Option<String>,
     custom_mcp_agents: BTreeMap<String, bool>,
     custom_skills_agents: BTreeMap<String, bool>,
     pending_probed: BTreeMap<String, u64>,
@@ -108,6 +124,8 @@ fn with_agents_ui<R>(f: impl FnOnce(&mut AgentsUiState) -> R) -> R {
 /// Deferred UI action emitted inside `live_agents` closures and applied cleanly on `&mut ShellView`.
 enum AgentUiAction {
     Redetect,
+    GotoDefaults,
+    GotoTools,
     OpenPluginsMarketplace,
     OpenRouterMarketplace,
     OpenCorePlugins,
@@ -136,7 +154,6 @@ enum AgentUiAction {
         display_name: String,
         current_model_policy: ModelPolicyDto,
         cap: Option<u64>,
-        synced: bool,
     },
     SaveGlobalContextCap {
         current_model_policy: ModelPolicyDto,
@@ -196,7 +213,7 @@ pub(super) fn partition_installed_agent_rows(
     (detected, other)
 }
 
-/// Format token counts compactly (`524288 -> 512K`, `200000 -> 200K`, `1048576 -> 1M`).
+/// Format token counts compactly (`512000` / `524288 -> 512K`, `200000 -> 200K`, `1000000` / `1048576 -> 1M`).
 pub(super) use crate::ui::key_sheet::format_context_tokens;
 
 /// Format plugin-reported thinking effort token using canonical levels (`low`/`medium`/`high`/`xhigh`/`max`).
@@ -304,9 +321,12 @@ impl ShellView {
         }
     }
 
-    /// Live `AI 工具` page: 2-pane Master-Detail tool browser & tabbed detail workspace,
-    /// global context/search/policy sections, and unified 520px in-page floating drawers.
+    /// Live `AI 工具 → 工具配置` page (`PageId::Agents`):
+    /// full-height 2-pane Master-Detail tool browser & tabbed tool workspace, plus 520px floating drawers.
     pub(super) fn live_agents(&mut self, ui: &mut Ui<'_>) {
+        #[cfg(test)]
+        LAST_AGENTS_PROBE.with(|slot| *slot.borrow_mut() = AgentsLayoutProbe::default());
+
         let p = *self.palette();
         let mcp_enabled = self.is_mcp_enabled();
         let skills_enabled = self.is_skills_enabled();
@@ -331,8 +351,8 @@ impl ShellView {
                     page_header_bar(
                         ui,
                         &p,
-                        "AI 工具",
-                        Some("统一同步各编程工具的模型、思考强度、MCPs 与全局规则，写入前可预览变更并自动备份"),
+                        "工具配置",
+                        Some("逐一配置各款 AI 编程工具的模型、思考强度、上下文与 MCPs / 技能 / 规则同步"),
                         |_| {},
                     );
                     tonal_section(ui, &p).p(20.0).children(|ui| {
@@ -342,25 +362,24 @@ impl ShellView {
             return;
         };
 
-        let (selected_agent_pref, mut search_query, detail_tab, context_resync_hint_agent) =
-            with_agents_ui(|s| {
-                (
-                    s.selected_agent.clone(),
-                    s.search_query.clone(),
-                    s.detail_tab,
-                    s.context_resync_hint_agent.clone(),
-                )
-            });
+        let (selected_agent_pref, mut search_query, detail_tab) = with_agents_ui(|s| {
+            (
+                s.selected_agent.clone(),
+                s.search_query.clone(),
+                s.detail_tab,
+            )
+        });
 
         let viewport_w = ui.window_size().0;
-        let sidebar_w = if self.sidebar_collapsed || sidebar_collapsed(viewport_w) {
+        let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(viewport_w);
+        let sidebar_w = if effective_collapsed {
             size::SIDEBAR_COLLAPSED_W
         } else {
             size::SIDEBAR_W
         };
         let content_avail = (viewport_w - sidebar_w - 2.0 * size::CONTENT_PAD.1).max(320.0);
         let stack_panes = content_avail < 700.0;
-        let rail_w = if content_avail >= 980.0 { 280.0 } else { 256.0 };
+        let rail_w = if content_avail >= 980.0 { 276.0 } else { 248.0 };
 
         let allow_escape = !self.palette_open && !self.remote_sheet_open;
         let mut actions = Vec::new();
@@ -369,100 +388,121 @@ impl ShellView {
 
         ui.column().fill().overflow_hidden().children(|ui| {
             ui.column()
-                .w_fill()
-                .h_fill()
+                .fill()
+                .overflow_hidden()
                 .pt(size::CONTENT_PAD.0)
                 .px(size::CONTENT_PAD.1)
                 .gap(16.0)
                 .children(|ui| {
-                let Some(live) = self.live.as_ref() else {
-                    return;
-                };
-                let is_local = live.active_workspace.is_local();
-                let router_availability = resolve_router_engine_availability(
-                    live.router_status.as_ref(),
-                    live.local_plugins.as_ref(),
-                );
-                let router_blocked = router_availability.is_blocked();
-                router_blocked_outer = router_blocked;
-                let (gateway_default_model, _) = if router_blocked {
-                    (None, Vec::new())
-                } else {
-                    available_agent_models_with_keypools(
-                        &live.router_settings,
-                        &live.provider_models,
-                        Some(live.keypools.as_slice()),
-                    )
-                };
-                let (detected_rows, inactive_rows) = partition_installed_agent_rows(&live.agent_rows);
-
-                // Resolve active selection: keep persisted selection if present, otherwise pick
-                // first detected active tool, else first installed tool.
-                let selected_row: Option<&LiveAgentRow> = selected_agent_pref
-                    .as_deref()
-                    .and_then(|id| live.agent_rows.iter().find(|r| r.plugin_id == id))
-                    .or_else(|| detected_rows.first().copied())
-                    .or_else(|| inactive_rows.first().copied());
-
-                let selected_probe = selected_row.and_then(|sel| {
-                    if !sel.active || !sel.detected {
-                        return None;
-                    }
-                    let fp = agent_sync_fingerprint(live, sel);
-                    if is_local {
-                        let already_checked = live
-                            .agent_pending_changes
-                            .get(&sel.plugin_id)
-                            .is_some_and(|&(checked_fp, _)| checked_fp == fp);
-                        let already_probed = with_agents_ui(|s| {
-                            s.pending_probed.get(&sel.plugin_id).copied() == Some(fp)
-                        });
-                        if !already_checked && !already_probed {
-                            with_agents_ui(|s| {
-                                s.pending_probed.insert(sel.plugin_id.clone(), fp);
-                            });
-                            actions.push(AgentUiAction::ProbePending {
-                                plugin_id: sel.plugin_id.clone(),
-                                policy: sel.policy.clone(),
-                                fingerprint: fp,
-                            });
-                        }
-                    }
-                    let has_pending = resolve_agent_has_pending_changes(live, sel);
-                    Some(has_pending)
-                });
-
-                // 1. Page Header Bar (title + inline refresh icon on left)
-                let mut redetect_clicked = false;
-                page_header_bar_with_title_slot(
-                    ui,
-                    &p,
-                    "AI 工具",
-                    Some(if is_local {
-                        "统一同步各编程工具的模型、思考强度、MCPs 与全局规则，写入前可预览变更并自动备份"
+                    let Some(live) = self.live.as_ref() else {
+                        return;
+                    };
+                    let is_local = live.active_workspace.is_local();
+                    let router_availability = resolve_router_engine_availability(
+                        live.router_status.as_ref(),
+                        live.local_plugins.as_ref(),
+                    );
+                    let router_blocked = router_availability.is_blocked();
+                    router_blocked_outer = router_blocked;
+                    let (gateway_default_model, _) = if router_blocked {
+                        (None, Vec::new())
                     } else {
-                        "正在编辑远程服务器的全局规则（AGENTS.md）与各工具同步策略；本机工具文件写入已锁定"
-                    }),
-                    |ui| {
-                        if is_local
-                            && ui
-                                .button("重新检测")
-                                .icon(IconName::Refresh)
-                                .ghost()
-                                .icon_only()
-                                .tooltip("重新检测本机 AI 工具")
-                                .clicked()
-                        {
-                            redetect_clicked = true;
-                        }
-                    },
-                    |_| {},
-                );
-                if redetect_clicked {
-                    actions.push(AgentUiAction::Redetect);
-                }
+                        available_agent_models_with_keypools(
+                            &live.router_settings,
+                            &live.provider_models,
+                            Some(live.keypools.as_slice()),
+                        )
+                    };
+                    let (detected_rows, inactive_rows) =
+                        partition_installed_agent_rows(&live.agent_rows);
 
-                scroll_column(ui).gap(16.0).children(|ui| {
+                    // Resolve active selection: keep persisted selection if present, otherwise pick
+                    // first detected active tool, else first installed tool.
+                    let selected_row: Option<&LiveAgentRow> = selected_agent_pref
+                        .as_deref()
+                        .and_then(|id| live.agent_rows.iter().find(|r| r.plugin_id == id))
+                        .or_else(|| detected_rows.first().copied())
+                        .or_else(|| inactive_rows.first().copied());
+
+                    let selected_probe = selected_row.and_then(|sel| {
+                        if !sel.active || !sel.detected {
+                            return None;
+                        }
+                        let fp = agent_sync_fingerprint(live, sel);
+                        if is_local {
+                            let already_checked = live
+                                .agent_pending_changes
+                                .get(&sel.plugin_id)
+                                .is_some_and(|&(checked_fp, _)| checked_fp == fp);
+                            let already_probed = with_agents_ui(|s| {
+                                s.pending_probed.get(&sel.plugin_id).copied() == Some(fp)
+                            });
+                            if !already_checked && !already_probed {
+                                with_agents_ui(|s| {
+                                    s.pending_probed.insert(sel.plugin_id.clone(), fp);
+                                });
+                                actions.push(AgentUiAction::ProbePending {
+                                    plugin_id: sel.plugin_id.clone(),
+                                    policy: sel.policy.clone(),
+                                    fingerprint: fp,
+                                });
+                            }
+                        }
+                        let has_pending = resolve_agent_has_pending_changes(live, sel);
+                        Some(has_pending)
+                    });
+
+                    // 1. Pinned Page Header Bar (title + inline refresh + collapsed-sidebar subpage switch)
+                    let mut redetect_clicked = false;
+                    let mut switch_to_defaults = false;
+                    page_header_bar_with_title_slot(
+                        ui,
+                        &p,
+                        "工具配置",
+                        Some(if is_local {
+                            "逐一配置各款 AI 编程工具的模型、思考强度、上下文与 MCPs / 技能 / 规则同步，写入前可预览差异并自动备份"
+                        } else {
+                            "正在编辑远程服务器的各工具同步策略；本机工具文件写入已锁定"
+                        }),
+                        |ui| {
+                            if is_local
+                                && ui
+                                    .button("重新检测")
+                                    .icon(IconName::Refresh)
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip("重新检测本机 AI 工具")
+                                    .clicked()
+                            {
+                                redetect_clicked = true;
+                            }
+                        },
+                        |ui| {
+                            if effective_collapsed {
+                                let (picked, sw_resp) =
+                                    ui.row().items_center().children_with_response(|ui| {
+                                        segmented_control(ui, &p, &["工具配置", "默认策略"], 0)
+                                    });
+                                #[cfg(test)]
+                                LAST_AGENTS_PROBE.with(|slot| {
+                                    slot.borrow_mut().collapsed_switcher_rect =
+                                        Some(sw_resp.rect());
+                                });
+                                #[cfg(not(test))]
+                                let _ = sw_resp;
+                                if picked == Some(1) {
+                                    switch_to_defaults = true;
+                                }
+                            }
+                        },
+                    );
+                    if redetect_clicked {
+                        actions.push(AgentUiAction::Redetect);
+                    }
+                    if switch_to_defaults {
+                        actions.push(AgentUiAction::GotoDefaults);
+                    }
+
                     if router_blocked {
                         render_agent_router_missing_banner(
                             ui,
@@ -471,7 +511,8 @@ impl ShellView {
                             &mut actions,
                         );
                     }
-                    // 2. Main 2-pane Master-Detail workspace
+
+                    // 2. Full-height 2-pane Master-Detail workspace (zero global cards below!)
                     if live.agent_rows.is_empty() {
                         empty_state_card(
                             ui,
@@ -501,6 +542,51 @@ impl ShellView {
                         let filtered_inactive: Vec<&LiveAgentRow> =
                             inactive_rows.iter().copied().filter(matches_query).collect();
 
+                        // Shared model catalog lookup for scannable 2-line rail items.
+                        let catalog_entries = build_model_picker_entries_for_router(
+                            &live.detailed_models,
+                            &live.provider_models,
+                            &live.router_settings,
+                            &live.model_policy,
+                            "",
+                            Some(live.keypools.as_slice()),
+                            !router_blocked,
+                        );
+                        let rail_subtitle_for = |row: &LiveAgentRow| -> String {
+                            if !row.active {
+                                return "已停用".to_string();
+                            }
+                            if !row.detected {
+                                return "本机未安装".to_string();
+                            }
+                            if row.policy.mode == AgentOwnershipMode::Private {
+                                return "不接管".to_string();
+                            }
+                            let pinned = row
+                                .policy
+                                .default_model
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            let eff = pinned.or(gateway_default_model.as_deref());
+                            match eff {
+                                Some(mid) => resolve_model_entry(mid, &catalog_entries)
+                                    .map(|e| e.display_model.clone())
+                                    .unwrap_or_else(|| mid.to_string()),
+                                None => "未配置默认模型".to_string(),
+                            }
+                        };
+
+                        let global_ctx_lbl = live
+                            .model_policy
+                            .global_max_context_tokens
+                            .filter(|&v| v > 0)
+                            .map(format_context_tokens)
+                            .unwrap_or_else(|| "不限".to_string());
+                        let global_search_lbl = web_search_short_label(live.web_search_policy.mode);
+                        let global_summary_line =
+                            format!("上限 {global_ctx_lbl} · 联网 {global_search_lbl}");
+
                         let render_rail = |ui: &mut Ui<'_>,
                                            search_query: &mut String,
                                            next_selected_agent: &mut Option<String>,
@@ -509,9 +595,9 @@ impl ShellView {
                             let rail = if stack_panes {
                                 rail.w_fill()
                             } else {
-                                rail.w(rail_w).h_fill()
+                                rail.w(rail_w).h_fill().overflow_hidden()
                             };
-                            rail.children(|ui| {
+                            let (_, rail_resp) = rail.children_with_response(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .flex_wrap()
@@ -560,64 +646,152 @@ impl ShellView {
                                     .clearable()
                                     .w_fill();
 
-                                if filtered_detected.is_empty() && filtered_inactive.is_empty() {
-                                    ui.row().w_fill().py(18.0).justify_center().children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_tertiary(),
-                                            "没有匹配的 AI 工具",
-                                        );
-                                    });
-                                } else {
-                                    ui.column().w_fill().gap(4.0).children(|ui| {
-                                        for row in &filtered_detected {
-                                            let is_sel = selected_row
-                                                .is_some_and(|s| s.plugin_id == row.plugin_id);
-                                            if render_agent_rail_item(ui, &p, live, row, is_sel) {
-                                                *next_selected_agent = Some(row.plugin_id.clone());
-                                            }
-                                        }
-
-                                        if !filtered_inactive.is_empty() {
-                                            if !filtered_detected.is_empty() {
-                                                ui.row()
-                                                    .w_fill()
-                                                    .pt(8.0)
-                                                    .pb(2.0)
-                                                    .px(6.0)
-                                                    .children(|ui| {
-                                                        label(
-                                                            ui,
-                                                            type_scale::CAPTION,
-                                                            p.text_tertiary(),
-                                                            format!(
-                                                                "未检测到或已停用（{}）",
-                                                                filtered_inactive.len()
-                                                            ),
-                                                        );
-                                                    });
-                                            }
-                                            for row in &filtered_inactive {
-                                                let is_sel = selected_row.is_some_and(|s| {
-                                                    s.plugin_id == row.plugin_id
+                                let render_tool_list =
+                                    |ui: &mut Ui<'_>, next_selected_agent: &mut Option<String>| {
+                                        if filtered_detected.is_empty()
+                                            && filtered_inactive.is_empty()
+                                        {
+                                            ui.row()
+                                                .w_fill()
+                                                .py(18.0)
+                                                .justify_center()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        p.text_tertiary(),
+                                                        "没有匹配的 AI 工具",
+                                                    );
                                                 });
-                                                if render_agent_rail_item(
-                                                    ui, &p, live, row, is_sel,
-                                                ) {
-                                                    *next_selected_agent =
-                                                        Some(row.plugin_id.clone());
+                                        } else {
+                                            ui.column().w_fill().gap(4.0).children(|ui| {
+                                                for row in &filtered_detected {
+                                                    let is_sel = selected_row
+                                                        .is_some_and(|s| s.plugin_id == row.plugin_id);
+                                                    let sub = rail_subtitle_for(row);
+                                                    if render_agent_rail_item(
+                                                        ui, &p, live, row, &sub, is_sel,
+                                                    ) {
+                                                        *next_selected_agent =
+                                                            Some(row.plugin_id.clone());
+                                                    }
                                                 }
-                                            }
+
+                                                if !filtered_inactive.is_empty() {
+                                                    if !filtered_detected.is_empty() {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .pt(8.0)
+                                                            .pb(2.0)
+                                                            .px(6.0)
+                                                            .children(|ui| {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::CAPTION,
+                                                                    p.text_tertiary(),
+                                                                    format!(
+                                                                        "未检测到或已停用（{}）",
+                                                                        filtered_inactive.len()
+                                                                    ),
+                                                                );
+                                                            });
+                                                    }
+                                                    for row in &filtered_inactive {
+                                                        let is_sel = selected_row.is_some_and(|s| {
+                                                            s.plugin_id == row.plugin_id
+                                                        });
+                                                        let sub = rail_subtitle_for(row);
+                                                        if render_agent_rail_item(
+                                                            ui, &p, live, row, &sub, is_sel,
+                                                        ) {
+                                                            *next_selected_agent =
+                                                                Some(row.plugin_id.clone());
+                                                        }
+                                                    }
+                                                }
+                                            });
                                         }
+                                    };
+
+                                if stack_panes {
+                                    render_tool_list(ui, next_selected_agent);
+                                } else {
+                                    scroll_column(ui).gap(4.0).children(|ui| {
+                                        render_tool_list(ui, next_selected_agent);
                                     });
                                 }
+
+                                // Compact pinned footer linking to `默认策略` (zero duplicated controls or truncation)
+                                hairline_h(ui, &p);
+                                let footer_hover = state_layer_hover(&p, false);
+                                ui.column().w_fill().gap(4.0).children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(6.0)
+                                        .children(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                p.text_tertiary(),
+                                                "全局默认",
+                                            );
+                                            let (_, link_resp) = ui
+                                                .row()
+                                                .px(6.0)
+                                                .py(2.0)
+                                                .rounded(6.0)
+                                                .hover(|s| s.bg(footer_hover))
+                                                .items_center()
+                                                .gap(4.0)
+                                                .children_with_response(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::CAPTION,
+                                                        p.accent_text(),
+                                                        "默认策略",
+                                                    )
+                                                    .font_weight(weight(500));
+                                                    ui.icon(IconName::ArrowRight)
+                                                        .size(11.0)
+                                                        .text_color(c(p.accent_text()));
+                                                });
+                                            ui.tooltip(
+                                                &link_resp,
+                                                "前往「AI 工具 → 默认策略」调整全局上下文、联网搜索与批量接入策略",
+                                            );
+                                            pointer_on_hover(ui, &link_resp);
+                                            if link_resp.clicked() {
+                                                actions.push(AgentUiAction::GotoDefaults);
+                                            }
+                                        });
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        &global_summary_line,
+                                    )
+                                    .w_fill()
+                                    .tabular_nums(true)
+                                    .truncate();
+                                });
                             });
+                            #[cfg(test)]
+                            LAST_AGENTS_PROBE.with(|slot| {
+                                slot.borrow_mut().rail_rect = Some(rail_resp.rect());
+                            });
+                            #[cfg(not(test))]
+                            let _ = rail_resp;
                         };
 
                         let render_detail = |ui: &mut Ui<'_>, actions: &mut Vec<AgentUiAction>| {
                             let col = ui.column().w_fill().min_w(0.0).gap(16.0);
-                            let col = if stack_panes { col } else { col.h_fill() };
+                            let col = if stack_panes {
+                                col
+                            } else {
+                                col.h_fill().overflow_hidden()
+                            };
                             col.children(|ui| {
                                 if let Some(sel) = selected_row {
                                     let aid = canonical_agent_id(&sel.plugin_id);
@@ -630,8 +804,6 @@ impl ShellView {
                                         Some(live.keypools.as_slice()),
                                         !router_blocked,
                                     );
-                                    let is_resync_hint = context_resync_hint_agent.as_deref()
-                                        == Some(sel.plugin_id.as_str());
                                     render_agent_detail_card(
                                         ui,
                                         &p,
@@ -644,8 +816,8 @@ impl ShellView {
                                             mcp_enabled,
                                             skills_enabled,
                                             active_tab: detail_tab,
-                                            is_resync_hint,
                                             has_pending_changes: selected_probe.unwrap_or(false),
+                                            fill_height: !stack_panes,
                                         },
                                         actions,
                                     );
@@ -654,7 +826,7 @@ impl ShellView {
                         };
 
                         if stack_panes {
-                            ui.column().w_fill().gap(16.0).children(|ui| {
+                            scroll_column(ui).pb(size::CONTENT_PAD.0).gap(16.0).children(|ui| {
                                 render_rail(
                                     ui,
                                     &mut search_query,
@@ -664,37 +836,25 @@ impl ShellView {
                                 render_detail(ui, &mut actions);
                             });
                         } else {
-                            ui.row().w_fill().items_stretch().gap(16.0).children(|ui| {
-                                render_rail(
-                                    ui,
-                                    &mut search_query,
-                                    &mut next_selected_agent,
-                                    &mut actions,
-                                );
-                                render_detail(ui, &mut actions);
-                            });
+                            ui.row()
+                                .fill()
+                                .min_w(0.0)
+                                .min_h(0.0)
+                                .pb(size::CONTENT_PAD.0)
+                                .items_stretch()
+                                .gap(16.0)
+                                .children(|ui| {
+                                    render_rail(
+                                        ui,
+                                        &mut search_query,
+                                        &mut next_selected_agent,
+                                        &mut actions,
+                                    );
+                                    render_detail(ui, &mut actions);
+                                });
                         }
                     }
-
-                    // 3. Global context limit card (positioned directly above web search mode)
-                    render_global_context_limit_section(ui, &p, live, &mut actions);
-
-                    // 4. Web search mode card (positioned directly above default integration policy)
-                    render_web_search_mode_section(ui, &p, live, &mut actions);
-
-                    // 5. Default integration policy strip (positioned at the bottom)
-                    if !detected_rows.is_empty() {
-                        render_global_strategy_strip(
-                            ui,
-                            &p,
-                            &detected_rows,
-                            mcp_enabled,
-                            skills_enabled,
-                            &mut actions,
-                        );
-                    }
                 });
-            });
 
             with_agents_ui(|s| {
                 s.search_query = search_query;
@@ -737,5 +897,114 @@ impl ShellView {
                 self.handle_agent_action(action);
             }
         });
+    }
+
+    /// Live `AI 工具 → 默认策略` page (`PageId::AgentDefaults`):
+    /// dedicated form for cross-tool global context cap, default web search mode,
+    /// and batch default integration policy.
+    pub(super) fn live_agent_defaults(&mut self, ui: &mut Ui<'_>) {
+        #[cfg(test)]
+        LAST_AGENTS_PROBE.with(|slot| *slot.borrow_mut() = AgentsLayoutProbe::default());
+
+        let p = *self.palette();
+        let mcp_enabled = self.is_mcp_enabled();
+        let skills_enabled = self.is_skills_enabled();
+        let viewport_w = ui.window_size().0;
+        let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(viewport_w);
+        let sidebar_w = if effective_collapsed {
+            size::SIDEBAR_COLLAPSED_W
+        } else {
+            size::SIDEBAR_W
+        };
+        let content_avail = (viewport_w - sidebar_w - 2.0 * size::CONTENT_PAD.1).max(320.0);
+
+        if self.live.is_none() {
+            ui.column()
+                .w_fill()
+                .h_fill()
+                .pt(size::CONTENT_PAD.0)
+                .px(size::CONTENT_PAD.1)
+                .gap(16.0)
+                .children(|ui| {
+                    page_header_bar(
+                        ui,
+                        &p,
+                        "默认策略",
+                        Some(
+                            "统一配置所有 AI 工具共享的上下文上限、默认联网搜索方式与批量接入策略",
+                        ),
+                        |_| {},
+                    );
+                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
+                    });
+                });
+            return;
+        }
+
+        let mut actions = Vec::new();
+        ui.column()
+            .fill()
+            .overflow_hidden()
+            .pt(size::CONTENT_PAD.0)
+            .px(size::CONTENT_PAD.1)
+            .gap(16.0)
+            .children(|ui| {
+                let Some(live) = self.live.as_ref() else {
+                    return;
+                };
+                let (detected_rows, _) = partition_installed_agent_rows(&live.agent_rows);
+                let mut switch_to_tools = false;
+
+                page_header_bar(
+                    ui,
+                    &p,
+                    "默认策略",
+                    Some("统一配置所有 AI 工具共享的上下文上限、默认联网搜索方式与批量接入策略；单个工具可在「工具配置」中单独覆盖"),
+                    |ui| {
+                        if effective_collapsed {
+                            let (picked, sw_resp) =
+                                ui.row().items_center().children_with_response(|ui| {
+                                    segmented_control(ui, &p, &["工具配置", "默认策略"], 1)
+                                });
+                            #[cfg(test)]
+                            LAST_AGENTS_PROBE.with(|slot| {
+                                slot.borrow_mut().collapsed_switcher_rect = Some(sw_resp.rect());
+                            });
+                            #[cfg(not(test))]
+                            let _ = sw_resp;
+                            if picked == Some(0) {
+                                switch_to_tools = true;
+                            }
+                        }
+                    },
+                );
+                if switch_to_tools {
+                    actions.push(AgentUiAction::GotoTools);
+                }
+
+                scroll_column(ui).pb(size::CONTENT_PAD.0).gap(16.0).children(|ui| {
+                    render_global_context_limit_section(
+                        ui,
+                        &p,
+                        live,
+                        &detected_rows,
+                        &mut actions,
+                    );
+                    render_web_search_mode_section(ui, &p, live, content_avail, &mut actions);
+                    render_global_strategy_strip(
+                        ui,
+                        &p,
+                        &detected_rows,
+                        mcp_enabled,
+                        skills_enabled,
+                        &mut actions,
+                    );
+                });
+            });
+
+        for action in actions {
+            self.handle_agent_action(action);
+        }
     }
 }

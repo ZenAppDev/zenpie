@@ -117,6 +117,7 @@ pub struct ShellView {
     live: Option<LiveMatrix>,
     updates_rx: Option<UnboundedReceiver<Update>>,
     wake_slot: SessionWakeSlot,
+    ui_busy: crate::session::UiBusyFlag,
     waker_attached: bool,
     pending_quit: bool,
     external_skills: Vec<ExternalSkill>,
@@ -168,6 +169,7 @@ impl ShellView {
 
         let mut expanded_groups = BTreeSet::new();
         for id in [
+            NavGroupId::Agents,
             NavGroupId::Capabilities,
             NavGroupId::ModelsGateway,
             NavGroupId::Insights,
@@ -218,6 +220,7 @@ impl ShellView {
             live: None,
             updates_rx: None,
             wake_slot: Arc::new(RwLock::new(None)),
+            ui_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             waker_attached: false,
             pending_quit: false,
             external_skills: Vec::new(),
@@ -280,7 +283,7 @@ impl ShellView {
             self.clear_plugin_inspector();
             self.clear_plugin_sources_drawer();
         }
-        if self.page != PageId::Agents {
+        if !matches!(self.page, PageId::Agents | PageId::AgentDefaults) {
             self.clear_agent_drawers();
         }
         if self.page != PageId::Overview {
@@ -354,6 +357,35 @@ impl ShellView {
         }
     }
 
+    /// Whether any interactive modal, sheet, drawer, unsaved draft, or active UI mutation is open
+    /// (used to defer automatic idle OTA restarts until the user is not mid-interaction).
+    pub(crate) fn is_ui_busy(&self) -> bool {
+        if self.palette_open
+            || self.remote_sheet_open
+            || self.remote_sheet.is_some()
+            || self.quota_key_modal.is_some()
+            || self.inspected_plugin_id.is_some()
+            || !self.downloading_fonts.is_empty()
+            || self.models_ui.key_sheets.has_open_sheet()
+        {
+            return true;
+        }
+        self.live.as_ref().is_some_and(|l| {
+            !l.drafts.is_empty()
+                || l.approval.is_some()
+                || l.pending_remove.is_some()
+                || l.agent_preview.is_some()
+                || l.batch_updating_plugins
+                || l.catalog_syncing
+                || l.remote_connect_busy
+        })
+    }
+
+    fn sync_ui_busy(&self) {
+        self.ui_busy
+            .store(self.is_ui_busy(), std::sync::atomic::Ordering::Release);
+    }
+
     /// Render the complete ZenPie main window shell inside a CPUI [`Ui`] frame.
     pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
         if !self.waker_attached {
@@ -416,6 +448,7 @@ impl ShellView {
         self.command_palette_overlay(ui);
         self.remote_pairing_sheet_overlay(ui);
         self.flush_toasts(ui);
+        self.sync_ui_busy();
         self.schedule_pending_timers(ui);
     }
 }

@@ -7,7 +7,7 @@
 
 pub(crate) mod keys;
 mod plugins_mcp;
-mod serve_ota;
+pub(crate) mod serve_ota;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -435,6 +435,18 @@ pub(crate) enum UpdateCommand {
         /// 覆盖下载白名单基础地址（仅调试/测试）。
         #[arg(long, hide = true)]
         download_base: Option<String>,
+    },
+    /// 查看或开关「网关空闲时自动重启更新」（写入 `<config>/update-prefs.json`）。
+    Auto {
+        /// 开启网关空闲自动重启更新。
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// 关闭网关空闲自动重启更新。
+        #[arg(long, conflicts_with = "on")]
+        off: bool,
+        /// 以 JSON 输出。
+        #[arg(long)]
+        json: bool,
     },
 }
 

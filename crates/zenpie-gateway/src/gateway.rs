@@ -23,7 +23,7 @@ pub(crate) mod protocol;
 pub(crate) mod provider_models;
 pub(crate) mod remote_agent;
 pub(crate) mod routing;
-mod state;
+pub(crate) mod state;
 pub(crate) mod sync;
 pub(crate) mod tools_reflect;
 pub(crate) mod trace;

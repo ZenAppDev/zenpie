@@ -31,19 +31,23 @@ pub use self::inspect::{
     inspect_agent_private_state_in_dirs, inspect_agent_private_state_in_dirs_with_detect,
     inspect_agent_private_state_with_detect, parse_detect_private_mcp_servers,
 };
-pub use self::keys::{AgentKeyStore, ensure_agent_api_key};
+pub use self::keys::{
+    AgentKeyStore, desktop_sync_key_label, ensure_agent_api_key, is_managed_desktop_sync_key,
+    parse_desktop_sync_key_agent, peek_valid_agent_api_key, prune_stale_agent_api_keys,
+};
 pub(crate) use self::models::available_agent_models_with_keypools;
 pub use self::models::{
     apply_agent_default_model, available_agent_models, build_agent_model_details, cap_model_limits,
     highest_supported_effort, merge_gateway_models, reconcile_effort_for_model,
     resolve_effective_agent_effort, resolve_sync_reasoning_effort,
 };
+pub(crate) use self::plan::resolve_agent_id;
 pub use self::plan::{
     AgentSyncInputSpec, AgentSyncPlanSpec, build_agent_sync_input, build_agent_sync_input_for,
     build_agent_sync_input_with_details, build_agent_sync_input_with_policy,
     build_agent_unsync_input, plan_agent_sync, plan_agent_sync_for, plan_agent_sync_with_options,
     plan_agent_sync_with_policy, plan_agent_sync_with_store, plan_agent_sync_with_store_options,
-    plan_agent_sync_with_store_policy, plan_agent_unsync,
+    plan_agent_sync_with_store_policy, plan_agent_unsync, probe_agent_sync_has_changes,
 };
 pub use self::protocols::{
     CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, is_chat_protocol, is_inference_model_pure_passthrough,

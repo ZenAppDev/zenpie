@@ -14,7 +14,7 @@ AI 工具的请求格式经常和上游模型接口的格式不一致：同一�
 
 **`protocol` 接口只有三个导出。** WIT 里只有 `capabilities`、`translate-request` 和 `translate-response`（见 [`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit)）。入站探测、思考强度提取、上游拒绝识别、联网搜索轮次的解析与合成都复用这两个转换导出：宿主在同一次调用里用 `ctx.op` 说明这次要做哪件事，插件按 `op` 分支。这些不是独立接口，见 [`crates/zenpie-gateway/src/gateway/protocol.rs`](../../crates/zenpie-gateway/src/gateway/protocol.rs) 的 `call_request_control_op` 与 `call_response_control_op`。
 
-**桌面端显示什么由插件决定。** 协议说明和调用示例来自插件的 `protocol-catalog` 和 `protocol-snippets` 动作，宿主不写死这些文案和代码片段。
+**桌面端显示什么由插件决定。** 协议说明和调用示例来自插件的 `protocol-catalog` 和 `protocol-snippets` 动作，宿主不写死这些文案和代码片段。桌面端将统一端点、curl/SDK 示例、4×4 协议兼容矩阵与兼容策略集中展示在「服务与密钥 → 快速接入代码」，见 [`crates/zenpie-desktop/src/ui/settings/gateway_quickstart.rs`](../../crates/zenpie-desktop/src/ui/settings/gateway_quickstart.rs)。
 
 **没装 protocol 插件时，同格式照常可用。** 跨格式请求返回 `503`，并提示安装协议转换插件。
 
@@ -22,7 +22,7 @@ AI 工具的请求格式经常和上游模型接口的格式不一致：同一�
 
 **对话类四套格式可以互相转换**：OpenAI Chat、OpenAI Responses、Anthropic、Gemini。任何一套都能转成另外三套。
 
-**非对话类只在同格式时直接转发**：embeddings、rerank、systemone、images、videos。它们在语义上不能和对话生成互转。完整清单和每套格式的路径在 [`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs) 的 `baseline_endpoints`。
+**非对话类只在同格式时直接转发**：`embeddings`、`rerank`、`images`、`videos`。它们在语义上不能和对话生成互转。完整清单和每套格式的路径在 [`crates/zenpie-gateway/src/gateway/protocol/table.rs`](../../crates/zenpie-gateway/src/gateway/protocol/table.rs) 的 `baseline_endpoints`。
 
 非对话请求有四条固定规则：
 

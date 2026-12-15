@@ -235,16 +235,31 @@ impl Default for TrayStatusSummary {
     }
 }
 
-/// Unified quick-switch context window presets shared by tray popover and desktop AI Tools page.
+/// Unified quick-switch decimal context window presets shared by tray popover and desktop AI Tools pages.
 pub const TRAY_CONTEXT_PRESETS: &[(&str, u64)] = &[
-    ("128K", 131_072),
+    ("128K", 128_000),
     ("200K", 200_000),
-    ("256K", 262_144),
-    ("512K", 524_288),
-    ("1M", 1_048_576),
+    ("256K", 256_000),
+    ("512K", 512_000),
+    ("1M", 1_000_000),
 ];
 
-/// Format context window token caps compactly (`524288 -> 512K`, `200000 -> 200K`, `1048576 -> 1M`).
+/// Match a stored context-cap token value against a preset value, accepting both canonical decimal
+/// values (`512_000`) and legacy binary power-of-two values (`524_288`) for backward compatibility.
+pub fn matches_context_cap_preset(current: Option<u64>, preset: Option<u64>) -> bool {
+    match (current, preset) {
+        (None, None) => true,
+        (Some(v), Some(128_000 | 131_072)) => matches!(v, 128_000 | 131_072),
+        (Some(v), Some(200_000)) => v == 200_000,
+        (Some(v), Some(256_000 | 262_144)) => matches!(v, 256_000 | 262_144),
+        (Some(v), Some(512_000 | 524_288)) => matches!(v, 512_000 | 524_288),
+        (Some(v), Some(1_000_000 | 1_048_576)) => matches!(v, 1_000_000 | 1_048_576),
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Format context window token caps compactly (`512000` / `524288 -> 512K`, `200000 -> 200K`, `1000000` / `1048576 -> 1M`).
 pub fn format_tray_context_cap(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         if tokens.is_multiple_of(1_048_576) {

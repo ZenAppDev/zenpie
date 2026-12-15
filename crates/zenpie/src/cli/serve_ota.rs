@@ -59,6 +59,7 @@ pub(super) fn serve(
             zenpie_x::ota::PendingUpdate::None => {}
         }
     }
+    let dirs_for_ota = d.clone();
     let mut opts = zenpie_gateway::gateway::GatewayOptions::local(d);
     opts.inference_addr = inference_addr;
     opts.admin_addr = admin_addr;
@@ -115,6 +116,18 @@ pub(super) fn serve(
             let _ = tokio::signal::ctrl_c().await;
             shared.request_shutdown();
         });
+        if !zenpie_x::ota::is_update_disabled()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let relaunch_args: Vec<String> = std::env::args().skip(1).collect();
+            let ota_shared = std::sync::Arc::clone(&running.shared);
+            tokio::spawn(run_headless_idle_ota_loop(
+                ota_shared,
+                dirs_for_ota,
+                exe,
+                relaunch_args,
+            ));
+        }
         running.wait().await;
         zenpie_x::logging::set_runtime_log_sink(None);
         ExitCode::SUCCESS
@@ -129,22 +142,204 @@ const fn current_asset_family() -> zenpie_x::ota::AssetFamily {
     zenpie_x::ota::AssetFamily::Zenpie
 }
 
-#[derive(serde::Deserialize, Default)]
-struct StoredUpdateChannel {
-    #[serde(default)]
-    channel: zenpie_x::ota::UpdateChannel,
-}
-
 fn load_stored_update_channel(home: Option<&PathBuf>) -> zenpie_x::ota::UpdateChannel {
     let Ok(d) = dirs(home) else {
         return zenpie_x::ota::UpdateChannel::Stable;
     };
-    let Ok(raw) = std::fs::read(d.update_prefs_path()) else {
-        return zenpie_x::ota::UpdateChannel::Stable;
+    zenpie_x::ota::UpdatePreferences::load_from_dirs(&d).channel
+}
+
+/// 探测本机桌面端（`zenpie --gui`）单实例 IPC 是否在线（发送非激活 `ping`，绝不唤起或抢焦点）。
+pub(crate) async fn is_desktop_gui_running(runtime_dir: &Path) -> bool {
+    let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, "zenpie-gui");
+    zenpie_x::ipc::call_with_timeout(&ep, br#"{"cmd":"ping"}"#, std::time::Duration::from_secs(1))
+        .await
+        .is_ok()
+}
+
+/// 无头 `zenpie serve` 后台空闲自动更新循环。
+///
+/// - 若本机桌面端 `zenpie --gui` 在线（`ping` 应答），完全交由桌面端统筹单二进制替换，避免双进程锁冲突；
+/// - 否则每小时命中 6 小时 ETag 缓存检查新版本，发现后后台四重校验暂存，待网关无在途请求且连续空闲
+///   [`zenpie_x::ota::DEFAULT_IDLE_AUTO_UPDATE_SECS`] 秒时，保留全部原始 `serve` 参数装弹并优雅停机重拉起。
+async fn run_headless_idle_ota_loop(
+    shared: std::sync::Arc<zenpie_gateway::gateway::Shared>,
+    dirs: zenpie_x::dirs::Dirs,
+    exe: PathBuf,
+    relaunch_args: Vec<String>,
+) {
+    use std::time::{Duration, Instant};
+
+    use zenpie_x::ota::{
+        DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, IdleAutoUpdateGuard, OtaConfig,
+        PreparedUpdate, ReleaseOffer, UpdatePreferences, check_latest_cached, download_and_stage,
+        http_client_with_network_config, replace, should_auto_apply_when_idle,
     };
-    serde_json::from_slice::<StoredUpdateChannel>(&raw)
-        .map(|s| s.channel)
-        .unwrap_or_default()
+
+    const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+    const INITIAL_DELAY: Duration = Duration::from_secs(60);
+    const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+    async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+        let _ = rx.wait_for(|stop| *stop).await;
+    }
+
+    let mut shutdown_rx = shared.subscribe_shutdown();
+    let mut guard = IdleAutoUpdateGuard::default();
+    let mut pending_offer: Option<ReleaseOffer> = None;
+    let mut staged: Option<PreparedUpdate> = None;
+
+    // 启动后先等待一个宽限窗口，避免刚启动立即拉网或重装。
+    tokio::select! {
+        () = wait_for_shutdown(&mut shutdown_rx) => return,
+        () = tokio::time::sleep(INITIAL_DELAY) => {}
+    }
+
+    let mut check_tick = tokio::time::interval(CHECK_INTERVAL);
+    check_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut idle_tick = tokio::time::interval(IDLE_POLL_INTERVAL);
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    idle_tick.tick().await;
+
+    loop {
+        let has_work = pending_offer.is_some() || staged.is_some();
+        tokio::select! {
+            () = wait_for_shutdown(&mut shutdown_rx) => break,
+            _ = check_tick.tick() => {
+                let prefs = UpdatePreferences::load_from_dirs(&dirs);
+                if !prefs.auto_check || !prefs.auto_apply_when_idle {
+                    continue;
+                }
+                if is_desktop_gui_running(&dirs.runtime).await {
+                    continue;
+                }
+                if staged
+                    .as_ref()
+                    .is_some_and(|p| guard.can_attempt(&p.version, Instant::now()))
+                {
+                    continue;
+                }
+                let net_cfg = zenpie_x::proxy::load_network_config(&dirs).unwrap_or_default();
+                let Ok(client) = http_client_with_network_config(&[], &net_cfg) else {
+                    continue;
+                };
+                let cfg = OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"))
+                    .with_channel(prefs.channel);
+                match check_latest_cached(&client, &cfg, &dirs.ota_cache_path(), false).await {
+                    Ok(Some(offer)) => {
+                        if staged
+                            .as_ref()
+                            .is_some_and(|p| p.version != offer.version)
+                        {
+                            staged = None;
+                        }
+                        if staged.is_none() {
+                            pending_offer = Some(offer);
+                        }
+                    }
+                    Ok(None) => {
+                        pending_offer = None;
+                    }
+                    Err(err) => {
+                        tracing::debug!("无头网关后台检查更新失败：{err}");
+                    }
+                }
+            }
+            _ = idle_tick.tick(), if has_work => {
+                let prefs = UpdatePreferences::load_from_dirs(&dirs);
+                if !prefs.auto_check || !prefs.auto_apply_when_idle {
+                    continue;
+                }
+                if is_desktop_gui_running(&dirs.runtime).await {
+                    continue;
+                }
+                if staged.is_none()
+                    && let Some(offer) = pending_offer.clone()
+                {
+                    if !guard.can_attempt(&offer.version, Instant::now()) {
+                        continue;
+                    }
+                    let Some(target_dir) = exe.parent().map(PathBuf::from) else {
+                        continue;
+                    };
+                    if let Err(err) = replace::ensure_target_writable(&target_dir) {
+                        guard.record_failure(&offer.version, &err, Instant::now());
+                        tracing::warn!(version = %offer.version, "无头网关安装目录不可写，已暂停自动更新：{err}");
+                        continue;
+                    }
+                    let net_cfg = zenpie_x::proxy::load_network_config(&dirs).unwrap_or_default();
+                    let Ok(client) = http_client_with_network_config(&[], &net_cfg) else {
+                        continue;
+                    };
+                    let cfg = OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"))
+                        .with_channel(prefs.channel);
+                    match download_and_stage(&client, &cfg, &offer, &dirs.data, &target_dir).await {
+                        Ok(prep) => {
+                            staged = Some(prep);
+                            pending_offer = None;
+                        }
+                        Err(err) => {
+                            guard.record_failure(&offer.version, &err, Instant::now());
+                            tracing::warn!(version = %offer.version, "无头网关后台下载更新失败：{err}");
+                            continue;
+                        }
+                    }
+                }
+
+                let Some(mut prep) = staged.clone() else {
+                    continue;
+                };
+                if !guard.can_attempt(&prep.version, Instant::now()) {
+                    continue;
+                }
+                let check = IdleAutoUpdateCheck {
+                    auto_disabled: zenpie_x::ota::is_update_disabled(),
+                    auto_check: prefs.auto_check,
+                    auto_apply_when_idle: prefs.auto_apply_when_idle,
+                    apply_in_progress: false,
+                    gateway_active_requests: shared.active_requests(),
+                    gateway_idle_secs: shared.idle_secs(),
+                    grace_secs: DEFAULT_IDLE_AUTO_UPDATE_SECS,
+                    ui_busy: false,
+                };
+                if !should_auto_apply_when_idle(check) {
+                    continue;
+                }
+                // 停机前二次复核桌面端在线态与网关连续空闲态，防止并发锁冲突与打断新请求。
+                if is_desktop_gui_running(&dirs.runtime).await
+                    || !shared.is_idle_for(Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS))
+                {
+                    continue;
+                }
+                prep.manifest.relaunch_args = relaunch_args.clone();
+                if let Ok(bytes) = serde_json::to_vec_pretty(&prep.manifest)
+                    && let Err(err) = zenpie_x::atomic_write(&prep.manifest_path, &bytes)
+                {
+                    let ota_err = zenpie_x::ota::OtaError::Io(err.to_string());
+                    guard.record_failure(&prep.version, &ota_err, Instant::now());
+                    continue;
+                }
+                #[cfg(windows)]
+                crate::win_console::clear_std_handle_inheritance();
+                match replace::arm_replacer(&dirs.data, &prep.manifest_path, &exe, true) {
+                    Ok(armed) => {
+                        armed.keep_until_exit();
+                        tracing::info!(
+                            version = %prep.version,
+                            idle_secs = shared.idle_secs(),
+                            "无头网关连续空闲，已装弹自动重启更新"
+                        );
+                        shared.request_shutdown();
+                        break;
+                    }
+                    Err(err) => {
+                        guard.record_failure(&prep.version, &err, Instant::now());
+                        tracing::warn!(version = %prep.version, "无头网关装弹自动重启更新失败：{err}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
@@ -318,6 +513,45 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
                 }
                 Err(e) => fail(e),
             }
+        }
+        UpdateCommand::Auto { on, off, json } => {
+            let d = match dirs(home) {
+                Ok(d) => d,
+                Err(e) => return fail(e),
+            };
+            if let Err(e) = d.ensure() {
+                return fail(format!("准备配置目录失败：{e}"));
+            }
+            let mut prefs = zenpie_x::ota::UpdatePreferences::load_from_dirs(&d);
+            if on {
+                prefs.auto_apply_when_idle = true;
+                if let Err(e) = prefs.save_to_dirs(&d) {
+                    return fail(e);
+                }
+            } else if off {
+                prefs.auto_apply_when_idle = false;
+                if let Err(e) = prefs.save_to_dirs(&d) {
+                    return fail(e);
+                }
+            }
+            if json {
+                return print_json(&serde_json::json!({
+                    "auto_apply_when_idle": prefs.auto_apply_when_idle,
+                    "auto_check": prefs.auto_check,
+                    "auto_download": prefs.auto_download,
+                    "idle_grace_secs": zenpie_x::ota::DEFAULT_IDLE_AUTO_UPDATE_SECS,
+                    "channel": prefs.channel,
+                }));
+            }
+            if prefs.auto_apply_when_idle {
+                println!(
+                    "网关空闲自动重启更新：已开启（连续空闲 {} 秒且无活跃请求时自动下载并重启生效）",
+                    zenpie_x::ota::DEFAULT_IDLE_AUTO_UPDATE_SECS
+                );
+            } else {
+                println!("网关空闲自动重启更新：已关闭");
+            }
+            ExitCode::SUCCESS
         }
     }
 }

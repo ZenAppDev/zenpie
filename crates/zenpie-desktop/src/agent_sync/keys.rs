@@ -3,14 +3,46 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::client::AdminClient;
 use serde::{Deserialize, Serialize};
-use zenpie_api::NewKeyRequest;
+use zenpie_api::{KeySummary, NewKeyRequest};
 
 use super::schema_v1;
 
 pub(super) const AGENT_KEYS_FILE: &str = "desktop-agent-keys.json";
+const DESKTOP_SYNC_LABEL_PREFIX: &str = "Desktop Sync (";
+
+fn key_store_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Canonical label used for auto-issued per-agent desktop sync API keys.
+pub fn desktop_sync_key_label(agent_id: &str) -> String {
+    format!("{DESKTOP_SYNC_LABEL_PREFIX}{agent_id})")
+}
+
+/// Extract the bound agent slug from a managed `Desktop Sync (<agent>)` key label.
+pub fn parse_desktop_sync_key_agent(label: &str) -> Option<&str> {
+    label
+        .trim()
+        .strip_prefix(DESKTOP_SYNC_LABEL_PREFIX)?
+        .strip_suffix(')')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Return `true` only for unmodified auto-issued `Desktop Sync (<agent_id>)` keys
+/// (never matches user-created custom keys or keys with custom model/zone/profile scopes).
+pub fn is_managed_desktop_sync_key(key: &KeySummary, agent_id: &str) -> bool {
+    key.agent.as_deref() == Some(agent_id)
+        && key.label.trim() == desktop_sync_key_label(agent_id)
+        && key.allowed_zones.is_empty()
+        && key.allowed_envs.is_empty()
+        && key.profile.is_none()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredAgentKey {
@@ -102,12 +134,13 @@ impl AgentKeyStore {
     }
 }
 
-/// 确保指定 Agent 有一把有效且复用的推理面 API Key（存在则直接复用，不存在或已被吊销才签发新 Key）。
-pub async fn ensure_agent_api_key(
+/// Read-only check for an existing valid cached inference API key for `agent_id`.
+/// Never mints a new key or modifies disk state (safe for background `ProbeAgentPending`).
+pub async fn peek_valid_agent_api_key(
     admin: &AdminClient,
     store: &AgentKeyStore,
     agent_id: &str,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let existing = admin.api_keys().await.map_err(|e| e.to_string())?;
     let store_read = store.clone();
     let agent_read = agent_id.to_string();
@@ -120,12 +153,25 @@ pub async fn ensure_agent_api_key(
             .iter()
             .any(|k| k.id == key_id && k.agent.as_deref() == Some(agent_id))
     {
+        return Ok(Some(secret));
+    }
+    Ok(None)
+}
+
+/// 确保指定 Agent 有一把有效且复用的推理面 API Key（进程内加锁串行化，存在则直接复用，不存在或已被吊销才签发新 Key）。
+pub async fn ensure_agent_api_key(
+    admin: &AdminClient,
+    store: &AgentKeyStore,
+    agent_id: &str,
+) -> Result<String, String> {
+    let _guard = key_store_lock().lock().await;
+    if let Some(secret) = peek_valid_agent_api_key(admin, store, agent_id).await? {
         return Ok(secret);
     }
 
     let created = admin
         .add_api_key(&NewKeyRequest {
-            label: format!("Desktop Sync ({agent_id})"),
+            label: desktop_sync_key_label(agent_id),
             agent: Some(agent_id.to_string()),
             ..NewKeyRequest::default()
         })
@@ -136,13 +182,55 @@ pub async fn ensure_agent_api_key(
     let agent_write = agent_id.to_string();
     let key_id_write = created.id.clone();
     let secret_write = created.secret.clone();
-    tokio::task::spawn_blocking(move || {
+    let save_res = tokio::task::spawn_blocking(move || {
         store_write.save(&agent_write, &key_id_write, &secret_write)
     })
     .await
-    .map_err(|e| format!("保存本地 Agent Key 缓存任务失败：{e}"))??;
+    .map_err(|e| format!("保存本地 Agent Key 缓存任务失败：{e}"))?;
+    if let Err(err) = save_res {
+        // Best-effort rollback so a local disk write failure does not leave an orphan key behind.
+        let _ = admin.remove_api_key(&created.id).await;
+        return Err(err);
+    }
 
     Ok(created.secret)
+}
+
+/// Revoke orphaned older `Desktop Sync (<agent_id>)` keys in the gateway once the active cached
+/// key for `agent_id` has been written to the agent's config on disk.
+pub async fn prune_stale_agent_api_keys(
+    admin: &AdminClient,
+    store: &AgentKeyStore,
+    agent_id: &str,
+) -> Result<usize, String> {
+    let _guard = key_store_lock().lock().await;
+    let store_read = store.clone();
+    let agent_read = agent_id.to_string();
+    let Some((active_id, _)) = tokio::task::spawn_blocking(move || store_read.get(&agent_read))
+        .await
+        .map_err(|e| format!("读取本地 Agent Key 缓存任务失败：{e}"))??
+    else {
+        return Ok(0);
+    };
+
+    let existing = admin.api_keys().await.map_err(|e| e.to_string())?;
+    if !existing
+        .iter()
+        .any(|k| k.id == active_id && k.agent.as_deref() == Some(agent_id))
+    {
+        return Ok(0);
+    }
+
+    let mut pruned = 0usize;
+    for stale in existing
+        .iter()
+        .filter(|k| k.id != active_id && is_managed_desktop_sync_key(k, agent_id))
+    {
+        if admin.remove_api_key(&stale.id).await.is_ok() {
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
 }
 
 #[cfg(test)]
@@ -183,5 +271,187 @@ mod tests {
             Some(("key_new_pi".into(), "zp_secret_pi".into()))
         );
         assert_eq!(store.get("zed").expect("stale secretless zed pruned"), None);
+    }
+
+    #[test]
+    fn managed_desktop_sync_key_predicate_excludes_custom_or_scoped_keys() {
+        let managed = KeySummary {
+            id: "key_1".into(),
+            label: "Desktop Sync (pi)".into(),
+            agent: Some("pi".into()),
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+            created_at: 1,
+        };
+        assert!(is_managed_desktop_sync_key(&managed, "pi"));
+        assert!(!is_managed_desktop_sync_key(&managed, "zed"));
+        assert_eq!(parse_desktop_sync_key_agent(&managed.label), Some("pi"));
+        assert_eq!(parse_desktop_sync_key_agent("initial-api"), None);
+
+        let custom_label = KeySummary {
+            label: "My Pi Key".into(),
+            ..managed.clone()
+        };
+        assert!(!is_managed_desktop_sync_key(&custom_label, "pi"));
+
+        let scoped_profile = KeySummary {
+            profile: Some("intranet-only".into()),
+            ..managed
+        };
+        assert!(!is_managed_desktop_sync_key(&scoped_profile, "pi"));
+    }
+
+    #[tokio::test]
+    async fn peek_does_not_mint_and_concurrent_ensure_plus_prune_keeps_single_key() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[derive(Default)]
+        struct FakeGateway {
+            keys: Mutex<Vec<KeySummary>>,
+            seq: Mutex<u64>,
+        }
+
+        let state = Arc::new(FakeGateway::default());
+        // Seed a legacy orphaned Desktop Sync (pi) key as left behind by older keyring storage.
+        state.keys.lock().expect("lock").push(KeySummary {
+            id: "key_legacy_pi".into(),
+            label: "Desktop Sync (pi)".into(),
+            agent: Some("pi".into()),
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+            created_at: 1,
+        });
+        // Seed a user custom key for pi that must never be pruned.
+        state.keys.lock().expect("lock").push(KeySummary {
+            id: "key_custom_pi".into(),
+            label: "My Custom Pi Key".into(),
+            agent: Some("pi".into()),
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+            created_at: 2,
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv_state = Arc::clone(&state);
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let st = Arc::clone(&srv_state);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let Ok(n) = sock.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+
+                    let resp_json = match (method, path) {
+                        ("GET", p) if p == zenpie_api::paths::API_KEYS => {
+                            let list = st.keys.lock().expect("lock").clone();
+                            serde_json::to_string(&list).expect("json")
+                        }
+                        ("POST", p) if p == zenpie_api::paths::API_KEYS => {
+                            let payload: NewKeyRequest =
+                                serde_json::from_str(body_str).expect("parse NewKeyRequest");
+                            let mut seq = st.seq.lock().expect("seq");
+                            *seq += 1;
+                            let id = format!("key_new_{}", *seq);
+                            let secret = format!("zpk_secret_{}", *seq);
+                            st.keys.lock().expect("keys").push(KeySummary {
+                                id: id.clone(),
+                                label: payload.label,
+                                agent: payload.agent,
+                                allowed_zones: payload.allowed_zones,
+                                allowed_envs: payload.allowed_envs,
+                                profile: payload.profile,
+                                created_at: *seq,
+                            });
+                            serde_json::to_string(&zenpie_api::NewKeyResponse { id, secret })
+                                .expect("json")
+                        }
+                        ("DELETE", p)
+                            if p.starts_with(&format!("{}/", zenpie_api::paths::API_KEYS)) =>
+                        {
+                            let id = p.rsplit('/').next().unwrap_or("");
+                            st.keys.lock().expect("keys").retain(|k| k.id != id);
+                            r#"{"ok":true}"#.to_string()
+                        }
+                        _ => r#"{"error":"not_found"}"#.to_string(),
+                    };
+
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_json.len(),
+                        resp_json
+                    );
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let admin = AdminClient::new(format!("http://{addr}"), "admin_secret").expect("client");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = AgentKeyStore::in_data_dir(dir.path());
+
+        // 1) Read-only peek must return None and NOT mint any new key.
+        assert_eq!(
+            peek_valid_agent_api_key(&admin, &store, "pi")
+                .await
+                .expect("peek"),
+            None
+        );
+        assert_eq!(state.keys.lock().expect("keys").len(), 2);
+
+        // 2) Concurrent ensure_agent_api_key calls for the same agent must mint only ONE key.
+        let (r1, r2) = tokio::join!(
+            ensure_agent_api_key(&admin, &store, "pi"),
+            ensure_agent_api_key(&admin, &store, "pi"),
+        );
+        let s1 = r1.expect("first ensure");
+        let s2 = r2.expect("second ensure");
+        assert_eq!(s1, s2);
+        assert_eq!(*state.seq.lock().expect("seq"), 1);
+
+        // 3) Read-only peek now finds the cached key.
+        assert_eq!(
+            peek_valid_agent_api_key(&admin, &store, "pi")
+                .await
+                .expect("peek after ensure"),
+            Some(s1)
+        );
+
+        // 4) After ApplyAgentSync writes the new key to disk, prune revokes only the legacy
+        //    Desktop Sync (pi) orphan and preserves both the active key and the user custom key.
+        let pruned = prune_stale_agent_api_keys(&admin, &store, "pi")
+            .await
+            .expect("prune");
+        assert_eq!(pruned, 1);
+        let remaining_ids: Vec<String> = state
+            .keys
+            .lock()
+            .expect("keys")
+            .iter()
+            .map(|k| k.id.clone())
+            .collect();
+        assert_eq!(remaining_ids, vec!["key_custom_pi", "key_new_1"]);
+
+        srv.abort();
     }
 }

@@ -302,6 +302,7 @@ fn update_preferences_serde_roundtrip() {
     let custom = UpdatePreferences {
         auto_check: false,
         auto_download: true,
+        auto_apply_when_idle: false,
         auto_update_plugins: true,
         channel: UpdateChannel::Prerelease,
     };
@@ -439,4 +440,45 @@ fn staged_manifest_on_disk_hydrates_ready_state() {
         updater.active_notes_url(),
         Some("https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.2")
     );
+}
+
+#[test]
+fn ensure_gui_relaunch_args_supports_visible_and_minimized_tray_relaunch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manifest_path = dir.path().join("manifest.json");
+    let mut manifest = zenpie_x::ota::PendingManifest {
+        version: "0.0.9".into(),
+        family: AssetFamily::Zenpie,
+        entries: Vec::new(),
+        relaunch_target: Some(dir.path().join("zenpie.exe")),
+        relaunch_args: Vec::new(),
+        release_notes: None,
+        notes_url: None,
+    };
+
+    ensure_gui_relaunch_args(&manifest_path, &mut manifest, true).expect("minimized args");
+    assert_eq!(manifest.relaunch_args, vec!["--gui", "--minimized"]);
+    let disk_min: zenpie_x::ota::PendingManifest =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read min")).expect("parse");
+    assert_eq!(disk_min.relaunch_args, vec!["--gui", "--minimized"]);
+
+    ensure_gui_relaunch_args(&manifest_path, &mut manifest, false).expect("visible args");
+    assert_eq!(manifest.relaunch_args, vec!["--gui"]);
+    let disk_vis: zenpie_x::ota::PendingManifest =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read vis")).expect("parse");
+    assert_eq!(disk_vis.relaunch_args, vec!["--gui"]);
+}
+
+#[test]
+fn ota_apply_lock_is_exclusive_and_releases_on_drop() {
+    assert!(!is_ota_apply_in_progress());
+    let lock = OtaApplyLock::try_acquire().expect("first acquire");
+    assert!(is_ota_apply_in_progress());
+    assert!(
+        OtaApplyLock::try_acquire().is_none(),
+        "concurrent second acquire must fail while lock is held"
+    );
+    drop(lock);
+    assert!(!is_ota_apply_in_progress());
+    assert!(OtaApplyLock::try_acquire().is_some());
 }

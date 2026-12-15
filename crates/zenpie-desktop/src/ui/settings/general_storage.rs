@@ -1,22 +1,18 @@
-//! 设置 -> 常规与托盘（开机自启、托盘行为、联网搜索、Windows 快捷方式与本机服务控制）。
+//! 设置 -> 常规与托盘（开机自启、托盘行为、Windows 快捷方式与本机服务控制）。
 //!
+//! 联网搜索方式已统一收口至「AI 工具 → 默认策略」（`ui/agents/sections.rs`），
 //! 本地存储空间已迁入「设置 → 日志与存储」（`ui/usage/logs.rs`），软件更新已迁入「设置 → 关于」（`ui/settings/about.rs`）。
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::WebSearchMode;
 
 #[cfg(target_os = "windows")]
 use super::truncating_mono_chip;
-use super::{web_search_index_to_mode, web_search_mode_description, web_search_mode_to_index};
 use crate::pages::Status;
 use crate::session::Command;
-use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
-use crate::ui::components::{
-    dot, hairline_h, label, section_heading, segmented_control, status_pill, tonal_section,
-};
+use crate::ui::components::{dot, hairline_h, label, section_heading, status_pill, tonal_section};
 
 impl ShellView {
     /// 启动与托盘行为卡片（开机自启 + 关闭主窗口时最小化到托盘）。
@@ -94,94 +90,6 @@ impl ShellView {
         }
         if tray_changed {
             self.set_close_to_tray(close_to_tray);
-        }
-    }
-
-    /// 联网搜索默认策略卡片（自动 / 仅模型自带 / 使用搜索工具 / 关闭）。
-    pub(super) fn settings_websearch_mode_card(&mut self, ui: &mut Ui<'_>) {
-        let p = self.palette;
-        let Some(live) = self.live.as_ref() else {
-            return;
-        };
-        let mode = live.web_search_policy.mode;
-        let active_idx = web_search_mode_to_index(mode);
-        let needs_mcp_hint =
-            !live.mcp_enabled && matches!(mode, WebSearchMode::Auto | WebSearchMode::Emulate);
-
-        let mut picked_mode: Option<WebSearchMode> = None;
-        let mut goto_mcp_market = false;
-
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
-            section_heading(ui, &p, IconName::Globe, "联网搜索", |_| {});
-
-            hairline_h(ui, &p);
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
-                        label(ui, type_scale::BODY, p.text_primary, "默认搜索方式");
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            web_search_mode_description(mode),
-                        )
-                        .w_fill();
-                    });
-                    if let Some(idx) = segmented_control(
-                        ui,
-                        &p,
-                        &["自动", "仅使用模型自带搜索", "使用搜索工具", "关闭"],
-                        active_idx,
-                    ) {
-                        picked_mode = Some(web_search_index_to_mode(idx));
-                    }
-                });
-
-            if needs_mcp_hint {
-                hairline_h(ui, &p);
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(12.0)
-                    .children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .min_w(200.0)
-                            .items_center()
-                            .gap(8.0)
-                            .children(|ui| {
-                                dot(ui, &p, Status::Idle);
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    "尚未启用 MCPs 组件；如需在不支持自带搜索的模型上调用联网搜索，请先前往「插件管理」启用 MCPs 并配置「联网搜索」插件。",
-                                )
-                                .w_fill();
-                            });
-                        if ui.button("前往插件管理").ghost().clicked() {
-                            goto_mcp_market = true;
-                        }
-                    });
-            }
-        });
-
-        if let Some(next_mode) = picked_mode
-            && let Some(live) = &mut self.live
-            && live.web_search_policy.mode != next_mode
-        {
-            live.web_search_policy.mode = next_mode;
-            let _ = live.tx.send(Command::SetWebSearchMode(next_mode));
-        }
-        if goto_mcp_market {
-            self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
         }
     }
 

@@ -139,7 +139,7 @@ pub fn model_visibility_key(plugin_id: &str, provider_id: &str) -> String {
 /// Global and per-agent model policy overrides (context window cap & default reasoning effort).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ModelPolicyConfig {
-    /// Global maximum context window in tokens (e.g., `524288` for 512k). `None` means no cap.
+    /// Global maximum context window in tokens (e.g., `512000` for 512k). `None` means no cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global_max_context_tokens: Option<u64>,
     /// Per-agent maximum context window overrides (`agent_id -> tokens`).

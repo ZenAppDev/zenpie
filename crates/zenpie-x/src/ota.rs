@@ -9,6 +9,7 @@
 //! - Unix 单引号脱离脚本新 inode 替换 / Windows 自拷贝脱离 helper + 持久化排他锁。
 
 pub mod archive;
+pub mod auto;
 mod reconcile;
 pub mod replace;
 mod stage;
@@ -24,6 +25,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use auto::{
+    DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, IdleAutoUpdateGuard,
+    MAX_AUTO_APPLY_FAILURES, UPDATE_PREFS_FILE, UpdatePreferences, auto_apply_backoff,
+    should_auto_apply_when_idle,
+};
 pub use reconcile::{cleanup_previous_binaries, cleanup_stale_stages, reconcile_pending_update};
 pub use stage::download_and_stage;
 

@@ -32,10 +32,11 @@ use zenpie_desktop::tray_popover::{
 };
 use zenpie_desktop::ui::{ShellView, build_font_set, palette_to_cpui_theme};
 
-fn all_17_pages() -> Vec<PageId> {
+fn all_18_pages() -> Vec<PageId> {
     vec![
         PageId::Overview,
         PageId::Agents,
+        PageId::AgentDefaults,
         PageId::Mcp,
         PageId::Skills,
         PageId::GlobalRules,
@@ -98,12 +99,12 @@ fn pixel_stats(snap: &Snapshot) -> (usize, usize, f64) {
 }
 
 #[core::prelude::v1::test]
-fn all_17_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
-    let pages = all_17_pages();
-    assert_eq!(pages.len(), 17);
+fn all_18_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
+    let pages = all_18_pages();
+    assert_eq!(pages.len(), 18);
     let fonts = build_font_set(None, None);
 
-    let mut rendered_pages: Vec<(String, Vec<u32>)> = Vec::with_capacity(17);
+    let mut rendered_pages: Vec<(String, Vec<u32>)> = Vec::with_capacity(18);
     let preset = ThemeMode::Light.default_preset();
     let palette = Palette::for_preset(preset, AccentPreset::Graphite);
     for page in pages {

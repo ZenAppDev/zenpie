@@ -80,14 +80,14 @@ fn agent_model_sheet_renders_200_models_without_collapsing_offscreen() {
 }
 
 #[test]
-fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
-    let build_shell = |mode: ThemeMode, tab: AgentDetailTab| {
+fn agents_two_pane_master_detail_and_defaults_subpages_render_cleanly_offscreen() {
+    let build_shell = |page: PageId, mode: ThemeMode, tab: AgentDetailTab| {
         let preset = mode.default_preset();
         let appearance = match mode {
             ThemeMode::Light => AppearanceMode::Light,
             ThemeMode::Dark => AppearanceMode::Dark,
         };
-        let mut shell = ShellView::new(PageId::Agents, mode, false)
+        let mut shell = ShellView::new(page, mode, false)
             .with_preview_live()
             .with_preview_appearance(preset, appearance, AccentPreset::Graphite, true);
         with_agents_ui(|s| {
@@ -96,6 +96,10 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
             s.detail_tab = tab;
         });
         if let Some(live) = shell.live.as_mut() {
+            live.model_policy.global_max_context_tokens = Some(512_000);
+            live.model_policy
+                .per_agent_max_context_tokens
+                .insert("pi".into(), 256_000);
             live.agent_rows = vec![
                 LiveAgentRow {
                     plugin_id: "agent-pi".into(),
@@ -120,7 +124,7 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
                     policy: AgentSyncPolicy {
                         mode: AgentOwnershipMode::Merge,
                         default_model: Some("deepseek-flash".into()),
-                        reasoning_effort: Some("high".into()),
+                        reasoning_effort: Some("max".into()),
                         sync_models: true,
                         sync_mcp: true,
                         sync_skills: true,
@@ -128,22 +132,22 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
                     },
                 },
                 LiveAgentRow {
-                    plugin_id: "agent-cursor".into(),
-                    name: "Cursor".into(),
+                    plugin_id: "agent-zed".into(),
+                    name: "Zed".into(),
                     version: "0.1.0".into(),
                     active: true,
                     detected: true,
-                    binary_path: Some("/Applications/Cursor.app".into()),
-                    last_snapshot: None,
+                    binary_path: Some("/Applications/Zed.app".into()),
+                    last_snapshot: Some("1797017821187-000-agent-zed".into()),
                     rules_support: AgentRulesSupport {
-                        global_path: Some("~/.cursor/rules/AGENTS.md".into()),
+                        global_path: Some("~/.config/zed/AGENTS.md".into()),
                         workspace_path: None,
                     },
                     private_state: AgentPrivateState::default(),
                     policy: AgentSyncPolicy {
                         mode: AgentOwnershipMode::Merge,
                         default_model: Some("deepseek-flash".into()),
-                        reasoning_effort: Some("medium".into()),
+                        reasoning_effort: Some("high".into()),
                         sync_models: true,
                         sync_mcp: true,
                         sync_skills: true,
@@ -188,10 +192,10 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
                 owned_by: "deepseek".into(),
                 protocols: vec!["openai_chat".into()],
                 limit: Some(ProviderModelLimit {
-                    context: Some(128_000),
+                    context: Some(1_000_000),
                     output: Some(16_384),
                 }),
-                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                reasoning_efforts: vec!["low".into(), "high".into(), "max".into()],
                 ..InferenceModelItem::default()
             }];
             live.keypools = vec![zenpie_api::PoolStatus {
@@ -217,10 +221,10 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
                         id: "deepseek-flash".into(),
                         enabled: true,
                         limit: Some(ProviderModelLimit {
-                            context: Some(128_000),
+                            context: Some(1_000_000),
                             output: Some(16_384),
                         }),
-                        reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        reasoning_efforts: vec!["low".into(), "high".into(), "max".into()],
                         ..ProviderModelItem::default()
                     }],
                     ..ProviderModelsEntry::default()
@@ -281,37 +285,82 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
             .into_png()
     };
 
-    for (name, mode, tab, w, h) in [
+    for (name, page, mode, tab, w, h) in [
         (
-            "light_config",
+            "light_tools_1440",
+            PageId::Agents,
             ThemeMode::Light,
             AgentDetailTab::Config,
             1440.0,
             900.0,
         ),
         (
-            "dark_config",
+            "dark_tools_1440",
+            PageId::Agents,
             ThemeMode::Dark,
             AgentDetailTab::Config,
             1440.0,
             900.0,
         ),
         (
-            "light_stacked_800",
+            "light_defaults_1440",
+            PageId::AgentDefaults,
             ThemeMode::Light,
             AgentDetailTab::Config,
-            800.0,
-            760.0,
+            1440.0,
+            900.0,
         ),
         (
-            "light_narrow_960",
+            "dark_defaults_1440",
+            PageId::AgentDefaults,
+            ThemeMode::Dark,
+            AgentDetailTab::Config,
+            1440.0,
+            900.0,
+        ),
+        (
+            "light_tools_narrow_960",
+            PageId::Agents,
             ThemeMode::Light,
             AgentDetailTab::Config,
             960.0,
             680.0,
         ),
         (
+            "dark_tools_narrow_960",
+            PageId::Agents,
+            ThemeMode::Dark,
+            AgentDetailTab::Config,
+            960.0,
+            680.0,
+        ),
+        (
+            "light_defaults_narrow_960",
+            PageId::AgentDefaults,
+            ThemeMode::Light,
+            AgentDetailTab::Config,
+            960.0,
+            680.0,
+        ),
+        (
+            "dark_defaults_narrow_960",
+            PageId::AgentDefaults,
+            ThemeMode::Dark,
+            AgentDetailTab::Config,
+            960.0,
+            680.0,
+        ),
+        (
+            "light_stacked_800",
+            PageId::Agents,
+            ThemeMode::Light,
+            AgentDetailTab::Config,
+            800.0,
+            760.0,
+        ),
+        (
             "light_medium_1100",
+            PageId::Agents,
             ThemeMode::Light,
             AgentDetailTab::Config,
             1100.0,
@@ -319,6 +368,7 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
         ),
         (
             "light_wide_1800",
+            PageId::Agents,
             ThemeMode::Light,
             AgentDetailTab::Config,
             1800.0,
@@ -326,6 +376,7 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
         ),
         (
             "light_mcp",
+            PageId::Agents,
             ThemeMode::Light,
             AgentDetailTab::Mcp,
             1440.0,
@@ -333,6 +384,7 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
         ),
         (
             "light_skills",
+            PageId::Agents,
             ThemeMode::Light,
             AgentDetailTab::Skills,
             1440.0,
@@ -340,6 +392,7 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
         ),
         (
             "light_rules",
+            PageId::Agents,
             ThemeMode::Light,
             AgentDetailTab::Rules,
             1440.0,
@@ -347,13 +400,14 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
         ),
         (
             "light_history",
+            PageId::Agents,
             ThemeMode::Light,
             AgentDetailTab::History,
             1440.0,
             900.0,
         ),
     ] {
-        let (mut shell, palette) = build_shell(mode, tab);
+        let (mut shell, palette) = build_shell(page.clone(), mode, tab);
         let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
         ctx.set_locale(Locale::zh_cn());
         let mut off = Offscreen::with_fonts(w, h, 1.0, &fonts).expect("offscreen");
@@ -361,6 +415,99 @@ fn agents_two_pane_master_detail_and_all_tabs_render_cleanly_offscreen() {
         ctx.frame(&mut off, &mut shell);
         let snap = off.snapshot();
         assert!(!snap.pixels.is_empty(), "blank render for {name}");
+
+        let probe = LAST_AGENTS_PROBE.with(|slot| slot.borrow().clone());
+        let expect_collapsed_switcher = sidebar_collapsed(w);
+        assert_eq!(
+            probe.collapsed_switcher_rect.is_some(),
+            expect_collapsed_switcher,
+            "{name}: header switcher must appear iff sidebar is collapsed"
+        );
+        if let Some(sw) = probe.collapsed_switcher_rect {
+            assert!(
+                sw.w > 80.0 && sw.h > 20.0,
+                "{name}: switcher rect collapsed {sw:?}"
+            );
+            assert!(
+                sw.x + sw.w <= w + 0.5,
+                "{name}: switcher clipped right {sw:?}"
+            );
+        }
+
+        match page {
+            PageId::Agents => {
+                assert!(
+                    probe.defaults_ctx_card_rect.is_none()
+                        && probe.defaults_web_card_rect.is_none()
+                        && probe.defaults_policy_card_rect.is_none(),
+                    "{name}: Tools subpage must NOT render global policy cards below Master-Detail"
+                );
+                let rail = probe.rail_rect.expect("rail rect");
+                let detail = probe.detail_card_rect.expect("detail rect");
+                assert!(
+                    rail.w > 180.0 && detail.w > 300.0,
+                    "{name}: invalid pane widths"
+                );
+                assert!(
+                    detail.x + detail.w <= w + 0.5,
+                    "{name}: detail card clipped right edge ({detail:?} vs w={w})"
+                );
+                if w >= 960.0 {
+                    assert!(
+                        rail.x + rail.w <= detail.x + 0.5,
+                        "{name}: rail and detail must sit side-by-side without overlap ({rail:?} vs {detail:?})"
+                    );
+                }
+                if tab == AgentDetailTab::Config {
+                    let subcard = probe.config_subcard_rect.expect("config subcard rect");
+                    let last_row = probe.last_config_row_rect.expect("last config row rect");
+                    let bottom_gap = (subcard.y + subcard.h) - (last_row.y + last_row.h);
+                    assert!(
+                        (0.0..=24.0).contains(&bottom_gap),
+                        "{name}: config subcard must hug content with no stretched blank void (bottom_gap={bottom_gap:.1}, subcard={subcard:?}, last_row={last_row:?})"
+                    );
+                    if w >= 1440.0 {
+                        let ctx_row = probe.context_row_rect.expect("context row rect");
+                        assert!(
+                            ctx_row.h <= 84.0,
+                            "{name}: context cap row must align on a single horizontal band at >=1440px (h={:.1}, rect={ctx_row:?})",
+                            ctx_row.h
+                        );
+                    }
+                }
+            }
+            PageId::AgentDefaults => {
+                assert!(
+                    probe.rail_rect.is_none() && probe.detail_card_rect.is_none(),
+                    "{name}: Defaults subpage must NOT render Master-Detail panes"
+                );
+                let ctx_card = probe.defaults_ctx_card_rect.expect("global ctx card rect");
+                let web_card = probe.defaults_web_card_rect.expect("web search card rect");
+                let pol_card = probe
+                    .defaults_policy_card_rect
+                    .expect("global policy card rect");
+                for (lbl, rect) in [("ctx", ctx_card), ("web", web_card), ("policy", pol_card)] {
+                    assert!(
+                        rect.w > 300.0 && rect.h > 70.0,
+                        "{name}/{lbl}: bad card size {rect:?}"
+                    );
+                    assert!(
+                        rect.x + rect.w <= w + 0.5,
+                        "{name}/{lbl}: card clipped right ({rect:?} vs w={w})"
+                    );
+                }
+                assert!(
+                    ctx_card.y + ctx_card.h <= web_card.y + 0.5,
+                    "{name}: ctx card overlaps web search card ({ctx_card:?} vs {web_card:?})"
+                );
+                assert!(
+                    web_card.y + web_card.h <= pol_card.y + 0.5,
+                    "{name}: web search card overlaps policy card ({web_card:?} vs {pol_card:?})"
+                );
+            }
+            _ => unreachable!(),
+        }
+
         if let Some(dir) = &dump_dir {
             std::fs::create_dir_all(dir).expect("create dump dir");
             std::fs::write(dir.join(format!("{name}.png")), encode_png(snap)).expect("write png");

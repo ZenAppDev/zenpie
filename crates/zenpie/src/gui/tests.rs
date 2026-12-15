@@ -4,7 +4,9 @@ use zenpie_desktop::tokens::ThemeMode;
 use zenpie_desktop::win_install::WindowCommand;
 
 use super::GuiArgs;
-use super::single_instance::{acquire_desktop_instance, parse_ipc_window_command, process_memory};
+use super::single_instance::{
+    acquire_desktop_instance, is_ipc_ping, parse_ipc_window_command, process_memory,
+};
 
 #[test]
 fn parses_gui_options_and_rejects_invalid_values() {
@@ -104,6 +106,47 @@ fn single_instance_release_frees_ipc_endpoint_before_drop() {
     );
     drop(second);
     drop(first);
+}
+
+#[test]
+fn single_instance_ping_replies_pong_without_focusing_and_detects_gui_liveness() {
+    assert!(is_ipc_ping(br#"{"cmd":"ping"}"#));
+    assert!(!is_ipc_ping(br#"{"cmd":"focus"}"#));
+    assert!(!is_ipc_ping(b"invalid"));
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    assert!(
+        !rt.block_on(crate::cli::serve_ota::is_desktop_gui_running(tmp.path())),
+        "must report false when no GUI single-instance server is bound"
+    );
+
+    let guard = acquire_desktop_instance(tmp.path())
+        .expect("bind single-instance")
+        .expect("acquire");
+    let ep = zenpie_x::ipc::Endpoint::for_named(tmp.path(), "zenpie-gui");
+    let reply = rt
+        .block_on(zenpie_x::ipc::call_with_timeout(
+            &ep,
+            br#"{"cmd":"ping"}"#,
+            Duration::from_secs(2),
+        ))
+        .expect("ping call");
+    assert_eq!(reply, br#"{"ok":"pong"}"#);
+    assert!(
+        rt.block_on(crate::cli::serve_ota::is_desktop_gui_running(tmp.path())),
+        "headless serve must detect active GUI via non-activating ping"
+    );
+
+    guard.release_handle().release();
+    drop(guard);
+    assert!(
+        !rt.block_on(crate::cli::serve_ota::is_desktop_gui_running(tmp.path())),
+        "must report false once GUI releases single-instance endpoint"
+    );
 }
 
 #[cfg(windows)]

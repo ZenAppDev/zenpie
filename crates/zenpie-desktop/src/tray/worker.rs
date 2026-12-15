@@ -2,6 +2,7 @@
 //! quota pulls, pause/resume toggle, per-agent context cap persistence, and graceful quit.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::client::AdminClient;
@@ -13,7 +14,9 @@ use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::tray_memory::{
     TrayRefreshThrottle, TraySyncMode, collect_allocator_memory, should_process_tray_sse_event,
 };
-use crate::updater::DesktopUpdater;
+use crate::updater::{DesktopUpdater, IdleAutoUpdateGuard};
+
+use super::updates::{TRAY_IDLE_OTA_POLL_INTERVAL, TRAY_PERIODIC_OTA_CHECK_INTERVAL};
 
 use super::snapshot::{
     LocalAgentDiskStamp, apply_inflight_phase_event, build_agent_items_with_traffic,
@@ -53,6 +56,7 @@ pub(super) enum SyncCommand {
 /// Control handle for the lightweight background tray sync worker.
 pub struct TraySyncHandle {
     tx: UnboundedSender<SyncCommand>,
+    idle_flag: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for TraySyncHandle {
@@ -103,6 +107,7 @@ impl TraySyncHandle {
     /// Notify the sync worker whether the desktop app has entered or exited pure tray-idle mode
     /// (zero windows open). In idle mode SSE pulls are throttled to minimize background wakeups.
     pub fn set_idle(&self, idle: bool) {
+        self.idle_flag.store(idle, Ordering::Release);
         let _ = self.tx.send(SyncCommand::SetIdle(idle));
     }
 
@@ -173,6 +178,8 @@ pub fn spawn_tray_sync_worker_with_callbacks(
     on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> TraySyncHandle {
     let (tx, mut rx) = unbounded_channel::<SyncCommand>();
+    let idle_flag = Arc::new(AtomicBool::new(start_idle));
+    let worker_idle_flag = Arc::clone(&idle_flag);
     let _ = std::thread::Builder::new()
         .name("zenpie-tray-sync".into())
         .stack_size(8 * 1024 * 1024)
@@ -191,7 +198,8 @@ pub fn spawn_tray_sync_worker_with_callbacks(
                     start_idle,
                     on_changed,
                     on_quit_for_update,
-                );
+                )
+                .with_idle_flag(worker_idle_flag);
                 worker
                     .initialize(ensure_daemon_on_start, daemon_preexisting)
                     .await;
@@ -199,7 +207,7 @@ pub fn spawn_tray_sync_worker_with_callbacks(
             });
             collect_allocator_memory();
         });
-    TraySyncHandle { tx }
+    TraySyncHandle { tx, idle_flag }
 }
 
 /// Cohesive runtime state of the background tray sync loop.
@@ -211,11 +219,13 @@ pub(super) struct SyncWorker {
     pub(super) host: Option<Arc<LocalHost>>,
     pub(super) host_stamp: LocalAgentDiskStamp,
     pub(super) updater: Option<DesktopUpdater>,
+    pub(super) idle_ota_guard: IdleAutoUpdateGuard,
     pub(super) admin: Option<(AdminClient, String)>,
     pub(super) stream: Option<crate::client::EventStream>,
     pub(super) owned_daemon: bool,
     pub(super) user_paused: bool,
     pub(super) throttle: TrayRefreshThrottle,
+    pub(super) idle_flag: Option<Arc<AtomicBool>>,
     pub(super) quotas_fetched_at: Option<Instant>,
 }
 
@@ -241,17 +251,28 @@ impl SyncWorker {
             host: None,
             host_stamp: LocalAgentDiskStamp::default(),
             updater: None,
+            idle_ota_guard: IdleAutoUpdateGuard::default(),
             admin: None,
             stream: None,
             owned_daemon: !daemon_preexisting,
             user_paused: false,
             throttle: TrayRefreshThrottle::new(initial_mode),
+            idle_flag: None,
             quotas_fetched_at: None,
         }
     }
 
+    pub(super) fn with_idle_flag(mut self, idle_flag: Arc<AtomicBool>) -> Self {
+        self.idle_flag = Some(idle_flag);
+        self
+    }
+
     pub(super) fn is_idle(&self) -> bool {
         self.throttle.mode() == TraySyncMode::Idle
+            && self
+                .idle_flag
+                .as_ref()
+                .is_none_or(|flag| flag.load(Ordering::Acquire))
     }
 
     fn publish_offline_agents(&self) {
@@ -397,6 +418,12 @@ impl SyncWorker {
 
     async fn run(&mut self, rx: &mut UnboundedReceiver<SyncCommand>) {
         let mut reconnect_delay = Duration::from_millis(600);
+        let mut ota_check_interval = tokio::time::interval(TRAY_PERIODIC_OTA_CHECK_INTERVAL);
+        ota_check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ota_check_interval.tick().await;
+        let mut idle_ota_interval = tokio::time::interval(TRAY_IDLE_OTA_POLL_INTERVAL);
+        idle_ota_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        idle_ota_interval.tick().await;
         loop {
             if self.admin.is_none() && !self.user_paused {
                 let lightweight = self.is_idle();
@@ -434,9 +461,13 @@ impl SyncWorker {
 
             if self.stream.is_some() {
                 let deferred_wait = self.throttle.next_deferred_delay(Instant::now());
+                let tray_idle = self.is_idle();
+                let poll_idle_ota = self.should_poll_idle_ota();
                 enum Wake {
                     Command(Option<SyncCommand>),
                     Deferred,
+                    OtaPeriodicCheck,
+                    OtaIdleApply,
                     Sse(Option<Result<zenpie_api::Event, crate::client::ClientError>>),
                 }
                 let Some(wake) = (if let Some(sse) = self.stream.as_mut() {
@@ -447,6 +478,8 @@ impl SyncWorker {
                                 tokio::time::sleep(delay).await;
                             }
                         }, if deferred_wait.is_some() => Wake::Deferred,
+                        _ = ota_check_interval.tick(), if tray_idle => Wake::OtaPeriodicCheck,
+                        _ = idle_ota_interval.tick(), if poll_idle_ota => Wake::OtaIdleApply,
                         ev = sse.next() => Wake::Sse(ev),
                     })
                 } else {
@@ -463,6 +496,12 @@ impl SyncWorker {
                     Wake::Command(None) => break,
                     Wake::Deferred => {
                         self.pull_throttled_event_snapshot(false).await;
+                    }
+                    Wake::OtaPeriodicCheck => {
+                        self.handle_periodic_ota_check().await;
+                    }
+                    Wake::OtaIdleApply => {
+                        self.handle_idle_auto_apply().await;
                     }
                     Wake::Sse(Some(Ok(event))) => {
                         let mut force_host_refresh = false;
@@ -517,12 +556,20 @@ impl SyncWorker {
                     }
                 }
             } else {
+                let tray_idle = self.is_idle();
+                let poll_idle_ota = self.should_poll_idle_ota();
                 tokio::select! {
                     cmd = rx.recv() => {
                         let Some(cmd) = cmd else { break };
                         if self.handle_command(cmd).await {
                             break;
                         }
+                    }
+                    _ = ota_check_interval.tick(), if tray_idle => {
+                        self.handle_periodic_ota_check().await;
+                    }
+                    _ = idle_ota_interval.tick(), if poll_idle_ota => {
+                        self.handle_idle_auto_apply().await;
                     }
                     () = tokio::time::sleep(reconnect_delay) => {
                         reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(5));
@@ -896,5 +943,48 @@ impl SyncWorker {
             let _ = client.shutdown().await;
         }
         let _ = reply.send(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_idle_false_flips_worker_is_idle_immediately_before_command_is_drained() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        let (tx, mut rx) = unbounded_channel::<SyncCommand>();
+        let idle_flag = Arc::new(AtomicBool::new(true));
+        let handle = TraySyncHandle {
+            tx,
+            idle_flag: Arc::clone(&idle_flag),
+        };
+        let worker = SyncWorker::new(
+            TrayStore::new(super::super::TraySnapshot::default()),
+            dirs,
+            true,
+            true,
+            Arc::new(|| {}),
+            None,
+        )
+        .with_idle_flag(idle_flag);
+
+        assert!(
+            worker.is_idle(),
+            "starts idle when both mode and flag are idle"
+        );
+
+        // Opening main window / tray popover calls set_idle(false) on the UI thread while the
+        // worker may still be mid-await and hasn't drained `rx` yet.
+        handle.set_idle(false);
+        assert!(
+            !worker.is_idle(),
+            "worker.is_idle() must turn false immediately before SetIdle(false) is drained"
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(SyncCommand::SetIdle(false))),
+            "SetIdle(false) must still be queued for throttle transition"
+        );
     }
 }

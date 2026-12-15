@@ -11,7 +11,9 @@ use super::quota_cards::format_quota_window_compact;
 use super::{TEST_USAGE_BOUNDS, TEST_USAGE_SECTIONS};
 use crate::plugins::{InstalledPluginRow, LocalPluginsSnapshot, PluginHost};
 use crate::shell::PageId;
-use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemeMode, ThemePreset, size};
+use crate::tokens::{
+    AccentPreset, AppearanceMode, Palette, ThemeMode, ThemePreset, size, type_scale,
+};
 use crate::ui::state::LiveMatrix;
 use crate::ui::{ShellView, build_font_set, palette_to_cpui_theme};
 
@@ -432,6 +434,163 @@ fn usage_kpi_billion_scale_and_small_quota_cards_align_without_clipping() {
             light_ctx.frame(&mut light_target, &mut light_shell);
             light_ctx.frame(&mut light_target, &mut light_shell);
             write_offscreen_png(dir, "after-usage-bscale-light.png", light_target.snapshot());
+        }
+    }
+}
+
+#[core::prelude::v1::test]
+fn usage_kpi_request_note_chunks_never_split_across_lines() {
+    let fonts = build_font_set(None, None);
+    let maybe_out_dir = std::env::var("ZENPIE_USAGE_VISUAL_OUT_DIR").ok();
+    let max_single_line_h = type_scale::CAPTION.2 + 2.0;
+
+    let seed_with_errors = |mode: ThemeMode, preset: ThemePreset, appearance: AppearanceMode| {
+        let mut shell =
+            seed_rich_usage_shell(mode, preset, appearance, 12_400_000_000, 890_500_000);
+        if let Some(summary) = shell.live.as_mut().and_then(|l| l.usage.summary.as_mut()) {
+            summary.today_requests = 158;
+            summary.inference_requests = 158;
+            summary.tool_call_requests = 147;
+            summary.mcp_requests = 0;
+            summary.error_requests = 100;
+        }
+        shell
+    };
+
+    for (w, h, expect_single_line_req, expected_kpi_cols, shot_name) in [
+        (
+            1560.0,
+            960.0,
+            true,
+            4usize,
+            "kpi-request-notes-1560-dark.png",
+        ),
+        (
+            1240.0,
+            800.0,
+            false,
+            4usize,
+            "kpi-request-notes-1240-dark.png",
+        ),
+        (960.0, 640.0, true, 2usize, "kpi-request-notes-960-dark.png"),
+    ] {
+        let mut shell = seed_with_errors(
+            ThemeMode::Dark,
+            ThemePreset::GraphiteDark,
+            AppearanceMode::Dark,
+        );
+        let palette = Palette::for_preset(ThemePreset::GraphiteDark, AccentPreset::Graphite);
+        let mut target = Offscreen::with_fonts(w, h, 1.0, &fonts).expect("offscreen");
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.set_locale(cpui::Locale::zh_cn());
+        ctx.frame(&mut target, &mut shell);
+        ctx.frame(&mut target, &mut shell);
+
+        let bounds = TEST_USAGE_BOUNDS.with(|s| s.borrow().clone());
+
+        // Every KPI card in the first row shares top edge and equal stretched height.
+        let first_kpi = bounds["kpi-card-0"];
+        for col in 1..expected_kpi_cols {
+            let card = bounds[&format!("kpi-card-{col}")];
+            assert!(
+                (card.y - first_kpi.y).abs() <= 0.5,
+                "kpi card {col} top-edge drift at {w}x{h}: first={first_kpi:?} card={card:?}"
+            );
+            assert!(
+                (card.h - first_kpi.h).abs() <= 0.5,
+                "kpi card {col} height mismatch at {w}x{h}: first={first_kpi:?} card={card:?}"
+            );
+        }
+
+        // Verify all 4 KPI cards' note chunks remain intact, single-line, contained, and non-overlapping.
+        for (card_idx, expected_parts) in [(0usize, 4usize), (1, 2), (2, 2), (3, 2)] {
+            let card = bounds[&format!("kpi-card-{card_idx}")];
+            let parts: Vec<Rect> = (0..expected_parts)
+                .map(|p_idx| {
+                    *bounds
+                        .get(&format!("kpi-note-{card_idx}-{p_idx}"))
+                        .unwrap_or_else(|| {
+                            panic!("missing kpi-note-{card_idx}-{p_idx} bound at {w}x{h}")
+                        })
+                })
+                .collect();
+
+            for (p_idx, &rect) in parts.iter().enumerate() {
+                assert!(
+                    rect.w > 1.0 && rect.h > 1.0,
+                    "kpi-note-{card_idx}-{p_idx} collapsed {rect:?} at {w}x{h}"
+                );
+                assert!(
+                    rect.h <= max_single_line_h,
+                    "kpi-note-{card_idx}-{p_idx} wrapped internally (h={:.2} > {max_single_line_h:.2}) at {w}x{h}: {rect:?}",
+                    rect.h
+                );
+                assert!(
+                    rect.x >= card.x - 0.5
+                        && rect.x + rect.w <= card.x + card.w + 0.5
+                        && rect.y >= card.y - 0.5
+                        && rect.y + rect.h <= card.y + card.h + 0.5,
+                    "kpi-note-{card_idx}-{p_idx} {rect:?} escaped card {card:?} at {w}x{h}"
+                );
+            }
+
+            // Adjacent chunks on the same visual line must not overlap horizontally.
+            for pair in parts.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if (a.y - b.y).abs() < 2.0 {
+                    assert!(
+                        a.x + a.w <= b.x + 0.5,
+                        "kpi card {card_idx} note chunks overlap at {w}x{h}: {a:?} vs {b:?}"
+                    );
+                }
+            }
+
+            if card_idx == 0 {
+                let min_top = parts.iter().map(|r| r.y).fold(f32::INFINITY, f32::min);
+                let max_bottom = parts
+                    .iter()
+                    .map(|r| r.y + r.h)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                if expect_single_line_req {
+                    for (p_idx, &rect) in parts.iter().enumerate().skip(1) {
+                        assert!(
+                            (rect.y - parts[0].y).abs() <= 0.5,
+                            "expected single-line `今日请求` notes at {w}x{h}, but chunk {p_idx} wrapped: first={:?} chunk={rect:?}",
+                            parts[0]
+                        );
+                    }
+                } else {
+                    let max_two_lines_h = 2.0 * type_scale::CAPTION.2 + 4.0;
+                    assert!(
+                        max_bottom - min_top <= max_two_lines_h,
+                        "expected `今日请求` notes to fit within 2 clean lines at {w}x{h}, got span {:.2}px ({parts:?})",
+                        max_bottom - min_top
+                    );
+                }
+            }
+        }
+
+        if let Some(dir) = &maybe_out_dir {
+            write_offscreen_png(dir, shot_name, target.snapshot());
+            if (w - 1560.0).abs() < 0.5 {
+                let mut light_shell = seed_with_errors(
+                    ThemeMode::Light,
+                    ThemePreset::GraphiteLight,
+                    AppearanceMode::Light,
+                );
+                let light_pal =
+                    Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite);
+                let mut light_target = Offscreen::with_fonts(w, h, 1.0, &fonts).expect("offscreen");
+                let mut light_ctx = Context::new(palette_to_cpui_theme(&light_pal, true));
+                light_ctx.set_locale(cpui::Locale::zh_cn());
+                light_ctx.frame(&mut light_target, &mut light_shell);
+                light_ctx.frame(&mut light_target, &mut light_shell);
+                write_offscreen_png(
+                    dir,
+                    "kpi-request-notes-1560-light.png",
+                    light_target.snapshot(),
+                );
+            }
         }
     }
 }

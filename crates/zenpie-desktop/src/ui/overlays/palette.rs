@@ -84,10 +84,16 @@ impl ShellView {
                 action: PaletteAction::Goto(PageId::Overview),
             },
             PaletteItem {
-                title: "AI 工具".into(),
-                subtitle: "一键同步常用 AI 编程工具配置，支持预览变更与随时还原".into(),
+                title: "AI 工具 · 工具配置".into(),
+                subtitle: "管理各款 AI 编程工具的模型、思考强度、上下文与 MCP/技能/规则同步，支持预览变更与还原".into(),
                 keywords: agent_keywords,
                 action: PaletteAction::Goto(PageId::Agents),
+            },
+            PaletteItem {
+                title: "AI 工具 · 默认策略".into(),
+                subtitle: "统一设置全局上下文上限、默认联网搜索方式与批量接入策略".into(),
+                keywords: "agents defaults policy context cap web search 全局上下文 联网搜索 默认接入策略".into(),
+                action: PaletteAction::Goto(PageId::AgentDefaults),
             },
             PaletteItem {
                 title: "连接远程服务器…".into(),

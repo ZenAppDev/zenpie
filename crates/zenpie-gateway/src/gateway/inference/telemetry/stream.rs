@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use zenpie_api::{RequestPhase, RequestTrace};
-use zenpie_host::wasm::Body;
+use zenpie_host::wasm::{Body, TryNextChunk};
 
 use super::{
     StreamTelemetryTracker, extract_served_model_from_bytes, extract_served_model_from_sse_line,
@@ -504,12 +504,36 @@ fn wrap_telemetry_body_inner(
         .with_expect_stream(completion.expect_stream);
         let mut stream_err = false;
         let mut client_dropped = false;
+        // True once a protocol-level completion signal (`finish_reason` / `stop_reason` / `[DONE]` /
+        // `message_stop` / `response.completed`) has been observed AND handed off to `tx`.
+        // SDK clients (OpenAI/Anthropic/Responses) routinely abort/close the HTTP stream right
+        // after receiving the terminal SSE frame without waiting for upstream chunked EOF.
+        let mut delivered_completion = false;
         loop {
             let item = tokio::select! {
                 biased;
                 () = tx.closed() => {
-                    client_dropped = true;
-                    break;
+                    if delivered_completion {
+                        while let TryNextChunk::Item(Ok(chunk)) = inner_body.try_next_chunk() {
+                            tracker.feed(&chunk);
+                        }
+                        break;
+                    }
+                    match inner_body.try_next_chunk() {
+                        // Upstream already reached clean EOF with no unread chunks left;
+                        // `tx.closed()` only won the biased select tie-break.
+                        TryNextChunk::Closed => break,
+                        TryNextChunk::Item(Err(_)) => {
+                            stream_err = true;
+                            break;
+                        }
+                        TryNextChunk::Pending | TryNextChunk::Item(Ok(_)) => {
+                            if !tracker.is_complete_json_body() {
+                                client_dropped = true;
+                            }
+                            break;
+                        }
+                    }
                 }
                 next = inner_body.next_chunk() => match next {
                     Some(item) => item,
@@ -518,8 +542,22 @@ fn wrap_telemetry_body_inner(
             };
             match item {
                 Ok(chunk) => {
+                    let prev_json_len = tracker.json_buf.len();
                     let newly_got_ttft = tracker.feed(&chunk);
                     let send_ok = tx.send(Ok(chunk)).await.is_ok();
+                    if !send_ok {
+                        if delivered_completion {
+                            while let TryNextChunk::Item(Ok(extra)) = inner_body.try_next_chunk() {
+                                tracker.feed(&extra);
+                            }
+                        } else if !tracker.is_complete_json_prefix(prev_json_len) {
+                            client_dropped = true;
+                        }
+                        break;
+                    }
+                    if !delivered_completion && tracker.has_sse_completion() {
+                        delivered_completion = true;
+                    }
                     if let Some(phase) = tracker.current_phase {
                         completion.guard.update_phase(
                             phase,
@@ -536,10 +574,6 @@ fn wrap_telemetry_body_inner(
                             tracker.output_tokens_est(),
                             s.now_ms(),
                         );
-                    }
-                    if !send_ok {
-                        client_dropped = true;
-                        break;
                     }
                 }
                 Err(e) => {
@@ -568,292 +602,4 @@ fn wrap_telemetry_body_inner(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Bytes;
-
-    #[tokio::test]
-    async fn tap_upstream_served_model_captures_bytes_sse_and_json_array_zero_copy() {
-        // 1) Body::Bytes single JSON (Anthropic message.model & Gemini modelVersion)
-        let (body, slot) = tap_upstream_served_model(
-            Body::from_bytes(r#"{"message":{"model":"actual-upstream-a"}}"#),
-            None,
-        );
-        assert_eq!(
-            slot.lock().expect("lock").as_deref(),
-            Some("actual-upstream-a")
-        );
-        assert_eq!(
-            body.collect().await.expect("collect"),
-            br#"{"message":{"model":"actual-upstream-a"}}"#
-        );
-
-        let (body, slot) = tap_upstream_served_model(
-            Body::from_bytes(r#"{"modelVersion":"actual-upstream-gm","candidates":[]}"#),
-            None,
-        );
-        assert_eq!(
-            slot.lock().expect("lock").as_deref(),
-            Some("actual-upstream-gm")
-        );
-        assert!(!body.collect().await.expect("collect").is_empty());
-
-        // 2) Body::Channel SSE stream forwards every chunk untouched and captures served_model
-        let (tx, ch_body) = Body::channel(8);
-        let (tapped, slot) = tap_upstream_served_model(ch_body, None);
-        tx.send(Ok(Bytes::from_static(
-            b"data: {\"id\":\"1\",\"model\":\"upstream-sse-v2\",\"choices\":[]}\n\n",
-        )))
-        .await
-        .expect("send1");
-        tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n")))
-            .await
-            .expect("send2");
-        drop(tx);
-        let collected = tapped.collect().await.expect("collect sse");
-        assert_eq!(
-            collected,
-            b"data: {\"id\":\"1\",\"model\":\"upstream-sse-v2\",\"choices\":[]}\n\ndata: [DONE]\n\n"
-        );
-        assert_eq!(
-            slot.lock().expect("lock").as_deref(),
-            Some("upstream-sse-v2")
-        );
-
-        // 3) Body::Channel Gemini JSON-array stream captures modelVersion on first incomplete chunk
-        let (tx, ch_body) = Body::channel(8);
-        let (mut tapped, slot) = tap_upstream_served_model(ch_body, None);
-        tx.send(Ok(Bytes::from_static(
-            br#"[{"candidates":[],"modelVersion":"gm-stream-v3"},"#,
-        )))
-        .await
-        .expect("send arr1");
-        let first = tapped
-            .next_chunk()
-            .await
-            .expect("chunk1")
-            .expect("ok chunk1");
-        assert_eq!(
-            &first[..],
-            br#"[{"candidates":[],"modelVersion":"gm-stream-v3"},"#
-        );
-        assert_eq!(slot.lock().expect("lock").as_deref(), Some("gm-stream-v3"));
-        drop(tapped);
-        // Dropping receiver must close upstream tx promptly
-        tokio::time::timeout(std::time::Duration::from_secs(1), tx.closed())
-            .await
-            .expect("tap must abort promptly when downstream drops");
-    }
-
-    #[tokio::test]
-    async fn tap_upstream_served_model_handles_sse_keepalive_comment_and_field_prefixes() {
-        let (tx, ch_body) = Body::channel(8);
-        let (tapped, slot) = tap_upstream_served_model(ch_body, None);
-        tx.send(Ok(Bytes::from_static(b": OPENROUTER PROCESSING\n\n")))
-            .await
-            .expect("send keepalive");
-        tx.send(Ok(Bytes::from_static(
-            b"data: {\"id\":\"1\",\"model\":\"upstream-keepalive-v3\",\"choices\":[]}\n\n",
-        )))
-        .await
-        .expect("send data");
-        tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n")))
-            .await
-            .expect("send done");
-        drop(tx);
-
-        let collected = tapped.collect().await.expect("collect");
-        assert_eq!(
-            collected,
-            b": OPENROUTER PROCESSING\n\ndata: {\"id\":\"1\",\"model\":\"upstream-keepalive-v3\",\"choices\":[]}\n\ndata: [DONE]\n\n"
-        );
-        assert_eq!(
-            slot.lock().expect("lock").as_deref(),
-            Some("upstream-keepalive-v3")
-        );
-
-        // Also cover leading `id:` / `retry:` / `:` in sync byte extraction.
-        for raw in [
-            b": OPENROUTER PROCESSING\n\ndata: {\"model\":\"sync-comment-v1\"}\n\n".as_slice(),
-            b"id: 42\ndata: {\"model\":\"sync-id-v2\"}\n\n".as_slice(),
-            b"retry: 3000\ndata: {\"model\":\"sync-retry-v3\"}\n\n".as_slice(),
-        ] {
-            let captured = extract_served_model_from_bytes(raw, None);
-            assert!(
-                captured.as_deref().is_some_and(|m| m.starts_with("sync-")),
-                "expected served_model from SSE prefix payload, got {captured:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn wrap_telemetry_body_client_disconnect_completes_499_immediately() {
-        let (_tmp, shared) = crate::gateway::inference::tests_decision::make_shared();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Value>();
-        let done_slot = Arc::new(Mutex::new(Some(done_tx)));
-        let sink_slot = Arc::clone(&done_slot);
-        shared.inflight.set_emit_sink(Arc::new(move |ev| {
-            if ev["phase"] == "cancelled"
-                && let Some(tx) = sink_slot
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take()
-            {
-                let _ = tx.send(ev);
-            }
-        }));
-
-        let guard = shared.inflight.register(zenpie_api::InFlightRequest {
-            request_id: "req_cancel_stream".into(),
-            instance_id: shared.instance_id().to_string(),
-            kind: "inference".into(),
-            agent: Some("test-agent".into()),
-            provider: Some("provider-a".into()),
-            model: Some("model-1".into()),
-            protocol: Some("openai_chat".into()),
-            phase: RequestPhase::Routing,
-            started_at_ms: shared.now_ms(),
-            phase_since_ms: shared.now_ms(),
-            ttft_ms: None,
-            active_tool: None,
-            output_tokens_est: None,
-        });
-        assert_eq!(shared.inflight.active_count(), 1);
-
-        // Upstream never sends any bytes (simulating stuck Connecting before first chunk).
-        let (upstream_tx, upstream_body) = Body::channel(8);
-        let resp = PipelineResponse {
-            status: axum::http::StatusCode::OK,
-            headers: axum::http::HeaderMap::new(),
-            body: upstream_body,
-            hold: Vec::new(),
-            leases: Vec::new(),
-        };
-        let wrapped = wrap_telemetry_body(
-            Arc::clone(&shared),
-            InboundProtocol::from_id("openai_chat"),
-            None,
-            Instant::now(),
-            StreamCompletionContext {
-                guard,
-                trace: RequestTrace {
-                    request_id: "req_cancel_stream".into(),
-                    instance_id: shared.instance_id().to_string(),
-                    ..RequestTrace::default()
-                },
-                dmeta: DispatchMeta {
-                    provider_id: Some("provider-a".into()),
-                    stream: true,
-                    ..DispatchMeta::default()
-                },
-                middleware_trace: Vec::new(),
-                extra_secrets: Vec::new(),
-                inbound_protocol: "openai_chat".into(),
-                hint_sse: true,
-                expect_stream: true,
-            },
-            resp,
-        );
-
-        let started = Instant::now();
-        drop(wrapped);
-
-        let failed_ev = tokio::time::timeout(std::time::Duration::from_millis(500), done_rx)
-            .await
-            .expect("client drop must finish inflight immediately")
-            .expect("failed event");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(500),
-            "disconnect cleanup took too long: {:?}",
-            started.elapsed()
-        );
-        assert_eq!(failed_ev["status"], 499);
-        assert_eq!(shared.inflight.active_count(), 0);
-        tokio::time::timeout(std::time::Duration::from_millis(500), upstream_tx.closed())
-            .await
-            .expect("upstream channel must close immediately on client drop");
-    }
-
-    #[tokio::test]
-    async fn wrap_telemetry_body_prefers_pre_translation_upstream_served_model() {
-        let (_tmp, shared) = crate::gateway::inference::tests_decision::make_shared();
-        let (ev_tx, ev_rx) = tokio::sync::oneshot::channel::<(&'static str, Value)>();
-
-        let guard = shared.inflight.register(zenpie_api::InFlightRequest {
-            request_id: "req_served_override".into(),
-            instance_id: shared.instance_id().to_string(),
-            kind: "inference".into(),
-            agent: None,
-            provider: Some("provider-a".into()),
-            model: Some("requested-model".into()),
-            protocol: Some("openai_chat".into()),
-            phase: RequestPhase::Routing,
-            started_at_ms: shared.now_ms(),
-            phase_since_ms: shared.now_ms(),
-            ttft_ms: None,
-            active_tool: None,
-            output_tokens_est: None,
-        });
-
-        // Post-translation non-stream body echoes requested-model, while pre-translation tap captured upstream-real-v9.
-        let (upstream_body, slot) = tap_upstream_served_model(
-            Body::from_bytes(r#"{"modelVersion":"upstream-real-v9","candidates":[]}"#),
-            None,
-        );
-        let _ = upstream_body.collect().await;
-
-        let translated_resp = PipelineResponse {
-            status: axum::http::StatusCode::OK,
-            headers: axum::http::HeaderMap::new(),
-            body: Body::from_bytes(
-                r#"{"model":"requested-model","choices":[{"message":{"content":"hi"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#,
-            ),
-            hold: Vec::new(),
-            leases: Vec::new(),
-        };
-        let wrapped = wrap_telemetry_body_inner(
-            Arc::clone(&shared),
-            InboundProtocol::from_id("openai_chat"),
-            None,
-            Instant::now(),
-            StreamCompletionContext {
-                guard,
-                trace: RequestTrace {
-                    request_id: "req_served_override".into(),
-                    instance_id: shared.instance_id().to_string(),
-                    model: Some("requested-model".into()),
-                    ..RequestTrace::default()
-                },
-                dmeta: DispatchMeta {
-                    provider_id: Some("provider-a".into()),
-                    translated: true,
-                    stream: false,
-                    upstream_served_model: Some(slot),
-                    ..DispatchMeta::default()
-                },
-                middleware_trace: Vec::new(),
-                extra_secrets: Vec::new(),
-                inbound_protocol: "openai_chat".into(),
-                hint_sse: false,
-                expect_stream: false,
-            },
-            translated_resp,
-            Some(ev_tx),
-        );
-
-        let body_bytes = wrapped.body.collect().await.expect("collect");
-        assert!(!body_bytes.is_empty());
-
-        let (ev_type, completed_payload) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), ev_rx)
-                .await
-                .expect("wrap_telemetry_body must emit completion event")
-                .expect("event");
-        assert_eq!(ev_type, "request.completed");
-        assert_eq!(completed_payload["served_model"], "upstream-real-v9");
-        assert!(
-            completed_payload["ttft_ms"].is_null(),
-            "non-stream JSON must not record bogus ttft_ms: {completed_payload}"
-        );
-    }
-}
+mod tests;
