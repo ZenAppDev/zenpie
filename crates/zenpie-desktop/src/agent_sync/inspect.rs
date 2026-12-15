@@ -5,8 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-
-const SKILL_MANIFEST_FILE: &str = ".zenpie-managed.json";
+use zenpie_agent::{DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST, is_dir_tree_empty};
 
 /// 探测单个本机 Agent 现有的私有与受管配置（纯只读，供 GUI 展示与全权接管预览）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -285,7 +284,7 @@ pub fn inspect_agent_private_state_in_dirs_with_detect(
                     if name.starts_with('.') {
                         continue;
                     }
-                    let manifest = entry.path().join(SKILL_MANIFEST_FILE);
+                    let manifest = entry.path().join(SKILL_MANIFEST);
                     let owned_by_plugin = std::fs::read_to_string(&manifest)
                         .ok()
                         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -297,10 +296,9 @@ pub fn inspect_agent_private_state_in_dirs_with_detect(
                         .unwrap_or(false);
                     if owned_by_plugin {
                         state.managed_skill_names.push(name);
-                    } else if std::fs::read_dir(entry.path())
-                        .ok()
-                        .and_then(|mut it| it.next())
-                        .is_some()
+                    } else if !is_dir_tree_empty(&entry.path())
+                        && !(name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
+                            && !entry.path().join("SKILL.md").exists())
                     {
                         state.private_skill_names.push(name);
                     }

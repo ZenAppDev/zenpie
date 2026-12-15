@@ -239,6 +239,14 @@ fn unsync_removes_only_owned_content() {
     assert_eq!(read(h, ".codex/AGENTS.md"), AGENTS, "只移除本插件的区块");
     assert!(!h.join(".codex/skills/pdf/SKILL.md").exists());
     assert!(!h.join(".codex/skills/pdf").join(SKILL_MANIFEST).exists());
+    assert!(
+        !h.join(".codex/skills/pdf").exists(),
+        "移除受管技能后应回收其空目录与空子目录"
+    );
+    assert!(
+        h.join(".codex/skills").is_dir(),
+        "绝不能误删上层 skills 根目录"
+    );
 }
 
 #[test]
@@ -371,4 +379,173 @@ fn yaml_parse_or_edit_errors_never_corrupt_original_files() {
     // 任一编辑出错时，磁盘上的原始文件（包括同计划中先执行通过的文件）字节原样未动
     assert_eq!(read(h, ".acme/good.yml"), valid_orig);
     assert_eq!(read(h, ".acme/bad.yml"), broken_orig);
+}
+
+#[test]
+fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_skeleton_resync() {
+    let home = tempfile::tempdir().expect("home");
+    let h = home.path();
+    let pi_caps = Capabilities {
+        agent_paths: vec![
+            "~/.pi/agent/skills/**".into(),
+            "~/.pi/agent/AGENTS.md".into(),
+        ],
+        ..Capabilities::default()
+    };
+    let ex = executor(h);
+
+    // 1. 首次写入按需渐进加载路由技能 `zenpie-skills`（含多层 `.skills/<name>/...` 子目录）
+    let mut initial_files = BTreeMap::new();
+    initial_files.insert("SKILL.md".to_string(), "# ZenPie Dynamic Skills\n".into());
+    initial_files.insert(
+        ".skills/codebase-maintenance/SKILL.md".to_string(),
+        "# maintenance\n".into(),
+    );
+    initial_files.insert(
+        ".skills/deep-research/refs/guide.md".to_string(),
+        "# guide\n".into(),
+    );
+    let sync_dynamic = SyncPlan::new("agent-pi").push(SyncOp::SyncSkill {
+        name: "zenpie-skills".into(),
+        target: "~/.pi/agent/skills".into(),
+        files: initial_files,
+    });
+    let p1 = ex
+        .preview(&sync_dynamic, &pi_caps)
+        .expect("preview dynamic");
+    ex.apply(&p1, &p1.digest).expect("apply dynamic");
+    assert!(
+        h.join(".pi/agent/skills/zenpie-skills/.skills/deep-research/refs/guide.md")
+            .is_file()
+    );
+
+    // 2. 部分切回常驻：仅移除 `.skills/codebase-maintenance/SKILL.md`，保留 `deep-research`
+    let mut partial_files = BTreeMap::new();
+    partial_files.insert("SKILL.md".to_string(), "# ZenPie Dynamic Skills\n".into());
+    partial_files.insert(
+        ".skills/deep-research/refs/guide.md".to_string(),
+        "# guide\n".into(),
+    );
+    let shrink = SyncPlan::new("agent-pi").push(SyncOp::SyncSkill {
+        name: "zenpie-skills".into(),
+        target: "~/.pi/agent/skills".into(),
+        files: partial_files,
+    });
+    let p_shrink = ex.preview(&shrink, &pi_caps).expect("preview shrink");
+    ex.apply(&p_shrink, &p_shrink.digest).expect("apply shrink");
+    assert!(
+        !h.join(".pi/agent/skills/zenpie-skills/.skills/codebase-maintenance")
+            .exists(),
+        "已移出的嵌套按需技能空子目录应一并清理"
+    );
+    assert!(
+        h.join(".pi/agent/skills/zenpie-skills/.skills/deep-research/refs/guide.md")
+            .is_file()
+    );
+
+    // 3. 全部技能切回常驻：写入静态技能并移除 `zenpie-skills` -> 整个 `zenpie-skills` 及其嵌套空子目录必须彻底清除
+    let mut static_files = BTreeMap::new();
+    static_files.insert("SKILL.md".to_string(), "# deep-research\n".into());
+    let switch_to_static = SyncPlan::new("agent-pi")
+        .push(SyncOp::SyncSkill {
+            name: "deep-research".into(),
+            target: "~/.pi/agent/skills".into(),
+            files: static_files,
+        })
+        .push(SyncOp::SyncSkill {
+            name: "zenpie-skills".into(),
+            target: "~/.pi/agent/skills".into(),
+            files: BTreeMap::new(),
+        });
+    let p2 = ex
+        .preview(&switch_to_static, &pi_caps)
+        .expect("preview switch to static");
+    let snap_switch = ex.apply(&p2, &p2.digest).expect("apply switch to static");
+    assert!(h.join(".pi/agent/skills/deep-research/SKILL.md").is_file());
+    assert!(
+        !h.join(".pi/agent/skills/zenpie-skills").exists(),
+        "切回常驻后 zenpie-skills 及其 .skills 空子目录必须彻底删除"
+    );
+    assert!(h.join(".pi/agent/skills").is_dir());
+
+    // 4. 一键回滚应能完整恢复被清理的 `zenpie-skills` 目录树与所有文件
+    ex.rollback(&snap_switch).expect("rollback switch");
+    assert!(!h.join(".pi/agent/skills/deep-research").exists());
+    assert_eq!(
+        read(
+            h,
+            ".pi/agent/skills/zenpie-skills/.skills/deep-research/refs/guide.md"
+        ),
+        "# guide\n"
+    );
+    assert!(
+        h.join(".pi/agent/skills/zenpie-skills")
+            .join(SKILL_MANIFEST)
+            .is_file()
+    );
+
+    // 5. 若目录内存在用户额外放入的未跟踪文件，删除受管文件时必须保留用户文件且仍清理空子目录
+    std::fs::write(
+        h.join(".pi/agent/skills/zenpie-skills/user-note.txt"),
+        "keep me\n",
+    )
+    .expect("write user note");
+    let remove_only = SyncPlan::new("agent-pi").push(SyncOp::SyncSkill {
+        name: "zenpie-skills".into(),
+        target: "~/.pi/agent/skills".into(),
+        files: BTreeMap::new(),
+    });
+    let p3 = ex.preview(&remove_only, &pi_caps).expect("preview remove");
+    ex.apply(&p3, &p3.digest).expect("apply remove");
+    assert!(
+        !h.join(".pi/agent/skills/zenpie-skills/.skills").exists(),
+        "空 .skills 子目录应被清理"
+    );
+    assert_eq!(
+        read(h, ".pi/agent/skills/zenpie-skills/user-note.txt"),
+        "keep me\n"
+    );
+    std::fs::remove_file(h.join(".pi/agent/skills/zenpie-skills/user-note.txt"))
+        .expect("clean user note");
+
+    // 6. 模拟历史版本留下的空嵌套骨架（无 SKILL.md、无清单、仅有空 `.skills/<name>/`）：
+    //    重新切回按需模式同步时不得误报 SyncError::Drift
+    std::fs::create_dir_all(h.join(".pi/agent/skills/zenpie-skills/.skills/legacy-one/nested"))
+        .expect("seed empty skeleton");
+    let p4 = ex
+        .preview(&sync_dynamic, &pi_caps)
+        .expect("resync over empty skeleton must not drift");
+    ex.apply(&p4, &p4.digest).expect("apply over skeleton");
+    assert!(h.join(".pi/agent/skills/zenpie-skills/SKILL.md").is_file());
+
+    // 7. 全权接管清理私有技能文件（ManageOwnedFile content=None）也应回收其空目录，
+    //    而删除 Agent 根目录下的 AGENTS.md 绝不能删除 `~/.pi/agent` 本身
+    std::fs::create_dir_all(h.join(".pi/agent/skills/old-priv/scripts")).expect("mkdir old-priv");
+    std::fs::write(
+        h.join(".pi/agent/skills/old-priv/scripts/run.sh"),
+        "echo hi\n",
+    )
+    .expect("write old-priv script");
+    let md_plan = SyncPlan::new("agent-pi").push(SyncOp::EditManagedMarkdown {
+        path: "~/.pi/agent/AGENTS.md".into(),
+        body: Some("rules".into()),
+    });
+    let p_md = ex.preview(&md_plan, &pi_caps).expect("preview md");
+    ex.apply(&p_md, &p_md.digest).expect("apply md");
+
+    let prune_plan = SyncPlan::new("agent-pi")
+        .push(SyncOp::ManageOwnedFile {
+            path: "~/.pi/agent/skills/old-priv/scripts/run.sh".into(),
+            content: None,
+        })
+        .push(SyncOp::EditManagedMarkdown {
+            path: "~/.pi/agent/AGENTS.md".into(),
+            body: None,
+        });
+    let p_prune = ex.preview(&prune_plan, &pi_caps).expect("preview prune");
+    ex.apply(&p_prune, &p_prune.digest).expect("apply prune");
+    assert!(!h.join(".pi/agent/skills/old-priv").exists());
+    assert!(h.join(".pi/agent/skills").is_dir());
+    assert!(h.join(".pi/agent").is_dir());
+    assert!(!h.join(".pi/agent/AGENTS.md").exists());
 }

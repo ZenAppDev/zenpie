@@ -934,3 +934,61 @@ fn adopt_fails_cleanly_without_skills_plugin_while_scan_works() {
         .expect_err("adopt must require an installed or configured skills plugin");
     assert!(err.to_string().contains("Skills 插件"), "{err}");
 }
+
+#[test]
+fn scan_skips_nested_empty_dirs_and_prunes_stale_empty_zenpie_skills_router() {
+    let (_tmp, home, _config, _data, host) = make_sandbox();
+
+    // 1. 复现真实用户现场：Pi 曾启用按需技能后全部切回常驻，旧版未清理 `.skills/<name>/` 空子目录，
+    //    留下无 SKILL.md、无 .zenpie-managed.json 的 `zenpie-skills/.skills/...` 骨架
+    let stale_pi_router = home.join(".pi/agent/skills/zenpie-skills");
+    fs::create_dir_all(stale_pi_router.join(".skills/codebase-maintenance"))
+        .expect("mkdir stale router child 1");
+    fs::create_dir_all(stale_pi_router.join(".skills/deep-research/refs"))
+        .expect("mkdir stale router child 2");
+
+    // 2. 普通技能目录仅剩空子目录（无任何文件）-> 应视为实质空目录跳过，但不得擅自删除非路由目录
+    let empty_nested = home.join(".codex/skills/empty-nested/scripts/sub");
+    fs::create_dir_all(&empty_nested).expect("mkdir empty nested");
+
+    // 3. 若另一个 Agent 目录下的 `zenpie-skills` 缺少 SKILL.md 且混入了系统元数据文件（如 `.DS_Store`），
+    //    应跳过不误报为无效外部技能，且绝不删除非空目录中的文件
+    let stale_claude_router = home.join(".claude/skills/zenpie-skills");
+    write_file(&stale_claude_router.join(".DS_Store"), b"finder-meta");
+
+    // 4. 真正缺少 SKILL.md 但包含普通文件的外部目录仍须上报 InvalidSkill
+    let real_invalid = home.join(".codex/skills/real-invalid");
+    write_file(&real_invalid.join("scripts/helper.py"), b"print(1)\n");
+
+    let found = host.scan_external_skills().expect("scan external skills");
+
+    assert!(
+        !found.iter().any(|s| s.id == "zenpie-skills"),
+        "残留 zenpie-skills 路由骨架不应作为无效外部技能暴露：{found:#?}"
+    );
+    assert!(
+        !found.iter().any(|s| s.id == "empty-nested"),
+        "仅含空子目录的目录不应作为无效外部技能暴露：{found:#?}"
+    );
+    assert!(
+        !stale_pi_router.exists(),
+        "完全不含文件的空 zenpie-skills 骨架应在扫描时顺手回收"
+    );
+    assert!(
+        empty_nested.is_dir(),
+        "非 zenpie-skills 的普通空目录只跳过不擅自删除"
+    );
+    assert!(
+        stale_claude_router.join(".DS_Store").is_file(),
+        "非空目录中的文件不得在只读扫描时被删除"
+    );
+
+    let invalid = found
+        .iter()
+        .find(|s| s.id == "real-invalid")
+        .expect("real-invalid must still be reported");
+    assert!(matches!(
+        invalid.status,
+        ExternalSkillStatus::InvalidSkill { ref reason } if reason.contains("SKILL.md")
+    ));
+}

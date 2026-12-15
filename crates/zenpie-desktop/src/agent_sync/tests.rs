@@ -1012,3 +1012,36 @@ fn dynamic_skills_extraction_disk_loading_and_router_keep_names() {
         vec![DYNAMIC_SKILLS_ROUTER_NAME, "stale-old"]
     );
 }
+
+#[test]
+fn inspect_ignores_nested_empty_skill_dirs_and_stale_router_residue() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plugins_dir = dir.path().join("plugins");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(plugins_dir.join("agent-pi")).expect("mkdir plugin");
+    std::fs::write(
+        plugins_dir.join("agent-pi/plugin.toml"),
+        "schema_version = 1\nid = \"agent-pi\"\n[capabilities]\nagent_paths = [\"~/.pi/agent/skills/**\"]\n",
+    )
+    .expect("manifest");
+    let skills = home.join(".pi/agent/skills");
+    std::fs::create_dir_all(skills.join("zenpie-skills/.skills/deep-research"))
+        .expect("mkdir empty router skeleton");
+    std::fs::create_dir_all(skills.join("removed-static/scripts/nested"))
+        .expect("mkdir empty static skeleton");
+
+    let inspected =
+        inspect_agent_private_state_in_dirs(&plugins_dir, "agent-pi", &home, &home.join(".config"));
+    assert!(inspected.private_skill_names.is_empty(), "{inspected:?}");
+    assert!(!inspected.has_any_private());
+
+    // Even if OS metadata (e.g. `.DS_Store`) sits inside stale `zenpie-skills` without `SKILL.md`,
+    // it must not be flagged as a user private skill; a real private skill still is.
+    std::fs::write(skills.join("zenpie-skills/.DS_Store"), b"meta").expect("write ds_store");
+    std::fs::create_dir_all(skills.join("user-own")).expect("mkdir user skill");
+    std::fs::write(skills.join("user-own/SKILL.md"), "# User\n").expect("write user skill");
+    let inspected_with_real =
+        inspect_agent_private_state_in_dirs(&plugins_dir, "agent-pi", &home, &home.join(".config"));
+    assert_eq!(inspected_with_real.private_skill_names, vec!["user-own"]);
+    assert!(inspected_with_real.has_any_private());
+}

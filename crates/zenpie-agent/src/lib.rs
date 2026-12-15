@@ -16,5 +16,6 @@ pub use skills_external::{
 };
 
 pub use sync::{
-    FileChange, KeychainChange, Preview, SKILL_MANIFEST, SyncError, SyncExecutor, keychain_ops,
+    DYNAMIC_SKILLS_ROUTER_NAME, FileChange, KeychainChange, Preview, SKILL_MANIFEST, SyncError,
+    SyncExecutor, is_dir_tree_empty, keychain_ops,
 };
