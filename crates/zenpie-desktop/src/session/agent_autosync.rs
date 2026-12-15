@@ -250,6 +250,8 @@ pub(super) async fn auto_resync_local_agents(
         .await
         {
             Ok(preview) => {
+                // 钥匙串写入可能弹授权框，无人值守时不做，留给用户手动同步
+                let preview = preview.without_keychain();
                 if preview.is_empty() {
                     continue;
                 }

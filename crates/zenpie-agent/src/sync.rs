@@ -141,6 +141,14 @@ impl Preview {
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty() && self.keychain.is_empty()
     }
+
+    /// 去掉钥匙串条目并重算摘要（无人值守的自动同步用：钥匙串写入可能弹授权框，只在用户手动同步时执行）。
+    #[must_use]
+    pub fn without_keychain(mut self) -> Self {
+        self.keychain.clear();
+        self.digest = digest_of(&self.changes, &self.keychain);
+        self
+    }
 }
 
 fn digest_of(changes: &[FileChange], keychain: &[KeychainChange]) -> String {
