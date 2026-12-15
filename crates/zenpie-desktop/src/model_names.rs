@@ -122,16 +122,18 @@ fn version_part(s: &str) -> bool {
     (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn capitalized(word: &str) -> Option<String> {
+    let (first, rest) = word.split_at_checked(1)?;
+    word.bytes()
+        .all(|b| b.is_ascii_lowercase())
+        .then(|| first.to_ascii_uppercase() + rest)
+}
+
+// 与 magpie 的 `guessName` 一致：只认按固定规则命名的两家，家族名与变体词不设白名单（`claude-fable-5.2`、`gpt-6.2-astra`）。
 fn guess_title(id: &str) -> Option<String> {
     if let Some(rest) = id.strip_prefix("claude-") {
         let (family, version) = rest.split_once('-')?;
-        let family = match family {
-            "opus" => "Opus",
-            "sonnet" => "Sonnet",
-            "haiku" => "Haiku",
-            "mythos" => "Mythos",
-            _ => return None,
-        };
+        let family = capitalized(family)?;
         return match version.split_once(['.', '-']) {
             Some((major, minor)) if version_part(major) && version_part(minor) => {
                 Some(format!("Claude {family} {major}.{minor}"))
@@ -149,16 +151,16 @@ fn guess_title(id: &str) -> Option<String> {
     if !valid {
         return None;
     }
-    let suffix = match variant {
-        "" => "",
-        "-mini" => " mini",
-        "-nano" => " nano",
-        "-pro" => " Pro",
-        "-codex" => " Codex",
-        "-codex-spark" => " Codex Spark",
-        _ => return None,
-    };
-    Some(format!("GPT-{version}{suffix}"))
+    let mut title = format!("GPT-{version}");
+    for word in variant.split('-').skip(1) {
+        title.push(' ');
+        match word {
+            // OpenAI 的写法：GPT-5.4 mini、GPT-4.1 nano。
+            "mini" | "nano" => title.push_str(word),
+            _ => title.push_str(&capitalized(word)?),
+        }
+    }
+    Some(title)
 }
 
 #[cfg(test)]
@@ -207,6 +209,9 @@ mod tests {
             ("claude-sonnet-4", "Claude Sonnet 4"),
             ("gpt-5.4-mini", "GPT-5.4 mini"),
             ("gpt-5.3-codex-spark", "GPT-5.3 Codex Spark"),
+            ("gpt-5.2-pro", "GPT-5.2 Pro"),
+            ("claude-fable-5.2", "Claude Fable 5.2"),
+            ("gpt-6.2-astra", "GPT-6.2 Astra"),
         ] {
             assert_eq!(title(id, "", None), expected);
             assert_eq!(title(id, id, None), expected);
@@ -216,8 +221,9 @@ mod tests {
             "claude-opus-5.5-thinking",
             "claude-opus-5.",
             "custom-route",
+            "claude-3-5-sonnet",
             "gpt-5-",
-            "gpt-5-local",
+            "gpt-5-v2",
         ] {
             assert_eq!(title(id, "", None), id);
         }
