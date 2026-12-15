@@ -691,4 +691,16 @@ fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
             .and_then(|c| c.value.clone()),
         None
     );
+
+    // 自动同步去掉钥匙串条目：摘要随之更新，落盘只写文件，不调用后端
+    let calls = fake.calls.lock().expect("calls").len();
+    let mut auto = exec
+        .preview(&zed_plan("http://127.0.0.1:3625/v2", "zpk_3"), &caps())
+        .expect("preview");
+    exec.reconcile_keychain(&mut auto, &[], GW, false);
+    assert_eq!(auto.keychain.len(), 1);
+    let auto = auto.without_keychain();
+    assert!(auto.keychain.is_empty() && !auto.changes.is_empty());
+    exec.apply(&auto, &auto.digest).expect("apply files only");
+    assert_eq!(fake.calls.lock().expect("calls").len(), calls);
 }

@@ -204,6 +204,10 @@ struct MacKeychain;
 #[cfg(target_os = "macos")]
 const SECURITY: &str = "/usr/bin/security";
 
+/// 条目不信任 `security`（如 Zed 自己创建的）时 macOS 会弹授权框；用户一直不点就放弃，不让同步线程永久挂起。
+#[cfg(target_os = "macos")]
+const SECURITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[cfg(target_os = "macos")]
 impl KeychainStore for MacKeychain {
     fn apply(&self, change: &KeychainChange) -> Result<(), String> {
@@ -227,15 +231,37 @@ impl KeychainStore for MacKeychain {
                 ]);
             }
         }
-        let out = cmd.output().map_err(|e| format!("{SECURITY}: {e}"))?;
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| format!("{SECURITY}: {e}"))?;
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|e| format!("{SECURITY}: {e}"))? {
+                break status;
+            }
+            if started.elapsed() >= SECURITY_TIMEOUT {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "写入系统钥匙串超时（{} 秒内没有完成，可能在等待钥匙串授权）",
+                    SECURITY_TIMEOUT.as_secs()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
         // 44 = errSecItemNotFound：要删的条目已经不在
-        if out.status.success() || (change.value.is_none() && out.status.code() == Some(44)) {
+        if status.success() || (change.value.is_none() && status.code() == Some(44)) {
             return Ok(());
+        }
+        let mut stderr = String::new();
+        if let Some(mut pipe) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
         }
         Err(format!(
             "写入系统钥匙串失败（{SECURITY} 退出码 {:?}）：{}",
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            status.code(),
+            stderr.trim()
         ))
     }
 }
