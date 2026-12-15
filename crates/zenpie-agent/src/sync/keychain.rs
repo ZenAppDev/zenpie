@@ -378,4 +378,48 @@ mod tests {
         del.value = None;
         assert!(reconcile(vec![del], &[], gw, false).is_empty());
     }
+
+    /// 真实登录钥匙串：一次性假地址写入、更新、删除、重复删除。会改本机钥匙串，只手动跑：
+    /// `cargo test -p zenpie-agent mac_keychain_round_trip -- --ignored`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "writes a throwaway item to the real login keychain"]
+    fn mac_keychain_round_trip_on_throwaway_item() {
+        let service = format!("http://127.0.0.1:1/zenpie-test-{}", std::process::id());
+        let read = || {
+            std::process::Command::new(SECURITY)
+                .args([
+                    "find-internet-password",
+                    "-s",
+                    &service,
+                    "-a",
+                    "Bearer",
+                    "-w",
+                ])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        let mut change = set(&service, "zpk_one");
+        MacKeychain.apply(&change).expect("write");
+        assert_eq!(read().as_deref(), Some("zpk_one"));
+        change.value = Some("zpk_two".into());
+        MacKeychain.apply(&change).expect("update");
+        assert_eq!(read().as_deref(), Some("zpk_two"));
+        change.value = None;
+        MacKeychain.apply(&change).expect("delete");
+        assert_eq!(read(), None);
+        MacKeychain
+            .apply(&change)
+            .expect("deleting a missing item is ok");
+        let apps = installed_apps(&["dev.zed.Zed".into(), "dev.zed.Zed-Preview".into()]);
+        assert!(apps.iter().all(|p| p.ends_with(".app")), "{apps:?}");
+        if std::path::Path::new("/Applications/Zed.app").is_dir() {
+            assert!(
+                apps.iter().any(|p| p == "/Applications/Zed.app"),
+                "{apps:?}"
+            );
+        }
+    }
 }
