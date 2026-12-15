@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.9-rc.10] - 2026-12-15
+
 ### Added
 
 - 新增网关空闲自动重启更新机制（Windows 与 macOS 默认开启，Linux Docker 镜像自动禁用）：网关通过无锁活跃度追踪器覆盖推理请求、流式响应体、`/mcp`、媒体流及管理写操作（排除健康探针与只读轮询）并在 `/api/v1/status` 与 IPC `status` 暴露 `active_requests` 与 `idle_secs`；发现新版本后自动后台下载并四重校验，待网关连续空闲 60 秒且桌面端无弹窗或未保存编辑时静默重启生效（支持主窗口 `--gui`、托盘 `--gui --minimized` 与独立 `zenpie serve` 三种运行形态，内置 `5m → 15m → 60m` 退避与单版本 3 次熔断）。可在「设置 → 关于」开关「网关空闲时自动重启更新」或运行 `zenpie update auto [--on | --off]` 控制。
@@ -284,7 +286,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9-rc.10...HEAD
+[0.0.9-rc.10]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9-rc.9...v0.0.9-rc.10
 [0.0.8]: https://github.com/ZenAppDev/zenpie/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/ZenAppDev/zenpie/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/ZenAppDev/zenpie/compare/v0.0.5...v0.0.6
