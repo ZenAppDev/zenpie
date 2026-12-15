@@ -143,7 +143,7 @@ impl Default for AgentSyncPolicy {
 pub struct AgentModelDetail {
     /// 路由模型 ID（如 `"claude-sonnet-4"` 或 `"copilot/claude-sonnet-4"`）。
     pub id: String,
-    /// 带供应商来源标签的展示名（如 `"claude-sonnet-4 (Anthropic)"`）。
+    /// 带供应商来源标签的展示名（如 `"Claude Sonnet 4 (Anthropic)"`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     /// 主承接供应商 ID（如 `"anthropic"`）。
