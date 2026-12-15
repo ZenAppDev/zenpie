@@ -984,7 +984,7 @@ fn clamp_effort_nearest(desired: &str, efforts: &[String]) -> Option<String> {
 ///
 /// - Non-reasoning model (`efforts.is_empty()`): returns `None`.
 /// - Explicit choice: exact match -> `"off"`/`"none"` equivalence -> nearest supported effort
-///   (tie-breaks to the lower level) instead of silently jumping to the highest tier.
+///   (tie-breaks to the higher level) instead of silently jumping to the highest tier.
 /// - Missing (`None`, blank, or `"default"`) or unrecognized custom token: defaults to
 ///   [`highest_supported_effort`].
 pub fn reconcile_effort_for_model(current: Option<&str>, efforts: &[String]) -> Option<String> {

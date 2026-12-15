@@ -632,13 +632,13 @@ mod tests {
             }
         );
 
-        // 3. No inbound effort + ModelPolicy on reasoning model -> clamped & traced.
+        // 3. No inbound effort + ModelPolicy on reasoning model -> clamped (tie goes up) & traced.
         assert_eq!(
             resolve_candidate_reasoning_effort(None, Some("medium"), true, false, &lhm, None, None),
             ResolvedCandidateEffort {
-                inject: Some("low".into()),
-                sent: Some("low".into()),
-                trace: Some("low".into()),
+                inject: Some("high".into()),
+                sent: Some("high".into()),
+                trace: Some("high".into()),
             }
         );
 

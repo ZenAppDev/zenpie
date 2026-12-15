@@ -132,7 +132,12 @@ fn effort_ladder_and_mcp_slug_helpers_are_consistent() {
         vec!["low", "high"]
     );
     let supported = vec!["low".to_string(), "high".to_string()];
-    assert_eq!(clamp_effort("medium", &supported).as_deref(), Some("low"));
+    assert_eq!(clamp_effort("medium", &supported).as_deref(), Some("high"));
+    // off/none never stand in for an enabled level
+    assert_eq!(
+        clamp_effort("minimal", &["none".to_string(), "high".to_string()]).as_deref(),
+        Some("high")
+    );
     assert_eq!(clamp_effort("xhigh", &supported).as_deref(), Some("high"));
     assert_eq!(
         clamp_effort("off", &["none".to_string()]).as_deref(),

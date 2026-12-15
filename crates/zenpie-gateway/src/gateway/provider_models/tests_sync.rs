@@ -270,8 +270,8 @@ fn generic_reasoning_effort_normalization_fallback_and_clamping_work_without_cat
 
     // Clamping checks
     let custom = &by_id["model-a"].reasoning_efforts;
-    assert_eq!(clamp_effort("medium", custom).as_deref(), Some("low"));
-    assert_eq!(clamp_effort("xhigh", custom).as_deref(), Some("high"));
+    assert_eq!(clamp_effort("medium", custom).as_deref(), Some("high"));
+    assert_eq!(clamp_effort("xhigh", custom).as_deref(), Some("max"));
     assert_eq!(clamp_effort("max", custom).as_deref(), Some("max"));
     assert_eq!(
         clamp_effort("off", &["none".into(), "high".into()]).as_deref(),

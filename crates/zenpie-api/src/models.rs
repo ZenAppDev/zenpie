@@ -42,7 +42,8 @@ pub fn normalize_effort_list(raw: &[String]) -> Vec<String> {
 }
 
 /// Clamp `desired` effort onto the closest level supported in `supported`.
-/// On ties, prefers the lower (safer) effort level.
+/// On ties, prefers the higher level (the user asked for at least that much thinking);
+/// `off`/`none` are only picked for a request that is itself `off`/`none`.
 pub fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
     if supported.is_empty() {
         return None;
@@ -72,10 +73,14 @@ pub fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
         return Some(matched.trim().to_string());
     }
     let want_rank = effort_rank(&norm)?;
+    let wants_off = matches!(norm.as_str(), "off" | "none");
     let mut best: Option<(usize, usize, &str)> = None;
     for candidate in supported {
         let trimmed = candidate.trim();
         let cand_lower = trimmed.to_ascii_lowercase();
+        if !wants_off && matches!(cand_lower.as_str(), "off" | "none") {
+            continue;
+        }
         let Some(rank) = effort_rank(&cand_lower) else {
             continue;
         };
@@ -83,7 +88,7 @@ pub fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
         match best {
             None => best = Some((dist, rank, trimmed)),
             Some((best_dist, best_rank, _))
-                if dist < best_dist || (dist == best_dist && rank < best_rank) =>
+                if dist < best_dist || (dist == best_dist && rank > best_rank) =>
             {
                 best = Some((dist, rank, trimmed));
             }
