@@ -92,6 +92,7 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
         PageId::Settings(SettingsSection::Network) => IconName::Globe,
         PageId::Settings(SettingsSection::General) => IconName::Gear,
         PageId::Settings(SettingsSection::Sync) => IconName::Sync,
+        PageId::Settings(SettingsSection::RemoteServers) => IconName::Server,
         PageId::Settings(SettingsSection::About) => IconName::Info,
         PageId::Capability(id) => {
             let slot = capabilities
@@ -373,7 +374,11 @@ impl ShellView {
                                 ui,
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "搜索页面、工具、主题或粘贴配对码…",
+                                if is_remote {
+                                    "搜索页面、插件或主题…"
+                                } else {
+                                    "搜索页面、工具、主题或粘贴配对码…"
+                                },
                             )
                             .w_fill()
                             .truncate();
@@ -406,9 +411,15 @@ impl ShellView {
                                 .min_w(0.0)
                                 .px(10.0)
                                 .py(3.0)
+                                .gap(5.0)
                                 .rounded(size::COMPACT_TRACK_RADIUS)
-                                .bg(c(p.primary_container))
-                                .when(!(ota_is_ready && ota_restarting), |r| {
+                                .bg(c(if is_remote {
+                                    p.surface_container_high
+                                } else {
+                                    p.primary_container
+                                }))
+                                .when(is_remote, |r| r.opacity(0.58))
+                                .when(!is_remote && !(ota_is_ready && ota_restarting), |r| {
                                     r.hover(|s| s.bg(pill_hover))
                                 })
                                 .items_center()
@@ -416,14 +427,28 @@ impl ShellView {
                                     ui.text(pill_text)
                                         .text_size(12.0)
                                         .font_medium()
-                                        .text_color(c(p.on_primary_container))
+                                        .text_color(c(if is_remote {
+                                            p.text_tertiary
+                                        } else {
+                                            p.on_primary_container
+                                        }))
                                         .truncate();
+                                    if is_remote {
+                                        ui.icon(IconName::Lock)
+                                            .size(11.5)
+                                            .text_color(c(p.text_secondary));
+                                    }
                                 });
                             #[cfg(test)]
                             {
                                 self.ota_pill_rect = Some(ota_resp.rect());
                             }
-                            if !(ota_is_ready && ota_restarting) {
+                            if is_remote {
+                                ui.tooltip(&ota_resp, "仅限本地实例");
+                                if ota_resp.hovered() {
+                                    ui.set_cursor(CursorIcon::NotAllowed);
+                                }
+                            } else if !(ota_is_ready && ota_restarting) {
                                 pointer_on_hover(ui, &ota_resp);
                                 if ota_resp.clicked() {
                                     click_ota = true;
@@ -583,9 +608,10 @@ impl ShellView {
         item: &NavItem,
         collapsed: bool,
         is_child: bool,
+        disabled: bool,
     ) -> Option<SidebarNavAction> {
         let p = *self.palette();
-        let active = item.page == self.page;
+        let active = !disabled && item.page == self.page;
         let show_icon = !is_child || collapsed;
         let icon = show_icon.then(|| nav_icon(&item.page, &self.capabilities));
         let nav_svg = if show_icon {
@@ -604,14 +630,18 @@ impl ShellView {
             None
         };
 
-        let fg = if active {
+        let fg = if disabled {
+            p.text_tertiary
+        } else if active {
             p.on_primary_container
         } else if is_child {
             p.text_secondary
         } else {
             p.text_primary
         };
-        let icon_fg = if active {
+        let icon_fg = if disabled {
+            p.text_tertiary
+        } else if active {
             p.on_primary_container
         } else {
             p.text_secondary
@@ -632,8 +662,9 @@ impl ShellView {
             .items_center()
             .when(collapsed, |r| r.justify_center())
             .when(!collapsed, |r| r.justify_between())
+            .when(disabled, |r| r.opacity(0.58))
             .when(active, |r| r.bg(c(p.primary_container)))
-            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+            .when(!active && !disabled, |r| r.hover(|s| s.bg(hover_bg)))
             .children_with_response(|ui| {
                 ui.row().min_w(0.0).items_center().gap(10.0).children(|ui| {
                     if let Some(fallback_icon) = icon {
@@ -656,7 +687,11 @@ impl ShellView {
                             .truncate();
                     }
                 });
-                if !collapsed && let Some(count) = update_count {
+                if !collapsed && disabled {
+                    ui.icon(IconName::Lock)
+                        .size(12.0)
+                        .text_color(c(p.text_secondary));
+                } else if !collapsed && let Some(count) = update_count {
                     ui.text(count)
                         .text_size(12.0)
                         .font_semibold()
@@ -668,9 +703,24 @@ impl ShellView {
                 }
             });
         if collapsed {
-            ui.tooltip_with(&resp, &item.label)
+            let tip = if disabled {
+                format!("{} · 仅限本地实例", item.label)
+            } else {
+                item.label.clone()
+            };
+            ui.tooltip_with(&resp, &tip)
                 .side(Side::Right)
                 .align(Align::Center);
+        } else if disabled {
+            ui.tooltip_with(&resp, "仅限本地实例")
+                .side(Side::Right)
+                .align(Align::Center);
+        }
+        if disabled {
+            if resp.hovered() {
+                ui.set_cursor(CursorIcon::NotAllowed);
+            }
+            return None;
         }
         pointer_on_hover(ui, &resp);
         resp.clicked()
@@ -682,15 +732,19 @@ impl ShellView {
         ui: &mut Ui<'_>,
         group: &NavGroup,
         collapsed: bool,
+        is_remote: bool,
     ) -> Option<SidebarNavAction> {
         let p = *self.palette();
-        let has_active_child = group.contains_page(&self.page);
+        let group_disabled = is_remote && group.id.is_local_only();
+        let has_active_child = !group_disabled && group.contains_page(&self.page);
         let group_id = group.id;
-        let expanded = self.expanded_groups.contains(&group_id);
+        let expanded = !group_disabled && self.expanded_groups.contains(&group_id);
         let hover_bg = state_layer_hover(&p, has_active_child && collapsed);
 
         if collapsed {
-            let fg = if has_active_child {
+            let fg = if group_disabled {
+                p.text_tertiary
+            } else if has_active_child {
                 p.on_primary_container
             } else {
                 p.text_secondary
@@ -702,26 +756,44 @@ impl ShellView {
                 .h(33.0)
                 .rounded(size::COMPACT_TRACK_RADIUS)
                 .center()
+                .when(group_disabled, |r| r.opacity(0.58))
                 .when(has_active_child, |r| r.bg(c(p.primary_container)))
-                .when(!has_active_child, |r| r.hover(|s| s.bg(hover_bg)))
+                .when(!has_active_child && !group_disabled, |r| {
+                    r.hover(|s| s.bg(hover_bg))
+                })
                 .children_with_response(|ui| {
                     render_nav_group_icon(ui, group_id, 16.0, fg);
                 });
-            ui.tooltip_with(&resp, &group.label)
+            let tip = if group_disabled {
+                format!("{} · 仅限本地实例", group.label)
+            } else {
+                group.label.clone()
+            };
+            ui.tooltip_with(&resp, &tip)
                 .side(Side::Right)
                 .align(Align::Center);
+            if group_disabled {
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::NotAllowed);
+                }
+                return None;
+            }
             pointer_on_hover(ui, &resp);
             return resp
                 .clicked()
-                .then(|| SidebarNavAction::Goto(group.default_page.clone()));
+                .then(|| SidebarNavAction::Goto(group.default_page_for(is_remote)));
         }
 
-        let parent_fg = if has_active_child && !expanded {
+        let parent_fg = if group_disabled {
+            p.text_tertiary
+        } else if has_active_child && !expanded {
             p.on_primary_container
         } else {
             p.text_primary
         };
-        let parent_icon_fg = if has_active_child && !expanded {
+        let parent_icon_fg = if group_disabled {
+            p.text_tertiary
+        } else if has_active_child && !expanded {
             p.on_primary_container
         } else {
             p.text_secondary
@@ -741,10 +813,11 @@ impl ShellView {
                 .rounded(size::COMPACT_TRACK_RADIUS)
                 .items_center()
                 .justify_between()
+                .when(group_disabled, |r| r.opacity(0.58))
                 .when(has_active_child && !expanded, |r| {
                     r.bg(c(p.primary_container))
                 })
-                .when(!(has_active_child && !expanded), |r| {
+                .when(!(has_active_child && !expanded) && !group_disabled, |r| {
                     r.hover(|s| s.bg(hover_bg))
                 })
                 .children_with_response(|ui| {
@@ -754,17 +827,32 @@ impl ShellView {
                             .font_weight(weight(if has_active_child { 600 } else { 500 }))
                             .truncate();
                     });
-                    ui.icon(if expanded {
-                        IconName::ChevronDown
+                    if group_disabled {
+                        ui.icon(IconName::Lock)
+                            .size(12.5)
+                            .text_color(c(p.text_secondary));
                     } else {
-                        IconName::ChevronRight
-                    })
-                    .size(13.0)
-                    .text_color(c(parent_icon_fg));
+                        ui.icon(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(13.0)
+                        .text_color(c(parent_icon_fg));
+                    }
                 });
-            pointer_on_hover(ui, &resp);
-            if resp.clicked() {
-                clicked_header = true;
+            if group_disabled {
+                ui.tooltip_with(&resp, "仅限本地实例")
+                    .side(Side::Right)
+                    .align(Align::Center);
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::NotAllowed);
+                }
+            } else {
+                pointer_on_hover(ui, &resp);
+                if resp.clicked() {
+                    clicked_header = true;
+                }
             }
 
             if expanded {
@@ -776,12 +864,23 @@ impl ShellView {
                     .gap(6.5)
                     .children(|ui| {
                         ui.column().h_fill().pt(2.0).pb(7.0).children(|ui| {
-                            ui.column().w(1.0).h_fill().bg(c(p.outline_variant()));
+                            ui.column()
+                                .w(1.0)
+                                .h_fill()
+                                .bg(c(p.outline_variant()))
+                                .when(group_disabled, |r| r.opacity(0.58));
                         });
                         ui.column().w_fill().gap(2.0).children(|ui| {
                             for child in &group.children {
-                                if let Some(act) = self.render_nav_leaf_pill(ui, child, false, true)
-                                {
+                                let child_disabled =
+                                    group_disabled || (is_remote && child.page.is_local_only());
+                                if let Some(act) = self.render_nav_leaf_pill(
+                                    ui,
+                                    child,
+                                    false,
+                                    true,
+                                    child_disabled,
+                                ) {
                                     child_action = Some(act);
                                 }
                             }
@@ -795,7 +894,7 @@ impl ShellView {
         }
         if clicked_header {
             if group_id == NavGroupId::Settings && !expanded {
-                return Some(SidebarNavAction::Goto(group.default_page.clone()));
+                return Some(SidebarNavAction::Goto(group.default_page_for(is_remote)));
             }
             return Some(SidebarNavAction::ToggleGroup(group_id));
         }
@@ -820,7 +919,7 @@ impl ShellView {
                 live.active_connection()
             });
         let gw_status = active_conn.status();
-        let is_remote = self.active_remote_label().is_some();
+        let is_remote = self.is_remote_workspace();
         let hover_bg = state_layer_hover(&p, false);
         let mut nav_action: Option<SidebarNavAction> = None;
         let mut goto_gateway = false;
@@ -863,12 +962,19 @@ impl ShellView {
                             prev_section = Some(sec);
                         }
                         let act = match node {
-                            NavNode::Item(item) => {
-                                self.render_nav_leaf_pill(ui, item, effective_collapsed, false)
-                            }
-                            NavNode::Group(group) => {
-                                self.render_nav_group_block(ui, group, effective_collapsed)
-                            }
+                            NavNode::Item(item) => self.render_nav_leaf_pill(
+                                ui,
+                                item,
+                                effective_collapsed,
+                                false,
+                                is_remote && item.page.is_local_only(),
+                            ),
+                            NavNode::Group(group) => self.render_nav_group_block(
+                                ui,
+                                group,
+                                effective_collapsed,
+                                is_remote,
+                            ),
                         };
                         if act.is_some() {
                             nav_action = act;
@@ -886,12 +992,19 @@ impl ShellView {
                         hairline_h(ui, &p);
                         for node in self.nav.footer_nodes() {
                             let act = match node {
-                                NavNode::Item(item) => {
-                                    self.render_nav_leaf_pill(ui, item, effective_collapsed, false)
-                                }
-                                NavNode::Group(group) => {
-                                    self.render_nav_group_block(ui, group, effective_collapsed)
-                                }
+                                NavNode::Item(item) => self.render_nav_leaf_pill(
+                                    ui,
+                                    item,
+                                    effective_collapsed,
+                                    false,
+                                    is_remote && item.page.is_local_only(),
+                                ),
+                                NavNode::Group(group) => self.render_nav_group_block(
+                                    ui,
+                                    group,
+                                    effective_collapsed,
+                                    is_remote,
+                                ),
                             };
                             if act.is_some() {
                                 nav_action = act;

@@ -300,6 +300,7 @@ impl ShellView {
         };
 
         let p = self.palette;
+        let is_remote = !live.active_workspace.is_local();
         let sse_connected = live.sse_connected;
         let mut level_filter = live.log_filter;
         let logs_count = live.logs.len();
@@ -313,39 +314,53 @@ impl ShellView {
             live.log_tail_loading,
         );
 
+        let files_tab_base = if is_remote {
+            "历史日志文件"
+        } else {
+            "本地日志文件"
+        };
         let mode_options = [
             format!("实时运行日志 ({logs_count})"),
             if files_count == 0 {
-                "本地日志文件".to_string()
+                files_tab_base.to_string()
             } else {
-                format!("本地日志文件 ({files_count})")
+                format!("{files_tab_base} ({files_count})")
             },
         ];
         let level_options = ["全部", "Info", "Warn", "Error"];
         let mut actions: Vec<LogsAction> = Vec::new();
+        let header_subtitle = if is_remote {
+            "查看当前远程服务器实时日志流、浏览历史日志文件并管理存储空间"
+        } else {
+            "查看本地服务实时日志流、浏览本机历史日志文件并管理本地存储空间"
+        };
 
         padded_page(ui).gap(12.0).children(|ui| {
-            page_header_bar(
-                ui,
-                &p,
-                "日志与存储",
-                Some("查看本地服务实时日志流、浏览本机历史日志文件并管理本地存储空间"),
-                |ui| {
-                    if sse_connected {
-                        status_pill(ui, &p, Status::Ok, "实时同步中");
+            page_header_bar(ui, &p, "日志与存储", Some(header_subtitle), |ui| {
+                if sse_connected {
+                    status_pill(ui, &p, Status::Ok, "实时同步中");
+                } else {
+                    status_pill(ui, &p, Status::Warn, "重新连接中");
+                }
+                if ui
+                    .button("打开日志文件夹")
+                    .icon(if is_remote {
+                        IconName::Lock
                     } else {
-                        status_pill(ui, &p, Status::Warn, "重新连接中");
-                    }
-                    if ui
-                        .button("打开日志文件夹")
-                        .icon(IconName::FileText)
-                        .outline()
-                        .clicked()
-                    {
-                        actions.push(LogsAction::OpenLogsDir);
-                    }
-                },
-            );
+                        IconName::FileText
+                    })
+                    .tooltip(if is_remote {
+                        "仅限本地实例"
+                    } else {
+                        "打开本机日志文件夹"
+                    })
+                    .outline()
+                    .disabled(is_remote)
+                    .clicked()
+                {
+                    actions.push(LogsAction::OpenLogsDir);
+                }
+            });
 
             render_logs_storage_card(
                 ui,

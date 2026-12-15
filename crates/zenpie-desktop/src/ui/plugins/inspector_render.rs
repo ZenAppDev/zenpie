@@ -238,10 +238,15 @@ impl PluginInspectorState {
         has_schema_fields: bool,
     ) -> Option<InspectorHostAction> {
         let p = self.palette;
-        let native_page = native_settings_page(&self.row.slots).filter(|nav| match nav.page {
-            PageId::Mcp => shell.is_mcp_enabled(),
-            PageId::Skills => shell.is_skills_enabled(),
-            _ => true,
+        let native_page = native_settings_page(&self.row.slots).filter(|nav| {
+            if shell.is_remote_workspace() && nav.page.is_local_only() {
+                return false;
+            }
+            match nav.page {
+                PageId::Mcp => shell.is_mcp_enabled(),
+                PageId::Skills => shell.is_skills_enabled(),
+                _ => true,
+            }
         });
         let guide_text = match (&native_page, &self.ui_error) {
             (_, Some(ui_err)) => Some(format!(

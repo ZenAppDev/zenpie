@@ -105,7 +105,9 @@ impl ShellView {
 
         let overview_hydrated = self.live.as_ref().is_none_or(|l| l.overview.is_some());
         let snapshot_hydrated = self.live.as_ref().is_none_or(|l| l.snapshot_loaded);
+        let is_remote = self.is_remote_workspace();
         let invalid_page = match &self.page {
+            page if is_remote && page.is_local_only() => true,
             PageId::Mcp => overview_hydrated && !mcp_enabled,
             PageId::Skills => overview_hydrated && !skills_enabled,
             PageId::Capability(pid) => {
@@ -175,6 +177,12 @@ impl ShellView {
     }
 
     pub(in crate::ui) fn goto(&mut self, page: PageId) {
+        if self.is_remote_workspace() && page.is_local_only() {
+            if self.page.is_local_only() {
+                self.goto(PageId::Overview);
+            }
+            return;
+        }
         let overview_hydrated = self.live.as_ref().is_some_and(|l| l.overview.is_some());
         let page = match page {
             PageId::Mcp if overview_hydrated && !self.is_mcp_enabled() => PageId::Overview,

@@ -105,6 +105,7 @@ impl ShellView {
         let hide_accounts = self.hide_accounts();
         let reduce_motion = self.reduce_motion();
         let mcp_enabled = self.is_mcp_enabled();
+        let is_remote = self.is_remote_workspace();
         let gateway_copied = self.gateway_copied;
         let (endpoint_url, gw_status) = self.gateway_endpoint_and_status();
         let active_conn = self
@@ -319,13 +320,14 @@ impl ShellView {
                                         .bg(c(p.outline_variant()));
                                 }
                                 ui.key(key, |ui| {
+                                    let cell_clickable = !(is_remote && target.is_local_only());
                                     let (_, resp) = ui
                                         .column()
                                         .w_fill()
                                         .px(20.0)
                                         .py(16.0)
                                         .gap(6.0)
-                                        .hover(|s| s.bg(hover_bg))
+                                        .when(cell_clickable, |col| col.hover(|s| s.bg(hover_bg)))
                                         .children_with_response(|ui| {
                                             ui.row()
                                                 .w_fill()
@@ -364,9 +366,11 @@ impl ShellView {
                                                     .truncate();
                                                 });
                                         });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() {
-                                        nav_target = Some(target);
+                                    if cell_clickable {
+                                        pointer_on_hover(ui, &resp);
+                                        if resp.clicked() {
+                                            nav_target = Some(target);
+                                        }
                                     }
                                 });
                             });
@@ -624,8 +628,19 @@ impl ShellView {
                                     p.text_primary,
                                     format!("多设备连接（{} 台）", live.peers.len()),
                                 );
-                                if ui.button("管理设备").ghost().clicked() {
-                                    nav_target = Some(PageId::Settings(SettingsSection::Sync));
+                                if ui
+                                    .button("管理设备")
+                                    .ghost()
+                                    .disabled(is_remote)
+                                    .tooltip(if is_remote {
+                                        "仅限本地实例"
+                                    } else {
+                                        "前往远程服务器设置"
+                                    })
+                                    .clicked()
+                                {
+                                    nav_target =
+                                        Some(PageId::Settings(SettingsSection::RemoteServers));
                                 }
                             });
 

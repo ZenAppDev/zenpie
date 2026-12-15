@@ -580,13 +580,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         DesktopPrefs::default()
     };
     let initial_theme = args.theme.unwrap_or_else(|| saved_prefs.theme_mode());
-    let initial_page = args.page.clone().unwrap_or_else(|| {
-        if args.demo {
-            saved_prefs.resolve_page(&[])
-        } else {
-            PageId::parse(&saved_prefs.last_page).unwrap_or(PageId::Overview)
-        }
-    });
+    let initial_page = args.page.clone().unwrap_or(PageId::Overview);
     let initial_window = if let Some((w, h)) = args.size {
         WindowPrefs {
             x: None,

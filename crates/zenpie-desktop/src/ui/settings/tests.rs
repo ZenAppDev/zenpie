@@ -418,6 +418,7 @@ fn offscreen_renders_all_settings_sections_gateway_and_remote_sheet() {
         PageId::Settings(SettingsSection::Network),
         PageId::Settings(SettingsSection::General),
         PageId::Settings(SettingsSection::Sync),
+        PageId::Settings(SettingsSection::RemoteServers),
         PageId::Logs,
         PageId::Settings(SettingsSection::About),
     ];
@@ -448,7 +449,7 @@ fn offscreen_renders_all_settings_sections_gateway_and_remote_sheet() {
 
     // Also render with RemotePairingSheet overlay open.
     let mut app = ShellView::new(
-        PageId::Settings(SettingsSection::Sync),
+        PageId::Settings(SettingsSection::RemoteServers),
         ThemeMode::Light,
         false,
     );
@@ -856,6 +857,7 @@ fn owned_pages_render_cleanly_at_max_text_scale_across_compact_and_wide_viewport
         PageId::Settings(SettingsSection::Network),
         PageId::Settings(SettingsSection::General),
         PageId::Settings(SettingsSection::Sync),
+        PageId::Settings(SettingsSection::RemoteServers),
         PageId::Settings(SettingsSection::About),
     ];
 

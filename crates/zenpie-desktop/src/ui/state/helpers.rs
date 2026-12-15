@@ -298,6 +298,12 @@ impl ShellView {
         self.push_toast("已复制服务接口地址", false);
     }
 
+    pub(in crate::ui) fn is_remote_workspace(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|l| !l.active_workspace.is_local())
+    }
+
     pub(in crate::ui) fn active_remote_label(&self) -> Option<String> {
         let live = self.live.as_ref()?;
         let id = live.active_workspace.remote_id()?;

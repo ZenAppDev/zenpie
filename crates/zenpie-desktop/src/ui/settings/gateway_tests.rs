@@ -711,3 +711,45 @@ fn format_api_key_display_humanizes_system_and_desktop_sync_labels() {
         ("CI 脚本专用".to_string(), None)
     );
 }
+
+#[core::prelude::v1::test]
+fn gateway_zone_label_reports_remote_when_managing_remote_instance() {
+    use zenpie_api::NetworkZone;
+
+    use crate::session::WorkspaceTarget;
+
+    assert_eq!(
+        super::gateway::resolve_gateway_zone_label(false, Some(NetworkZone::Local)),
+        "本机"
+    );
+    assert_eq!(
+        super::gateway::resolve_gateway_zone_label(false, None),
+        "本机"
+    );
+    assert_eq!(
+        super::gateway::resolve_gateway_zone_label(true, Some(NetworkZone::Local)),
+        "远程"
+    );
+    assert_eq!(
+        super::gateway::resolve_gateway_zone_label(true, Some(NetworkZone::Intranet)),
+        "远程"
+    );
+    assert_eq!(
+        super::gateway::resolve_gateway_zone_label(true, None),
+        "远程"
+    );
+
+    // Offscreen smoke render of Gateway page in remote mode (restart/stop hidden).
+    let (mut app, _rx) = rich_gateway_shell();
+    if let Some(live) = app.live.as_mut() {
+        live.active_workspace = WorkspaceTarget::Remote("vm-us-0-5".into());
+    }
+    let fonts = build_font_set(None, None);
+    let theme = palette_to_cpui_theme(app.palette(), true);
+    let mut ctx = Context::new(theme);
+    ctx.set_locale(Locale::zh_cn());
+    let mut off = Offscreen::with_fonts(1200.0, 820.0, 1.0, &fonts).expect("offscreen remote");
+    ctx.frame(&mut off, &mut app);
+    ctx.frame(&mut off, &mut app);
+    assert!(!off.snapshot().pixels.is_empty());
+}
