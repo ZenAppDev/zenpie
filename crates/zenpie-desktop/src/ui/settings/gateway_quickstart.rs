@@ -1,7 +1,7 @@
 //! Tab 2「快速接入代码（curl / SDK）」整合工作区：
 //! 将原「路由与转发 → 协议兼容」与「服务与密钥 → 快速接入代码」合二为一，消除协议端点、
 //! 调用示例与 4×4 兼容矩阵的重复展示：
-//! - Zone 1：顶部协议转换引擎状态条（运行态摘要 + AI 工具同步 + 引擎与遥测抽屉入口）；
+//! - Zone 1：顶部协议转换引擎状态条（能力摘要 + AI 工具同步 + 引擎管理抽屉入口）；
 //! - Zone 2：统一主从卡片（左栏对话协议端点 + 非对话直转接口 + 根地址复制；右栏完整接口地址、
 //!   示例模型代入、curl/Python 带行号代码块与 1×N 目标供应商映射芯片）；
 //! - Zone 3：底部双栏（左 4×4 对话协议兼容矩阵 + 右 协议兼容策略配置）。
@@ -24,9 +24,9 @@ use crate::ui::protocol::{
     MatrixCell, ProtocolAction, ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel,
     ProtocolSnippetsMeta, build_gateway_endpoint_url, endpoint_list_protocols,
     expand_snippet_base_url, format_capability_summary, format_protocol_row_badge,
-    format_runtime_stats, normalize_gateway_base_url, normalize_protocol_id,
-    passthrough_list_protocols, protocol_spec, render_compat_policy_controls,
-    render_target_mapping_chip, resolve_engine_state, summarize_configured_provider_protocols,
+    normalize_gateway_base_url, normalize_protocol_id, passthrough_list_protocols, protocol_spec,
+    render_compat_policy_controls, render_target_mapping_chip, resolve_engine_state,
+    summarize_configured_provider_protocols,
 };
 
 const QUICKSTART_RAIL_W: f32 = 244.0;
@@ -177,8 +177,6 @@ impl ShellView {
         let engine_state = resolve_engine_state(&live.protocol, installed, connected);
         let matrix = ProtocolMatrixModel::from_capabilities(caps.as_ref(), catalog.as_ref());
         let cap_summary = format_capability_summary(&engine_state, &matrix);
-        let runtime_stats = (live.protocol.translations_ok > 0 || live.protocol.active_streams > 0)
-            .then(|| format_runtime_stats(&live.protocol, engine_state.is_active()));
         let provider_context = summarize_configured_provider_protocols(
             &live.provider_capabilities,
             &live.keypools,
@@ -209,14 +207,7 @@ impl ShellView {
         }
 
         // Zone 1: 顶部协议转换引擎状态条
-        render_protocol_engine_strip(
-            ui,
-            &p,
-            &engine_state,
-            &cap_summary,
-            runtime_stats.as_deref(),
-            actions,
-        );
+        render_protocol_engine_strip(ui, &p, &engine_state, &cap_summary, actions);
 
         // Zone 2: 统一主从接入工作区（左：对话端点 + 非对话直转；右：地址 + 模型代入代码块 + 1×N 映射）
         render_unified_quickstart_card(
@@ -260,7 +251,6 @@ fn render_protocol_engine_strip(
     p: &Palette,
     state: &ProtocolEngineState,
     cap_summary: &str,
-    runtime_stats: Option<&str>,
     actions: &mut Vec<ProtocolAction>,
 ) {
     let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
@@ -276,11 +266,9 @@ fn render_protocol_engine_strip(
         c(p.hairline)
     };
     let subtitle = if is_disabled {
-        "协议转换组件已停用，当前仅支持同协议直转；启用后可恢复全协议自动互转。".to_string()
-    } else if let Some(stats) = runtime_stats {
-        format!("{cap_summary} · {stats}")
+        "协议转换组件已停用，当前仅支持同协议直转；启用后可恢复全协议自动互转。"
     } else {
-        cap_summary.to_string()
+        cap_summary
     };
 
     ui.row()
@@ -307,7 +295,7 @@ fn render_protocol_engine_strip(
                             .font_weight(weight(600));
                         status_pill(ui, p, state.status(), state.pill_label());
                     });
-                label(ui, type_scale::CAPTION, p.text_secondary, &subtitle).w_fill();
+                label(ui, type_scale::CAPTION, p.text_secondary, subtitle).w_fill();
             });
 
             ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
@@ -320,7 +308,7 @@ fn render_protocol_engine_strip(
                 if ui.button("AI 工具同步").outline().clicked() {
                     actions.push(ProtocolAction::Goto(PageId::Agents));
                 }
-                if ui.button("引擎与遥测").outline().clicked() {
+                if ui.button("管理引擎").outline().clicked() {
                     actions.push(ProtocolAction::OpenMatrixDrawer);
                 }
             });
@@ -1005,7 +993,7 @@ fn render_bottom_matrix_and_policy(
     actions: &mut Vec<ProtocolAction>,
 ) {
     let mut render_pair = |ui: &mut Ui<'_>| {
-        render_compact_protocol_matrix_card(ui, p, state, matrix, catalog, caps, actions);
+        render_compact_protocol_matrix_card(ui, p, state, matrix, catalog, caps);
         render_compat_policy_card(ui, p, cfg, state, matrix, actions);
     };
     if two_col {
@@ -1181,7 +1169,6 @@ fn render_compact_protocol_matrix_card(
     matrix: &ProtocolMatrixModel,
     catalog: Option<&ProtocolCatalogMeta>,
     caps: Option<&ProtocolCapabilities>,
-    actions: &mut Vec<ProtocolAction>,
 ) {
     let (_, matrix_resp) = outlined_card(ui, p)
         .min_w(0.0)
@@ -1192,36 +1179,16 @@ fn render_compact_protocol_matrix_card(
                 .w_fill()
                 .flex_wrap()
                 .items_center()
-                .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::GROUP,
-                            p.text_primary,
-                            "对话协议兼容矩阵 (4×4)",
-                        )
-                        .font_weight(weight(600));
-                        status_pill(ui, p, state.status(), state.pill_label());
-                    });
-
-                    let (_, link_resp) = ui
-                        .row()
-                        .px(6.0)
-                        .py(3.0)
-                        .rounded(size::COMPACT_CONTROL_RADIUS)
-                        .hover(|s| s.bg(state_layer_hover(p, false)))
-                        .items_center()
-                        .gap(4.0)
-                        .children_with_response(|ui| {
-                            label(ui, type_scale::CAPTION, p.info, "查看引擎与遥测 →")
-                                .font_weight(weight(500));
-                        });
-                    pointer_on_hover(ui, &link_resp);
-                    if link_resp.clicked() {
-                        actions.push(ProtocolAction::OpenMatrixDrawer);
-                    }
+                    label(
+                        ui,
+                        type_scale::GROUP,
+                        p.text_primary,
+                        "对话协议兼容矩阵 (4×4)",
+                    )
+                    .font_weight(weight(600));
+                    status_pill(ui, p, state.status(), state.pill_label());
                 });
 
             if matrix.protocols.is_empty() {

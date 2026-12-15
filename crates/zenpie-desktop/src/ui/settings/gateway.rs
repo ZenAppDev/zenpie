@@ -325,10 +325,8 @@ impl ShellView {
                         live.protocol_catalog.as_ref(),
                     );
                     let cap_summary = format_capability_summary(&engine_state, &matrix);
-                    let cfg = live.protocol.config.clone();
                     let out = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
-                        if drawer_header_bar(ui, &p, "协议转换引擎与遥测", Some(&cap_summary))
-                            .clicked()
+                        if drawer_header_bar(ui, &p, "协议转换引擎", Some(&cap_summary)).clicked()
                         {
                             protocol_actions.push(ProtocolAction::CloseMatrixDrawer);
                         }
@@ -344,8 +342,6 @@ impl ShellView {
                                         &p,
                                         live,
                                         &engine_state,
-                                        &cfg,
-                                        &matrix,
                                         &ext_plugins,
                                         &mut protocol_actions,
                                     );

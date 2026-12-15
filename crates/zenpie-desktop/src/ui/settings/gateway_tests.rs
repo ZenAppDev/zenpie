@@ -307,7 +307,7 @@ fn rich_gateway_shell() -> (ShellView, tokio::sync::mpsc::UnboundedReceiver<Comm
                 },
                 InstalledPluginRow {
                     id: "obs-remote".into(),
-                    name: "远端遥测上报".into(),
+                    name: "远端异步上报".into(),
                     version: "0.1.0".into(),
                     kind: "wasm".into(),
                     slots: vec!["observer".into()],
@@ -454,8 +454,8 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         "Tab 2 must render AI tool sync shortcut"
     );
     assert!(
-        find_bounds_containing(&ctx, "引擎与遥测").is_some(),
-        "Tab 2 must render protocol engine & telemetry drawer trigger"
+        find_bounds_containing(&ctx, "管理引擎").is_some(),
+        "Tab 2 must render protocol engine drawer trigger"
     );
     if let Some(dir) = &dump_dir {
         let _ = std::fs::write(
@@ -464,8 +464,8 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         );
     }
 
-    // 2b. 点击「引擎与遥测」打开侧滑引擎抽屉，验证抽屉打开并渲染核心组件入口
-    let engine_btn = find_bounds_containing(&ctx, "引擎与遥测").expect("engine drawer button");
+    // 2b. 点击「管理引擎」打开侧滑引擎抽屉，验证抽屉打开并渲染核心组件入口
+    let engine_btn = find_bounds_containing(&ctx, "管理引擎").expect("engine drawer button");
     click_point(
         &mut ctx,
         &mut off,
@@ -475,7 +475,7 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
     );
     assert!(
         app.models_ui.protocol_ui.matrix_drawer_open,
-        "clicking 引擎与遥测 must open the slide-over engine & telemetry drawer"
+        "clicking 管理引擎 must open the slide-over engine drawer"
     );
     assert!(
         find_bounds_containing(&ctx, "前往插件市场安装").is_some(),

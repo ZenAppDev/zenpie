@@ -1,9 +1,9 @@
 //! Protocol compatibility state, endpoint list resolution, action dispatcher, and slide-over
-//! engine telemetry + core plugin slot drawer shared by `PageId::Gateway` (`快速接入代码`).
+//! core protocol engine plugin drawer shared by `PageId::Gateway` (`快速接入代码`).
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{ProtocolCapabilities, ProtocolConfig, ProtocolLossyMode};
+use zenpie_api::{ProtocolCapabilities, ProtocolConfig};
 
 use super::{ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, normalize_protocol_id};
 use crate::pages::Status;
@@ -13,8 +13,7 @@ use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    dot, hairline_h, hairline_v, label, metric_text, mono_chip, section_heading, status_pill,
-    subtle_pill, tonal_section, weight,
+    dot, hairline_h, label, mono_chip, section_heading, status_pill, tonal_section, weight,
 };
 use crate::ui::settings::GatewayTab;
 use crate::ui::state::LiveMatrix;
@@ -165,123 +164,10 @@ pub(in crate::ui) fn render_protocol_engine_drawer_body(
     p: &Palette,
     live: &LiveMatrix,
     state: &ProtocolEngineState,
-    cfg: &ProtocolConfig,
-    matrix: &ProtocolMatrixModel,
     ext_plugins: &[InstalledPluginRow],
     actions: &mut Vec<ProtocolAction>,
 ) {
-    let max_instances = if live.protocol.max_instances > 0 {
-        live.protocol.max_instances
-    } else {
-        cfg.max_instances
-    };
-    render_telemetry_card(
-        ui,
-        p,
-        state,
-        cfg,
-        matrix,
-        (
-            live.protocol.translations_ok,
-            live.protocol.translations_failed,
-            live.protocol.active_streams,
-            max_instances,
-            live.protocol.generation,
-        ),
-    );
     render_slot_block(ui, p, live, state, ext_plugins, actions);
-}
-
-fn render_telemetry_card(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    state: &ProtocolEngineState,
-    cfg: &ProtocolConfig,
-    matrix: &ProtocolMatrixModel,
-    metrics: (u64, u64, usize, usize, Option<u64>),
-) {
-    let (translations_ok, translations_failed, active_streams, max_instances, generation) = metrics;
-    tonal_section(ui, p).p(14.0).gap(10.0).children(|ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap(8.0)
-            .children(|ui| {
-                ui.row().items_center().gap(8.0).children(|ui| {
-                    dot(ui, p, state.status());
-                    label(ui, type_scale::BODY, p.text_primary, state.engine_title())
-                        .font_weight(weight(600));
-                    status_pill(ui, p, state.status(), state.pill_label());
-                });
-                if let Some(gen_num) = generation {
-                    subtle_pill(ui, p, format!("配置版本 #{gen_num}"));
-                }
-            });
-        hairline_h(ui, p);
-        ui.row().w_fill().pt(2.0).children(|ui| {
-            render_stat_cell(
-                ui,
-                p,
-                false,
-                "累计转换请求",
-                &translations_ok.to_string(),
-                &if translations_failed > 0 {
-                    format!("失败 {translations_failed} 次")
-                } else {
-                    "不同协议自动互转次数".into()
-                },
-            );
-            render_stat_cell(
-                ui,
-                p,
-                true,
-                "当前活跃流",
-                &active_streams.to_string(),
-                &format!("并发上限 {max_instances}"),
-            );
-            render_stat_cell(
-                ui,
-                p,
-                true,
-                "不兼容参数处理",
-                if cfg.lossy_mode == ProtocolLossyMode::Strict {
-                    "严格校验"
-                } else {
-                    "尽量兼容"
-                },
-                if matrix.supports_strict {
-                    "支持双档切换"
-                } else {
-                    "仅支持尽量兼容"
-                },
-            );
-        });
-    });
-}
-
-fn render_stat_cell(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    divider: bool,
-    title: &str,
-    value: &str,
-    note: &str,
-) {
-    if divider {
-        hairline_v(ui, p);
-    }
-    ui.column()
-        .w_fill()
-        .min_w(0.0)
-        .px(12.0)
-        .gap(2.0)
-        .children(|ui| {
-            label(ui, type_scale::CAPTION, p.text_secondary, title);
-            metric_text(ui, p.text_primary, value);
-            label(ui, type_scale::CAPTION, p.text_tertiary, note);
-        });
 }
 
 fn render_slot_block(
