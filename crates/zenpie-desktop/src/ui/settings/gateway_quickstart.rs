@@ -132,6 +132,8 @@ impl ShellView {
         qs: &mut GatewayQuickStartState,
     ) -> Option<String> {
         let p = self.palette;
+        let (content_w, scale) = self.gateway_content_metrics(ui);
+        let two_col = content_w >= 880.0 * scale;
         let live = self.live.as_ref()?;
 
         let snippets_meta = live.protocol_snippets.clone();
@@ -177,37 +179,41 @@ impl ShellView {
             copy_notice = Some(notice);
         }
 
-        // 2. 下方双栏卡片：左「各协议接口路径」 + 右「对话协议兼容矩阵 (4×4)」（宽屏等高对齐）
-        ui.row()
-            .w_fill()
-            .flex_wrap()
-            .items_stretch()
-            .gap(16.0)
-            .children(|ui| {
-                // 左卡：各协议接口路径
-                if let Some(notice) = render_protocol_endpoints_card(
-                    ui,
-                    &p,
-                    &normalized_base,
-                    &matrix,
-                    catalog.as_ref(),
-                    caps.as_ref(),
-                ) {
-                    copy_notice = Some(notice);
-                }
-
-                // 右卡：对话协议兼容矩阵 (4×4)
-                if render_compact_protocol_matrix_card(
-                    ui,
-                    &p,
-                    &engine_state,
-                    &matrix,
-                    catalog.as_ref(),
-                    caps.as_ref(),
-                ) {
-                    goto_routing = true;
-                }
-            });
+        // 2. 下方双栏卡片：宽屏左右等高对齐，中窄窗口自动切换为满宽纵向堆叠，防止路径与 4×4 矩阵挤压
+        let mut render_bottom_cards = |ui: &mut Ui<'_>| {
+            if let Some(notice) = render_protocol_endpoints_card(
+                ui,
+                &p,
+                &normalized_base,
+                &matrix,
+                catalog.as_ref(),
+                caps.as_ref(),
+            ) {
+                copy_notice = Some(notice);
+            }
+            if render_compact_protocol_matrix_card(
+                ui,
+                &p,
+                &engine_state,
+                &matrix,
+                catalog.as_ref(),
+                caps.as_ref(),
+            ) {
+                goto_routing = true;
+            }
+        };
+        if two_col {
+            ui.row()
+                .w_fill()
+                .items_stretch()
+                .gap(16.0)
+                .children(&mut render_bottom_cards);
+        } else {
+            ui.column()
+                .w_fill()
+                .gap(16.0)
+                .children(&mut render_bottom_cards);
+        }
 
         if goto_routing {
             self.open_protocol_details();
@@ -265,18 +271,19 @@ fn render_quickstart_snippets_card(
             );
             ui.row()
                 .w_fill()
-                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(8.0)
+                .gap(12.0)
                 .children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "当前以同协议直连转发模式运行；安装接口协议转换插件后即可切换多协议调用代码。",
-                    )
-                    .w_fill();
+                    ui.column().w_fill().min_w(0.0).children(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "当前以同协议直连转发模式运行；安装接口协议转换插件后即可切换多协议调用代码。",
+                        )
+                        .w_fill();
+                    });
                     if ui
                         .button("复制网关地址")
                         .icon(IconName::Copy)
@@ -402,6 +409,8 @@ fn render_model_picker(
         label(ui, type_scale::CAPTION, p.text_secondary, "示例模型：");
         let (_, resp) = ui
             .row()
+            .min_w(0.0)
+            .max_w(260.0)
             .h(26.0)
             .px(9.0)
             .gap(6.0)
@@ -516,7 +525,7 @@ fn render_protocol_endpoints_card(
     let mut copy_notice: Option<String> = None;
 
     outlined_card(ui, p)
-        .min_w(320.0)
+        .min_w(0.0)
         .p(18.0)
         .gap(8.0)
         .children(|ui| {
@@ -545,7 +554,8 @@ fn render_protocol_endpoints_card(
                     type_scale::SUB,
                     p.text_secondary,
                     format!("当前未启用接口协议转换组件，可直接向 {base_url} 发送同协议请求。"),
-                );
+                )
+                .w_fill();
                 return;
             }
 
@@ -600,7 +610,7 @@ fn render_compact_protocol_matrix_card(
     let mut goto_routing = false;
 
     outlined_card(ui, p)
-        .min_w(320.0)
+        .min_w(0.0)
         .p(18.0)
         .gap(8.0)
         .children(|ui| {
@@ -647,7 +657,8 @@ fn render_compact_protocol_matrix_card(
                     type_scale::SUB,
                     p.text_secondary,
                     "当前仅支持同协议直接转发；在插件市场启用接口协议转换组件后即可解锁全向互转。",
-                );
+                )
+                .w_fill();
                 return;
             }
 
@@ -718,7 +729,8 @@ fn render_compact_protocol_matrix_card(
                 type_scale::CAPTION,
                 p.text_tertiary,
                 "协议相同时优先直接转发，协议不同时自动互转请求与流式响应。",
-            );
+            )
+            .w_fill();
         });
 
     goto_routing

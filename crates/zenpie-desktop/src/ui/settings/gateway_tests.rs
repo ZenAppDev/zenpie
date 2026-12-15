@@ -486,3 +486,120 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         vec!["obs-local".to_string(), "obs-remote".to_string()]
     );
 }
+
+#[core::prelude::v1::test]
+fn gateway_compact_viewports_stack_full_width_without_squeezing_or_clipping() {
+    use zenpie_api::KeySummary;
+
+    let fonts = build_font_set(None, None);
+    let dump_dir = std::env::var("ZENPIE_DUMP_GATEWAY_SHOTS").ok();
+
+    for &(vw, vh, tag) in &[(1080.0_f32, 920.0_f32, "1080"), (960.0, 860.0, "960")] {
+        // Case A: Exact screenshot scenario (0 API keys, 0 zone rules, 1 admin key `desktop`).
+        let (mut empty_app, _rx_empty) = rich_gateway_shell();
+        if let Some(live) = empty_app.live.as_mut() {
+            live.issued_key = None;
+            live.api_keys.clear();
+            live.zone_profiles.clear();
+            live.admin_keys = vec![KeySummary {
+                id: "adm_desktop_default".into(),
+                label: "desktop".into(),
+                agent: None,
+                allowed_zones: Vec::new(),
+                allowed_envs: Vec::new(),
+                profile: None,
+                created_at: 1_700_000_000,
+            }];
+        }
+        let theme = palette_to_cpui_theme(empty_app.palette(), true);
+        let mut ctx = Context::new(theme);
+        ctx.set_locale(Locale::zh_cn());
+        let mut off = Offscreen::with_fonts(vw, vh, 1.0, &fonts).expect("offscreen compact");
+        ctx.frame(&mut off, &mut empty_app);
+        ctx.frame(&mut off, &mut empty_app);
+
+        if let Some(dir) = &dump_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(
+                format!("{dir}/cpui-compact-{tag}-tab1-empty.png"),
+                encode_png(off.snapshot()),
+            );
+        }
+
+        let probe = LAST_GATEWAY_PROBE.with(|slot| slot.borrow().clone());
+        let strip_rect = probe.endpoint_strip_rect.expect("compact endpoint strip");
+        let id_rect = probe.endpoint_identity_rect.expect("compact identity band");
+        let addr_rect = probe.endpoint_addrs_rect.expect("compact address band");
+        let rules_rect = probe.zone_rules_card_rect.expect("compact rules card");
+        let admin_rect = probe.admin_keys_card_rect.expect("compact admin card");
+        let desktop_rect = probe
+            .admin_row_left_rect
+            .expect("desktop admin key left col");
+        let keep_last_rect = probe
+            .admin_row_right_rect
+            .expect("keep-last admin right pill");
+
+        assert!(
+            (id_rect.w - (strip_rect.w - 2.0)).abs() <= 2.5
+                && (addr_rect.w - (strip_rect.w - 2.0)).abs() <= 2.5
+                && id_rect.y < addr_rect.y,
+            "[{tag}] compact endpoint strip must stack two full-width bands without half-width gray cutoff (strip={strip_rect:?}, id={id_rect:?}, addr={addr_rect:?})"
+        );
+        assert!(
+            rules_rect.y < admin_rect.y
+                && (rules_rect.w - strip_rect.w).abs() <= 2.0
+                && (admin_rect.w - strip_rect.w).abs() <= 2.0
+                && admin_rect.w >= 740.0,
+            "[{tag}] compact zone rules and admin keys cards must stack at 100% full width (strip={strip_rect:?}, rules={rules_rect:?}, admin={admin_rect:?})"
+        );
+
+        let desktop_cy = desktop_rect.y + desktop_rect.h * 0.5;
+        let keep_cy = keep_last_rect.y + keep_last_rect.h * 0.5;
+        assert!(
+            desktop_rect.x < keep_last_rect.x && (desktop_cy - keep_cy).abs() <= 6.0,
+            "[{tag}] admin key row must keep label and '保留最后一把' pill horizontally aligned without wrapping/clipping (desktop={desktop_rect:?}, pill={keep_last_rect:?})"
+        );
+
+        // Case B: Populated state across Tab 1, Tab 2, and Tab 3 at compact viewport.
+        let (mut rich_app, _rx_rich) = rich_gateway_shell();
+        ctx.frame(&mut off, &mut rich_app);
+        ctx.frame(&mut off, &mut rich_app);
+        if let Some(dir) = &dump_dir {
+            let _ = std::fs::write(
+                format!("{dir}/cpui-compact-{tag}-tab1-rich.png"),
+                encode_png(off.snapshot()),
+            );
+        }
+        let rich_probe = LAST_GATEWAY_PROBE.with(|slot| slot.borrow().clone());
+        let tab2 = rich_probe.tab_rects[1].expect("compact tab2");
+        let tab3 = rich_probe.tab_rects[2].expect("compact tab3");
+
+        click_point(
+            &mut ctx,
+            &mut off,
+            &mut rich_app,
+            tab2.x + tab2.w * 0.5,
+            tab2.y + tab2.h * 0.5,
+        );
+        if let Some(dir) = &dump_dir {
+            let _ = std::fs::write(
+                format!("{dir}/cpui-compact-{tag}-tab2.png"),
+                encode_png(off.snapshot()),
+            );
+        }
+
+        click_point(
+            &mut ctx,
+            &mut off,
+            &mut rich_app,
+            tab3.x + tab3.w * 0.5,
+            tab3.y + tab3.h * 0.5,
+        );
+        if let Some(dir) = &dump_dir {
+            let _ = std::fs::write(
+                format!("{dir}/cpui-compact-{tag}-tab3.png"),
+                encode_png(off.snapshot()),
+            );
+        }
+    }
+}
