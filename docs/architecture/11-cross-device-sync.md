@@ -68,4 +68,4 @@
 
 - **命令行**：`zenpie sync` 的子命令是 `init`、`test`、`status`、`fetch`、`pull`、`push`、`resolve`。`init` 绑定远程仓库，可指定仓库标识、分支、令牌、`--enable-secrets`、`--sync-key` 与设备名；`pull` 不加 `--apply` 时只预览变更。参数定义见 [`crates/zenpie/src/cli.rs`](../../crates/zenpie/src/cli.rs) 的 `SyncCommand`。
 - **管理接口**：`/api/v1/sync/*` 挂在管理鉴权下，路由与错误码映射见 [`crates/zenpie-gateway/src/gateway/sync/http.rs`](../../crates/zenpie-gateway/src/gateway/sync/http.rs)。
-- **桌面端**：所有同步开关、仓库绑定、恢复口令、冲突裁决与离线导入/导出都在「设置 → 多设备同步」。
+- **桌面端**：所有同步开关、仓库绑定、恢复口令、冲突裁决与离线导入/导出统一收口在「设置 → 备份与同步」（与独立的「设置 → 远程服务器」页面彻底分离，配置抽屉动态读取同步插件 `sync-backend-info` 下发的表单文案，插件详情页仅展示只读状态与跳转引导），实现见 [`crates/zenpie-desktop/src/ui/settings/sync.rs`](../../crates/zenpie-desktop/src/ui/settings/sync.rs)。

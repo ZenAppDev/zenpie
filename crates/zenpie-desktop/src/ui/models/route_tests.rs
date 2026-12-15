@@ -9,7 +9,6 @@ use zenpie_decl::{
     ActionSpec, ActionStyle, FieldKind, FieldSpec, PageLayout, PluginUiDescribe, SelectOption,
 };
 
-use super::RoutingSection;
 use super::catalog::effective_provider_capabilities;
 use super::route_catalog::effective_router_config;
 use super::route_composer::CandidateDraftRow;
@@ -203,7 +202,6 @@ fn missing_router_plugin_always_shows_install_card_even_with_saved_routes() {
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
     shell.live = Some(live);
-    shell.models_ui.routing_section = RoutingSection::Routes;
     let uninstalled_px = render_routing_offscreen(&mut shell, false);
 
     // Activating `router-core` replaces the empty-state install card with the live route editor.
@@ -595,7 +593,6 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
     shell.live = Some(live);
-    shell.models_ui.routing_section = RoutingSection::Routes;
 
     // 1. Master-Detail route selection changes rendered detail canvas
     let coding_px = render_routing_offscreen(&mut shell, false);
@@ -733,7 +730,6 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
         }
 
         shell.goto(PageId::Routing);
-        shell.models_ui.routing_section = RoutingSection::Routes;
         shell.models_ui.route_editor.selected_item = Some("route::coding".into());
         shell.models_ui.route_editor.route_alias_add_open = false;
         dump_frame(&mut shell, false, "actual-routes-light.png");

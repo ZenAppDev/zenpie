@@ -58,7 +58,7 @@
 ## 界面在哪
 
 - 不增加一级侧栏项。
-- 中间件执行顺序、启停、作用域、出错策略以及观察者队列状态与立即刷盘，统一汇总在「服务与密钥 → 中间件与观察器」（[`crates/zenpie-desktop/src/ui/settings/gateway_pipeline.rs`](../../crates/zenpie-desktop/src/ui/settings/gateway_pipeline.rs)）；装了至少一个请求处理插件时，「路由与转发 → 请求处理顺序」也会提供快捷调整入口。
+- 请求处理顺序、启停、适用请求范围、出错处理方式以及用量统计插件的运行状态与立即同步，统一收口在「服务与密钥 → 请求处理与统计」（[`crates/zenpie-desktop/src/ui/settings/gateway_pipeline.rs`](../../crates/zenpie-desktop/src/ui/settings/gateway_pipeline.rs)）；「路由与转发」不再重复放置请求处理顺序区块。
 - 两类插件的安装、分类筛选和设置在「插件管理」的「请求处理」和「用量统计」分类下。
-- 在「用量与额度」页，每个已启用的用量统计插件展示中文名、数据去向（本地加密存储或远端遥测推送）、「立即同步」按钮（将内存缓冲队列立即刷入该插件，而非导出文件）以及「插件详情」跳转入口，见 [`crates/zenpie-desktop/src/ui/usage/overview/observers.rs`](../../crates/zenpie-desktop/src/ui/usage/overview/observers.rs)。
+- 在「用量与额度」页，每个已启用的用量统计插件展示中文名、数据去向（本地加密存储或远端统计上报）、「立即同步」按钮（将尚未保存的统计记录立即写入该插件，而非导出文件）以及「插件详情」跳转入口，见 [`crates/zenpie-desktop/src/ui/usage/overview/observers.rs`](../../crates/zenpie-desktop/src/ui/usage/overview/observers.rs)。
 - 未启用用量统计插件时，「用量与额度」和「请求记录」只展示简洁的安装引导；启用后点开 `580px` 请求详情抽屉，可用「面积图」或全宽「20×10 华夫格」查看上下文构成，见 [`crates/zenpie-desktop/src/ui/usage/trace_drawer.rs`](../../crates/zenpie-desktop/src/ui/usage/trace_drawer.rs) 与 [`crates/zenpie-desktop/src/ui/usage/context_card_viz.rs`](../../crates/zenpie-desktop/src/ui/usage/context_card_viz.rs)。

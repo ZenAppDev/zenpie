@@ -542,7 +542,7 @@ pub(crate) async fn auto_refresh_loop_with_schedule(
 
 /// 管理面路由：`GET /api/v1/providers/models`（零阻塞读缓存）、`POST /api/v1/providers/models/refresh`
 /// （默认强刷，传 `?force=false` 时执行 SWR 保鲜检查）与 `PUT /api/v1/providers/models/selection`
-/// （按供应商启用/停用模型并同步内置路由）。
+/// （按供应商启用/停用模型，并在存在活跃 `Slot::Router` 插件时同步路由）。
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
     Router::new()
         .route(paths::PROVIDERS_MODELS, get(get_provider_models))
@@ -627,12 +627,17 @@ async fn update_provider_models_selection(
     let entries = s.provider_models.snapshot(now_unix_secs()).providers;
     let added = s.mutate_config("provider.models_selection_updated", |cfg| {
         cfg.set_model_selection(&plugin_id, &provider_id, selection.clone());
-        let (added, _) = sync_routes_with_router_for_plugins(
-            cfg,
-            active_router.as_deref(),
-            &entries,
-            &active_plugins,
-        );
+        let added = if let Some(router_id) = active_router.as_deref() {
+            let (added, _) = sync_routes_with_router_for_plugins(
+                cfg,
+                Some(router_id),
+                &entries,
+                &active_plugins,
+            );
+            added
+        } else {
+            Vec::new()
+        };
         Ok(added)
     })?;
     let mut snap = s.provider_models.snapshot_for_active_plugins(

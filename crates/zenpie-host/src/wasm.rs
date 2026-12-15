@@ -433,6 +433,11 @@ impl CallOutput {
         lock(&self.bodies).take(handle)
     }
 
+    /// 本次调用仍存活的句柄数（供跨仓插件测试夹具做零泄漏断言）。
+    pub fn live_handles(&self) -> usize {
+        lock(&self.bodies).live()
+    }
+
     /// 把 `{"ok": v}` / `{"err": e}` 信封拆开。
     pub fn into_result(self) -> Result<Value, PluginError> {
         unwrap_result(self.value.unwrap_or(Value::Null))

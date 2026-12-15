@@ -16,10 +16,11 @@ mod mcp_sources_sheet;
 #[cfg(test)]
 mod mcp_tools_disclosure_tests;
 pub(super) mod paste_import;
+mod paste_mcp_steps;
 mod paste_skill_steps;
 mod shell_entry;
 mod skill_meta;
-pub(crate) use skill_meta::refresh_skill_meta_cache;
+pub(crate) use skill_meta::{refresh_remote_skill_meta_cache, refresh_skill_meta_cache};
 mod skills_directory;
 mod skills_repo_sheet;
 #[cfg(test)]
@@ -502,8 +503,16 @@ impl MatrixWorkbenchState {
                     trigger_search_now = true;
                 }
 
-                // Remote skills workspace notice banner
-                if cap == Capability::Skills && !props.workspace_is_local {
+                // Remote workspace notice banner for both MCPs and Skills
+                if !props.workspace_is_local {
+                    let banner_text = match cap {
+                        Capability::Mcp => {
+                            "正在管理远程服务器的 MCP 服务：支持 HTTP / SSE 远程 MCP 与 OAuth 登录，修改直接生效于当前服务器，不影响本机 AI 工具配置。本地命令行（stdio）MCP 仅支持在本机工作区使用。"
+                        }
+                        Capability::Skills => {
+                            "正在管理远程服务器技能库：技能检索与安全审阅在本机完成，安装、分配与删除直接写入当前远程服务器，不影响本机 AI 工具配置。"
+                        }
+                    };
                     ui.row()
                         .w_fill()
                         .px(14.0)
@@ -522,17 +531,12 @@ impl MatrixWorkbenchState {
                                 .items_center()
                                 .gap(8.0)
                                 .children(|ui| {
-                                ui.icon(IconName::Server)
-                                    .size(14.0)
-                                    .text_color(c(p.on_primary_container));
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.on_primary_container,
-                                    "正在管理远程服务器技能库：技能检索与安全审计在本地完成，安装、分配与删除直接写入当前远程服务器。",
-                                )
-                                .w_fill();
-                            });
+                                    ui.icon(IconName::Server)
+                                        .size(14.0)
+                                        .text_color(c(p.on_primary_container));
+                                    label(ui, type_scale::SUB, p.on_primary_container, banner_text)
+                                        .w_fill();
+                                });
                             if ui.button("切回本机").outline().clicked() {
                                 let _ = props
                                     .tx

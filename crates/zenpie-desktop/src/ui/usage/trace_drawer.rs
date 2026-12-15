@@ -53,7 +53,7 @@ pub(super) fn format_translation_warning(raw: &str) -> String {
             "已忽略未签名的历史思考内容（目标协议要求有效签名）".into()
         }
         "disabled:thinking_missing_history_signature" => {
-            "因历史工具调用缺少思考签名，已自动关闭本轮思考以避免上游报错".into()
+            "因历史工具调用缺少思考签名，已自动关闭本轮思考以避免模型接口报错".into()
         }
         "disabled:thinking_with_forced_tool_choice" => {
             "强制指定工具调用（tool_choice）与思考模式冲突，已自动关闭本轮思考".into()
@@ -61,21 +61,21 @@ pub(super) fn format_translation_warning(raw: &str) -> String {
         "disabled:thinking_max_tokens_too_small" => {
             "请求的最大输出长度（max_tokens）不足以分配思考预算，已自动关闭本轮思考".into()
         }
-        "dropped:thinking.signature" => "目标协议不支持透传思考签名，已忽略原协议签名字段".into(),
+        "dropped:thinking.signature" => "目标协议不支持原样传递思考签名，已忽略原签名字段".into(),
         "dropped:redacted_thinking" => {
             "目标模型不支持加密思考块（redacted_thinking），已自动忽略".into()
         }
         "omitted:sampling_with_thinking" => {
-            "开启思考模式时上游不允许自定义温度或采样参数，已自动省略".into()
+            "开启思考模式时模型接口不允许自定义温度或采样参数，已自动省略".into()
         }
         "omitted:sampling_deprecated_for_model" => "目标模型已弃用传统采样参数，已自动省略".into(),
         "omitted:sampling_locked_for_model" => "目标模型采样参数固定不可调，已自动省略".into(),
         "omitted:top_p_with_temperature" => {
             "目标协议不允许同时传入 temperature 与 top_p，已自动省略 top_p".into()
         }
-        "degraded:file_attachment" => "文件附件已自动降级转换为内联文本内容".into(),
+        "degraded:file_attachment" => "文件附件已自动转换为文本内容发送".into(),
         "degraded:response_format_map_schema" => {
-            "动态字典结构化输出（Schema）已降级为通用 JSON 对象约束".into()
+            "动态字典结构化输出（Schema）已自动兼容为通用 JSON 对象约束".into()
         }
         "dropped:cache_control" => "目标协议不支持显式缓存标记（cache_control），已自动忽略".into(),
         "dropped:hosted_tool:google_search_with_functions" => {
@@ -93,7 +93,7 @@ pub(super) fn format_translation_warning(raw: &str) -> String {
         "dropped:n" => "目标协议不支持单次生成多条候选回复（n），已自动忽略".into(),
         _ => {
             if let Some(tool) = code.strip_prefix("dropped:hosted_tool:") {
-                return format!("目标协议不支持上游内置工具（{}），已自动忽略", tool.trim());
+                return format!("目标协议不支持该内置工具（{}），已自动忽略", tool.trim());
             }
             if let Some(rest) = code.strip_prefix("disabled:") {
                 return format!("因协议兼容限制已自动关闭：{}", rest.replace('_', " "));
@@ -102,7 +102,7 @@ pub(super) fn format_translation_warning(raw: &str) -> String {
                 return format!("目标协议不支持，已自动忽略：{}", rest.replace('_', " "));
             }
             if let Some(rest) = code.strip_prefix("degraded:") {
-                return format!("已自动降级兼容处理：{}", rest.replace('_', " "));
+                return format!("已自动兼容处理：{}", rest.replace('_', " "));
             }
             if let Some(rest) = code.strip_prefix("omitted:") {
                 return format!("按目标模型要求已自动省略：{}", rest.replace('_', " "));
@@ -588,7 +588,7 @@ pub(in crate::ui) fn render_trace_drawer(
                                         type_scale::SUB,
                                         p.text_primary,
                                         format!(
-                                            "请求目标模型为 {}，但供应商实际返回了 {}。上游可能存在静默替换、降级或回退，请核实该渠道。",
+                                            "请求目标模型为 {}，但服务商实际返回了 {}。对方可能自动替换或切换了备用模型，请核实该渠道。",
                                             mm.expected, mm.served
                                         ),
                                     )
@@ -745,7 +745,7 @@ pub(in crate::ui) fn render_trace_drawer(
                                     t.stop_reason.as_deref(),
                                     Some("tool_use" | "tool_calls")
                                 ) {
-                                    "本次已触发工具调用（上游未返回具体工具名明细）。"
+                                    "本次已触发工具调用（服务商未返回具体工具名明细）。"
                                 } else {
                                     "本次请求声明了可用工具，但模型未触发工具调用。"
                                 };

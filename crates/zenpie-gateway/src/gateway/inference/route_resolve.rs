@@ -188,6 +188,24 @@ pub(super) fn resolve_provider_qualified_candidates(
                 .iter()
                 .map(|p| normalize_protocol(p))
                 .find(|tp| norm_protos.iter().any(|cp| cp == tp))
+                .or_else(|| {
+                    (allow_tx && s.bus.active(Slot::Protocol).is_none()).then(|| {
+                        preferred
+                            .as_deref()
+                            .map(normalize_protocol)
+                            .filter(|p| {
+                                !p.is_empty()
+                                    && !zenpie_core::router::is_passthrough_only_protocol(p)
+                                    && norm_protos.iter().any(|cp| cp == p)
+                            })
+                            .or_else(|| {
+                                norm_protos
+                                    .iter()
+                                    .find(|p| !zenpie_core::router::is_passthrough_only_protocol(p))
+                                    .cloned()
+                            })
+                    })?
+                })
         }
     });
     let Some(target_proto) = chosen_proto else {

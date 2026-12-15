@@ -857,3 +857,162 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
         "expected protocol slot guidance: {err2}"
     );
 }
+
+#[tokio::test]
+async fn without_router_plugin_unknown_model_is_404_and_cross_proto_direct_is_503() {
+    use zenpie_api::ProviderModelItem;
+
+    use crate::gateway::provider_models::ProviderMeta;
+
+    let (_tmp, shared) = make_shared();
+    shared
+        .mutate_config("test.router", |cfg| {
+            cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&json!({
+                "default_route": "smart-chat",
+                "aliases": { "fast": "smart-chat" },
+                "routes": [{
+                    "name": "smart-chat",
+                    "candidates": [{
+                        "plugin": "provider-anthropic",
+                        "provider": "anthropic",
+                        "model": "claude-sonnet-4-6",
+                        "protocol": "anthropic"
+                    }]
+                }]
+            }));
+            Ok(())
+        })
+        .expect("mutate_config");
+
+    struct DummyProvider;
+    impl SlotHandler for DummyProvider {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+            Box::pin(async move { Ok(b"{}".to_vec()) })
+        }
+    }
+    shared
+        .bus
+        .activate_multi(
+            Slot::Provider,
+            "provider-anthropic",
+            Arc::new(DummyProvider),
+        )
+        .expect("activate provider");
+    shared.provider_models.record_result(
+        ProviderMeta {
+            plugin_id: "provider-anthropic",
+            provider_id: "anthropic",
+            label: "Anthropic",
+            pool: "anthropic",
+            protocols: &["anthropic".into()],
+        },
+        Ok(vec![ProviderModelItem {
+            id: "claude-sonnet-4-6".into(),
+            enabled: true,
+            protocols: vec!["anthropic".into()],
+            ..ProviderModelItem::default()
+        }]),
+        10,
+        1_000,
+    );
+
+    let caller = Caller {
+        key_id: "k1".into(),
+        agent: None,
+        models: Vec::new(),
+        allowed_zones: Vec::new(),
+        allowed_envs: Vec::new(),
+        profile: None,
+    };
+    let oai = InboundProtocol::openai_chat();
+    let fed = check_federation_headers_for(&shared, &HeaderMap::new(), &oai).expect("fed");
+
+    // 1. Configured alias still returns 503 router_plugin_required when Slot::Router is inactive.
+    let alias_body =
+        Bytes::from_static(br#"{"model":"fast","messages":[{"role":"user","content":"hi"}]}"#);
+    let mut tb_alias = TraceBuilder::new_at(shared.instance_id(), "inference", 1_000);
+    let (resp_alias, _) = proxy_dispatch(
+        Arc::clone(&shared),
+        ProxyDispatchArgs {
+            caller: &caller,
+            fed: &fed,
+            effective_agent: None,
+            headers: &HeaderMap::new(),
+            body: &alias_body,
+            protocol: &oai,
+            path: "/v1/chat/completions",
+            path_target: None,
+            mw_rewrote_request: false,
+            orig_model: Some("fast"),
+            pre_parsed_request: None,
+            tb: &mut tb_alias,
+        },
+    )
+    .await;
+    assert_eq!(resp_alias.status, StatusCode::SERVICE_UNAVAILABLE);
+    let err_alias: serde_json::Value =
+        serde_json::from_slice(&resp_alias.body.collect().await.expect("body")).expect("json");
+    assert_eq!(err_alias["error"]["code"], "router_plugin_required");
+
+    // 2. Unknown model returns 404 model_not_found even when cfg.router has routes + default_route.
+    let unknown_body = Bytes::from_static(
+        br#"{"model":"nonexistent-xyz","messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    let mut tb_unknown = TraceBuilder::new_at(shared.instance_id(), "inference", 2_000);
+    let (resp_unknown, _) = proxy_dispatch(
+        Arc::clone(&shared),
+        ProxyDispatchArgs {
+            caller: &caller,
+            fed: &fed,
+            effective_agent: None,
+            headers: &HeaderMap::new(),
+            body: &unknown_body,
+            protocol: &oai,
+            path: "/v1/chat/completions",
+            path_target: None,
+            mw_rewrote_request: false,
+            orig_model: Some("nonexistent-xyz"),
+            pre_parsed_request: None,
+            tb: &mut tb_unknown,
+        },
+    )
+    .await;
+    assert_eq!(resp_unknown.status, StatusCode::NOT_FOUND);
+    let err_unknown: serde_json::Value =
+        serde_json::from_slice(&resp_unknown.body.collect().await.expect("body")).expect("json");
+    assert_eq!(err_unknown["error"]["code"], "model_not_found");
+
+    // 3. Enabled direct `{provider}/{model}` needing cross-protocol translation without Slot::Protocol
+    //    returns 503 protocol_plugin_required instead of 404.
+    let direct_body = Bytes::from_static(
+        br#"{"model":"anthropic/claude-sonnet-4-6","messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    let mut tb_direct = TraceBuilder::new_at(shared.instance_id(), "inference", 3_000);
+    let (resp_direct, _) = proxy_dispatch(
+        Arc::clone(&shared),
+        ProxyDispatchArgs {
+            caller: &caller,
+            fed: &fed,
+            effective_agent: None,
+            headers: &HeaderMap::new(),
+            body: &direct_body,
+            protocol: &oai,
+            path: "/v1/chat/completions",
+            path_target: None,
+            mw_rewrote_request: false,
+            orig_model: Some("anthropic/claude-sonnet-4-6"),
+            pre_parsed_request: None,
+            tb: &mut tb_direct,
+        },
+    )
+    .await;
+    assert_eq!(resp_direct.status, StatusCode::SERVICE_UNAVAILABLE);
+    let err_direct: serde_json::Value =
+        serde_json::from_slice(&resp_direct.body.collect().await.expect("body")).expect("json");
+    assert_eq!(err_direct["error"]["code"], "protocol_plugin_required");
+}

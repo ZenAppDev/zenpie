@@ -395,7 +395,6 @@ mod tests {
         INSPECTOR_SECTION_ORDER, InspectorSection, native_settings_page,
     };
     use crate::shell::PageId;
-    use crate::ui::models::RoutingSection;
 
     #[core::prelude::v1::test]
     fn inspector_section_order_holds() {
@@ -417,22 +416,24 @@ mod tests {
     #[core::prelude::v1::test]
     fn native_settings_page_maps_all_slots_with_dedicated_pages() {
         let page = |slot: &str| native_settings_page(&[slot.to_string()]).map(|n| n.page);
-        let section =
-            |slot: &str| native_settings_page(&[slot.to_string()]).and_then(|n| n.routing_section);
+        let gw_tab =
+            |slot: &str| native_settings_page(&[slot.to_string()]).and_then(|n| n.gateway_tab);
         assert_eq!(page("router"), Some(PageId::Routing));
-        assert_eq!(section("router"), Some(RoutingSection::Routes));
+        assert_eq!(gw_tab("router"), None);
         assert_eq!(page("protocol"), Some(PageId::Gateway));
-        assert_eq!(section("protocol"), None);
         assert_eq!(
-            native_settings_page(&["protocol".to_string()]).and_then(|n| n.gateway_tab),
+            gw_tab("protocol"),
             Some(crate::ui::settings::GatewayTab::QuickStart)
         );
         assert_eq!(page("provider"), Some(PageId::Providers));
         assert_eq!(page("agent"), Some(PageId::Agents));
         assert_eq!(page("mcp"), Some(PageId::Mcp));
         assert_eq!(page("skills"), Some(PageId::Skills));
-        assert_eq!(page("middleware"), Some(PageId::Routing));
-        assert_eq!(section("middleware"), Some(RoutingSection::Pipeline));
+        assert_eq!(page("middleware"), Some(PageId::Gateway));
+        assert_eq!(
+            gw_tab("middleware"),
+            Some(crate::ui::settings::GatewayTab::Pipeline)
+        );
         assert_eq!(page("observer"), Some(PageId::Usage));
         assert_eq!(page("tools"), None);
         assert_eq!(page("custom"), None);

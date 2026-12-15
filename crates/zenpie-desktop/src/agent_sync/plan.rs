@@ -376,9 +376,101 @@ pub struct AgentSyncPlanSpec<'a> {
     pub os_config_dir: Option<&'a Path>,
 }
 
+/// Placeholder key passed to `plan-sync` only when rendering an unapplied Diff preview for an
+/// agent that does not yet have a cached gateway API key (prevents minting orphan keys if the user
+/// cancels the preview drawer).
+pub const DEFERRED_AGENT_KEY_PLACEHOLDER: &str = "<将在确认应用时自动创建专属密钥>";
+
+#[derive(Debug, Clone, Copy)]
+enum AgentKeyPlanMode<'a> {
+    EnsureKey,
+    ExistingOnly,
+    Placeholder(&'a str),
+}
+
 /// Execute `agent.plan-sync` orchestration from a structured [`AgentSyncPlanSpec`].
 pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview, String> {
-    plan_agent_sync_inner(spec, true).await
+    plan_agent_sync_inner(spec, AgentKeyPlanMode::EnsureKey).await
+}
+
+/// Build an interactive Diff preview for `PlanAgentSync` without minting a new gateway API key
+/// until the user confirms `ApplyAgentSync`. Returns `(preview, deferred_new_key)`.
+pub async fn plan_agent_sync_preview(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+) -> Result<(Preview, bool), String> {
+    let store = AgentKeyStore::in_data_dir(data_dir);
+    let agent_id = resolve_agent_id(host, plugin_id).await;
+    let needs_new_key = policy.mode != AgentOwnershipMode::Private
+        && (policy.sync_models || policy.sync_mcp)
+        && peek_valid_agent_api_key(admin, &store, &agent_id)
+            .await?
+            .is_none();
+    let mode = if needs_new_key {
+        AgentKeyPlanMode::Placeholder(DEFERRED_AGENT_KEY_PLACEHOLDER)
+    } else {
+        AgentKeyPlanMode::ExistingOnly
+    };
+    let preview = plan_agent_sync_inner(
+        AgentSyncPlanSpec {
+            admin,
+            host,
+            config_dir,
+            store: &store,
+            inference_url,
+            plugin_id,
+            policy,
+            user_home: None,
+            os_config_dir: None,
+        },
+        mode,
+    )
+    .await?;
+    Ok((preview, needs_new_key))
+}
+
+/// Build a sync plan for unattended background resyncs (`auto_resync_local_agents` and system tray).
+///
+/// For agents whose API key is delivered via OS keychain / `desktop_key_store` (e.g. Zed), avoids
+/// minting a new key when local cache is missing because unattended sync strips keychain writes and
+/// would otherwise leave an unused orphan key in the gateway.
+pub async fn plan_agent_sync_unattended(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+) -> Result<Preview, String> {
+    let store = AgentKeyStore::in_data_dir(data_dir);
+    let uses_key_store = crate::agent_labels::auth_delivery_for(plugin_id)
+        .is_some_and(|d| d.kind == "desktop_key_store");
+    let mode = if uses_key_store {
+        AgentKeyPlanMode::ExistingOnly
+    } else {
+        AgentKeyPlanMode::EnsureKey
+    };
+    plan_agent_sync_inner(
+        AgentSyncPlanSpec {
+            admin,
+            host,
+            config_dir,
+            store: &store,
+            inference_url,
+            plugin_id,
+            policy,
+            user_home: None,
+            os_config_dir: None,
+        },
+        mode,
+    )
+    .await
 }
 
 /// Read-only background probe checking whether `plugin_id` currently has pending sync changes.
@@ -421,7 +513,7 @@ pub async fn probe_agent_sync_has_changes(
             user_home: None,
             os_config_dir: None,
         },
-        false,
+        AgentKeyPlanMode::ExistingOnly,
     )
     .await
     .map(|preview| !preview.is_empty())
@@ -429,7 +521,7 @@ pub async fn probe_agent_sync_has_changes(
 
 async fn plan_agent_sync_inner(
     spec: AgentSyncPlanSpec<'_>,
-    allow_issue_key: bool,
+    key_mode: AgentKeyPlanMode<'_>,
 ) -> Result<Preview, String> {
     let AgentSyncPlanSpec {
         admin,
@@ -451,10 +543,19 @@ async fn plan_agent_sync_inner(
 
     let agent_id = resolve_agent_id(host, plugin_id).await;
     let api_key = if policy.sync_models || policy.sync_mcp {
-        if allow_issue_key {
-            Some(ensure_agent_api_key(admin, store, &agent_id).await?)
-        } else {
-            peek_valid_agent_api_key(admin, store, &agent_id).await?
+        match key_mode {
+            AgentKeyPlanMode::EnsureKey => {
+                Some(ensure_agent_api_key(admin, store, &agent_id).await?)
+            }
+            AgentKeyPlanMode::ExistingOnly => {
+                peek_valid_agent_api_key(admin, store, &agent_id).await?
+            }
+            AgentKeyPlanMode::Placeholder(placeholder) => {
+                match peek_valid_agent_api_key(admin, store, &agent_id).await? {
+                    Some(secret) => Some(secret),
+                    None => Some(placeholder.to_string()),
+                }
+            }
         }
     } else {
         None

@@ -28,8 +28,7 @@ std::thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-const SYNC_TOOLTIP: &str =
-    "立即将内存缓冲队列中的待处理记录写入该插件（本地落盘或推送至配置的远端地址）";
+const SYNC_TOOLTIP: &str = "立即将尚未保存的统计记录写入该插件（保存到本地或发送到配置的远端地址）";
 
 fn has_non_empty_host_array(val: Option<&Value>) -> bool {
     val.and_then(Value::as_array).is_some_and(|arr| {
@@ -74,12 +73,12 @@ pub(super) fn format_observer_destination_subtitle(
     let dropped = obs.dropped_events + obs.circuit_open_drops;
     if is_remote {
         format!(
-            "远端遥测推送 · 已上报 {} 条 · 队列待发送 {} · 丢弃 {}",
+            "远端统计上报 · 已发送 {} 条 · 待发送 {} · 丢弃 {}",
             obs.delivered_events, obs.queued, dropped
         )
     } else {
         format!(
-            "本地加密存储 · 已记录 {} 条 · 队列待写入 {} · 丢弃 {}",
+            "本地加密存储 · 已记录 {} 条 · 待写入 {} · 丢弃 {}",
             obs.delivered_events, obs.queued, dropped
         )
     }
@@ -326,7 +325,7 @@ mod tests {
                 ),
                 sample_installed_observer(
                     "obs-remote",
-                    "远端遥测上报",
+                    "远端统计上报",
                     json!({ "declared_hosts": ["otel.example.com"] }),
                 ),
             ],
@@ -366,11 +365,11 @@ mod tests {
             vec![
                 (
                     "用量记录与上下文分析".to_string(),
-                    "本地加密存储 · 已记录 42 条 · 队列待写入 3 · 丢弃 0".to_string(),
+                    "本地加密存储 · 已记录 42 条 · 待写入 3 · 丢弃 0".to_string(),
                 ),
                 (
-                    "远端遥测上报".to_string(),
-                    "远端遥测推送 · 已上报 18 条 · 队列待发送 1 · 丢弃 2".to_string(),
+                    "远端统计上报".to_string(),
+                    "远端统计上报 · 已发送 18 条 · 待发送 1 · 丢弃 2".to_string(),
                 ),
             ]
         );

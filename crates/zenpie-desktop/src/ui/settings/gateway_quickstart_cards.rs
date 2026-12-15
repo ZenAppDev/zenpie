@@ -67,7 +67,7 @@ fn render_compat_policy_card(
                     ui,
                     type_scale::CAPTION,
                     p.text_tertiary,
-                    "跨协议转换降级与诊断行为",
+                    "跨协议转换的兼容性与排查提示",
                 );
             });
             hairline_h(ui, p);

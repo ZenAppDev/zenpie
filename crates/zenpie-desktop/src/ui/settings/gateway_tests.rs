@@ -34,8 +34,8 @@ fn click_point(ctx: &mut Context, off: &mut Offscreen, app: &mut ShellView, x: f
 
 fn find_bounds_containing(ctx: &Context, needle: &str) -> Option<cpui::Rect> {
     ctx.accessibility().nodes.iter().find_map(|(_, node)| {
-        let label = node.label()?;
-        if label.contains(needle) {
+        let text = node.label().or_else(|| node.value())?;
+        if text.contains(needle) {
             node.bounds().map(|b| {
                 cpui::Rect::new(
                     b.x0 as f32,
@@ -499,7 +499,7 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
     app.models_ui.protocol_ui.matrix_drawer_open = false;
     ctx.frame(&mut off, &mut app);
 
-    // 3. 点击切换到 Tab 3：中间件与观察器
+    // 3. 点击切换到 Tab 3：请求处理与统计
     click_point(
         &mut ctx,
         &mut off,
@@ -518,8 +518,12 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         "Tab 3 must render middleware card actions"
     );
     assert!(
-        find_bounds_containing(&ctx, "立即刷盘").is_some(),
+        find_bounds_containing(&ctx, "立即保存").is_some(),
         "Tab 3 must render observer flush actions"
+    );
+    assert!(
+        find_bounds_containing(&ctx, "立即刷盘").is_none(),
+        "Tab 3 must not expose raw engineering jargon 刷盘"
     );
     if let Some(dir) = &dump_dir {
         let _ = std::fs::write(
@@ -528,8 +532,65 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         );
     }
 
-    // 点击「全部立即刷盘」应为两个启用观察器下发 FlushObserver 命令
-    let flush_all_rect = find_bounds_containing(&ctx, "全部立即刷盘").expect("flush all button");
+    // 展开请求处理插件「高级设置」，切换适用请求与出错处理策略并验证下发 SavePipeline
+    let adv_btn = find_bounds_containing(&ctx, "高级设置").expect("advanced policy toggle");
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        adv_btn.x + adv_btn.w * 0.5,
+        adv_btn.y + adv_btn.h * 0.5,
+    );
+    if let Some(dir) = &dump_dir {
+        let _ = std::fs::write(
+            format!("{dir}/cpui-tab3-pipeline-advanced.png"),
+            encode_png(off.snapshot()),
+        );
+    }
+    let chat_only = find_bounds_containing(&ctx, "仅 AI 对话").expect("chat only surface pill");
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        chat_only.x + chat_only.w * 0.5,
+        chat_only.y + chat_only.h * 0.5,
+    );
+    let fail_closed =
+        find_bounds_containing(&ctx, "阻止本次请求").expect("fail-closed error policy pill");
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        fail_closed.x + fail_closed.w * 0.5,
+        fail_closed.y + fail_closed.h * 0.5,
+    );
+    let mut saved_surfaces = None;
+    let mut saved_err_policy = None;
+    while let Ok(cmd) = rx.try_recv() {
+        if let Command::SavePipeline(cfg) = cmd
+            && let Some(first) = cfg.middlewares.first()
+        {
+            if first.surfaces == vec![zenpie_api::PipelineSurface::Inference] {
+                saved_surfaces = Some(first.surfaces.clone());
+            }
+            if first.on_error == zenpie_api::MiddlewareErrorPolicy::FailClosed {
+                saved_err_policy = Some(first.on_error);
+            }
+        }
+    }
+    assert_eq!(
+        saved_surfaces,
+        Some(vec![zenpie_api::PipelineSurface::Inference]),
+        "selecting 仅 AI 对话 must persist Inference-only surface"
+    );
+    assert_eq!(
+        saved_err_policy,
+        Some(zenpie_api::MiddlewareErrorPolicy::FailClosed),
+        "selecting 阻止本次请求 must persist FailClosed policy"
+    );
+
+    // 点击「全部立即保存」应为两个启用统计插件下发 FlushObserver 命令
+    let flush_all_rect = find_bounds_containing(&ctx, "全部立即保存").expect("flush all button");
     click_point(
         &mut ctx,
         &mut off,

@@ -26,7 +26,8 @@ use super::snapshot::{
     probe_local_admin, pull_live_snapshot, stop_local_daemon_ipc,
 };
 use crate::agent_sync::{
-    AgentOwnershipMode, load_agent_sync_policies, plan_agent_sync_with_policy,
+    AgentOwnershipMode, load_agent_sync_policies, plan_agent_sync_unattended,
+    prune_agent_keys_for_plugin,
 };
 use crate::federation::compact_host_port;
 
@@ -762,7 +763,7 @@ impl SyncWorker {
             );
         }
         let inference_url = format_endpoint_url(inference_addr);
-        match Box::pin(plan_agent_sync_with_policy(
+        match Box::pin(plan_agent_sync_unattended(
             client,
             host,
             &self.dirs.config,
@@ -773,22 +774,37 @@ impl SyncWorker {
         ))
         .await
         {
-            Ok(preview) => match host.apply(&preview, &preview.digest) {
-                Ok(_) => format!(
-                    "已切换上下文上限为 {cap_label}，并已同步 {} 配置（已打开会话需重载/重启生效）",
-                    plugin.name
-                ),
-                Err(err) => {
-                    tracing::warn!(
-                        plugin = %plugin.id,
-                        "tray context cap auto-sync apply failed: {err}"
-                    );
-                    format!(
-                        "已切换上下文上限为 {cap_label}，但写回 {} 配置失败：{err}",
+            Ok(preview) => {
+                // 托盘无人值守切换不触发系统钥匙串弹窗
+                let preview = preview.without_keychain();
+                if preview.is_empty() {
+                    return format!(
+                        "已切换上下文上限为 {cap_label}（{} 配置已是最新）",
                         plugin.name
-                    )
+                    );
                 }
-            },
+                match host.apply(&preview, &preview.digest) {
+                    Ok(_) => {
+                        let _ =
+                            prune_agent_keys_for_plugin(client, host, &self.dirs.data, &plugin.id)
+                                .await;
+                        format!(
+                            "已切换上下文上限为 {cap_label}，并已同步 {} 配置（已打开会话需重载/重启生效）",
+                            plugin.name
+                        )
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            plugin = %plugin.id,
+                            "tray context cap auto-sync apply failed: {err}"
+                        );
+                        format!(
+                            "已切换上下文上限为 {cap_label}，但写回 {} 配置失败：{err}",
+                            plugin.name
+                        )
+                    }
+                }
+            }
             Err(err) => {
                 tracing::warn!(
                     plugin = %plugin.id,

@@ -215,7 +215,7 @@ fn render_logs_storage_card(
                         if ui
                             .button("清理日志")
                             .icon(IconName::Trash)
-                            .tooltip("清空实时日志缓冲并清理 logs/ 下的历史日志文件")
+                            .tooltip("清空当前实时日志并删除 logs/ 下的历史日志文件")
                             .outline()
                             .clicked()
                         {

@@ -212,7 +212,7 @@ pub(super) fn format_safe_plugin_update_notice(
                 .failed
                 .first()
                 .map(|(id, err)| format!("{id}：{err}"))
-                .unwrap_or_else(|| "部分插件更新失败已回退".into());
+                .unwrap_or_else(|| "部分插件更新失败，已恢复原版本".into());
             return Some(format!(
                 "常规插件更新失败（共 {failed_count} 项，例如 {detail}）"
             ));

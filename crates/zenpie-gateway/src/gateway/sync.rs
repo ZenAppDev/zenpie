@@ -215,6 +215,10 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
     let git_version = backend.as_ref().map(|b| b.label.clone());
     let sync_plugin_id = backend.as_ref().map(|b| b.plugin_id.clone());
     let sync_plugin_name = backend.as_ref().map(|b| b.label.clone());
+    let backend_ui = backend
+        .as_ref()
+        .and_then(|b| b.ui_hints.clone())
+        .map(Box::new);
 
     let (local_ahead, remote_ahead, converged, conflicts) =
         if cfg.enabled && backend.as_ref().is_some_and(|b| b.plan_merge) {
@@ -288,6 +292,7 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
         conflicts,
         pending_install_plugins: state.pending_install_plugins,
         pending_sync_agents: state.pending_sync_agents,
+        backend_ui,
     })
 }
 

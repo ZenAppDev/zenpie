@@ -307,21 +307,15 @@ impl MatrixWorkbenchState {
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, "技能来源与锁定版本");
-                    status_pill(
-                        ui,
-                        p,
-                        if meta.is_remote() {
-                            Status::Ok
-                        } else {
-                            Status::Idle
-                        },
-                        if meta.is_remote() {
-                            format!("{} · 可更新", meta.source_chip_label())
-                        } else {
-                            "本地独有 · 受保护".to_string()
-                        },
-                    );
+                    label(ui, type_scale::GROUP, p.text_primary, "技能来源与版本");
+                    let (pill_status, pill_text) = if !props.workspace_is_local {
+                        (Status::Ok, "远程服务器 · 已安装".to_string())
+                    } else if meta.is_remote() {
+                        (Status::Ok, format!("{} · 可更新", meta.source_chip_label()))
+                    } else {
+                        (Status::Idle, "本地独有 · 受保护".to_string())
+                    };
+                    status_pill(ui, p, pill_status, pill_text);
                 });
 
             match &meta.origin {
@@ -362,8 +356,13 @@ impl MatrixWorkbenchState {
                         ui,
                         type_scale::SUB,
                         p.text_secondary,
-                        "保存在本机受保护技能目录，不会被外部同步或更新覆盖。",
-                    );
+                        if props.workspace_is_local {
+                            "保存在本机受保护技能目录，不会被外部同步或更新覆盖。"
+                        } else {
+                            "保存在当前远程服务器的技能目录，可直接调整工具分配或从远程服务器删除。"
+                        },
+                    )
+                    .w_fill();
                 }
             }
 
@@ -464,9 +463,17 @@ impl MatrixWorkbenchState {
                         }
                     });
                 }
+            } else if !props.workspace_is_local && self.skill_md_pending.is_none() {
+                label(
+                    ui,
+                    type_scale::CAPTION,
+                    p.text_secondary,
+                    "暂未获取到远程 SKILL.md 正文（若远程服务器版本较旧，升级后即可在线预览）。",
+                )
+                .w_fill();
             }
 
-            if meta.is_remote() {
+            if meta.is_remote() || !props.workspace_is_local {
                 hairline_h(ui, p);
                 if confirming {
                     ui.row()
@@ -478,7 +485,15 @@ impl MatrixWorkbenchState {
                             if ui.button("取消").ghost().clicked() {
                                 self.pending_delete_skill = None;
                             }
-                            if ui.button("确认删除此技能").danger().clicked() {
+                            if ui
+                                .button(if props.workspace_is_local {
+                                    "确认删除此技能"
+                                } else {
+                                    "确认删除远程技能"
+                                })
+                                .danger()
+                                .clicked()
+                            {
                                 let _ = props.tx.send(Command::DeleteRemoteSkill {
                                     id: skill_id.to_string(),
                                 });
@@ -488,7 +503,15 @@ impl MatrixWorkbenchState {
                         });
                 } else {
                     ui.row().w_fill().justify_end().children(|ui| {
-                        if ui.button("删除已导入技能").danger().clicked() {
+                        if ui
+                            .button(if props.workspace_is_local {
+                                "删除已导入技能"
+                            } else {
+                                "删除远程技能"
+                            })
+                            .danger()
+                            .clicked()
+                        {
                             self.pending_delete_skill = Some(skill_id.to_string());
                         }
                     });

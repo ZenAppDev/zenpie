@@ -502,7 +502,7 @@ impl RouteEditorState {
                         .gap(6.0)
                         .children(|ui| {
                             ui.column().w_fill().min_w(0.0).gap(1.0).children(|ui| {
-                                label(ui, type_scale::CAPTION, p.text_tertiary, "默认兜底线路");
+                                label(ui, type_scale::CAPTION, p.text_tertiary, "默认备用线路");
                                 match &snap.router_cfg.default_route {
                                     Some(def) => {
                                         mono_text(ui, p.accent_text(), def)

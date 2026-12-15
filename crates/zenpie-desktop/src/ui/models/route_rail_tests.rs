@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use cpui::{Context, Offscreen, Theme};
 use zenpie_api::{RouterCandidateDto, RouterConfigDto, RouterRouteDto};
 
-use super::RoutingSection;
 use super::route_tests::{active_router_status, sample_router_describe};
 use crate::shell::PageId;
 use crate::tokens::ThemeMode;
@@ -55,7 +54,6 @@ fn route_rail_copy_icons_copy_custom_and_auto_names_without_changing_selection()
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
     shell.live = Some(live);
-    shell.models_ui.routing_section = RoutingSection::Routes;
     shell.models_ui.route_editor.selected_item = Some("route::coding-main".into());
     shell.models_ui.route_editor.show_auto_routes = true;
 
@@ -164,7 +162,6 @@ fn custom_route_rail_items_render_visible_name_and_select_on_click() {
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
     shell.live = Some(live);
-    shell.models_ui.routing_section = RoutingSection::Routes;
     shell.models_ui.route_editor.selected_item = Some(format!("route::{short_name}"));
 
     let fonts = crate::ui::build_font_set(None, None);

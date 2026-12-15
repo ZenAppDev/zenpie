@@ -257,7 +257,7 @@ impl ShellView {
                         {
                             open_remote_add = true;
                         }
-                        if ui.button("手动配置上游").ghost().clicked() {
+                        if ui.button("手动添加转发节点").ghost().clicked() {
                             open_peer_form = Some(None);
                         }
                     });

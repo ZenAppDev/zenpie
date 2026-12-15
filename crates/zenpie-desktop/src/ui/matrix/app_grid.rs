@@ -452,9 +452,15 @@ impl MatrixWorkbenchState {
                             "还没有添加任何 MCPs"
                         },
                         if cap == Capability::Skills {
-                            "前往「技能市场」一键浏览精选开源技能与社区目录，或点击「手动添加」粘贴 owner/repo 仓库地址。"
+                            if props.workspace_is_local {
+                                "前往「技能市场」一键浏览精选开源技能与社区目录，或点击「手动添加」粘贴 owner/repo 仓库地址。"
+                            } else {
+                                "当前远程服务器尚未安装任何技能。可在「技能市场」挑选并审阅后安装到该服务器，或点击「手动添加」粘贴 owner/repo 仓库地址。"
+                            }
+                        } else if props.workspace_is_local {
+                            "默认不预装任何 MCPs。可在「MCP市场」按需添加远程 MCPs、点击「手动添加」粘贴 HTTP/stdio 配置，或在「插件管理」安装工具插件后自动出现在此列表。"
                         } else {
-                            "默认不预装任何 MCPs。可在「MCP市场」按需添加远程 MCPs、点击「手动添加」粘贴 HTTP/stdio 配置，或在「插件管理」安装工具插件自动反射到此矩阵。"
+                            "当前远程服务器尚未添加任何 MCPs。可在「MCP市场」添加 HTTP / SSE 远程 MCPs，或点击「手动添加」粘贴远程服务配置。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).children(|ui| {

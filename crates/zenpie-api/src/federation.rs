@@ -434,6 +434,44 @@ pub enum SyncResolutionChoice {
     AcceptRemote,
 }
 
+/// 由活跃远程同步插件通过 `sync-backend-info` 动态下发的表单文案提示（宿主零硬编码后端品牌）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SyncBackendUiHints {
+    /// 配置抽屉标题（如「绑定 GitHub 私有同步仓库」）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_title: Option<String>,
+    /// 配置抽屉顶部说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_description: Option<String>,
+    /// 账户/命名空间输入框标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_label: Option<String>,
+    /// 账户/命名空间输入框占位符。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_placeholder: Option<String>,
+    /// 仓库名输入框标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_label: Option<String>,
+    /// 仓库名输入框占位符。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_placeholder: Option<String>,
+    /// 单字段目标标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_label: Option<String>,
+    /// 单字段目标占位符。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_placeholder: Option<String>,
+    /// 访问令牌输入框标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_label: Option<String>,
+    /// 访问令牌输入框占位符。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_placeholder: Option<String>,
+    /// 是否拆分为「用户名 + 仓库名」双输入框。
+    #[serde(default)]
+    pub supports_owner_repo: bool,
+}
+
 /// `GET /api/v1/sync/status` 与 `POST /api/v1/sync/fetch` 响应。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SyncStatus {
@@ -482,6 +520,9 @@ pub struct SyncStatus {
     /// 同步导入后待走 `SyncPlan` Diff 确认的本机 Agent id 列表。
     #[serde(default)]
     pub pending_sync_agents: Vec<String>,
+    /// 活跃同步插件动态下发的界面文案提示（缺失时桌面端自动使用通用文案）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_ui: Option<Box<SyncBackendUiHints>>,
 }
 
 /// `POST /api/v1/sync/test` 请求：测试远程同步仓库与 Token 连通性（`Debug` 自动脱敏 `git_token`）。
@@ -762,6 +803,16 @@ pub struct RemoteSkillsResponse {
     /// 分配矩阵条目。
     #[serde(default)]
     pub assignments: Vec<Assignment>,
+}
+
+/// `GET /api/v1/skills/{id}/markdown` 返回的远程技能 `SKILL.md` 正文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RemoteSkillMarkdownResponse {
+    /// 技能 ID。
+    pub id: String,
+    /// `SKILL.md` 正文（LF 规范化后的 UTF-8 文本）。
+    #[serde(default)]
+    pub content: String,
 }
 
 /// `PUT /api/v1/skills/assignments` 请求。

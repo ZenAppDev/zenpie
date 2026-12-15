@@ -5,8 +5,8 @@
 //! - `general_storage`: autostart, tray behavior, Windows shortcuts, and local service control.
 //! - `about` & `about_notes`: version info, software updates & release notes preview, bundled
 //!   current-version changelog, project links, and contributors.
-//! - `sync_card`, `remote_peers`, & `sheets_sync`: multi-device Git config sync, offline
-//!   snapshots, conflict resolution modal, and remote server connections.
+//! - `sync` (`sync/*`) & `remote_peers`: multi-device config sync, offline backup/migration,
+//!   conflict resolution drawer, and remote server connections.
 
 mod about;
 mod about_notes;
@@ -24,8 +24,7 @@ mod network;
 mod network_routing;
 mod remote_peers;
 mod sheets_keys;
-mod sheets_sync;
-mod sync_card;
+mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -144,7 +143,10 @@ impl ShellView {
                 "常规与托盘",
                 "设置开机启动、窗口关闭行为、本机快捷方式与本地服务控制",
             ),
-            SettingsSection::Sync => ("备份与同步", "通过私有 Git 仓库或离线快照备份并同步配置"),
+            SettingsSection::Sync => (
+                "备份与同步",
+                "通过同步插件或离线快照在多台设备间备份并同步配置",
+            ),
             SettingsSection::RemoteServers => (
                 "远程服务器",
                 "连接云服务器或局域网中的 ZenPie 远程实例，或配置上游转发节点",

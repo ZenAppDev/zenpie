@@ -28,8 +28,7 @@ use actions::{agent_sync_fingerprint, resolve_agent_has_pending_changes};
 use detail::{AgentDetailTab, AgentDetailViewFlags, render_agent_detail_card};
 use model_picker::{ModelPickerEntry, build_model_picker_entries_for_router, resolve_model_entry};
 use sections::{
-    render_agent_rail_item, render_agent_router_missing_banner,
-    render_global_context_limit_section, render_global_strategy_strip,
+    render_agent_rail_item, render_global_context_limit_section, render_global_strategy_strip,
     render_web_search_mode_section, web_search_short_label,
 };
 use sheets::{AgentDefaultModelSheetState, clear_agent_sheet_states, render_agent_model_sheet};
@@ -45,7 +44,6 @@ use crate::agent_sync::{
     AgentOwnershipMode, AgentSyncPolicy, available_agent_models_with_keypools,
 };
 use crate::matrix::MatrixRow;
-use crate::plugins::PluginHost;
 use crate::session::LiveAgentRow;
 use crate::tokens::{sidebar_collapsed, size, type_scale};
 
@@ -134,12 +132,7 @@ enum AgentUiAction {
     GotoDefaults,
     GotoTools,
     OpenPluginsMarketplace,
-    OpenRouterMarketplace,
     OpenCorePlugins,
-    EnableRouterPlugin {
-        id: String,
-        host: PluginHost,
-    },
     EnablePlugin(String),
     OpenModelSheet {
         plugin_id: String,
@@ -391,7 +384,6 @@ impl ShellView {
         let allow_escape = !self.palette_open && !self.remote_sheet_open;
         let mut actions = Vec::new();
         let mut next_selected_agent: Option<String> = None;
-        let mut router_blocked_outer = false;
 
         ui.column().fill().overflow_hidden().children(|ui| {
             ui.column()
@@ -405,20 +397,19 @@ impl ShellView {
                         return;
                     };
                     let is_local = live.active_workspace.is_local();
-                    let router_availability = resolve_router_engine_availability(
+                    let router_active = !resolve_router_engine_availability(
                         live.router_status.as_ref(),
                         live.local_plugins.as_ref(),
-                    );
-                    let router_blocked = router_availability.is_blocked();
-                    router_blocked_outer = router_blocked;
-                    let (gateway_default_model, _) = if router_blocked {
-                        (None, Vec::new())
-                    } else {
+                    )
+                    .is_blocked();
+                    let (gateway_default_model, _) = if router_active {
                         available_agent_models_with_keypools(
                             &live.router_settings,
                             &live.provider_models,
                             Some(live.keypools.as_slice()),
                         )
+                    } else {
+                        (None, Vec::new())
                     };
                     let (detected_rows, inactive_rows) =
                         partition_installed_agent_rows(&live.agent_rows);
@@ -510,15 +501,6 @@ impl ShellView {
                         actions.push(AgentUiAction::GotoDefaults);
                     }
 
-                    if router_blocked {
-                        render_agent_router_missing_banner(
-                            ui,
-                            &p,
-                            &router_availability,
-                            &mut actions,
-                        );
-                    }
-
                     // 2. Full-height 2-pane Master-Detail workspace (zero global cards below!)
                     if live.agent_rows.is_empty() {
                         empty_state_card(
@@ -557,7 +539,7 @@ impl ShellView {
                             &live.model_policy,
                             "",
                             Some(live.keypools.as_slice()),
-                            !router_blocked,
+                            router_active,
                         );
                         let rail_subtitle_for = |row: &LiveAgentRow| -> String {
                             if !row.active {
@@ -580,7 +562,10 @@ impl ShellView {
                                 Some(mid) => resolve_model_entry(mid, &catalog_entries)
                                     .map(|e| e.display_model.clone())
                                     .unwrap_or_else(|| mid.to_string()),
-                                None => "未配置默认模型".to_string(),
+                                None => catalog_entries
+                                    .first()
+                                    .map(|e| format!("自动 · {}", e.display_model))
+                                    .unwrap_or_else(|| "暂无可用模型".to_string()),
                             }
                         };
 
@@ -809,7 +794,7 @@ impl ShellView {
                                         &live.model_policy,
                                         &aid,
                                         Some(live.keypools.as_slice()),
-                                        !router_blocked,
+                                        router_active,
                                     );
                                     render_agent_detail_card(
                                         ui,
@@ -819,7 +804,6 @@ impl ShellView {
                                         entries,
                                         AgentDetailViewFlags {
                                             gateway_default_model: gateway_default_model.as_deref(),
-                                            router_blocked,
                                             mcp_enabled,
                                             skills_enabled,
                                             active_tab: detail_tab,
@@ -877,8 +861,7 @@ impl ShellView {
             }
 
             let mut drawer_actions = Vec::new();
-            let sheet_shown = !router_blocked_outer
-                && render_agent_model_sheet(ui, &p, &tx_for_sheets, allow_escape);
+            let sheet_shown = render_agent_model_sheet(ui, &p, &tx_for_sheets, allow_escape);
             if !sheet_shown
                 && let Some(live) = self.live.as_ref()
                 && let Some((pid, preview)) = &live.agent_preview

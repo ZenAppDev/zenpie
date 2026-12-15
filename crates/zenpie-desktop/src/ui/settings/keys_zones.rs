@@ -102,7 +102,7 @@ impl ShellView {
                             ui,
                             type_scale::CAPTION,
                             p.text_secondary,
-                            "AI 工具或自定义脚本访问本机网关的凭据；通过「AI 工具」同步时会自动为每个工具生成 1 把专属密钥。",
+                            "AI 工具或自定义脚本访问本机服务所用的 API 密钥；通过「AI 工具」同步时会自动为每个工具生成 1 把专属密钥。",
                         )
                         .w_fill();
                     });
@@ -188,7 +188,7 @@ impl ShellView {
                         self.settings_api_key_table_row(ui, key, hide, tool_col_w, act_col_w);
                     if copy_id {
                         copy_secret =
-                            Some((key.id.clone(), "已复制密钥编号（仅编号，非密钥明文）"));
+                            Some((key.id.clone(), "已复制密钥编号（仅编号，不含密钥内容）"));
                     }
                     if remove_clicked {
                         remove_api_id = Some(key.id.clone());
@@ -479,7 +479,7 @@ impl ShellView {
                             if compact_copy_icon_button(
                                 ui,
                                 &p,
-                                "复制密钥编号（仅编号，非密钥明文）",
+                                "复制密钥编号（仅编号，不含密钥内容）",
                             ) {
                                 copy_clicked = true;
                             }

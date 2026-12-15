@@ -9,7 +9,7 @@
 - 索引、聚合、搜索、按需给 AI 看，都在插件 `core/skills-hub` 里做。
 - 宿主（桌面端内嵌的 `zenpie-agent`）负责下载和落盘：按固定的 commit 下载原始文件，做风险扫描，经用户确认后写进 `~/.zenpie/data/skills/` 和 `skills-lock.json`，再通过只读的 `$ZENPIE_SKILLS` 虚拟根交给插件读。相关代码见 [`crates/zenpie-agent/src/skills_discovery.rs`](../../crates/zenpie-agent/src/skills_discovery.rs) 和 [`crates/zenpie-agent/src/skills_library.rs`](../../crates/zenpie-agent/src/skills_library.rs)。
 - 插件不申请 `raw.githubusercontent.com` 的访问权限，技能正文都由宿主直连抓取。
-- 无头 `zenpie serve` 不运行 skills 槽位，也不会去改 `~/.claude` 这类 AI 工具目录。网关自己有 `/api/v1/skills` 接口，只管理它数据目录下的技能，见 [`crates/zenpie-gateway/src/gateway/remote_agent.rs`](../../crates/zenpie-gateway/src/gateway/remote_agent.rs)。
+- 无头 `zenpie serve` 不运行 skills 槽位，也不会去改 `~/.claude` 这类 AI 工具目录。网关自己提供 `/api/v1/skills`、`/api/v1/skills/assignments`、`/api/v1/skills/install`、`DELETE /api/v1/skills/{id}` 与只读 `GET /api/v1/skills/{id}/markdown` 接口，只管理它数据目录下的技能，见 [`crates/zenpie-gateway/src/gateway/remote_agent.rs`](../../crates/zenpie-gateway/src/gateway/remote_agent.rs)。桌面端切到远程服务器工作区时，复用本机技能插件完成只读目录检索、粘贴解析与安全审阅，而安装、分配、预览 `SKILL.md` 与删除全部直接作用于该远程服务器。
 
 ## 技能放在哪
 

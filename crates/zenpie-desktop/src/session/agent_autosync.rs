@@ -237,8 +237,9 @@ pub(super) async fn auto_resync_local_agents(
     }
 
     let mut report = AutoResyncReport::default();
+    let mut keys_changed = false;
     for candidate in candidates {
-        match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
+        match Box::pin(crate::agent_sync::plan_agent_sync_unattended(
             &ctx.admin,
             &ctx.host,
             &ctx.config_dir,
@@ -257,6 +258,16 @@ pub(super) async fn auto_resync_local_agents(
                 }
                 match ctx.host.apply(&preview, &preview.digest) {
                     Ok(_) => {
+                        let pruned = crate::agent_sync::prune_agent_keys_for_plugin(
+                            &ctx.admin,
+                            &ctx.host,
+                            &ctx.data_dir,
+                            &candidate.plugin_id,
+                        )
+                        .await;
+                        if pruned > 0 {
+                            keys_changed = true;
+                        }
                         report.synced_names.push(candidate.plugin_name);
                     }
                     Err(e) => {
@@ -284,6 +295,9 @@ pub(super) async fn auto_resync_local_agents(
         let _ = ctx.tx.send(Update::Agents(
             live_agent_rows(&ctx.host, &ctx.config_dir, &ctx.data_dir).await,
         ));
+    }
+    if keys_changed && let Ok(keys) = ctx.admin.api_keys().await {
+        let _ = ctx.tx.send(Update::ApiKeys(keys));
     }
     report
 }

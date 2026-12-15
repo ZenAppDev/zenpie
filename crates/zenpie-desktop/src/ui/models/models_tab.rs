@@ -15,14 +15,11 @@ use super::capabilities::{
     model_has_vision, model_has_web_search,
 };
 use super::catalog::ProviderBrandGroup;
-use super::routing::{RouterEngineAvailability, resolve_router_engine_availability};
-use crate::pages::Status;
-use crate::plugins::PluginHost;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, dot, hairline_h, info_pill, label, mono_text, pointer_on_hover, scroll_column,
-    segmented_control, state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
+    c, hairline_h, info_pill, label, mono_text, pointer_on_hover, scroll_column, segmented_control,
+    state_layer_hover, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::{
     compute_model_selection_request, format_context_tokens, format_protocol_name, sheet_error_box,
@@ -42,14 +39,10 @@ pub(super) struct ModelsTabSnapshot {
     pub(super) fetch_status: Option<ProviderModelFetchStatus>,
     pub(super) fetch_error: Option<String>,
     pub(super) refreshing: bool,
-    pub(super) router_availability: RouterEngineAvailability,
 }
 
 pub(super) enum ModelsTabAction {
     GotoKeysTab,
-    OpenRouterMarketplace,
-    EnableRouterPlugin { id: String, host: PluginHost },
-    OpenCorePlugins,
 }
 
 /// Persistent immediate-mode state for Tab 2 (`可用模型`).
@@ -188,7 +181,6 @@ impl ProviderModelsTabState {
             .iter()
             .filter(|m| self.enabled_set.contains(&m.id))
             .count();
-        let router_locked = snap.router_availability.is_blocked();
 
         let mut action: Option<ModelsTabAction> = None;
         let mut selection_dirty = false;
@@ -202,71 +194,6 @@ impl ProviderModelsTabState {
                 .pb(10.0)
                 .gap(10.0)
                 .children(|ui| {
-                    if router_locked {
-                        let (pill, title, detail, primary_lbl, primary_act, secondary) =
-                            match &snap.router_availability {
-                                RouterEngineAvailability::Disabled {
-                                    id,
-                                    host,
-                                    needs_confirm,
-                                } => (
-                                    if *needs_confirm { "待确认权限" } else { "已停用" },
-                                    format!("路由核心组件（{id}）当前未启用，已锁定模型配置"),
-                                    "未启用核心路由组件时无法启用或切换模型，请先启用智能路由后再配置可用模型。",
-                                    if *needs_confirm {
-                                        "前往插件管理"
-                                    } else {
-                                        "立即启用"
-                                    },
-                                    if *needs_confirm {
-                                        ModelsTabAction::OpenCorePlugins
-                                    } else {
-                                        ModelsTabAction::EnableRouterPlugin {
-                                            id: id.clone(),
-                                            host: *host,
-                                        }
-                                    },
-                                    (!*needs_confirm)
-                                        .then_some(("插件管理", ModelsTabAction::OpenCorePlugins)),
-                                ),
-                                _ => (
-                                    "未安装",
-                                    "未安装智能路由组件，已锁定模型配置"
-                                        .to_string(),
-                                    "请先在「插件管理 · 插件市场」安装并启用智能路由组件，之后即可配置可用模型并同步至 AI 工具。",
-                                    "前往插件市场安装",
-                                    ModelsTabAction::OpenRouterMarketplace,
-                                    None,
-                                ),
-                            };
-                        tonal_section(ui, p)
-                            .p(12.0)
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(12.0)
-                            .children(|ui| {
-                                ui.column().w_fill().gap(3.0).children(|ui| {
-                                    ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                                        dot(ui, p, Status::Warn);
-                                        label(ui, type_scale::BODY, p.text_primary, &title)
-                                            .font_weight(weight(600));
-                                        status_pill(ui, p, Status::Warn, pill);
-                                    });
-                                    label(ui, type_scale::SUB, p.text_secondary, detail).w_fill();
-                                });
-                                ui.row().items_center().gap(6.0).children(|ui| {
-                                    if let Some((sec_lbl, sec_act)) = secondary
-                                        && ui.button(sec_lbl).outline().clicked()
-                                    {
-                                        action = Some(sec_act);
-                                    }
-                                    if ui.button(primary_lbl).primary().clicked() {
-                                        action = Some(primary_act);
-                                    }
-                                });
-                            });
-                    }
                     // Row 1: Search + count + All/Enabled toggle + Refresh icon
                     ui.row()
                         .w_fill()
@@ -376,7 +303,7 @@ impl ProviderModelsTabState {
                                         .is_some_and(|m| self.enabled_set.contains(&m.id))
                                 })
                                 .count();
-                            let batch_disabled = router_locked || batch_total == 0;
+                            let batch_disabled = batch_total == 0;
                             let can_enable_all = !batch_disabled && batch_enabled < batch_total;
                             let can_disable_all = !batch_disabled && batch_enabled > 0;
                             let is_filtered_scope = batch_total < total;
@@ -385,9 +312,7 @@ impl ProviderModelsTabState {
                                 .button("批量操作 ▾")
                                 .outline()
                                 .disabled(batch_disabled)
-                                .tooltip(if router_locked {
-                                    "请先安装并启用智能路由组件"
-                                } else if is_filtered_scope {
+                                .tooltip(if is_filtered_scope {
                                     "对当前筛选结果执行批量启用或停用"
                                 } else {
                                     "批量启用或停用当前供应商模型"
@@ -559,14 +484,8 @@ impl ProviderModelsTabState {
                                                 });
                                         });
 
-                                        // Right: switch or lock badge
-                                        if router_locked {
-                                            subtle_pill(
-                                                ui,
-                                                p,
-                                                if is_on { "已启用 · 锁定" } else { "已锁定" },
-                                            );
-                                        } else if ui.switch(&mut is_on, "").changed() {
+                                        // Right: switch
+                                        if ui.switch(&mut is_on, "").changed() {
                                             if is_on {
                                                 self.enabled_set.insert(m.id.clone());
                                             } else {
@@ -582,7 +501,7 @@ impl ProviderModelsTabState {
             });
         });
 
-        if selection_dirty && !router_locked {
+        if selection_dirty {
             self.persist_selection(tx, snap);
         }
         action
@@ -641,10 +560,6 @@ pub(super) fn build_models_tab_snapshot(
         fetch_status: entry.map(|e| e.status),
         fetch_error: entry.and_then(|e| e.error.clone()),
         refreshing: live.provider_models_refreshing,
-        router_availability: resolve_router_engine_availability(
-            live.router_status.as_ref(),
-            live.local_plugins.as_ref(),
-        ),
     }
 }
 
@@ -843,5 +758,66 @@ mod tests {
             disable_req.enabled.is_empty(),
             "clicking 全部停用 must disable all models: {disable_req:?}"
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn provider_models_tab_works_without_router_plugin_installed() {
+        let (mut live, mut rx) = LiveMatrix::new_for_test();
+        live.router_status = Some(RouterStatus::default());
+        live.local_plugins = Some(crate::plugins::LocalPluginsSnapshot::default());
+        live.provider_capabilities = vec![ProviderCapabilityInfo {
+            plugin_id: "provider-openai".into(),
+            plugin_name: "OpenAI".into(),
+            provider_id: "openai-main".into(),
+            name: "OpenAI".into(),
+            auth: vec!["api_key".into()],
+            protocols: vec!["openai_chat".into()],
+            ..ProviderCapabilityInfo::default()
+        }];
+        live.provider_models = ProviderModelsResponse {
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-openai".into(),
+                provider_id: "openai-main".into(),
+                label: "OpenAI".into(),
+                pool: "openai-main".into(),
+                status: ProviderModelFetchStatus::Ok,
+                selection_mode: "allowlist".into(),
+                models: sample_models(),
+                ..ProviderModelsEntry::default()
+            }],
+            ..ProviderModelsResponse::default()
+        };
+
+        let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+        shell.live = Some(live);
+        shell.models_ui.selected_group = Some("provider-openai".into());
+        shell.models_ui.provider_tab = ProviderDetailTab::Models;
+
+        let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::light());
+        ctx.frame(&mut off, &mut shell);
+        ctx.frame(&mut off, &mut shell);
+
+        let all_texts: Vec<String> = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(ToString::to_string))
+            .collect();
+        assert!(
+            !all_texts.iter().any(|t| t.contains("已锁定")),
+            "provider models must NOT be locked without Slot::Router: {all_texts:?}"
+        );
+
+        click_label(&mut ctx, &mut off, &mut shell, "批量操作 ▾");
+        click_label(&mut ctx, &mut off, &mut shell, "全部启用");
+        let req = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                Command::UpdateProviderModelsSelection(req) => Some(req),
+                _ => None,
+            })
+            .last()
+            .expect("batch enable without Slot::Router must still persist model_visibility");
+        assert_eq!(req.enabled.len(), 4);
     }
 }

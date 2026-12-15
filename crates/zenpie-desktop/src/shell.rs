@@ -375,12 +375,14 @@ impl PageId {
     pub fn is_local_only(&self) -> bool {
         matches!(
             self,
-            PageId::Settings(
-                SettingsSection::Appearance
-                    | SettingsSection::General
-                    | SettingsSection::RemoteServers
-                    | SettingsSection::About
-            )
+            PageId::GlobalRules
+                | PageId::Capability(_)
+                | PageId::Settings(
+                    SettingsSection::Appearance
+                        | SettingsSection::General
+                        | SettingsSection::RemoteServers
+                        | SettingsSection::About
+                )
         ) || self.parent_group().is_some_and(NavGroupId::is_local_only)
     }
 }
@@ -463,7 +465,7 @@ impl NavGroupId {
 
     /// Whether this navigation group only applies to the local instance and is disabled when managing a remote server.
     pub const fn is_local_only(self) -> bool {
-        matches!(self, Self::Agents | Self::Capabilities)
+        matches!(self, Self::Agents)
     }
 }
 
@@ -1000,9 +1002,9 @@ mod tests {
     }
 
     #[test]
-    fn local_only_flags_cover_agents_and_capabilities_exclusively() {
+    fn local_only_flags_allow_remote_mcp_and_skills_while_blocking_local_pages() {
         assert!(NavGroupId::Agents.is_local_only());
-        assert!(NavGroupId::Capabilities.is_local_only());
+        assert!(!NavGroupId::Capabilities.is_local_only());
         assert!(!NavGroupId::ModelsGateway.is_local_only());
         assert!(!NavGroupId::Insights.is_local_only());
         assert!(!NavGroupId::Settings.is_local_only());
@@ -1010,8 +1012,6 @@ mod tests {
         for page in [
             PageId::Agents,
             PageId::AgentDefaults,
-            PageId::Mcp,
-            PageId::Skills,
             PageId::GlobalRules,
             PageId::Capability("custom-hub".into()),
             PageId::Settings(SettingsSection::Appearance),
@@ -1024,6 +1024,8 @@ mod tests {
 
         for page in [
             PageId::Overview,
+            PageId::Mcp,
+            PageId::Skills,
             PageId::Providers,
             PageId::Routing,
             PageId::Gateway,

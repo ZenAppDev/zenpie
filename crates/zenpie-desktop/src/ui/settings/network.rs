@@ -246,10 +246,10 @@ impl ShellView {
 
                     let strategy_hint = match &state.default_target {
                         ProxyTargetDto::Direct => {
-                            "忽略系统代理与环境变量，默认所有出站请求直接连接目标服务器。"
+                            "忽略系统代理与环境变量，默认所有对外网络请求直接连接目标服务器。"
                         }
                         ProxyTargetDto::Profile(_) => {
-                            "默认所有未单独分流的出站请求都通过选中的命名代理网关转发。"
+                            "默认所有未单独指定线路的对外请求都通过选中的代理线路转发。"
                         }
                         ProxyTargetDto::System | ProxyTargetDto::Inherit => {
                             "自动读取系统网络代理或环境变量（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY），开箱即用。"
@@ -265,7 +265,7 @@ impl ShellView {
                                 ui,
                                 type_scale::SUB,
                                 p.text_primary,
-                                "全局不走代理的地址（NO_PROXY，本机回环始终受保护）",
+                                "全局不走代理的地址（NO_PROXY，本机地址始终直连受保护）",
                             )
                             .w_fill();
                             if ui

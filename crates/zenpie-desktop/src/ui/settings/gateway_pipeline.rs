@@ -1,10 +1,12 @@
-//! Tab 3「中间件与观察器」工作区：
-//! 顶部单行请求链路拓扑条、网关中间件排序/启停卡片，以及带队列进度条的运行观察器卡片。
+//! Tab 3「请求处理与统计」工作区：
+//! 顶部单行请求流程条、请求处理插件排序/高级策略/启停卡片，以及带待保存进度条的用量统计插件卡片。
+
+use std::collections::BTreeSet;
 
 use cpui::Ui;
 use cpui_icons::IconName;
 use serde_json::Value;
-use zenpie_api::{ObserverCircuitState, PipelineStatus};
+use zenpie_api::{MiddlewareErrorPolicy, ObserverCircuitState, PipelineStatus, PipelineSurface};
 use zenpie_decl::FieldKind;
 
 use super::keys_zones::outlined_card;
@@ -14,7 +16,8 @@ use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, dot, hairline_h, label, mono_chip, status_pill, subtle_pill, weight,
+    c, c_alpha, dot, hairline_h, label, mono_chip, segmented_control, status_pill, subtle_pill,
+    weight,
 };
 use crate::ui::state::{LiveMatrix, pipeline_status_to_config};
 
@@ -41,8 +44,12 @@ fn observer_is_remote_destination(live: &LiveMatrix, plugin_id: &str) -> bool {
 }
 
 impl ShellView {
-    /// 渲染 Tab 3「中间件与观察器」完整工作区。
-    pub(super) fn gateway_pipeline_tab(&mut self, ui: &mut Ui<'_>) {
+    /// 渲染 Tab 3「请求处理与统计」完整工作区。
+    pub(super) fn gateway_pipeline_tab(
+        &mut self,
+        ui: &mut Ui<'_>,
+        expanded_middlewares: &mut BTreeSet<String>,
+    ) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
             return;
@@ -69,10 +76,10 @@ impl ShellView {
         let mut open_plugins_cat: Option<(PluginSection, PluginCategory)> = None;
         let mut inspect_plugin: Option<(PluginCategory, String)> = None;
 
-        // 1. 顶部请求链路拓扑条
+        // 1. 顶部请求流程概览条
         render_pipeline_topology_strip(ui, &p, &pipeline, &mw_names);
 
-        // 2. 主卡 1：网关中间件
+        // 2. 主卡 1：请求处理插件（排序、开关、适用请求与出错处理策略的唯一入口）
         let mw_len = pipeline.middlewares.len();
         outlined_card(ui, &p).p(18.0).gap(12.0).children(|ui| {
             ui.row()
@@ -82,20 +89,21 @@ impl ShellView {
                 .justify_between()
                 .gap(10.0)
                 .children(|ui| {
-                    ui.row().flex_wrap().items_center().gap(10.0).children(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
                         label(
                             ui,
                             type_scale::GROUP,
                             p.text_primary,
-                            format!("网关中间件（{mw_len}）"),
+                            format!("请求处理插件（{mw_len}）"),
                         )
                         .font_weight(weight(600));
                         label(
                             ui,
                             type_scale::CAPTION,
-                            p.text_tertiary,
-                            "按自上而下顺序依次包裹请求与响应",
-                        );
+                            p.text_secondary,
+                            "请求会按从上到下的顺序依次经过已启用的处理插件（如隐私脱敏、审计记录等）。仅统计真实经过本地网关的请求（插件内测试不计入）。",
+                        )
+                        .w_fill();
                     });
 
                     if ui.button("管理插件 ↗").outline().clicked() {
@@ -117,7 +125,7 @@ impl ShellView {
                                 ui,
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "当前未绑定网关中间件插件；可在插件市场安装脱敏、限流等请求处理组件。",
+                                "当前未安装请求处理插件；可在插件市场安装隐私脱敏、限流等请求处理插件。",
                             )
                             .w_fill();
                         });
@@ -140,122 +148,230 @@ impl ShellView {
                         (Status::Idle, "未激活")
                     };
                     let mut enabled = mw.enabled;
+                    let has_inf = mw.surfaces.contains(&PipelineSurface::Inference);
+                    let has_mcp = mw.surfaces.contains(&PipelineSurface::Mcp);
+                    let surface_mode = match (has_inf, has_mcp) {
+                        (true, true) => 0usize,
+                        (true, false) => 1usize,
+                        (false, true) => 2usize,
+                        (false, false) => 3usize,
+                    };
+                    let fail_closed = matches!(mw.on_error, MiddlewareErrorPolicy::FailClosed);
+                    let is_expanded = expanded_middlewares.contains(&mw.plugin_id);
 
-                    ui.row()
-                        .w_fill()
-                        .py(4.0)
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
+                    ui.key(&mw.plugin_id, |ui| {
+                        ui.column().w_fill().py(4.0).gap(10.0).children(|ui| {
                             ui.row()
                                 .w_fill()
-                                .min_w(0.0)
+                                .flex_wrap()
                                 .items_center()
+                                .justify_between()
                                 .gap(12.0)
                                 .children(|ui| {
-                                    // 序号方块
                                     ui.row()
-                                        .size(28.0, 28.0)
-                                        .rounded(size::COMPACT_CONTROL_RADIUS)
-                                        .bg(c(p.surface_container_low))
-                                        .border(1.0, c(p.hairline))
-                                        .center()
+                                        .w_fill()
+                                        .min_w(220.0)
+                                        .items_center()
+                                        .gap(12.0)
                                         .children(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                p.text_secondary,
-                                                format!("#{}", idx + 1),
-                                            )
-                                            .font_weight(weight(600));
-                                        });
+                                            // 序号方块
+                                            ui.row()
+                                                .size(28.0, 28.0)
+                                                .rounded(size::COMPACT_CONTROL_RADIUS)
+                                                .bg(c(p.surface_container_low))
+                                                .border(1.0, c(p.hairline))
+                                                .center()
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::CAPTION,
+                                                        p.text_secondary,
+                                                        format!("#{}", idx + 1),
+                                                    )
+                                                    .font_weight(weight(600));
+                                                });
 
-                                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                                        ui.row()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap(8.0)
-                                            .children(|ui| {
-                                                dot(ui, &p, st);
+                                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                                                ui.row()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(8.0)
+                                                    .children(|ui| {
+                                                        dot(ui, &p, st);
+                                                        label(
+                                                            ui,
+                                                            type_scale::BODY,
+                                                            p.text_primary,
+                                                            display_name,
+                                                        )
+                                                        .font_weight(weight(600));
+                                                        if display_name != &mw.plugin_id {
+                                                            mono_chip(ui, &p, &mw.plugin_id);
+                                                        }
+                                                        status_pill(ui, &p, st, st_label);
+                                                        if surface_mode == 1 {
+                                                            subtle_pill(ui, &p, "仅 AI 对话");
+                                                        } else if surface_mode == 2 {
+                                                            subtle_pill(ui, &p, "仅 MCP 工具");
+                                                        }
+                                                        if fail_closed {
+                                                            subtle_pill(ui, &p, "出错时阻止请求");
+                                                        }
+                                                    });
                                                 label(
                                                     ui,
-                                                    type_scale::BODY,
-                                                    p.text_primary,
-                                                    display_name,
+                                                    type_scale::CAPTION,
+                                                    p.text_secondary,
+                                                    format!(
+                                                        "已处理 {} 次 · 已拦截 {} 次 · 出错 {} 次 · 超时 {} ms",
+                                                        mw.requests_processed,
+                                                        mw.short_circuited,
+                                                        mw.error_count,
+                                                        mw.timeout_ms
+                                                    ),
                                                 )
-                                                .font_weight(weight(600));
-                                                if display_name != &mw.plugin_id {
-                                                    mono_chip(ui, &p, &mw.plugin_id);
-                                                }
-                                                status_pill(ui, &p, st, st_label);
+                                                .w_fill()
+                                                .tabular_nums(true);
                                             });
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            p.text_secondary,
-                                            format!(
-                                                "已处理 {} 次 · 短路 {} 次 · 异常 {} 次 · 超时 {} ms",
-                                                mw.requests_processed,
-                                                mw.short_circuited,
-                                                mw.error_count,
-                                                mw.timeout_ms
-                                            ),
-                                        )
-                                        .w_fill()
-                                        .tabular_nums(true);
+                                        });
+
+                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                        if ui
+                                            .button("上移")
+                                            .icon(IconName::ArrowUp)
+                                            .outline()
+                                            .icon_only()
+                                            .tooltip("提高执行顺序（上移）")
+                                            .disabled(idx == 0)
+                                            .clicked()
+                                        {
+                                            let mut cfg = pipeline_status_to_config(&pipeline);
+                                            if idx > 0 && idx < cfg.middlewares.len() {
+                                                cfg.middlewares.swap(idx - 1, idx);
+                                                next_cfg = Some(cfg);
+                                            }
+                                        }
+                                        if ui
+                                            .button("下移")
+                                            .icon(IconName::ArrowDown)
+                                            .outline()
+                                            .icon_only()
+                                            .tooltip("降低执行顺序（下移）")
+                                            .disabled(idx + 1 >= mw_len)
+                                            .clicked()
+                                        {
+                                            let mut cfg = pipeline_status_to_config(&pipeline);
+                                            if idx + 1 < cfg.middlewares.len() {
+                                                cfg.middlewares.swap(idx, idx + 1);
+                                                next_cfg = Some(cfg);
+                                            }
+                                        }
+                                        let adv_label = if is_expanded { "收起高级" } else { "高级设置" };
+                                        if ui.button(adv_label).outline().clicked() {
+                                            if is_expanded {
+                                                expanded_middlewares.remove(&mw.plugin_id);
+                                            } else {
+                                                expanded_middlewares.insert(mw.plugin_id.clone());
+                                            }
+                                        }
+                                        if ui.button("详情").outline().clicked() {
+                                            inspect_plugin = Some((
+                                                PluginCategory::Middleware,
+                                                mw.plugin_id.clone(),
+                                            ));
+                                        }
+                                        if ui.switch(&mut enabled, "").changed() {
+                                            let mut cfg = pipeline_status_to_config(&pipeline);
+                                            if let Some(binding) = cfg.middlewares.get_mut(idx) {
+                                                binding.enabled = enabled;
+                                                next_cfg = Some(cfg);
+                                            }
+                                        }
                                     });
                                 });
 
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                if ui
-                                    .button("上移")
-                                    .icon(IconName::ArrowUp)
-                                    .outline()
-                                    .icon_only()
-                                    .tooltip("提高执行优先级（上移）")
-                                    .disabled(idx == 0)
-                                    .clicked()
-                                {
-                                    let mut cfg = pipeline_status_to_config(&pipeline);
-                                    if idx > 0 && idx < cfg.middlewares.len() {
-                                        cfg.middlewares.swap(idx - 1, idx);
-                                        next_cfg = Some(cfg);
-                                    }
-                                }
-                                if ui
-                                    .button("下移")
-                                    .icon(IconName::ArrowDown)
-                                    .outline()
-                                    .icon_only()
-                                    .tooltip("降低执行优先级（下移）")
-                                    .disabled(idx + 1 >= mw_len)
-                                    .clicked()
-                                {
-                                    let mut cfg = pipeline_status_to_config(&pipeline);
-                                    if idx + 1 < cfg.middlewares.len() {
-                                        cfg.middlewares.swap(idx, idx + 1);
-                                        next_cfg = Some(cfg);
-                                    }
-                                }
-                                if ui.button("详情").outline().clicked() {
-                                    inspect_plugin =
-                                        Some((PluginCategory::Middleware, mw.plugin_id.clone()));
-                                }
-                                if ui.switch(&mut enabled, "").changed() {
-                                    let mut cfg = pipeline_status_to_config(&pipeline);
-                                    if let Some(binding) = cfg.middlewares.get_mut(idx) {
-                                        binding.enabled = enabled;
-                                        next_cfg = Some(cfg);
-                                    }
-                                }
-                            });
+                            if is_expanded {
+                                ui.column()
+                                    .w_fill()
+                                    .p(12.0)
+                                    .gap(10.0)
+                                    .rounded(size::COMPACT_TRACK_RADIUS)
+                                    .bg(c(p.surface_container_low))
+                                    .border(1.0, c(p.hairline))
+                                    .children(|ui| {
+                                        let surface_options: [&str; 3] =
+                                            ["全部请求", "仅 AI 对话", "仅 MCP 工具"];
+                                        ui.column().w_fill().gap(4.0).children(|ui| {
+                                            if let Some(chosen) = render_policy_option_pills(
+                                                ui,
+                                                &p,
+                                                "适用请求：",
+                                                &surface_options,
+                                                surface_mode,
+                                            ) {
+                                                let surfs = match chosen {
+                                                    1 => vec![PipelineSurface::Inference],
+                                                    2 => vec![PipelineSurface::Mcp],
+                                                    _ => vec![
+                                                        PipelineSurface::Inference,
+                                                        PipelineSurface::Mcp,
+                                                    ],
+                                                };
+                                                let mut cfg = pipeline_status_to_config(&pipeline);
+                                                if let Some(binding) = cfg.middlewares.get_mut(idx) {
+                                                    binding.surfaces = surfs;
+                                                    next_cfg = Some(cfg);
+                                                }
+                                            }
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                p.text_tertiary,
+                                                "选择作用于 AI 对话接口还是 MCP 工具调用，默认全部生效。",
+                                            )
+                                            .w_fill();
+                                        });
+
+                                        hairline_h(ui, &p);
+
+                                        let err_opts: [&str; 2] =
+                                            ["忽略错误继续转发", "阻止本次请求"];
+                                        ui.column().w_fill().gap(4.0).children(|ui| {
+                                            if let Some(chosen) = render_policy_option_pills(
+                                                ui,
+                                                &p,
+                                                "出错时处理：",
+                                                &err_opts,
+                                                usize::from(fail_closed),
+                                            ) {
+                                                let pol = if chosen == 1 {
+                                                    MiddlewareErrorPolicy::FailClosed
+                                                } else {
+                                                    MiddlewareErrorPolicy::FailOpen
+                                                };
+                                                let mut cfg = pipeline_status_to_config(&pipeline);
+                                                if let Some(binding) = cfg.middlewares.get_mut(idx) {
+                                                    binding.on_error = pol;
+                                                    next_cfg = Some(cfg);
+                                                }
+                                            }
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                p.text_tertiary,
+                                                "插件处理超时或异常时的行为：默认忽略错误继续转发，高敏场景可改为阻止本次请求。",
+                                            )
+                                            .w_fill();
+                                        });
+                                    });
+                            }
                         });
+                    });
                 }
             }
         });
 
-        // 3. 主卡 2：运行观察器
+        // 3. 主卡 2：用量统计插件
         let obs_len = pipeline.observers.len();
         outlined_card(ui, &p).p(18.0).gap(12.0).children(|ui| {
             ui.row()
@@ -265,28 +381,25 @@ impl ShellView {
                 .justify_between()
                 .gap(10.0)
                 .children(|ui| {
-                    ui.row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(10.0)
-                        .children(|ui| {
-                            label(
-                                ui,
-                                type_scale::GROUP,
-                                p.text_primary,
-                                format!("运行观察器（{obs_len}）"),
-                            )
-                            .font_weight(weight(600));
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_tertiary,
-                                "异步记录用量与请求上下文，不阻塞主链路响应",
-                            );
-                        });
+                    ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
+                        label(
+                            ui,
+                            type_scale::GROUP,
+                            p.text_primary,
+                            format!("用量统计插件（{obs_len}）"),
+                        )
+                        .font_weight(weight(600));
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_secondary,
+                            "后台异步记录用量，不拖慢正常对话",
+                        )
+                        .w_fill();
+                    });
 
                     if !pipeline.observers.is_empty()
-                        && ui.button("全部立即刷盘").outline().clicked()
+                        && ui.button("全部立即保存").outline().clicked()
                     {
                         for obs in &pipeline.observers {
                             if obs.enabled {
@@ -309,7 +422,7 @@ impl ShellView {
                                 ui,
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "当前未绑定运行观察器插件；可在插件市场安装用量统计组件。",
+                                "当前未安装用量统计插件；可在插件市场安装用量统计插件。",
                             )
                             .w_fill();
                         });
@@ -337,7 +450,7 @@ impl ShellView {
                     };
                     let mut enabled = obs.enabled;
                     let dest_tag = if *is_remote {
-                        "远端异步上报"
+                        "远程异步上报"
                     } else {
                         "本地加密存储"
                     };
@@ -345,11 +458,12 @@ impl ShellView {
                     ui.row()
                         .w_fill()
                         .py(4.0)
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(6.0).children(|ui| {
+                            ui.column().w_fill().min_w(220.0).gap(6.0).children(|ui| {
                                 ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                                     dot(ui, &p, st);
                                     label(ui, type_scale::BODY, p.text_primary, display_name)
@@ -378,7 +492,7 @@ impl ShellView {
                                             type_scale::CAPTION,
                                             p.text_secondary,
                                             format!(
-                                                "队列 {}/{} · 已送达 {} · 丢弃 {} · 异常 {}",
+                                                "待保存 {}/{} · 已写入 {} · 丢弃 {} · 出错 {}",
                                                 obs.queued,
                                                 obs.queue_capacity,
                                                 obs.delivered_events,
@@ -395,7 +509,7 @@ impl ShellView {
                                     inspect_plugin =
                                         Some((PluginCategory::Observer, obs.plugin_id.clone()));
                                 }
-                                if ui.button("立即刷盘").outline().clicked() {
+                                if ui.button("立即保存").outline().clicked() {
                                     flush_obs_ids.push(obs.plugin_id.clone());
                                 }
                                 if ui.switch(&mut enabled, "").changed() {
@@ -467,12 +581,12 @@ fn render_pipeline_topology_strip(
         .justify_between()
         .gap(12.0)
         .children(|ui| {
-            // 主链路：AI 工具请求 -> 中间件节点 -> 上游模型
+            // 主流程：AI 工具请求 -> 请求处理插件 -> 模型服务商
             ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                 topology_endpoint_pill(ui, p, "AI 工具请求");
                 if active_mws.is_empty() {
                     topology_arrow(ui, p);
-                    label(ui, type_scale::CAPTION, p.text_tertiary, "直通转发");
+                    label(ui, type_scale::CAPTION, p.text_tertiary, "直接转发");
                 } else {
                     for (order, name, st) in &active_mws {
                         topology_arrow(ui, p);
@@ -497,10 +611,10 @@ fn render_pipeline_topology_strip(
                     }
                 }
                 topology_arrow(ui, p);
-                topology_endpoint_pill(ui, p, "上游模型");
+                topology_endpoint_pill(ui, p, "模型服务商");
             });
 
-            // 旁路异步观察器标识
+            // 后台统计标识
             ui.row().items_center().gap(10.0).children(|ui| {
                 ui.row().w(1.0).h(18.0).bg(c(p.hairline));
                 ui.row()
@@ -515,7 +629,7 @@ fn render_pipeline_topology_strip(
                             ui,
                             type_scale::CAPTION,
                             p.text_secondary,
-                            format!("异步旁路 · {active_obs_count} 观察器"),
+                            format!("后台统计 · {active_obs_count} 个统计插件"),
                         );
                     });
             });
@@ -575,4 +689,24 @@ fn render_queue_progress_bar(
                 ui.row().w(fill_w).h(5.0).rounded_full().bg(c(fill_color));
             }
         });
+}
+
+fn render_policy_option_pills(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: &str,
+    options: &[&str],
+    active_idx: usize,
+) -> Option<usize> {
+    let mut clicked = None;
+    ui.row()
+        .w_fill()
+        .flex_wrap()
+        .items_center()
+        .gap(8.0)
+        .children(|ui| {
+            label(ui, type_scale::SUB, p.text_secondary, title).font_weight(weight(500));
+            clicked = segmented_control(ui, p, options, active_idx);
+        });
+    clicked
 }
