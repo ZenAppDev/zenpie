@@ -361,7 +361,10 @@ impl TrayPopoverView {
                         }
 
                         for &(chip_label, tokens) in TRAY_CONTEXT_PRESETS {
-                            let selected = agent.context_cap == Some(tokens);
+                            let selected = crate::tray::matches_context_cap_preset(
+                                agent.context_cap,
+                                Some(tokens),
+                            );
                             let chip_hover = state_layer_hover(p, selected);
                             let (_, chip_resp) = ui
                                 .row()

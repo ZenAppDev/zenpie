@@ -345,23 +345,14 @@ pub(super) fn partition_router_routes(
 }
 
 pub(in crate::ui) fn matches_context_preset(current: Option<u64>, preset: Option<u64>) -> bool {
-    match (current, preset) {
-        (None, None) => true,
-        (Some(v), Some(131_072)) => matches!(v, 128_000 | 131_072),
-        (Some(v), Some(200_000)) => v == 200_000,
-        (Some(v), Some(262_144)) => matches!(v, 256_000 | 262_144),
-        (Some(v), Some(524_288)) => matches!(v, 512_000 | 524_288),
-        (Some(v), Some(1_048_576)) => matches!(v, 1_000_000 | 1_048_576),
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    crate::tray::matches_context_cap_preset(current, preset)
 }
 
 pub(in crate::ui) fn format_context_input_value(cap: Option<u64>) -> String {
     cap.map(|v| v.to_string()).unwrap_or_default()
 }
 
-/// Parse a user-entered context limit (supports raw integers like `524288`, `200K`, `1M`, or empty/0 for unlimited).
+/// Parse a user-entered context limit (supports raw integers like `512000`, `200K`, `1M`, or empty/0 for unlimited).
 pub(in crate::ui) fn parse_context_tokens_input(raw: &str) -> Result<Option<u64>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()

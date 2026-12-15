@@ -1,11 +1,14 @@
 //! Right-pane AI Tool detail card following the tabbed workspace design:
-//! header (sync toggle + name + status pill + preview/enable CTA), underline tabs (`模型配置`,
-//! `MCPs`, `技能库`, `AGENTS.md`, `变更记录`), default model selector, thinking effort slider,
-//! and context cap presets.
+//! pinned header (sync toggle + name + status pill + sync summary + pending/preview CTA),
+//! underline tabs (`模型配置`, `MCPs`, `技能库`, `AGENTS.md`, `变更记录`), and content-hugging
+//! scrollable tab body (default model selector, thinking effort slider, context cap presets
+//! with global jump link, and per-tool integration mode).
 
 use cpui::Ui;
 use cpui_icons::IconName;
 
+#[cfg(test)]
+use super::LAST_AGENTS_PROBE;
 #[cfg(test)]
 pub(super) use super::detail_tabs::{
     all_matrix_items_for_agent, assigned_matrix_items_for_agent, is_following_default_matrix,
@@ -22,9 +25,10 @@ use crate::pages::Status;
 use crate::session::LiveAgentRow;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    c, c_alpha, hairline_h, label, mono_chip, pointer_on_hover, state_layer_hover, status_pill,
-    tonal_section, weight,
+    c, c_alpha, dot, hairline_h, label, mono_chip, pointer_on_hover, scroll_column,
+    state_layer_hover, status_pill, tonal_section, weight,
 };
+use crate::ui::models::route_catalog::matches_context_preset;
 use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::{plugin_icon_badge, render_plugin_icon};
 
@@ -98,8 +102,46 @@ pub(super) struct AgentDetailViewFlags<'a> {
     pub(super) mcp_enabled: bool,
     pub(super) skills_enabled: bool,
     pub(super) active_tab: AgentDetailTab,
-    pub(super) is_resync_hint: bool,
     pub(super) has_pending_changes: bool,
+    pub(super) fill_height: bool,
+}
+
+fn format_agent_sync_summary(
+    row: &LiveAgentRow,
+    mcp_enabled: bool,
+    skills_enabled: bool,
+) -> String {
+    if !row.active {
+        return "插件已停用，启用后即可参与本机检测与同步".to_string();
+    }
+    if !row.detected {
+        return "暂未检测到本机安装路径".to_string();
+    }
+    if row.policy.mode == AgentOwnershipMode::Private {
+        return "不接管 · 仅保留本机原有配置".to_string();
+    }
+    let mode_lbl = match row.policy.mode {
+        AgentOwnershipMode::FullTakeover => "覆盖本地",
+        _ => "合并本地",
+    };
+    let mut parts = Vec::new();
+    if row.policy.sync_models {
+        parts.push("模型");
+    }
+    if mcp_enabled && row.policy.sync_mcp {
+        parts.push("MCPs");
+    }
+    if skills_enabled && row.policy.sync_skills {
+        parts.push("技能");
+    }
+    if row.rules_support.global_path.is_some() && row.policy.sync_rules {
+        parts.push("规则");
+    }
+    if parts.is_empty() {
+        format!("{mode_lbl} · 暂未开启同步项")
+    } else {
+        format!("{mode_lbl} · 同步 {}", parts.join(" / "))
+    }
 }
 
 /// Render the right-pane detail card for the currently selected AI tool.
@@ -138,25 +180,7 @@ pub(super) fn render_agent_detail_card(
         (Status::Ok, "已检测到")
     };
 
-    let pinned_model = policy
-        .default_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let effective_model_id = pinned_model.or(flags.gateway_default_model);
-    let resolved_header_model =
-        effective_model_id.and_then(|mid| resolve_model_entry(mid, &entries));
-    let header_model_badge: Option<String> = if flags.router_blocked {
-        pinned_model.map(ToString::to_string)
-    } else {
-        match (pinned_model, resolved_header_model, effective_model_id) {
-            (Some(_), Some(entry), _) => Some(entry.display_model.clone()),
-            (Some(raw), None, _) => Some(raw.to_string()),
-            (None, Some(entry), _) => Some(entry.display_model.clone()),
-            (None, None, Some(raw)) => Some(raw.to_string()),
-            (None, None, None) => None,
-        }
-    };
+    let sync_summary = format_agent_sync_summary(row, flags.mcp_enabled, flags.skills_enabled);
 
     let tabs = AgentDetailTab::visible_tabs(flags.mcp_enabled, flags.skills_enabled);
     let active_tab = if tabs.iter().any(|(t, _)| *t == flags.active_tab) {
@@ -168,13 +192,13 @@ pub(super) fn render_agent_detail_card(
     let sub_card_bg = c_alpha(p.canvas, if p.is_dark() { 0.48 } else { 0.86 });
     let sub_card_border = c_alpha(p.hairline, if p.is_dark() { 0.85 } else { 0.9 });
 
-    tonal_section(ui, p)
-        .h_fill()
+    let card = tonal_section(ui, p)
         .min_w(0.0)
         .p(22.0)
         .gap(16.0)
-        .children(|ui| {
-            // 1. Header: sync switch + tool title/status/current model on left; preview/enable CTA on right
+        .when(flags.fill_height, |c| c.h_fill().overflow_hidden());
+    let (_, card_resp) = card.children_with_response(|ui| {
+            // 1. Pinned Header: sync switch + tool title/status/sync summary on left; pending + preview CTA on right
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -210,7 +234,7 @@ pub(super) fn render_agent_detail_card(
                             18.0,
                         );
 
-                        ui.column().min_w(0.0).gap(4.0).children(|ui| {
+                        ui.column().min_w(0.0).gap(3.0).children(|ui| {
                             ui.row()
                                 .flex_wrap()
                                 .items_center()
@@ -224,47 +248,8 @@ pub(super) fn render_agent_detail_card(
                                     status_pill(ui, p, pill_status, status_text);
                                 });
 
-                            if is_detected_active {
-                                ui.row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(6.0)
-                                    .children(|ui| {
-                                        label(ui, type_scale::CAPTION, p.text_secondary, "当前模型：");
-                                        if let Some(model_lbl) = &header_model_badge {
-                                            ui.row()
-                                                .px(9.0)
-                                                .py(2.0)
-                                                .rounded_full()
-                                                .bg(c(p.primary_container()))
-                                                .items_center()
-                                                .children(|ui| {
-                                                    label(
-                                                        ui,
-                                                        type_scale::CAPTION,
-                                                        p.accent_text(),
-                                                        model_lbl,
-                                                    )
-                                                    .font_weight(weight(500));
-                                                });
-                                    } else {
-                                        ui.row()
-                                            .px(9.0)
-                                            .py(2.0)
-                                            .rounded_full()
-                                            .bg(c(p.surface_container_high()))
-                                            .items_center()
-                                            .children(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::CAPTION,
-                                                    p.text_tertiary(),
-                                                    "未配置",
-                                                );
-                                            });
-                                    }
-                                });
-                            }
+                            label(ui, type_scale::CAPTION, p.text_secondary, &sync_summary)
+                                .truncate();
                         });
                     });
 
@@ -284,69 +269,77 @@ pub(super) fn render_agent_detail_card(
                         } else {
                             "预览将写入本机配置文件的差异并确认应用"
                         };
-                        ui.row().items_center().gap(8.0).children(|ui| match mode {
-                            AgentOwnershipMode::Private => {
-                                if let Some(snap) = &row.last_snapshot
-                                    && is_local
-                                    && ui
-                                        .button("恢复原配置")
-                                        .icon(IconName::Undo)
-                                        .primary()
-                                        .tooltip("从接管/同步前的备份快照一键还原原有配置")
+                        ui.row().items_center().gap(10.0).children(|ui| {
+                            if is_local && has_pending && mode != AgentOwnershipMode::Private {
+                                ui.row().items_center().gap(5.0).children(|ui| {
+                                    dot(ui, p, Status::Warn);
+                                    label(ui, type_scale::CAPTION, p.text_secondary, "有待写入变更");
+                                });
+                            }
+                            match mode {
+                                AgentOwnershipMode::Private => {
+                                    if let Some(snap) = &row.last_snapshot
+                                        && is_local
+                                        && ui
+                                            .button("恢复原配置")
+                                            .icon(IconName::Undo)
+                                            .primary()
+                                            .tooltip("从接管/同步前的备份快照一键还原原有配置")
+                                            .clicked()
+                                    {
+                                        actions.push(AgentUiAction::RollbackSync {
+                                            plugin_id: pid.to_owned(),
+                                            snapshot: snap.clone(),
+                                            close_preview: false,
+                                        });
+                                    }
+                                    if ui
+                                        .button("解除同步")
+                                        .outline()
+                                        .disabled(preview_disabled)
+                                        .tooltip(if !is_local {
+                                            "远程工作区不支持写入本机工具配置"
+                                        } else if !has_pending {
+                                            "当前本机配置无可解除的 ZenPie 同步区"
+                                        } else {
+                                            "预览并清理本机配置中的 ZenPie 同步区"
+                                        })
                                         .clicked()
-                                {
-                                    actions.push(AgentUiAction::RollbackSync {
-                                        plugin_id: pid.to_owned(),
-                                        snapshot: snap.clone(),
-                                        close_preview: false,
-                                    });
+                                    {
+                                        actions.push(AgentUiAction::PlanUnsync {
+                                            plugin_id: pid.to_owned(),
+                                        });
+                                    }
                                 }
-                                if ui
-                                    .button("解除同步")
-                                    .outline()
-                                    .disabled(preview_disabled)
-                                    .tooltip(if !is_local {
-                                        "远程工作区不支持写入本机工具配置"
-                                    } else if !has_pending {
-                                        "当前本机配置无可解除的 ZenPie 同步区"
-                                    } else {
-                                        "预览并清理本机配置中的 ZenPie 同步区"
-                                    })
-                                    .clicked()
-                                {
-                                    actions.push(AgentUiAction::PlanUnsync {
-                                        plugin_id: pid.to_owned(),
-                                    });
+                                AgentOwnershipMode::Merge => {
+                                    if ui
+                                        .button("预览变更")
+                                        .icon(IconName::Eye)
+                                        .primary()
+                                        .disabled(preview_disabled)
+                                        .tooltip(preview_tooltip)
+                                        .clicked()
+                                    {
+                                        actions.push(AgentUiAction::PlanSync {
+                                            plugin_id: pid.to_owned(),
+                                            policy: policy.clone(),
+                                        });
+                                    }
                                 }
-                            }
-                            AgentOwnershipMode::Merge => {
-                                if ui
-                                    .button("预览变更")
-                                    .icon(IconName::Eye)
-                                    .primary()
-                                    .disabled(preview_disabled)
-                                    .tooltip(preview_tooltip)
-                                    .clicked()
-                                {
-                                    actions.push(AgentUiAction::PlanSync {
-                                        plugin_id: pid.to_owned(),
-                                        policy: policy.clone(),
-                                    });
-                                }
-                            }
-                            AgentOwnershipMode::FullTakeover => {
-                                if ui
-                                    .button("预览变更")
-                                    .icon(IconName::Eye)
-                                    .danger()
-                                    .disabled(preview_disabled)
-                                    .tooltip(preview_tooltip)
-                                    .clicked()
-                                {
-                                    actions.push(AgentUiAction::PlanSync {
-                                        plugin_id: pid.to_owned(),
-                                        policy: policy.clone(),
-                                    });
+                                AgentOwnershipMode::FullTakeover => {
+                                    if ui
+                                        .button("预览变更")
+                                        .icon(IconName::Eye)
+                                        .danger()
+                                        .disabled(preview_disabled)
+                                        .tooltip(preview_tooltip)
+                                        .clicked()
+                                    {
+                                        actions.push(AgentUiAction::PlanSync {
+                                            plugin_id: pid.to_owned(),
+                                            policy: policy.clone(),
+                                        });
+                                    }
                                 }
                             }
                         });
@@ -426,7 +419,7 @@ pub(super) fn render_agent_detail_card(
                 });
         }
 
-        // 4. Tab content
+        // 4. Scrollable tab content (content-hugging cards, zero stretched void)
         let ctx = DetailTabCtx {
             p,
             live,
@@ -438,7 +431,7 @@ pub(super) fn render_agent_detail_card(
             sub_card_bg,
             sub_card_border,
         };
-        match active_tab {
+        let render_body = |ui: &mut Ui<'_>, actions: &mut Vec<AgentUiAction>| match active_tab {
             AgentDetailTab::Config => {
                 render_config_tab(ui, &ctx, &entries, &flags, actions);
             }
@@ -454,8 +447,21 @@ pub(super) fn render_agent_detail_card(
             AgentDetailTab::History => {
                 render_history_tab(ui, &ctx, actions);
             }
+        };
+        if flags.fill_height {
+            scroll_column(ui).min_w(0.0).gap(12.0).children(|ui| {
+                render_body(ui, actions);
+            });
+        } else {
+            render_body(ui, actions);
         }
     });
+    #[cfg(test)]
+    LAST_AGENTS_PROBE.with(|slot| {
+        slot.borrow_mut().detail_card_rect = Some(card_resp.rect());
+    });
+    #[cfg(not(test))]
+    let _ = card_resp;
 }
 
 fn render_setting_label_col(
@@ -501,12 +507,11 @@ fn render_config_tab(
     let row = ctx.row;
     let agent_id = ctx.agent_id;
     let display_name = ctx.display_name;
-    let synced = ctx.synced;
-    let is_local = ctx.is_local;
     let sub_card_bg = ctx.sub_card_bg;
     let sub_card_border = ctx.sub_card_border;
     let pid = row.plugin_id.as_str();
     let policy = &row.policy;
+    let is_detected_active = row.active && row.detected;
     let hover_bg = state_layer_hover(p, false);
 
     let pinned_model = policy
@@ -559,16 +564,19 @@ fn render_config_tab(
         .copied();
     let global_context_cap = live.model_policy.global_max_context_tokens;
 
-    ui.column()
+    #[cfg(test)]
+    let mut last_row_rect: Option<cpui::Rect> = None;
+
+    let (_, subcard_resp) = ui
+        .column()
         .w_fill()
-        .h_fill()
         .min_w(0.0)
         .px(22.0)
         .py(6.0)
         .rounded(12.0)
         .bg(sub_card_bg)
         .border(1.0, sub_card_border)
-        .children(|ui| {
+        .children_with_response(|ui| {
             // Row 1: 默认模型
             ui.row()
                 .w_fill()
@@ -620,13 +628,13 @@ fn render_config_tab(
                                 .w_fill()
                                 .font_weight(weight(if flags.router_blocked { 400 } else { 500 }));
                             });
-                            ui.icon(IconName::ChevronDown)
-                                .size(14.0)
-                                .text_color(c(if flags.router_blocked {
+                            ui.icon(IconName::ChevronDown).size(14.0).text_color(c(
+                                if flags.router_blocked {
                                     p.text_tertiary()
                                 } else {
                                     p.text_secondary
-                                }));
+                                },
+                            ));
                         });
                     if !flags.router_blocked {
                         pointer_on_hover(ui, &model_resp);
@@ -695,61 +703,50 @@ fn render_config_tab(
                                 let mut slider_idx = current_idx;
                                 let mut picked_idx: Option<usize> = None;
 
-                                ui.column()
-                                    .w_fill()
-                                    .min_w(140.0)
-                                    .gap(6.0)
-                                    .children(|ui| {
-                                        ui.key(("agent-effort-slider", pid), |ui| {
-                                            if ui
-                                                .slider(&mut slider_idx, 0..=max_idx)
-                                                .step(1)
-                                                .w_fill()
-                                                .changed()
-                                            {
-                                                picked_idx = Some(slider_idx as usize);
-                                            }
-                                        });
-                                        ui.row()
+                                ui.column().w_fill().min_w(140.0).gap(6.0).children(|ui| {
+                                    ui.key(("agent-effort-slider", pid), |ui| {
+                                        if ui
+                                            .slider(&mut slider_idx, 0..=max_idx)
+                                            .step(1)
                                             .w_fill()
-                                            .items_center()
-                                            .justify_between()
-                                            .children(|ui| {
-                                                for (idx, level) in
-                                                    reasoning_efforts.iter().enumerate()
-                                                {
-                                                    let is_cur = idx as u32 == current_idx;
-                                                    let tick_text = effort_display_label(
-                                                        level,
-                                                        has_both_off_none,
-                                                    );
-                                                    let (_, tick_resp) = ui
-                                                        .row()
-                                                        .px(2.0)
-                                                        .children_with_response(|ui| {
-                                                            label(
-                                                                ui,
-                                                                type_scale::CAPTION,
-                                                                if is_cur {
-                                                                    p.accent_text()
-                                                                } else {
-                                                                    p.text_secondary
-                                                                },
-                                                                &tick_text,
-                                                            )
-                                                            .font_weight(weight(if is_cur {
-                                                                600
-                                                            } else {
-                                                                400
-                                                            }));
-                                                        });
-                                                    pointer_on_hover(ui, &tick_resp);
-                                                    if tick_resp.clicked() && !is_cur {
-                                                        picked_idx = Some(idx);
-                                                    }
-                                                }
-                                            });
+                                            .changed()
+                                        {
+                                            picked_idx = Some(slider_idx as usize);
+                                        }
                                     });
+                                    ui.row().w_fill().items_center().justify_between().children(
+                                        |ui| {
+                                            for (idx, level) in reasoning_efforts.iter().enumerate()
+                                            {
+                                                let is_cur = idx as u32 == current_idx;
+                                                let tick_text =
+                                                    effort_display_label(level, has_both_off_none);
+                                                let (_, tick_resp) =
+                                                    ui.row().px(2.0).children_with_response(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            if is_cur {
+                                                                p.accent_text()
+                                                            } else {
+                                                                p.text_secondary
+                                                            },
+                                                            &tick_text,
+                                                        )
+                                                        .font_weight(weight(if is_cur {
+                                                            600
+                                                        } else {
+                                                            400
+                                                        }));
+                                                    });
+                                                pointer_on_hover(ui, &tick_resp);
+                                                if tick_resp.clicked() && !is_cur {
+                                                    picked_idx = Some(idx);
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
 
                                 ui.column().w(1.0).h(24.0).bg(c(p.hairline));
 
@@ -791,15 +788,16 @@ fn render_config_tab(
 
             hairline_h(ui, p);
 
-            // Row 3: 上下文上限 quick preset pills
-            ui.row()
+            // Row 3: 上下文上限 quick preset pills + link to global defaults
+            let (_, row3_resp) = ui
+                .row()
                 .w_fill()
                 .py(18.0)
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .children_with_response(|ui| {
                     render_setting_label_col(
                         ui,
                         p,
@@ -808,85 +806,184 @@ fn render_config_tab(
                         "限制单次对话的最大上下文长度",
                     );
 
-                    ui.flow().w_fill().min_w(220.0).gap(8.0).children(|ui| {
-                        let is_follow_global = explicit_context_cap.is_none();
-                        let follow_label = match global_context_cap {
-                            Some(g) => format!("跟随全局 ({})", format_context_tokens(g)),
-                            None => "跟随全局 (不限)".to_string(),
-                        };
-                        if inline_choice_pill(ui, p, &follow_label, is_follow_global, true) {
-                            actions.push(AgentUiAction::SaveContextCap {
-                                plugin_id: pid.to_owned(),
-                                display_name: display_name.to_string(),
-                                current_model_policy: live.model_policy.clone(),
-                                cap: None,
-                                synced,
-                            });
-                        }
-                        for &(preset_label, tokens) in AGENT_CONTEXT_PRESETS {
-                            let selected = explicit_context_cap == Some(tokens);
-                            if inline_choice_pill(ui, p, preset_label, selected, true) {
+                    ui.flow()
+                        .w_fill()
+                        .min_w(220.0)
+                        .items_center()
+                        .gap(6.0)
+                        .children(|ui| {
+                            let is_follow_global = explicit_context_cap.is_none();
+                            let follow_label = match global_context_cap {
+                                Some(g) => format!("跟随全局 ({})", format_context_tokens(g)),
+                                None => "跟随全局 (不限)".to_string(),
+                            };
+                            if inline_choice_pill(ui, p, &follow_label, is_follow_global, true) {
                                 actions.push(AgentUiAction::SaveContextCap {
                                     plugin_id: pid.to_owned(),
                                     display_name: display_name.to_string(),
                                     current_model_policy: live.model_policy.clone(),
-                                    cap: Some(tokens),
-                                    synced,
+                                    cap: None,
                                 });
                             }
-                        }
-                    });
-                });
-
-            // Optional post-save context resync hint
-            if is_local && flags.is_resync_hint && synced {
-                ui.column().w_fill().pb(14.0).children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .px(12.0)
-                        .py(8.0)
-                        .rounded(8.0)
-                        .bg(c_alpha(
-                            p.primary_container(),
-                            if p.is_dark() { 0.25 } else { 0.45 },
-                        ))
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(10.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(200.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.on_primary_container(),
-                                    format!(
-                                        "已更新 {display_name} 上下文上限；如外部工具配置文件记录了上下文长度，可点击「预览变更」。"
-                                    ),
-                                )
-                                .w_fill();
-                            });
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                if ui.button("预览变更").outline().clicked() {
-                                    with_agents_ui(|s| s.context_resync_hint_agent = None);
-                                    actions.push(AgentUiAction::PlanSync {
+                            for &(preset_label, tokens) in AGENT_CONTEXT_PRESETS {
+                                let selected =
+                                    matches_context_preset(explicit_context_cap, Some(tokens));
+                                if inline_choice_pill(ui, p, preset_label, selected, true) {
+                                    actions.push(AgentUiAction::SaveContextCap {
                                         plugin_id: pid.to_owned(),
-                                        policy: policy.clone(),
+                                        display_name: display_name.to_string(),
+                                        current_model_policy: live.model_policy.clone(),
+                                        cap: Some(tokens),
                                     });
                                 }
-                                if ui
-                                    .button("关闭")
-                                    .icon(IconName::Close)
-                                    .icon_only()
-                                    .tooltip("关闭提示")
-                                    .ghost()
-                                    .clicked()
-                                {
-                                    with_agents_ui(|s| s.context_resync_hint_agent = None);
-                                }
-                            });
+                            }
+                            let (_, jump_resp) = ui
+                                .row()
+                                .min_h(28.0)
+                                .px(8.0)
+                                .py(3.0)
+                                .rounded(6.0)
+                                .hover(|s| s.bg(hover_bg))
+                                .items_center()
+                                .gap(4.0)
+                                .children_with_response(|ui| {
+                                    label(ui, type_scale::CAPTION, p.accent_text(), "调整全局")
+                                        .font_weight(weight(500));
+                                    ui.icon(IconName::ArrowRight)
+                                        .size(12.0)
+                                        .text_color(c(p.accent_text()));
+                                });
+                            ui.tooltip(&jump_resp, "前往「AI 工具 → 默认策略」设置全局上下文上限");
+                            pointer_on_hover(ui, &jump_resp);
+                            if jump_resp.clicked() {
+                                actions.push(AgentUiAction::GotoDefaults);
+                            }
                         });
                 });
+            #[cfg(test)]
+            {
+                LAST_AGENTS_PROBE.with(|slot| {
+                    slot.borrow_mut().context_row_rect = Some(row3_resp.rect());
+                });
+                last_row_rect = Some(row3_resp.rect());
+            }
+            #[cfg(not(test))]
+            let _ = row3_resp;
+
+            // Row 4: Per-tool integration mode & model-sync toggle (parity with 默认接入策略)
+            if is_detected_active && policy.mode != AgentOwnershipMode::Private {
+                hairline_h(ui, p);
+                let mode_idx = usize::from(policy.mode == AgentOwnershipMode::FullTakeover);
+                let mut sync_models = policy.sync_models;
+                let (_, row4_resp) = ui
+                    .row()
+                    .w_fill()
+                    .py(18.0)
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(16.0)
+                    .children_with_response(|ui| {
+                        render_setting_label_col(
+                            ui,
+                            p,
+                            IconName::Modules,
+                            "接入方式",
+                            "覆盖写入方式与模型同步",
+                        );
+
+                        ui.row()
+                            .w_fill()
+                            .min_w(220.0)
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(14.0)
+                            .children(|ui| {
+                                ui.row()
+                                    .p(3.0)
+                                    .gap(2.0)
+                                    .rounded(10.0)
+                                    .bg(c(p.surface_container_high()))
+                                    .items_center()
+                                    .children(|ui| {
+                                        for (idx, opt_label) in
+                                            ["合并本地", "覆盖本地"].iter().enumerate()
+                                        {
+                                            let active = idx == mode_idx;
+                                            let (_, resp) = ui
+                                                .row()
+                                                .min_h(30.0)
+                                                .px(14.0)
+                                                .py(4.0)
+                                                .rounded(8.0)
+                                                .items_center()
+                                                .when(active, |d| {
+                                                    d.bg(c(p.primary_container()))
+                                                        .border(1.0, c(p.accent))
+                                                })
+                                                .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
+                                                .children_with_response(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        if active {
+                                                            p.accent_text()
+                                                        } else {
+                                                            p.text_secondary
+                                                        },
+                                                        *opt_label,
+                                                    )
+                                                    .font_weight(weight(if active {
+                                                        600
+                                                    } else {
+                                                        500
+                                                    }));
+                                                });
+                                            pointer_on_hover(ui, &resp);
+                                            if resp.clicked() && !active {
+                                                let mut next = policy.clone();
+                                                next.mode = if idx == 1 {
+                                                    AgentOwnershipMode::FullTakeover
+                                                } else {
+                                                    AgentOwnershipMode::Merge
+                                                };
+                                                actions.push(AgentUiAction::ApplyPolicy {
+                                                    plugin_id: pid.to_owned(),
+                                                    policy: next,
+                                                });
+                                            }
+                                        }
+                                    });
+
+                                ui.key(("agent-sync-models-chk", pid), |ui| {
+                                    if ui.checkbox(&mut sync_models, "同步模型配置").changed()
+                                    {
+                                        let mut next = policy.clone();
+                                        next.sync_models = sync_models;
+                                        actions.push(AgentUiAction::ApplyPolicy {
+                                            plugin_id: pid.to_owned(),
+                                            policy: next,
+                                        });
+                                    }
+                                });
+                            });
+                    });
+                #[cfg(test)]
+                {
+                    last_row_rect = Some(row4_resp.rect());
+                }
+                #[cfg(not(test))]
+                let _ = row4_resp;
             }
         });
+
+    #[cfg(test)]
+    LAST_AGENTS_PROBE.with(|slot| {
+        let mut probe = slot.borrow_mut();
+        probe.config_subcard_rect = Some(subcard_resp.rect());
+        probe.last_config_row_rect = last_row_rect;
+    });
+    #[cfg(not(test))]
+    let _ = subcard_resp;
 }

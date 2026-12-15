@@ -51,6 +51,11 @@ fn render_bar_chart_icon(ui: &mut Ui<'_>, icon_size: f32, color: u32) {
 
 fn render_nav_group_icon(ui: &mut Ui<'_>, group: NavGroupId, icon_size: f32, color: u32) {
     match group {
+        NavGroupId::Agents => {
+            ui.icon(IconName::Wrench)
+                .size(icon_size)
+                .text_color(c(color));
+        }
         NavGroupId::Insights => render_bar_chart_icon(ui, icon_size, color),
         NavGroupId::Capabilities => {
             ui.icon(IconName::Layers)
@@ -72,6 +77,7 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
     match page {
         PageId::Overview => IconName::Home,
         PageId::Agents => IconName::Wrench,
+        PageId::AgentDefaults => IconName::Settings,
         PageId::Mcp => IconName::Share,
         PageId::Skills => IconName::FileMarkdown,
         PageId::GlobalRules => IconName::FileText,

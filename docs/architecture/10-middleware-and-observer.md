@@ -53,12 +53,12 @@
 - **连续失败就暂停一段时间。** 连续失败达到阈值后暂停送事件，冷却到期先放一条探测事件，成功才恢复正常投递。阈值和冷却时长在 [`crates/zenpie-gateway/src/gateway/pipeline/observer.rs`](../../crates/zenpie-gateway/src/gateway/pipeline/observer.rs)。
 - **脱敏按值匹配。** 事件在入队前脱敏，匹配的是密钥前缀模式和已经保存的密钥明文，不是请求头名字。前缀见 [`crates/zenpie-gateway/src/gateway/pipeline.rs`](../../crates/zenpie-gateway/src/gateway/pipeline.rs) 的 `redact_observer_text`。默认事件不带请求体和响应体。
 - **什么时候刷盘。** 定时刷（有新事件才刷）、调用 `POST /api/v1/observers/{id}/flush` 手动刷、插件重载或停用前先把队列排空、网关停止时排空全部队列。
-- **过滤协议握手噪音。** `/mcp` 的握手、心跳与发现请求不发业务 `request.completed` 事件（见 [`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs)）；正常对话请求在追踪里记录实际生效的思考强度与协议转换告警。
+- **过滤协议握手噪音与精准记录终态。** `/mcp` 的握手、心跳与发现请求不发业务 `request.completed` 事件（见 [`crates/zenpie-gateway/src/gateway/inference/mcp.rs`](../../crates/zenpie-gateway/src/gateway/inference/mcp.rs)）；对话请求在响应流真实结束后统一上报用量、思考强度、协议转换告警与「请求模型 vs 上游实际返回模型」差异。仅在尚未送达协议级终态完成信号且上游未干净到达 EOF 时，客户端主动断连才记为取消（HTTP 499、`RequestPhase::Cancelled`）；已交付完成信号后客户端提前断连仍按正常完成（HTTP 200）收尾，见 [ADR-0026](../adr/0026-pluginize-usage-recording-and-live-flow-phases.md)。
 
 ## 界面在哪
 
 - 不增加一级侧栏项。
-- 执行顺序和出错策略在「路由与转发 → 请求处理顺序」。这个标签只在装了至少一个请求处理插件时出现。
+- 中间件执行顺序、启停、作用域、出错策略以及观察者队列状态与立即刷盘，统一汇总在「服务与密钥 → 中间件与观察器」（[`crates/zenpie-desktop/src/ui/settings/gateway_pipeline.rs`](../../crates/zenpie-desktop/src/ui/settings/gateway_pipeline.rs)）；装了至少一个请求处理插件时，「路由与转发 → 请求处理顺序」也会提供快捷调整入口。
 - 两类插件的安装、分类筛选和设置在「插件管理」的「请求处理」和「用量统计」分类下。
 - 在「用量与额度」页，每个已启用的用量统计插件展示中文名、数据去向（本地加密存储或远端遥测推送）、「立即同步」按钮（将内存缓冲队列立即刷入该插件，而非导出文件）以及「插件详情」跳转入口，见 [`crates/zenpie-desktop/src/ui/usage/overview/observers.rs`](../../crates/zenpie-desktop/src/ui/usage/overview/observers.rs)。
 - 未启用用量统计插件时，「用量与额度」和「请求记录」只展示简洁的安装引导；启用后点开 `580px` 请求详情抽屉，可用「面积图」或全宽「20×10 华夫格」查看上下文构成，见 [`crates/zenpie-desktop/src/ui/usage/trace_drawer.rs`](../../crates/zenpie-desktop/src/ui/usage/trace_drawer.rs) 与 [`crates/zenpie-desktop/src/ui/usage/context_card_viz.rs`](../../crates/zenpie-desktop/src/ui/usage/context_card_viz.rs)。

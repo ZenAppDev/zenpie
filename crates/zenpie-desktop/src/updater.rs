@@ -8,10 +8,10 @@
 mod tests;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer, ensure_target_writable};
 use zenpie_x::ota::{
@@ -20,15 +20,53 @@ use zenpie_x::ota::{
     cleanup_stale_stages, download_and_stage, http_client_with_network_config, is_update_disabled,
     reconcile_pending_update,
 };
+pub use zenpie_x::ota::{
+    DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, IdleAutoUpdateGuard, UpdatePreferences,
+    should_auto_apply_when_idle,
+};
 use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
 use crate::daemonctl::{
     DEFAULT_STOP_TIMEOUT, DaemonCtl, stop_local_daemon_blocking, stop_running_daemon,
 };
 
-const PREFS_FILE: &str = "update-prefs.json";
 /// 进程内共享「已是最新」检查结果的有效期（秒），避免托盘刚检查完打开主窗口又重复拉网。
 const SHARED_UP_TO_DATE_TTL_SECS: u64 = 10 * 60;
+
+static OTA_APPLY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// 进程内排他更新重启锁，防止主窗口会话线程与托盘同步线程并发触发二进制替换。
+#[derive(Debug)]
+pub struct OtaApplyLock {
+    release_on_drop: bool,
+}
+
+impl OtaApplyLock {
+    /// 尝试抢占本次进程的 OTA 重启应用权；若已有其他线程正在执行重启更新则返回 `None`。
+    pub fn try_acquire() -> Option<Self> {
+        (!OTA_APPLY_IN_PROGRESS.swap(true, Ordering::AcqRel)).then_some(Self {
+            release_on_drop: true,
+        })
+    }
+
+    /// 装弹完成并准备退出进程时调用，避免线程退出 `Drop` 释放锁引发二次触发。
+    pub fn keep_until_exit(mut self) {
+        self.release_on_drop = false;
+    }
+}
+
+impl Drop for OtaApplyLock {
+    fn drop(&mut self) {
+        if self.release_on_drop {
+            OTA_APPLY_IN_PROGRESS.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// 当前进程是否已进入 OTA 重启应用阶段。
+pub fn is_ota_apply_in_progress() -> bool {
+    OTA_APPLY_IN_PROGRESS.load(Ordering::Acquire)
+}
 
 #[derive(Debug, Clone)]
 enum SharedOtaState {
@@ -104,59 +142,6 @@ fn read_shared_ota(
             let age = zenpie_x::now_unix_secs().saturating_sub(entry.checked_at);
             (age < SHARED_UP_TO_DATE_TTL_SECS).then_some(SharedOtaState::UpToDate)
         }
-    }
-}
-
-/// 设置页可控的更新偏好（04-cicd-ota.md）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UpdatePreferences {
-    /// 启动与每日检查更新（仅只读 HTTPS，零遥测）。
-    #[serde(default = "yes")]
-    pub auto_check: bool,
-    /// 自动后台下载已校验更新包（默认关闭，遵循「默认不越界」）。
-    #[serde(default)]
-    pub auto_download: bool,
-    /// 自动更新未锁定且无需新增权限的常规插件（默认关闭；遵循 ADR-0013，涉及新增权限或切换本地原生插件时绝不自动应用）。
-    #[serde(default)]
-    pub auto_update_plugins: bool,
-    /// 软件更新通道（默认稳定版；显式开启后接收 `-rc.N` 预发布候选版）。
-    #[serde(default)]
-    pub channel: UpdateChannel,
-}
-
-fn yes() -> bool {
-    true
-}
-
-impl Default for UpdatePreferences {
-    fn default() -> Self {
-        Self {
-            auto_check: true,
-            auto_download: false,
-            auto_update_plugins: false,
-            channel: UpdateChannel::Stable,
-        }
-    }
-}
-
-impl UpdatePreferences {
-    /// 从 `<dir>/update-prefs.json` 读取（损坏时备份 `.corrupt.<ts>` 并回退默认值）。
-    pub fn load(dir: &Path) -> Self {
-        let (prefs, _) = zenpie_x::load_json_or_quarantine::<Self>(&dir.join(PREFS_FILE));
-        prefs
-    }
-
-    /// 从 `<config>/update-prefs.json` 读取（损坏时备份 `.corrupt.<ts>` 并回退默认值）。
-    pub fn load_from_dirs(dirs: &Dirs) -> Self {
-        let (prefs, _) = zenpie_x::load_json_or_quarantine::<Self>(&dirs.update_prefs_path());
-        prefs
-    }
-
-    /// 原子保存偏好。
-    pub fn save(&self, dir: &Path) -> Result<(), OtaError> {
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| OtaError::Io(e.to_string()))?;
-        zenpie_x::atomic_write(&dir.join(PREFS_FILE), &bytes)
-            .map_err(|e| OtaError::Io(e.to_string()))
     }
 }
 
@@ -485,7 +470,7 @@ impl DesktopUpdater {
         &mut self,
         mut prepared: PreparedUpdate,
     ) -> Result<&PreparedUpdate, OtaError> {
-        ensure_gui_relaunch_args(&prepared.manifest_path, &mut prepared.manifest)?;
+        ensure_gui_relaunch_args(&prepared.manifest_path, &mut prepared.manifest, false)?;
         if let Some(old) = self.armed_background.take() {
             old.cancel();
         }
@@ -594,7 +579,7 @@ impl DesktopUpdater {
         cleanup_previous_binaries(data_dir, std::slice::from_ref(&current_exe.to_path_buf()));
         reconcile_pending_update(data_dir, current_version, |manifest_path, manifest| {
             let mut updated = manifest.clone();
-            ensure_gui_relaunch_args(manifest_path, &mut updated)?;
+            ensure_gui_relaunch_args(manifest_path, &mut updated, false)?;
             // 若上次异常退出后仍有本地服务进程在后台驻留，装弹前先停止并等待端口与 PID 退出
             if let Some(runtime_dir) = data_dir.parent().map(|p| p.join("run")) {
                 drain_local_daemon_blocking(&runtime_dir, Some(current_exe), DEFAULT_STOP_TIMEOUT);
@@ -649,18 +634,23 @@ impl DesktopUpdater {
 
     /// 点击「立即重启更新」：先经 `daemonctl` 停止本地服务进程并等待端口与 PID 退出，
     /// 写入 `relaunch_args = ["--gui"]`，取消冗余后台替换器，再以 `relaunch = true` 装弹替换器。
-    ///
-    /// 即使调用方传入 `daemon = None`（例如此前经托盘重启或停止过本地服务），仍会经 `self.dirs.runtime`
-    /// 探测并停止任何运行中的本地服务；若本地服务已处于停止状态则静默放行，不阻断更新。
-    ///
-    /// 调用方在返回 `Ok` 后应调用 [`ArmedReplacer::keep_until_exit`] 并立即优雅退出进程。
     pub async fn restart_to_apply(
         &mut self,
         daemon: Option<DaemonCtl>,
     ) -> Result<ArmedReplacer, OtaError> {
+        self.restart_to_apply_with_mode(daemon, false).await
+    }
+
+    /// 按指定窗口模式重启并应用已就绪更新：`relaunch_minimized = true` 时写入 `["--gui", "--minimized"]`
+    /// 以在托盘静默重启，避免后台空闲自动更新意外弹出主窗口。
+    pub async fn restart_to_apply_with_mode(
+        &mut self,
+        daemon: Option<DaemonCtl>,
+        relaunch_minimized: bool,
+    ) -> Result<ArmedReplacer, OtaError> {
         let manifest_path = match &mut self.state {
             UpdateState::Ready(p) => {
-                ensure_gui_relaunch_args(&p.manifest_path, &mut p.manifest)?;
+                ensure_gui_relaunch_args(&p.manifest_path, &mut p.manifest, relaunch_minimized)?;
                 p.manifest_path.clone()
             }
             _ => {
@@ -697,16 +687,24 @@ impl DesktopUpdater {
 }
 
 /// 统一单二进制 `zenpie` 默认以命令行模式启动，因此桌面端 OTA 装弹前必须把 `relaunch_args`
-/// 显式写为 `["--gui"]` 并原子回写 `manifest.json`，确保更新完成后自动重新打开桌面界面。
-fn ensure_gui_relaunch_args(
+/// 显式写为 `["--gui"]`（或静默托盘模式下的 `["--gui", "--minimized"]`）并原子回写 `manifest.json`。
+pub(crate) fn ensure_gui_relaunch_args(
     manifest_path: &Path,
     manifest: &mut zenpie_x::ota::PendingManifest,
+    minimized: bool,
 ) -> Result<(), OtaError> {
-    if manifest.relaunch_args.len() == 1 && manifest.relaunch_args[0] == crate::win_install::GUI_ARG
-    {
+    let expected: Vec<String> = if minimized {
+        vec![
+            crate::win_install::GUI_ARG.to_string(),
+            crate::win_install::MINIMIZED_ARG.to_string(),
+        ]
+    } else {
+        vec![crate::win_install::GUI_ARG.to_string()]
+    };
+    if manifest.relaunch_args == expected {
         return Ok(());
     }
-    manifest.relaunch_args = vec![crate::win_install::GUI_ARG.to_string()];
+    manifest.relaunch_args = expected;
     let bytes = serde_json::to_vec_pretty(manifest)
         .map_err(|e| OtaError::InvalidManifest(format!("序列化更新清单失败：{e}")))?;
     zenpie_x::atomic_write(manifest_path, &bytes)

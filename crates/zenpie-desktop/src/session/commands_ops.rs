@@ -678,27 +678,18 @@ pub(super) async fn dispatch_ops_command(
             if !rt.active_workspace.is_local() {
                 return CommandFlow::Continue;
             }
-            let has_changes = if policy.mode == crate::agent_sync::AgentOwnershipMode::Private {
-                crate::agent_sync::plan_agent_unsync(&rt.host, &plugin_id, None, None)
-                    .await
-                    .is_ok_and(|preview| !preview.is_empty())
-            } else {
-                match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
-                    &rt.local_admin,
-                    &rt.host,
-                    &rt.config_dir,
-                    &rt.data_dir,
-                    &rt.local_inference_url,
-                    &plugin_id,
-                    &policy,
-                ))
-                .await
-                {
-                    Ok(preview) => !preview.is_empty(),
-                    // Keep button clickable on unexpected plan error so user can inspect the error.
-                    Err(_) => true,
-                }
-            };
+            // Keep button clickable on unexpected probe error so user can inspect the error.
+            let has_changes = Box::pin(crate::agent_sync::probe_agent_sync_has_changes(
+                &rt.local_admin,
+                &rt.host,
+                &rt.config_dir,
+                &rt.data_dir,
+                &rt.local_inference_url,
+                &plugin_id,
+                &policy,
+            ))
+            .await
+            .unwrap_or(true);
             let _ = tx.send(Update::AgentPendingChanges {
                 plugin_id,
                 fingerprint,
@@ -726,15 +717,11 @@ pub(super) async fn dispatch_ops_command(
             match rt.host.apply(&preview, &digest) {
                 Ok(snap_id) => {
                     let mut notice = format!("{plugin_id} 配置已保存并写入");
-                    if preview.keychain.iter().any(|c| c.value.is_some()) {
-                        notice = format!(
-                            "{plugin_id} 配置已保存并写入，API Key 已写入系统钥匙串（如工具仍提示认证，重启该工具即可）"
-                        );
-                    } else if let Some(delivery) =
-                        crate::agent_labels::auth_delivery_for(&plugin_id)
+                    let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
+                    let agent_id = crate::agent_sync::resolve_agent_id(&rt.host, &plugin_id).await;
+                    if let Some(delivery) = crate::agent_labels::auth_delivery_for(&plugin_id)
                         && delivery.kind == "desktop_key_store"
                     {
-                        let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
                         if crate::agent_sync::ensure_agent_api_key(
                             &rt.local_admin,
                             &store,
@@ -750,7 +737,26 @@ pub(super) async fn dispatch_ops_command(
                             };
                             notice = format!("{plugin_id} 配置已保存并写入（{detail}）");
                         }
+                        if delivery.agent_key_id != agent_id {
+                            let _ = crate::agent_sync::prune_stale_agent_api_keys(
+                                &rt.local_admin,
+                                &store,
+                                &delivery.agent_key_id,
+                            )
+                            .await;
+                        }
                     }
+                    if preview.keychain.iter().any(|c| c.value.is_some()) {
+                        notice = format!(
+                            "{plugin_id} 配置已保存并写入，API Key 已写入系统钥匙串（如工具仍提示认证，重启该工具即可）"
+                        );
+                    }
+                    let _ = crate::agent_sync::prune_stale_agent_api_keys(
+                        &rt.local_admin,
+                        &store,
+                        &agent_id,
+                    )
+                    .await;
                     let _ = tx.send(Update::AgentSynced {
                         plugin_id: plugin_id.clone(),
                         snapshot: snap_id,
@@ -868,6 +874,7 @@ pub(super) async fn dispatch_ops_command(
                 }
             };
             if saved_ok {
+                rt.idle_ota_guard.reset();
                 rt.auto_update_plugins
                     .store(next_auto_plugins, Ordering::Release);
                 let _ = tx.send(Update::Notice("更新偏好已保存".into()));
@@ -884,6 +891,7 @@ pub(super) async fn dispatch_ops_command(
             }
         }
         Command::OtaCheck => {
+            rt.idle_ota_guard.reset();
             if let Some(u) = &mut rt.updater {
                 match u.begin_background_check() {
                     Ok(Some((bg_client, bg_cfg, bg_cache))) => {
@@ -919,6 +927,7 @@ pub(super) async fn dispatch_ops_command(
             }
         }
         Command::OtaDownload(offer) => {
+            rt.idle_ota_guard.reset();
             if let Some(u) = &mut rt.updater {
                 if matches!(u.state(), UpdateState::Downloading { .. }) {
                     rt.pending_manual_download = true;
@@ -958,6 +967,11 @@ pub(super) async fn dispatch_ops_command(
             }
         }
         Command::OtaRestartAndApply => {
+            rt.idle_ota_guard.reset();
+            let Some(apply_lock) = crate::updater::OtaApplyLock::try_acquire() else {
+                let _ = tx.send(Update::Notice("正在重启并完成更新，请稍候…".into()));
+                return CommandFlow::Continue;
+            };
             if let Some(u) = &mut rt.updater {
                 if !u.is_ready() {
                     let _ = tx.send(Update::Error("尚未下载就绪，无法重启更新".into()));
@@ -966,6 +980,7 @@ pub(super) async fn dispatch_ops_command(
                 match u.restart_to_apply(rt.ctl.take()).await {
                     Ok(armed) => {
                         armed.keep_until_exit();
+                        apply_lock.keep_until_exit();
                         rt.restarting_for_update = true;
                         let _ = tx.send(Update::QuitApp);
                         return CommandFlow::Break;

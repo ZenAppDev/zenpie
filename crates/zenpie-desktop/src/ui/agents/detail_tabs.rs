@@ -169,7 +169,6 @@ fn render_capability_matrix_tab(
 
     ui.column()
         .w_fill()
-        .h_fill()
         .min_w(0.0)
         .p(16.0)
         .gap(12.0)
@@ -430,7 +429,6 @@ pub(super) fn render_rules_tab(
 
     ui.column()
         .w_fill()
-        .h_fill()
         .min_w(0.0)
         .p(16.0)
         .gap(12.0)
@@ -521,7 +519,6 @@ pub(super) fn render_history_tab(
 
     ui.column()
         .w_fill()
-        .h_fill()
         .min_w(0.0)
         .p(16.0)
         .gap(12.0)

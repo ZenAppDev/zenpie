@@ -1,5 +1,6 @@
 //! 网关共享状态：配置、插件生命周期、KeyPool、事件。
 
+pub(crate) mod activity;
 mod plugins;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -331,6 +332,8 @@ pub struct Shared {
     pub(crate) peers: Arc<super::federation::PeerManager>,
     /// 瞬态在途请求阶段注册表（纯内存，实时广播 `request.phase` SSE；宿主零历史环形缓冲）。
     pub(crate) inflight: Arc<super::trace::InFlightRegistry>,
+    /// 网关业务活跃度追踪器（推理/MCP/媒体流/管理写操作计数与单调空闲计时）。
+    pub(crate) activity: Arc<activity::GatewayActivity>,
     /// 中间件洋葱拦截链与异步只读观察者执行管线（10-middleware-and-observer.md）。
     pub(crate) pipeline: super::pipeline::PipelineManager,
     /// 独占 `protocol` 协议转换槽位协调器与动态协议端点路由表（12-protocol-translation.md）。
@@ -541,6 +544,7 @@ impl Shared {
         };
         let staged = zenpie_host::discovery::load_valid_staged(&dirs.state, &host_policy);
         let (events, _) = broadcast::channel(256);
+        let started = Instant::now();
         let shared = Arc::new(Self {
             mcp_preview_cache: Mutex::new(VecDeque::new()),
             mcp_oauth_flows: Mutex::new(super::mcp_servers::PendingMcpOAuthFlows::default()),
@@ -564,6 +568,7 @@ impl Shared {
             keypools,
             peers: Arc::new(super::federation::PeerManager::default()),
             inflight: Arc::new(super::trace::InFlightRegistry::default()),
+            activity: Arc::new(activity::GatewayActivity::new(started)),
             pipeline: super::pipeline::PipelineManager::default(),
             protocol: super::protocol::ProtocolManager::default(),
             quota_cache: super::admin::ProviderQuotaCache::default(),
@@ -571,7 +576,7 @@ impl Shared {
             plugins: Mutex::new(BTreeMap::new()),
             guard,
             host_policy,
-            started: Instant::now(),
+            started,
             shutdown: watch::channel(false).0,
             logs,
             safe_mode,

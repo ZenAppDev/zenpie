@@ -31,7 +31,7 @@ use tokio::time::Instant;
 use wasmi::{CompilationMode, Config, CustomFuelCosts, Engine, Linker, Module};
 use zenpie_abi::core;
 
-pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY, live_body_handles};
+pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY, TryNextChunk, live_body_handles};
 pub use instance::{CallError, CallOptions};
 pub use net::ReqwestTransport;
 pub use services::{

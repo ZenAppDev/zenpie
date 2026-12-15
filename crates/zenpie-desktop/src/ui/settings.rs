@@ -2,8 +2,7 @@
 //! - `gateway`: local service status, listen addresses, quick-start code snippets, middleware pipeline.
 //! - `keys_zones` & `sheets_keys`: AI call keys, admin keys, and network range rules.
 //! - `network`: multi-proxy gateway table, scope routing, live connectivity test, and confirmed save.
-//! - `general_storage`: autostart, tray behavior, default web search mode, Windows shortcuts,
-//!   and local service control.
+//! - `general_storage`: autostart, tray behavior, Windows shortcuts, and local service control.
 //! - `about` & `about_notes`: version info, software updates & release notes preview, bundled
 //!   current-version changelog, project links, and contributors.
 //! - `sync_card`, `remote_peers`, & `sheets_sync`: multi-device Git config sync, offline
@@ -11,6 +10,8 @@
 
 mod about;
 mod about_notes;
+#[cfg(test)]
+mod about_tests;
 mod gateway;
 mod gateway_pipeline;
 mod gateway_quickstart;
@@ -30,7 +31,6 @@ mod tests;
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::WebSearchMode;
 
 pub(super) use crate::federation::{normalize_http_url, zone_label as network_zone_text};
 pub(in crate::ui) use gateway::GatewayTab;
@@ -57,37 +57,6 @@ pub(super) fn truncating_mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl std:
         .children(|ui| {
             mono_text(ui, p.text_secondary, text).selectable();
         });
-}
-
-pub(super) fn web_search_mode_to_index(mode: WebSearchMode) -> usize {
-    match mode {
-        WebSearchMode::Auto => 0,
-        WebSearchMode::NativeOnly => 1,
-        WebSearchMode::Emulate => 2,
-        WebSearchMode::Off => 3,
-        _ => 0,
-    }
-}
-
-pub(super) fn web_search_index_to_mode(idx: usize) -> WebSearchMode {
-    match idx {
-        1 => WebSearchMode::NativeOnly,
-        2 => WebSearchMode::Emulate,
-        3 => WebSearchMode::Off,
-        _ => WebSearchMode::Auto,
-    }
-}
-
-pub(super) fn web_search_mode_description(mode: WebSearchMode) -> &'static str {
-    match mode {
-        WebSearchMode::Auto => {
-            "优先使用模型自带的联网搜索；当前模型不支持时，自动改用 MCPs 搜索工具完成搜索（默认）"
-        }
-        WebSearchMode::NativeOnly => "仅使用目标模型自带的联网搜索能力，不调用外部搜索工具",
-        WebSearchMode::Emulate => "统一使用 MCPs 搜索工具配置的搜索引擎执行联网搜索",
-        WebSearchMode::Off => "关闭联网搜索处理，忽略客户端发来的联网搜索请求",
-        _ => "优先使用模型自带的联网搜索；不支持时自动改用 MCPs 搜索工具完成搜索",
-    }
 }
 
 pub(super) fn friendly_proxy_source(source: &str) -> String {
@@ -174,7 +143,7 @@ impl ShellView {
         let (title, subtitle) = match section {
             SettingsSection::General => (
                 "常规与托盘",
-                "设置开机启动、窗口关闭行为、联网搜索方式与本机快捷方式",
+                "设置开机启动、窗口关闭行为、本机快捷方式与本地服务控制",
             ),
             SettingsSection::Sync => (
                 "多设备同步",
@@ -195,7 +164,6 @@ impl ShellView {
             scroll_column(ui).gap(16.0).children(|ui| {
                 if section == SettingsSection::General {
                     self.settings_startup_tray_card(ui);
-                    self.settings_websearch_mode_card(ui);
                     #[cfg(target_os = "windows")]
                     self.settings_windows_install_card(ui);
                     self.settings_local_service_card(ui);

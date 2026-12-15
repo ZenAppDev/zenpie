@@ -49,6 +49,8 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     mcp_enabled: s.mcp_enabled(),
                     skills_enabled: false,
                     web_search_mode: super::admin::api_web_search_mode(cfg.web_search_mode),
+                    active_requests: s.active_requests(),
+                    idle_secs: s.idle_secs(),
                 })
                 .unwrap_or(Value::Null);
                 if let Some(obj) = val.as_object_mut() {

@@ -27,6 +27,8 @@ const COPIED_BADGE_DURATION: Duration = Duration::from_millis(1500);
 std::thread_local! {
     pub(super) static LAST_ROUTE_COPY_BUTTONS: std::cell::RefCell<Vec<(String, cpui::Rect)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    pub(super) static LAST_CUSTOM_ROUTE_ROWS: std::cell::RefCell<Vec<(String, cpui::Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn route_copy_icon_button(
@@ -110,7 +112,10 @@ impl RouteEditorState {
         let mut clear_default = false;
         let mut copied_route: Option<String> = None;
         #[cfg(test)]
-        LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().clear());
+        {
+            LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().clear());
+            LAST_CUSTOM_ROUTE_ROWS.with(|slot| slot.borrow_mut().clear());
+        }
 
         let now = Instant::now();
         if let Some((_, until)) = &self.copied_route {
@@ -256,10 +261,11 @@ impl RouteEditorState {
                                     .when(is_sel, |d| d.bg(c(p.primary_container)))
                                     .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
                                     .children_with_response(|ui| {
+                                        // Never call `.overflow_hidden()` on an auto-height column in CPUI,
+                                        // or CPUI collapses its layout-axis height to 0px; clip each row instead.
                                         ui.column()
                                             .w_fill()
                                             .min_w(0.0)
-                                            .overflow_hidden()
                                             .gap(3.0)
                                             .children(|ui| {
                                                 ui.row()
@@ -289,8 +295,19 @@ impl RouteEditorState {
                                                             info_pill(ui, p, "默认");
                                                         }
                                                     });
-                                                label(ui, type_scale::CAPTION, sub_fg, &sub_line)
-                                                    .truncate();
+                                                ui.row()
+                                                    .w_fill()
+                                                    .min_w(0.0)
+                                                    .overflow_hidden()
+                                                    .children(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            sub_fg,
+                                                            &sub_line,
+                                                        )
+                                                        .truncate();
+                                                    });
                                             });
                                         if route_copy_icon_button(
                                             ui,
@@ -302,6 +319,10 @@ impl RouteEditorState {
                                             copy_clicked = true;
                                         }
                                     });
+                                #[cfg(test)]
+                                LAST_CUSTOM_ROUTE_ROWS.with(|slot| {
+                                    slot.borrow_mut().push((route.name.clone(), resp.rect()));
+                                });
                                 pointer_on_hover(ui, &resp);
                                 if copy_clicked {
                                     copied_route = Some(route.name.clone());

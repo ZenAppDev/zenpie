@@ -681,8 +681,12 @@ fn notify_wake_slot(slot: &SessionWakeSlot) {
     }
 }
 
-pub(crate) fn connect_with_waker(
+/// 共享给后台会话的界面忙碌标志（存在打开的弹窗/抽屉或未保存编辑时阻止空闲自动重启）。
+pub(crate) type UiBusyFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+pub(crate) fn connect_with_waker_and_ui_busy(
     wake_slot: SessionWakeSlot,
+    ui_busy: UiBusyFlag,
 ) -> (UnboundedSender<Command>, UnboundedReceiver<Update>) {
     let (commands, requests) = unbounded_channel();
     let (raw_events, mut raw_rx) = unbounded_channel();
@@ -715,7 +719,7 @@ pub(crate) fn connect_with_waker(
                                 }
                             }
                         });
-                        let res = Box::pin(worker::run(requests, &raw_events)).await;
+                        let res = Box::pin(worker::run(requests, &raw_events, ui_busy)).await;
                         drop(raw_events);
                         let _ = forwarder.await;
                         res

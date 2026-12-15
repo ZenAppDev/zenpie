@@ -218,7 +218,10 @@ impl ShellView {
 
     /// 连接本地服务，通过纯事件驱动 SSE + `cpui::Waker` 订阅能力分配、插件管理、远程工作区与实时监控。
     pub fn connect_local(&mut self) {
-        let (tx, updates) = session::connect_with_waker(Arc::clone(&self.wake_slot));
+        let (tx, updates) = session::connect_with_waker_and_ui_busy(
+            Arc::clone(&self.wake_slot),
+            Arc::clone(&self.ui_busy),
+        );
         self.updates_rx = Some(updates);
         self.capabilities.clear();
         self.live = Some(LiveMatrix {

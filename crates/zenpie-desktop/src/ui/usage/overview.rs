@@ -123,12 +123,34 @@ fn kpi_metric_text<'u, 'a>(
     label(ui, KPI_METRIC_SCALE, color, text).tabular_nums(true)
 }
 
+/// Atomic, non-wrapping sub-line metric chunk rendered inside a KPI card footer.
+struct KpiNotePart {
+    text: String,
+    color: Option<u32>,
+}
+
+impl KpiNotePart {
+    fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            color: None,
+        }
+    }
+
+    fn colored(text: impl Into<String>, color: u32) -> Self {
+        Self {
+            text: text.into(),
+            color: Some(color),
+        }
+    }
+}
+
 fn render_kpi_card(
     ui: &mut Ui<'_>,
     p: &Palette,
     idx: usize,
     title: &str,
-    note: &str,
+    note_parts: &[KpiNotePart],
     status: Status,
     metric: impl FnOnce(&mut Ui<'_>),
 ) {
@@ -157,14 +179,42 @@ fn render_kpi_card(
                     .w_fill()
                     .min_w(0.0)
                     .min_h(18.0)
-                    .items_center()
+                    .items_start()
                     .gap(6.0)
                     .children(|ui| {
-                        dot(ui, p, status);
-                        label(ui, type_scale::CAPTION, p.text_secondary, note)
-                            .tabular_nums(true)
+                        // Keep the status dot optically centered on line 1 even when note chunks
+                        // wrap cleanly to a second row on narrow 4-column viewports.
+                        ui.row()
+                            .h(type_scale::CAPTION.2)
+                            .items_center()
+                            .children(|ui| {
+                                dot(ui, p, status);
+                            });
+                        ui.flow()
                             .w_fill()
-                            .line_clamp(2);
+                            .min_w(0.0)
+                            .items_center()
+                            .gap_x(10.0)
+                            .gap_y(2.0)
+                            .children(|ui| {
+                                for (part_idx, part) in note_parts.iter().enumerate() {
+                                    let (_, part_resp) =
+                                        ui.row().items_center().children_with_response(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                part.color.unwrap_or(p.text_secondary),
+                                                &part.text,
+                                            )
+                                            .tabular_nums(true)
+                                            .truncate();
+                                        });
+                                    record_test_bound(
+                                        format!("kpi-note-{idx}-{part_idx}"),
+                                        part_resp.rect(),
+                                    );
+                                }
+                            });
                     });
             })
     });
@@ -212,20 +262,20 @@ impl ShellView {
 
         // ------------------------------------------------------------ 4-card KPI strip values
         let req_val = format!("{}", tel.today_requests);
-        let mut req_parts = Vec::new();
+        let mut req_note_parts = vec![KpiNotePart::new(format!("对话 {}", tel.inference_requests))];
         if tel.tool_call_inference_requests > 0 {
-            req_parts.push(format!(
-                "对话 {}（含 {} 次工具调用）",
-                tel.inference_requests, tel.tool_call_inference_requests
-            ));
-        } else {
-            req_parts.push(format!("对话 {}", tel.inference_requests));
+            req_note_parts.push(KpiNotePart::new(format!(
+                "含工具 {}",
+                tel.tool_call_inference_requests
+            )));
         }
-        req_parts.push(format!("MCPs {}", tel.mcp_requests));
+        req_note_parts.push(KpiNotePart::new(format!("MCPs {}", tel.mcp_requests)));
         if tel.error_requests > 0 {
-            req_parts.push(format!("异常 {}", tel.error_requests));
+            req_note_parts.push(KpiNotePart::colored(
+                format!("异常 {}", tel.error_requests),
+                p.error,
+            ));
         }
-        let req_note = req_parts.join(" · ");
         let req_st = if tel.error_requests > 0 {
             Status::Error
         } else if tel.today_requests > 0 {
@@ -242,16 +292,21 @@ impl ShellView {
         } else {
             ("0".to_string(), "0".to_string())
         };
-        let token_note = if tel.reasoning_tokens > 0 {
-            format!(
-                "累计 {} · 含 {} 思考",
-                format_token_count(tel.total_tokens()),
-                format_token_count(tel.reasoning_tokens)
-            )
+        let token_note_parts = if tel.reasoning_tokens > 0 {
+            vec![
+                KpiNotePart::new(format!("累计 {}", format_token_count(tel.total_tokens()))),
+                KpiNotePart::new(format!(
+                    "含思考 {}",
+                    format_token_count(tel.reasoning_tokens)
+                )),
+            ]
         } else if tel.has_token_data {
-            format!("累计 {} Token", format_token_count(tel.total_tokens()))
+            vec![KpiNotePart::new(format!(
+                "累计 {} Token",
+                format_token_count(tel.total_tokens())
+            ))]
         } else {
-            "等待模型调用上报用量".into()
+            vec![KpiNotePart::new("等待模型调用上报用量")]
         };
 
         let (cache_val, cache_fg, cache_st) = match tel.cache_hit_rate_pct {
@@ -260,29 +315,38 @@ impl ShellView {
             Some(rate) => (format!("{rate:.1}%"), p.text_primary, Status::Idle),
             None => ("—".into(), p.text_primary, Status::Idle),
         };
-        let cache_note = if tel.has_cache_data {
-            format!(
-                "读取 {} · 写入 {}",
-                format_token_count(tel.cache_read_tokens),
-                format_token_count(tel.cache_write_tokens)
-            )
+        let cache_note_parts = if tel.has_cache_data {
+            vec![
+                KpiNotePart::new(format!(
+                    "读取 {}",
+                    format_token_count(tel.cache_read_tokens)
+                )),
+                KpiNotePart::new(format!(
+                    "写入 {}",
+                    format_token_count(tel.cache_write_tokens)
+                )),
+            ]
         } else if tel.has_token_data {
-            "暂无供应商上报缓存统计".into()
+            vec![KpiNotePart::new("暂无供应商上报缓存统计")]
         } else {
-            "支持提示词缓存命中统计".into()
+            vec![KpiNotePart::new("支持提示词缓存命中统计")]
         };
 
         let latency_val = tel
             .avg_latency_ms
             .map(format_duration_ms)
             .unwrap_or_else(|| "—".into());
-        let latency_note = match (tel.avg_ttft_ms, tel.output_tokens_per_sec) {
-            (Some(ttft), Some(tps)) => {
-                format!("首字 {} · {:.1} tok/s", format_duration_ms(ttft), tps)
-            }
-            (Some(ttft), None) => format!("首字延迟 {}", format_duration_ms(ttft)),
-            (None, Some(tps)) => format!("平均生成 {tps:.1} tok/s"),
-            (None, None) => "等待响应耗时统计".into(),
+        let latency_note_parts = match (tel.avg_ttft_ms, tel.output_tokens_per_sec) {
+            (Some(ttft), Some(tps)) => vec![
+                KpiNotePart::new(format!("首字 {}", format_duration_ms(ttft))),
+                KpiNotePart::new(format!("{tps:.1} tok/s")),
+            ],
+            (Some(ttft), None) => vec![KpiNotePart::new(format!(
+                "首字延迟 {}",
+                format_duration_ms(ttft)
+            ))],
+            (None, Some(tps)) => vec![KpiNotePart::new(format!("平均生成 {tps:.1} tok/s"))],
+            (None, None) => vec![KpiNotePart::new("等待响应耗时统计")],
         };
         let latency_st = match tel.avg_ttft_ms {
             Some(ms) if ms >= 5_000 => Status::Warn,
@@ -364,7 +428,7 @@ impl ShellView {
                         .gap(12.0)
                         .items_stretch()
                         .children(|ui| {
-                            render_kpi_card(ui, &p, 0, "今日请求", &req_note, req_st, |ui| {
+                            render_kpi_card(ui, &p, 0, "今日请求", &req_note_parts, req_st, |ui| {
                                 kpi_metric_text(ui, p.text_primary, &req_val);
                             });
                             render_kpi_card(
@@ -372,7 +436,7 @@ impl ShellView {
                                 &p,
                                 1,
                                 "输入 / 输出 Token",
-                                &token_note,
+                                &token_note_parts,
                                 token_st,
                                 |ui| {
                                     let (_, in_resp) = ui
@@ -406,15 +470,23 @@ impl ShellView {
                                     record_test_bound("kpi-token-output", out_resp.rect());
                                 },
                             );
-                            render_kpi_card(ui, &p, 2, "缓存命中", &cache_note, cache_st, |ui| {
-                                kpi_metric_text(ui, cache_fg, &cache_val);
-                            });
+                            render_kpi_card(
+                                ui,
+                                &p,
+                                2,
+                                "缓存命中",
+                                &cache_note_parts,
+                                cache_st,
+                                |ui| {
+                                    kpi_metric_text(ui, cache_fg, &cache_val);
+                                },
+                            );
                             render_kpi_card(
                                 ui,
                                 &p,
                                 3,
                                 "平均耗时",
-                                &latency_note,
+                                &latency_note_parts,
                                 latency_st,
                                 |ui| {
                                     kpi_metric_text(ui, p.text_primary, &latency_val);

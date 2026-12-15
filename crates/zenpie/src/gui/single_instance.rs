@@ -65,6 +65,18 @@ impl Drop for DesktopSingleInstance {
     }
 }
 
+/// Return `true` when the IPC payload is a lightweight non-activating liveness ping (`{"cmd":"ping"}`).
+pub(super) fn is_ipc_ping(req: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(req)
+        .ok()
+        .and_then(|val| {
+            val.get("cmd")
+                .and_then(serde_json::Value::as_str)
+                .map(|c| c == "ping")
+        })
+        .unwrap_or(false)
+}
+
 /// Parse single-instance IPC payload (`{"cmd":"focus"|"show"|"hide"|"toggle"}`), defaulting to `Focus`.
 pub(super) fn parse_ipc_window_command(req: &[u8]) -> WindowCommand {
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(req) else {
@@ -122,6 +134,9 @@ pub(super) fn acquire_desktop_instance(
                         let _ = server
                             .serve(
                                 |req| async move {
+                                    if is_ipc_ping(&req) {
+                                        return br#"{"ok":"pong"}"#.to_vec();
+                                    }
                                     let cmd = parse_ipc_window_command(&req);
                                     let _ = win_install::dispatch_window_command(cmd);
                                     match cmd {

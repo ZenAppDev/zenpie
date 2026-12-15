@@ -25,7 +25,7 @@ use super::inspect::{
     collect_private_skill_prune_files, default_os_config_dir, inspect_agent_private_state,
     inspect_agent_private_state_in_dirs,
 };
-use super::keys::{AgentKeyStore, ensure_agent_api_key};
+use super::keys::{AgentKeyStore, ensure_agent_api_key, peek_valid_agent_api_key};
 use super::models::{
     apply_agent_default_model, build_agent_model_details,
     merge_live_or_fallback_models_with_plugins, reconcile_effort_for_model,
@@ -268,7 +268,7 @@ pub fn build_agent_unsync_input(scope: &str, skill_names: &[String]) -> Value {
     Value::Object(root)
 }
 
-async fn resolve_agent_id(host: &LocalHost, plugin_id: &str) -> String {
+pub(crate) async fn resolve_agent_id(host: &LocalHost, plugin_id: &str) -> String {
     if let Ok(list) = host.call_agent(plugin_id, "list-agents", json!({})).await
         && let Some(id) = list
             .as_array()
@@ -378,6 +378,59 @@ pub struct AgentSyncPlanSpec<'a> {
 
 /// Execute `agent.plan-sync` orchestration from a structured [`AgentSyncPlanSpec`].
 pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview, String> {
+    plan_agent_sync_inner(spec, true).await
+}
+
+/// Read-only background probe checking whether `plugin_id` currently has pending sync changes.
+///
+/// Unlike [`plan_agent_sync_for`], this never mints a new gateway API key: if models/MCP sync is
+/// enabled and no valid cached key exists yet, it immediately reports `Ok(true)` (pending changes)
+/// without side effects.
+pub async fn probe_agent_sync_has_changes(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+) -> Result<bool, String> {
+    if policy.mode == AgentOwnershipMode::Private {
+        return plan_agent_unsync(host, plugin_id, None, None)
+            .await
+            .map(|preview| !preview.is_empty());
+    }
+    let store = AgentKeyStore::in_data_dir(data_dir);
+    let agent_id = resolve_agent_id(host, plugin_id).await;
+    if (policy.sync_models || policy.sync_mcp)
+        && peek_valid_agent_api_key(admin, &store, &agent_id)
+            .await?
+            .is_none()
+    {
+        return Ok(true);
+    }
+    plan_agent_sync_inner(
+        AgentSyncPlanSpec {
+            admin,
+            host,
+            config_dir,
+            store: &store,
+            inference_url,
+            plugin_id,
+            policy,
+            user_home: None,
+            os_config_dir: None,
+        },
+        false,
+    )
+    .await
+    .map(|preview| !preview.is_empty())
+}
+
+async fn plan_agent_sync_inner(
+    spec: AgentSyncPlanSpec<'_>,
+    allow_issue_key: bool,
+) -> Result<Preview, String> {
     let AgentSyncPlanSpec {
         admin,
         host,
@@ -398,7 +451,11 @@ pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview,
 
     let agent_id = resolve_agent_id(host, plugin_id).await;
     let api_key = if policy.sync_models || policy.sync_mcp {
-        Some(ensure_agent_api_key(admin, store, &agent_id).await?)
+        if allow_issue_key {
+            Some(ensure_agent_api_key(admin, store, &agent_id).await?)
+        } else {
+            peek_valid_agent_api_key(admin, store, &agent_id).await?
+        }
     } else {
         None
     };

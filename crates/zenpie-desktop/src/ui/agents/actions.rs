@@ -7,7 +7,7 @@ use super::{AgentUiAction, canonical_agent_id, format_context_tokens, with_agent
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::plugins::PluginHost;
 use crate::session::{Command, LiveAgentRow};
-use crate::shell::{PluginCategory, PluginSection};
+use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::ui::ShellView;
 use crate::ui::models::route_catalog::normalize_policy_dto;
 use crate::ui::state::{LiveMatrix, row_key};
@@ -22,6 +22,12 @@ impl ShellView {
                     let _ = live.tx.send(Command::RedetectAgents);
                     live.message = Some("正在重新检测本机 AI 工具…".into());
                 }
+            }
+            AgentUiAction::GotoDefaults => {
+                self.goto(PageId::AgentDefaults);
+            }
+            AgentUiAction::GotoTools => {
+                self.goto(PageId::Agents);
             }
             AgentUiAction::OpenPluginsMarketplace => {
                 self.open_plugins(PluginSection::Marketplace, PluginCategory::Agent);
@@ -92,15 +98,8 @@ impl ShellView {
                 display_name,
                 current_model_policy,
                 cap,
-                synced,
             } => {
-                self.save_agent_context_cap(
-                    &plugin_id,
-                    &display_name,
-                    &current_model_policy,
-                    cap,
-                    synced,
-                );
+                self.save_agent_context_cap(&plugin_id, &display_name, &current_model_policy, cap);
             }
             AgentUiAction::SaveGlobalContextCap {
                 current_model_policy,

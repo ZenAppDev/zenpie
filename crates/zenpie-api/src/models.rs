@@ -583,7 +583,7 @@ pub struct InferenceModelItem {
 /// 全局与按 Agent 模型策略 DTO（`GET/PUT /api/v1/models/policy`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ModelPolicyDto {
-    /// 全局最大上下文窗口上限（token，如 `524288`）；`None` 表示不限。
+    /// 全局最大上下文窗口上限（token，如 `512000`）；`None` 表示不限。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global_max_context_tokens: Option<u64>,
     /// 按 Agent 覆盖的最大上下文窗口上限（`agent_id -> tokens`）。

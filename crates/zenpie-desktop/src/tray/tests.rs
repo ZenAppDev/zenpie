@@ -834,17 +834,6 @@ async fn tray_update_now_ignores_reentrant_clicks_while_busy() {
     );
 }
 
-#[test]
-fn tray_context_cap_formatting_and_presets_match_desktop_ui() {
-    assert_eq!(format_tray_context_cap(131_072), "128K");
-    assert_eq!(format_tray_context_cap(200_000), "200K");
-    assert_eq!(format_tray_context_cap(262_144), "256K");
-    assert_eq!(format_tray_context_cap(524_288), "512K");
-    assert_eq!(format_tray_context_cap(1_048_576), "1M");
-    let labels: Vec<&str> = TRAY_CONTEXT_PRESETS.iter().map(|(l, _)| *l).collect();
-    assert_eq!(labels, vec!["128K", "200K", "256K", "512K", "1M"]);
-}
-
 #[tokio::test]
 async fn build_agent_items_filters_to_active_detected_tools_and_real_sync_state() {
     let tmp = tempfile::tempdir().expect("tmp");

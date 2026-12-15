@@ -3,7 +3,7 @@
 use cpui::Ui;
 use zenpie_api::ModelPolicyDto;
 
-use super::{canonical_agent_id, format_context_tokens, with_agents_ui};
+use super::{canonical_agent_id, format_context_tokens};
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
@@ -21,8 +21,8 @@ pub(super) fn inline_choice_pill(
     let hover = state_layer_hover(p, selected);
     let (_, resp) = ui
         .row()
-        .min_h(32.0)
-        .px(14.0)
+        .min_h(30.0)
+        .px(11.0)
         .py(4.0)
         .rounded_full()
         .bg(c(if selected {
@@ -67,7 +67,6 @@ impl ShellView {
         display_name: &str,
         current_model_policy: &ModelPolicyDto,
         cap: Option<u64>,
-        synced: bool,
     ) {
         let agent_id = canonical_agent_id(plugin_id);
         let mut next_mp = current_model_policy.clone();
@@ -91,9 +90,6 @@ impl ShellView {
             live.message = Some(msg.clone());
             self.push_toast(msg, false);
         }
-        with_agents_ui(|s| {
-            s.context_resync_hint_agent = synced.then(|| plugin_id.to_string());
-        });
     }
 
     pub(super) fn apply_agent_policy(&mut self, plugin_id: &str, policy: AgentSyncPolicy) {

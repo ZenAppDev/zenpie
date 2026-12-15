@@ -1,6 +1,7 @@
 //! 桌面端后台软件更新（OTA）异步检查与静默预下载事件处理。
 
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
@@ -8,7 +9,13 @@ use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 use super::WorkspaceRuntime;
 use crate::session::Update;
 use crate::session::views::{manual_ota_check_feedback, ota_snapshot};
-use crate::updater::DesktopUpdater;
+use crate::updater::{
+    DEFAULT_IDLE_AUTO_UPDATE_SECS, DesktopUpdater, IdleAutoUpdateCheck, OtaApplyLock,
+    is_ota_apply_in_progress, should_auto_apply_when_idle,
+};
+
+/// 存在待应用更新时，轮询本地网关空闲状态的周期（无待更新或关闭自动更新时完全休眠、零唤醒）。
+pub(super) const IDLE_AUTO_UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(in crate::session) enum OtaBgEvent {
     Checked {
@@ -67,8 +74,12 @@ pub(super) fn handle_ota_bg_event(
             }
             let _ = u.apply_check_result(result);
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            let auto_download_offer = if u.prefs().auto_download
+            let auto_download_offer = if u.prefs().should_auto_download()
                 && let UpdateState::Available(offer) = u.state().clone()
+                && (manual
+                    || rt
+                        .idle_ota_guard
+                        .can_attempt(&offer.version, Instant::now()))
             {
                 Some(offer)
             } else {
@@ -81,30 +92,7 @@ pub(super) fn handle_ota_bg_event(
                 let _ = tx.send(feedback);
             }
             if let Some(offer) = auto_download_offer {
-                let version = offer.version.clone();
-                match u.begin_background_download(version.clone()) {
-                    Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
-                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                        let bg_ota_tx = rt.ota_bg_tx.clone();
-                        tokio::spawn(async move {
-                            let result = zenpie_x::ota::download_and_stage(
-                                &dl_client, &dl_cfg, &offer, &dl_data, &dl_target,
-                            )
-                            .await;
-                            let _ = bg_ota_tx.send(OtaBgEvent::Staged {
-                                manual,
-                                version,
-                                result,
-                            });
-                        });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                        if manual {
-                            let _ = tx.send(Update::Error(format!("启动自动下载失败：{e}")));
-                        }
-                    }
-                }
+                start_background_stage(rt, offer, manual, tx);
             }
         }
         OtaBgEvent::Staged {
@@ -124,6 +112,10 @@ pub(super) fn handle_ota_bg_event(
                     }
                 }
                 Err(e) => {
+                    if !is_manual {
+                        rt.idle_ota_guard
+                            .record_failure(&version, &e, Instant::now());
+                    }
                     let _ = tx.send(Update::Ota(ota_snapshot(u)));
                     if is_manual {
                         let _ = tx.send(Update::Error(format!("准备更新包 v{version} 失败：{e}")));
@@ -137,6 +129,10 @@ pub(super) fn handle_ota_bg_event(
             result: Err(e),
         } => {
             let is_manual = manual || std::mem::take(&mut rt.pending_manual_download);
+            if !is_manual {
+                rt.idle_ota_guard
+                    .record_failure(&version, &e, Instant::now());
+            }
             u.apply_stage_error(&e);
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
             if is_manual {
@@ -145,5 +141,169 @@ pub(super) fn handle_ota_bg_event(
                 )));
             }
         }
+    }
+}
+
+fn start_background_stage(
+    rt: &mut WorkspaceRuntime,
+    offer: ReleaseOffer,
+    manual: bool,
+    tx: &UnboundedSender<Update>,
+) {
+    let Some(u) = &mut rt.updater else {
+        return;
+    };
+    let version = offer.version.clone();
+    match u.begin_background_download(version.clone()) {
+        Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
+            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+            let bg_ota_tx = rt.ota_bg_tx.clone();
+            tokio::spawn(async move {
+                let result = zenpie_x::ota::download_and_stage(
+                    &dl_client, &dl_cfg, &offer, &dl_data, &dl_target,
+                )
+                .await;
+                let _ = bg_ota_tx.send(OtaBgEvent::Staged {
+                    manual,
+                    version,
+                    result,
+                });
+            });
+        }
+        Err(e) => {
+            if !manual {
+                rt.idle_ota_guard
+                    .record_failure(&version, &e, Instant::now());
+            }
+            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+            if manual {
+                let _ = tx.send(Update::Error(format!("启动自动下载失败：{e}")));
+            }
+        }
+    }
+}
+
+/// 仅在开启空闲自动更新且存在待下载或待重启更新包时唤醒 15s 空闲检测定时器（零空闲唤醒开销）。
+pub(super) fn should_poll_idle_auto_update(rt: &WorkspaceRuntime) -> bool {
+    if DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
+        return false;
+    }
+    let Some(u) = rt.updater.as_ref() else {
+        return false;
+    };
+    let prefs = u.prefs();
+    if !prefs.auto_check || !prefs.auto_apply_when_idle {
+        return false;
+    }
+    matches!(u.state(), UpdateState::Available(_) | UpdateState::Ready(_))
+}
+
+async fn query_local_gateway_idle(rt: &WorkspaceRuntime) -> Option<(u64, u64)> {
+    if rt.local_daemon_stopped {
+        return Some((0, DEFAULT_IDLE_AUTO_UPDATE_SECS));
+    }
+    let st = tokio::time::timeout(Duration::from_secs(3), rt.local_admin.status())
+        .await
+        .ok()?
+        .ok()?;
+    Some((st.active_requests, st.idle_secs))
+}
+
+/// 当本地网关连续空闲且桌面端无打开弹窗/近期操作时，自动下载或在就绪后静默触发重启更新。
+///
+/// 返回 `true` 表示已成功装弹并发送 [`Update::QuitApp`]，调用方应立刻跳出主循环。
+pub(super) async fn maybe_auto_apply_when_idle(
+    rt: &mut WorkspaceRuntime,
+    tx: &UnboundedSender<Update>,
+) -> bool {
+    if !should_poll_idle_auto_update(rt) {
+        return false;
+    }
+    let now = Instant::now();
+    let Some(u) = rt.updater.as_ref() else {
+        return false;
+    };
+    let prefs = u.prefs().clone();
+    match u.state().clone() {
+        UpdateState::Available(offer) => {
+            if !rt.idle_ota_guard.can_attempt(&offer.version, now) {
+                return false;
+            }
+            start_background_stage(rt, offer, false, tx);
+            false
+        }
+        UpdateState::Ready(prep) => {
+            if !rt.idle_ota_guard.can_attempt(&prep.version, now) {
+                return false;
+            }
+            let recent_ui_cmd =
+                rt.last_user_cmd_at.elapsed() < Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS);
+            let ui_busy = rt.ui_busy.load(Ordering::Acquire)
+                || recent_ui_cmd
+                || rt.manual_check_in_flight
+                || rt.plugin_batch_update_in_flight.load(Ordering::Acquire);
+            if ui_busy {
+                return false;
+            }
+            let Some((active, idle_secs)) = query_local_gateway_idle(rt).await else {
+                return false;
+            };
+            let check = IdleAutoUpdateCheck {
+                auto_disabled: DesktopUpdater::auto_disabled(),
+                auto_check: prefs.auto_check,
+                auto_apply_when_idle: prefs.auto_apply_when_idle,
+                apply_in_progress: is_ota_apply_in_progress(),
+                gateway_active_requests: active,
+                gateway_idle_secs: idle_secs,
+                grace_secs: DEFAULT_IDLE_AUTO_UPDATE_SECS,
+                ui_busy,
+            };
+            if !should_auto_apply_when_idle(check) {
+                return false;
+            }
+            let Some(apply_lock) = OtaApplyLock::try_acquire() else {
+                return false;
+            };
+            // 停机前二次复核网关状态，关闭检查与停机之间的 TOCTOU 窗口。
+            let Some((recheck_active, recheck_idle)) = query_local_gateway_idle(rt).await else {
+                return false;
+            };
+            if rt.ui_busy.load(Ordering::Acquire)
+                || recheck_active > 0
+                || recheck_idle < DEFAULT_IDLE_AUTO_UPDATE_SECS
+            {
+                return false;
+            }
+            let version = prep.version.clone();
+            let ctl = rt.ctl.take();
+            let apply_res = match rt.updater.as_mut() {
+                Some(u) => u.restart_to_apply_with_mode(ctl, false).await,
+                None => return false,
+            };
+            match apply_res {
+                Ok(armed) => {
+                    armed.keep_until_exit();
+                    apply_lock.keep_until_exit();
+                    rt.restarting_for_update = true;
+                    tracing::info!(
+                        version = %version,
+                        idle_secs = recheck_idle,
+                        "本地网关连续空闲，自动触发重启更新"
+                    );
+                    let _ = tx.send(Update::Notice(format!(
+                        "网关已空闲，正在自动重启并更新至 v{version}…"
+                    )));
+                    let _ = tx.send(Update::QuitApp);
+                    true
+                }
+                Err(err) => {
+                    rt.idle_ota_guard
+                        .record_failure(&version, &err, Instant::now());
+                    tracing::warn!(version = %version, "空闲自动重启更新失败，已进入退避：{err}");
+                    false
+                }
+            }
+        }
+        _ => false,
     }
 }

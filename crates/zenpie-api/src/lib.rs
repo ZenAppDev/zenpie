@@ -553,6 +553,12 @@ pub struct Status {
     /// 当前全局推理期联网搜索模式。
     #[serde(default)]
     pub web_search_mode: WebSearchMode,
+    /// 当前正在处理的推理、MCP、媒体流或管理写请求数（含流式响应体）。
+    #[serde(default)]
+    pub active_requests: u64,
+    /// 距离最近一次真实业务活动（推理、MCP、媒体流或配置写操作）的连续空闲秒数；有活跃请求时为 `0`。
+    #[serde(default)]
+    pub idle_secs: u64,
 }
 
 /// 插件在网关里的状态。

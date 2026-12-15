@@ -48,7 +48,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         .collect();
     assert_eq!(top, vec![PageId::Overview]);
 
-    // Work: Agents + collapsible Capabilities (Mcp, Skills, built-in GlobalRules)
+    // Work: collapsible Agents (Tools, Defaults) + collapsible Capabilities (Mcp, Skills, built-in GlobalRules)
     let work: Vec<_> = nav
         .section(NavSection::Work)
         .map(|i| i.page.clone())
@@ -57,10 +57,22 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         work,
         vec![
             PageId::Agents,
+            PageId::AgentDefaults,
             PageId::Mcp,
             PageId::Skills,
             PageId::GlobalRules,
         ]
+    );
+    let agents_group = nav
+        .group(NavGroupId::Agents)
+        .expect("agents 2-level group present");
+    assert_eq!(
+        agents_group
+            .children
+            .iter()
+            .map(|c| c.page.clone())
+            .collect::<Vec<_>>(),
+        vec![PageId::Agents, PageId::AgentDefaults]
     );
     let cap_group = nav
         .group(NavGroupId::Capabilities)
@@ -462,6 +474,7 @@ fn e2e_desktop_001_page_keys_are_stable() {
         [
             "overview",
             "agents",
+            "agents:defaults",
             "mcp",
             "skills",
             "rules",

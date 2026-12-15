@@ -266,6 +266,21 @@ impl TelemetrySpec {
                 push_pointer_signal_key(&mut keys, p);
             }
         }
+        // Ensure explicit SSE terminal event markers never get bypassed by the post-TTFT
+        // fast-path skip even when a custom spec omits `"type"` from its signal keys.
+        if !keys.iter().any(|k| k == "\"type\"") {
+            for marker in [
+                "\"message_stop\"",
+                "\"response.completed\"",
+                "\"response.incomplete\"",
+                "\"response.done\"",
+                "\"response.failed\"",
+            ] {
+                if !keys.iter().any(|k| k == marker) {
+                    keys.push(marker.to_string());
+                }
+            }
+        }
         for r in &self.error_message_rules {
             for p in &r.paths {
                 push_pointer_signal_key(&mut keys, p);
@@ -396,6 +411,15 @@ pub(crate) fn parse_telemetry_specs(caps_val: &Value) -> BTreeMap<String, Arc<Te
             continue;
         }
         if let Ok(mut parsed) = serde_json::from_value::<TelemetrySpec>(spec_val.clone()) {
+            // Normalize Gemini-style camelCase finishReason rules to also recognize snake_case
+            // ProtoJSON proxies without requiring a plugin rebuild.
+            for rule in &mut parsed.finish_reason_rules {
+                if rule.paths.iter().any(|p| p == "/finishReason")
+                    && !rule.paths.iter().any(|p| p == "/finish_reason")
+                {
+                    rule.paths.push("/finish_reason".to_string());
+                }
+            }
             parsed.compile_signal_keys();
             out.insert(id, Arc::new(parsed));
         }
