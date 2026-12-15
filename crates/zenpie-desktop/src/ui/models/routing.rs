@@ -1,8 +1,8 @@
 //! Flattened `路由与转发` (`PageId::Routing`) workspace:
 //! - Unified compact top header with segmented tabs:
-//!   `路由线路` | `协议兼容` | `思考强度` | conditional `请求处理顺序`
+//!   `路由线路` | `协议兼容` | conditional `请求处理顺序`
 //! - Full-height Master-Detail 2-pane workspaces for `路由线路` and `协议兼容`
-//!   (aligned with `模型供应商`), plus padded scrollable workspaces for policy & pipeline.
+//!   (aligned with `模型供应商`), plus padded scrollable workspace for pipeline ordering.
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -212,7 +212,6 @@ impl ShellView {
         let mut sections: Vec<(RoutingSection, String)> = vec![
             (RoutingSection::Routes, "路由线路".to_string()),
             (RoutingSection::Protocol, "协议兼容".to_string()),
-            (RoutingSection::ModelPolicy, "思考强度".to_string()),
         ];
         if has_middlewares {
             sections.push((RoutingSection::Pipeline, "请求处理顺序".to_string()));
@@ -299,11 +298,6 @@ impl ShellView {
                             }
                         }
                         RoutingSection::Protocol => self.protocol_translation_section(ui),
-                        RoutingSection::ModelPolicy => padded_scroll_section(ui, |ui| {
-                            if let Some(live) = self.live.as_ref() {
-                                self.models_ui.policy_panel.render(ui, &p, live);
-                            }
-                        }),
                         RoutingSection::Pipeline => padded_scroll_section(ui, |ui| {
                             self.middleware_order_section(ui);
                         }),
@@ -372,7 +366,7 @@ impl ShellView {
                     self.models_ui.protocol_ui.matrix_drawer_open = true;
                 }
             }
-            RoutingSection::ModelPolicy | RoutingSection::Pipeline => {}
+            RoutingSection::Pipeline => {}
         }
     }
 
@@ -701,8 +695,8 @@ impl ShellView {
     }
 }
 
-/// Single clickable segmented option pill shared by `routing.rs` and `policy_tab.rs`.
-pub(super) fn inline_option_pill(
+/// Single clickable segmented option pill used by `routing.rs`.
+fn inline_option_pill(
     ui: &mut Ui<'_>,
     p: &crate::tokens::Palette,
     hover_bg: cpui::Color,

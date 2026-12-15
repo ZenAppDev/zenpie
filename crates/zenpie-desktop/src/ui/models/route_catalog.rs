@@ -1,6 +1,6 @@
 //! Pure routing catalog and legacy `router-core` settings compatibility helpers for `路由与转发`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde_json::Value;
 use zenpie_api::{
@@ -8,12 +8,10 @@ use zenpie_api::{
     RouterCandidateDto, RouterConfigDto, RouterRouteDto,
 };
 
-use crate::agent_labels::snapshot_registry;
 use crate::hub::{
     RouterCandidateDraft, RouterRouteDraft, apply_router_settings, router_aliases_from_settings,
     router_routes_from_settings,
 };
-use crate::session::LiveAgentRow;
 use crate::ui::key_sheet::effective_extra_pools;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,14 +344,6 @@ pub(super) fn partition_router_routes(
     (custom, auto)
 }
 
-/// Installed/overridden AI tool row for per-tool context cap & reasoning effort overrides.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PolicyToolRow {
-    pub(super) id: String,
-    pub(super) label: String,
-    pub(super) detected: bool,
-}
-
 pub(in crate::ui) fn matches_context_preset(current: Option<u64>, preset: Option<u64>) -> bool {
     match (current, preset) {
         (None, None) => true,
@@ -364,23 +354,6 @@ pub(in crate::ui) fn matches_context_preset(current: Option<u64>, preset: Option
         (Some(v), Some(1_048_576)) => matches!(v, 1_000_000 | 1_048_576),
         (Some(a), Some(b)) => a == b,
         _ => false,
-    }
-}
-
-pub(super) fn effort_option_index(current: Option<&str>) -> usize {
-    let Some(norm) = current.map(|s| s.trim().to_ascii_lowercase()) else {
-        return 0;
-    };
-    match norm.as_str() {
-        "" | "default" => 0,
-        "off" | "none" => 1,
-        "minimal" => 2,
-        "low" => 3,
-        "medium" => 4,
-        "high" => 5,
-        "xhigh" => 6,
-        "max" => 7,
-        _ => 0,
     }
 }
 
@@ -449,66 +422,4 @@ pub(in crate::ui) fn normalize_policy_dto(dto: &ModelPolicyDto) -> ModelPolicyDt
         per_agent_max_context_tokens,
         per_agent_reasoning_effort,
     }
-}
-
-pub(super) fn collect_policy_tools_from_parts(
-    agent_rows: &[LiveAgentRow],
-    agents: &[String],
-    policy: &ModelPolicyDto,
-) -> Vec<PolicyToolRow> {
-    let mut registry = snapshot_registry();
-    registry.register_live_agent_rows(agent_rows);
-
-    let mut active_map: BTreeMap<String, String> = BTreeMap::new();
-    let mut inactive_ids: BTreeSet<String> = BTreeSet::new();
-    for row in agent_rows {
-        let short = registry.canonical_key(&row.plugin_id);
-        if short.is_empty() {
-            continue;
-        }
-        if row.active && row.detected {
-            active_map.insert(
-                short.clone(),
-                registry.resolve_label_with_fallback(&row.plugin_id, &row.name),
-            );
-        } else {
-            inactive_ids.insert(short);
-        }
-    }
-    for agent_id in agents {
-        let short = registry.canonical_key(agent_id);
-        if short.is_empty() || inactive_ids.contains(&short) {
-            continue;
-        }
-        active_map
-            .entry(short.clone())
-            .or_insert_with(|| registry.resolve_label(&short));
-    }
-
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for (id, label) in active_map {
-        seen.insert(id.clone());
-        out.push(PolicyToolRow {
-            id,
-            label,
-            detected: true,
-        });
-    }
-    for k in policy
-        .per_agent_max_context_tokens
-        .keys()
-        .chain(policy.per_agent_reasoning_effort.keys())
-    {
-        let norm = registry.canonical_key(k);
-        if !norm.is_empty() && seen.insert(norm.clone()) {
-            let label = registry.resolve_label(&norm);
-            out.push(PolicyToolRow {
-                id: norm,
-                label,
-                detected: false,
-            });
-        }
-    }
-    out
 }

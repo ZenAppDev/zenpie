@@ -379,18 +379,13 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
         "opening inline route composer must update rendered frame"
     );
 
-    // 2. `思考强度`
-    shell.models_ui.routing_section = RoutingSection::ModelPolicy;
-    let policy_px = render_offscreen(&mut shell, true);
-    assert_ne!(routes_px, policy_px);
-
-    // 3. `接口格式兼容 (4×4)` via `open_protocol_details`
+    // 2. `协议兼容` via `open_protocol_details`
     shell.open_protocol_details();
     assert_eq!(shell.models_ui.routing_section, RoutingSection::Protocol);
     let protocol_px = render_offscreen(&mut shell, true);
-    assert_ne!(policy_px, protocol_px);
+    assert_ne!(routes_px, protocol_px);
 
-    // 4. `请求处理顺序`
+    // 3. `请求处理顺序`
     shell.models_ui.routing_section = RoutingSection::Pipeline;
     let pipeline_px = render_offscreen(&mut shell, true);
     assert_ne!(protocol_px, pipeline_px);
