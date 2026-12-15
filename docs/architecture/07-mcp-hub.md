@@ -21,7 +21,7 @@ MCP 是把外部工具接给 AI 用的协议。ZenPie 用官方插件 `mcp-hub` 
 - 环境变量的值加密保存。启动子进程时只继承最少的一组系统变量，不继承 `ZENPIE_*` 这类宿主自己的变量。
 - 每次调用按需启动子进程，结束后清理整棵进程树。
 - 无头 `zenpie serve` 默认关闭 stdio MCP，要显式加 `--allow-stdio-mcp` 或设 `ZENPIE_ALLOW_STDIO_MCP=1`；本机桌面服务默认开放。
-- 明文 HTTP 只接受回环地址的字面量（`127.0.0.1` 或 `::1`，写成 `localhost` 会被拒绝），而且只对 mcp 槽位开放。
+- 插件 HTTP 出站同时允许 `https://` 与 `http://`，只要目标主机位于清单 `http_allow_hosts` 或用户运行期授权的 `granted_hosts` 白名单内（含 `localhost`、回环地址、内网 RFC1918 / CGNAT / Tailscale、IPv6 ULA 与公网地址）；宿主始终拒绝 URL 内联凭据以及云元数据、链路本地、多播与 `0.0.0.0` 等危险地址，见 [`crates/zenpie-host/src/wasm/services.rs`](../../crates/zenpie-host/src/wasm/services.rs) 的 `HttpPolicy`。
 
 ## 工具太多时怎么给 AI 看
 

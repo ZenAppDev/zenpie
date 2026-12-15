@@ -39,12 +39,12 @@
 - 分本机、内网、远端三档，界面上就用这三个词，见 [`crates/zenpie-api/src/lib.rs`](../../crates/zenpie-api/src/lib.rs) 的 `NetworkZone::label`。
 - 默认不允许从内网回退到远端：内网服务器离线时，绑定它的请求立即失败，不会改走远端服务器。
 - 给调用密钥绑定访问范围规则后，密钥的有效范围是“密钥白名单 ∩ 规则”。
-- 非回环地址默认强制 HTTPS。内网地址可以由用户显式允许明文 HTTP，远端地址一律要求 HTTPS。
+- 节点地址同时允许 `https://` 与 `http://`（覆盖本机回环、内网与远端自托管节点），继续拒绝非法格式、内联凭据、`#fragment` 以及云元数据、链路本地、多播与 `0.0.0.0` 等不可路由目标，校验逻辑见 [`crates/zenpie-core/src/config.rs`](../../crates/zenpie-core/src/config.rs) 的 `validate_peer_url`。
 - 每台服务器可以单独设代理和额外根证书，字段见 [`crates/zenpie-core/src/config.rs`](../../crates/zenpie-core/src/config.rs) 的 `PeerRecord`。
 - 后台探活是固定间隔的循环，只有配置了启用的远程服务器时才探，见 [`crates/zenpie-gateway/src/gateway/federation.rs`](../../crates/zenpie-gateway/src/gateway/federation.rs) 的 `peer_probe_loop`。
 
 ## 远程 MCP 工具
 
 - 工具名固定是 `<对端服务id>__<tool>`，见插件仓 `core/mcp-hub` 的源码头注释。
-- 工具来源记为 `peer:<peer_id>`，默认不分配给任何 AI 工具，用户在「MCP 服务」页勾选后才对 AI 可见。
+- 工具来源记为 `peer:<peer_id>`，默认不分配给任何 AI 工具，用户在「MCPs」页勾选后才对 AI 可见。
 - 一台服务器离线只隔离它贡献的工具，本机和其他服务器的工具照常可用。

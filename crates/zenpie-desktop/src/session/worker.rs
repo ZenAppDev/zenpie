@@ -15,7 +15,10 @@ use zenpie_api::PeerInfo;
 use zenpie_x::ota::UpdateState;
 
 pub(super) use ota_bg::OtaBgEvent;
-use ota_bg::{handle_ota_bg_event, spawn_background_ota_check};
+use ota_bg::{
+    IDLE_AUTO_UPDATE_POLL_INTERVAL, handle_ota_bg_event, maybe_auto_apply_when_idle,
+    should_poll_idle_auto_update, spawn_background_ota_check,
+};
 
 use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
 use super::commands::{CommandFlow, dispatch_command};
@@ -42,7 +45,7 @@ use crate::federation::{DesktopNodeRecord, FederationError};
 use crate::matrix::Matrix;
 use crate::plugins::PluginCenter;
 use crate::prefs::DesktopPrefs;
-use crate::updater::{DesktopUpdater, UpdatePreferences};
+use crate::updater::{DesktopUpdater, IdleAutoUpdateGuard, UpdatePreferences};
 
 /// 存在活跃在途请求时，兜底与网关 `/api/v1/requests/inflight` 对账的周期（空载时完全休眠、零轮询）。
 const INFLIGHT_RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
@@ -278,6 +281,9 @@ pub(super) struct WorkspaceRuntime {
     pub(super) remote_health: BTreeMap<String, RemoteHealthEntry>,
     pub(super) updater: Option<DesktopUpdater>,
     pub(super) ota_bg_tx: UnboundedSender<OtaBgEvent>,
+    pub(super) idle_ota_guard: IdleAutoUpdateGuard,
+    pub(super) ui_busy: Arc<AtomicBool>,
+    pub(super) last_user_cmd_at: tokio::time::Instant,
     pub(super) manual_check_in_flight: bool,
     pub(super) pending_manual_download: bool,
     pub(super) restarting_for_update: bool,
@@ -575,6 +581,7 @@ impl WorkspaceRuntime {
 pub(super) async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
+    ui_busy: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let autostart_cfg = session_autostart_config(&exe);
@@ -710,6 +717,9 @@ pub(super) async fn run(
         remote_health: BTreeMap::new(),
         updater,
         ota_bg_tx: ota_bg_tx.clone(),
+        idle_ota_guard: IdleAutoUpdateGuard::default(),
+        ui_busy,
+        last_user_cmd_at: tokio::time::Instant::now(),
         manual_check_in_flight: false,
         pending_manual_download: false,
         restarting_for_update: false,
@@ -822,6 +832,10 @@ pub(super) async fn run(
     ota_check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ota_check_interval.tick().await;
 
+    let mut idle_ota_interval = tokio::time::interval(IDLE_AUTO_UPDATE_POLL_INTERVAL);
+    idle_ota_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    idle_ota_interval.tick().await;
+
     let mut plugin_sync_interval = tokio::time::interval(PERIODIC_PLUGIN_SYNC_INTERVAL);
     plugin_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     plugin_sync_interval.tick().await;
@@ -900,8 +914,14 @@ pub(super) async fn run(
         let reconnect_deadline = rt.sse_reconnect_at;
         let has_stream = rt.stream.is_some();
         let has_active_inflight = has_stream && !active_inflight_ids.is_empty();
+        let poll_idle_ota = should_poll_idle_auto_update(&rt);
         tokio::select! {
             _ = tx.closed() => break,
+            _ = idle_ota_interval.tick(), if poll_idle_ota => {
+                if maybe_auto_apply_when_idle(&mut rt, tx).await {
+                    break;
+                }
+            }
             _ = inflight_reconcile_interval.tick(), if has_active_inflight => {
                 super::runtime_views::reconcile_inflight_snapshot(
                     &rt.admin,
@@ -947,6 +967,7 @@ pub(super) async fn run(
             }
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
+                rt.last_user_cmd_at = tokio::time::Instant::now();
                 if Box::pin(dispatch_command(&mut rt, cmd, tx)).await == CommandFlow::Break {
                     break;
                 }

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::bus::PluginError;
 
@@ -27,6 +28,17 @@ pub const MAX_LIVE_HANDLES: usize = 64;
 
 /// 管道容量（块数）。写满后 `body-write-chunk` 挂起插件，形成背压。
 pub const PIPE_CAPACITY: usize = 16;
+
+/// 非阻塞探测流下一块的结果（用于判断上游是否已干净到达 EOF 或已有缓冲块）。
+#[derive(Debug)]
+pub enum TryNextChunk {
+    /// 立即可用的下一块数据或流错误。
+    Item(Result<Bytes, PluginError>),
+    /// 上游通道仍打开，但当前暂无新块可读。
+    Pending,
+    /// 上游通道已干净关闭（EOF），无剩余数据。
+    Closed,
+}
 
 /// 一段字节流。
 #[derive(Debug)]
@@ -88,6 +100,26 @@ impl Body {
                     Some(Ok(chunk))
                 } else {
                     rx.recv().await
+                }
+            }
+        }
+    }
+
+    /// 非阻塞尝试读取下一块，用于在不等待上游的前提下区分已到达 EOF 与仍在等待上游。
+    pub fn try_next_chunk(&mut self) -> TryNextChunk {
+        match self {
+            Body::Bytes(q) => match q.pop_front() {
+                Some(chunk) => TryNextChunk::Item(Ok(chunk)),
+                None => TryNextChunk::Closed,
+            },
+            Body::Channel { head, rx } => {
+                if let Some(chunk) = head.pop_front() {
+                    return TryNextChunk::Item(Ok(chunk));
+                }
+                match rx.try_recv() {
+                    Ok(item) => TryNextChunk::Item(item),
+                    Err(TryRecvError::Empty) => TryNextChunk::Pending,
+                    Err(TryRecvError::Disconnected) => TryNextChunk::Closed,
                 }
             }
         }
@@ -284,5 +316,24 @@ mod tests {
             table.insert(Body::empty()).expect("insert");
         }
         assert!(table.insert(Body::empty()).is_err());
+    }
+
+    #[tokio::test]
+    async fn try_next_chunk_distinguishes_item_pending_and_closed() {
+        let mut mem = Body::from_bytes("hi");
+        assert!(matches!(mem.try_next_chunk(), TryNextChunk::Item(Ok(b)) if &b[..] == b"hi"));
+        assert!(matches!(mem.try_next_chunk(), TryNextChunk::Closed));
+
+        let (tx, body) = Body::channel(4);
+        let mut body = body.push_front(Bytes::from_static(b"head"));
+        assert!(matches!(body.try_next_chunk(), TryNextChunk::Item(Ok(b)) if &b[..] == b"head"));
+        assert!(matches!(body.try_next_chunk(), TryNextChunk::Pending));
+
+        tx.send(Ok(Bytes::from_static(b"tail")))
+            .await
+            .expect("send");
+        drop(tx);
+        assert!(matches!(body.try_next_chunk(), TryNextChunk::Item(Ok(b)) if &b[..] == b"tail"));
+        assert!(matches!(body.try_next_chunk(), TryNextChunk::Closed));
     }
 }

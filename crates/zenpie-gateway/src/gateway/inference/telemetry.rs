@@ -3,6 +3,7 @@
 //! 规则表由激活的 `Slot::Protocol` 插件在 `capabilities()` 中声明并按插件代际缓存；
 //! 未安装协议插件时退回到极简通用 `usage` 兜底，保证同协议直通仍可提取基础用量与模型名。
 
+mod eval;
 mod stream;
 
 use std::collections::BTreeSet;
@@ -12,18 +13,22 @@ use std::time::Instant;
 use serde_json::Value;
 use zenpie_api::{RequestPhase, TraceToolCall};
 
+pub(in crate::gateway::inference) use self::eval::extract_served_model_from_bytes;
+use self::eval::{
+    all_when_match, build_tool_dedup_key, eval_match_rule, eval_token_candidates,
+    extract_served_model_from_sse_line, first_trimmed_str, first_trimmed_str_slice,
+    is_complete_json_bytes, is_non_terminal_stop_reason, is_terminal_sse_event_type, merge_max_u64,
+    merge_u64, pick_u64_prefer_nonzero, starts_with_sse_prefix, trimmed_non_empty, visit_indexed,
+    visit_nested,
+};
+pub(super) use self::eval::{count_offered_tools, summarize_error_text};
 pub(super) use self::stream::{
     ServedModelSlot, StreamCompletionContext, build_inference_observer_event,
     tap_upstream_served_model, wrap_telemetry_body,
 };
 use super::InboundProtocol;
 use super::route_resolve::ms_since;
-use crate::gateway::Shared;
-use crate::gateway::pipeline::redact_observer_text;
-use crate::gateway::protocol::{
-    InputNormalization, JsonMatchRule, MergeMode, TelemetrySpec, TokenExpr, ToolCallRule,
-    WebSearchRule,
-};
+use crate::gateway::protocol::{InputNormalization, TelemetrySpec, ToolCallRule, WebSearchRule};
 use crate::gateway::trace::TraceTelemetry;
 
 /// SSE 单行缓冲上限，避免畸形超长行导致内存膨胀。
@@ -69,6 +74,8 @@ pub(super) struct StreamTelemetryTracker {
     reasoning_tokens: Option<u64>,
     reasoning_observed: bool,
     stop_reason: Option<String>,
+    saw_terminal_finish: bool,
+    saw_stream_done: bool,
     pub(super) error_message: Option<String>,
     web_search_requests: Option<u32>,
     counted_ws_ids: BTreeSet<String>,
@@ -120,6 +127,8 @@ impl StreamTelemetryTracker {
             reasoning_tokens: None,
             reasoning_observed: false,
             stop_reason: None,
+            saw_terminal_finish: false,
+            saw_stream_done: false,
             error_message: None,
             web_search_requests: None,
             counted_ws_ids: BTreeSet::new(),
@@ -142,6 +151,40 @@ impl StreamTelemetryTracker {
         self.output_tokens.or_else(|| {
             (self.approx_output_bytes > 0).then(|| (self.approx_output_bytes / 4).max(1))
         })
+    }
+
+    /// Whether the stream has already observed an explicit protocol-level completion signal
+    /// (terminal `stop_reason` / `finish_reason`, `data: [DONE]`, `message_stop`, or
+    /// `response.completed` / `response.incomplete` / `response.done` / `response.failed`).
+    pub(super) fn has_sse_completion(&self) -> bool {
+        self.saw_stream_done || self.saw_terminal_finish
+    }
+
+    /// Whether a complete, syntactically valid JSON response body has already been buffered
+    /// (covering non-stream JSON over `Body::Channel` and Gemini JSON-array streams).
+    pub(super) fn is_complete_json_body(&self) -> bool {
+        self.is_complete_json_prefix(self.json_buf.len())
+    }
+
+    /// Whether the first `len` bytes of `json_buf` already form a complete valid JSON document.
+    pub(super) fn is_complete_json_prefix(&self, len: usize) -> bool {
+        if self.mode != TelemetryMode::Json
+            || self.json_overflow
+            || len == 0
+            || len > self.json_buf.len()
+        {
+            return false;
+        }
+        is_complete_json_bytes(&self.json_buf[..len])
+    }
+
+    fn record_stop_reason(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if is_non_terminal_stop_reason(trimmed) {
+            return;
+        }
+        self.stop_reason = Some(trimmed.to_string());
+        self.saw_terminal_finish = true;
     }
 
     fn record_tool_call(&mut self, dedup_key: Option<String>, name: &str, kind: &str) {
@@ -252,7 +295,11 @@ impl StreamTelemetryTracker {
             return;
         };
         let payload = rest.trim();
-        if payload.is_empty() || payload == "[DONE]" {
+        if payload.is_empty() {
+            return;
+        }
+        if payload == "[DONE]" {
+            self.saw_stream_done = true;
             return;
         }
         // 已完成首字与模型采集且已处于稳定 Answering（或无 phase_rules）后，按预编译键集合快筛：
@@ -327,6 +374,12 @@ impl StreamTelemetryTracker {
             self.served_model = Some(m.to_string());
         }
 
+        if let Some(ev_type) = val.get("type").and_then(Value::as_str)
+            && is_terminal_sse_event_type(ev_type)
+        {
+            self.saw_stream_done = true;
+        }
+
         for rule in &spec.finish_reason_rules {
             if rule.only_if_unset && self.stop_reason.is_some() {
                 continue;
@@ -336,7 +389,7 @@ impl StreamTelemetryTracker {
             }
             visit_nested(val, &rule.each_at, &mut |item| {
                 if let Some(reason) = first_trimmed_str(item, &rule.paths) {
-                    self.stop_reason = Some(reason.to_string());
+                    self.record_stop_reason(reason);
                 }
             });
         }
@@ -450,11 +503,37 @@ impl StreamTelemetryTracker {
         if let Some(m) = first_trimmed_str_slice(val, FALLBACK_MODEL_PATHS) {
             self.served_model = Some(m.to_string());
         }
+        let ev_type = val.get("type").and_then(Value::as_str);
+        if ev_type.is_some_and(is_terminal_sse_event_type) {
+            self.saw_stream_done = true;
+        }
         if let Some(r) = first_trimmed_str_slice(
             val,
-            &["/choices/0/finish_reason", "/stop_reason", "/status"],
+            &[
+                "/choices/0/finish_reason",
+                "/delta/stop_reason",
+                "/message/stop_reason",
+                "/stop_reason",
+                "/candidates/0/finishReason",
+                "/candidates/0/finish_reason",
+            ],
         ) {
-            self.stop_reason = Some(r.to_string());
+            self.record_stop_reason(r);
+        } else if ev_type.is_some_and(is_terminal_sse_event_type) {
+            if let Some(r) = first_trimmed_str_slice(
+                val,
+                &["/response/incomplete_details/reason", "/response/status"],
+            ) {
+                self.record_stop_reason(r);
+            }
+        } else if val.get("object").and_then(Value::as_str) == Some("response") {
+            if let Some(r) =
+                first_trimmed_str_slice(val, &["/incomplete_details/reason", "/status"])
+            {
+                self.record_stop_reason(r);
+            }
+        } else if let Some(r) = first_trimmed_str_slice(val, &["/status"]) {
+            self.record_stop_reason(r);
         }
         for root in [
             "/usage",
@@ -754,332 +833,4 @@ impl StreamTelemetryTracker {
             tool_calls: self.tool_calls,
         }
     }
-}
-
-/// 统计入站推理请求 JSON 中向模型声明的可用工具数量（无工具或 0 个时返回 `None`）。
-pub(super) fn count_offered_tools(
-    protocol: &InboundProtocol,
-    spec: Option<&TelemetrySpec>,
-    request: &Value,
-) -> Option<u32> {
-    if protocol.is_passthrough() {
-        return None;
-    }
-    let Some(rule) = spec.and_then(|s| s.tools_offered.as_ref()) else {
-        let total = request.get("tools").and_then(Value::as_array)?.len();
-        return (total > 0).then(|| total.min(u32::MAX as usize) as u32);
-    };
-    let tools = request
-        .pointer(&rule.array_path)
-        .and_then(Value::as_array)?;
-    let total: usize = if rule.nested_array_paths.is_empty() {
-        tools.len()
-    } else {
-        tools
-            .iter()
-            .map(|entry| {
-                if let Some(decls) = rule
-                    .nested_array_paths
-                    .iter()
-                    .find_map(|p| entry.pointer(p).and_then(Value::as_array))
-                {
-                    decls.len()
-                } else if rule.count_non_empty_object_fallback
-                    && entry.as_object().is_some_and(|m| !m.is_empty())
-                {
-                    1
-                } else {
-                    0
-                }
-            })
-            .sum()
-    };
-    (total > 0).then(|| total.min(u32::MAX as usize) as u32)
-}
-
-fn all_when_match(val: &Value, conds: &[(String, Vec<String>)]) -> bool {
-    conds.iter().all(|(ptr, allowed)| {
-        val.pointer(ptr)
-            .and_then(Value::as_str)
-            .is_some_and(|s| allowed.iter().any(|a| a == s))
-    })
-}
-
-fn visit_nested<F: FnMut(&Value)>(val: &Value, paths: &[String], f: &mut F) {
-    if paths.is_empty() {
-        f(val);
-        return;
-    }
-    if let Some(arr) = val.pointer(&paths[0]).and_then(Value::as_array) {
-        for item in arr {
-            visit_nested(item, &paths[1..], f);
-        }
-    }
-}
-
-fn visit_indexed<F: FnMut(&Value, &[usize])>(
-    val: &Value,
-    paths: &[String],
-    indices: &mut Vec<usize>,
-    f: &mut F,
-) {
-    if paths.is_empty() {
-        f(val, indices);
-        return;
-    }
-    if let Some(arr) = val.pointer(&paths[0]).and_then(Value::as_array) {
-        for (idx, item) in arr.iter().enumerate() {
-            indices.push(idx);
-            visit_indexed(item, &paths[1..], indices, f);
-            indices.pop();
-        }
-    }
-}
-
-fn eval_match_rule(root: &Value, rule: &JsonMatchRule) -> bool {
-    if !all_when_match(root, &rule.when) {
-        return false;
-    }
-    let mut matched = false;
-    visit_nested(root, &rule.each_at, &mut |item| {
-        if matched || !all_when_match(item, &rule.item_when) {
-            return;
-        }
-        let guard_ok = rule
-            .any_bool_not_true
-            .iter()
-            .all(|p| item.pointer(p).and_then(Value::as_bool) != Some(true));
-        if !guard_ok {
-            return;
-        }
-        let hit = rule.always
-            || rule
-                .any_non_empty_str
-                .iter()
-                .any(|p| non_empty_str(item.pointer(p)))
-            || rule
-                .any_non_null
-                .iter()
-                .any(|p| item.pointer(p).is_some_and(|v| !v.is_null()))
-            || rule.any_non_empty_array.iter().any(|p| {
-                item.pointer(p)
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty())
-            })
-            || rule
-                .any_bool_true
-                .iter()
-                .any(|p| item.pointer(p).and_then(Value::as_bool) == Some(true));
-        if hit {
-            matched = true;
-        }
-    });
-    matched
-}
-
-fn build_tool_dedup_key(
-    root: &Value,
-    obj: &Value,
-    rule: &ToolCallRule,
-    indices: &[usize],
-    item_pos: usize,
-    seq_fallback: usize,
-) -> Option<String> {
-    let group = rule.dedup_group.as_deref()?;
-    let outer = if rule.include_outer_pos && !indices.is_empty() {
-        format!(":{}", indices[0])
-    } else {
-        String::new()
-    };
-    for ptr in &rule.dedup_paths {
-        if let Some(n) = obj.pointer(ptr).and_then(Value::as_u64) {
-            return Some(format!("{group}{outer}:idx:{n}"));
-        }
-        if let Some(s) = trimmed_non_empty(obj.pointer(ptr)) {
-            return Some(format!("{group}{outer}:id:{s}"));
-        }
-    }
-    for ptr in &rule.root_dedup_paths {
-        if let Some(n) = root.pointer(ptr).and_then(Value::as_u64) {
-            return Some(format!("{group}{outer}:root:{n}"));
-        }
-        if let Some(s) = trimmed_non_empty(root.pointer(ptr)) {
-            return Some(format!("{group}{outer}:root:{s}"));
-        }
-    }
-    if rule.dedup_fallback_pos {
-        if indices.is_empty() && rule.object_paths.is_empty() {
-            return Some(format!("{group}{outer}:seq:{seq_fallback}"));
-        }
-        return Some(format!("{group}{outer}:pos:{item_pos}"));
-    }
-    if rule.include_outer_pos && !outer.is_empty() {
-        return Some(format!("{group}{outer}"));
-    }
-    None
-}
-
-fn eval_token_expr(u: &Value, expr: &TokenExpr) -> Option<u64> {
-    match expr {
-        TokenExpr::Pointer(p) => u.pointer(p).and_then(Value::as_u64),
-        TokenExpr::Sum { sum } => {
-            let mut any = false;
-            let mut total = 0u64;
-            for ptr in sum {
-                if let Some(v) = u.pointer(ptr).and_then(Value::as_u64) {
-                    any = true;
-                    total = total.saturating_add(v);
-                }
-            }
-            any.then_some(total)
-        }
-    }
-}
-
-fn eval_token_candidates(u: &Value, exprs: &[TokenExpr]) -> Option<u64> {
-    let mut saw_zero = false;
-    for expr in exprs {
-        if let Some(v) = eval_token_expr(u, expr) {
-            if v > 0 {
-                return Some(v);
-            }
-            saw_zero = true;
-        }
-    }
-    saw_zero.then_some(0)
-}
-
-fn merge_u64(slot: &mut Option<u64>, v: u64, mode: MergeMode) {
-    match mode {
-        MergeMode::Max => merge_max_u64(slot, v),
-        MergeMode::Replace => *slot = Some(v),
-        MergeMode::Add => *slot = Some(slot.unwrap_or(0).saturating_add(v)),
-    }
-}
-
-fn merge_max_u64(slot: &mut Option<u64>, v: u64) {
-    *slot = Some(slot.map_or(v, |prev| prev.max(v)));
-}
-
-/// 从一组候选解析值中优先返回首个大于 0 的非零值；若全部为 0 则返回 `Some(0)`；全缺失/`null` 返回 `None`。
-fn pick_u64_prefer_nonzero(candidates: &[Option<u64>]) -> Option<u64> {
-    let mut saw_zero = false;
-    for &cand in candidates {
-        if let Some(v) = cand {
-            if v > 0 {
-                return Some(v);
-            }
-            saw_zero = true;
-        }
-    }
-    saw_zero.then_some(0)
-}
-
-fn first_trimmed_str<'a>(val: &'a Value, paths: &[String]) -> Option<&'a str> {
-    paths.iter().find_map(|p| trimmed_non_empty(val.pointer(p)))
-}
-
-fn first_trimmed_str_slice<'a>(val: &'a Value, paths: &[&str]) -> Option<&'a str> {
-    paths.iter().find_map(|p| trimmed_non_empty(val.pointer(p)))
-}
-
-fn trimmed_non_empty(v: Option<&Value>) -> Option<&str> {
-    v.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn non_empty_str(v: Option<&Value>) -> bool {
-    v.and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-}
-
-pub(super) fn summarize_error_text(s: &Shared, extra_secrets: &[&str], raw: &str) -> String {
-    let redacted = redact_observer_text(&s.keypools, extra_secrets, raw);
-    let compact: String = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
-    compact.chars().take(240).collect()
-}
-
-pub(super) fn extract_served_model_from_value(
-    val: &Value,
-    spec: Option<&TelemetrySpec>,
-) -> Option<String> {
-    if let Some(s) = spec
-        && let Some(m) = first_trimmed_str(val, &s.model_paths)
-    {
-        return Some(m.to_string());
-    }
-    first_trimmed_str_slice(val, FALLBACK_MODEL_PATHS).map(str::to_string)
-}
-
-pub(super) fn extract_served_model_from_sse_line(
-    raw: &[u8],
-    spec: Option<&TelemetrySpec>,
-) -> Option<String> {
-    let trimmed = raw.strip_suffix(b"\r").unwrap_or(raw);
-    let line = std::str::from_utf8(trimmed).ok()?;
-    let rest = line.strip_prefix("data:")?;
-    let payload = rest.trim();
-    if payload.is_empty() || payload == "[DONE]" {
-        return None;
-    }
-    let has_custom_path = spec.is_some_and(|s| {
-        s.model_paths
-            .iter()
-            .any(|p| !p.to_ascii_lowercase().contains("model"))
-    });
-    if !has_custom_path && !payload.contains("\"model") {
-        return None;
-    }
-    let val = serde_json::from_str::<Value>(payload).ok()?;
-    extract_served_model_from_value(&val, spec)
-}
-
-/// 判定首非空白字节是否符合 SSE 帧起始约定（含 `:` 心跳注释与 `id:` / `retry:` 字段）。
-pub(super) fn starts_with_sse_prefix(tail: &[u8]) -> bool {
-    tail.starts_with(b"data:")
-        || tail.starts_with(b"event:")
-        || tail.starts_with(b":")
-        || tail.starts_with(b"id:")
-        || tail.starts_with(b"retry:")
-}
-
-/// 从原始上游响应字节（JSON 对象、JSON 数组或 SSE 帧序列）中提取首个非空上游返回模型名。
-pub(in crate::gateway::inference) fn extract_served_model_from_bytes(
-    bytes: &[u8],
-    spec: Option<&TelemetrySpec>,
-) -> Option<String> {
-    let pos = bytes.iter().position(|b| !b.is_ascii_whitespace())?;
-    let tail = &bytes[pos..];
-    if starts_with_sse_prefix(tail) {
-        for raw_line in bytes.split(|&b| b == b'\n') {
-            if let Some(m) = extract_served_model_from_sse_line(raw_line, spec) {
-                return Some(m);
-            }
-        }
-        return None;
-    }
-    if let Ok(val) = serde_json::from_slice::<Value>(tail) {
-        return match val {
-            Value::Array(items) => items
-                .iter()
-                .find_map(|item| extract_served_model_from_value(item, spec)),
-            other => extract_served_model_from_value(&other, spec),
-        };
-    }
-    // 兼容流式 JSON 数组（如 Gemini 非 SSE 分块数组）：首个分块以 `[` 开头且尚未闭合 `]`。
-    if tail.starts_with(b"[") {
-        let trimmed = tail.trim_ascii_end();
-        if !trimmed.ends_with(b"]") {
-            let prefix = trimmed.strip_suffix(b",").unwrap_or(trimmed);
-            let mut candidate = Vec::with_capacity(prefix.len() + 1);
-            candidate.extend_from_slice(prefix);
-            candidate.push(b']');
-            if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&candidate) {
-                return items
-                    .iter()
-                    .find_map(|item| extract_served_model_from_value(item, spec));
-            }
-        }
-    }
-    None
 }

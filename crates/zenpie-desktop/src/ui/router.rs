@@ -25,7 +25,8 @@ impl ShellView {
             let page = self.page.clone();
             match page {
                 PageId::Overview => self.live_overview(ui),
-                PageId::Agents => {
+                PageId::Agents | PageId::AgentDefaults => {
+                    let is_defaults = matches!(page, PageId::AgentDefaults);
                     let is_remote = self
                         .live
                         .as_ref()
@@ -63,7 +64,11 @@ impl ShellView {
                                     }
                                 });
                             ui.column().fill().children(|ui| {
-                                self.live_agents(ui);
+                                if is_defaults {
+                                    self.live_agent_defaults(ui);
+                                } else {
+                                    self.live_agents(ui);
+                                }
                             });
                         });
                         if switch_local && let Some(live) = &self.live {
@@ -71,6 +76,8 @@ impl ShellView {
                                 .tx
                                 .send(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
                         }
+                    } else if is_defaults {
+                        self.live_agent_defaults(ui);
                     } else {
                         self.live_agents(ui);
                     }

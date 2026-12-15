@@ -441,7 +441,14 @@ impl ShellView {
             ),
             UpdateState::Ready(prep) => (
                 Status::Ok,
-                format!("v{} 已下载并校验完成，重启即可生效", prep.version),
+                if prefs.auto_check && prefs.auto_apply_when_idle && !auto_disabled {
+                    format!(
+                        "v{} 已下载并校验完成，将在网关空闲后自动重启更新（也可立即手动重启）",
+                        prep.version
+                    )
+                } else {
+                    format!("v{} 已下载并校验完成，重启即可生效", prep.version)
+                },
                 Some((Status::Ok, "待重启生效")),
             ),
             UpdateState::Failed(err) => (
@@ -708,8 +715,18 @@ impl ShellView {
                         ui,
                         &p,
                         pref_tile_bg,
+                        "网关空闲时自动重启更新",
+                        "发现新版本后自动下载，并在网关连续空闲 60 秒且无未保存编辑时静默重启生效",
+                        &mut prefs.auto_apply_when_idle,
+                    ) {
+                        prefs_changed = true;
+                    }
+                    if ota_switch_tile(
+                        ui,
+                        &p,
+                        pref_tile_bg,
                         "发现新版本时自动在后台下载",
-                        "下载并校验完成后仍由你决定何时重启生效",
+                        "即使关闭空闲自动重启，也在后台预先下载并校验更新包",
                         &mut prefs.auto_download,
                     ) {
                         prefs_changed = true;

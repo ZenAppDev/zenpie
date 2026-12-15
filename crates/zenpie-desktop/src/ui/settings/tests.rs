@@ -43,21 +43,6 @@ fn network_mode_roundtrip_and_snippets() {
 }
 
 #[core::prelude::v1::test]
-fn web_search_mode_selector_roundtrip() {
-    for (idx, mode) in [
-        (0, WebSearchMode::Auto),
-        (1, WebSearchMode::NativeOnly),
-        (2, WebSearchMode::Emulate),
-        (3, WebSearchMode::Off),
-    ] {
-        assert_eq!(web_search_mode_to_index(mode), idx);
-        assert_eq!(web_search_index_to_mode(idx), mode);
-        assert!(!web_search_mode_description(mode).is_empty());
-    }
-    assert_eq!(web_search_index_to_mode(99), WebSearchMode::Auto);
-}
-
-#[core::prelude::v1::test]
 fn network_page_state_confirmed_save_and_reset_seq_tracking() {
     let (mut live, _rx) = LiveMatrix::new_for_test();
     let mut state = NetworkPageState::default();
@@ -861,6 +846,7 @@ fn owned_pages_render_cleanly_at_max_text_scale_across_compact_and_wide_viewport
         PageId::Routing,
         PageId::Plugins,
         PageId::Agents,
+        PageId::AgentDefaults,
         PageId::Mcp,
         PageId::Skills,
         PageId::GlobalRules,

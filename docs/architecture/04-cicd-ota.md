@@ -9,7 +9,7 @@
 1. 常规 PR 只跑检查，不发版。正式版由人手动触发，入口见「正式版与预发布怎么触发」。
 2. 同一次发布的所有安装包都从同一个提交构建，macOS 归档、Windows 归档和多架构镜像都一样。
 3. 检查更新只向 GitHub Releases 发一个只读请求，请求里不带任何机器标识。
-4. 安装更新要用户确认。从下载到替换的整个过程中，程序不读写本机 AI 工具的配置文件。
+4. Windows 与 macOS 默认开启「网关空闲时自动重启更新」，也可在「设置 → 关于」或命令行随时切回手动确认；Linux Docker 镜像默认关闭进程内自更新。从下载到替换的整个过程中，程序不读写本机 AI 工具的配置文件。
 
 ## PR 会跑哪些检查
 
@@ -29,7 +29,7 @@ PR 上跑一组轻量检查：格式、依赖与许可证、核心与网关在�
 
 正式版在规划阶段必须通过 `CHANGELOG.md` 非空检查，目标版本没有真实条目就直接失败；`-rc.N` 预发布不强制填写 `CHANGELOG.md`，为空时不改写 `CHANGELOG.md`，直接用提交记录生成发布说明。
 
-阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-cleanup`。细节在 [`scripts/release/`](../../scripts/release/)，编排回归测试是 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)。
+阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-image-tags` → `release-image-latest`（仅正式版）→ `release-cleanup`。细节在 [`scripts/release/`](../../scripts/release/)，编排回归测试是 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)。
 
 ## 各平台发什么
 
@@ -55,12 +55,14 @@ macOS 这两条路径的细节在 [`scripts/release/make_dmg.sh`](../../scripts/
 
 1. 校验分四次：下载完归档查一次 SHA-256，解压后再查一次，写入暂存目录后查一次，替换到位后查一次。任何一次不符就中止，并按备份整组回滚。
 2. 同一个新版本连续安装失败到上限，就丢弃暂存，不会无限重启。
-3. 替换前先停掉本地服务：先发 IPC `stop`，没有退出再用 HTTP `POST /api/v1/shutdown` 补一次，然后等进程退出、文件锁释放。
+3. 替换前先停掉本地服务：先发 IPC `stop`（升级旧版时兼容探测历史 `zenpied` 端点，见 [ADR-0020](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)），没有退出再用 HTTP `POST /api/v1/shutdown` 补一次，然后等进程退出、文件锁释放。
 4. Windows 换不掉自己正在运行的程序，所以把自身拷成一个辅助进程，等父进程退出、抢到文件锁后由它替换、复验并重新拉起。
 5. macOS 换成新文件，不原地覆盖。原地写已映射的签名页会被系统直接杀掉进程。
 6. 程序启动时先处理上次没做完的更新：已经生效的清理暂存并提示一次，还没完成的先记下这次尝试，再交给替换器执行替换。
 
-在「设置 → 关于 → 软件更新」里可以检查更新。安装和重启要用户确认。
+7. **网关空闲时自动重启更新（Windows / macOS 默认开启）**：共享偏好与退避护栏在 [`crates/zenpie-x/src/ota/auto.rs`](../../crates/zenpie-x/src/ota/auto.rs)（`<config>/update-prefs.json` 的 `auto_apply_when_idle`，默认 `true`）。网关通过 [`crates/zenpie-gateway/src/gateway/state/activity.rs`](../../crates/zenpie-gateway/src/gateway/state/activity.rs) 的 `GatewayActivity` 与 `TrackedStream` 无锁追踪推理请求、完整流式响应体、`/mcp`、媒体流与管理面写操作（忽略 `/healthz` 及桌面只读轮询），并在 `GET /api/v1/status` 与 IPC `status` 暴露 `Status.active_requests` 与 `Status.idle_secs`。发现新版本后自动在后台完成下载与四次校验，仅当 `active_requests == 0`、连续空闲满 60 秒且桌面端 `UiBusyFlag` 为空闲（无弹窗、抽屉或未保存编辑）时才静默重启替换：主窗口打开时按 `--gui` 重启，缩进托盘时按 `--gui --minimized` 静默重启，独立运行的 `zenpie serve` 在通过不唤醒窗口的桌面单实例 IPC `ping` 确认无 GUI 运行后按原参数重启。`IdleAutoUpdateGuard` 提供 `5m → 15m → 60m` 退避与单版本最多 3 次自动尝试上限，遇到不可写路径立即暂停；Linux Docker 镜像与 `ZENPIE_NO_UPDATE=1` 环境下通过 `is_update_disabled()` 自动禁用。
+
+在「设置 → 关于」可手动检查更新或开关「网关空闲时自动重启更新」，命令行支持 `zenpie update auto [--on | --off]`。
 
 ## 插件怎么发
 

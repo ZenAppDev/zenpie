@@ -271,11 +271,37 @@ fn switching_models_reconciles_thinking_effort_adaptively_and_clears_non_reasoni
 }
 
 #[test]
-fn context_formatter_handles_power_of_two_and_decimal() {
-    assert_eq!(format_context_tokens(524_288), "512K");
+fn context_formatter_and_decimal_presets_handle_power_of_two_and_decimal() {
+    use crate::ui::models::route_catalog::{matches_context_preset, parse_context_tokens_input};
+
+    assert_eq!(format_context_tokens(128_000), "128K");
+    assert_eq!(format_context_tokens(131_072), "128K");
     assert_eq!(format_context_tokens(200_000), "200K");
-    assert_eq!(format_context_tokens(1_048_576), "1M");
+    assert_eq!(format_context_tokens(256_000), "256K");
+    assert_eq!(format_context_tokens(262_144), "256K");
+    assert_eq!(format_context_tokens(512_000), "512K");
+    assert_eq!(format_context_tokens(524_288), "512K");
     assert_eq!(format_context_tokens(1_000_000), "1M");
+    assert_eq!(format_context_tokens(1_048_576), "1M");
+
+    // Every desktop context preset must roundtrip identically through decimal input parsing.
+    for &(lbl, tokens) in AGENT_CONTEXT_PRESETS {
+        assert_eq!(
+            parse_context_tokens_input(lbl),
+            Ok(Some(tokens)),
+            "preset {lbl} must store canonical decimal tokens matching parse_context_tokens_input"
+        );
+        assert!(matches_context_preset(Some(tokens), Some(tokens)));
+    }
+    for &(lbl, val) in GLOBAL_CONTEXT_LIMIT_PRESETS {
+        assert_eq!(parse_context_tokens_input(lbl), Ok(val));
+        assert!(matches_context_preset(val, val));
+    }
+    // Legacy binary saved values still highlight their decimal preset pills.
+    assert!(matches_context_preset(Some(131_072), Some(128_000)));
+    assert!(matches_context_preset(Some(262_144), Some(256_000)));
+    assert!(matches_context_preset(Some(524_288), Some(512_000)));
+    assert!(matches_context_preset(Some(1_048_576), Some(1_000_000)));
 }
 
 #[test]

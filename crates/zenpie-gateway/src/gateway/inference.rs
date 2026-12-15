@@ -92,6 +92,10 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/mcp", post(mcp))
         .merge(super::media::routes())
         .fallback(dynamic_protocol_proxy)
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&shared),
+            super::state::activity::track_inference_activity,
+        ))
         .layer(DefaultBodyLimit::max(16 << 20))
         .with_state(shared)
 }

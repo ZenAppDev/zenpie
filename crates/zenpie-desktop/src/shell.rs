@@ -270,8 +270,10 @@ impl PluginCategory {
 pub enum PageId {
     /// 总览 (top-level).
     Overview,
-    /// 工作台 · AI 工具.
+    /// 工作台 · AI 工具 · 工具配置.
     Agents,
+    /// 工作台 · AI 工具 · 默认策略（全局上下文限制、默认联网搜索方式、默认接入策略）.
+    AgentDefaults,
     /// 工具与技能 · MCP 工具 (strictly omitted when `!mcp_enabled`).
     Mcp,
     /// 工具与技能 · 技能库 (strictly omitted when `!skills_enabled`).
@@ -304,6 +306,7 @@ impl PageId {
         match self {
             PageId::Overview => "overview".into(),
             PageId::Agents => "agents".into(),
+            PageId::AgentDefaults => "agents:defaults".into(),
             PageId::Mcp => "mcp".into(),
             PageId::Skills => "skills".into(),
             PageId::GlobalRules => "rules".into(),
@@ -323,7 +326,8 @@ impl PageId {
     pub fn parse(key: &str) -> Option<Self> {
         Some(match key {
             "overview" => PageId::Overview,
-            "agents" => PageId::Agents,
+            "agents" | "agents:tools" => PageId::Agents,
+            "agents:defaults" => PageId::AgentDefaults,
             "mcp" => PageId::Mcp,
             "skills" => PageId::Skills,
             "rules" => PageId::GlobalRules,
@@ -348,6 +352,7 @@ impl PageId {
     /// Which collapsible parent group owns this page, if any.
     pub fn parent_group(&self) -> Option<NavGroupId> {
         match self {
+            PageId::Agents | PageId::AgentDefaults => Some(NavGroupId::Agents),
             PageId::Mcp | PageId::Skills | PageId::GlobalRules | PageId::Capability(_) => {
                 Some(NavGroupId::Capabilities)
             }
@@ -356,7 +361,7 @@ impl PageId {
             }
             PageId::Usage | PageId::Requests => Some(NavGroupId::Insights),
             PageId::Logs | PageId::Settings(_) => Some(NavGroupId::Settings),
-            PageId::Overview | PageId::Agents | PageId::Plugins => None,
+            PageId::Overview | PageId::Plugins => None,
         }
     }
 }
@@ -379,7 +384,7 @@ pub struct CapabilityPlugin {
 pub enum NavSection {
     /// Top-level entry (`总览`).
     Top,
-    /// 工作台 (`AI 工具` + collapsible `工具与技能` with built-in `全局规则`).
+    /// 工作台 (`AI 工具` 2-level group + collapsible `工具与技能` with built-in `全局规则`).
     Work,
     /// 模型与服务 (`模型供应商`, `路由与转发`, `服务与密钥`).
     ModelsGateway,
@@ -405,6 +410,8 @@ impl NavSection {
 /// Collapsible 2-level navigation parent group identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavGroupId {
+    /// AI 工具 (`工具配置`, `默认策略`).
+    Agents,
     /// 工具与技能 (`MCP 工具`, `技能库`, built-in `全局规则`, and any active community capability slots).
     Capabilities,
     /// 模型与服务 (`模型供应商`, `路由与转发`, `服务与密钥`).
@@ -419,6 +426,7 @@ impl NavGroupId {
     /// Stable identifier for UI element IDs and persistence.
     pub const fn as_key(self) -> &'static str {
         match self {
+            Self::Agents => "agents",
             Self::Capabilities => "capabilities",
             Self::ModelsGateway => "models_gateway",
             Self::Insights => "insights",
@@ -429,7 +437,7 @@ impl NavGroupId {
     /// Whether this group starts expanded by default on initial launch.
     pub const fn default_expanded(self) -> bool {
         match self {
-            Self::Capabilities | Self::ModelsGateway | Self::Insights => true,
+            Self::Agents | Self::Capabilities | Self::ModelsGateway | Self::Insights => true,
             Self::Settings => false,
         }
     }
@@ -578,7 +586,16 @@ impl NavModel {
 
         let mut nodes = vec![
             NavNode::Item(leaf(PageId::Overview, "总览", "总", NavSection::Top)),
-            NavNode::Item(leaf(PageId::Agents, "AI 工具", "A", NavSection::Work)),
+            NavNode::Group(NavGroup {
+                id: NavGroupId::Agents,
+                label: "AI 工具".into(),
+                section: NavSection::Work,
+                default_page: PageId::Agents,
+                children: vec![
+                    leaf(PageId::Agents, "工具配置", "工", NavSection::Work),
+                    leaf(PageId::AgentDefaults, "默认策略", "策", NavSection::Work),
+                ],
+            }),
         ];
 
         // Capabilities parent always remains present for built-in `全局规则`, while MCP / Skills
@@ -716,11 +733,13 @@ impl NavModel {
 pub fn template_for(page: &PageId, capabilities: &[CapabilityPlugin]) -> PageLayout {
     match page {
         PageId::Overview | PageId::Usage | PageId::Requests | PageId::Logs => PageLayout::Dashboard,
-        PageId::Providers | PageId::Routing | PageId::Mcp | PageId::Skills => {
+        PageId::Agents | PageId::Providers | PageId::Routing | PageId::Mcp | PageId::Skills => {
             PageLayout::MasterDetail
         }
-        PageId::Agents | PageId::Plugins => PageLayout::GridCards,
-        PageId::Gateway | PageId::GlobalRules | PageId::Settings(_) => PageLayout::FormSettings,
+        PageId::Plugins => PageLayout::GridCards,
+        PageId::AgentDefaults | PageId::Gateway | PageId::GlobalRules | PageId::Settings(_) => {
+            PageLayout::FormSettings
+        }
         PageId::Capability(id) => capabilities
             .iter()
             .find(|c| &c.plugin_id == id)
@@ -735,7 +754,8 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
     }
     match page {
         PageId::Overview => "总览".into(),
-        PageId::Agents => "AI 工具".into(),
+        PageId::Agents => "工具配置".into(),
+        PageId::AgentDefaults => "默认策略".into(),
         PageId::Mcp => "MCPs".into(),
         PageId::Skills => "技能库".into(),
         PageId::GlobalRules => "全局规则".into(),
@@ -769,6 +789,7 @@ mod tests {
         for p in [
             PageId::Overview,
             PageId::Agents,
+            PageId::AgentDefaults,
             PageId::Mcp,
             PageId::Skills,
             PageId::GlobalRules,
@@ -788,6 +809,12 @@ mod tests {
         ] {
             assert_eq!(PageId::parse(&p.as_key()), Some(p));
         }
+        assert_eq!(PageId::parse("agents:tools"), Some(PageId::Agents));
+        assert_eq!(PageId::Agents.parent_group(), Some(NavGroupId::Agents));
+        assert_eq!(
+            PageId::AgentDefaults.parent_group(),
+            Some(NavGroupId::Agents)
+        );
         assert_eq!(
             PageId::parse("settings"),
             Some(PageId::Settings(SettingsSection::Appearance))

@@ -21,6 +21,28 @@ use crate::ui::components::{
 const KEY_TOOL_COL_W: f32 = 128.0;
 const KEY_ACTIONS_COL_W: f32 = 76.0;
 
+/// Format an API key's display title and optional origin badge so auto-issued gateway keys
+/// (`initial-api`, `Desktop Sync (<agent>)`) read clearly in Chinese rather than raw internal IDs.
+pub(super) fn format_api_key_display(key: &KeySummary) -> (String, Option<&'static str>) {
+    let raw = key.label.trim();
+    if raw.is_empty() {
+        return (key.id.clone(), None);
+    }
+    if raw == "initial-api" {
+        return ("默认通用密钥".to_string(), Some("系统初始"));
+    }
+    if let Some(agent_slug) = crate::agent_sync::parse_desktop_sync_key_agent(raw) {
+        let resolved = crate::agent_labels::resolve_agent_label(agent_slug);
+        let name = if resolved.is_empty() {
+            agent_slug.to_string()
+        } else {
+            resolved
+        };
+        return (format!("{name} 自动接入密钥"), Some("自动同步"));
+    }
+    (raw.to_string(), None)
+}
+
 impl ShellView {
     /// 渲染 Tab 1 主体内容（一次性密钥横幅 + AI 调用密钥表 + 底部双副卡）。
     pub(super) fn settings_keys_and_rules_workspace(
@@ -68,13 +90,22 @@ impl ShellView {
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    label(
-                        ui,
-                        type_scale::GROUP,
-                        p.text_primary,
-                        format!("AI 调用密钥（{}）", api_keys.len()),
-                    )
-                    .font_weight(weight(600));
+                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                        label(
+                            ui,
+                            type_scale::GROUP,
+                            p.text_primary,
+                            format!("AI 调用密钥（{}）", api_keys.len()),
+                        )
+                        .font_weight(weight(600));
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_secondary,
+                            "AI 工具或自定义脚本访问本机网关的凭据；通过「AI 工具」同步时会自动为每个工具生成 1 把专属密钥。",
+                        )
+                        .w_fill();
+                    });
                     if ui
                         .button("创建密钥")
                         .icon(IconName::Plus)
@@ -403,12 +434,12 @@ impl ShellView {
     ) -> (bool, bool) {
         let p = self.palette;
         let hover_bg = state_layer_hover(&p, false);
-        let raw_label = if key.label.trim().is_empty() {
-            key.id.as_str()
+        let (display_label, origin_badge) = format_api_key_display(key);
+        let shown_label = if origin_badge.is_some() {
+            display_label
         } else {
-            key.label.as_str()
+            mask_account(&display_label, hide)
         };
-        let shown_label = mask_account(raw_label, hide);
         let masked_id = mask_account(&key.id, hide);
 
         let mut copy_clicked = false;
@@ -422,11 +453,22 @@ impl ShellView {
             .items_center()
             .gap(12.0)
             .children(|ui| {
-                // 列 1：名称 + 等宽编号与紧凑复制小图标
+                // 列 1：名称（含自动签发来源标记） + 等宽编号与紧凑复制小图标
                 ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-                    label(ui, type_scale::BODY, p.text_primary, &shown_label)
-                        .font_weight(weight(600))
-                        .truncate();
+                    ui.row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .items_center()
+                        .gap(6.0)
+                        .children(|ui| {
+                            label(ui, type_scale::BODY, p.text_primary, &shown_label)
+                                .font_weight(weight(600))
+                                .truncate();
+                            if let Some(badge) = origin_badge {
+                                subtle_pill(ui, &p, badge);
+                            }
+                        });
                     ui.row()
                         .w_fill()
                         .min_w(0.0)
@@ -437,7 +479,7 @@ impl ShellView {
                             if compact_copy_icon_button(
                                 ui,
                                 &p,
-                                "复制密钥编号（仅用于日志与 CLI 排查，非密钥明文）",
+                                "复制密钥编号（仅编号，非密钥明文）",
                             ) {
                                 copy_clicked = true;
                             }
@@ -456,7 +498,13 @@ impl ShellView {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                         {
-                            subtle_pill(ui, &p, agent);
+                            let resolved = crate::agent_labels::resolve_agent_label(agent);
+                            let shown_agent = if resolved.is_empty() {
+                                agent.to_string()
+                            } else {
+                                resolved
+                            };
+                            subtle_pill(ui, &p, shown_agent);
                         } else {
                             label(ui, type_scale::CAPTION, p.text_tertiary, "全部工具").truncate();
                         }

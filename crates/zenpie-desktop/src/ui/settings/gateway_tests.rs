@@ -83,6 +83,15 @@ fn rich_gateway_shell() -> (ShellView, tokio::sync::mpsc::UnboundedReceiver<Comm
         if let Some(first_key) = live.api_keys.first_mut() {
             first_key.profile = Some("corp-intranet".into());
         }
+        live.api_keys.push(zenpie_api::KeySummary {
+            id: "key_sync_pi".into(),
+            label: "Desktop Sync (pi)".into(),
+            agent: Some("pi".into()),
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+            created_at: 1_700_000_100,
+        });
         live.protocol_catalog = Some(ProtocolCatalogMeta {
             base_url: "http://127.0.0.1:3625".into(),
             protocols: vec![
@@ -655,4 +664,50 @@ fn gateway_compact_viewports_stack_full_width_without_squeezing_or_clipping() {
             );
         }
     }
+}
+
+#[core::prelude::v1::test]
+fn format_api_key_display_humanizes_system_and_desktop_sync_labels() {
+    let base = zenpie_api::KeySummary {
+        id: "key_1".into(),
+        label: "initial-api".into(),
+        agent: None,
+        allowed_zones: Vec::new(),
+        allowed_envs: Vec::new(),
+        profile: None,
+        created_at: 1,
+    };
+    assert_eq!(
+        super::keys_zones::format_api_key_display(&base),
+        ("默认通用密钥".to_string(), Some("系统初始"))
+    );
+
+    let pi_sync = zenpie_api::KeySummary {
+        label: "Desktop Sync (pi)".into(),
+        agent: Some("pi".into()),
+        ..base.clone()
+    };
+    assert_eq!(
+        super::keys_zones::format_api_key_display(&pi_sync),
+        ("Pi 自动接入密钥".to_string(), Some("自动同步"))
+    );
+
+    let zed_sync = zenpie_api::KeySummary {
+        label: "Desktop Sync (zed)".into(),
+        agent: Some("zed".into()),
+        ..base.clone()
+    };
+    assert_eq!(
+        super::keys_zones::format_api_key_display(&zed_sync),
+        ("Zed 自动接入密钥".to_string(), Some("自动同步"))
+    );
+
+    let custom = zenpie_api::KeySummary {
+        label: "CI 脚本专用".into(),
+        ..base
+    };
+    assert_eq!(
+        super::keys_zones::format_api_key_display(&custom),
+        ("CI 脚本专用".to_string(), None)
+    );
 }

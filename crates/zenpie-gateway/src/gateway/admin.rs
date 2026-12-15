@@ -190,6 +190,10 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .merge(super::provider_models::admin_routes())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
+            super::state::activity::track_admin_activity,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&shared),
             require_admin,
         ));
     Router::new()
@@ -241,6 +245,8 @@ async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
         mcp_enabled: s.mcp_enabled(),
         skills_enabled: false,
         web_search_mode: api_web_search_mode(cfg.web_search_mode),
+        active_requests: s.active_requests(),
+        idle_secs: s.idle_secs(),
     })
 }
 
