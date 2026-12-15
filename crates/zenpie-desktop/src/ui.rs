@@ -140,6 +140,7 @@ pub struct ShellView {
     models_ui: models::ModelsWindowState,
     matrix_search: matrix::MatrixSearchStore,
     quota_key_modal: Option<key_sheet::PoolKeyModalState>,
+    gateway_tab: settings::GatewayTab,
 }
 
 impl std::fmt::Debug for ShellView {
@@ -240,6 +241,7 @@ impl ShellView {
             models_ui: models::ModelsWindowState::default(),
             matrix_search: matrix::MatrixSearchStore::default(),
             quota_key_modal: None,
+            gateway_tab: settings::GatewayTab::default(),
         };
         view.goto(page);
         view

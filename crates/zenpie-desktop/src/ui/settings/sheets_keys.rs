@@ -54,6 +54,12 @@ pub(super) struct KeysZonesSheetsState {
     pub(super) zone_profile: ZoneProfileFormState,
 }
 
+impl KeysZonesSheetsState {
+    pub(super) fn has_open_sheet(&self) -> bool {
+        self.api_key.open || self.admin_key.open || self.zone_profile.open
+    }
+}
+
 struct KeyScopeFields<'a> {
     allow_local: &'a mut bool,
     allow_intranet: &'a mut bool,

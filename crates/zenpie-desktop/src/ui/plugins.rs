@@ -578,7 +578,7 @@ impl ShellView {
                                             ui,
                                             type_scale::SUB,
                                             p.text_secondary,
-                                            "自动更新常规插件",
+                                            "自动更新插件",
                                         );
                                         if ui.switch(&mut auto_upd, "").changed() {
                                             row1_action =

@@ -71,7 +71,6 @@ use crate::shell::{PageId, PluginCategory, PluginSection};
 pub(in crate::ui) enum RoutingSection {
     #[default]
     Routes,
-    Protocol,
     Pipeline,
 }
 

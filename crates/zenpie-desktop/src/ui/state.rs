@@ -147,6 +147,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) local_plugins: Option<LocalPluginsSnapshot>,
     pub(in crate::ui) remote_catalog: Option<RemoteCatalogSnapshot>,
     pub(in crate::ui) catalog_syncing: bool,
+    pub(in crate::ui) batch_updating_plugins: bool,
     pub(in crate::ui) storage: Option<StorageStats>,
     pub(in crate::ui) sync: Option<SyncStatus>,
     pub(in crate::ui) generated_sync_key: Option<String>,
@@ -285,6 +286,7 @@ impl ShellView {
             local_plugins: None,
             remote_catalog: None,
             catalog_syncing: false,
+            batch_updating_plugins: false,
             storage: None,
             sync: None,
             generated_sync_key: None,
@@ -459,6 +461,7 @@ impl ShellView {
                     live.plugin_action_results.clear();
                     live.plugin_action_latest.clear();
                     live.plugin_action_running.clear();
+                    live.batch_updating_plugins = false;
                     live.mcp_curated_meta = McpCuratedCatalogMeta::default();
                     live.mcp_curated_meta_plugin = None;
                     live.skills_curated_meta = SkillsCuratedCatalogMeta::default();
@@ -758,6 +761,7 @@ impl ShellView {
                 }
             }
             Update::CatalogSyncing(syncing) => live.catalog_syncing = syncing,
+            Update::SafePluginUpdatesRunning(running) => live.batch_updating_plugins = running,
             Update::Storage(stats) => live.storage = Some(stats),
             Update::Sync(sync) => live.sync = Some(sync),
             Update::GeneratedSyncKey(phrase) => live.generated_sync_key = Some(phrase),

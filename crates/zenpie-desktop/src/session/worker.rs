@@ -244,6 +244,10 @@ pub(super) async fn wait_startup_retry_backoff_with_opener(
                         let _ = tx.send(Update::Error("无法定位本地日志目录".into()));
                     }
                 }
+                Some(Command::ApplySafePluginUpdates) => {
+                    let _ = tx.send(Update::SafePluginUpdatesRunning(false));
+                    let _ = tx.send(Update::Error("本地服务暂未就绪，请稍后重试".into()));
+                }
                 Some(_) => {}
             }
         }

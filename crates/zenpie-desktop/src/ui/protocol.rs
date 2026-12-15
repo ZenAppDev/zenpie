@@ -19,12 +19,16 @@ pub(in crate::ui) use copy::{
     normalize_status_summary,
 };
 
-pub(in crate::ui) use matrix_view::ProtocolWorkspaceState;
+pub(in crate::ui) use detail_view::{render_compat_policy_controls, render_target_mapping_chip};
 #[cfg(test)]
 pub(in crate::ui) use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W};
+pub(in crate::ui) use matrix_view::{
+    ProtocolAction, ProtocolWorkspaceState, endpoint_list_protocols, passthrough_list_protocols,
+    render_protocol_engine_drawer_body,
+};
 #[cfg(test)]
 pub(in crate::ui) use snippets::PROTOCOL_MATRIX_ROW_LABEL_W;
-pub(in crate::ui) use snippets::{ProtocolSnippetsView, expand_snippet_base_url};
+pub(in crate::ui) use snippets::expand_snippet_base_url;
 
 /// Built-in native codec identifier returned by `GET /api/v1/protocol` when active.
 pub(super) const BUILTIN_PROTOCOL_ID: &str = "builtin";

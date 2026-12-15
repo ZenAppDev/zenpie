@@ -141,6 +141,18 @@ impl Drop for AtomicFlagGuard {
     }
 }
 
+struct BatchUpdateGuard {
+    flag: Arc<AtomicBool>,
+    tx: UnboundedSender<Update>,
+}
+
+impl Drop for BatchUpdateGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+        let _ = self.tx.send(Update::SafePluginUpdatesRunning(false));
+    }
+}
+
 pub(super) fn format_safe_plugin_update_notice(
     outcome: &BatchUpdateOutcome,
     manual: bool,
@@ -224,7 +236,11 @@ pub(super) async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: boo
         }
         return;
     }
-    let _guard = AtomicFlagGuard(Arc::clone(&ctx.batch_update_in_flight));
+    let _ = ctx.tx.send(Update::SafePluginUpdatesRunning(true));
+    let _guard = BatchUpdateGuard {
+        flag: Arc::clone(&ctx.batch_update_in_flight),
+        tx: ctx.tx.clone(),
+    };
     match ctx.plugins.batch_update_unchanged_local().await {
         Ok(outcome) => {
             if !outcome.applied.is_empty() {

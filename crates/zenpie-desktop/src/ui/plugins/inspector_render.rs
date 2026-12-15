@@ -25,6 +25,7 @@ use crate::ui::components::{
     tonal_section,
 };
 use crate::ui::models::RoutingSection;
+use crate::ui::settings::GatewayTab;
 
 /// 详情抽屉内触发的宿主壳层动作（返回给 `inspector_overlay` 在 `&mut ShellView` 上执行）。
 pub(super) enum InspectorHostAction {
@@ -32,6 +33,7 @@ pub(super) enum InspectorHostAction {
     NavigateNative {
         page: PageId,
         routing_section: Option<RoutingSection>,
+        gateway_tab: Option<GatewayTab>,
         plugin_id: String,
     },
     UpgradeApp,
@@ -277,6 +279,7 @@ impl PluginInspectorState {
                             host_action = Some(InspectorHostAction::NavigateNative {
                                 page: nav.page.clone(),
                                 routing_section: nav.routing_section,
+                                gateway_tab: nav.gateway_tab,
                                 plugin_id: self.row.id.clone(),
                             });
                         }

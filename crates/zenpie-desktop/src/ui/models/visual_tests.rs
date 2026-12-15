@@ -379,13 +379,14 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
         "opening inline route composer must update rendered frame"
     );
 
-    // 2. `协议兼容` via `open_protocol_details`
+    // 2. `open_protocol_details` redirects to `PageId::Gateway` -> `快速接入代码`
     shell.open_protocol_details();
-    assert_eq!(shell.models_ui.routing_section, RoutingSection::Protocol);
+    assert_eq!(shell.page, PageId::Gateway);
     let protocol_px = render_offscreen(&mut shell, true);
     assert_ne!(routes_px, protocol_px);
 
-    // 3. `请求处理顺序`
+    // 3. `请求处理顺序` under `PageId::Routing`
+    shell.goto(PageId::Routing);
     shell.models_ui.routing_section = RoutingSection::Pipeline;
     let pipeline_px = render_offscreen(&mut shell, true);
     assert_ne!(protocol_px, pipeline_px);

@@ -32,6 +32,7 @@ use cpui_icons::IconName;
 use zenpie_api::WebSearchMode;
 
 pub(super) use crate::federation::{normalize_http_url, zone_label as network_zone_text};
+pub(in crate::ui) use gateway::GatewayTab;
 
 use crate::shell::SettingsSection;
 use crate::tokens::{Palette, size, type_scale};

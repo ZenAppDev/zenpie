@@ -614,8 +614,8 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
         "opening route-scoped inline alias input must update detail canvas"
     );
 
-    // 3. Master-Detail protocol selection + floating 4×4 matrix drawer
-    shell.models_ui.routing_section = RoutingSection::Protocol;
+    // 3. Consolidated Master-Detail protocol & quickstart selection + engine drawer on `PageId::Gateway`
+    shell.open_protocol_details();
     shell.models_ui.protocol_ui.selected_protocol = Some("openai_chat".into());
     let proto_openai_px = render_routing_offscreen(&mut shell, false);
 
@@ -623,14 +623,14 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
     let proto_anthropic_px = render_routing_offscreen(&mut shell, false);
     assert_ne!(
         proto_openai_px, proto_anthropic_px,
-        "selecting another protocol in left rail must update 1×N mapping and detail workspace"
+        "selecting another protocol in left rail must update 1×N mapping and quickstart workspace"
     );
 
     shell.models_ui.protocol_ui.matrix_drawer_open = true;
     let drawer_px = render_routing_offscreen(&mut shell, false);
     assert_ne!(
         proto_anthropic_px, drawer_px,
-        "opening full 4×4 matrix floating drawer must overlay the protocol workspace"
+        "opening protocol engine & telemetry drawer must overlay the quickstart workspace"
     );
 
     if let Ok(dump_dir) = std::env::var("ZENPIE_DUMP_ROUTING_PNG") {
@@ -732,12 +732,13 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
             })).ok();
         }
 
+        shell.goto(PageId::Routing);
         shell.models_ui.routing_section = RoutingSection::Routes;
         shell.models_ui.route_editor.selected_item = Some("route::coding".into());
         shell.models_ui.route_editor.route_alias_add_open = false;
         dump_frame(&mut shell, false, "actual-routes-light.png");
 
-        shell.models_ui.routing_section = RoutingSection::Protocol;
+        shell.open_protocol_details();
         shell.models_ui.protocol_ui.selected_protocol = Some("anthropic".into());
         shell.models_ui.protocol_ui.matrix_drawer_open = false;
         dump_frame(&mut shell, false, "actual-protocol-light.png");
