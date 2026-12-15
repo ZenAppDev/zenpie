@@ -38,6 +38,11 @@ fn entry(id: &str, version: &str) -> RegistryEntry {
 }
 
 #[test]
+fn default_fresh_ttl_is_fifteen_minutes() {
+    assert_eq!(DEFAULT_FRESH_TTL_SECS, 15 * 60);
+}
+
+#[test]
 fn download_url_whitelist() {
     let r = OFFICIAL_REPOSITORY;
     let ok = format!("{r}/releases/download/x-v1.0.0/x-1.0.0.zenpie-plugin");

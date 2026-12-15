@@ -365,6 +365,11 @@ async fn drain_worker(plugin_id: &str, mut worker: ObserverWorker, budget: Durat
     {
         tracing::warn!(plugin = %plugin_id, "观察者排空超过预算，强制终止后台任务");
         worker.handle.abort();
+        worker.metrics.queued.store(0, Ordering::Relaxed);
+        worker
+            .metrics
+            .half_open_probe_in_flight
+            .store(false, Ordering::Release);
     }
 }
 
@@ -524,14 +529,17 @@ async fn observer_worker_loop(
     mut flush_rx: mpsc::UnboundedReceiver<oneshot::Sender<ObserverFlushResult>>,
     metrics: Arc<ObserverMetrics>,
 ) {
-    let flush_secs = cfg.flush_interval_secs.max(1);
-    let mut tick = tokio::time::interval(Duration::from_secs(flush_secs));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // 跳过立即触发的首次 tick
-    tick.tick().await;
+    let flush_delay = Duration::from_secs(cfg.flush_interval_secs.max(1));
     let mut dirty = false;
+    let mut flush_deadline: Option<tokio::time::Instant> = None;
 
     loop {
+        let timer = async {
+            match flush_deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
             biased;
             maybe_reply = flush_rx.recv() => {
@@ -546,6 +554,9 @@ async fn observer_worker_loop(
                     let res = invoke_observer_flush(&shared, &cfg, &metrics).await;
                     if res.flushed {
                         dirty = false;
+                        flush_deadline = None;
+                    } else if dirty && flush_deadline.is_none() {
+                        flush_deadline = Some(tokio::time::Instant::now() + flush_delay);
                     }
                     let _ = reply.send(res);
                 }
@@ -556,6 +567,9 @@ async fn observer_worker_loop(
                         metrics.queued.fetch_sub(1, Ordering::Relaxed);
                         if deliver_one_event(&shared, &cfg, &metrics, &ev).await {
                             dirty = true;
+                            if flush_deadline.is_none() {
+                                flush_deadline = Some(tokio::time::Instant::now() + flush_delay);
+                            }
                         }
                     }
                     None => {
@@ -565,12 +579,17 @@ async fn observer_worker_loop(
                     }
                 }
             }
-            _ = tick.tick() => {
+            () = timer => {
                 if dirty {
                     let res = invoke_observer_flush(&shared, &cfg, &metrics).await;
                     if res.flushed {
                         dirty = false;
+                        flush_deadline = None;
+                    } else {
+                        flush_deadline = Some(tokio::time::Instant::now() + flush_delay);
                     }
+                } else {
+                    flush_deadline = None;
                 }
             }
         }

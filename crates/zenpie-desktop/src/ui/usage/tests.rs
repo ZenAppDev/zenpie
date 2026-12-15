@@ -543,8 +543,8 @@ fn cpui_offscreen_usage_requests_drawer_and_logs_render_cleanly() {
     ];
 
     let sample_files = vec![LogFileInfo {
-        name: "zenpie-gateway.2026-12-10.log".into(),
-        path: "~/.zenpie/logs/zenpie-gateway.2026-12-10.log".into(),
+        name: "zenpie-2026-12-10.jsonl".into(),
+        path: "~/.zenpie/logs/zenpie-2026-12-10.jsonl".into(),
         size_bytes: 2048,
         modified_at: now_secs,
     }];
@@ -574,7 +574,7 @@ fn cpui_offscreen_usage_requests_drawer_and_logs_render_cleanly() {
         }];
         live.logs = sample_logs.clone();
         live.log_files = sample_files.clone();
-        live.selected_log_file = Some("zenpie-gateway.2026-12-10.log".into());
+        live.selected_log_file = Some("zenpie-2026-12-10.jsonl".into());
         live.log_tail_content = "2026-12-10T14:28:12Z INFO zenpie_gateway: ready\n".into();
         live.peers = vec![zenpie_api::PeerInfo {
             id: "peer-macbook".into(),

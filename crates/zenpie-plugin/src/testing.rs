@@ -472,8 +472,8 @@ impl ConformanceSuite {
         if input.id.trim().is_empty() {
             issues.push("empty plugin id".to_string());
         }
-        // 与宿主一致：仅允许已登记的 ABI 代（03-plugin-abi.md 的「ABI 版本」一节）
-        if !abi::GENERATIONS.iter().any(|g| g.abi == input.abi_version) {
+        let generation = abi::GENERATIONS.iter().find(|g| g.abi == input.abi_version);
+        if generation.is_none() {
             issues.push(format!(
                 "abi_version `{}` is not supported (expected one of {:?})",
                 input.abi_version,
@@ -485,13 +485,24 @@ impl ConformanceSuite {
         }
         let world_set: BTreeSet<&str> = input.worlds.iter().map(String::as_str).collect();
         for slot in &input.slots {
-            if let Some(expected_world) = expected_world_for_slot(slot)
-                && !world_set.contains(expected_world)
-            {
-                issues.push(format!(
-                    "slot `{slot}` requires world `{expected_world}`, found {:?}",
-                    input.worlds
-                ));
+            match abi::world_for_slot(slot) {
+                Some(expected_world) => {
+                    if !world_set.contains(expected_world.name) {
+                        issues.push(format!(
+                            "slot `{slot}` requires world `{}`, found {:?}",
+                            expected_world.name, input.worlds
+                        ));
+                    }
+                    if let Some(abi_gen) = generation
+                        && !abi::world_supported_in_generation(expected_world.name, abi_gen)
+                    {
+                        issues.push(format!(
+                            "slot `{slot}` (world `{}`) is not supported by abi_version `{}`",
+                            expected_world.name, abi_gen.abi
+                        ));
+                    }
+                }
+                None => issues.push(format!("unknown slot `{slot}`")),
             }
         }
         if issues.is_empty() {
@@ -749,26 +760,11 @@ impl ConformanceSuite {
     }
 }
 
-fn expected_world_for_slot(slot: &str) -> Option<&'static str> {
-    match slot {
-        "provider" => Some("provider-plugin"),
-        "router" => Some("router-plugin"),
-        "mcp" => Some("mcp-hub-plugin"),
-        "skills" => Some("skills-hub-plugin"),
-        "agent" => Some("agent-plugin"),
-        "middleware" => Some("middleware-plugin"),
-        "observer" => Some("observer-plugin"),
-        "protocol" => Some("protocol-plugin"),
-        "tools" => Some("tools-plugin"),
-        _ => None,
-    }
-}
-
 fn extract_host(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    let authority = rest.split('/').next()?;
+    let authority = rest.split(['/', '?', '#']).next()?;
     let host_port = authority.rsplit('@').next()?;
     if host_port.starts_with('[') {
         host_port

@@ -522,8 +522,8 @@ pub(super) fn preview_telemetry() -> PreviewTelemetry {
 
     let log_files = vec![
         LogFileInfo {
-            name: s("zenpie-gateway.2026-12-11.log"),
-            path: s("~/.zenpie/logs/zenpie-gateway.2026-12-11.log"),
+            name: s("zenpie-2026-12-11.jsonl"),
+            path: s("~/.zenpie/logs/zenpie-2026-12-11.jsonl"),
             size_bytes: 48_120,
             modified_at: PREVIEW_NOW_SECS,
         },

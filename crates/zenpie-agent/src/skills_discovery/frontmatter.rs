@@ -351,31 +351,22 @@ pub(crate) struct LenientFrontmatter {
     pub(crate) description: Option<String>,
 }
 
-/// 宽松解析外部本地 `SKILL.md` 的 YAML frontmatter（供外部技能发现与纳管使用）。
-///
-/// - 若文档不以 `---` 开头，返回 `Ok(None)`（允许纯 Markdown 本地技能回退到目录名）；
-/// - 若以 `---` 开头但未闭合或 YAML 语法损坏，返回 `Err`；
-/// - 合法 frontmatter 中 `name` 与 `description` 均可选。
-pub(crate) fn parse_frontmatter_lenient(
-    text: &str,
-) -> Result<Option<LenientFrontmatter>, HostError> {
+fn extract_frontmatter_yaml(text: &str, trim_delimiter: bool) -> Result<Option<String>, HostError> {
+    let matches_delim = |line: &str| {
+        if trim_delimiter {
+            line.trim_end() == "---"
+        } else {
+            line == "---"
+        }
+    };
     let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next().map(str::trim_end) != Some("---") {
+    if !lines.next().is_some_and(matches_delim) {
         return Ok(None);
     }
     let mut yaml = String::new();
     for line in lines {
-        if line.trim_end() == "---" {
-            let (name, description) = parse_frontmatter_fields(&yaml)
-                .map_err(|e| bad(format!("SKILL.md frontmatter 解析失败：{e}")))?;
-            let clean_name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            let clean_desc = description
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            return Ok(Some(LenientFrontmatter {
-                name: clean_name,
-                description: clean_desc,
-            }));
+        if matches_delim(line) {
+            return Ok(Some(yaml));
         }
         if yaml.len() + line.len() >= 32 * 1024 {
             break;
@@ -386,41 +377,51 @@ pub(crate) fn parse_frontmatter_lenient(
     Err(bad("SKILL.md frontmatter 过长或缺少结束标记"))
 }
 
+/// 宽松解析外部本地 `SKILL.md` 的 YAML frontmatter（供外部技能发现与纳管使用）。
+///
+/// - 若文档不以 `---` 开头，返回 `Ok(None)`（允许纯 Markdown 本地技能回退到目录名）；
+/// - 若以 `---` 开头但未闭合或 YAML 语法损坏，返回 `Err`；
+/// - 合法 frontmatter 中 `name` 与 `description` 均可选。
+pub(crate) fn parse_frontmatter_lenient(
+    text: &str,
+) -> Result<Option<LenientFrontmatter>, HostError> {
+    let Some(yaml) = extract_frontmatter_yaml(text, true)? else {
+        return Ok(None);
+    };
+    let (name, description) = parse_frontmatter_fields(&yaml)
+        .map_err(|e| bad(format!("SKILL.md frontmatter 解析失败：{e}")))?;
+    let clean_name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let clean_desc = description
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Ok(Some(LenientFrontmatter {
+        name: clean_name,
+        description: clean_desc,
+    }))
+}
+
 pub(super) fn frontmatter(text: &str) -> Result<Frontmatter, HostError> {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next() != Some("---") {
-        return Err(bad("SKILL.md 缺少 YAML frontmatter"));
+    let yaml = extract_frontmatter_yaml(text, false)?
+        .ok_or_else(|| bad("SKILL.md 缺少 YAML frontmatter"))?;
+    let data = parse_frontmatter_yaml(&yaml)
+        .map_err(|_| bad("SKILL.md frontmatter 的 name 或 description 无效"))?;
+    if data.name.len() <= 64
+        && portable_part(&data.name)
+        && data
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !data.name.starts_with('-')
+        && !data.name.ends_with('-')
+        && !data.name.contains("--")
+        && !data.description.trim().is_empty()
+        && data.description.chars().count() <= 1024
+    {
+        return Ok(data);
     }
-    let mut yaml = String::new();
-    for line in lines {
-        if line == "---" {
-            let data = parse_frontmatter_yaml(&yaml)
-                .map_err(|_| bad("SKILL.md frontmatter 的 name 或 description 无效"))?;
-            if data.name.len() <= 64
-                && portable_part(&data.name)
-                && data
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                && !data.name.starts_with('-')
-                && !data.name.ends_with('-')
-                && !data.name.contains("--")
-                && !data.description.trim().is_empty()
-                && data.description.chars().count() <= 1024
-            {
-                return Ok(data);
-            }
-            return Err(bad(
-                "技能名须符合 Agent Skills 规范，且说明不能为空或超过 1024 字符",
-            ));
-        }
-        if yaml.len() + line.len() >= 32 * 1024 {
-            break;
-        }
-        yaml.push_str(line);
-        yaml.push('\n');
-    }
-    Err(bad("SKILL.md frontmatter 过长或缺少结束标记"))
+    Err(bad(
+        "技能名须符合 Agent Skills 规范，且说明不能为空或超过 1024 字符",
+    ))
 }
 
 #[cfg(test)]

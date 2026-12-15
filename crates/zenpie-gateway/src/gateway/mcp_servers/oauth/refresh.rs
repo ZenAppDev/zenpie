@@ -178,12 +178,22 @@ async fn refresh_server_single_flight(
     match val.get("status").and_then(Value::as_str) {
         Some("already_refreshed") => true,
         Some("ok") => {
-            let pool = val
+            if let Some(resp_pool) = val
                 .get("pool")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
-                .unwrap_or(&expected_pool);
+                && resp_pool != expected_pool
+            {
+                tracing::warn!(
+                    server_id = %server_id,
+                    expected_pool = %expected_pool,
+                    returned_pool = %resp_pool,
+                    "拒绝 MCP OAuth 刷新返回的不匹配 KeyPool"
+                );
+                return false;
+            }
+            let pool = expected_pool.as_str();
             let Some(credential) = val.get("credential").filter(|v| v.is_object()) else {
                 return false;
             };

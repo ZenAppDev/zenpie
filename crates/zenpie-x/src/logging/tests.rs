@@ -271,3 +271,83 @@ fn per_layer_warn_filter_keeps_runtime_bridge_info_events() {
     assert!(!plain.contains("zenpie 网关已启动"));
     assert!(plain.contains("upstream slow"));
 }
+
+#[test]
+fn clear_log_files_removes_closed_logs_and_truncates_active_handles_in_place() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let logs_dir = tmp.path().join("logs");
+    fs::create_dir_all(&logs_dir).expect("mkdir logs");
+
+    let today = current_local_date();
+    let active_gui_name = log_filename("zenpie-gui", &today);
+    let active_gui_path = logs_dir.join(&active_gui_name);
+    let boot_path = logs_dir.join("zenpie-boot.log");
+    let old_gui_path = logs_dir.join("zenpie-gui.1970-01-01.log");
+    let legacy_gw_path = logs_dir.join("zenpie-gateway.2026-12-10.log");
+    let jsonl_path = logs_dir.join("zenpie-2026-12-10.jsonl");
+    let keep_other = logs_dir.join("notes.txt");
+
+    // Hold open append handles just like live GUI and daemonctl processes do.
+    let mut gui_writer = RollingWriter::open(&logs_dir, "zenpie-gui", 7, &today).expect("gui");
+    gui_writer.write_entry(&today, b"gui-before-clear\n");
+    gui_writer.flush();
+
+    let mut boot_handle = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&boot_path)
+        .expect("boot open");
+    boot_handle.write_all(b"boot-before-clear\n").expect("boot");
+    boot_handle.flush().expect("boot flush");
+
+    fs::write(&old_gui_path, b"old-gui").expect("old gui");
+    fs::write(&legacy_gw_path, b"legacy-gw").expect("legacy gw");
+    fs::write(&jsonl_path, b"{\"msg\":\"hi\"}\n").expect("jsonl");
+    fs::write(&keep_other, b"non-log").expect("non-log");
+
+    let summary = clear_log_files(&logs_dir).expect("clear logs");
+    assert_eq!(summary.removed_files, 3);
+    assert_eq!(summary.truncated_files, 2);
+    let expected_freed = ("gui-before-clear\n".len()
+        + "boot-before-clear\n".len()
+        + "old-gui".len()
+        + "legacy-gw".len()
+        + "{\"msg\":\"hi\"}\n".len()) as u64;
+    assert_eq!(summary.freed_bytes, expected_freed);
+
+    assert!(!old_gui_path.exists());
+    assert!(!legacy_gw_path.exists());
+    assert!(!jsonl_path.exists());
+    assert!(keep_other.is_file());
+    assert!(active_gui_path.is_file());
+    assert!(boot_path.is_file());
+    assert_eq!(fs::read(&active_gui_path).expect("read gui").len(), 0);
+    assert_eq!(fs::read(&boot_path).expect("read boot").len(), 0);
+
+    // Second clear on already-empty active files is a clean no-op.
+    let second = clear_log_files(&logs_dir).expect("second clear");
+    assert_eq!(second, ClearLogsSummary::default());
+
+    // Open handles remain usable after in-place truncation.
+    gui_writer.write_entry(&today, b"gui-after-clear\n");
+    gui_writer.flush();
+    boot_handle
+        .write_all(b"boot-after-clear\n")
+        .expect("boot after");
+    boot_handle.flush().expect("boot flush after");
+    drop(gui_writer);
+    drop(boot_handle);
+
+    assert_eq!(
+        fs::read_to_string(&active_gui_path).expect("gui after"),
+        "gui-after-clear\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&boot_path).expect("boot after"),
+        "boot-after-clear\n"
+    );
+
+    // Missing directory succeeds with zero counts.
+    let missing = clear_log_files(&tmp.path().join("nonexistent")).expect("missing ok");
+    assert_eq!(missing, ClearLogsSummary::default());
+}

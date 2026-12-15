@@ -10,6 +10,9 @@ use cpui::Ui;
 use cpui_icons::IconName;
 
 use observers::render_pipeline_observer_section;
+pub(in crate::ui) use observers::{
+    observer_has_network_destination, resolve_observer_display_name,
+};
 use quota_cards::{QuotaSectionCtx, render_provider_quota_section};
 
 use super::{UsageTelemetrySummary, format_duration_ms, format_token_count};
@@ -246,16 +249,16 @@ impl ShellView {
             .unwrap_or_else(|| UsageTelemetrySummary::from_traces(&live.traces));
 
         let subtitle = if usage_unavailable {
-            "启用「用量记录与上下文分析」插件后可统计历史用量与缓存效率；各供应商套餐额度可在「模型供应商」查看"
+            "启用「用量记录与上下文分析」插件后可统计历史用量与缓存效率；下方仍可查看各供应商套餐额度"
                 .to_string()
         } else {
             match live.usage_last_refreshed {
                 Some(ts) => format!(
-                    "实时统计模型用量、缓存效率与供应商额度 · 每分钟自动刷新 · {}",
+                    "实时统计模型用量、缓存效率与供应商额度 · 有新请求或切页时自动更新 · {}",
                     format_synced_ago(Some(ts))
                 ),
                 None => {
-                    "实时统计模型用量、缓存效率与各供应商剩余额度（每分钟自动刷新）".to_string()
+                    "实时统计模型用量、缓存效率与各供应商剩余额度（随事件自动更新）".to_string()
                 }
             }
         };

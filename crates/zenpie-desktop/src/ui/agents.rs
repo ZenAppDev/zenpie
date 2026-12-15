@@ -121,6 +121,13 @@ fn with_agents_ui<R>(f: impl FnOnce(&mut AgentsUiState) -> R) -> R {
     f(&mut guard)
 }
 
+/// Clear workspace-scoped AI tool UI state when switching between local and remote workspaces.
+pub(in crate::ui) fn reset_agents_ui_for_workspace_switch() {
+    with_agents_ui(|ui_st| {
+        *ui_st = AgentsUiState::default();
+    });
+}
+
 /// Deferred UI action emitted inside `live_agents` closures and applied cleanly on `&mut ShellView`.
 enum AgentUiAction {
     Redetect,

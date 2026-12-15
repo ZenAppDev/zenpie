@@ -454,13 +454,51 @@ impl ShellView {
                                 }
                             });
                     }
+                    live.rows.clear();
+                    live.agents.clear();
+                    live.selected.clear();
+                    live.drafts.clear();
+                    live.overview = None;
+                    live.keypools.clear();
+                    live.providers.clear();
+                    live.provider_capabilities.clear();
+                    live.provider_models = ProviderModelsResponse::default();
+                    live.detailed_models.clear();
+                    live.provider_models_refreshing = false;
+                    live.mcp_servers.clear();
+                    live.reflected_tools.clear();
+                    live.mcp_settings = serde_json::Value::Null;
+                    live.mcp_test_results.clear();
+                    live.pending_delete_mcp = None;
+                    live.router_settings = serde_json::Value::Null;
+                    live.router_config = RouterConfigDto::default();
+                    live.router_status = None;
+                    live.provider_std_settings = serde_json::Value::Null;
+                    live.peers.clear();
+                    live.api_keys.clear();
+                    live.admin_keys.clear();
+                    live.zone_profiles.clear();
+                    live.issued_key = None;
+                    live.logs.clear();
+                    live.log_files.clear();
                     live.selected_log_file = None;
                     live.log_tail_content.clear();
+                    live.log_tail_loading = false;
+                    live.traces.clear();
                     live.selected_trace_id = None;
-                    live.reflected_tools.clear();
-                    live.router_status = None;
+                    live.network_config = NetworkConfigDto::default();
+                    live.network_testing = false;
+                    live.network_test_result = None;
                     live.provider_quotas = None;
                     live.provider_quotas_fetched_at = None;
+                    live.provider_quotas_loading = false;
+                    live.local_plugins = None;
+                    live.storage = None;
+                    live.sync = None;
+                    live.plugin_ui_cache.clear();
+                    live.plugin_status_views.clear();
+                    live.plugin_ui_loading.clear();
+                    live.plugin_ui_errors.clear();
                     live.plugin_action_results.clear();
                     live.plugin_action_latest.clear();
                     live.plugin_action_running.clear();
@@ -478,8 +516,12 @@ impl ShellView {
                         sent.clear();
                     }
                     live.approval = None;
-                    live.usage.clear_inflight();
-                    live.usage.flow_metrics = None;
+                    live.pending_remove = None;
+                    live.agent_rows.clear();
+                    live.agent_preview = None;
+                    live.agent_pending_changes.clear();
+                    live.usage = usage_state::LiveUsageState::default();
+                    crate::ui::agents::reset_agents_ui_for_workspace_switch();
                     self.clear_plugin_inspector();
                 }
                 self.rebuild_nav();
@@ -584,6 +626,12 @@ impl ShellView {
             Update::NetworkTesting(testing) => live.network_testing = testing,
             Update::NetworkTestResult(res) => live.network_test_result = Some(res),
             Update::LogFiles(files) => {
+                if let Some(sel) = live.selected_log_file.as_deref()
+                    && !files.iter().any(|f| f.name == sel)
+                {
+                    live.selected_log_file = None;
+                    live.log_tail_content.clear();
+                }
                 let auto_file = (self.page == crate::shell::PageId::Logs
                     && live.selected_log_file.is_none()
                     && !live.log_tail_loading)
@@ -598,8 +646,13 @@ impl ShellView {
             }
             Update::LogTailLoading(loading) => live.log_tail_loading = loading,
             Update::LogTail { file, content } => {
-                live.selected_log_file = Some(file);
-                live.log_tail_content = content;
+                if file.is_empty() {
+                    live.selected_log_file = None;
+                    live.log_tail_content.clear();
+                } else {
+                    live.selected_log_file = Some(file);
+                    live.log_tail_content = content;
+                }
             }
             Update::PluginUiLoading { plugin_id, loading } => {
                 if loading {
@@ -705,12 +758,18 @@ impl ShellView {
             Update::ProviderQuotas(quotas) => {
                 live.provider_quotas = Some(quotas);
                 live.provider_quotas_fetched_at = Some(zenpie_x::now_unix_secs());
+                live.provider_quotas_loading = false;
             }
             Update::ProviderQuotasLoading(loading) => live.provider_quotas_loading = loading,
             Update::Pipeline(pipeline) => live.pipeline = pipeline,
             Update::Protocol(protocol) => live.protocol = protocol,
             Update::Autostart(enabled) => live.autostart = enabled,
             Update::Ota(ota) => {
+                if !matches!(ota.state, zenpie_x::ota::UpdateState::Ready(_))
+                    && !crate::updater::is_ota_apply_in_progress()
+                {
+                    self.ota_restarting = false;
+                }
                 let prev_hint = self.ota_hint.clone();
                 apply_ota_update(&mut self.ota_hint, &mut live.message, &mut live.ota, ota);
                 if self.ota_hint != prev_hint
@@ -899,6 +958,9 @@ impl ShellView {
                 toast_event = Some((msg, false));
             }
             Update::Error(message) => {
+                if !crate::updater::is_ota_apply_in_progress() {
+                    self.ota_restarting = false;
+                }
                 live.status = Status::Error;
                 live.message = Some(message.clone());
                 toast_event = Some((message, true));

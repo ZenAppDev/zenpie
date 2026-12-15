@@ -477,6 +477,20 @@ pub struct LogTailResponse {
     pub content: String,
 }
 
+/// `POST /api/v1/logs/clear` 响应体。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ClearLogsResult {
+    /// 本次释放的磁盘字节总数。
+    #[serde(default)]
+    pub freed_bytes: u64,
+    /// 本次直接删除的日志文件数量。
+    #[serde(default)]
+    pub removed_files: usize,
+    /// 本次原地截断归零的活动日志文件数量。
+    #[serde(default)]
+    pub truncated_files: usize,
+}
+
 /// `GET /api/v1/logs` 的一条已打码日志。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LogEntry {

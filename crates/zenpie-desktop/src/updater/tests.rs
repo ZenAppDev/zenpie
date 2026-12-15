@@ -471,6 +471,9 @@ fn ensure_gui_relaunch_args_supports_visible_and_minimized_tray_relaunch() {
 
 #[test]
 fn ota_apply_lock_is_exclusive_and_releases_on_drop() {
+    let _guard = OTA_APPLY_TEST_GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert!(!is_ota_apply_in_progress());
     let lock = OtaApplyLock::try_acquire().expect("first acquire");
     assert!(is_ota_apply_in_progress());
@@ -481,4 +484,116 @@ fn ota_apply_lock_is_exclusive_and_releases_on_drop() {
     drop(lock);
     assert!(!is_ota_apply_in_progress());
     assert!(OtaApplyLock::try_acquire().is_some());
+}
+
+#[test]
+fn dropping_updater_cancels_armed_background_helper_instead_of_leaving_artifact() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(dir.path());
+    dirs.ensure().expect("dirs");
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+    let exe = bin_dir.join("zenpie.exe");
+    let current_exe = std::env::current_exe().expect("current_exe");
+    std::fs::copy(&current_exe, &exe).expect("copy test binary as mock exe");
+
+    let update_dir = dirs.data.join("update");
+    std::fs::create_dir_all(&update_dir).expect("mkdir update");
+    let pending_file = "zenpie.exe.pending";
+    std::fs::write(update_dir.join(pending_file), b"v2").expect("write pending");
+    let manifest_path = update_dir.join("manifest.json");
+    let manifest = zenpie_x::ota::PendingManifest {
+        version: "99.0.0".into(),
+        family: AssetFamily::Zenpie,
+        entries: vec![zenpie_x::ota::PendingBinary {
+            name: "zenpie.exe".into(),
+            pending_file: pending_file.into(),
+            target_path: exe.clone(),
+            sha256: "0".repeat(64),
+        }],
+        relaunch_target: Some(exe.clone()),
+        relaunch_args: vec!["--gui".into()],
+        release_notes: None,
+        notes_url: None,
+    };
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("manifest json"),
+    )
+    .expect("write manifest");
+
+    let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
+    cfg.api_base = "https://drop-cancel-test.invalid/repos/zenpie".into();
+    let mut updater = DesktopUpdater::new_with_dirs(cfg, dirs, exe).expect("updater");
+    let prepared = zenpie_x::ota::PreparedUpdate {
+        version: "99.0.0".into(),
+        manifest_path,
+        manifest,
+    };
+    updater.arm_staged(prepared).expect("arm staged");
+    let artifact = updater
+        .armed_background
+        .as_ref()
+        .expect("armed background helper")
+        .artifact
+        .clone();
+    assert!(artifact.exists(), "armed helper artifact must exist");
+
+    drop(updater);
+    assert!(
+        !artifact.exists(),
+        "dropping DesktopUpdater must cancel & remove armed background helper artifact"
+    );
+}
+
+#[test]
+fn hydrate_staged_from_disk_promotes_available_failed_and_up_to_date_states_to_ready() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dirs = Dirs::under(dir.path());
+    dirs.ensure().expect("dirs");
+    let exe = dir.path().join("bin/zenpie.exe");
+    let update_dir = dirs.data.join("update");
+    std::fs::create_dir_all(&update_dir).expect("mkdir update");
+    let pending_file = "zenpie.exe.pending";
+    std::fs::write(update_dir.join(pending_file), b"MZfake").expect("write pending");
+    let manifest = zenpie_x::ota::PendingManifest {
+        version: "0.0.9".into(),
+        family: AssetFamily::Zenpie,
+        entries: vec![zenpie_x::ota::PendingBinary {
+            name: "zenpie.exe".into(),
+            pending_file: pending_file.into(),
+            target_path: exe.clone(),
+            sha256: "0".repeat(64),
+        }],
+        relaunch_target: Some(exe.clone()),
+        relaunch_args: vec!["--gui".into()],
+        release_notes: None,
+        notes_url: None,
+    };
+    std::fs::write(
+        update_dir.join("manifest.json"),
+        serde_json::to_vec(&manifest).expect("manifest json"),
+    )
+    .expect("write manifest");
+
+    let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
+    cfg.api_base = "https://hydrate-non-idle-test.invalid/repos/zenpie".into();
+
+    for initial in [
+        UpdateState::Available(sample_offer()),
+        UpdateState::Failed("transient".into()),
+        UpdateState::UpToDate,
+    ] {
+        let mut updater =
+            DesktopUpdater::new_with_dirs(cfg.clone(), dirs.clone(), exe.clone()).expect("updater");
+        updater.state = initial;
+        assert!(
+            updater.hydrate_staged_from_disk(),
+            "hydrate_staged_from_disk must load staged manifest even outside UpdateState::Idle"
+        );
+        assert!(matches!(
+            updater.state(),
+            UpdateState::Ready(p) if p.version == "0.0.9"
+        ));
+    }
 }

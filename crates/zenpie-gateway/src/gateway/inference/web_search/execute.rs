@@ -504,7 +504,7 @@ async fn run_emulated_rounds(
     let mut _cur_hold = hold0;
     let mut searches_done = 0usize;
 
-    for round in 0..=max_rounds {
+    for round in 0..=max_rounds + 1 {
         let raw = cur_body.collect().await.unwrap_or_default();
         if let Some(m) =
             extract_served_model_from_bytes(&raw, params.target_telemetry_spec.as_deref())
@@ -569,7 +569,7 @@ async fn run_emulated_rounds(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if standin_calls.is_empty() {
+        if standin_calls.is_empty() || round > max_rounds {
             break;
         }
 

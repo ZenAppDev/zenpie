@@ -414,10 +414,9 @@ async fn call_provider(
         .map_err(|e| AdminError::new(StatusCode::BAD_GATEWAY, e.code.as_wit(), e.message))
 }
 
-fn apply_host_pkce(value: &mut Value) -> Result<(), AdminError> {
-    let Some(host_pkce) = value.get("host_pkce").cloned() else {
-        return Ok(());
-    };
+/// 生成 OAuth 2.0 PKCE S256 所需的 `(state, verifier, challenge)` 三元组。
+pub(crate) fn generate_pkce_s256() -> Result<(String, String, String), AdminError> {
+    use base64::Engine as _;
     let verifier = generate_secret("pkce").map_err(|e| {
         AdminError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -432,15 +431,16 @@ fn apply_host_pkce(value: &mut Value) -> Result<(), AdminError> {
             e.to_string(),
         )
     })?;
-    let digest = zenpie_x::crypto::sha256_hex(verifier.as_bytes());
-    let mut raw_digest = Vec::with_capacity(digest.len() / 2);
-    for pair in digest.as_bytes().as_chunks::<2>().0 {
-        let hex = std::str::from_utf8(pair).unwrap_or("00");
-        let byte = u8::from_str_radix(hex, 16).unwrap_or(0);
-        raw_digest.push(byte);
-    }
-    use base64::Engine as _;
+    let raw_digest = zenpie_x::crypto::sha256(verifier.as_bytes());
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_digest);
+    Ok((state, verifier, challenge))
+}
+
+fn apply_host_pkce(value: &mut Value) -> Result<(), AdminError> {
+    let Some(host_pkce) = value.get("host_pkce").cloned() else {
+        return Ok(());
+    };
+    let (state, verifier, challenge) = generate_pkce_s256()?;
     let mut url = reqwest::Url::parse(
         host_pkce
             .get("authorization_url")

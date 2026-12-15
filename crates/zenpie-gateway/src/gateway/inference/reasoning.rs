@@ -761,6 +761,14 @@ mod tests {
             .bus
             .activate(Slot::Protocol, "proto-test", Arc::new(SafetySkipProtocol))
             .expect("activate protocol");
+        shared
+            .bus
+            .activate_multi(
+                Slot::Provider,
+                "provider-opendesign",
+                Arc::new(SafetySkipProtocol),
+            )
+            .expect("activate provider stub");
         shared.provider_models.record_result(
             ProviderMeta {
                 plugin_id: "provider-opendesign",

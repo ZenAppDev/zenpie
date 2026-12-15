@@ -286,8 +286,8 @@ impl DesktopApp {
             return;
         }
 
-        if stop_daemon
-            && !self.daemon_preexisting
+        let drain_for_ota = zenpie_desktop::updater::is_ota_apply_in_progress();
+        if (drain_for_ota || (stop_daemon && !self.daemon_preexisting))
             && let Some(dirs) = self.dirs.as_ref()
         {
             let runtime = dirs.runtime.clone();

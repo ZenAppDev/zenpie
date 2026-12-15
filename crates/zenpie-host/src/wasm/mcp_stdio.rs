@@ -258,7 +258,7 @@ pub(crate) async fn call(req: StdioRequest) -> Result<Value, PluginError> {
 }
 
 struct ChildGuard {
-    child: Child,
+    child: Option<Child>,
     pid: Option<u32>,
     armed: bool,
 }
@@ -267,7 +267,7 @@ impl ChildGuard {
     fn new(child: Child) -> Self {
         let pid = child.id();
         Self {
-            child,
+            child: Some(child),
             pid,
             armed: true,
         }
@@ -275,12 +275,11 @@ impl ChildGuard {
 
     async fn shutdown(mut self, stdin: Option<ChildStdin>, graceful: bool) {
         drop(stdin);
-        if graceful
-            && matches!(
-                timeout(GRACEFUL_EXIT_WAIT, self.child.wait()).await,
-                Ok(Ok(_))
-            )
-        {
+        let Some(mut child) = self.child.take() else {
+            self.armed = false;
+            return;
+        };
+        if graceful && matches!(timeout(GRACEFUL_EXIT_WAIT, child.wait()).await, Ok(Ok(_))) {
             self.armed = false;
             return;
         }
@@ -291,8 +290,8 @@ impl ChildGuard {
             })
             .await;
         }
-        let _ = self.child.start_kill();
-        let _ = timeout(REAP_WAIT, self.child.wait()).await;
+        let _ = child.start_kill();
+        let _ = timeout(REAP_WAIT, child.wait()).await;
     }
 }
 
@@ -301,16 +300,26 @@ impl Drop for ChildGuard {
         if !self.armed {
             return;
         }
-        // 超时或 Future 取消时不可在 tokio worker 线程同步阻塞等待进程树清理。
-        let _ = self.child.start_kill();
+        let child = self.child.take();
+        // 超时或 Future 取消时不可在 tokio worker 线程同步阻塞等待进程树清理；
+        // 先按进程组/进程树（Windows taskkill /T）递归强杀，再杀父句柄，避免先杀父进程导致孙子进程脱管泄漏。
         if let Some(pid) = self.pid {
-            let _ = std::thread::Builder::new()
+            let spawn = std::thread::Builder::new()
                 .name("zenpie-stdio-reap".into())
                 .spawn(move || {
                     zenpie_x::process::force_terminate_process_group(pid);
+                    if let Some(mut c) = child {
+                        let _ = c.start_kill();
+                        let _ = c.try_wait();
+                    }
                 });
+            if spawn.is_err() {
+                zenpie_x::process::force_terminate_process_group(pid);
+            }
+        } else if let Some(mut c) = child {
+            let _ = c.start_kill();
+            let _ = c.try_wait();
         }
-        let _ = self.child.try_wait();
     }
 }
 
@@ -339,14 +348,14 @@ async fn call_inner(req: StdioRequest) -> Result<Value, PluginError> {
     );
     let mut stdin = guard
         .child
-        .stdin
-        .take()
+        .as_mut()
+        .and_then(|c| c.stdin.take())
         .ok_or_else(|| PluginError::internal("stdio 子进程 stdin 不可用"))?;
     let mut reader = LineReader::new(
         guard
             .child
-            .stdout
-            .take()
+            .as_mut()
+            .and_then(|c| c.stdout.take())
             .ok_or_else(|| PluginError::internal("stdio 子进程 stdout 不可用"))?,
     );
 
@@ -408,12 +417,12 @@ impl LineReader {
                 if end > 0 && self.buf[end - 1] == b'\r' {
                     end -= 1;
                 }
-                let line = &self.buf[..end];
-                if line.iter().all(u8::is_ascii_whitespace) || line.first() != Some(&b'{') {
+                let trimmed = self.buf[..end].trim_ascii_start();
+                if trimmed.is_empty() || trimmed.first() != Some(&b'{') {
                     self.buf.drain(..=pos);
                     continue;
                 }
-                let parsed = serde_json::from_slice(line)
+                let parsed = serde_json::from_slice(trimmed)
                     .map_err(|e| PluginError::internal(format!("stdio 子进程返回非 JSON 行：{e}")));
                 self.buf.drain(..=pos);
                 return parsed;

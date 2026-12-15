@@ -87,10 +87,13 @@ pub(super) fn with_plugins_ui_mut<R>(
     let key = shell_key(shell);
     let owner = Arc::downgrade(&shell.wake_slot);
     let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|k, st| *k == key || st.owner.upgrade().is_some());
+    guard.retain(|_, st| st.owner.upgrade().is_some());
     let entry = guard
         .entry(key)
-        .or_insert_with(|| PluginsShellUiState::new(owner));
+        .or_insert_with(|| PluginsShellUiState::new(owner.clone()));
+    if !entry.owner.ptr_eq(&owner) {
+        *entry = PluginsShellUiState::new(owner);
+    }
     f(entry)
 }
 

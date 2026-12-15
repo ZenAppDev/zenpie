@@ -194,12 +194,13 @@ fn log_tail(path: &Path) -> String {
 fn open_boot_log(logs_dir: &Path) -> Result<(PathBuf, std::fs::File), DaemonError> {
     std::fs::create_dir_all(logs_dir).map_err(io)?;
     let log_path = logs_dir.join("zenpie-boot.log");
-    // 每次拉起守护进程时截断 pre-tracing 引导日志，避免长期运行无限增长
-    // （运行期诊断日志已由网关写入按日滚动的 `zenpie-gateway.YYYY-MM-DD.log`）。
+    // 每次拉起守护进程时先截断再以追加模式打开：运行期点击「清理日志」对
+    // `zenpie-boot.log` 执行就地 `set_len(0)` 截断后，追加句柄后续写入会落在新的文件尾
+    // （偏移 0），不会在文件开头产生前导 NUL (`\0`) 字节。
+    std::fs::write(&log_path, b"").map_err(io)?;
     let log = std::fs::OpenOptions::new()
         .create(true)
-        .write(true)
-        .truncate(true)
+        .append(true)
         .open(&log_path)
         .map_err(io)?;
     Ok((log_path, log))
@@ -232,9 +233,11 @@ async fn spawn(
         &opts.admin_addr,
     ])
     .args(&opts.extra_args)
-    // 桌面端经 IPC 自行签发管理 Key，不吃环境里的引导 Key，并移除 macOS .app 的 ZENPIE_GUI 标记
+    // 桌面端经 IPC 自行签发管理 Key，不吃环境里的引导 Key，并移除 macOS .app 的 ZENPIE_GUI 标记；
+    // 同时标记 ZENPIE_DAEMON_MANAGED=1，使网关运行期 tracing 仅走脱敏 JSONL 而不重复刷入 zenpie-boot.log。
     .env_remove("ZENPIE_ADMIN_KEY")
     .env_remove("ZENPIE_GUI")
+    .env("ZENPIE_DAEMON_MANAGED", "1")
     .envs(opts.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
     .stdin(Stdio::null())
     .stdout(Stdio::piped())

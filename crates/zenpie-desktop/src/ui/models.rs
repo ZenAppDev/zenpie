@@ -17,13 +17,14 @@ mod models_tab;
 mod plugin_fields;
 mod plugin_tab;
 mod pool_card;
-pub(in crate::ui) mod quota_card;
 mod rail;
 mod route_aliases;
 pub(super) mod route_catalog;
 mod route_composer;
 mod route_editor;
 mod route_rail;
+#[cfg(test)]
+mod route_rail_tests;
 mod route_schema;
 #[cfg(test)]
 mod route_tests;
@@ -601,12 +602,6 @@ impl ShellView {
                 KeysTabAction::OpenLogin(spec) => {
                     self.models_ui.login_overlay.open(spec);
                 }
-                KeysTabAction::RefreshQuotas => {
-                    if let Some(live) = &mut self.live {
-                        live.provider_quotas_loading = true;
-                        let _ = live.tx.send(Command::RefreshProviderQuotas);
-                    }
-                }
             }
         }
         if let Some(act) = models_action {
@@ -840,7 +835,6 @@ mod tests {
             model_count: 0,
             model_error: None,
             hide_accounts: false,
-            ..KeysTabSnapshot::default()
         };
         assert!(state.maybe_consume_pending_key_input(group, &empty_snap));
         assert!(state.pending_open_key_input.is_none());

@@ -345,7 +345,10 @@ impl ProviderLoginOverlayState {
                             if let Some(target) = cb_target {
                                 self.polling = false;
                                 self.next_poll_at = None;
-                                match LocalCallbackListener::start(&target) {
+                                match LocalCallbackListener::start_with_waker(
+                                    &target,
+                                    Some(ui.waker()),
+                                ) {
                                     Ok(listener) => {
                                         let port = listener.port;
                                         self.callback_listener = Some(listener);
@@ -459,7 +462,7 @@ impl ProviderLoginOverlayState {
             }
         }
 
-        // 3b. Localhost PKCE callback listener
+        // 3b. Localhost PKCE callback listener (event-driven via `cpui::Waker`, zero UI polling)
         if let Some(listener) = self.callback_listener.as_ref() {
             match listener.try_recv() {
                 Ok(captured_url) => {
@@ -468,9 +471,7 @@ impl ProviderLoginOverlayState {
                     self.status_text = Some("已自动接收浏览器授权回调，正在完成登录…".into());
                     self.finish_now(tx);
                 }
-                Err(TryRecvError::Empty) => {
-                    ui.request_repaint_after(Duration::from_millis(120));
-                }
+                Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.callback_listener = None;
                     self.status_text = Some("本地授权回调等待已超时，请点击重新发起授权".into());

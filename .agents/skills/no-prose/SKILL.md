@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 把仓库中写给 agent 看的文字精简到只剩检查覆盖不到的部分。本流程改编自 [cursor/plugins pstack](https://github.com/cursor/plugins/tree/main/pstack) 的 no-prose（MIT 许可）。
 
-默认范围是 `AGENTS.md`、`.agents/skills/` 和 `docs/`（不含 `docs/archive/`）。调用者指定范围时，以调用者为准。在单独的分支或 worktree 上操作。
+默认范围是 `AGENTS.md`、`.agents/skills/` 和 `docs/`（不含 docs/archive/）。调用者指定范围时，以调用者为准。在单独的分支或 worktree 上操作。
 
 ## 1. 盘点
 
@@ -25,7 +25,7 @@ disable-model-invocation: true
 2. 把“可执行”类内容写成类型、检查或测试。故意制造一次违规，确认检查会失败，然后删除对应的原文，只保留检查。
 3. 运行、安全和流程方面的约束，要等对应的检查代码合入并通过后再删除原文。
 4. 只在特定任务中需要的判断移到对应的 skill。`AGENTS.md` 只保留所有任务都需要的判断。
-5. 对于已经实现的特性方案文档，先把仍然有效的约束补进测试或 ADR，再把文档移到 `docs/archive/`。
+5. 对于已经实现的特性方案文档，先把仍然有效的约束补进测试或 ADR，再删除文档或移到 docs/archive/。
 
 完成第 2 步后，如果已经没有“需要判断”类的文字，或者只剩几条简短的约束，就直接进入第 4 步。
 

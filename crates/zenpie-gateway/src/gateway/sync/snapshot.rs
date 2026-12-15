@@ -328,29 +328,38 @@ pub(crate) fn export_gateway_snapshot_with_pending(
                 }
             }
             let desktop_nodes_path = s.dirs.data.join("desktop-nodes.json");
-            if desktop_nodes_path.is_file() {
-                let raw = fs::read_to_string(&desktop_nodes_path)
-                    .map_err(|e| SyncError::Io(e.to_string()))?;
-                let items = serde_json::from_str::<Value>(&raw)
-                    .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
-                if let Some(arr) = items.as_array() {
-                    for item in arr {
-                        if let (Some(id), Some(plain)) = (
-                            item.get("id").and_then(Value::as_str),
-                            item.get("admin_key").and_then(Value::as_str),
-                        ) && !id.trim().is_empty()
-                            && !plain.trim().is_empty()
-                        {
-                            secrets
-                                .insert(format!("desktop_nodes/{id}/admin_key"), plain.to_string());
-                        }
-                    }
-                }
+            for (id, plain) in read_desktop_node_admin_keys(&desktop_nodes_path)? {
+                secrets.insert(format!("desktop_nodes/{id}/admin_key"), plain);
             }
         }
     }
 
     Ok(SyncGatewaySnapshot { files, secrets })
+}
+
+pub(super) fn read_desktop_node_admin_keys(
+    path: &std::path::Path,
+) -> Result<BTreeMap<String, String>, SyncError> {
+    let mut out = BTreeMap::new();
+    if !path.is_file() {
+        return Ok(out);
+    }
+    let raw = fs::read_to_string(path).map_err(|e| SyncError::Io(e.to_string()))?;
+    let items = serde_json::from_str::<Value>(&raw)
+        .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
+    if let Some(arr) = items.as_array() {
+        for item in arr {
+            if let (Some(id), Some(plain)) = (
+                item.get("id").and_then(Value::as_str),
+                item.get("admin_key").and_then(Value::as_str),
+            ) && !id.trim().is_empty()
+                && !plain.trim().is_empty()
+            {
+                out.insert(id.to_string(), plain.to_string());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 将规范 `gateway/*` 快照与已解密内存凭据导入本机 `zenpie` 网关（严守单写者边界，保留本机 `instance_id` / `admin_keys` / `api_keys`）。
@@ -368,14 +377,7 @@ pub(crate) async fn import_gateway_snapshot(
     let mut pending_install_plugins = Vec::new();
     let mut imported_secrets = 0usize;
 
-    // 1. plugin-sources.toml（独立配置文件）
-    if let Some(sources_toml) = snapshot.files.get("gateway/plugin-sources.toml") {
-        atomic_write(&s.dirs.plugin_sources_path(), &normalize_lf(sources_toml))
-            .map_err(|e| SyncError::Io(e.to_string()))?;
-        applied_files.push("gateway/plugin-sources.toml".into());
-    }
-
-    // 预先解析所有 JSON，任一非法直接 fail-closed 拒绝，不落半截配置
+    // 预先解析所有 JSON，任一非法直接 fail-closed 拒绝，不落半截配置（含 plugin-sources.toml）
     let parse_resolved = |rel: &str| -> Result<Option<Value>, SyncError> {
         let Some(raw) = snapshot.files.get(rel) else {
             return Ok(None);
@@ -503,6 +505,13 @@ pub(crate) async fn import_gateway_snapshot(
         None => None,
     };
     let peers_val = parse_resolved("gateway/peers-template.json")?;
+
+    // 全部 JSON 校验通过后再落盘独立配置文件 plugin-sources.toml（保持 fail-closed）
+    if let Some(sources_toml) = snapshot.files.get("gateway/plugin-sources.toml") {
+        atomic_write(&s.dirs.plugin_sources_path(), &normalize_lf(sources_toml))
+            .map_err(|e| SyncError::Io(e.to_string()))?;
+        applied_files.push("gateway/plugin-sources.toml".into());
+    }
 
     let installed_ids: BTreeSet<String> = s.plugin_infos().into_iter().map(|p| p.id).collect();
 
@@ -654,6 +663,25 @@ pub(crate) async fn import_gateway_snapshot(
                 }
             }
             applied_files.push("gateway/providers.json".into());
+        } else if !snapshot.secrets.is_empty() {
+            // 仅同步 secrets.enc.json（如密钥轮换或 OAuth 刷新）时直接用本机 MasterKey 原地更新既有 KeyPool 密文
+            for (plugin_id, pools_map) in &mut cfg.keypools {
+                for (pool_id, spec) in pools_map {
+                    for stored in &mut spec.keys {
+                        let secret_path =
+                            format!("keypools/{plugin_id}/{pool_id}/key-{}", stored.id);
+                        if let Some(plain_secret) = snapshot.secrets.get(&secret_path) {
+                            let ctx =
+                                zenpie_core::config::key_context(plugin_id, pool_id, stored.id);
+                            stored.secret = s
+                                .key
+                                .seal(&ctx, plain_secret.as_bytes())
+                                .map_err(|e| GatewayError::Config(e.to_string()))?;
+                            imported_secrets += 1;
+                        }
+                    }
+                }
+            }
         }
 
         // 6. peers-template.json
@@ -727,6 +755,16 @@ pub(crate) async fn import_gateway_snapshot(
                 }
             }
             applied_files.push("gateway/peers-template.json".into());
+        } else if !snapshot.secrets.is_empty() {
+            // 仅同步 secrets.enc.json 时原地更新既有 Peer 的 API Key 密文
+            for peer in &mut cfg.peers {
+                let secret_key = format!("peers/{}/api_key", peer.id);
+                if let Some(plain) = snapshot.secrets.get(&secret_key) {
+                    peer.api_key = GatewayConfig::seal_peer_api_key(&s.key, &peer.id, plain)
+                        .map_err(|e| GatewayError::Config(e.to_string()))?;
+                    imported_secrets += 1;
+                }
+            }
         }
 
         // 7. plugins-desired.json（安全红线：不绕过 trust-ledger！已装插件加入 active_plugins 后由 Stage 2 停在 PendingConfirmation；未装插件记入 pending_install_plugins）

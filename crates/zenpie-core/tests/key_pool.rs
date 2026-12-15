@@ -282,10 +282,16 @@ fn late_success_does_not_clear_active_cooldown_or_invalid_until_reset() {
     assert_eq!(pool.snapshot()[0].health(), Health::Cooldown);
     assert_eq!(pool.acquire().expect("应使用备用 Key"), KeyId(2));
 
-    // 1 号标记为 Invalid 后，迟到的 Success 同样不能复活。
+    // 1 号标记为 Invalid 后，迟到的 Success 或 Cooling 都不能复活。
     pool.report(KeyId(1), Report::InvalidCredential);
     pool.report(KeyId(1), Report::Success);
+    pool.report(KeyId(1), Report::Cooling { retry_after: None });
     assert_eq!(pool.snapshot()[0].health(), Health::Invalid);
+    clock.advance(Duration::from_secs(3600));
+    assert_eq!(
+        pool.acquire().expect("失效 Key 不得在冷却到期后复活"),
+        KeyId(2)
+    );
 
     // 管理员显式轮换凭据调用 reset_health 后，才恢复健康。
     pool.reset_health(KeyId(1));

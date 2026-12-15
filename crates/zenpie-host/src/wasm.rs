@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Notify, Semaphore, oneshot};
 use tokio::time::Instant;
 use wasmi::{CompilationMode, Config, CustomFuelCosts, Engine, Linker, Module};
 use zenpie_abi::core;
@@ -128,6 +128,7 @@ impl Default for RuntimeConfig {
 pub struct WasmRuntime {
     config: RuntimeConfig,
     compiles: Arc<AtomicU64>,
+    activity: Arc<Notify>,
 }
 
 impl fmt::Debug for WasmRuntime {
@@ -151,7 +152,18 @@ impl WasmRuntime {
         Self {
             config,
             compiles: Arc::new(AtomicU64::new(0)),
+            activity: Arc::new(Notify::new()),
         }
+    }
+
+    /// 标记发生了插件装载或调用活动，唤醒事件驱动的闲置回收任务。
+    pub(crate) fn notify_activity(&self) {
+        self.activity.notify_one();
+    }
+
+    /// 等待下一次插件装载或调用活动（供事件驱动的闲置回收任务在完全空闲时挂起）。
+    pub(crate) async fn wait_for_activity(&self) {
+        self.activity.notified().await;
     }
 
     /// 构造一个带 `LazyTranslation` 与 fuel 计量的独立 `wasmi::Engine` 与宿主 `Linker`。
@@ -255,7 +267,6 @@ impl WasmRuntime {
             env: Arc::new(PluginEnv {
                 plugin_id: manifest.id.clone(),
                 caps,
-                is_provider,
                 is_mcp,
                 services,
             }),
@@ -422,11 +433,6 @@ impl CallOutput {
         lock(&self.bodies).take(handle)
     }
 
-    /// 本次调用仍存活的句柄数。
-    pub fn live_handles(&self) -> usize {
-        lock(&self.bodies).live()
-    }
-
     /// 把 `{"ok": v}` / `{"err": e}` 信封拆开。
     pub fn into_result(self) -> Result<Value, PluginError> {
         unwrap_result(self.value.unwrap_or(Value::Null))
@@ -504,6 +510,18 @@ impl WasmPlugin {
     /// 生效的闲置回收时间。
     pub fn idle_reclaim(&self) -> Duration {
         self.idle_reclaim
+    }
+
+    /// 池内最早放回的空闲实例已闲置的单调时长；池空时返回 `None`。
+    pub(crate) fn oldest_idle_age(&self) -> Option<Duration> {
+        let pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        let oldest = pool.iter().map(|i| i.since).min()?;
+        Some(oldest.elapsed())
+    }
+
+    /// 唤醒所属运行时关联的闲置回收器（由加载器在插件正式入表或懒初始化完成后触发）。
+    pub(crate) fn notify_activity(&self) {
+        self.runtime.notify_activity();
     }
 
     /// 距离最近一次调用（或初始化）已经过的单调时长，供 `lazy` 模块冷淘汰判定。
@@ -690,7 +708,8 @@ impl WasmPlugin {
             }
             this.touch_used();
             drop(permit);
-            // 先归还实例、释放许可，再交付结果：调用方恢复执行时，池状态已经确定。
+            // 先归还实例并释放并发许可，再唤醒回收器并交付结果，确保回收器读取到最新的 active_calls 与池状态。
+            this.runtime.notify_activity();
             // 提前返回的调用早在03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节的 `return` 处交付过结果，这里 `early` 已为空。
             if let Some(tx) = early.take() {
                 let _ = tx.send(result);
@@ -993,7 +1012,6 @@ mod tests {
             env: Arc::new(PluginEnv {
                 plugin_id: "test-cancel-stats".into(),
                 caps: Capabilities::default(),
-                is_provider: false,
                 is_mcp: false,
                 services: HostServices::default(),
             }),

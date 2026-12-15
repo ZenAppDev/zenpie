@@ -362,13 +362,14 @@ impl SkillsDirectoryState {
                                     );
                                 });
 
+                            let commit = review.commit();
                             ui.row().gap(6.0).children(|ui| {
                                 mono_chip(
                                     ui,
                                     p,
                                     format!(
                                         "提交 {}",
-                                        &review.commit()[..10.min(review.commit().len())]
+                                        &commit[..commit.floor_char_boundary(10.min(commit.len()))]
                                     ),
                                 );
                             });

@@ -1,7 +1,5 @@
 //! 多设备同步右侧页内浮动抽屉（仓库配置 / 离线导入导出快照 / 冲突完整对比裁决）。
 
-use std::time::Duration;
-
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
@@ -180,9 +178,7 @@ fn render_sync_config_sheet(
                 state.testing = false;
                 state.error = Some("本地服务连接已关闭".into());
             }
-            Err(oneshot::error::TryRecvError::Empty) => {
-                ui.request_repaint_after(Duration::from_millis(30));
-            }
+            Err(oneshot::error::TryRecvError::Empty) => {}
         }
     }
 
@@ -473,7 +469,6 @@ fn render_sync_config_sheet(
             {
                 state.testing = true;
                 state.pending_test = Some(rx);
-                ui.request_repaint_after(Duration::from_millis(30));
             } else {
                 state.error = Some("本地服务连接已关闭".into());
             }
@@ -591,9 +586,7 @@ fn render_sync_snapshot_sheet(
                 state.busy = false;
                 state.error = Some("本地服务连接已关闭".into());
             }
-            Err(oneshot::error::TryRecvError::Empty) => {
-                ui.request_repaint_after(Duration::from_millis(30));
-            }
+            Err(oneshot::error::TryRecvError::Empty) => {}
         }
     }
     if let Some(rx) = &mut state.pending_import {
@@ -614,9 +607,7 @@ fn render_sync_snapshot_sheet(
                 state.busy = false;
                 state.error = Some("本地服务连接已关闭".into());
             }
-            Err(oneshot::error::TryRecvError::Empty) => {
-                ui.request_repaint_after(Duration::from_millis(30));
-            }
+            Err(oneshot::error::TryRecvError::Empty) => {}
         }
     }
 
@@ -738,7 +729,6 @@ fn render_sync_snapshot_sheet(
             {
                 state.busy = true;
                 state.pending_export = Some(rx);
-                ui.request_repaint_after(Duration::from_millis(30));
             } else {
                 state.error = Some("本地服务连接已关闭".into());
             }
@@ -760,7 +750,6 @@ fn render_sync_snapshot_sheet(
             {
                 state.busy = true;
                 state.pending_import = Some(rx);
-                ui.request_repaint_after(Duration::from_millis(30));
             } else {
                 state.error = Some("本地服务连接已关闭".into());
             }

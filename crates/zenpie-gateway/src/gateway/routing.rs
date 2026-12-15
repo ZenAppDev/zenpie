@@ -148,26 +148,18 @@ pub(crate) fn extract_route_features(
     caller_key_id: &str,
     requested_model: &str,
 ) -> RouteFeatures {
-    if let Some(inb) = inbound
-        && !inb.raw_session_id.trim().is_empty()
-    {
-        let raw_session_id = inb.raw_session_id.trim().to_string();
-        let session_key = build_session_key(caller_key_id, requested_model, &raw_session_id);
-        return RouteFeatures {
-            raw_session_id,
-            session_key,
-            first_user_hash: inb.first_user_hash.clone(),
-            has_images: inb.has_images,
-            is_compact: inb.is_compact,
-        };
-    }
-
-    let raw_session_id = request
-        .get("prompt_cache_key")
-        .and_then(Value::as_str)
-        .map(str::trim)
+    let raw_session_id = inbound
+        .map(|inb| inb.raw_session_id.trim())
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| {
+            request
+                .get("prompt_cache_key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
         .or_else(|| {
             request
                 .pointer("/metadata/session_id")
@@ -182,9 +174,9 @@ pub(crate) fn extract_route_features(
     RouteFeatures {
         raw_session_id,
         session_key,
-        first_user_hash: String::new(),
-        has_images: false,
-        is_compact: false,
+        first_user_hash: inbound.map_or_else(String::new, |inb| inb.first_user_hash.clone()),
+        has_images: inbound.is_some_and(|inb| inb.has_images),
+        is_compact: inbound.is_some_and(|inb| inb.is_compact),
     }
 }
 
@@ -301,11 +293,7 @@ pub(crate) fn finalize_prompt_digest(
 }
 
 /// 无 `Slot::Protocol` 插件或插件不支持 `extract-prompt-texts` 时的最小泛型 `messages[*].content` 文本回退。
-pub(crate) fn build_prompt_digest(
-    request: &Value,
-    _protocol: &str,
-    keypools: &HostKeyPools,
-) -> PromptDigest {
+pub(crate) fn build_prompt_digest(request: &Value, keypools: &HostKeyPools) -> PromptDigest {
     let mut input_chars = 0usize;
     let mut user_texts: Vec<String> = Vec::new();
     if let Some(messages) = request.get("messages").and_then(Value::as_array) {
@@ -409,7 +397,7 @@ mod tests {
                 "content": format!("{prefix}sk-live-secret1234567890 tail")
             }]
         });
-        let d = build_prompt_digest(&single_turn, "openai", &pools);
+        let d = build_prompt_digest(&single_turn, &pools);
         assert!(d.first_user.is_none());
         assert!(d.truncated);
         assert!(d.last_user.chars().count() <= MAX_DIGEST_CHARS);
@@ -426,7 +414,7 @@ mod tests {
                 "content": "pool=custom-pool-secret-xyz key=sk-live-secret1234567890 auth=Bearer eyJhbGciOiJIUzI1NiJ9.secret zpk=zpk_test_secret_999 enc=enc:v1:ciphertext1234 safe=disk-space"
             }]
         });
-        let d2 = build_prompt_digest(&secrets_req, "openai", &pools);
+        let d2 = build_prompt_digest(&secrets_req, &pools);
         for leaked in [
             "custom-pool-secret-xyz",
             "sk-live-secret1234567890",
@@ -450,7 +438,7 @@ mod tests {
                 {"role": "user", "content": "b".repeat(1400)}
             ]
         });
-        let dm = build_prompt_digest(&multi_borrow_last, "openai", &pools);
+        let dm = build_prompt_digest(&multi_borrow_last, &pools);
         assert_eq!(
             dm.first_user.as_deref().map(|s| s.chars().count()),
             Some(300)
@@ -464,7 +452,7 @@ mod tests {
                 {"role": "user", "content": "b".repeat(1200)}
             ]
         });
-        let db = build_prompt_digest(&multi_both, "openai", &pools);
+        let db = build_prompt_digest(&multi_both, &pools);
         assert_eq!(
             db.first_user.as_deref().map(|s| s.chars().count()),
             Some(500)

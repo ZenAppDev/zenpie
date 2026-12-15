@@ -44,12 +44,33 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
-/// Zero-allocation byte-slice substring check shared by reasoning and web-search fast pre-scans.
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+/// Zero-allocation byte-slice substring check shared by reasoning, prep, and web-search fast pre-scans.
+pub(super) fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
     haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Fast-path model-only JSON body rewrite shared by provider and peer dispatch.
+pub(super) fn rewrite_model_only_body(
+    request: &Value,
+    raw_body: &Bytes,
+    raw_body_model: Option<&str>,
+    eff_model: &str,
+) -> Bytes {
+    if raw_body_model == Some(eff_model) {
+        return raw_body.clone();
+    }
+    let mut candidate_req = if request.is_object() {
+        request.clone()
+    } else if let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(raw_body) {
+        v
+    } else {
+        return raw_body.clone();
+    };
+    candidate_req["model"] = Value::String(eff_model.to_string());
+    Bytes::from(serde_json::to_vec(&candidate_req).unwrap_or_else(|_| raw_body.to_vec()))
 }
 use axum::{Json, Router};
 use serde_json::{Value, json};

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -130,8 +131,8 @@ pub struct PeerInfo {
     pub allow_insecure_http: bool,
 }
 
-/// `POST /api/v1/peers` 注册对等节点请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// `POST /api/v1/peers` 注册对等节点请求（`Debug` 自动脱敏 `api_key`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AddPeerRequest {
     /// 本地别名 ID（仅限小写字母、数字与 `-` / `_`）。
     pub id: String,
@@ -165,8 +166,26 @@ pub struct AddPeerRequest {
     pub enabled: bool,
 }
 
-/// `PUT /api/v1/peers/{id}` 更新对等节点请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+impl fmt::Debug for AddPeerRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AddPeerRequest")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("zone", &self.zone)
+            .field("env", &self.env)
+            .field("inference_url", &self.inference_url)
+            .field("admin_url", &self.admin_url)
+            .field("api_key", &"<redacted>")
+            .field("proxy", &self.proxy)
+            .field("extra_roots", &self.extra_roots)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+/// `PUT /api/v1/peers/{id}` 更新对等节点请求（`Debug` 自动脱敏 `api_key`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UpdatePeerRequest {
     /// 展示名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,6 +216,22 @@ pub struct UpdatePeerRequest {
     pub allow_insecure_http: Option<bool>,
 }
 
+impl fmt::Debug for UpdatePeerRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdatePeerRequest")
+            .field("name", &self.name)
+            .field("zone", &self.zone)
+            .field("env", &self.env)
+            .field("inference_url", &self.inference_url)
+            .field("admin_url", &self.admin_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("proxy", &self.proxy)
+            .field("enabled", &self.enabled)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .finish()
+    }
+}
+
 // ------------------------------------------------------------------ 跨设备配置同步契约（11-cross-device-sync.md 的「命令与界面」一节）
 
 fn default_sync_branch() -> String {
@@ -223,8 +258,8 @@ pub enum SyncConflictPolicy {
     Manual,
 }
 
-/// 跨设备同步配置（`PUT /api/v1/sync/config`，对应 `config/sync.toml`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 跨设备同步配置（`PUT /api/v1/sync/config`，对应 `config/sync.toml`；`Debug` 自动脱敏口令与 Token）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfigDto {
     /// 是否启用同步（默认 `false`）。
     #[serde(default)]
@@ -319,14 +354,50 @@ impl Default for SyncConfigDto {
     }
 }
 
-/// `PUT /api/v1/sync/config` 响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+impl fmt::Debug for SyncConfigDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncConfigDto")
+            .field("enabled", &self.enabled)
+            .field("remote_url", &self.remote_url)
+            .field("github_owner", &self.github_owner)
+            .field("github_repo", &self.github_repo)
+            .field("branch", &self.branch)
+            .field("device_name", &self.device_name)
+            .field("sync_secrets", &self.sync_secrets)
+            .field("auto_fetch_interval_mins", &self.auto_fetch_interval_mins)
+            .field("auto_sync", &self.auto_sync)
+            .field("conflict_policy", &self.conflict_policy)
+            .field(
+                "sync_key_phrase",
+                &self.sync_key_phrase.as_ref().map(|_| "<redacted>"),
+            )
+            .field("has_sync_key", &self.has_sync_key)
+            .field("git_token", &self.git_token.as_ref().map(|_| "<redacted>"))
+            .field("has_git_token", &self.has_git_token)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `PUT /api/v1/sync/config` 响应（`Debug` 自动脱敏 `generated_sync_key`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SyncConfigUpdateResponse {
     /// 生效后的脱敏配置。
     pub config: SyncConfigDto,
     /// 若本次请求了 `generate_sync_key = true`，仅在此处返回一次恢复口令。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_sync_key: Option<String>,
+}
+
+impl fmt::Debug for SyncConfigUpdateResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncConfigUpdateResponse")
+            .field("config", &self.config)
+            .field(
+                "generated_sync_key",
+                &self.generated_sync_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// 三方并发冲突条目。
@@ -413,8 +484,8 @@ pub struct SyncStatus {
     pub pending_sync_agents: Vec<String>,
 }
 
-/// `POST /api/v1/sync/test` 请求：测试远程同步仓库与 Token 连通性。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// `POST /api/v1/sync/test` 请求：测试远程同步仓库与 Token 连通性（`Debug` 自动脱敏 `git_token`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SyncTestRequest {
     /// GitHub 用户名（可选，优先级高于 `remote_url`）。
     #[serde(default)]
@@ -431,6 +502,18 @@ pub struct SyncTestRequest {
     /// 可选临时覆盖的上传 Token（留空则使用本机已保存的 `.zenpie/data/sync-git.token`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_token: Option<String>,
+}
+
+impl fmt::Debug for SyncTestRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncTestRequest")
+            .field("github_owner", &self.github_owner)
+            .field("github_repo", &self.github_repo)
+            .field("remote_url", &self.remote_url)
+            .field("branch", &self.branch)
+            .field("git_token", &self.git_token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// `POST /api/v1/sync/test` 响应。
@@ -459,8 +542,8 @@ pub struct SyncTestResult {
     pub message: String,
 }
 
-/// 网关规范快照（`GET /api/v1/sync/export` 与 `POST /api/v1/sync/import`，严守单写者边界）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// 网关规范快照（`GET /api/v1/sync/export` 与 `POST /api/v1/sync/import`，严守单写者边界；`Debug` 自动脱敏 `secrets`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SyncGatewaySnapshot {
     /// 规范序列化后的 `gateway/*` 文件内容（UTF-8，键为相对路径如 `gateway/router.json`）。
     #[serde(default)]
@@ -468,6 +551,15 @@ pub struct SyncGatewaySnapshot {
     /// 可选凭据明文映射（仅在开启 `sync_secrets` 且经本机管理面认证的内存交换通道内传递，不落临时文件）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for SyncGatewaySnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncGatewaySnapshot")
+            .field("files", &self.files.keys().collect::<Vec<_>>())
+            .field("secrets_count", &self.secrets.len())
+            .finish()
+    }
 }
 
 /// `POST /api/v1/sync/import` 响应。

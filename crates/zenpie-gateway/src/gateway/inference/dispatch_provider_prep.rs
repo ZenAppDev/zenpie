@@ -18,7 +18,7 @@ use super::reasoning::{
     should_skip_post_translation_effort,
 };
 use super::route_resolve::{RouteCandidate, provider_hop, resolve_preferred_target_protocol};
-use super::{CONTROL_BUDGET, validate_path_model, web_search};
+use super::{CONTROL_BUDGET, rewrite_model_only_body, validate_path_model, web_search};
 use crate::gateway::Shared;
 use crate::gateway::protocol::{
     ProtocolLease, TranslationError, normalize_protocol, same_protocol,
@@ -36,6 +36,7 @@ pub(super) type TranslatedReqCtx = (
 );
 
 pub(super) struct PreparedProviderCall {
+    pub(super) eff_plugin: String,
     pub(super) eff_model: String,
     pub(super) target_protocol: String,
     pub(super) needs_translation: bool,
@@ -81,7 +82,7 @@ pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool
     let Ok(raw) = s
         .bus
         .invoke(
-            &zenpie_host::bus::CallContext::host().with_budget(CONTROL_BUDGET),
+            &s.mcp_call_ctx(CONTROL_BUDGET),
             Slot::Mcp,
             "discover-catalog",
             &payload,
@@ -116,13 +117,6 @@ fn is_provider_plugin_active(s: &Shared, plugin_id: &str) -> bool {
                 .any(|id| id == plugin_id))
 }
 
-/// Fast zero-parse byte scan detecting cross-protocol signature envelopes (`zp_sig:<proto>:<b64url>`)
-/// so same-protocol switches invoke `prepare-same-protocol` instead of zero-copy passthrough.
-fn body_mentions_foreign_signature(body: &[u8]) -> bool {
-    const MARKER: &[u8] = b"zp_sig:";
-    body.windows(MARKER.len()).any(|w| w == MARKER)
-}
-
 fn needs_same_protocol_prep(
     is_passthrough: bool,
     body: &[u8],
@@ -138,27 +132,7 @@ fn needs_same_protocol_prep(
             || has_max_output
             || has_context_cap
             || ws_needs_rewrite
-            || body_mentions_foreign_signature(body))
-}
-
-fn rewrite_model_only_body(
-    request: &Value,
-    raw_body: &Bytes,
-    raw_body_model: Option<&str>,
-    eff_model: &str,
-) -> Bytes {
-    if raw_body_model == Some(eff_model) {
-        return raw_body.clone();
-    }
-    let mut candidate_req = if request.is_object() {
-        request.clone()
-    } else if let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(raw_body) {
-        v
-    } else {
-        return raw_body.clone();
-    };
-    candidate_req["model"] = Value::String(eff_model.to_string());
-    Bytes::from(serde_json::to_vec(&candidate_req).unwrap_or_else(|_| raw_body.to_vec()))
+            || super::contains_subslice(body, b"zp_sig:"))
 }
 
 #[cfg(test)]
@@ -302,14 +276,11 @@ pub(super) async fn prepare_provider_candidate_with_guard(
     let awaiting_proto_err = needs_translation
         && candidate.allow_protocol_translation
         && s.bus.active(Slot::Protocol).is_none();
-    if !awaiting_proto_err
-        && !candidate.plugin.is_empty()
-        && !is_provider_plugin_active(s, &candidate.plugin)
-    {
+    if !awaiting_proto_err && !eff_plugin.is_empty() && !is_provider_plugin_active(s, &eff_plugin) {
         tb.hop(provider_hop(
             candidate,
             "skipped",
-            Some(format!("供应商插件 `{}` 未安装或已停用", candidate.plugin)),
+            Some(format!("供应商插件 `{eff_plugin}` 未安装或已停用")),
         ));
         return Err(CandidateStep::Next);
     }
@@ -572,66 +543,54 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                     ws_action,
                     Some(web_search::ResolvedWebSearchAction::Emulate)
                 );
-                if !is_passthrough {
-                    match t.body.collect().await {
-                        Ok(bytes) => {
-                            let emulated_info = if want_emulate
-                                && let Some(standin) = t
-                                    .meta
-                                    .as_ref()
-                                    .and_then(|m| {
-                                        m.get("emulated_search_tool").and_then(Value::as_str)
-                                    })
-                                    .filter(|s| !s.is_empty())
-                                && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
-                            {
-                                Some((parsed, standin.to_string()))
-                            } else {
-                                None
-                            };
-                            let bytes = Bytes::from(bytes);
-                            let retry_buf =
-                                (bytes.len() <= MAX_RETRY_BODY_BYTES).then(|| bytes.clone());
-                            (
-                                t.url,
-                                t.headers,
-                                Body::from_bytes(bytes),
-                                retry_buf,
-                                Some((t.lease, t.meta, t.warnings, t._hold)),
-                                emulated_info,
-                            )
-                        }
-                        Err(e) => {
-                            if is_private_local {
-                                *attempted_private_zone = true;
-                            }
-                            tb.hop(TraceHop {
-                                upstream_protocol: Some(target_protocol.clone()),
-                                translated: true,
-                                ..provider_hop(
-                                    candidate,
-                                    "failed",
-                                    Some(format!("protocol_translation_failed: {}", e.message)),
-                                )
-                            });
-                            *last = Some(pipeline_error_for(
-                                protocol,
-                                StatusCode::BAD_GATEWAY,
-                                "translation_failed",
-                                e.message,
-                            ));
-                            return Err(CandidateStep::Next);
-                        }
+                // `(is_passthrough && needs_translation)` already returned `Err(CandidateStep::Next)` above.
+                match t.body.collect().await {
+                    Ok(bytes) => {
+                        let emulated_info = if want_emulate
+                            && let Some(standin) = t
+                                .meta
+                                .as_ref()
+                                .and_then(|m| m.get("emulated_search_tool").and_then(Value::as_str))
+                                .filter(|s| !s.is_empty())
+                            && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
+                        {
+                            Some((parsed, standin.to_string()))
+                        } else {
+                            None
+                        };
+                        let bytes = Bytes::from(bytes);
+                        let retry_buf =
+                            (bytes.len() <= MAX_RETRY_BODY_BYTES).then(|| bytes.clone());
+                        (
+                            t.url,
+                            t.headers,
+                            Body::from_bytes(bytes),
+                            retry_buf,
+                            Some((t.lease, t.meta, t.warnings, t._hold)),
+                            emulated_info,
+                        )
                     }
-                } else {
-                    (
-                        t.url,
-                        t.headers,
-                        t.body,
-                        None,
-                        Some((t.lease, t.meta, t.warnings, t._hold)),
-                        None,
-                    )
+                    Err(e) => {
+                        if is_private_local {
+                            *attempted_private_zone = true;
+                        }
+                        tb.hop(TraceHop {
+                            upstream_protocol: Some(target_protocol.clone()),
+                            translated: true,
+                            ..provider_hop(
+                                candidate,
+                                "failed",
+                                Some(format!("protocol_translation_failed: {}", e.message)),
+                            )
+                        });
+                        *last = Some(pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_GATEWAY,
+                            "translation_failed",
+                            e.message,
+                        ));
+                        return Err(CandidateStep::Next);
+                    }
                 }
             }
             Err(TranslationError::PluginRequired(msg)) => {
@@ -866,6 +825,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         )
     };
     Ok(PreparedProviderCall {
+        eff_plugin,
         eff_model: eff_model.to_string(),
         target_protocol,
         needs_translation,

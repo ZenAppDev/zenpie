@@ -44,6 +44,8 @@ impl HubStream {
                     break;
                 }
             }
+            drop(std_tx);
+            waker.wake();
         });
         Ok(Self { rx: std_rx })
     }

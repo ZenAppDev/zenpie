@@ -56,8 +56,8 @@ pub const OFFICIAL_REPOSITORY: &str = "https://github.com/ZenAppDev/zenpie-plugi
 /// 官方索引地址。
 pub const OFFICIAL_INDEX_URL: &str =
     "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json";
-/// 索引缓存默认 Fresh TTL：30 分钟（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
-pub const DEFAULT_FRESH_TTL_SECS: u64 = 30 * 60;
+/// 索引缓存默认 Fresh TTL：15 分钟（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
+pub const DEFAULT_FRESH_TTL_SECS: u64 = 15 * 60;
 /// SWR 后台索引同步请求总超时：10 秒（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub const SWR_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
 /// 内容寻址插件归档缓存容量上限：256 MiB（09-persistence-and-caching.md 的「缓存怎么刷新」一节）。

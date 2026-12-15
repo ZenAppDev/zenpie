@@ -33,7 +33,7 @@ ADR-0012 已经要求 `zenpie-gateway` / `zenpie-host` / `zenpie-core` 不编译
 
 ## 重查条件
 
-出现下面任一情况时，重写本结论并同步 `tests/deps` 和 `deny.toml`：`mimalloc` 或 `vc-ltl` 的构建依赖或许可证变了；`cpui` 引入了新的桌面 C 源码或系统 `-dev` 构建依赖；核心或宿主库需要新的 C 依赖。
+出现下面任一情况时，重写本结论并同步 `tests/deps` 和 `deny.toml`：`mimalloc` 或 `vc-ltl` 的构建依赖或开源许可证变了；`cpui` 引入了新的桌面 C 源码或系统 `-dev` 构建依赖；核心或宿主库需要新的 C 依赖。
 
 ## 附录
 

@@ -74,7 +74,7 @@ pub trait HttpTransport: Send + Sync + 'static {
 /// `http-send` 的出站策略（03-plugin-abi.md 的「加载器的七个阶段」一节）。默认最严格。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HttpPolicy {
-    /// 是否允许明文 `http://`（仅测试与本地开发）。
+    /// 保留兼容性标志：当前 [`Self::check`] 统一放行主机白名单内的 `http://` 与 `https://` 出站。
     pub allow_plain_http: bool,
     /// 是否允许 IP 字面量指向私有、回环或链路本地地址（仅测试）。
     pub allow_private_ip: bool,
@@ -89,30 +89,11 @@ impl HttpPolicy {
         }
     }
 
-    /// 核验普通插件 URL：`http://` / `https://`、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）
+    /// 核验插件出站 URL：`http://` / `https://`、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）
     /// 与目标地址安全策略（允许公网、RFC1918、CGNAT/Tailscale、IPv6 ULA 与回环，阻止云元数据、链路本地、多播与 `0.0.0.0`）。
     ///
     /// 字面量在此复核，网关直连的域名由出站客户端在建立连接前复核。
     pub fn check(
-        &self,
-        url: &str,
-        caps: &Capabilities,
-        granted: &[String],
-    ) -> Result<(), PluginError> {
-        self.check_inner(url, caps, granted)
-    }
-
-    /// 核验 provider 插件 URL：与 [`Self::check`] 保持一致的 `http://` / `https://`、白名单与危险地址防护策略。
-    pub fn check_provider(
-        &self,
-        url: &str,
-        caps: &Capabilities,
-        granted: &[String],
-    ) -> Result<(), PluginError> {
-        self.check_inner(url, caps, granted)
-    }
-
-    fn check_inner(
         &self,
         url: &str,
         caps: &Capabilities,

@@ -9,7 +9,6 @@ use zenpie_api::{PeerHealth, PeerInfo};
 
 use super::ProviderDetailTab;
 use super::catalog::ProviderBrandGroup;
-use super::plugin_tab::SETTINGS_CONTENT_MAX_W;
 use crate::federation::zone_label;
 use crate::hub::ProviderStdInstance;
 use crate::pages::Status;
@@ -401,10 +400,7 @@ pub(super) fn render_inactive_provider_detail(
         hairline_h(ui, p);
 
         scroll_column(ui).px(24.0).py(20.0).children(|ui| {
-            ui.column()
-                .w_fill()
-                .max_w(SETTINGS_CONTENT_MAX_W)
-                .children(|ui| {
+            ui.column().w_fill().children(|ui| {
                     empty_state_card(
                         ui,
                         p,

@@ -270,7 +270,7 @@ pub(super) fn read_shortcut(path: &std::path::Path) -> Result<ShortcutSpec, Stri
         link.GetPath(&mut target_buf, &mut find_data, 0)
             .map_err(|e| format!("IShellLinkW::GetPath failed: {e}"))?;
         link.GetWorkingDirectory(&mut work_buf)
-            .map_err(|e| format!("IShellLinkW::SetWorkingDirectory failed: {e}"))?;
+            .map_err(|e| format!("IShellLinkW::GetWorkingDirectory failed: {e}"))?;
         link.GetIconLocation(&mut icon_buf, &mut icon_index)
             .map_err(|e| format!("IShellLinkW::GetIconLocation failed: {e}"))?;
         link.GetDescription(&mut desc_buf)

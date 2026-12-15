@@ -659,7 +659,7 @@ fn custom_std_dialog_renders_templates_protocols_and_basic_info_cleanly() {
 }
 
 #[core::prelude::v1::test]
-fn providers_keys_tab_renders_quota_card_and_custom_providers_expose_google_gemini() {
+fn providers_keys_tab_omits_quota_card_and_plugin_tab_fills_detail_width() {
     use zenpie_api::{
         ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus,
         ProviderQuotaWindow,
@@ -772,58 +772,47 @@ fn providers_keys_tab_renders_quota_card_and_custom_providers_expose_google_gemi
         .expect("team-relay custom capability");
     assert_eq!(team_cap.protocols, vec!["openai", "anthropic", "gemini"]);
 
-    // 1. Render `provider-openai` on `密钥与接入` and verify `套餐额度与账户余额` + `刷新额度`.
+    // 1. Render `provider-openai` on `密钥与接入` and verify the redundant quota card is absent
+    //    (quotas belong exclusively to the dedicated `用量与额度` page).
     let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
     shell.live = Some(live);
     shell.models_ui.selected_group = Some("provider-openai".into());
 
-    let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
+    let mut off = Offscreen::new(1600.0, 860.0, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
     ctx.frame(&mut off, &mut shell);
     ctx.frame(&mut off, &mut shell);
 
-    let quota_probe = super::quota_card::LAST_QUOTA_CARD_PROBE
-        .with(|slot| slot.borrow().clone())
-        .expect("provider quota card must render on Keys tab");
-    assert_eq!(quota_probe.balance.as_deref(), Some("$42.80"));
-    assert_eq!(quota_probe.tier.as_deref(), Some("Pro"));
-    assert_eq!(quota_probe.windows, vec!["5 小时窗口".to_string()]);
-
-    let refresh_bounds = ctx
-        .accessibility()
-        .nodes
-        .iter()
-        .find(|(_, n)| n.label() == Some("刷新额度"))
-        .and_then(|(_, n)| n.bounds())
-        .expect("refresh quota button");
-    let cx = ((refresh_bounds.x0 + refresh_bounds.x1) * 0.5) as f32;
-    let cy = ((refresh_bounds.y0 + refresh_bounds.y1) * 0.5) as f32;
-    ctx.input.pointer = Some((cx, cy));
-    ctx.input.pressed = true;
-    ctx.input.down = true;
-    ctx.frame(&mut off, &mut shell);
-    ctx.input.pointer = Some((cx, cy));
-    ctx.input.down = false;
-    ctx.input.released = true;
-    ctx.frame(&mut off, &mut shell);
-
-    let mut refreshed = false;
-    while let Ok(cmd) = rx.try_recv() {
-        if matches!(cmd, Command::RefreshProviderQuotas) {
-            refreshed = true;
-        }
-    }
     assert!(
-        refreshed,
-        "clicking 刷新额度 must emit Command::RefreshProviderQuotas"
+        !ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("刷新额度")),
+        "Model Providers Keys tab must not render the redundant quota card"
     );
 
     // 2. Switch to Tab 3 (`连接设置与诊断`) on `provider-custom::team-relay`, verify `使用协议`
-    //    pills include `Google Gemini`, and clicking it emits `Command::SetProviderProtocol`.
+    //    pills include `Google Gemini`, cards fill the wide detail pane without an 880px cap,
+    //    and clicking it emits `Command::SetProviderProtocol`.
     shell.models_ui.selected_group = Some("provider-custom::team-relay".into());
     shell.models_ui.provider_tab = ProviderDetailTab::PluginConfig;
     ctx.frame(&mut off, &mut shell);
     ctx.frame(&mut off, &mut shell);
+    let footer_link_bounds = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.label()
+                .is_some_and(|l| l.contains("在插件管理中查看组件详情"))
+        })
+        .and_then(|(_, n)| n.bounds())
+        .expect("plugin tab footer link bounds");
+    assert!(
+        footer_link_bounds.x1 > 1450.0,
+        "plugin tab content must fill the wide detail pane instead of stopping at 880px, got right edge {}",
+        footer_link_bounds.x1
+    );
     let proto_pills = super::plugin_fields::LAST_PROTOCOL_PILLS.with(|slot| slot.borrow().clone());
     let titles: Vec<&str> = proto_pills.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
@@ -863,9 +852,10 @@ fn providers_keys_tab_renders_quota_card_and_custom_providers_expose_google_gemi
         "clicking Google Gemini must emit SetProviderProtocol"
     );
 
-    // 3. Re-render Keys & PluginConfig tabs at MAX_TEXT_SCALE (1.25) and verify zero horizontal overflow.
+    // 3. Re-render Keys & PluginConfig tabs at MAX_TEXT_SCALE (1.25) on 1280×820 and verify zero horizontal overflow.
     shell.text_scale = crate::tokens::MAX_TEXT_SCALE;
     shell.theme_sync_needed = true;
+    let mut off_1280 = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen 1280");
     for (group, tab) in [
         ("provider-openai", ProviderDetailTab::Keys),
         ("provider-openai", ProviderDetailTab::PluginConfig),
@@ -876,8 +866,8 @@ fn providers_keys_tab_renders_quota_card_and_custom_providers_expose_google_gemi
     ] {
         shell.models_ui.selected_group = Some(group.into());
         shell.models_ui.provider_tab = tab;
-        ctx.frame(&mut off, &mut shell);
-        ctx.frame(&mut off, &mut shell);
+        ctx.frame(&mut off_1280, &mut shell);
+        ctx.frame(&mut off_1280, &mut shell);
         for (_, node) in &ctx.accessibility().nodes {
             if let Some(b) = node.bounds() {
                 assert!(

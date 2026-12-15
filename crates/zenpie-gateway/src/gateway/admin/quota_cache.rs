@@ -1,26 +1,25 @@
-//! 供应商配额服务端 60 秒 TTL 缓存、Single-Flight 并发去重与后台定时刷新循环。
+//! 供应商配额服务端 60 秒 TTL 缓存、Single-Flight 并发去重与事件驱动活跃窗口保鲜。
 //!
 //! - 默认 `GET /api/v1/providers/quota` 与 `?configured_only=true` 优先命中 60 秒缓存，避免每次切页或打开托盘小窗重复打上游；
 //! - 显式传入 `?force=true` 绕过缓存强制刷新（仍受 Single-Flight 并发合并保护）；
 //! - KeyPool 凭据增删改、OAuth 完成或插件启停重载时主动失效缓存；
-//! - 仅在至少发生过一次配额查询后由 60 秒后台循环保鲜，无头空闲节点零额外 Wasm 编译与出站请求。
+//! - 仅在客户端配额访问后的 5 分钟活跃窗口内且存在已配密钥的活跃供应商时按精确 TTL 定时保鲜，其余时间纯事件挂起（零空闲轮询与出站请求）。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use zenpie_api::{PluginState, ProviderQuotaResponse};
 use zenpie_x::{SingleFlight, now_unix_secs};
 
 use super::providers::fetch_providers_quota;
-use crate::gateway::{Shared, shutdown_signal};
+use crate::gateway::{Shared, lock, shutdown_signal};
 
 /// 供应商配额缓存默认 Fresh TTL（60 秒）。
 pub(crate) const QUOTA_CACHE_TTL_SECS: u64 = 60;
-/// 后台配额保鲜轮询间隔（60 秒）。
-const QUOTA_BACKGROUND_INTERVAL: Duration = Duration::from_secs(QUOTA_CACHE_TTL_SECS);
-/// 最近一次配额访问后的后台保鲜活跃窗口（24 小时）。
-const QUOTA_BACKGROUND_ACTIVE_WINDOW_SECS: u64 = 24 * 60 * 60;
+/// 最近一次客户端配额访问后的后台保鲜活跃窗口（5 分钟；超时后挂起等待新访问事件，零空闲轮询）。
+const QUOTA_BACKGROUND_ACTIVE_WINDOW_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Clone)]
 struct CachedQuota {
@@ -35,6 +34,8 @@ pub(crate) struct ProviderQuotaCache {
     configured: Mutex<Option<CachedQuota>>,
     all: Mutex<Option<CachedQuota>>,
     last_accessed_secs: AtomicU64,
+    generation: AtomicU64,
+    wake: Notify,
     flights: SingleFlight<ProviderQuotaResponse>,
 }
 
@@ -51,6 +52,8 @@ impl ProviderQuotaCache {
             configured: Mutex::new(None),
             all: Mutex::new(None),
             last_accessed_secs: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            wake: Notify::new(),
             flights: SingleFlight::default(),
         }
     }
@@ -63,13 +66,17 @@ impl ProviderQuotaCache {
         }
     }
 
-    /// 凭据池或插件生命周期变更时清空配额缓存。
+    /// 唤醒后台配额保鲜任务（供应商插件启用/导入或密钥池变更时触发）。
+    pub(crate) fn notify_activity(&self) {
+        self.wake.notify_one();
+    }
+
+    /// 凭据池或插件生命周期变更时清空配额缓存，并递增代际号防止在途旧请求回填污染缓存。
     pub(crate) fn invalidate(&self) {
-        *self
-            .configured
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
-        *self.all.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        *lock(&self.configured) = None;
+        *lock(&self.all) = None;
+        self.notify_activity();
     }
 
     /// 仅在缓存未过期时读取快照（不触发上游拉取）。
@@ -78,10 +85,7 @@ impl ProviderQuotaCache {
         configured_only: bool,
         now: u64,
     ) -> Option<ProviderQuotaResponse> {
-        let guard = self
-            .slot(configured_only)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = lock(self.slot(configured_only));
         let entry = guard.as_ref()?;
         if now.saturating_sub(entry.cached_at) < self.ttl_secs {
             Some(entry.response.clone())
@@ -90,20 +94,24 @@ impl ProviderQuotaCache {
         }
     }
 
-    /// 写入最新快照。
-    pub(crate) fn store(
+    fn store_if_gen(
         &self,
         configured_only: bool,
         mut response: ProviderQuotaResponse,
         now: u64,
+        expected_gen: u64,
     ) {
+        if self.generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
         if response.fetched_at == 0 {
             response.fetched_at = now;
         }
-        *self
-            .slot(configured_only)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(CachedQuota {
+        let mut slot = lock(self.slot(configured_only));
+        if self.generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        *slot = Some(CachedQuota {
             cached_at: now,
             response,
         });
@@ -122,6 +130,22 @@ impl ProviderQuotaCache {
         Fut: std::future::Future<Output = ProviderQuotaResponse>,
     {
         self.last_accessed_secs.store(now, Ordering::Relaxed);
+        self.wake.notify_one();
+        self.fetch_via_flight(configured_only, force, now, fetch)
+            .await
+    }
+
+    async fn fetch_via_flight<F, Fut>(
+        &self,
+        configured_only: bool,
+        force: bool,
+        now: u64,
+        fetch: F,
+    ) -> ProviderQuotaResponse
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ProviderQuotaResponse>,
+    {
         if !force && let Some(cached) = self.get_fresh(configured_only, now) {
             return cached;
         }
@@ -137,13 +161,14 @@ impl ProviderQuotaCache {
                 if !force && let Some(cached) = self.get_fresh(configured_only, now) {
                     return Ok(cached);
                 }
+                let start_gen = self.generation.load(Ordering::Acquire);
                 let fresh = fetch().await;
                 let store_ts = if fresh.fetched_at > 0 {
                     fresh.fetched_at
                 } else {
                     now
                 };
-                self.store(configured_only, fresh.clone(), store_ts);
+                self.store_if_gen(configured_only, fresh.clone(), store_ts, start_gen);
                 Ok(fresh)
             })
             .await;
@@ -156,7 +181,7 @@ impl ProviderQuotaCache {
         }
     }
 
-    /// 后台定时保鲜判断：仅当已有客户端访问过配额且缓存过期时返回 `true`。
+    /// 后台保鲜判断：仅当已有客户端在活跃窗口内访问过配额且缓存过期时返回 `true`。
     pub(crate) fn should_background_refresh(&self, now: u64) -> bool {
         let last_access = self.last_accessed_secs.load(Ordering::Relaxed);
         if last_access == 0 || now.saturating_sub(last_access) > QUOTA_BACKGROUND_ACTIVE_WINDOW_SECS
@@ -165,42 +190,85 @@ impl ProviderQuotaCache {
         }
         self.get_fresh(true, now).is_none()
     }
+
+    fn next_background_delay(&self, now: u64) -> Option<Duration> {
+        let last_access = self.last_accessed_secs.load(Ordering::Relaxed);
+        if last_access == 0 || now.saturating_sub(last_access) > QUOTA_BACKGROUND_ACTIVE_WINDOW_SECS
+        {
+            return None;
+        }
+        let ttl = self.ttl_secs.max(1);
+        let guard = lock(&self.configured);
+        match guard.as_ref() {
+            Some(entry) => {
+                let age = now.saturating_sub(entry.cached_at);
+                if age >= ttl {
+                    // 缓存已过期但未被刷新覆盖时按完整 TTL 退避，绝不以 1 Hz 自旋
+                    Some(Duration::from_secs(ttl))
+                } else {
+                    Some(Duration::from_secs(ttl - age))
+                }
+            }
+            None => Some(Duration::from_secs(ttl)),
+        }
+    }
 }
 
-/// 网关后台 60 秒配额保鲜循环：仅在配额被访问过且存在已配密钥的活跃 provider 时刷新，空闲无头节点零开销。
+fn has_configured_active_provider(s: &Shared) -> bool {
+    let cfg = s.config();
+    s.plugin_infos().into_iter().any(|info| {
+        matches!(info.state, PluginState::Active { .. })
+            && info.slots.iter().any(|sl| sl.slot == "provider")
+            && cfg
+                .keypools
+                .get(&info.id)
+                .is_some_and(|pools| pools.values().any(|pool| !pool.keys.is_empty()))
+    })
+}
+
+/// 网关后台事件驱动配额保鲜任务：
+/// - 无已配密钥的活跃供应商、未收到客户端配额查询或离开 5 分钟活跃窗口后立即挂起（零定时轮询、零上游请求）；
+/// - 处于活跃窗口内且存在已配置供应商时精确等待至当前缓存 TTL 过期再经 Single-Flight 合并刷新。
 pub(crate) async fn background_quota_refresh_loop(s: Arc<Shared>) {
     let stop = shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
 
-    let mut tick = tokio::time::interval_at(
-        tokio::time::Instant::now() + QUOTA_BACKGROUND_INTERVAL,
-        QUOTA_BACKGROUND_INTERVAL,
-    );
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
-            () = &mut stop => break,
-            _ = tick.tick() => {
-                let now = now_unix_secs();
-                if !s.quota_cache.should_background_refresh(now) {
-                    continue;
-                }
-                let cfg = s.config();
-                let has_configured_active_provider = s.plugin_infos().into_iter().any(|info| {
-                    matches!(info.state, PluginState::Active { .. })
-                        && info.slots.iter().any(|sl| sl.slot == "provider")
-                        && cfg.keypools.get(&info.id).is_some_and(|pools| {
-                            pools.values().any(|pool| !pool.keys.is_empty())
-                        })
-                });
-                if !has_configured_active_provider {
-                    continue;
-                }
-                let fresh = fetch_providers_quota(&s, true).await;
-                let store_ts = if fresh.fetched_at > 0 { fresh.fetched_at } else { now };
-                s.quota_cache.store(true, fresh, store_ts);
+        let notified = s.quota_cache.wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        if !has_configured_active_provider(&s) {
+            tokio::select! {
+                () = &mut stop => break,
+                () = &mut notified => continue,
             }
         }
+        let now = now_unix_secs();
+        let Some(delay) = s.quota_cache.next_background_delay(now) else {
+            tokio::select! {
+                () = &mut stop => break,
+                () = &mut notified => continue,
+            }
+        };
+
+        let woke_early = tokio::select! {
+            () = &mut stop => break,
+            () = tokio::time::sleep(delay) => false,
+            () = &mut notified => true,
+        };
+        if woke_early {
+            continue;
+        }
+
+        let now = now_unix_secs();
+        if !s.quota_cache.should_background_refresh(now) || !has_configured_active_provider(&s) {
+            continue;
+        }
+        let _ = s
+            .quota_cache
+            .fetch_via_flight(true, false, now, || fetch_providers_quota(&s, true))
+            .await;
     }
 }
 
@@ -304,5 +372,32 @@ mod tests {
             })
             .await;
         assert_eq!(hits.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn next_background_delay_backs_off_to_ttl_when_expired_and_parks_outside_window() {
+        let cache = ProviderQuotaCache::new(60);
+        // Never accessed -> park (None).
+        assert_eq!(cache.next_background_delay(1_000), None);
+
+        let _ = cache
+            .get_or_fetch(true, false, 1_000, || async { sample_resp(1_000, 0) })
+            .await;
+        // Fresh within 60s TTL -> exact remaining seconds.
+        assert_eq!(
+            cache.next_background_delay(1_025),
+            Some(Duration::from_secs(35))
+        );
+        // Expired within 5m active window (e.g. skipped refresh) -> back off full TTL (60s), never 1s.
+        assert_eq!(
+            cache.next_background_delay(1_060),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            cache.next_background_delay(1_200),
+            Some(Duration::from_secs(60))
+        );
+        // Outside 5m active window -> park (None).
+        assert_eq!(cache.next_background_delay(1_301), None);
     }
 }

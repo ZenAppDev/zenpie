@@ -12,8 +12,9 @@ use zenpie_api::{
     NetworkZone, PluginState, ProviderModelFetchStatus, ReflectedToolInfo, ReflectedToolsResponse,
     paths,
 };
-use zenpie_host::Slot;
+use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::unwrap_result;
+use zenpie_host::{Cardinality, Slot};
 
 use super::Shared;
 use super::inference::{CONTROL_BUDGET, Caller};
@@ -472,6 +473,58 @@ async fn list_reflected_tools(State(s): State<Arc<Shared>>) -> Json<ReflectedToo
         })
         .collect();
     Json(ReflectedToolsResponse { tools })
+}
+
+/// 统一调度指定槽位插件的 `ui-decl#invoke-action`（优先真实 Wasm loader，测试期兼容 `SlotBus` mock）。
+pub(crate) async fn invoke_ui_action(
+    s: &Shared,
+    slot: Slot,
+    plugin_id: &str,
+    module: &str,
+    call: Value,
+    call_ctx: &CallContext,
+) -> Result<Value, PluginError> {
+    let payload = serde_json::to_vec(&json!({
+        "module": module,
+        "call": call,
+    }))
+    .unwrap_or_default();
+
+    if let Ok(plugin) = s.loader.plugin(plugin_id).await {
+        let out = plugin
+            .call(call_ctx, "ui-decl", "invoke-action", payload)
+            .await
+            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
+        return unwrap_result(out.value.unwrap_or(Value::Null));
+    }
+
+    if slot.cardinality() == Cardinality::Exclusive {
+        if s.bus
+            .active(slot)
+            .is_some_and(|active| active.plugin_id == plugin_id)
+        {
+            let raw = s
+                .bus
+                .invoke(call_ctx, slot, "ui-decl#invoke-action", &payload)
+                .await
+                .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
+            let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+            return unwrap_result(val);
+        }
+    } else if s.bus.active_multi(slot).iter().any(|id| id == plugin_id) {
+        let raw = s
+            .bus
+            .invoke_multi(call_ctx, slot, plugin_id, "ui-decl#invoke-action", &payload)
+            .await
+            .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
+        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        return unwrap_result(val);
+    }
+
+    Err(PluginError::new(
+        ErrorCode::DeviceUnavailable,
+        format!("插件 `{plugin_id}`（{}）当前不可用", slot.as_str()),
+    ))
 }
 
 /// Admin routes for `Slot::Tools` reflection (`GET /api/v1/mcp/tools`).

@@ -58,9 +58,9 @@ impl From<DiskLogLine> for LogEntry {
 pub struct PersistentLogSink {
     logs_dir: PathBuf,
     keypools: Arc<HostKeyPools>,
+    io_lock: Mutex<()>,
     ring: Mutex<VecDeque<LogEntry>>,
     pending: Mutex<Vec<DiskLogLine>>,
-    events: Mutex<VecDeque<(String, String, Value)>>,
     notify: Arc<Notify>,
     max_file_bytes: u64,
     on_entry: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -84,9 +84,9 @@ impl PersistentLogSink {
         Self {
             logs_dir,
             keypools,
+            io_lock: Mutex::new(()),
             ring: Mutex::new(backfilled),
             pending: Mutex::new(Vec::new()),
-            events: Mutex::new(VecDeque::new()),
             notify: Arc::new(Notify::new()),
             max_file_bytes: MAX_LOG_FILE_BYTES,
             on_entry: Mutex::new(None),
@@ -144,7 +144,7 @@ impl PersistentLogSink {
                 target,
                 message,
             });
-            pending.len() >= FLUSH_BATCH_THRESHOLD
+            pending.len() == 1 || pending.len() >= FLUSH_BATCH_THRESHOLD
         };
         if should_notify {
             self.notify.notify_one();
@@ -171,6 +171,7 @@ impl PersistentLogSink {
 
     /// 立即将待写队列刷盘至当日 JSONL 文件（出错或停机前调用）。
     pub fn flush(&self) {
+        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
         let batch: Vec<DiskLogLine> = {
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             if pending.is_empty() {
@@ -194,25 +195,76 @@ impl PersistentLogSink {
         let _ = file.flush();
     }
 
-    /// 启动后台批量刷盘与每日清理协程，随网关 `shutdown` 优雅退出并执行最后一次 flush。
+    /// 清空内存环形缓冲与待写队列，并清理磁盘日志文件（活动句柄原地截断归零）。
+    pub fn clear(&self) -> std::io::Result<zenpie_x::logging::ClearLogsSummary> {
+        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        zenpie_x::logging::clear_log_files(&self.logs_dir)
+    }
+
+    fn prune(&self) {
+        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        prune_logs(
+            &self.logs_dir,
+            zenpie_x::now_unix_secs(),
+            MAX_TOTAL_LOG_BYTES,
+        );
+    }
+
+    fn pending_len(&self) -> usize {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// 启动事件驱动的批量刷盘与按需滚动清理协程（空闲期完全挂起，零定时轮询），
+    /// 随网关 `shutdown` 优雅退出并执行最后一次 flush。
     pub async fn run_flusher(self: Arc<Self>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
-        let mut tick = tokio::time::interval(FLUSH_INTERVAL);
-        let mut prune_tick = tokio::time::interval(Duration::from_secs(3600));
+        let mut last_prune_secs = zenpie_x::now_unix_secs();
         loop {
-            tokio::select! {
-                _ = shutdown.wait_for(|stop| *stop) => {
+            if self.pending_len() == 0 {
+                let stop = tokio::select! {
+                    _ = shutdown.wait_for(|stop| *stop) => true,
+                    () = self.notify.notified() => false,
+                };
+                if stop {
                     self.flush();
                     break;
                 }
-                _ = self.notify.notified() => {
-                    self.flush();
+            }
+
+            if self.pending_len() < FLUSH_BATCH_THRESHOLD {
+                let coalesce = tokio::time::sleep(FLUSH_INTERVAL);
+                tokio::pin!(coalesce);
+                loop {
+                    tokio::select! {
+                        _ = shutdown.wait_for(|stop| *stop) => {
+                            self.flush();
+                            return;
+                        }
+                        () = &mut coalesce => break,
+                        () = self.notify.notified() => {
+                            if self.pending_len() >= FLUSH_BATCH_THRESHOLD {
+                                break;
+                            }
+                        }
+                    }
                 }
-                _ = tick.tick() => {
-                    self.flush();
-                }
-                _ = prune_tick.tick() => {
-                    prune_logs(&self.logs_dir, zenpie_x::now_unix_secs(), MAX_TOTAL_LOG_BYTES);
-                }
+            }
+
+            self.flush();
+            let now = zenpie_x::now_unix_secs();
+            if now.saturating_sub(last_prune_secs) >= 3600 {
+                self.prune();
+                last_prune_secs = now;
             }
         }
     }
@@ -230,13 +282,7 @@ impl LogSink for PersistentLogSink {
 }
 
 impl EventSink for PersistentLogSink {
-    fn emit(&self, plugin_id: &str, module_id: &str, event: Value) {
-        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        if events.len() >= MEMORY_LOG_CAPACITY {
-            events.pop_front();
-        }
-        events.push_back((plugin_id.to_string(), module_id.to_string(), event));
-    }
+    fn emit(&self, _plugin_id: &str, _module_id: &str, _event: Value) {}
 }
 
 fn level_name(level: u8) -> &'static str {
@@ -268,26 +314,46 @@ fn select_active_log_file(logs_dir: &Path, date: &str, max_bytes: u64) -> PathBu
     base
 }
 
-fn jsonl_date_prefix(name: &str) -> Option<&str> {
-    name.strip_prefix("zenpie-")
+fn parse_jsonl_sort_key(name: &str) -> Option<(String, u32)> {
+    let rest = name.strip_prefix("zenpie-")?.strip_suffix(".jsonl")?;
+    let date = rest.get(..10)?;
+    let bytes = date.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    {
+        return None;
+    }
+    let suffix = rest.get(10..)?;
+    let shard = if suffix.is_empty() {
+        0
+    } else {
+        suffix.strip_prefix('.')?.parse::<u32>().ok()?
+    };
+    Some((date.to_string(), shard))
 }
 
 fn list_log_files_sorted(logs_dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(logs_dir) else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = entries
+    let mut keyed: Vec<((String, u32), PathBuf)> = entries
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| jsonl_date_prefix(n).is_some() && n.ends_with(".jsonl"))
+        .filter_map(|e| {
+            let ft = e.file_type().ok()?;
+            if ft.is_symlink() || !ft.is_file() {
+                return None;
+            }
+            let name = e.file_name().to_str()?.to_string();
+            let key = parse_jsonl_sort_key(&name)?;
+            Some((key, e.path()))
         })
         .collect();
-    files.sort();
-    files
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    keyed.into_iter().map(|(_, p)| p).collect()
 }
 
 /// 逆向流式读尾的单块缓冲大小（64 KiB），避免重启回填整份 16 MiB JSONL 造成启动内存尖峰。
@@ -408,10 +474,8 @@ fn prune_logs(logs_dir: &Path, now_secs: u64, max_total_bytes: u64) {
             .and_then(|n| n.to_str())
             .unwrap_or_default();
         // 提取 zenpie-YYYY-MM-DD
-        let date = jsonl_date_prefix(name)
-            .and_then(|r| r.get(..10))
-            .unwrap_or_default();
-        if date.len() == 10 && date < cutoff_date.as_str() {
+        let date = parse_jsonl_sort_key(name).map(|(d, _)| d);
+        if date.as_deref().is_some_and(|d| d < cutoff_date.as_str()) {
             let _ = zenpie_x::remove_if_exists(path);
             return false;
         }
@@ -595,5 +659,63 @@ mod tests {
         let ts2: Vec<u64> = tail2.iter().map(|e| e.ts).collect();
         assert_eq!(ts2, vec![5001, 5002]);
         assert!(backfill_tail(tmp.path(), 0).is_empty());
+    }
+
+    #[test]
+    fn shards_sort_numerically_for_backfill_and_prune_and_clear_empties_state() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let names = [
+            "zenpie-2026-12-10.10.jsonl",
+            "zenpie-2026-12-10.2.jsonl",
+            "zenpie-2026-12-10.1.jsonl",
+            "zenpie-2026-12-10.jsonl",
+        ];
+        for (idx, name) in names.iter().enumerate() {
+            let ts = match *name {
+                "zenpie-2026-12-10.jsonl" => 100u64,
+                "zenpie-2026-12-10.1.jsonl" => 101,
+                "zenpie-2026-12-10.2.jsonl" => 102,
+                _ => 110,
+            };
+            let line = serde_json::to_string(&DiskLogLine {
+                ts,
+                plugin: "zenpie".into(),
+                level: "info".into(),
+                target: "shard".into(),
+                message: format!("shard-{idx}-{ts}"),
+            })
+            .expect("json");
+            fs::write(tmp.path().join(name), format!("{line}\n")).expect("write");
+        }
+
+        let sorted: Vec<String> = list_log_files_sorted(tmp.path())
+            .into_iter()
+            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+            .collect();
+        assert_eq!(
+            sorted,
+            vec![
+                "zenpie-2026-12-10.jsonl",
+                "zenpie-2026-12-10.1.jsonl",
+                "zenpie-2026-12-10.2.jsonl",
+                "zenpie-2026-12-10.10.jsonl",
+            ]
+        );
+
+        let tail = backfill_tail(tmp.path(), 2);
+        let ts_list: Vec<u64> = tail.iter().map(|e| e.ts).collect();
+        assert_eq!(ts_list, vec![102, 110]);
+
+        let pools = Arc::new(HostKeyPools::default());
+        let sink = PersistentLogSink::open(tmp.path().to_path_buf(), pools);
+        sink.record_gateway("info", "test", "pending-before-clear");
+        assert!(!sink.recent().is_empty());
+        let cleared = sink.clear().expect("clear");
+        assert_eq!(cleared.removed_files, 4);
+        assert!(cleared.freed_bytes > 0);
+        assert!(sink.recent().is_empty());
+        // Flushing after clear must not recreate removed files from stale pending queue.
+        sink.flush();
+        assert!(list_log_files_sorted(tmp.path()).is_empty());
     }
 }

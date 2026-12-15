@@ -14,7 +14,7 @@
 - **插件合规（[`conformance_plugin.rs`](../../tests/e2e/tests/conformance_plugin.rs)）**：用 `zenpie-plugin::testing` 的一致性套件检查清单与能力声明，再让同一套夹具在真实宿主上跑一遍，确认两边结论一致；顺带验证离线预览工具 `zenpie-preview` 的兼容行为。
 - **发版与自更新（[`ota_updater.rs`](../../tests/e2e/tests/ota_updater.rs)）**：用本地假 GitHub Releases 服务走完下载、校验、跨进程替换和崩溃后的恢复。
 
-还有两类场景没进套件，等能力落地再补：脱敏中间件接本机识别模型（[ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)）；`rust-dylib` 动态库加载（[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
+还有一类场景没进套件，等能力落地再补：`rust-dylib` 动态库加载（[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
 
 ## 写测试的规则
 

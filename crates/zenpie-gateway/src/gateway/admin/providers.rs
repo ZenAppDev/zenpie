@@ -237,7 +237,7 @@ pub(crate) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor>
         .collect()
 }
 
-pub(super) fn classify_quota_error(raw_code: Option<&str>, _message: &str) -> ProviderQuotaStatus {
+pub(super) fn classify_quota_error(raw_code: Option<&str>) -> ProviderQuotaStatus {
     match raw_code.map(str::trim) {
         Some("unsupported") => ProviderQuotaStatus::Unsupported,
         Some("invalid-input" | "needs-reauth" | "auth-expired" | "not-found" | "unconfigured") => {
@@ -249,25 +249,6 @@ pub(super) fn classify_quota_error(raw_code: Option<&str>, _message: &str) -> Pr
 
 pub(crate) fn redact_quota_message(s: &Shared, raw: &str) -> String {
     pipeline::redact_observer_text(&s.keypools, &[], raw)
-}
-
-pub(super) fn redact_quota_json(keypools: &HostKeyPools, value: &mut Value) {
-    match value {
-        Value::String(text) => {
-            *text = pipeline::redact_observer_text(keypools, &[], text);
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact_quota_json(keypools, item);
-            }
-        }
-        Value::Object(map) => {
-            for v in map.values_mut() {
-                redact_quota_json(keypools, v);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
 }
 
 fn synthesize_summary_window(
@@ -310,7 +291,7 @@ pub(super) fn interpret_quota_value(
     latency_ms: u64,
 ) -> ProviderQuotaEntry {
     if let Some(mut ok_val) = value.get("ok").cloned() {
-        redact_quota_json(keypools, &mut ok_val);
+        pipeline::redact_value_in_place(keypools, &[], &mut ok_val);
         let canonical_pool =
             opt_str_field(&ok_val, "quota_pool").or_else(|| desc.quota_pool.clone());
         let canonical_msg = opt_str_field(&ok_val, "message");
@@ -427,7 +408,7 @@ pub(super) fn interpret_quota_value(
             .filter(|m| !m.trim().is_empty())
             .unwrap_or("配额查询失败");
         let redacted = pipeline::redact_observer_text(keypools, &[], raw_msg);
-        let status = classify_quota_error(raw_code, &redacted);
+        let status = classify_quota_error(raw_code);
         return ProviderQuotaEntry {
             plugin_id: plugin_id.to_string(),
             provider_id: desc.id.clone(),
@@ -699,7 +680,7 @@ pub(super) async fn providers_quota(
     Json(resp)
 }
 
-/// 并发向上游活跃 `provider` 插件拉取实时配额快照（由 `ProviderQuotaCache` 与 60 秒后台保鲜循环调用）。
+/// 并发向上游活跃 `provider` 插件拉取实时配额快照（由 `ProviderQuotaCache` 与后台事件驱动配额保鲜任务调用）。
 pub(super) async fn fetch_providers_quota(
     s: &Arc<Shared>,
     configured_only: bool,

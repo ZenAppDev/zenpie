@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use crate::{default_true, is_false, one};
 
-/// 向 KeyPool 添加一把 Key。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// 向 KeyPool 添加一把 Key（`Debug` 自动脱敏 `secret`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AddPoolKeyRequest {
     /// 备注。
     pub label: String,
@@ -21,8 +21,19 @@ pub struct AddPoolKeyRequest {
     pub priority: u32,
 }
 
-/// 原地更新 KeyPool 内一把 Key（支持仅改备注/权重/优先级，或轮换凭据明文）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+impl fmt::Debug for AddPoolKeyRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AddPoolKeyRequest")
+            .field("label", &self.label)
+            .field("secret", &"<redacted>")
+            .field("weight", &self.weight)
+            .field("priority", &self.priority)
+            .finish()
+    }
+}
+
+/// 原地更新 KeyPool 内一把 Key（支持仅改备注/权重/优先级，或轮换凭据明文；`Debug` 自动脱敏 `secret`）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UpdatePoolKeyRequest {
     /// 新备注（省略保持不变）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,6 +47,17 @@ pub struct UpdatePoolKeyRequest {
     /// 新优先级（省略保持不变）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u32>,
+}
+
+impl fmt::Debug for UpdatePoolKeyRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdatePoolKeyRequest")
+            .field("label", &self.label)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("weight", &self.weight)
+            .field("priority", &self.priority)
+            .finish()
+    }
 }
 
 /// 供应商声明的一个结构化登录/认证方式（由 `Slot::Provider` 插件 `list-providers` 产出）。

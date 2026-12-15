@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
@@ -59,9 +59,7 @@ impl std::fmt::Debug for InFlightRegistry {
     }
 }
 
-fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
+use super::lock as lock_unpoison;
 
 impl InFlightRegistry {
     /// 绑定 `request.phase` SSE 广播回调（通常由 `Shared` 初始化时绑定 `s.emit("request.phase", payload)`）。

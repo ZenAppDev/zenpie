@@ -987,3 +987,32 @@ async fn start_reclaims_orphaned_same_instance_daemon_and_fast_fails_foreign_por
     );
     drop(foreign_listener);
 }
+
+#[test]
+fn open_boot_log_appends_at_offset_zero_after_clear_log_files_truncation() {
+    use std::io::Write;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let logs_dir = tmp.path().join("logs");
+
+    let (log_path, mut handle) = super::open_boot_log(&logs_dir).expect("open_boot_log");
+    writeln!(handle, "pre-clear-boot-error-line").expect("write pre-clear");
+    handle.flush().expect("flush pre-clear");
+
+    let summary = zenpie_x::logging::clear_log_files(&logs_dir).expect("clear_log_files");
+    assert_eq!(summary.truncated_files, 1);
+
+    writeln!(handle, "post-clear-fatal").expect("write post-clear");
+    handle.flush().expect("flush post-clear");
+    drop(handle);
+
+    let raw = std::fs::read(&log_path).expect("read boot log");
+    assert!(
+        !raw.contains(&0),
+        "boot log must not contain leading NUL bytes after in-place truncation, got: {raw:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&raw).replace("\r\n", "\n"),
+        "post-clear-fatal\n"
+    );
+}

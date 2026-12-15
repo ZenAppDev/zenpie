@@ -38,14 +38,6 @@ fn de(e: impl std::fmt::Display) -> GatewayError {
     GatewayError::Invalid(e.to_string())
 }
 
-fn sources_read_path(s: &Shared) -> std::path::PathBuf {
-    s.dirs.plugin_sources_path()
-}
-
-fn sources_write_path(s: &Shared) -> std::path::PathBuf {
-    s.dirs.plugin_sources_path()
-}
-
 fn fresh_ttl_secs() -> u64 {
     std::env::var("ZENPIE_INDEX_FRESH_TTL_SECS")
         .ok()
@@ -102,9 +94,9 @@ fn outcome_label(o: FetchOutcome) -> &'static str {
 }
 
 impl Shared {
-    /// 订阅源清单（优先读 `config/plugin-sources.toml`，兼容旧 `data/plugin-sources.toml`）。
+    /// 订阅源清单（`config/plugin-sources.toml`）。
     pub fn sources(&self) -> Result<Sources, GatewayError> {
-        Sources::load(&sources_read_path(self)).map_err(de)
+        Sources::load(&self.dirs.plugin_sources_path()).map_err(de)
     }
 
     /// 添加订阅源。`repository` 必须是 https（开发模式除外）；`index_url` 缺省按 GitHub 约定推导。
@@ -156,7 +148,7 @@ impl Shared {
             enabled: true,
         };
         all.sources.push(src.clone());
-        all.save(&sources_write_path(self)).map_err(de)?;
+        all.save(&self.dirs.plugin_sources_path()).map_err(de)?;
         self.emit("plugin.sources_changed", json!({"added": id}));
         Ok(src)
     }
@@ -169,7 +161,7 @@ impl Shared {
         if all.sources.len() == before {
             return Err(GatewayError::NotFound(format!("插件来源 {id}")));
         }
-        all.save(&sources_write_path(self)).map_err(de)?;
+        all.save(&self.dirs.plugin_sources_path()).map_err(de)?;
         discovery::remove_source_cache(&self.dirs.cache, id);
         self.emit("plugin.sources_changed", json!({"removed": id}));
         Ok(())
@@ -177,7 +169,7 @@ impl Shared {
 
     /// 按缓存模式获取启用源的索引：
     /// - `CacheMode::CacheOnly`：严格零外网请求，只读本地 `cache/discovery/<src>.json`；
-    /// - `CacheMode::Swr`：Fresh TTL（30 分钟）内零网络，过期走 Single-Flight + ETag；
+    /// - `CacheMode::Swr`：Fresh TTL（15 分钟）内零网络，过期走 Single-Flight + ETag；
     /// - `CacheMode::ForceRefresh`：绕过 Fresh TTL，仍走 Single-Flight + ETag。
     async fn indexes_with_mode(
         &self,

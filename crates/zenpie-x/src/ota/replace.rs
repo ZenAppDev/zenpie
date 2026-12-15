@@ -458,9 +458,12 @@ sha256_of() {
 }
 
 cleanup() {
-  rmdir "$LOCK_DIR" 2>/dev/null || true
+  if [ "$LOCK_ACQUIRED" -eq 1 ]; then
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+  fi
   rm -f "$SCRIPT_SELF" 2>/dev/null || true
 }
+LOCK_ACQUIRED=0
 trap cleanup EXIT
 
 if [ "$WAIT_PID" -gt 0 ]; then
@@ -474,9 +477,15 @@ if [ "$WAIT_PID" -gt 0 ]; then
   done
 fi
 
+lock_i=0
 while ! mkdir "$LOCK_DIR" 2>/dev/null; do
   sleep 0.1
+  lock_i=$((lock_i + 1))
+  if [ "$lock_i" -gt 3000 ]; then
+    exit 1
+  fi
 done
+LOCK_ACQUIRED=1
 "#,
     );
 
@@ -535,6 +544,31 @@ done
         ));
     }
 
+    // macOS `.app` 包同步更新 `Contents/Info.plist` 版本号
+    if let Some(macos_dir) = first_target.parent()
+        && macos_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
+        && let Some(contents_dir) = macos_dir.parent()
+        && contents_dir.file_name().and_then(|n| n.to_str()) == Some("Contents")
+    {
+        let plist = shell_quote(&contents_dir.join("Info.plist").to_string_lossy());
+        let short_ver = shell_quote(&manifest.version);
+        let bundle_ver = shell_quote(
+            &super::SemVer::parse(&manifest.version)
+                .map(|v| v.macos_bundle_version())
+                .unwrap_or_else(|| manifest.version.clone()),
+        );
+        s.push_str(&format!(
+            "  if command -v plutil >/dev/null 2>&1 && [ -f {plist} ]; then\n"
+        ));
+        s.push_str(&format!(
+            "    plutil -replace CFBundleShortVersionString -string {short_ver} {plist} 2>/dev/null || true\n"
+        ));
+        s.push_str(&format!(
+            "    plutil -replace CFBundleVersion -string {bundle_ver} {plist} 2>/dev/null || true\n"
+        ));
+        s.push_str("  fi\n");
+    }
+
     // 全部校验通过后清理 `.zenpie-previous`
     for entry in &manifest.entries {
         let prev = shell_quote(&suffixed(&entry.target_path, ".zenpie-previous").to_string_lossy());
@@ -549,7 +583,10 @@ done
         .collect();
     s.push_str(&format!(
         r#"
-rmdir "$LOCK_DIR" 2>/dev/null || true
+if [ "$LOCK_ACQUIRED" -eq 1 ]; then
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+  LOCK_ACQUIRED=0
+fi
 if [ "$RELAUNCH" -eq 1 ]; then
   nohup "$RELAUNCH_TARGET"{extra_args} >/dev/null 2>&1 </dev/null &
 fi

@@ -272,22 +272,4 @@ impl GatewayConfig {
         }
         self.web_search_mode
     }
-
-    /// Set or clear a per-provider [`WebSearchMode`] override (`"{plugin_id}/{provider_id}"`).
-    pub fn set_provider_web_search_mode(
-        &mut self,
-        plugin_id: &str,
-        provider_id: &str,
-        mode: Option<WebSearchMode>,
-    ) {
-        let key = model_visibility_key(plugin_id, provider_id);
-        match mode {
-            Some(m) => {
-                self.provider_web_search_modes.insert(key, m);
-            }
-            None => {
-                self.provider_web_search_modes.remove(&key);
-            }
-        }
-    }
 }

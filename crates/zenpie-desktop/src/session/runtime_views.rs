@@ -500,7 +500,7 @@ pub(super) async fn push_monitor_views(
     local_host: Option<&LocalHost>,
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
-) {
+) -> Option<BTreeSet<String>> {
     let (
         pools,
         logs,
@@ -533,9 +533,17 @@ pub(super) async fn push_monitor_views(
     if let Ok(logs) = logs {
         let _ = tx.send(Update::Logs(logs));
     }
-    if let Ok(inflight) = inflight_res {
+    let active_ids = if let Ok(inflight) = inflight_res {
+        let ids: BTreeSet<String> = inflight
+            .iter()
+            .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
+            .map(|f| f.request_id.clone())
+            .collect();
         let _ = tx.send(Update::InFlightSnapshot(inflight));
-    }
+        Some(ids)
+    } else {
+        None
+    };
     let _ = tx.send(Update::Traces(traces));
     if let Ok(pipeline) = pipeline {
         let _ = tx.send(Update::Pipeline(pipeline));
@@ -549,6 +557,7 @@ pub(super) async fn push_monitor_views(
     if let Ok(fm) = flow_metrics_res {
         let _ = tx.send(Update::FlowMetrics(fm));
     }
+    active_ids
 }
 
 /// Reconcile desktop's active in-flight IDs against the gateway's authoritative

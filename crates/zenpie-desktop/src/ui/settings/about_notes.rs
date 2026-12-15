@@ -1,4 +1,4 @@
-//! 纯 Rust 变更日志（`CHANGELOG.md`）与 GitHub Release 更新说明解析器，供「设置 → 关于」与顶栏更新悬浮提示复用。
+//! 纯 Rust 变更日志（`CHANGELOG.md`）与 GitHub Release 更新说明解析器，供「设置 → 关于」展示当前版本与待安装更新内容。
 
 use std::sync::OnceLock;
 
@@ -424,37 +424,6 @@ pub(crate) fn resolve_current_changelog(
     }
 }
 
-/// 生成顶栏 OTA 提示胶囊的精简悬浮摘要（最多展示 `max_items` 条，每条限宽防撑爆气泡）。
-pub(crate) fn summarize_release_notes_tooltip(markdown: &str, max_items: usize) -> Option<String> {
-    let parsed = parse_release_notes(markdown);
-    if parsed.is_empty() || max_items == 0 {
-        return None;
-    }
-    let mut lines = Vec::new();
-    let total = parsed.total_items();
-    'outer: for sec in &parsed.sections {
-        for item in &sec.items {
-            if lines.len() >= max_items {
-                break 'outer;
-            }
-            let clipped = if item.chars().count() > 54 {
-                let mut head: String = item.chars().take(53).collect();
-                head.push('…');
-                head
-            } else {
-                item.clone()
-            };
-            lines.push(format!("• {clipped}"));
-        }
-    }
-    if total > lines.len() {
-        lines.push(format!("… 共 {total} 项更新，点击前往「关于」查看详情"));
-    } else {
-        lines.push("点击前往「关于」查看详情与升级".into());
-    }
-    Some(lines.join("\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,10 +516,6 @@ mod tests {
             parsed.full_changelog_url.as_deref(),
             Some("https://github.com/ZenAppDev/zenpie/compare/v0.0.9-rc.2...v0.0.9-rc.3")
         );
-
-        let tip = summarize_release_notes_tooltip(body, 2).expect("tooltip summary");
-        assert!(tip.contains("• "));
-        assert!(tip.contains("共 3 项更新"));
     }
 
     #[test]

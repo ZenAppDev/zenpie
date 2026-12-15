@@ -219,17 +219,17 @@ fn provider_http_keeps_allowlist_and_dangerous_ip_guards() {
 
     assert!(
         strict
-            .check_provider("http://plain.example.com/v1/chat", &c, &[])
+            .check("http://plain.example.com/v1/chat", &c, &[])
             .is_ok()
     );
     assert!(
         strict
-            .check_provider("http://granted.example.com/v1/chat", &c, &granted)
+            .check("http://granted.example.com/v1/chat", &c, &granted)
             .is_ok()
     );
     assert!(
         strict
-            .check_provider("http://evil.example.com/v1/chat", &c, &granted)
+            .check("http://evil.example.com/v1/chat", &c, &granted)
             .is_err(),
         "provider 仍受主机白名单约束"
     );
@@ -245,7 +245,7 @@ fn provider_http_keeps_allowlist_and_dangerous_ip_guards() {
         "http://localhost:11434/v1/chat",
     ] {
         assert!(
-            strict.check_provider(url, &c, &[]).is_ok(),
+            strict.check(url, &c, &[]).is_ok(),
             "允许白名单内网与回环：{url}"
         );
     }
@@ -256,7 +256,7 @@ fn provider_http_keeps_allowlist_and_dangerous_ip_guards() {
         "http://[fe80::1]/v1/chat",
     ] {
         assert!(
-            strict.check_provider(url, &c, &[]).is_err(),
+            strict.check(url, &c, &[]).is_err(),
             "云元数据、链路本地、多播与 0.0.0.0 必须继续拒绝：{url}"
         );
     }

@@ -164,15 +164,6 @@ pub fn fixed_popover_height(text_scale: f32) -> f32 {
         .clamp(POPOVER_MIN_HEIGHT, POPOVER_MAX_HEIGHT)
 }
 
-/// Compatibility wrapper returning [`fixed_popover_height`] for `text_scale`.
-pub fn desired_popover_height_scaled(
-    _snapshot: &TraySnapshot,
-    _tab: PopoverTab,
-    text_scale: f32,
-) -> f32 {
-    fixed_popover_height(text_scale)
-}
-
 /// Compatibility wrapper returning [`fixed_popover_height`] at `1.0x` text scale.
 pub fn desired_popover_height(_snapshot: &TraySnapshot, _tab: PopoverTab) -> f32 {
     fixed_popover_height(1.0)
@@ -255,9 +246,7 @@ pub type PopoverEventCallback = Arc<dyn Fn(TrayEvent) + Send + Sync>;
 /// Callback invoked whenever the popover hides itself (blur, Esc, or action-induced dismiss).
 pub type PopoverDismissCallback = Arc<dyn Fn() + Send + Sync>;
 
-pub(super) fn strip_leading_v(ver: &str) -> &str {
-    ver.trim().trim_start_matches('v')
-}
+pub(super) use crate::tray::strip_leading_v;
 
 pub(super) fn status_dot_color(palette: &Palette, snap: &TraySnapshot) -> u32 {
     if snap.gateway_busy {

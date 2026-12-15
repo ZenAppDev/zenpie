@@ -109,7 +109,7 @@ async fn catalog_plugin_discovery_and_enrichment_use_arbitrary_slot_tools_id() {
         safe_mode: false,
     })
     .expect("shared");
-    let flight = SingleFlight::<()>::default();
+    let flight = SingleFlight::<bool>::default();
 
     // 无目录插件时：零调用、平滑降级
     assert!(discover_catalog_plugin(&shared).await.is_none());
@@ -393,8 +393,7 @@ fn route_sync_self_heals_auto_discovered_passthrough_routes_without_touching_use
         ..ProviderModelsEntry::default()
     }];
 
-    let (added, pruned, healed) =
-        sync_routes_with_router_id(&mut cfg, None, &entries, &BTreeSet::new());
+    let (added, pruned, healed) = sync_routes_with_router_id(&mut cfg, None, &entries, None);
     assert!(added.is_empty());
     assert_eq!(pruned, 0);
     assert_eq!(healed, 2);
@@ -426,8 +425,7 @@ fn route_sync_self_heals_auto_discovered_passthrough_routes_without_touching_use
     assert_eq!(user_route.strategy, "round_robin");
     assert_eq!(user_route.candidates[0].protocols, vec!["openai"]);
 
-    let (_, _, healed_again) =
-        sync_routes_with_router_id(&mut cfg, None, &entries, &BTreeSet::new());
+    let (_, _, healed_again) = sync_routes_with_router_id(&mut cfg, None, &entries, None);
     assert_eq!(healed_again, 0);
     assert!(cfg.plugin_settings.is_empty());
 
@@ -457,7 +455,7 @@ fn route_sync_self_heals_auto_discovered_passthrough_routes_without_touching_use
         &mut legacy_cfg,
         Some("custom-router-plugin"),
         &entries,
-        &BTreeSet::new(),
+        None,
     );
     assert_eq!(added_dyn.len(), 3);
     assert!(

@@ -514,20 +514,32 @@ async fn start_inner(
                 .await;
         }));
     }
-    // Stage 5 闲置回收（回收实例池或冷淘汰懒加载模块后归还 mimalloc 空闲页）
+    // Stage 5 事件驱动闲置回收：完全空闲时挂起等待新插件活动（零定时轮询），
+    // 有活跃实例或懒加载模块常驻时精确休眠至最早回收点并在回收后归还 mimalloc 空闲页。
     let s = Arc::clone(&shared);
     tasks.push(tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(30));
         let stop = shutdown_signal(Arc::clone(&s));
         tokio::pin!(stop);
         loop {
+            let Some(delay) = s.loader.next_reclaim_delay() else {
+                tokio::select! {
+                    () = &mut stop => break,
+                    () = s.loader.wait_for_reclaim_activity() => continue,
+                }
+            };
+            if delay.is_zero() && s.loader.reclaim_idle() > 0 {
+                collect_allocator_memory();
+                continue;
+            }
+            let wait = delay.max(Duration::from_millis(100));
             tokio::select! {
                 () = &mut stop => break,
-                _ = tick.tick() => {
+                () = tokio::time::sleep(wait) => {
                     if s.loader.reclaim_idle() > 0 {
                         collect_allocator_memory();
                     }
                 }
+                () = s.loader.wait_for_reclaim_activity() => {}
             }
         }
     }));

@@ -646,7 +646,7 @@ impl PluginInspectorState {
                     }
                 } else {
                     self.inflight = Some(inflight);
-                    ui.request_repaint_after(Duration::from_millis(50));
+                    ui.request_repaint_after(DETAIL_ACTION_TIMEOUT.saturating_sub(elapsed));
                 }
             }
             Err(oneshot::error::TryRecvError::Closed) => {

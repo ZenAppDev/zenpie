@@ -24,7 +24,7 @@ mod tests_sync;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -55,8 +55,7 @@ use self::routes_sync::{
     sync_routes_with_router_for_plugins,
 };
 pub(crate) use self::store::{
-    AUTO_REFRESH_INITIAL_DELAY, AUTO_REFRESH_POLL_INTERVAL, ProviderMeta, ProviderModelsStore,
-    RefreshFilter,
+    AUTO_REFRESH_INITIAL_DELAY, ProviderMeta, ProviderModelsStore, RefreshFilter,
 };
 use self::store::{PROVIDER_LIST_BUDGET, PROVIDER_MODELS_BUDGET};
 use super::admin::{AdminError, AdminResult, parse_provider_descriptors};
@@ -396,7 +395,9 @@ pub(crate) async fn refresh_models(
     }
 
     let mut enriched_cached_any = false;
-    if catalog_refreshed || (catalog_version_changed && !explicit_target) {
+    if filter.plugin_id.is_none()
+        && (catalog_refreshed || (catalog_version_changed && !explicit_target))
+    {
         let mut cached = store.cached_entries_for_enrichment(&active_set, &enriched_in_fetch);
         if !cached.is_empty() {
             enriched_cached_any = true;
@@ -459,23 +460,59 @@ pub(crate) async fn refresh_models(
     snap
 }
 
-/// 网关后台定时自动刷新循环（启动 3 秒后执行首次非阻塞扫描，随后每 5 分钟轮询一次；
-/// 仅在存在已绑 Key 且缓存缺失、过期或插件版本变化的活跃供应商时发出请求，随关停信号优雅退出）。
+/// 网关后台事件驱动模型目录刷新循环：
+/// - 启动 3 秒后执行首次非阻塞扫描；
+/// - 响应 `keypool.changed` / `plugin.state_changed` / `plugin.reloaded` / `plugin.updated` /
+///   `plugin.rolled_back` / `plugin.settings_changed` / `storage.changed` / `sync.imported` 立即增量刷新；
+/// - 无已绑 Key 活跃供应商时纯事件挂起（零定时轮询）；有活跃供应商时精确休眠至最早过期的 Fresh TTL 时刻。
 pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsStore>) {
-    auto_refresh_loop_with_schedule(
-        s,
-        store,
-        AUTO_REFRESH_INITIAL_DELAY,
-        AUTO_REFRESH_POLL_INTERVAL,
-    )
-    .await;
+    let stop = shutdown_signal(Arc::clone(&s));
+    tokio::pin!(stop);
+
+    tokio::select! {
+        () = &mut stop => return,
+        () = tokio::time::sleep(AUTO_REFRESH_INITIAL_DELAY) => {}
+    }
+
+    loop {
+        let notified = s.models_wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let _ = refresh_models(
+            &s,
+            &store,
+            RefreshFilter {
+                plugin_id: None,
+                provider_id: None,
+                sync_routes: true,
+                force: false,
+            },
+        )
+        .await;
+
+        let active_plugins = active_provider_plugins(&s);
+        let next_delay = store.next_refresh_delay(now_unix_secs(), &active_plugins, &s.config());
+        match next_delay {
+            None => tokio::select! {
+                () = &mut stop => return,
+                () = &mut notified => {}
+            },
+            Some(delay) => tokio::select! {
+                () = &mut stop => return,
+                () = tokio::time::sleep(delay) => {}
+                () = &mut notified => {}
+            },
+        }
+    }
 }
 
+#[cfg(test)]
 pub(crate) async fn auto_refresh_loop_with_schedule(
     s: Arc<Shared>,
     store: Arc<ProviderModelsStore>,
-    initial_delay: Duration,
-    poll_interval: Duration,
+    initial_delay: std::time::Duration,
+    poll_interval: std::time::Duration,
 ) {
     let stop = shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);

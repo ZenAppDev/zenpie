@@ -768,11 +768,16 @@ impl PipelineManager {
     }
 }
 
-pub(crate) fn fail_closed_response(plugin_id: &str, message: &str) -> PipelineResponse {
+fn middleware_error_response(
+    status: StatusCode,
+    code: &str,
+    plugin_id: &str,
+    message: &str,
+) -> PipelineResponse {
     let body = serde_json::to_vec(&json!({
         "error": {
-            "type": "middleware_failed",
-            "code": "middleware_failed",
+            "type": code,
+            "code": code,
             "plugin_id": plugin_id,
             "message": message,
         }
@@ -780,22 +785,20 @@ pub(crate) fn fail_closed_response(plugin_id: &str, message: &str) -> PipelineRe
     .unwrap_or_default();
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/json"));
-    PipelineResponse::from_bytes(StatusCode::SERVICE_UNAVAILABLE, headers, Bytes::from(body))
+    PipelineResponse::from_bytes(status, headers, Bytes::from(body))
+}
+
+pub(crate) fn fail_closed_response(plugin_id: &str, message: &str) -> PipelineResponse {
+    middleware_error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "middleware_failed",
+        plugin_id,
+        message,
+    )
 }
 
 pub(crate) fn scope_violation_response(plugin_id: &str, message: &str) -> PipelineResponse {
-    let body = serde_json::to_vec(&json!({
-        "error": {
-            "type": "scope_violation",
-            "code": "scope_violation",
-            "plugin_id": plugin_id,
-            "message": message,
-        }
-    }))
-    .unwrap_or_default();
-    let mut headers = HeaderMap::new();
-    headers.insert("content-type", HeaderValue::from_static("application/json"));
-    PipelineResponse::from_bytes(StatusCode::FORBIDDEN, headers, Bytes::from(body))
+    middleware_error_response(StatusCode::FORBIDDEN, "scope_violation", plugin_id, message)
 }
 
 /// 将 `zenpie_api::PipelineConfig` 转为落盘记录 `PipelineConfigRecord`。

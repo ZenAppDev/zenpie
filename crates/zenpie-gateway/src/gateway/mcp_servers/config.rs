@@ -518,10 +518,7 @@ pub(crate) fn commit_prepared_upsert(
         cfg.remove_pool(plugin_id, orphan);
     }
 
-    if let Some(host) = validated_host
-        .or_else(|| plan.get("host").and_then(Value::as_str))
-        .filter(|h| !h.is_empty())
-    {
+    if let Some(host) = validated_host.filter(|h| !h.is_empty()) {
         grant_host(cfg, plugin_id, host);
     }
 

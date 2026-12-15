@@ -5,13 +5,13 @@ mod plugins;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use zenpie_api::{Event, PluginState};
 use zenpie_core::config::GatewayConfig;
 use zenpie_core::crypto::MasterKey;
@@ -322,6 +322,12 @@ pub struct Shared {
     pub(crate) network: RwLock<zenpie_x::proxy::NetworkConfig>,
     pub(crate) revision: Arc<AtomicU64>,
     pub(crate) events: broadcast::Sender<Event>,
+    /// 当前已连接的外部 HTTP SSE 客户端数量（由 `admin::events` RAII 守卫维护）。
+    pub(crate) sse_clients: AtomicUsize,
+    /// 后台对等节点探活 / 云端同步 / 供应商模型刷新专用唤醒信号（不订阅 `events`，避免破坏无订阅者快路径与 Lagged 饥饿）。
+    pub(crate) peer_wake: Notify,
+    pub(crate) sync_wake: Notify,
+    pub(crate) models_wake: Notify,
     /// 实时监控（日志 / 追踪 / KeyPool 健康）SSE 合并节流：上次广播的相对毫秒戳。
     monitor_last_emit_ms: AtomicU64,
     /// 实时监控节流窗口内是否已挂起尾随补发任务（保证突发日志尾段绝不漏推）。
@@ -561,6 +567,10 @@ impl Shared {
             network: RwLock::new(active_network),
             revision,
             events,
+            sse_clients: AtomicUsize::new(0),
+            peer_wake: Notify::new(),
+            sync_wake: Notify::new(),
+            models_wake: Notify::new(),
             monitor_last_emit_ms: AtomicU64::new(0),
             monitor_pending: AtomicBool::new(false),
             loader,
@@ -611,7 +621,7 @@ impl Shared {
                         payload.get("phase").and_then(Value::as_str),
                         Some("completed" | "cancelled" | "failed")
                     );
-                    if s.events.receiver_count() > 0 {
+                    if s.has_event_subscribers() {
                         s.emit("request.phase", payload);
                     }
                     if is_terminal {
@@ -676,8 +686,17 @@ impl Shared {
         self.clock.now_unix_ms()
     }
 
-    /// 广播一条事件（无订阅者时静默丢弃）。
+    /// 是否存在外部 SSE 客户端或测试事件订阅者（后台循环走专用 `Notify`，不占用 `events` 订阅计数）。
+    pub(crate) fn has_event_subscribers(&self) -> bool {
+        self.sse_clients.load(Ordering::Acquire) > 0 || self.events.receiver_count() > 0
+    }
+
+    /// 广播一条事件（先路由后台专用 `Notify` 唤醒，无外部/测试订阅者时跳过 broadcast 分配与发送）。
     pub(crate) fn emit(&self, event: &str, data: Value) {
+        self.dispatch_background_wakes(event, &data);
+        if !self.has_event_subscribers() {
+            return;
+        }
         let _ = self.events.send(Event {
             event: event.to_string(),
             revision: self.revision(),
@@ -689,7 +708,7 @@ impl Shared {
     /// - 无任何 SSE 订阅者连接时直接返回，零分配、零定时任务；
     /// - 有订阅者时首条立即广播 `monitor.updated`，250ms 窗口内的突发事件自动合并为一次尾随推送。
     pub(crate) fn notify_monitor(self: &Arc<Self>, kind: &'static str) {
-        if self.events.receiver_count() == 0 {
+        if !self.has_event_subscribers() {
             return;
         }
         const COALESCE_MS: u64 = 250;
@@ -712,7 +731,7 @@ impl Shared {
                 tokio::time::sleep(std::time::Duration::from_millis(COALESCE_MS)).await;
                 let Some(s) = weak.upgrade() else { return };
                 s.monitor_pending.store(false, Ordering::Release);
-                if s.events.receiver_count() == 0 {
+                if !s.has_event_subscribers() {
                     return;
                 }
                 let ts = (s.started.elapsed().as_millis() as u64).saturating_add(COALESCE_MS);

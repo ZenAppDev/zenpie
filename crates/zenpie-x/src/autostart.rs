@@ -60,11 +60,11 @@ fn extract_plist_string_value(plist_xml: &str, key: &str) -> Option<String> {
         return None;
     }
     Some(
-        raw.replace("&amp;", "&")
-            .replace("&lt;", "<")
+        raw.replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
-            .replace("&apos;", "'"),
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"),
     )
 }
 
@@ -292,6 +292,14 @@ fn reg_command() -> std::process::Command {
     cmd
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xdg_config_home() -> io::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    Ok(home_dir()?.join(".config"))
+}
+
 /// 查询当前用户是否已启用该自启项。
 pub fn is_enabled(cfg: &AutostartConfig) -> io::Result<bool> {
     validate_label(&cfg.label)?;
@@ -301,11 +309,7 @@ pub fn is_enabled(cfg: &AutostartConfig) -> io::Result<bool> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let xdg = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or(home_dir()?.join(".config"));
-        is_enabled_in(&xdg, &cfg.label)
+        is_enabled_in(&xdg_config_home()?, &cfg.label)
     }
     #[cfg(windows)]
     {
@@ -325,11 +329,7 @@ pub fn enable(cfg: &AutostartConfig) -> io::Result<PathBuf> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let xdg = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or(home_dir()?.join(".config"));
-        let path = enable_in(&xdg, cfg)?;
+        let path = enable_in(&xdg_config_home()?, cfg)?;
         // 尽量同步告知 systemd --user（在无 systemd 的容器/桌面环境下失败也不阻断落盘）
         let _ = std::process::Command::new("systemctl")
             .args(["--user", "daemon-reload"])
@@ -374,10 +374,7 @@ pub fn disable(cfg: &AutostartConfig) -> io::Result<()> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let xdg = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or(home_dir()?.join(".config"));
+        let xdg = xdg_config_home()?;
         let _ = std::process::Command::new("systemctl")
             .args(["--user", "disable", &format!("{}.service", cfg.label)])
             .status();
@@ -489,6 +486,12 @@ mod tests {
         cfg.program = PathBuf::from("/tmp/a&b<c>/zenpie");
         let plist = render_macos_plist(&cfg);
         assert!(plist.contains("/tmp/a&amp;b&lt;c&gt;/zenpie"));
+        // Unescaping must decode &amp; last so &amp;lt; stays &lt; rather than becoming <.
+        let xml = "<dict><key>K</key><string>a&amp;lt;b&lt;c&gt;</string></dict>";
+        assert_eq!(
+            extract_plist_string_value(xml, "K").as_deref(),
+            Some("a&lt;b<c>")
+        );
     }
 
     #[test]

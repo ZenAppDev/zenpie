@@ -1,10 +1,10 @@
-//! 按日轮转的持久化诊断日志与设置页日志查看辅助（纯 Rust、纯 `std` 滚动写线程、零 C 依赖）。
+//! 按日轮转的持久化诊断日志与设置页日志查看/清理辅助（纯 Rust、纯 `std` 滚动写线程、零 C 依赖）。
 //!
-//! 统一供 `zenpie serve`（`zenpie-gateway.YYYY-MM-DD.log`）与 `zenpie --gui`（`zenpie-gui.YYYY-MM-DD.log`）使用：
-//! - 通过纯 `std::sync::mpsc::sync_channel` 有界后台线程异步非阻塞写入 `~/.zenpie/logs/<prefix>.YYYY-MM-DD.log`，
-//!   按本机时区日期跨天自动轮转并保留最近 7 个同前缀 `.log` 文件；
+//! - `zenpie serve` 使用 [`init_bridge_logging`]：仅挂载 [`RuntimeLogBridgeLayer`]（及可选 `stderr`），
+//!   由网关 `PersistentLogSink` 统一脱敏写入单一结构化 `zenpie-YYYY-MM-DD.jsonl`，避免与明文 `.log` 重复落盘；
+//! - `zenpie --gui` 使用 [`init_file_logging`]：通过纯 `std::sync::mpsc::sync_channel` 有界后台线程异步非阻塞写入
+//!   `~/.zenpie/logs/zenpie-gui.YYYY-MM-DD.log`，按本机时区日期跨天自动轮转并保留最近 7 个同前缀 `.log` 文件；
 //! - 落盘文本禁用 ANSI 转义序列，通过 `ZENPIE_LOG`（默认 `info`，基于零正则 `filter::Targets`）控制过滤级别；
-//! - 内置轻量 [`RuntimeLogBridgeLayer`]，可将网关运行期 `INFO` / `WARN` / `ERROR` 事件实时转发至结构化日志汇；
 //! - 借助 `tracing-subscriber` 启用的 `tracing-log` 桥接，自动捕获第三方依赖发出的 `log::*` 事件；
 //! - 目录不可写时静默降级，绝不因日志初始化失败阻塞主进程启动。
 
@@ -104,6 +104,17 @@ pub struct LogFileEntry {
     pub size_bytes: u64,
     /// 最近修改时间（Unix 秒）。
     pub modified_at: u64,
+}
+
+/// 清理日志目录的结果统计。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearLogsSummary {
+    /// 本次释放的磁盘字节总数（已删除文件与原地截断文件的原始字节之和）。
+    pub freed_bytes: u64,
+    /// 本次直接删除的日志文件数量。
+    pub removed_files: usize,
+    /// 本次因活动进程句柄占用而原地截断归零的日志文件数量。
+    pub truncated_files: usize,
 }
 
 /// 运行期日志桥接回调：参数依次为 `(level, target, message)`。
@@ -550,10 +561,39 @@ fn default_log_targets() -> Targets {
         .unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO))
 }
 
+/// 初始化仅含运行期桥接层（及可选 `stderr` 输出）的全局 `tracing` 订阅器（不创建额外的 `.log` 文件）。
+///
+/// 供 `zenpie serve` 使用：网关运行期 `INFO` / `WARN` / `ERROR` 事件经 [`RuntimeLogBridgeLayer`]
+/// 统一转发给已脱敏、按日滚动的 `zenpie-YYYY-MM-DD.jsonl`，不再额外写明文 `zenpie-gateway.*.log`。
+pub fn init_bridge_logging(also_stderr: bool) -> LogGuard {
+    let filter = default_log_targets();
+    let stderr_layer = also_stderr.then(|| {
+        tracing_subscriber::fmt::layer()
+            .with_timer(LocalRfc3339Timer)
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_target(true)
+            .with_filter(filter)
+    });
+    let bridge_layer = RuntimeLogBridgeLayer::global().with_filter(LevelFilter::INFO);
+    let init_ok = tracing_subscriber::registry()
+        .with(stderr_layer)
+        .with(bridge_layer)
+        .try_init()
+        .is_ok();
+    if init_ok {
+        BRIDGE_LAYER_INSTALLED.store(true, Ordering::Release);
+    }
+    LogGuard {
+        _guard: None,
+        file_enabled: false,
+    }
+}
+
 /// 初始化按日滚动的全局 `tracing` 持久化文件日志（自动桥接 `log::*` 事件）。
 ///
 /// - `logs_dir`：日志目录（通常为 `&dirs.logs`）；
-/// - `prefix`：文件名前缀（如 `"zenpie-gateway"` 或 `"zenpie-gui"`），生成 `<prefix>.YYYY-MM-DD.log`；
+/// - `prefix`：文件名前缀（如 `"zenpie-gui"`），生成 `<prefix>.YYYY-MM-DD.log`；
 /// - `also_stderr`：是否同时输出到 `stderr`（CLI / 开发模式为 `true`）。
 ///
 /// 若 `logs_dir` 不可创建或不可写，静默降级为仅 `stderr`（当 `also_stderr == true`）或空操作，绝不 panic。
@@ -591,30 +631,68 @@ pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> Lo
                 file_enabled: init_ok,
             }
         }
-        Err(_) => {
-            let stderr_layer = also_stderr.then(|| {
-                tracing_subscriber::fmt::layer()
-                    .with_timer(LocalRfc3339Timer)
-                    .with_writer(std::io::stderr)
-                    .with_ansi(false)
-                    .with_target(true)
-                    .with_filter(filter)
-            });
-            let bridge_layer = RuntimeLogBridgeLayer::global().with_filter(LevelFilter::INFO);
-            let init_ok = tracing_subscriber::registry()
-                .with(stderr_layer)
-                .with(bridge_layer)
-                .try_init()
-                .is_ok();
-            if init_ok {
-                BRIDGE_LAYER_INSTALLED.store(true, Ordering::Release);
+        Err(_) => init_bridge_logging(also_stderr),
+    }
+}
+
+fn is_active_handle_log(name: &str, active_gui_log: &str) -> bool {
+    name == "zenpie-boot.log" || name == active_gui_log
+}
+
+fn truncate_log_in_place(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(0)
+}
+
+/// 清理 `logs_dir` 下的所有普通 `.log` / `.jsonl` 日志文件（忽略符号链接与子目录）。
+///
+/// - 活动写入句柄对应的日志（`zenpie-boot.log` 与当日 `zenpie-gui.YYYY-MM-DD.log`）原地截断归零，
+///   避免 Windows `STATUS_DELETE_PENDING` 或 Unix 孤儿 inode 导致后续日志无法继续写入；
+/// - 其余 `.jsonl`、历史 `.log` 及遗留 `zenpie-gateway.*.log` 直接删除；若文件被外部进程锁定则回退为原地截断。
+pub fn clear_log_files(logs_dir: &Path) -> io::Result<ClearLogsSummary> {
+    let mut summary = ClearLogsSummary::default();
+    if !logs_dir.exists() {
+        return Ok(summary);
+    }
+    let active_gui_log = log_filename("zenpie-gui", &current_local_date());
+    for entry in fs::read_dir(logs_dir)? {
+        let entry = entry?;
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.ends_with(".log") || name.ends_with(".jsonl")) {
+            continue;
+        }
+        let path = entry.path();
+        let size = File::open(&path)
+            .and_then(|f| f.metadata())
+            .or_else(|_| entry.metadata())
+            .map_or(0, |m| m.len());
+        if is_active_handle_log(&name, &active_gui_log) {
+            if size > 0 && truncate_log_in_place(&path).is_ok() {
+                summary.truncated_files += 1;
+                summary.freed_bytes = summary.freed_bytes.saturating_add(size);
             }
-            LogGuard {
-                _guard: None,
-                file_enabled: false,
+            continue;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                summary.removed_files += 1;
+                summary.freed_bytes = summary.freed_bytes.saturating_add(size);
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) if size > 0 && truncate_log_in_place(&path).is_ok() => {
+                summary.truncated_files += 1;
+                summary.freed_bytes = summary.freed_bytes.saturating_add(size);
+            }
+            Err(_) => {}
         }
     }
+    Ok(summary)
 }
 
 /// 列出 `logs_dir` 下的所有诊断/审计日志文件（`.log` 与 `.jsonl`，忽略符号链接），按最近修改时间倒序排列。

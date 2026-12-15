@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use zenpie_x::ota::UpdateState;
+use zenpie_x::ota::{MAX_AUTO_APPLY_FAILURES, UpdateState, auto_apply_backoff};
 
 use crate::plugins::PluginCenter;
 use crate::tray_memory::collect_allocator_memory;
@@ -17,8 +17,20 @@ use super::{TrayUpdatePhase, format_tray_plugin_update_notice};
 
 /// 托盘后台空闲态（主窗口隐藏到托盘）定时检查软件更新周期（1 小时；命中 6 小时 ETag 缓存时零拉网）。
 pub(super) const TRAY_PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// 托盘后台发现待应用更新后，轮询本地网关空闲状态的周期。
-pub(super) const TRAY_IDLE_OTA_POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+fn tray_backoff_deadline(
+    guard: &crate::updater::IdleAutoUpdateGuard,
+) -> Option<tokio::time::Instant> {
+    if guard.is_paused_non_retryable() || guard.consecutive_failures() >= MAX_AUTO_APPLY_FAILURES {
+        return None;
+    }
+    let delay = auto_apply_backoff(guard.consecutive_failures());
+    if delay.is_zero() {
+        None
+    } else {
+        Some(tokio::time::Instant::now() + delay)
+    }
+}
 
 impl SyncWorker {
     pub(super) fn record_initial_update_state(&mut self, u: DesktopUpdater, state: UpdateState) {
@@ -119,21 +131,43 @@ impl SyncWorker {
         }
     }
 
-    pub(super) fn should_poll_idle_ota(&self) -> bool {
-        if !self.is_idle() || DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
-            return false;
+    pub(super) fn refresh_cached_update_prefs(&mut self) -> UpdatePreferences {
+        let prefs = UpdatePreferences::load_from_dirs(&self.dirs);
+        self.cached_update_prefs = Some(prefs.clone());
+        prefs
+    }
+
+    pub(super) fn next_idle_ota_deadline(&self) -> Option<tokio::time::Instant> {
+        self.next_idle_ota_deadline_with(DesktopUpdater::auto_disabled())
+    }
+
+    fn next_idle_ota_deadline_with(&self, auto_disabled: bool) -> Option<tokio::time::Instant> {
+        if !self.is_idle() || auto_disabled || is_ota_apply_in_progress() {
+            return None;
         }
         if self.store.read(|s| s.update_phase.is_busy()) {
-            return false;
+            return None;
         }
-        let has_candidate = self.updater.as_ref().is_some_and(|u| {
-            matches!(u.state(), UpdateState::Available(_) | UpdateState::Ready(_))
-        }) || self.store.read(|s| s.summary.update_version.is_some());
+        if self.idle_ota_guard.is_paused_non_retryable()
+            || self.idle_ota_guard.consecutive_failures() >= MAX_AUTO_APPLY_FAILURES
+        {
+            return None;
+        }
+        let prefs = self.cached_update_prefs.as_ref()?;
+        if !prefs.auto_check || !prefs.auto_apply_when_idle {
+            return None;
+        }
+        let has_candidate = match self.updater.as_ref() {
+            Some(u) => matches!(u.state(), UpdateState::Available(_) | UpdateState::Ready(_)),
+            None => self.store.read(|s| s.summary.update_version.is_some()),
+        };
         if !has_candidate {
-            return false;
+            return None;
         }
-        let prefs = UpdatePreferences::load_from_dirs(&self.dirs);
-        prefs.auto_check && prefs.auto_apply_when_idle
+        Some(
+            self.idle_ota_earliest_at
+                .unwrap_or_else(tokio::time::Instant::now),
+        )
     }
 
     async fn query_tray_local_gateway_idle(&mut self) -> Option<(u64, u64)> {
@@ -159,14 +193,16 @@ impl SyncWorker {
         if self.store.read(|s| s.update_phase.is_busy()) {
             return;
         }
-        let prefs = UpdatePreferences::load_from_dirs(&self.dirs);
+        let prefs = self.refresh_cached_update_prefs();
         if !prefs.auto_check {
             return;
         }
         let Some(mut u) = self.take_refreshed_updater() else {
             return;
         };
-        let _ = u.set_prefs(prefs.clone());
+        if u.prefs() != &prefs {
+            let _ = u.set_prefs(prefs.clone());
+        }
         let _ = u.hydrate_from_shared_or_staged();
         if !matches!(
             u.state(),
@@ -176,27 +212,46 @@ impl SyncWorker {
         }
         let state = u.state().clone();
         self.record_initial_update_state(u, state);
+        if self.idle_ota_guard.consecutive_failures() == 0 {
+            self.idle_ota_earliest_at = None;
+        }
     }
 
     /// 托盘纯空闲态下检查网关是否已连续空闲 60 秒；满足条件时自动下载校验并静默以
     /// `--gui --minimized` 重启更新（绝不意外弹出主窗口）。
     pub(super) async fn handle_idle_auto_apply(&mut self) {
-        if !self.should_poll_idle_ota() {
+        self.handle_idle_auto_apply_with(DesktopUpdater::auto_disabled())
+            .await;
+    }
+
+    async fn handle_idle_auto_apply_with(&mut self, auto_disabled: bool) {
+        let prefs = self.refresh_cached_update_prefs();
+        if !self.is_idle()
+            || auto_disabled
+            || is_ota_apply_in_progress()
+            || !prefs.auto_check
+            || !prefs.auto_apply_when_idle
+        {
             return;
         }
-        let prefs = UpdatePreferences::load_from_dirs(&self.dirs);
-        if !prefs.auto_check || !prefs.auto_apply_when_idle {
-            return;
-        }
+        let grace = Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS);
         let Some(mut u) = self.take_refreshed_updater() else {
+            self.idle_ota_earliest_at =
+                Some(tokio::time::Instant::now() + TRAY_PERIODIC_OTA_CHECK_INTERVAL);
             return;
         };
-        let _ = u.set_prefs(prefs.clone());
+        if u.prefs() != &prefs {
+            let _ = u.set_prefs(prefs.clone());
+        }
         let _ = u.hydrate_from_shared_or_staged();
+        if !u.is_ready() {
+            let _ = u.hydrate_staged_from_disk();
+        }
 
         let now = Instant::now();
         if let UpdateState::Available(offer) = u.state().clone() {
             if !self.idle_ota_guard.can_attempt(&offer.version, now) {
+                self.idle_ota_earliest_at = tray_backoff_deadline(&self.idle_ota_guard);
                 self.updater = Some(u);
                 return;
             }
@@ -209,14 +264,16 @@ impl SyncWorker {
                         s.update_phase = TrayUpdatePhase::Ready { version: ready_ver };
                     });
                     (self.on_changed)();
-                    // 下载校验完成后立刻返回事件循环，优先消化期间可能到来的打开窗口 / SetIdle(false)
-                    // 指令；待下一次空闲轮询确认仍处于纯空闲态后再执行静默重启生效。
+                    // Yield back to the event loop once so any queued SetIdle(false) / OpenMain
+                    // command is processed first, then re-evaluate on the exact remaining grace.
+                    self.idle_ota_earliest_at = Some(tokio::time::Instant::now());
                     self.updater = Some(u);
                     return;
                 }
                 Err(err) => {
                     self.idle_ota_guard
                         .record_failure(&ver, &err, Instant::now());
+                    self.idle_ota_earliest_at = tray_backoff_deadline(&self.idle_ota_guard);
                     tracing::warn!(version = %ver, "托盘后台自动下载更新失败：{err}");
                     self.updater = Some(u);
                     return;
@@ -225,21 +282,26 @@ impl SyncWorker {
         }
 
         let UpdateState::Ready(prep) = u.state().clone() else {
+            if matches!(u.state(), UpdateState::Idle | UpdateState::UpToDate) {
+                self.store.update(|s| s.summary.update_version = None);
+            }
             self.updater = Some(u);
             return;
         };
         let ver = prep.version.clone();
         if !self.idle_ota_guard.can_attempt(&ver, Instant::now()) {
+            self.idle_ota_earliest_at = tray_backoff_deadline(&self.idle_ota_guard);
             self.updater = Some(u);
             return;
         }
 
         let Some((active, idle_secs)) = self.query_tray_local_gateway_idle().await else {
+            self.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
             self.updater = Some(u);
             return;
         };
         let check = IdleAutoUpdateCheck {
-            auto_disabled: DesktopUpdater::auto_disabled(),
+            auto_disabled,
             auto_check: prefs.auto_check,
             auto_apply_when_idle: prefs.auto_apply_when_idle,
             apply_in_progress: is_ota_apply_in_progress(),
@@ -249,21 +311,43 @@ impl SyncWorker {
             ui_busy: !self.is_idle(),
         };
         if !should_auto_apply_when_idle(check) {
+            let remaining = if active > 0 {
+                grace
+            } else {
+                Duration::from_secs(
+                    DEFAULT_IDLE_AUTO_UPDATE_SECS
+                        .saturating_sub(idle_secs)
+                        .max(1),
+                )
+            };
+            self.idle_ota_earliest_at = Some(tokio::time::Instant::now() + remaining);
             self.updater = Some(u);
             return;
         }
 
         let Some(apply_lock) = OtaApplyLock::try_acquire() else {
+            self.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
             self.updater = Some(u);
             return;
         };
         // 二次复核网关空闲态，关闭竞态窗口。
         let Some((recheck_active, recheck_idle)) = self.query_tray_local_gateway_idle().await
         else {
+            self.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
             self.updater = Some(u);
             return;
         };
         if !self.is_idle() || recheck_active > 0 || recheck_idle < DEFAULT_IDLE_AUTO_UPDATE_SECS {
+            let remaining = if recheck_active > 0 || !self.is_idle() {
+                grace
+            } else {
+                Duration::from_secs(
+                    DEFAULT_IDLE_AUTO_UPDATE_SECS
+                        .saturating_sub(recheck_idle)
+                        .max(1),
+                )
+            };
+            self.idle_ota_earliest_at = Some(tokio::time::Instant::now() + remaining);
             self.updater = Some(u);
             return;
         }
@@ -287,65 +371,11 @@ impl SyncWorker {
             Err(err) => {
                 self.idle_ota_guard
                     .record_failure(&ver, &err, Instant::now());
+                self.idle_ota_earliest_at = tray_backoff_deadline(&self.idle_ota_guard);
                 tracing::warn!(version = %ver, "托盘空闲自动重启更新失败，已进入退避：{err}");
                 self.updater = Some(u);
             }
         }
-    }
-
-    pub(super) async fn handle_check_updates(&mut self) {
-        self.idle_ota_guard.reset();
-        if self.store.read(|s| s.update_phase.is_busy()) {
-            return;
-        }
-        self.mark_checking_updates();
-        let Some(mut u) = self.take_refreshed_updater() else {
-            self.report_updater_disabled();
-            (self.on_changed)();
-            return;
-        };
-        match u.check_cached(true).await.clone() {
-            UpdateState::Available(offer) => {
-                let ver = offer.version;
-                self.store.update(|s| {
-                    s.checking_updates = false;
-                    s.update_phase = TrayUpdatePhase::Idle;
-                    s.summary.update_version = Some(ver.clone());
-                    s.status_notice = Some(format!("发现新版本 v{ver}，点击即可直接更新"));
-                });
-                self.updater = Some(u);
-            }
-            UpdateState::UpToDate => {
-                self.finish_up_to_date_check().await;
-            }
-            UpdateState::Ready(prep) => {
-                let ver = prep.version;
-                self.store.update(|s| {
-                    s.checking_updates = false;
-                    s.update_phase = TrayUpdatePhase::Ready {
-                        version: ver.clone(),
-                    };
-                    s.summary.update_version = Some(ver.clone());
-                    s.status_notice = Some(format!("v{ver} 已就绪，点击立即重启更新"));
-                });
-                self.updater = Some(u);
-            }
-            UpdateState::Failed(msg) => {
-                self.report_update_check_failed(msg);
-                self.updater = Some(u);
-            }
-            _ => {
-                self.store.update(|s| {
-                    s.checking_updates = false;
-                    s.update_phase = TrayUpdatePhase::Idle;
-                });
-                self.updater = Some(u);
-            }
-        }
-        if self.is_idle() {
-            collect_allocator_memory();
-        }
-        (self.on_changed)();
     }
 
     pub(super) async fn handle_update_now(&mut self) {
@@ -484,5 +514,178 @@ impl SyncWorker {
             }
         }
         self.updater = Some(u);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use zenpie_x::dirs::Dirs;
+    use zenpie_x::ota::{AssetFamily, OtaConfig, OtaError};
+
+    use super::*;
+    use crate::tray::worker::SyncCommand;
+    use crate::tray::{TraySnapshot, TrayStore};
+
+    fn make_idle_worker(dirs: Dirs) -> SyncWorker {
+        SyncWorker::new(
+            TrayStore::new(TraySnapshot::default()),
+            dirs,
+            true,
+            true,
+            Arc::new(|| {}),
+            None,
+        )
+    }
+
+    #[test]
+    fn idle_ota_deadline_parks_on_failed_or_idle_updater_and_preserves_future_backoff() {
+        let _guard = crate::updater::OTA_APPLY_TEST_GUARD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let dirs = Dirs::under(tmp.path());
+            dirs.ensure().expect("dirs");
+            let exe = tmp.path().join("bin/zenpie.exe");
+            let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
+            cfg.api_base = "https://tray-idle-guard-test.invalid/repos/zenpie".into();
+
+            let mut worker = make_idle_worker(dirs.clone());
+            worker.store.update(|s| {
+                s.summary.update_version = Some("99.0.0".into());
+            });
+
+            // 1. Updater in Failed state must NOT schedule an immediate idle OTA wakeup even when
+            //    summary.update_version is still populated and consecutive_failures < MAX.
+            let mut failed_updater =
+                DesktopUpdater::new_with_dirs(cfg.clone(), dirs.clone(), exe.clone())
+                    .expect("updater");
+            failed_updater.apply_check_result(Err(OtaError::Http("transient".into())));
+            worker.idle_ota_guard.record_failure(
+                "99.0.0",
+                &OtaError::Http("transient".into()),
+                Instant::now(),
+            );
+            worker.updater = Some(failed_updater);
+            assert!(
+                worker.next_idle_ota_deadline_with(false).is_none(),
+                "Failed updater must park instead of spinning in handle_idle_auto_apply"
+            );
+
+            // 2. Updater in Idle / UpToDate state must also return None even if summary.update_version is set.
+            let mut up_to_date =
+                DesktopUpdater::new_with_dirs(cfg, dirs.clone(), exe).expect("updater");
+            up_to_date.apply_check_result(Ok(None));
+            worker.updater = Some(up_to_date);
+            assert!(
+                worker.next_idle_ota_deadline_with(false).is_none(),
+                "UpToDate updater must not trigger idle auto-apply"
+            );
+
+            // 3. When updater is None with a stale summary.update_version, one handle_idle_auto_apply
+            //    call clears stale state / installs Idle updater without writing update prefs to disk,
+            //    and subsequent next_idle_ota_deadline returns None (no tight loop).
+            worker.updater = None;
+            worker.idle_ota_guard.reset();
+            worker.idle_ota_earliest_at = None;
+            assert!(worker.next_idle_ota_deadline_with(false).is_some());
+            worker.handle_idle_auto_apply_with(false).await;
+            assert!(
+                worker.next_idle_ota_deadline_with(false).is_none(),
+                "stale update_version with no staged/shared offer must park after single check"
+            );
+            assert!(
+                worker.store.read(|s| s.summary.update_version.is_none()),
+                "stale summary.update_version must be cleared when updater resolves to Idle/UpToDate"
+            );
+            assert!(
+                !dirs.config.join(zenpie_x::ota::UPDATE_PREFS_FILE).exists(),
+                "unchanged UpdatePreferences must not rewrite update-prefs.json on every idle check"
+            );
+
+            // 4. SetIdle(true) must preserve an active future backoff deadline instead of wiping it.
+            let future_backoff = tokio::time::Instant::now() + Duration::from_secs(300);
+            worker.idle_ota_earliest_at = Some(future_backoff);
+            worker.handle_command(SyncCommand::SetIdle(true)).await;
+            assert_eq!(
+                worker.idle_ota_earliest_at,
+                Some(future_backoff),
+                "SetIdle(true) must not wipe a future idle OTA backoff deadline"
+            );
+
+            // A past deadline is cleared when entering idle.
+            worker.idle_ota_earliest_at =
+                Some(tokio::time::Instant::now() - Duration::from_secs(5));
+            worker.handle_command(SyncCommand::SetIdle(true)).await;
+            assert!(
+                worker.idle_ota_earliest_at.is_none(),
+                "SetIdle(true) should clear already-expired deadlines"
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn refresh_all_clears_user_paused_when_gateway_snapshot_succeeds() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("dirs");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            // Serve minimal JSON responses for pull_live_snapshot (/api/v1/status, etc.)
+            for _ in 0..8 {
+                let Ok((mut sock, _)) =
+                    tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                        .await
+                        .unwrap_or(Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "timeout",
+                        )))
+                else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.starts_with("GET /api/v1/status ") {
+                    r#"{"version":"0.0.8","uptime_secs":12,"inference_addr":"127.0.0.1:8787","admin_addr":"127.0.0.1:8788","safe_mode":false,"revision":1,"active_requests":0,"idle_secs":5}"#
+                } else {
+                    "{}"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let mut worker = make_idle_worker(dirs);
+        worker.user_paused = true;
+        worker.admin = Some((
+            crate::client::AdminClient::new(format!("http://{addr}"), "test-admin-key")
+                .expect("admin client"),
+            addr.to_string(),
+        ));
+
+        worker.handle_command(SyncCommand::RefreshAll).await;
+        assert!(
+            !worker.user_paused,
+            "SyncCommand::RefreshAll must clear user_paused once a live gateway responds"
+        );
+        server.abort();
     }
 }

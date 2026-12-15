@@ -14,9 +14,11 @@ use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::tray_memory::{
     TrayRefreshThrottle, TraySyncMode, collect_allocator_memory, should_process_tray_sse_event,
 };
-use crate::updater::{DesktopUpdater, IdleAutoUpdateGuard};
+use crate::updater::{
+    DEFAULT_IDLE_AUTO_UPDATE_SECS, DesktopUpdater, IdleAutoUpdateGuard, UpdatePreferences,
+};
 
-use super::updates::{TRAY_IDLE_OTA_POLL_INTERVAL, TRAY_PERIODIC_OTA_CHECK_INTERVAL};
+use super::updates::TRAY_PERIODIC_OTA_CHECK_INTERVAL;
 
 use super::snapshot::{
     LocalAgentDiskStamp, apply_inflight_phase_event, build_agent_items_with_traffic,
@@ -40,7 +42,6 @@ pub(super) enum SyncCommand {
         force: bool,
     },
     ToggleGateway,
-    CheckUpdates,
     UpdateNow,
     SetAgentContextCap {
         agent_id: String,
@@ -86,11 +87,6 @@ impl TraySyncHandle {
         let _ = self.tx.send(SyncCommand::ToggleGateway);
     }
 
-    /// Trigger a manual OTA update check.
-    pub fn check_updates(&self) {
-        let _ = self.tx.send(SyncCommand::CheckUpdates);
-    }
-
     /// Trigger a direct check -> download -> verify -> apply & relaunch update flow (or safe
     /// ADR-0013 plugin updates when the app itself is already up to date).
     pub fn update_now(&self) {
@@ -130,40 +126,6 @@ impl TraySyncHandle {
         }
         let _ = reply_rx.recv_timeout(timeout);
     }
-}
-
-/// Spawn a lightweight background thread that keeps [`TrayStore`] live via gateway SSE even when
-/// the main window is hidden to tray, and executes gateway pause/resume, quota refresh, OTA check,
-/// and clean owned-daemon shutdown on Quit.
-pub fn spawn_tray_sync_worker(
-    store: TrayStore,
-    dirs: Dirs,
-    daemon_preexisting: bool,
-    on_changed: Arc<dyn Fn() + Send + Sync>,
-) -> TraySyncHandle {
-    spawn_tray_sync_worker_with_options(store, dirs, daemon_preexisting, false, false, on_changed)
-}
-
-/// Spawn the background tray sync worker with explicit initial idle mode and optional
-/// headless daemon startup (used when `--minimized` starts directly into tray-idle without
-/// creating the main window or its `session` worker).
-pub fn spawn_tray_sync_worker_with_options(
-    store: TrayStore,
-    dirs: Dirs,
-    daemon_preexisting: bool,
-    start_idle: bool,
-    ensure_daemon_on_start: bool,
-    on_changed: Arc<dyn Fn() + Send + Sync>,
-) -> TraySyncHandle {
-    spawn_tray_sync_worker_with_callbacks(
-        store,
-        dirs,
-        daemon_preexisting,
-        start_idle,
-        ensure_daemon_on_start,
-        on_changed,
-        None,
-    )
 }
 
 /// Spawn the background tray sync worker with an explicit `on_quit_for_update` callback fired once
@@ -220,6 +182,8 @@ pub(super) struct SyncWorker {
     pub(super) host_stamp: LocalAgentDiskStamp,
     pub(super) updater: Option<DesktopUpdater>,
     pub(super) idle_ota_guard: IdleAutoUpdateGuard,
+    pub(super) idle_ota_earliest_at: Option<tokio::time::Instant>,
+    pub(super) cached_update_prefs: Option<UpdatePreferences>,
     pub(super) admin: Option<(AdminClient, String)>,
     pub(super) stream: Option<crate::client::EventStream>,
     pub(super) owned_daemon: bool,
@@ -243,6 +207,7 @@ impl SyncWorker {
         } else {
             TraySyncMode::Active
         };
+        let cached_update_prefs = Some(UpdatePreferences::load_from_dirs(&dirs));
         Self {
             store,
             dirs,
@@ -252,6 +217,8 @@ impl SyncWorker {
             host_stamp: LocalAgentDiskStamp::default(),
             updater: None,
             idle_ota_guard: IdleAutoUpdateGuard::default(),
+            idle_ota_earliest_at: None,
+            cached_update_prefs,
             admin: None,
             stream: None,
             owned_daemon: !daemon_preexisting,
@@ -421,9 +388,6 @@ impl SyncWorker {
         let mut ota_check_interval = tokio::time::interval(TRAY_PERIODIC_OTA_CHECK_INTERVAL);
         ota_check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ota_check_interval.tick().await;
-        let mut idle_ota_interval = tokio::time::interval(TRAY_IDLE_OTA_POLL_INTERVAL);
-        idle_ota_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        idle_ota_interval.tick().await;
         loop {
             if self.admin.is_none() && !self.user_paused {
                 let lightweight = self.is_idle();
@@ -462,7 +426,7 @@ impl SyncWorker {
             if self.stream.is_some() {
                 let deferred_wait = self.throttle.next_deferred_delay(Instant::now());
                 let tray_idle = self.is_idle();
-                let poll_idle_ota = self.should_poll_idle_ota();
+                let idle_ota_deadline = self.next_idle_ota_deadline();
                 enum Wake {
                     Command(Option<SyncCommand>),
                     Deferred,
@@ -479,7 +443,13 @@ impl SyncWorker {
                             }
                         }, if deferred_wait.is_some() => Wake::Deferred,
                         _ = ota_check_interval.tick(), if tray_idle => Wake::OtaPeriodicCheck,
-                        _ = idle_ota_interval.tick(), if poll_idle_ota => Wake::OtaIdleApply,
+                        () = async {
+                            if let Some(at) = idle_ota_deadline {
+                                tokio::time::sleep_until(at).await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        }, if idle_ota_deadline.is_some() => Wake::OtaIdleApply,
                         ev = sse.next() => Wake::Sse(ev),
                     })
                 } else {
@@ -510,6 +480,10 @@ impl SyncWorker {
                                 serde_json::from_value::<zenpie_api::InFlightRequest>(event.data)
                             {
                                 let terminal = req.phase.is_terminal();
+                                self.idle_ota_earliest_at = Some(
+                                    tokio::time::Instant::now()
+                                        + Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS),
+                                );
                                 if apply_inflight_phase_event(&self.store, req) {
                                     (self.on_changed)();
                                 }
@@ -522,6 +496,9 @@ impl SyncWorker {
                         } else if !should_process_tray_sse_event(&event.event) {
                             continue;
                         } else {
+                            if event.event.trim() == "config.changed" {
+                                let _ = self.refresh_cached_update_prefs();
+                            }
                             force_host_refresh = Self::is_agent_or_plugin_sse_event(&event.event);
                         }
                         let now = Instant::now();
@@ -557,7 +534,8 @@ impl SyncWorker {
                 }
             } else {
                 let tray_idle = self.is_idle();
-                let poll_idle_ota = self.should_poll_idle_ota();
+                let idle_ota_deadline = self.next_idle_ota_deadline();
+                let allow_reconnect = !self.user_paused;
                 tokio::select! {
                     cmd = rx.recv() => {
                         let Some(cmd) = cmd else { break };
@@ -568,10 +546,16 @@ impl SyncWorker {
                     _ = ota_check_interval.tick(), if tray_idle => {
                         self.handle_periodic_ota_check().await;
                     }
-                    _ = idle_ota_interval.tick(), if poll_idle_ota => {
+                    () = async {
+                        if let Some(at) = idle_ota_deadline {
+                            tokio::time::sleep_until(at).await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    }, if idle_ota_deadline.is_some() => {
                         self.handle_idle_auto_apply().await;
                     }
-                    () = tokio::time::sleep(reconnect_delay) => {
+                    () = tokio::time::sleep(reconnect_delay), if allow_reconnect => {
                         reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(5));
                     }
                 }
@@ -584,6 +568,11 @@ impl SyncWorker {
             SyncCommand::SetIdle(idle) => {
                 if idle {
                     self.throttle.set_mode(TraySyncMode::Idle);
+                    let _ = self.refresh_cached_update_prefs();
+                    let now = tokio::time::Instant::now();
+                    if self.idle_ota_earliest_at.is_some_and(|at| at <= now) {
+                        self.idle_ota_earliest_at = None;
+                    }
                     // Keep `LocalHost` warm across tray-idle so opening the tray popup never has to
                     // cold-rebuild the wasmi engine and re-scan local plugins from disk; only throttle
                     // background SSE pulls.
@@ -637,7 +626,9 @@ impl SyncWorker {
                     )
                     .await;
                     self.throttle.mark_pulled(Instant::now());
-                    if !ok {
+                    if ok {
+                        self.user_paused = false;
+                    } else {
                         self.admin = None;
                         self.stream = None;
                     }
@@ -656,10 +647,6 @@ impl SyncWorker {
             }
             SyncCommand::ToggleGateway => {
                 self.handle_toggle_gateway().await;
-                false
-            }
-            SyncCommand::CheckUpdates => {
-                self.handle_check_updates().await;
                 false
             }
             SyncCommand::UpdateNow => {
@@ -693,7 +680,16 @@ impl SyncWorker {
             (self.on_changed)();
             return;
         };
-        let mut policy = client.model_policy().await.unwrap_or_default();
+        let mut policy = match client.model_policy().await {
+            Ok(p) => p,
+            Err(err) => {
+                self.store.update(|s| {
+                    s.status_notice = Some(format!("读取模型策略失败，已取消修改：{err}"));
+                });
+                (self.on_changed)();
+                return;
+            }
+        };
         match cap {
             Some(tokens) => {
                 policy

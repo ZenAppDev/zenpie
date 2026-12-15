@@ -1,14 +1,14 @@
 //! Localhost HTTP loopback callback listener for PKCE browser OAuth flows
 //! (shared by model provider OAuth and remote MCP OAuth 2.1).
 
-use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use cpui::Waker;
 use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::oneshot;
 
 const CALLBACK_SUCCESS_HTML: &str = concat!(
     "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
@@ -206,18 +206,35 @@ fn resolved_origin(target: &LocalCallbackTarget, bound_port: u16) -> String {
 pub(in crate::ui) struct LocalCallbackListener {
     pub(in crate::ui) port: u16,
     pub(in crate::ui) redirect_uri: String,
-    stop: Arc<AtomicBool>,
+    stop: Option<oneshot::Sender<()>>,
     pub(super) rx: Receiver<String>,
 }
 
 impl LocalCallbackListener {
+    #[cfg(test)]
     pub(in crate::ui) fn start(target: &LocalCallbackTarget) -> Result<Self, String> {
-        Self::start_with_timeout(target, CALLBACK_TIMEOUT)
+        Self::start_with_timeout_and_waker(target, CALLBACK_TIMEOUT, None)
     }
 
+    pub(in crate::ui) fn start_with_waker(
+        target: &LocalCallbackTarget,
+        waker: Option<Waker>,
+    ) -> Result<Self, String> {
+        Self::start_with_timeout_and_waker(target, CALLBACK_TIMEOUT, waker)
+    }
+
+    #[cfg(test)]
     pub(in crate::ui) fn start_with_timeout(
         target: &LocalCallbackTarget,
         timeout: Duration,
+    ) -> Result<Self, String> {
+        Self::start_with_timeout_and_waker(target, timeout, None)
+    }
+
+    fn start_with_timeout_and_waker(
+        target: &LocalCallbackTarget,
+        timeout: Duration,
+        waker: Option<Waker>,
     ) -> Result<Self, String> {
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], target.port));
         let listener = TcpListener::bind(bind_addr).map_err(|e| {
@@ -238,8 +255,7 @@ impl LocalCallbackListener {
             .set_nonblocking(true)
             .map_err(|e| format!("配置回调监听失败：{e}"))?;
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
+        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         let (tx, rx) = mpsc::channel();
         let expected_paths = if target.paths.is_empty() {
             vec![target.path.clone()]
@@ -257,58 +273,87 @@ impl LocalCallbackListener {
         std::thread::Builder::new()
             .name("zenpie-oauth-cb".into())
             .spawn(move || {
-                let started = Instant::now();
-                while !stop_bg.load(Ordering::Relaxed) && started.elapsed() < timeout {
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                            let mut buf = [0u8; 4096];
-                            let n = stream.read(&mut buf).unwrap_or(0);
-                            if n == 0 {
-                                continue;
-                            }
-                            let req_text = String::from_utf8_lossy(&buf[..n]);
-                            let request_target = req_text
-                                .lines()
-                                .next()
-                                .and_then(|line| line.split_whitespace().nth(1))
-                                .unwrap_or_default();
-                            let req_path = request_target.split('?').next().unwrap_or("");
-                            if !expected_paths.iter().any(|p| p == req_path) {
-                                let _ = stream.write_all(
-                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                                );
-                                continue;
-                            }
-                            let is_err = target_has_oauth_error(request_target);
-                            let body = if is_err {
-                                CALLBACK_ERROR_HTML.as_bytes()
-                            } else {
-                                CALLBACK_SUCCESS_HTML.as_bytes()
-                            };
-                            let status_line = if is_err {
-                                "HTTP/1.1 400 Bad Request"
-                            } else {
-                                "HTTP/1.1 200 OK"
-                            };
-                            let header = format!(
-                                "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                body.len()
-                            );
-                            let _ = stream.write_all(header.as_bytes());
-                            let _ = stream.write_all(body);
-                            let _ = stream.flush();
-                            let full_url = format!("{origin}{request_target}");
-                            let _ = tx.send(full_url);
-                            break;
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                        Err(_) => break,
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_io()
+                    .enable_time()
+                    .build()
+                else {
+                    drop(tx);
+                    if let Some(w) = waker.as_ref() {
+                        w.wake();
                     }
+                    return;
+                };
+                rt.block_on(async move {
+                    let Ok(async_listener) = tokio::net::TcpListener::from_std(listener) else {
+                        return;
+                    };
+                    let deadline = tokio::time::sleep(timeout);
+                    tokio::pin!(deadline);
+                    loop {
+                        let accepted = tokio::select! {
+                            _ = &mut stop_rx => break,
+                            () = &mut deadline => break,
+                            res = async_listener.accept() => res,
+                        };
+                        let Ok((mut stream, _)) = accepted else {
+                            break;
+                        };
+                        let mut buf = [0u8; 4096];
+                        let n = match tokio::time::timeout(
+                            Duration::from_secs(2),
+                            stream.read(&mut buf),
+                        )
+                        .await
+                        {
+                            Ok(Ok(n)) if n > 0 => n,
+                            _ => continue,
+                        };
+                        let req_text = String::from_utf8_lossy(&buf[..n]);
+                        let request_target = req_text
+                            .lines()
+                            .next()
+                            .and_then(|line| line.split_whitespace().nth(1))
+                            .unwrap_or_default();
+                        let req_path = request_target.split('?').next().unwrap_or("");
+                        if !expected_paths.iter().any(|p| p == req_path) {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(2),
+                                stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                ),
+                            )
+                            .await;
+                            continue;
+                        }
+                        let is_err = target_has_oauth_error(request_target);
+                        let body = if is_err {
+                            CALLBACK_ERROR_HTML.as_bytes()
+                        } else {
+                            CALLBACK_SUCCESS_HTML.as_bytes()
+                        };
+                        let status_line = if is_err {
+                            "HTTP/1.1 400 Bad Request"
+                        } else {
+                            "HTTP/1.1 200 OK"
+                        };
+                        let header = format!(
+                            "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                            let _ = stream.write_all(header.as_bytes()).await;
+                            let _ = stream.write_all(body).await;
+                            let _ = stream.flush().await;
+                        })
+                        .await;
+                        let full_url = format!("{origin}{request_target}");
+                        let _ = tx.send(full_url);
+                        break;
+                    }
+                });
+                if let Some(w) = waker.as_ref() {
+                    w.wake();
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -316,7 +361,7 @@ impl LocalCallbackListener {
         Ok(Self {
             port: bound_port,
             redirect_uri,
-            stop,
+            stop: Some(stop_tx),
             rx,
         })
     }
@@ -328,7 +373,9 @@ impl LocalCallbackListener {
 
 impl Drop for LocalCallbackListener {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        if let Some(tx) = self.stop.take() {
+            let _ = tx.send(());
+        }
     }
 }
 

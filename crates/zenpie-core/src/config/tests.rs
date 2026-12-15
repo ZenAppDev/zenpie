@@ -192,16 +192,16 @@ fn peer_api_key_is_encrypted_and_url_policy_enforced() {
         Err(ConfigError::Crypto { .. })
     ));
 
-    assert!(validate_peer_url("https://zp.example.com", "external", false).is_ok());
-    assert!(validate_peer_url("http://zp.example.com", "external", false).is_ok());
-    assert!(validate_peer_url("http://10.0.0.5:3625", "intranet", false).is_ok());
-    assert!(validate_peer_url("http://100.64.0.5:3625", "intranet", false).is_ok());
-    assert!(validate_peer_url("http://localhost:3625", "local", false).is_ok());
-    assert!(validate_peer_url("http://127.0.0.1:3625", "local", false).is_ok());
-    assert!(validate_peer_url("http://169.254.169.254/latest", "intranet", true).is_err());
-    assert!(validate_peer_url("http://0.0.0.0:3625", "local", true).is_err());
-    assert!(validate_peer_url("http://user:pass@10.0.0.5:3625", "intranet", true).is_err());
-    assert!(validate_peer_url("ftp://10.0.0.5:3625", "intranet", true).is_err());
+    assert!(validate_peer_url("https://zp.example.com").is_ok());
+    assert!(validate_peer_url("http://zp.example.com").is_ok());
+    assert!(validate_peer_url("http://10.0.0.5:3625").is_ok());
+    assert!(validate_peer_url("http://100.64.0.5:3625").is_ok());
+    assert!(validate_peer_url("http://localhost:3625").is_ok());
+    assert!(validate_peer_url("http://127.0.0.1:3625").is_ok());
+    assert!(validate_peer_url("http://169.254.169.254/latest").is_err());
+    assert!(validate_peer_url("http://0.0.0.0:3625").is_err());
+    assert!(validate_peer_url("http://user:pass@10.0.0.5:3625").is_err());
+    assert!(validate_peer_url("ftp://10.0.0.5:3625").is_err());
 }
 
 #[test]
@@ -312,7 +312,8 @@ fn web_search_mode_global_and_per_provider_roundtrip() {
     );
 
     cfg.web_search_mode = WebSearchMode::Emulate;
-    cfg.set_provider_web_search_mode("provider-std", "openai", Some(WebSearchMode::NativeOnly));
+    cfg.provider_web_search_modes
+        .insert("provider-std/openai".into(), WebSearchMode::NativeOnly);
     cfg.provider_web_search_modes
         .insert("minimax".into(), WebSearchMode::Off);
 
@@ -337,7 +338,7 @@ fn web_search_mode_global_and_per_provider_roundtrip() {
         WebSearchMode::NativeOnly
     );
 
-    cfg.set_provider_web_search_mode("provider-std", "openai", None);
+    cfg.provider_web_search_modes.remove("provider-std/openai");
     assert_eq!(
         cfg.effective_web_search_mode("provider-std", "openai"),
         WebSearchMode::Emulate

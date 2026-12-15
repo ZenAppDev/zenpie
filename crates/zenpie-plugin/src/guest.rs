@@ -21,8 +21,7 @@ use std::alloc::{Layout, alloc, dealloc};
 use serde_json::{Value, json};
 
 use crate::PluginError;
-
-const STATUS_NONE: i64 = i64::MIN;
+use crate::abi::{STATUS_NONE, pack_ptr_len, unpack_ptr_len};
 
 // ---------------------------------------------------------------- 运行时导出
 
@@ -71,7 +70,7 @@ pub fn ret(value: &Value) -> i64 {
         .into_boxed_slice();
     let len = bytes.len();
     let ptr = Box::into_raw(bytes) as *mut u8;
-    (((ptr as u32) as i64) << 32) | len as i64
+    pack_ptr_len(ptr as u32, len as u32)
 }
 
 macro_rules! define_guest_abi {
@@ -281,7 +280,7 @@ macro_rules! define_guest_abi {
                 pub fn body_new_pipe() -> (u32, u32) {
                     // SAFETY: 无指针参数。
                     let r = unsafe { host_body_new_pipe() };
-                    ((r >> 32) as u32, r as u32)
+                    unpack_ptr_len(r)
                 }
 
                 /// 写一块；管道满时挂起（背压）。

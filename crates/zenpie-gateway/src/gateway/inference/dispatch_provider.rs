@@ -137,6 +137,7 @@ pub(super) async fn dispatch_provider_candidate(
         Err(step) => return step,
     };
     let PreparedProviderCall {
+        eff_plugin,
         eff_model: eff_model_owned,
         target_protocol,
         needs_translation,
@@ -153,6 +154,11 @@ pub(super) async fn dispatch_provider_candidate(
         emulated_round0,
     } = prepared;
     let eff_model = eff_model_owned.as_str();
+    let eff_plugin_id = if !eff_plugin.is_empty() {
+        eff_plugin.as_str()
+    } else {
+        candidate.plugin.as_str()
+    };
     let DispatchState {
         ref s,
         local_zone,
@@ -175,7 +181,7 @@ pub(super) async fn dispatch_provider_candidate(
         ref mut tb,
         ..
     } = *state;
-    let plugin = match s.loader.plugin(&candidate.plugin).await {
+    let plugin = match s.loader.plugin(eff_plugin_id).await {
         Ok(p) => p,
         Err(e) => {
             *had_target_failure = true;
@@ -200,7 +206,7 @@ pub(super) async fn dispatch_provider_candidate(
     let provider_ctx = ctx.clone().with_proxy_override(s.proxy_for_scope(
         zenpie_x::proxy::ProxyScope::Inference {
             agent_id: effective_agent,
-            plugin_id: &candidate.plugin,
+            plugin_id: eff_plugin_id,
             provider_id: Some(&candidate.provider),
         },
     ));
@@ -267,7 +273,7 @@ pub(super) async fn dispatch_provider_candidate(
                     emulated_resp,
                     DispatchMeta {
                         target_type: "provider",
-                        target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                        target_id: Some(format!("{eff_plugin_id}:{}", candidate.provider)),
                         provider_id: Some(candidate.provider.clone()),
                         zone: local_zone.as_str().to_string(),
                         cross_zone_fallback: false,
@@ -499,9 +505,9 @@ pub(super) async fn dispatch_provider_candidate(
                 .map_or(&[][..], |t| t.quota_exhausted_markers.as_slice());
             if is_confirmed_quota_exhaustion(&err_bytes, quota_markers) {
                 s.keypools
-                    .report_last_quota_exhausted(&candidate.plugin, &pool, retry_after);
+                    .report_last_quota_exhausted(eff_plugin_id, &pool, retry_after);
                 if quota_rotations == 0
-                    && s.keypools.has_available_key(&candidate.plugin, &pool)
+                    && s.keypools.has_available_key(eff_plugin_id, &pool)
                     && wire_body_for_retry.is_some()
                 {
                     quota_rotations += 1;
@@ -751,7 +757,7 @@ pub(super) async fn dispatch_provider_candidate(
                     },
                     DispatchMeta {
                         target_type: "provider",
-                        target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                        target_id: Some(format!("{eff_plugin_id}:{}", candidate.provider)),
                         provider_id: Some(candidate.provider.clone()),
                         zone: local_zone.as_str().to_string(),
                         cross_zone_fallback: false,
@@ -768,6 +774,9 @@ pub(super) async fn dispatch_provider_candidate(
             Err(e) => {
                 *had_target_failure = true;
                 *had_affinity_breaking_failure = true;
+                if is_private_local {
+                    *attempted_private_zone = true;
+                }
                 let clear_tr = !has_next;
                 if clear_tr {
                     *cleared_affinity = true;
@@ -850,7 +859,7 @@ pub(super) async fn dispatch_provider_candidate(
         },
         DispatchMeta {
             target_type: "provider",
-            target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+            target_id: Some(format!("{eff_plugin_id}:{}", candidate.provider)),
             provider_id: Some(candidate.provider.clone()),
             zone: local_zone.as_str().to_string(),
             cross_zone_fallback: false,

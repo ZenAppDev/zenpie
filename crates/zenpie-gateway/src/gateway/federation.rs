@@ -379,8 +379,7 @@ impl Shared {
         let zone = req
             .zone
             .unwrap_or_else(|| NetworkZone::infer_from_url(&inference_url));
-        validate_peer_url(&inference_url, zone.as_str(), req.allow_insecure_http)
-            .map_err(GatewayError::Invalid)?;
+        validate_peer_url(&inference_url).map_err(GatewayError::Invalid)?;
 
         let sealed = GatewayConfig::seal_peer_api_key(&self.key, &id, req.api_key.trim())
             .map_err(|e| GatewayError::Config(e.to_string()))?;
@@ -442,6 +441,9 @@ impl Shared {
         }
 
         self.mutate_config("peer.added", |cfg| {
+            if cfg.peers.iter().any(|p| p.id == id) {
+                return Err(GatewayError::Invalid(format!("远程服务器 `{id}` 已存在")));
+            }
             cfg.peers.push(record.clone());
             Ok(())
         })?;
@@ -463,69 +465,122 @@ impl Shared {
         id: &str,
         req: UpdatePeerRequest,
     ) -> Result<PeerInfo, GatewayError> {
-        let mut updated_record = None;
-        let master = self.key.clone();
-        self.mutate_config("peer.updated", |cfg| {
-            let rec = cfg
+        let (candidate_rec, candidate_secret) = {
+            let cfg = self.config();
+            let existing = cfg
                 .peers
-                .iter_mut()
+                .iter()
                 .find(|p| p.id == id)
                 .ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {id}")))?;
             let next_url = req
                 .inference_url
                 .as_deref()
                 .map(|s| s.trim().trim_end_matches('/').to_string())
-                .unwrap_or_else(|| rec.inference_url.clone());
-            let next_zone = req
-                .zone
-                .map(|z| z.as_str().to_string())
-                .unwrap_or_else(|| rec.zone.clone());
-            let next_insecure = req.allow_insecure_http.unwrap_or(rec.allow_insecure_http);
-            validate_peer_url(&next_url, &next_zone, next_insecure)
-                .map_err(GatewayError::Invalid)?;
-
-            if let Some(name) = req.name {
-                rec.name = name;
+                .unwrap_or_else(|| existing.inference_url.clone());
+            validate_peer_url(&next_url).map_err(GatewayError::Invalid)?;
+            let mut rec = existing.clone();
+            if let Some(name) = &req.name {
+                rec.name = name.clone();
             }
-            rec.zone = next_zone;
+            if let Some(zone) = req.zone {
+                rec.zone = zone.as_str().to_string();
+            }
             if req.env.is_some() {
-                rec.env = req.env.filter(|s| !s.trim().is_empty());
+                rec.env = req.env.clone().filter(|s| !s.trim().is_empty());
             }
             rec.inference_url = next_url;
             if req.admin_url.is_some() {
                 rec.admin_url = req
                     .admin_url
+                    .as_deref()
                     .map(|u| u.trim().trim_end_matches('/').to_string())
                     .filter(|u| !u.is_empty());
             }
-            if let Some(secret) = req.api_key.filter(|s| !s.trim().is_empty()) {
-                rec.api_key = GatewayConfig::seal_peer_api_key(&master, id, secret.trim())
+            let plain_secret = if let Some(secret) = req
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                rec.api_key = GatewayConfig::seal_peer_api_key(&self.key, id, secret)
                     .map_err(|e| GatewayError::Config(e.to_string()))?;
-            }
+                secret.to_string()
+            } else {
+                cfg.peer_api_key(&self.key, id)
+                    .map_err(|e| GatewayError::Config(e.to_string()))?
+            };
             if req.proxy.is_some() {
-                rec.proxy = req.proxy.filter(|s| !s.trim().is_empty());
+                rec.proxy = req.proxy.clone().filter(|s| !s.trim().is_empty());
             }
-            rec.allow_insecure_http = next_insecure;
+            if let Some(ins) = req.allow_insecure_http {
+                rec.allow_insecure_http = ins;
+            }
             if let Some(en) = req.enabled {
                 rec.enabled = en;
             }
-            updated_record = Some(rec.clone());
+            (rec, plain_secret)
+        };
+
+        // 启用态先握手探测，阻断自连（`federation_self_peer`）后再落盘配置，避免脏 URL 写入 `gateway.json`
+        let mut probed_rt: Option<PeerRuntime> = None;
+        if candidate_rec.enabled {
+            let client = build_peer_http(&self.dirs, &self.config().net, &candidate_rec)?;
+            let mut rt = self.peers.runtime(id);
+            match fetch_peer_catalog(
+                self.instance_id(),
+                &client,
+                &candidate_rec.inference_url,
+                &candidate_secret,
+            )
+            .await
+            {
+                Ok((catalog, latency)) => {
+                    if catalog.instance_id == self.instance_id() {
+                        return Err(GatewayError::Invalid(
+                            "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
+                        ));
+                    }
+                    rt.instance_id = Some(catalog.instance_id.clone());
+                    rt.health = PeerHealth::Online;
+                    rt.latency_ms = Some(latency);
+                    rt.last_error = None;
+                    rt.catalog = Some(catalog);
+                    rt.consecutive_failures = 0;
+                }
+                Err((health, err)) => {
+                    if err.contains("federation_loop_detected") {
+                        return Err(GatewayError::Invalid(
+                            "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
+                        ));
+                    }
+                    rt.health = health;
+                    rt.last_error = Some(err);
+                    rt.consecutive_failures = rt.consecutive_failures.saturating_add(1);
+                }
+            }
+            probed_rt = Some(rt);
+        }
+
+        self.mutate_config("peer.updated", |cfg| {
+            let rec = cfg
+                .peers
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {id}")))?;
+            *rec = candidate_rec.clone();
             Ok(())
         })?;
         self.peers.invalidate_client(id);
-        let rec =
-            updated_record.ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {id}")))?;
-        if rec.enabled {
-            self.probe_peer(id).await
-        } else {
-            let rt = PeerRuntime::default();
-            self.peers.set_runtime(id, rt.clone());
-            self.emit(
-                "peer.state_changed",
-                json!({"id": id, "health": PeerHealth::Unreachable}),
-            );
-            Ok(to_peer_info(&rec, &rt))
+        let rt = probed_rt.unwrap_or_default();
+        self.peers.set_runtime(id, rt.clone());
+        self.emit(
+            "peer.state_changed",
+            json!({"id": id, "health": rt.health, "latency_ms": rt.latency_ms}),
+        );
+        if rt.catalog.is_some() {
+            self.emit("peer.catalog_changed", json!({"id": id}));
         }
+        Ok(to_peer_info(&candidate_rec, &rt))
     }
 
     /// 彻底解绑并移除一个对等节点。
@@ -583,6 +638,11 @@ impl Shared {
                 }
             }
             Err((health, err)) => {
+                if err.contains("federation_loop_detected") {
+                    return Err(GatewayError::Invalid(
+                        "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
+                    ));
+                }
                 next.health = health;
                 next.last_error = Some(err);
                 next.consecutive_failures = next.consecutive_failures.saturating_add(1);
@@ -611,30 +671,44 @@ impl Shared {
     }
 }
 
-/// 后台对等节点低频探活循环：仅在存在已启用 Peer 时按退避探测，无 Peer 时完全静默。
+/// 后台对等节点探活循环：无已启用 Peer 时纯事件挂起（零轮询、零网络请求），
+/// 存在已启用远程 Peer 时维持低频外部健康探测并通过专用 `peer_wake` 响应对等配置变更与云端同步导入。
 pub(crate) async fn peer_probe_loop(shared: Arc<Shared>) {
     let stop = super::shutdown_signal(Arc::clone(&shared));
     tokio::pin!(stop);
-    // 启动后先探测一次已配置的 Peer（如有）
-    if shared.config().peers.iter().any(|p| p.enabled) {
-        shared.probe_all_peers().await;
-    }
+    let mut probe_now = true;
+
     loop {
+        let notified = shared.peer_wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
         let has_peers = shared.config().peers.iter().any(|p| p.enabled);
-        let interval = if has_peers {
-            Duration::from_secs(15)
-        } else {
-            Duration::from_secs(60)
-        };
-        let should_probe = tokio::select! {
-            () = &mut stop => false,
-            () = tokio::time::sleep(interval) => true,
-        };
-        if !should_probe {
-            break;
+        if !has_peers {
+            probe_now = true;
+            // 无对等节点：纯事件挂起，绝不定时空转轮询
+            tokio::select! {
+                () = &mut stop => return,
+                () = &mut notified => continue,
+            }
         }
-        if shared.config().peers.iter().any(|p| p.enabled) {
+
+        if probe_now {
+            probe_now = false;
             shared.probe_all_peers().await;
+            continue;
+        }
+
+        tokio::select! {
+            () = &mut stop => return,
+            () = tokio::time::sleep(Duration::from_secs(15)) => {
+                if shared.config().peers.iter().any(|p| p.enabled) {
+                    shared.probe_all_peers().await;
+                }
+            }
+            () = &mut notified => {
+                probe_now = true;
+            }
         }
     }
 }

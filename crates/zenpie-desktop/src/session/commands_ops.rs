@@ -271,8 +271,12 @@ pub(super) async fn dispatch_ops_command(
             if let Some(c) = rt.ctl.take() {
                 let _ = c.stop().await;
             } else {
-                let _ = rt.local_admin.shutdown().await;
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                let _ = crate::daemonctl::stop_running_daemon(
+                    &rt.dirs.runtime,
+                    Some(&rt.daemon_path),
+                    crate::daemonctl::DEFAULT_STOP_TIMEOUT,
+                )
+                .await;
             }
             match DaemonCtl::start(&DaemonOptions::new(rt.daemon_path.clone())).await {
                 Ok(new_ctl) => {
@@ -451,7 +455,8 @@ pub(super) async fn dispatch_ops_command(
             tokio::spawn(async move {
                 match t_admin.test_mcp_server(&id).await {
                     Ok(res) => {
-                        let msg = if res.ok {
+                        let ok = res.ok;
+                        let msg = if ok {
                             match res.tool_count {
                                 Some(n) => format!(
                                     "MCPs「{id}」连接正常（{n} 个工具 · {}ms）",
@@ -466,7 +471,11 @@ pub(super) async fn dispatch_ops_command(
                             )
                         };
                         let _ = t_tx.send(Update::McpServerTested(res));
-                        let _ = t_tx.send(Update::Notice(msg));
+                        if ok {
+                            let _ = t_tx.send(Update::Notice(msg));
+                        } else {
+                            let _ = t_tx.send(Update::Error(msg));
+                        }
                     }
                     Err(e) => {
                         let _ = t_tx.send(Update::Error(format!("测试 MCPs「{id}」失败：{e}")));
@@ -541,18 +550,17 @@ pub(super) async fn dispatch_ops_command(
         },
         Command::FlushObserver { id } => match rt.admin.flush_observer(&id).await {
             Ok(res) => {
-                let msg = if res.flushed {
-                    format!(
+                if res.flushed {
+                    let _ = tx.send(Update::Notice(format!(
                         "已同步用量插件 {id} 缓冲队列（累计处理 {} 条）",
                         res.delivered_events
-                    )
+                    )));
                 } else {
-                    format!(
+                    let _ = tx.send(Update::Error(format!(
                         "同步用量插件 {id} 缓冲队列失败：{}",
                         res.error.unwrap_or_default()
-                    )
-                };
-                let _ = tx.send(Update::Notice(msg));
+                    )));
+                }
                 if let Ok(p) = rt.admin.pipeline().await {
                     let _ = tx.send(Update::Pipeline(p));
                 }
@@ -623,7 +631,13 @@ pub(super) async fn dispatch_ops_command(
                     }
                 }
             } else {
-                let mut policies_dto = rt.admin.agent_policies().await.unwrap_or_default();
+                let mut policies_dto = match rt.admin.agent_policies().await {
+                    Ok(dto) => dto,
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(format!("读取远程同步策略失败：{e}")));
+                        return CommandFlow::Continue;
+                    }
+                };
                 policies_dto
                     .policies
                     .insert(plugin_id.clone(), policy_to_dto(&policy));
@@ -875,6 +889,7 @@ pub(super) async fn dispatch_ops_command(
             };
             if saved_ok {
                 rt.idle_ota_guard.reset();
+                rt.idle_ota_earliest_at = None;
                 rt.auto_update_plugins
                     .store(next_auto_plugins, Ordering::Release);
                 let _ = tx.send(Update::Notice("更新偏好已保存".into()));
@@ -892,6 +907,7 @@ pub(super) async fn dispatch_ops_command(
         }
         Command::OtaCheck => {
             rt.idle_ota_guard.reset();
+            rt.idle_ota_earliest_at = None;
             if let Some(u) = &mut rt.updater {
                 match u.begin_background_check() {
                     Ok(Some((bg_client, bg_cfg, bg_cache))) => {
@@ -928,6 +944,7 @@ pub(super) async fn dispatch_ops_command(
         }
         Command::OtaDownload(offer) => {
             rt.idle_ota_guard.reset();
+            rt.idle_ota_earliest_at = None;
             if let Some(u) = &mut rt.updater {
                 if matches!(u.state(), UpdateState::Downloading { .. }) {
                     rt.pending_manual_download = true;
@@ -968,12 +985,18 @@ pub(super) async fn dispatch_ops_command(
         }
         Command::OtaRestartAndApply => {
             rt.idle_ota_guard.reset();
+            rt.idle_ota_earliest_at = None;
             let Some(apply_lock) = crate::updater::OtaApplyLock::try_acquire() else {
                 let _ = tx.send(Update::Notice("正在重启并完成更新，请稍候…".into()));
                 return CommandFlow::Continue;
             };
             if let Some(u) = &mut rt.updater {
                 if !u.is_ready() {
+                    let _ = u.hydrate_staged_from_disk();
+                }
+                if !u.is_ready() {
+                    drop(apply_lock);
+                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
                     let _ = tx.send(Update::Error("尚未下载就绪，无法重启更新".into()));
                     return CommandFlow::Continue;
                 }
@@ -986,9 +1009,14 @@ pub(super) async fn dispatch_ops_command(
                         return CommandFlow::Break;
                     }
                     Err(e) => {
+                        drop(apply_lock);
+                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
                         let _ = tx.send(Update::Error(e.to_string()));
                     }
                 }
+            } else {
+                drop(apply_lock);
+                let _ = tx.send(Update::Error("更新器未初始化，无法重启更新".into()));
             }
         }
         Command::LoadTraceDetail { request_id } => {

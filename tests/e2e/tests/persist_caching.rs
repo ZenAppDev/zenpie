@@ -250,7 +250,7 @@ async fn e2e_persist_002_fresh_ttl_single_flight_and_zero_storm() {
     assert_eq!(first.synced, 1);
     assert_eq!(reg.index_hits.load(Ordering::SeqCst), 1);
 
-    // Fresh TTL（30 分钟）内连续 5 次同步 + 读目录：外网请求数必须严格保持 1（+0）
+    // Fresh TTL（15 分钟）内连续 5 次同步 + 读目录：外网请求数必须严格保持 1（+0）
     for _ in 0..5 {
         let res = admin
             .sync_plugins(&PluginSyncRequest {

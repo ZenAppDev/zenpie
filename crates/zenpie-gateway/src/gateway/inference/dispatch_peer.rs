@@ -13,20 +13,44 @@ use zenpie_host::wasm::Body;
 use super::auth::pipeline_error_for;
 use super::catalog::{is_pure_passthrough_slice, normalize_protocol_list};
 use super::dispatch::{
-    CandidateStep, DispatchMeta, DispatchState, headers_map_to_wire,
-    peer_catalog_supports_passthrough, resolve_peer_target_protocol,
+    CandidateStep, DispatchMeta, DispatchState, peer_catalog_supports_passthrough,
+    resolve_peer_target_protocol,
 };
 use super::route_resolve::{
     OutcomeArgs, RouteCandidate, ms_since, peer_hop, report_outcome, resolve_peer_forward_headers,
 };
 use super::telemetry::tap_upstream_served_model;
-use super::validate_path_model;
-use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
+use super::{rewrite_model_only_body, validate_path_model};
+use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse, header_map_to_wire};
 use crate::gateway::protocol::{
     TranslationError, attach_warning_header, normalize_protocol, same_protocol,
 };
 use crate::gateway::routing::should_break_affinity;
 use crate::gateway::trace::{InFlightGuard, hop};
+
+fn resolve_peer_content_type(
+    inbound_headers: &HeaderMap,
+    translated_headers: Option<&[Value]>,
+) -> axum::http::HeaderValue {
+    use base64::Engine as _;
+    if let Some(wire_list) = translated_headers {
+        for item in wire_list {
+            if item
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case("content-type"))
+                && let Some(val_b64) = item.get("value").and_then(Value::as_str)
+                && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val_b64)
+                && let Ok(hv) = axum::http::HeaderValue::from_bytes(&bytes)
+            {
+                return hv;
+            }
+        }
+    } else if let Some(hv) = inbound_headers.get(axum::http::header::CONTENT_TYPE) {
+        return hv.clone();
+    }
+    axum::http::HeaderValue::from_static("application/json")
+}
 
 pub(super) async fn dispatch_peer_candidate(
     state: &mut DispatchState<'_>,
@@ -460,26 +484,10 @@ pub(super) async fn dispatch_peer_candidate(
                         body.clone(),
                     )
                 }
-                None => {
-                    let payload = if raw_body_model == Some(eff_model) {
-                        body.clone()
-                    } else if request.is_object() {
-                        let mut peer_req = request.clone();
-                        peer_req["model"] = Value::String(eff_model.to_string());
-                        Bytes::from(serde_json::to_vec(&peer_req).unwrap_or_default())
-                    } else if let Ok(mut peer_req @ Value::Object(_)) =
-                        serde_json::from_slice::<Value>(body)
-                    {
-                        peer_req["model"] = Value::String(eff_model.to_string());
-                        Bytes::from(serde_json::to_vec(&peer_req).unwrap_or_default())
-                    } else {
-                        body.clone()
-                    };
-                    (
-                        format!("{}{path}", rec.inference_url.trim_end_matches('/')),
-                        payload,
-                    )
-                }
+                None => (
+                    format!("{}{path}", rec.inference_url.trim_end_matches('/')),
+                    rewrite_model_only_body(request, body, raw_body_model, eff_model),
+                ),
             };
             (u, b, None, None)
         };
@@ -509,10 +517,11 @@ pub(super) async fn dispatch_peer_candidate(
     } else {
         format!("{},{}", fed.via.join(","), s.instance_id())
     };
+    let content_type = resolve_peer_content_type(headers, peer_translated_headers.as_deref());
     let mut builder = client
         .post(&target_url)
         .header("authorization", format!("Bearer {secret}"))
-        .header("content-type", "application/json")
+        .header("content-type", content_type)
         .header(federation_headers::VIA, via_val)
         .header(federation_headers::HOPS_REMAINING, "0")
         .header(federation_headers::REQUEST_ID, &fed.request_id)
@@ -708,7 +717,7 @@ pub(super) async fn dispatch_peer_candidate(
                         crate::gateway::protocol::TranslateResponseInput {
                             resp_ctx,
                             status: status.as_u16(),
-                            headers: headers_map_to_wire(&out_headers),
+                            headers: header_map_to_wire(&out_headers, false, &[]),
                             body: body_stream,
                             drop_headers: DROP_RESPONSE_HEADERS,
                         },
@@ -764,6 +773,11 @@ pub(super) async fn dispatch_peer_candidate(
                         );
                     }
                     Err(e) => {
+                        *had_target_failure = true;
+                        *had_affinity_breaking_failure = true;
+                        if is_private_peer {
+                            *attempted_private_zone = true;
+                        }
                         tb.hop(TraceHop {
                             status: Some(status.as_u16()),
                             latency_ms: latency,

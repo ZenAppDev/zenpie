@@ -6,7 +6,7 @@ recheck-when: "wasmi gains native Component Model support, or contract crates sp
 created: 2026-12-09
 ---
 
-# Version contract crates at 1.0 and retire ABI 0.1
+# Unify workspace crate versions while keeping generational ABI 1.0+
 
 本决策取代原 ADR-0009。
 
@@ -14,7 +14,7 @@ created: 2026-12-09
 
 ADR-0009 曾保留 `LEGACY_0_1`（`abi_version = "0.1"` / `zenpie:plugin@0.1.0`）和 `decl_version = "0.1"` 的兼容路径，因为当时官方插件还停在 `0.1` 预发布代。截至 2026-12-09，官方插件仓（`ZenAppDev/zenpie-plugins`）全部 15 个插件都已迁移到 `abi_version = "1.0"`、`decl_version = "1.0"`，并统一升到 `1.0.0`。继续维护预发布 `0.1` 兼容分支，只会增加 ABI 校验、测试夹具和文档的维护量。
 
-契约 crate 独立发 `1.0.0`、结构体按 `Default` 演进的约定继续有效。
+公开结构体按 `Default` 演进的约定继续有效；全部工作区 crate 自 `0.0.3` 起统一跟随 `[workspace.package].version` 发布，而插件二进制兼容性继续由 `AbiGeneration` 独立判定。
 
 ## 结论
 
@@ -26,7 +26,8 @@ ADR-0009 曾保留 `LEGACY_0_1`（`abi_version = "0.1"` / `zenpie:plugin@0.1.0`�
 
 - **把 `LEGACY_0_1` 留到宿主 `2.0`**：官方插件仓已经全部迁到 `1.0`，预发布 `0.1` 插件没有维护价值，留着会拖累 Stage 0/4 校验逻辑、测试矩阵和文档。
 - **连同 `AbiGeneration` / `GENERATIONS` 机制一起删掉**：将来发 ABI `1.1` 时要重新实现按代命名和 `alias_module` 复用。这张表很轻，没有运行时开销。
-- **契约 crate 回到跟随工作区版本**，或**给结构体加 `#[non_exhaustive]`**：理由沿用原 ADR-0009。
+- **给公开结构体加 `#[non_exhaustive]`**：会迫使所有下游放弃结构体字面量初始化；改用 `Default` + `#[serde(default)]` 既保留字面量写法，又能向后兼容追加字段。
+- **在 `0.x` 阶段长期为契约 crate 维护独立版本号**：每次主仓与插件仓联动发版都要协调两套版本号；统一跟随工作区版本由 `tests/deps` 强制检查，协议兼容仍按 `AbiGeneration`（`1.0` / `1.1`）单独判定。
 
 ## 重查条件
 

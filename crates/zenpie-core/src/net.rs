@@ -198,11 +198,6 @@ pub fn plugin_http_client(
     )
 }
 
-/// 构建内网出站客户端（与 [`plugin_http_client`] 保持一致的公网/内网/回环放行策略，继续拒绝云元数据、链路本地、多播与 `0.0.0.0`）。
-pub fn plugin_private_network_http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
-    build_http_client(config, DnsPolicy::Filtered)
-}
-
 /// 构建出站 `reqwest` 客户端。
 pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
     build_http_client(config, DnsPolicy::Unrestricted)

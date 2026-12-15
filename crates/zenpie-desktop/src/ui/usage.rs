@@ -25,6 +25,9 @@ use zenpie_api::{
     ProviderQuotaStatus, ProviderQuotaWindow,
 };
 
+pub(in crate::ui) use overview::{observer_has_network_destination, resolve_observer_display_name};
+pub(in crate::ui) use requests::trace_model_window_and_reasoning;
+
 use super::ShellView;
 use crate::federation::TraceRow;
 use crate::shell::PageId;

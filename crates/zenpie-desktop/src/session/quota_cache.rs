@@ -1,6 +1,7 @@
-//! 用量与供应商配额的 60 秒桌面端缓存与定时后台刷新辅助模块。
+//! 用量与供应商配额的 60 秒桌面端缓存与事件驱动刷新辅助模块。
 //!
-//! - 启动完成与每 60 秒后台静默刷新一次（`force = false`，命中网关 60 秒缓存，避免切换页面反复查上游）；
+//! - 仅在启动首帧、收到网关 `monitor.updated` / `keypool.changed` 事件、进入用量页或手动刷新时拉取
+//!   （零空载后台定时轮询）；
 //! - 仅在缓存为空/过期（`>= 60s`）或用户点击手动刷新 / 增删密钥（`force = true`）时发起拉取；
 //! - 并发单飞去重（`quota_in_flight`），避免重复请求叠加。
 
@@ -13,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::Update;
 use crate::client::AdminClient;
 
-/// 桌面端供应商配额缓存有效期与后台自动刷新间隔（60 秒）。
+/// 桌面端供应商配额缓存有效期（60 秒）。
 pub(crate) const QUOTA_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// 桌面端配额缓存有效期（秒，供 `LiveMatrix` Unix 时间戳判断）。
@@ -61,14 +62,12 @@ fn read_quota_stamp(stamp: &QuotaFetchStamp) -> Option<Instant> {
 
 struct QuotaInFlightGuard {
     in_flight: Arc<AtomicBool>,
-    loading_tx: Option<UnboundedSender<Update>>,
+    tx: UnboundedSender<Update>,
 }
 
 impl Drop for QuotaInFlightGuard {
     fn drop(&mut self) {
-        if let Some(tx) = &self.loading_tx {
-            let _ = tx.send(Update::ProviderQuotasLoading(false));
-        }
+        let _ = self.tx.send(Update::ProviderQuotasLoading(false));
         self.in_flight.store(false, Ordering::Release);
     }
 }
@@ -100,7 +99,7 @@ pub(super) fn spawn_quota_refresh(
     tokio::spawn(async move {
         let _guard = QuotaInFlightGuard {
             in_flight,
-            loading_tx: show_loading.then(|| tx.clone()),
+            tx: tx.clone(),
         };
         match admin.provider_quotas_configured_with_force(force).await {
             Ok(resp) => {

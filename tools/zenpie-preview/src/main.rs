@@ -11,8 +11,8 @@ use zenpie_desktop::shell::PageId;
 use zenpie_desktop::tray::PopoverAnchorEdge;
 use zenpie_desktop::tray_popover::PopoverTab;
 use zenpie_preview::{
-    PageRenderRequest, PreviewError, PreviewTheme, Result, STABLE_PAGE_KEYS, ShotSummary,
-    all_stable_pages, page_filename_slug, parse_window_size, preview_plugin_dir,
+    PageRenderRequest, PreviewError, PreviewTheme, RenderedFrame, Result, STABLE_PAGE_KEYS,
+    ShotSummary, all_stable_pages, page_filename_slug, parse_window_size, preview_plugin_dir,
     render_desktop_page, render_tray_menu, render_tray_popover, write_png_file,
 };
 
@@ -88,6 +88,34 @@ fn parse_tray_tab(raw: &str) -> Result<PopoverTab> {
             "未知托盘标签页 `{other}`（支持 agents / usage / requests / tools）"
         ))),
     }
+}
+
+fn build_shot_summary(
+    target: String,
+    theme: PreviewTheme,
+    frame: &RenderedFrame,
+    single_shot: bool,
+    out: Option<&PathBuf>,
+    out_dir: Option<&PathBuf>,
+    default_filename: String,
+) -> Result<ShotSummary> {
+    let out_path = if single_shot && let Some(p) = out {
+        Some(write_png_file(p, frame)?)
+    } else if let Some(dir) = out_dir {
+        Some(write_png_file(&dir.join(default_filename), frame)?)
+    } else {
+        None
+    };
+    Ok(ShotSummary {
+        target,
+        theme: theme.name.to_string(),
+        width: frame.width,
+        height: frame.height,
+        distinct_colors: frame.distinct_colors,
+        non_background_pixels: frame.non_background_pixels,
+        png_bytes: frame.png_bytes.len(),
+        output_path: out_path.map(|p| p.display().to_string()),
+    })
 }
 
 fn emit_summaries(summaries: &[ShotSummary], as_json: bool) -> Result<()> {
@@ -172,26 +200,15 @@ fn run() -> Result<()> {
         let tab = parse_tray_tab(&cli.tray_tab)?;
         for theme in &themes {
             let frame = render_tray_popover(*theme, tab, PopoverAnchorEdge::Bottom, cli.scale)?;
-            let out_path = if themes.len() == 1
-                && let Some(ref p) = cli.out
-            {
-                Some(write_png_file(p, &frame)?)
-            } else if let Some(ref dir) = cli.out_dir {
-                let p = dir.join(format!("tray-popover-{}-{}.png", tab.key(), theme.name));
-                Some(write_png_file(&p, &frame)?)
-            } else {
-                None
-            };
-            summaries.push(ShotSummary {
-                target: format!("tray-popover:{}", tab.key()),
-                theme: theme.name.to_string(),
-                width: frame.width,
-                height: frame.height,
-                distinct_colors: frame.distinct_colors,
-                non_background_pixels: frame.non_background_pixels,
-                png_bytes: frame.png_bytes.len(),
-                output_path: out_path.map(|p| p.display().to_string()),
-            });
+            summaries.push(build_shot_summary(
+                format!("tray-popover:{}", tab.key()),
+                *theme,
+                &frame,
+                themes.len() == 1,
+                cli.out.as_ref(),
+                cli.out_dir.as_ref(),
+                format!("tray-popover-{}-{}.png", tab.key(), theme.name),
+            )?);
         }
         return emit_summaries(&summaries, cli.json);
     }
@@ -199,26 +216,15 @@ fn run() -> Result<()> {
     if cli.tray_menu {
         for theme in &themes {
             let frame = render_tray_menu(*theme, cli.scale)?;
-            let out_path = if themes.len() == 1
-                && let Some(ref p) = cli.out
-            {
-                Some(write_png_file(p, &frame)?)
-            } else if let Some(ref dir) = cli.out_dir {
-                let p = dir.join(format!("tray-menu-{}.png", theme.name));
-                Some(write_png_file(&p, &frame)?)
-            } else {
-                None
-            };
-            summaries.push(ShotSummary {
-                target: "tray-menu".into(),
-                theme: theme.name.to_string(),
-                width: frame.width,
-                height: frame.height,
-                distinct_colors: frame.distinct_colors,
-                non_background_pixels: frame.non_background_pixels,
-                png_bytes: frame.png_bytes.len(),
-                output_path: out_path.map(|p| p.display().to_string()),
-            });
+            summaries.push(build_shot_summary(
+                "tray-menu".into(),
+                *theme,
+                &frame,
+                themes.len() == 1,
+                cli.out.as_ref(),
+                cli.out_dir.as_ref(),
+                format!("tray-menu-{}.png", theme.name),
+            )?);
         }
         return emit_summaries(&summaries, cli.json);
     }
@@ -238,6 +244,7 @@ fn run() -> Result<()> {
     let single_shot = pages.len() == 1 && themes.len() == 1;
     for page in &pages {
         let key = page.as_key();
+        let slug = page_filename_slug(&key);
         for theme in &themes {
             let req = PageRenderRequest {
                 page: page.clone(),
@@ -248,25 +255,15 @@ fn run() -> Result<()> {
                 scale: cli.scale,
             };
             let frame = render_desktop_page(&req)?;
-            let out_path = if single_shot && let Some(ref p) = cli.out {
-                Some(write_png_file(p, &frame)?)
-            } else if let Some(ref dir) = cli.out_dir {
-                let slug = page_filename_slug(&key);
-                let p = dir.join(format!("{slug}-{}.png", theme.name));
-                Some(write_png_file(&p, &frame)?)
-            } else {
-                None
-            };
-            summaries.push(ShotSummary {
-                target: key.clone(),
-                theme: theme.name.to_string(),
-                width: frame.width,
-                height: frame.height,
-                distinct_colors: frame.distinct_colors,
-                non_background_pixels: frame.non_background_pixels,
-                png_bytes: frame.png_bytes.len(),
-                output_path: out_path.map(|p| p.display().to_string()),
-            });
+            summaries.push(build_shot_summary(
+                key.clone(),
+                *theme,
+                &frame,
+                single_shot,
+                cli.out.as_ref(),
+                cli.out_dir.as_ref(),
+                format!("{slug}-{}.png", theme.name),
+            )?);
         }
     }
 

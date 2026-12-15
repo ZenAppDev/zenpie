@@ -32,8 +32,8 @@ use super::telemetry::{
 use super::{InboundProtocol, PathModelTarget, web_search};
 use crate::gateway::Shared;
 use crate::gateway::pipeline::{
-    MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, b64,
-    fail_closed_response, scope_violation_response,
+    MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
+    scope_violation_response,
 };
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
 use crate::gateway::provider_models::active_provider_plugins;
@@ -252,16 +252,15 @@ async fn proxy_inner(
             headers,
             body,
         };
-        match s.pipeline.run_on_request(&s, p_req, initial_mw_ctx).await {
+        let next_req = match s.pipeline.run_on_request(&s, p_req, initial_mw_ctx).await {
             OnRequestOutcome::Continue { req, ctx, passed } => {
-                headers = req.headers;
-                body = req.body;
                 passed_mws = passed;
                 mw_rewrote_request = !passed_mws.is_empty();
                 if mw_rewrote_request {
                     pre_parsed_request = None;
                 }
                 mw_ctx = Some(ctx);
+                Ok((req.headers, req.body))
             }
             OnRequestOutcome::ShortCircuit {
                 resp,
@@ -301,19 +300,22 @@ async fn proxy_inner(
                 );
                 return final_resp.into_axum();
             }
-            other @ (OnRequestOutcome::FailClosed { .. }
-            | OnRequestOutcome::ScopeViolation { .. }) => {
-                let (status, code, plugin_id, message, resp) = match other {
-                    OnRequestOutcome::FailClosed { plugin_id, message } => {
-                        let r = fail_closed_response(&plugin_id, &message);
-                        (502u16, "middleware_failed", plugin_id, message, r)
-                    }
-                    OnRequestOutcome::ScopeViolation { plugin_id, message } => {
-                        let r = scope_violation_response(&plugin_id, &message);
-                        (403u16, "scope_violation", plugin_id, message, r)
-                    }
-                    _ => unreachable!(),
-                };
+            OnRequestOutcome::FailClosed { plugin_id, message } => {
+                let resp = fail_closed_response(&plugin_id, &message);
+                Err(("middleware_failed", plugin_id, message, resp))
+            }
+            OnRequestOutcome::ScopeViolation { plugin_id, message } => {
+                let resp = scope_violation_response(&plugin_id, &message);
+                Err(("scope_violation", plugin_id, message, resp))
+            }
+        };
+        match next_req {
+            Ok((next_headers, next_body)) => {
+                headers = next_headers;
+                body = next_body;
+            }
+            Err((code, plugin_id, message, resp)) => {
+                let status = resp.status.as_u16();
                 let elapsed = ms_since(req_t0);
                 guard.complete(false, status, elapsed, s.now_ms());
                 s.pipeline.emit_event(
@@ -449,13 +451,6 @@ async fn proxy_inner(
         final_resp,
     );
     final_resp.into_axum()
-}
-
-pub(super) fn headers_map_to_wire(headers: &HeaderMap) -> Vec<Value> {
-    headers
-        .iter()
-        .map(|(k, v)| json!({"name": k.as_str(), "value": b64(v.as_bytes())}))
-        .collect()
 }
 
 /// 解析 Peer 候选的目标上游协议（12-protocol-translation.md）：

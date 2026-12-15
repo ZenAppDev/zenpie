@@ -25,7 +25,6 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
-use base64::Engine as _;
 use reqwest::Url;
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -33,7 +32,7 @@ use zenpie_api::{
     McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo,
 };
 use zenpie_core::config::{GatewayConfig, NewPoolKey, UpdatePoolKey};
-use zenpie_core::crypto::{MasterKey, generate_secret};
+use zenpie_core::crypto::MasterKey;
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::HttpPolicy;
 
@@ -285,32 +284,6 @@ pub(super) fn validate_host_grants(
         ));
     }
     Ok(out)
-}
-
-fn generate_pkce_material() -> Result<(String, String, String), AdminError> {
-    let verifier = generate_secret("pkce").map_err(|e| {
-        AdminError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "entropy_failed",
-            e.to_string(),
-        )
-    })?;
-    let state = generate_secret("st").map_err(|e| {
-        AdminError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "entropy_failed",
-            e.to_string(),
-        )
-    })?;
-    let digest = zenpie_x::crypto::sha256_hex(verifier.as_bytes());
-    let mut raw_digest = Vec::with_capacity(digest.len() / 2);
-    for pair in digest.as_bytes().as_chunks::<2>().0 {
-        let hex = std::str::from_utf8(pair).unwrap_or("00");
-        let byte = u8::from_str_radix(hex, 16).unwrap_or(0);
-        raw_digest.push(byte);
-    }
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_digest);
-    Ok((state, verifier, challenge))
 }
 
 fn attach_pkce_params(
@@ -688,7 +661,7 @@ async fn oauth_authorize(
                         "MCP 插件未返回 pending_client 元数据",
                     )
                 })?;
-            let (state, code_verifier, challenge) = generate_pkce_material()?;
+            let (state, code_verifier, challenge) = crate::gateway::admin::generate_pkce_s256()?;
             let verification_uri =
                 attach_pkce_params(auth_url, &final_redirect, &state, &challenge)?;
             let mut callback_paths = extract_string_array(&val, "callback_paths");

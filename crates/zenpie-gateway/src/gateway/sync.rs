@@ -575,48 +575,27 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         });
     }
 
-    let mut gw_files = BTreeMap::new();
-    let mut local_updates = BTreeMap::new();
-    for path in &plan.remote_ahead {
-        if let Some(bytes) = remote_scoped.get(path) {
-            if path.starts_with("gateway/") {
-                gw_files.insert(path.clone(), String::from_utf8_lossy(bytes).into_owned());
-            } else if path.starts_with("local/") {
-                local_updates.insert(path.clone(), bytes.clone());
-            }
-        }
-    }
-
-    let mut applied_files = Vec::new();
-    let path_ctx = PathContext::current(&s.dirs, None);
-    let (local_applied, pending_sync_agents) = import_local_files(s, &local_updates, &path_ctx)?;
-    applied_files.extend(local_applied);
-
-    let mut pending_install_plugins = Vec::new();
-    let mut next_pending_agent_active = state.pending_agent_active.clone();
-    if !gw_files.is_empty() || !decrypted_secrets.is_empty() {
-        let had_desired = gw_files.contains_key("gateway/plugins-desired.json");
-        let imp = import_gateway_snapshot(
-            s,
-            &SyncGatewaySnapshot {
-                files: gw_files.clone(),
-                secrets: decrypted_secrets,
-            },
-        )
-        .await?;
-        applied_files.extend(imp.applied_files);
-        pending_install_plugins = imp.pending_install_plugins;
-        if had_desired {
-            next_pending_agent_active =
-                extract_pending_agent_active(&gw_files, &pending_install_plugins);
-        }
-    }
-    if remote_scoped.contains_key("secrets/secrets.enc.json")
-        && plan
-            .remote_ahead
-            .iter()
-            .any(|p| p == "secrets/secrets.enc.json")
-    {
+    let secrets_remote_ahead = plan
+        .remote_ahead
+        .iter()
+        .any(|p| p == "secrets/secrets.enc.json");
+    let imported = apply_remote_ahead_files(
+        s,
+        &plan.remote_ahead,
+        &remote_scoped,
+        if secrets_remote_ahead {
+            decrypted_secrets
+        } else {
+            BTreeMap::new()
+        },
+        &state.pending_agent_active,
+    )
+    .await?;
+    let mut applied_files = imported.applied_files;
+    let pending_sync_agents = imported.pending_sync_agents;
+    let pending_install_plugins = imported.pending_install_plugins;
+    let next_pending_agent_active = imported.next_pending_agent_active;
+    if remote_scoped.contains_key("secrets/secrets.enc.json") && secrets_remote_ahead {
         applied_files.push("secrets/secrets.enc.json".into());
     }
 
@@ -761,42 +740,30 @@ async fn sync_push_with_cfg(
         let mut auto_merged = Vec::new();
         if !plan.remote_ahead.is_empty() {
             let decrypted = verify_and_open_remote_secrets(&remote_full, cfg, key)?;
-            let mut gw_in = BTreeMap::new();
-            let mut local_in = BTreeMap::new();
-            for p in &plan.remote_ahead {
-                if let Some(b) = remote_scoped.get(p) {
-                    if p.starts_with("gateway/") {
-                        gw_in.insert(p.clone(), String::from_utf8_lossy(b).into_owned());
-                    } else if p.starts_with("local/") {
-                        local_in.insert(p.clone(), b.clone());
-                    }
-                }
+            let secrets_remote_ahead = plan
+                .remote_ahead
+                .iter()
+                .any(|p| p == "secrets/secrets.enc.json");
+            let imported = apply_remote_ahead_files(
+                s,
+                &plan.remote_ahead,
+                &remote_scoped,
+                if secrets_remote_ahead {
+                    decrypted
+                } else {
+                    BTreeMap::new()
+                },
+                &state.pending_agent_active,
+            )
+            .await?;
+            if !imported.pending_sync_agents.is_empty() {
+                let mut merged: BTreeSet<String> = state.pending_sync_agents.into_iter().collect();
+                merged.extend(imported.pending_sync_agents);
+                state.pending_sync_agents = merged.into_iter().collect();
             }
-            if !local_in.is_empty() {
-                let path_ctx = PathContext::current(&s.dirs, None);
-                let (_, pending_agents) = import_local_files(s, &local_in, &path_ctx)?;
-                if !pending_agents.is_empty() {
-                    let mut merged: BTreeSet<String> =
-                        state.pending_sync_agents.into_iter().collect();
-                    merged.extend(pending_agents);
-                    state.pending_sync_agents = merged.into_iter().collect();
-                }
-            }
-            if !gw_in.is_empty() || !decrypted.is_empty() {
-                let had_desired = gw_in.contains_key("gateway/plugins-desired.json");
-                let imp = import_gateway_snapshot(
-                    s,
-                    &SyncGatewaySnapshot {
-                        files: gw_in.clone(),
-                        secrets: decrypted,
-                    },
-                )
-                .await?;
-                state.pending_install_plugins = imp.pending_install_plugins;
-                if had_desired {
-                    state.pending_agent_active =
-                        extract_pending_agent_active(&gw_in, &state.pending_install_plugins);
-                }
+            if imported.imported_gateway {
+                state.pending_install_plugins = imported.pending_install_plugins;
+                state.pending_agent_active = imported.next_pending_agent_active;
             }
             auto_merged = plan.remote_ahead.clone();
         }
@@ -987,33 +954,116 @@ pub(crate) async fn sync_resolve(
     sync_status(s).await
 }
 
-/// 后台周期性检查与自动双向同步轮询（`auto_sync = true` 执行双向同步，否则只读检查）。
+struct AppliedRemoteAhead {
+    applied_files: Vec<String>,
+    pending_sync_agents: Vec<String>,
+    pending_install_plugins: Vec<String>,
+    next_pending_agent_active: Vec<String>,
+    imported_gateway: bool,
+}
+
+async fn apply_remote_ahead_files(
+    s: &Arc<Shared>,
+    remote_ahead: &[String],
+    remote_scoped: &BTreeMap<String, Vec<u8>>,
+    secrets_to_apply: BTreeMap<String, String>,
+    current_pending_agent_active: &[String],
+) -> Result<AppliedRemoteAhead, SyncError> {
+    let mut gw_files = BTreeMap::new();
+    let mut local_updates = BTreeMap::new();
+    for path in remote_ahead {
+        if let Some(bytes) = remote_scoped.get(path) {
+            if path.starts_with("gateway/") {
+                gw_files.insert(path.clone(), String::from_utf8_lossy(bytes).into_owned());
+            } else if path.starts_with("local/") {
+                local_updates.insert(path.clone(), bytes.clone());
+            }
+        }
+    }
+
+    let mut applied_files = Vec::new();
+    let pending_sync_agents = if local_updates.is_empty() {
+        Vec::new()
+    } else {
+        let path_ctx = PathContext::current(&s.dirs, None);
+        let (local_applied, pending) = import_local_files(s, &local_updates, &path_ctx)?;
+        applied_files.extend(local_applied);
+        pending
+    };
+
+    let mut pending_install_plugins = Vec::new();
+    let mut next_pending_agent_active = current_pending_agent_active.to_vec();
+    let mut imported_gateway = false;
+    if !gw_files.is_empty() || !secrets_to_apply.is_empty() {
+        let had_desired = gw_files.contains_key("gateway/plugins-desired.json");
+        let imp = import_gateway_snapshot(
+            s,
+            &SyncGatewaySnapshot {
+                files: gw_files.clone(),
+                secrets: secrets_to_apply,
+            },
+        )
+        .await?;
+        applied_files.extend(imp.applied_files);
+        pending_install_plugins = imp.pending_install_plugins;
+        imported_gateway = true;
+        if had_desired {
+            next_pending_agent_active =
+                extract_pending_agent_active(&gw_files, &pending_install_plugins);
+        }
+    }
+
+    Ok(AppliedRemoteAhead {
+        applied_files,
+        pending_sync_agents,
+        pending_install_plugins,
+        next_pending_agent_active,
+        imported_gateway,
+    })
+}
+
+/// 后台事件驱动同步调度：未启用同步时挂起等待专用 `sync_wake`（零磁盘轮询、零定时器唤醒、不受高频 SSE 流量干扰）；
+/// 启用后按 `auto_fetch_interval_mins` 精确休眠并响应配置更新即时重算间隔。
 pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
     let stop = super::shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
-    tick.tick().await;
-    let mut elapsed_mins: u32 = 0;
+
     loop {
-        tokio::select! {
-            () = &mut stop => break,
-            _ = tick.tick() => {
-                let Ok(cfg) = SyncConfig::load(&s.dirs.sync_config_path()) else {
-                    continue;
-                };
-                if !cfg.enabled || cfg.remote_url.trim().is_empty() || cfg.auto_fetch_interval_mins == 0 {
-                    elapsed_mins = 0;
-                    continue;
-                }
-                elapsed_mins = elapsed_mins.saturating_add(1);
-                if elapsed_mins >= cfg.auto_fetch_interval_mins {
-                    elapsed_mins = 0;
-                    if cfg.auto_sync {
-                        let _ = sync_auto_cycle(&s).await;
-                    } else {
-                        let _ = sync_fetch(&s).await;
-                    }
-                }
+        let notified = s.sync_wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let cfg = SyncConfig::load(&s.dirs.sync_config_path()).ok();
+        let active_interval = cfg.as_ref().and_then(|c| {
+            (c.enabled && !c.remote_url.trim().is_empty() && c.auto_fetch_interval_mins > 0)
+                .then(|| std::time::Duration::from_secs(u64::from(c.auto_fetch_interval_mins) * 60))
+        });
+
+        let Some(wait_dur) = active_interval else {
+            // 未开启同步：纯事件挂起，绝不定时读盘轮询
+            tokio::select! {
+                () = &mut stop => return,
+                () = &mut notified => continue,
+            }
+        };
+
+        let due = tokio::select! {
+            () = &mut stop => return,
+            () = tokio::time::sleep(wait_dur) => true,
+            () = &mut notified => false,
+        };
+        if !due {
+            continue;
+        }
+        if let Ok(latest) = SyncConfig::load(&s.dirs.sync_config_path())
+            && latest.enabled
+            && !latest.remote_url.trim().is_empty()
+            && latest.auto_fetch_interval_mins > 0
+        {
+            if latest.auto_sync {
+                let _ = sync_auto_cycle(&s).await;
+            } else {
+                let _ = sync_fetch(&s).await;
             }
         }
     }

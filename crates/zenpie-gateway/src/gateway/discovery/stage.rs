@@ -523,7 +523,10 @@ impl Shared {
             };
             let diff = self.preview(&id, None).await?;
             if diff.requires_individual_confirmation {
-                lock(&self.staged).remove(&id);
+                if let Some(staged) = lock(&self.staged).remove(&id) {
+                    let _ = std::fs::remove_dir_all(&staged.dir);
+                }
+                discovery::remove_staged_meta(&self.dirs.state, &id);
                 needs_review.push(
                     json!({"id": id, "added": diff.added, "kind_escalated": diff.kind_escalated}),
                 );

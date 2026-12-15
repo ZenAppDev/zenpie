@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn depth_is_reported_before_node_count_when_both_overflow() {
+    fn node_count_is_reported_before_depth_when_both_overflow() {
         // 先报节点数：它更接近插件作者的实际问题（一次塞太多东西）。
         let wide_and_deep = {
             let mut node = section(vec![link(); MAX_NODES]);

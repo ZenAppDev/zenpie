@@ -3,13 +3,13 @@
 use serde_json::{Value, json};
 use zenpie_api::{
     AddPeerRequest, AgentPoliciesDto, AgentRulesDto, ApplyUpdateResult, CacheMode,
-    ClearCacheResult, DiscoverResponse, InstallRemoteSkillRequest, ObserverFlushResult, PeerInfo,
-    PipelineConfig, PipelineStatus, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse,
-    PluginUpdateDiff, PluginUpdateStatus, ProtocolConfig, ProtocolStatus, RemoteSkillsResponse,
-    RollbackResult, RouterStatus, SourceInfo, SourcesList, StorageStats, SyncConfigDto,
-    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
-    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
-    SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest,
+    ClearCacheResult, ClearLogsResult, DiscoverResponse, InstallRemoteSkillRequest,
+    ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus, PluginCatalogResponse,
+    PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus, ProtocolConfig,
+    ProtocolStatus, RemoteSkillsResponse, RollbackResult, RouterStatus, SourceInfo, SourcesList,
+    StorageStats, SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
+    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
+    SyncResolveRequest, SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest,
     UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
 };
 
@@ -184,6 +184,11 @@ impl AdminClient {
     /// 清理可重建缓存（仅清空 `cache/`，09-persistence-and-caching.md 的「目录分工」一节）。
     pub async fn clear_cache(&self) -> Result<ClearCacheResult, ClientError> {
         self.post(paths::STORAGE_CLEAR_CACHE, &json!({})).await
+    }
+
+    /// 清空网关实时日志缓冲并清理 `logs/` 目录下的历史日志文件（活跃句柄文件原地截断）。
+    pub async fn clear_logs(&self) -> Result<ClearLogsResult, ClientError> {
+        self.post(paths::LOGS_CLEAR, &json!({})).await
     }
 
     /// 从索引暂存安装并返回 Stage 0 权限 Diff。

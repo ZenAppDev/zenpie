@@ -106,7 +106,6 @@ pub(super) fn split_csv(raw: &str) -> Vec<String> {
 }
 
 pub(super) use super::hub_drawer::open_external_url;
-pub(in crate::ui) use about_notes::summarize_release_notes_tooltip;
 
 impl ShellView {
     /// Dispatcher for 2nd-level Settings sub-pages (`Appearance` / `Network` / `General` / `Sync` / `About`).

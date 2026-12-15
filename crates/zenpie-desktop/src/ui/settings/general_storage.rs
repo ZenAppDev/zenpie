@@ -8,11 +8,14 @@ use cpui_icons::IconName;
 
 #[cfg(target_os = "windows")]
 use super::truncating_mono_chip;
+#[cfg(target_os = "windows")]
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
-use crate::ui::components::{dot, hairline_h, label, section_heading, status_pill, tonal_section};
+#[cfg(target_os = "windows")]
+use crate::ui::components::dot;
+use crate::ui::components::{hairline_h, label, section_heading, status_pill, tonal_section};
 
 impl ShellView {
     /// 启动与托盘行为卡片（开机自启 + 关闭主窗口时最小化到托盘）。

@@ -7,7 +7,6 @@ mod pool_modal;
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
-use std::time::Duration;
 
 use cpui::Ui;
 use serde_json::Value;
@@ -28,7 +27,8 @@ pub(in crate::ui) use pool_modal::PoolKeyModalState;
 
 /// Lightweight non-blocking handle for an in-flight `Command::Hub` round-trip.
 ///
-/// Schedules a short `60ms` repaint strictly while in-flight (`0.0%` idle CPU once resolved).
+/// The background session worker wakes CPUI's `Waker` directly when the reply arrives
+/// (`0.0%` polling overhead).
 pub(in crate::ui) struct PendingHubCall {
     rx: UnboundedReceiver<(bool, Result<Response, String>)>,
 }
@@ -57,16 +57,13 @@ impl PendingHubCall {
         Self { rx }
     }
 
-    /// Poll for completion; requests a repaint while still waiting so results display promptly.
-    pub(in crate::ui) fn poll(&mut self, ui: &mut Ui<'_>) -> Option<Result<Response, String>> {
+    /// Poll for completion (UI is woken passively via `SessionWakeSlot` on completion).
+    pub(in crate::ui) fn poll(&mut self, _ui: &mut Ui<'_>) -> Option<Result<Response, String>> {
         loop {
             match self.rx.try_recv() {
                 Ok((true, res)) => return Some(res),
                 Ok((false, _)) => continue,
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
-                    ui.request_repaint_after(Duration::from_millis(60));
-                    return None;
-                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return None,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
                     return Some(Err("本地服务连接已断开".into()));
                 }

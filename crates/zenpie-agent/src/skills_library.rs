@@ -66,10 +66,7 @@ fn err(e: impl std::fmt::Display) -> HostError {
     HostError::Skill(e.to_string())
 }
 
-/// Normalize and strictly validate a POSIX relative skill path under `<data>/skills/`
-/// (e.g. `"my-skill"` or `"local/my-skill"`). Rejects absolute paths, Windows drive prefixes,
-/// backslashes, traversal (`..` / `.`), and non-portable segments.
-pub fn normalize_skill_rel_path(raw: &str) -> Result<String, HostError> {
+fn normalize_rel_path(raw: &str, max_depth: usize, label: &str) -> Result<String, HostError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('/')
@@ -77,44 +74,31 @@ pub fn normalize_skill_rel_path(raw: &str) -> Result<String, HostError> {
         || trimmed.contains('\\')
         || trimmed.contains(':')
     {
-        return Err(err(format!(
-            "技能路径 `{raw}` 必须是相对于 skills 根目录的 POSIX 相对路径"
-        )));
+        return Err(err(format!("{label} `{raw}` 不合法")));
     }
     let parts: Vec<&str> = trimmed.split('/').collect();
-    if parts.is_empty() || parts.len() > 8 {
-        return Err(err(format!("技能路径 `{raw}` 层级不合法")));
+    if parts.is_empty() || parts.len() > max_depth {
+        return Err(err(format!("{label} `{raw}` 层级不合法")));
     }
     for part in &parts {
         if !portable_part(part) {
-            return Err(err(format!("技能路径 `{raw}` 包含非法段 `{part}`")));
+            return Err(err(format!("{label} `{raw}` 包含非法段 `{part}`")));
         }
     }
     Ok(parts.join("/"))
 }
 
+/// Normalize and strictly validate a POSIX relative skill path under `<data>/skills/`
+/// (e.g. `"my-skill"` or `"local/my-skill"`). Rejects absolute paths, Windows drive prefixes,
+/// backslashes, traversal (`..` / `.`), and non-portable segments.
+pub fn normalize_skill_rel_path(raw: &str) -> Result<String, HostError> {
+    normalize_rel_path(raw, 8, "技能路径")
+}
+
 /// Normalize and strictly validate a POSIX relative file path inside a skill directory
 /// (e.g. `"SKILL.md"` or `"scripts/run.sh"`).
 pub(crate) fn normalize_inner_rel_path(raw: &str) -> Result<String, HostError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('/')
-        || trimmed.starts_with('\\')
-        || trimmed.contains('\\')
-        || trimmed.contains(':')
-    {
-        return Err(err(format!("技能内部文件路径 `{raw}` 不合法")));
-    }
-    let parts: Vec<&str> = trimmed.split('/').collect();
-    if parts.is_empty() || parts.len() > 16 {
-        return Err(err(format!("技能内部文件路径 `{raw}` 层级不合法")));
-    }
-    for part in &parts {
-        if !portable_part(part) {
-            return Err(err(format!("技能内部文件路径 `{raw}` 包含非法段 `{part}`")));
-        }
-    }
-    Ok(parts.join("/"))
+    normalize_rel_path(raw, 16, "技能内部文件路径")
 }
 
 #[cfg(test)]
@@ -444,7 +428,10 @@ impl LocalSettings {
         agents.sort_unstable();
         agents.dedup();
         let id = &review.metadata.name;
-        let rel_path = normalize_skill_rel_path(id)?;
+        if !portable_part(id) {
+            return Err(err(format!("技能标识 `{id}` 不合法")));
+        }
+        let rel_path = id.clone();
         let root = self.skills_root();
         fs::create_dir_all(&root).map_err(err)?;
         ensure_directory(&root)?;

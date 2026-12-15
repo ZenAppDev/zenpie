@@ -2,7 +2,6 @@
 //! consent UI, and reusable OAuth status/form helpers for the MCP workbench.
 
 use std::sync::mpsc::TryRecvError;
-use std::time::Duration;
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -106,7 +105,7 @@ impl McpOAuthSheetState {
         }
     }
 
-    fn start_authorize(&mut self, tx: &UnboundedSender<Command>) {
+    fn start_authorize(&mut self, waker: cpui::Waker, tx: &UnboundedSender<Command>) {
         self.pending_host_grant = None;
         self.error_kind = None;
         self.error_msg = None;
@@ -125,7 +124,7 @@ impl McpOAuthSheetState {
             oauth.and_then(|o| o.callback_port).unwrap_or(0)
         };
         let target = LocalCallbackTarget::for_loopback(static_client, port, "/callback");
-        let listener = match LocalCallbackListener::start(&target) {
+        let listener = match LocalCallbackListener::start_with_waker(&target, Some(waker)) {
             Ok(l) => l,
             Err(err) => {
                 self.error_kind = Some("port_bind_failed".into());
@@ -351,7 +350,7 @@ impl McpOAuthSheetState {
             }
         }
 
-        // Poll loopback listener while awaiting browser redirect (0% idle CPU when closed/settled)
+        // Event-driven loopback callback listener (wakes CPUI via `Waker`, zero polling)
         if self.auth_id.is_some()
             && self.pending_call.is_none()
             && self.pending_host_grant.is_none()
@@ -362,9 +361,7 @@ impl McpOAuthSheetState {
                     self.callback_listener = None;
                     self.submit_finish(tx, cb_url);
                 }
-                Err(TryRecvError::Empty) => {
-                    ui.request_repaint_after(Duration::from_millis(120));
-                }
+                Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.callback_listener = None;
                     self.status_text =
@@ -383,7 +380,7 @@ impl McpOAuthSheetState {
     ) -> McpOAuthSheetOutcome {
         if self.pending_start {
             self.pending_start = false;
-            self.start_authorize(tx);
+            self.start_authorize(ui.waker(), tx);
         }
         if let Some(done) = self.poll_async(ui, tx) {
             return done;
@@ -614,9 +611,9 @@ impl McpOAuthSheetState {
             self.approve_host_grant(tx);
         } else if retry_ephemeral {
             self.use_ephemeral_port_fallback = true;
-            self.start_authorize(tx);
+            self.start_authorize(ui.waker(), tx);
         } else if retry_now {
-            self.start_authorize(tx);
+            self.start_authorize(ui.waker(), tx);
         } else if submit_manual {
             let cb = self.manual_callback.clone();
             self.submit_finish(tx, cb);

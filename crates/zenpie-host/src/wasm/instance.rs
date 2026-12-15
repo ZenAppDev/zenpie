@@ -15,7 +15,9 @@ use tokio::time::Instant;
 use wasmi::{
     Engine, Func, Linker, Memory, Module, ResumableCall, Store, StoreLimitsBuilder, TypedFunc, Val,
 };
-use zenpie_abi::core::{EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY, STATUS_NONE, unpack_ptr_len};
+use zenpie_abi::core::{
+    EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY, MAX_MESSAGE_BYTES, STATUS_NONE, unpack_ptr_len,
+};
 
 use super::body::BodyTable;
 use super::imports::{AbiViolation, HostState, Op, PluginEnv, Suspend, encode_headers, lock};
@@ -163,7 +165,19 @@ impl Instance {
 
     fn take_return(&mut self, packed: i64) -> Result<Vec<u8>, CallError> {
         let (ptr, len) = unpack_ptr_len(packed);
-        let mut buf = vec![0u8; len as usize];
+        let len_usize = len as usize;
+        if len_usize > MAX_MESSAGE_BYTES {
+            return Err(Self::trap(format!(
+                "返回值 {len_usize} 字节超过上限 {MAX_MESSAGE_BYTES}"
+            )));
+        }
+        let end = (ptr as usize)
+            .checked_add(len_usize)
+            .ok_or_else(|| Self::trap("返回值指针长度溢出"))?;
+        if end > self.memory.data_size(&self.store) {
+            return Err(Self::trap("返回值越界：超出线性内存范围"));
+        }
+        let mut buf = vec![0u8; len_usize];
         self.memory
             .read(&self.store, ptr as usize, &mut buf)
             .map_err(|e| Self::trap(format!("返回值越界：{e}")))?;
@@ -481,7 +495,6 @@ mod tests {
         let env = Arc::new(PluginEnv {
             plugin_id: "test-cancel".into(),
             caps: Capabilities::default(),
-            is_provider: false,
             is_mcp: false,
             services: HostServices::default(),
         });

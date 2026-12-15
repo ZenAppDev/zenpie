@@ -52,10 +52,7 @@ fn strip_prefix_dir<'a>(path: &'a str, prefix: &str, ignore_case: bool) -> Optio
     if prefix.is_empty() {
         return None;
     }
-    if path.len() < prefix.len() {
-        return None;
-    }
-    let head = &path[..prefix.len()];
+    let head = path.get(..prefix.len())?;
     let matched = if ignore_case {
         head.eq_ignore_ascii_case(prefix)
     } else {
@@ -64,7 +61,7 @@ fn strip_prefix_dir<'a>(path: &'a str, prefix: &str, ignore_case: bool) -> Optio
     if !matched {
         return None;
     }
-    let rest = &path[prefix.len()..];
+    let rest = path.get(prefix.len()..)?;
     if rest.is_empty() {
         Some("")
     } else {
@@ -418,5 +415,12 @@ mod tests {
         assert_eq!(a, b);
         assert!(a.ends_with(b"\n"));
         assert!(!a.contains(&b'\r'));
+
+        // Multi-byte UTF-8 paths whose char boundaries do not align with prefix byte len must not panic.
+        assert_eq!(strip_prefix_dir("/Users/张三/app", "/Users/ab", true), None);
+        assert_eq!(
+            strip_prefix_dir("/Users/张三/app", "/Users/张三", false),
+            Some("app")
+        );
     }
 }

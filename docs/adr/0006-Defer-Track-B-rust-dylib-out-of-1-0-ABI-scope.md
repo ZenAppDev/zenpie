@@ -18,7 +18,7 @@ M3 要求把 `api` / `abi` / `decl` 定版 `1.0`。但 [03-plugin-abi.md](../arc
 
 1. **`1.0` 冻结范围**：覆盖 `zenpie-abi`（`zenpie:plugin@1.0.0`）、`zenpie-decl`、`zenpie-api` 与 `zenpie-plugin`（Track A，含 `testing` 合规测试特性）。`zenpie-abi` 保持 `#![forbid(unsafe_code)]`，不固化 `abi_stable` / `async-ffi`。
 2. **Track B 降为 1.0 之后的增量扩展**：`plugin.toml` 里保留 `kind = "rust-dylib"`，无头宿主在加载前直接拒绝这类插件。将来需要时用独立 crate（如 `zenpie-abi-sabi`）接入。
-3. **`1.0` 的双宿主一致性指的是 `FakeHost == zenpie-host` 同构回归**：`E2E-LOADER-008` 移到 [05-e2e-testing.md](../architecture/05-e2e-testing.md) 的待解锁清单，等 Track B 落地后再做。
+3. **`1.0` 的双宿主一致性指的是 `FakeHost == zenpie-host` 同构回归**：`rust-dylib` 动态库加载测试留在 [05-e2e-testing.md](../architecture/05-e2e-testing.md) 的待补清单，等 Track B 落地后再做。
 
 ## 否决的方案
 
@@ -28,8 +28,6 @@ M3 要求把 `api` / `abi` / `decl` 定版 `1.0`。但 [03-plugin-abi.md](../arc
 ## 重查条件
 
 当首个真实插件撞上 `wasmi` 加 `BodyHandle` 直接转发的吞吐天花板，或出现无法经宿主导入满足的原生系统调用需求时，重新评估并启用独立的 1.0 之后 Track B 扩展包。
-
-2026-12-10：`middleware-redact` 要运行本机识别模型，真的触发了这条重查条件。这个需求能经宿主导入满足，所以结论不变，Track B 继续推迟，做法见 [ADR-0017](0017-Redact-then-restore-with-host-local-detection.md)。
 
 ## 附录
 

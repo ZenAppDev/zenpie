@@ -97,25 +97,6 @@ pub struct NodeTrace {
     pub trace: RequestTrace,
 }
 
-/// 由已连接节点上报、但尚未纳入桌面端控制面直管的对等节点提示。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscoveredPeerHint {
-    /// 发现来源节点 ID。
-    pub via_node_id: String,
-    /// 对等节点别名。
-    pub peer_id: String,
-    /// 展示名。
-    pub name: String,
-    /// 安全域。
-    pub zone: NetworkZone,
-    /// 环境标签。
-    pub env: Option<String>,
-    /// 推理面 URL。
-    pub inference_url: String,
-    /// 对端可选管理面 URL 提示。
-    pub admin_url: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 struct ManagedEntry {
     config: InstanceConfig,
@@ -277,47 +258,6 @@ impl InstanceManager {
                 t.trace.started_at_ms,
             )
         });
-        out
-    }
-
-    /// 汇总已连接节点关联的、但尚未登记进桌面端直管列表的对等节点（遵守「默认不越界」：仅提示，不自动连接）。
-    pub fn discovered_unmanaged_peers(&self) -> Vec<DiscoveredPeerHint> {
-        let known_instances: std::collections::BTreeSet<&str> = self
-            .nodes
-            .values()
-            .filter_map(|e| e.snapshot.status.as_ref().map(|s| s.instance_id.as_str()))
-            .filter(|id| !id.is_empty())
-            .collect();
-        let known_urls: std::collections::BTreeSet<&str> = self
-            .nodes
-            .values()
-            .map(|e| e.config.inference_url.trim_end_matches('/'))
-            .collect();
-
-        let mut out = Vec::new();
-        let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-        for (node_id, entry) in &self.nodes {
-            for peer in &entry.snapshot.peers {
-                let norm_url = peer.inference_url.trim_end_matches('/');
-                let already_known = known_urls.contains(norm_url)
-                    || peer
-                        .instance_id
-                        .as_deref()
-                        .is_some_and(|iid| known_instances.contains(iid));
-                if already_known || !seen.insert(norm_url) {
-                    continue;
-                }
-                out.push(DiscoveredPeerHint {
-                    via_node_id: node_id.clone(),
-                    peer_id: peer.id.clone(),
-                    name: peer.name.clone(),
-                    zone: peer.zone,
-                    env: peer.env.clone(),
-                    inference_url: peer.inference_url.clone(),
-                    admin_url: peer.admin_url.clone(),
-                });
-            }
-        }
         out
     }
 }

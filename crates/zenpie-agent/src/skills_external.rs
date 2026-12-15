@@ -741,18 +741,6 @@ pub fn scan_external_skills_with_roots(
 use self::adopt::is_direct_child_of_any_root;
 pub(crate) use self::adopt::{ExternalSkillDirs, adopt_external_skill_with, sanitize_adopted_from};
 
-/// 安全清理位于全局外部技能根目录下的悬空符号链接或失效目录联接点。
-///
-/// 严禁删除任何真实目录、有效链接或外部技能根目录以外的路径。
-pub fn remove_broken_external_link_under(
-    home_dir: &Path,
-    _config_dir: Option<&Path>,
-    data_dir: &Path,
-    path: &Path,
-) -> Result<(), HostError> {
-    remove_broken_external_link_under_roots(home_dir, data_dir, &[], path)
-}
-
 /// 安全清理位于全局目录或动态注入 Agent 技能根目录下的悬空符号链接或失效目录联接点。
 ///
 /// 严禁删除任何真实目录、有效链接或外部技能根目录以外的路径。

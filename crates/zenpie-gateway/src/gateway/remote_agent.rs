@@ -118,7 +118,14 @@ pub(crate) fn is_valid_rel_file(rel: &str) -> bool {
 }
 
 fn is_valid_skills_rel_dir(rel: &str) -> bool {
-    is_valid_rel_file(rel)
+    if !is_valid_rel_file(rel) {
+        return false;
+    }
+    let mut parts = rel.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some("local" | "remote"), Some(_), None)
+    )
 }
 
 async fn get_agent_rules(State(s): State<Arc<Shared>>) -> AdminResult<AgentRulesDto> {

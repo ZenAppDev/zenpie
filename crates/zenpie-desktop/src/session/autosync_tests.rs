@@ -417,7 +417,7 @@ fn models_fresh_throttle_and_periodic_ota_check_gates_work() {
 
     assert_eq!(MODEL_FRESH_THROTTLE, Duration::from_secs(30));
     assert_eq!(PERIODIC_OTA_CHECK_INTERVAL, Duration::from_secs(3600));
-    assert_eq!(PERIODIC_PLUGIN_SYNC_INTERVAL, Duration::from_secs(1800));
+    assert_eq!(PERIODIC_PLUGIN_SYNC_INTERVAL, Duration::from_secs(900));
 
     let t0 = Instant::now();
     assert!(should_ensure_models_fresh(None, t0, MODEL_FRESH_THROTTLE));

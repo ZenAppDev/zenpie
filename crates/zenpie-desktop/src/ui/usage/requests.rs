@@ -56,15 +56,7 @@ pub(super) fn trace_has_tool_call(t: &TraceRow) -> bool {
         || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"))
 }
 
-fn strip_mcp_tool_prefix(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("tool:")
-        && let Some((_, tool)) = rest.split_once("::")
-    {
-        return tool.trim();
-    }
-    trimmed
-}
+use crate::ui::state::usage_state::strip_mcp_tool_prefix;
 
 /// Filter out persisted or cached MCP handshake/control/discovery noise rows (delegating to
 /// `ui::state::usage_state` so requests list, live flow, and tray agree on target & provider).
@@ -263,6 +255,34 @@ pub(crate) fn format_trace_protocol(t: &TraceRow) -> Option<String> {
     }
 }
 
+/// Resolve `(context_window, supports_reasoning)` metadata for a selected trace from `detailed_models`.
+pub(in crate::ui) fn trace_model_window_and_reasoning(
+    selected_trace: Option<&TraceRow>,
+    detailed_models: &[zenpie_api::InferenceModelItem],
+) -> (Option<u64>, Option<bool>) {
+    let selected_model_meta = selected_trace.and_then(|tr| {
+        let find_meta = |cand: &str| {
+            let c = cand.trim();
+            if c.is_empty() {
+                return None;
+            }
+            detailed_models.iter().find(|m| {
+                m.id == c || m.id.ends_with(&format!("/{c}")) || c.ends_with(&format!("/{}", m.id))
+            })
+        };
+        tr.actual_model
+            .as_deref()
+            .and_then(find_meta)
+            .or_else(|| find_meta(&tr.target))
+    });
+    let context_window = selected_model_meta
+        .and_then(|m| m.limit.as_ref())
+        .and_then(|l| l.context);
+    let supports_reasoning = selected_model_meta
+        .map(|m| !m.reasoning_efforts.is_empty() || m.default_reasoning_effort.is_some());
+    (context_window, supports_reasoning)
+}
+
 impl ShellView {
     /// Render `PageId::Requests` (`请求记录`) with trace list and detail drawer.
     pub(super) fn live_requests_page(&mut self, ui: &mut Ui<'_>) {
@@ -321,28 +341,8 @@ impl ShellView {
                 .iter()
                 .find(|t| t.request_id == id && !is_mcp_noise_trace(t))
         });
-        let selected_model_meta = selected_trace.and_then(|tr| {
-            let find_meta = |cand: &str| {
-                let c = cand.trim();
-                if c.is_empty() {
-                    return None;
-                }
-                live.detailed_models.iter().find(|m| {
-                    m.id == c
-                        || m.id.ends_with(&format!("/{c}"))
-                        || c.ends_with(&format!("/{}", m.id))
-                })
-            };
-            tr.actual_model
-                .as_deref()
-                .and_then(find_meta)
-                .or_else(|| find_meta(&tr.target))
-        });
-        let selected_context_window = selected_model_meta
-            .and_then(|m| m.limit.as_ref())
-            .and_then(|l| l.context);
-        let selected_supports_reasoning = selected_model_meta
-            .map(|m| !m.reasoning_efforts.is_empty() || m.default_reasoning_effort.is_some());
+        let (selected_context_window, selected_supports_reasoning) =
+            trace_model_window_and_reasoning(selected_trace, &live.detailed_models);
         let usage_unavailable = live.usage.is_plugin_unavailable();
         let visible_inflight: Vec<&zenpie_api::InFlightRequest> = live
             .usage

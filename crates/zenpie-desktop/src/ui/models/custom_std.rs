@@ -1,8 +1,6 @@
 //! Custom endpoint editor (`480px` modal dialog, dynamic `plugin_id`, plugin-supplied
 //! quick templates via `list_presets`, and 2-step delete confirmation).
 
-use std::time::Duration;
-
 use cpui::{Color, Ui};
 use cpui_icons::IconName;
 use serde_json::{Value, json};
@@ -425,6 +423,11 @@ impl ProviderStdOverlayState {
                         }
                     }
                 }
+                Ok(Err(e)) => {
+                    self.pending_proto_load = None;
+                    self.pending_proto_patch = None;
+                    self.error = Some(format!("读取协议设置失败：{e}"));
+                }
                 Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
                     self.pending_proto_load = None;
                     self.pending_proto_patch = None;
@@ -432,23 +435,23 @@ impl ProviderStdOverlayState {
                         return outcome;
                     }
                 }
-                Err(oneshot::error::TryRecvError::Empty) => {
-                    ui.request_repaint_after(Duration::from_millis(60));
-                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
             }
         }
 
         if let Some(rx) = self.pending_proto_save.as_mut() {
             match rx.try_recv() {
+                Ok(Err(e)) => {
+                    self.pending_proto_save = None;
+                    self.error = Some(format!("保存协议设置失败：{e}"));
+                }
                 Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
                     self.pending_proto_save = None;
                     if self.finish_after_instance_saved(ui, tx, &mut outcome) {
                         return outcome;
                     }
                 }
-                Err(oneshot::error::TryRecvError::Empty) => {
-                    ui.request_repaint_after(Duration::from_millis(60));
-                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
             }
         }
 

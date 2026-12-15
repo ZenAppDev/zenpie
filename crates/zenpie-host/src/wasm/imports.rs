@@ -60,7 +60,6 @@ fn violation(msg: impl Into<String>) -> Error {
 pub(crate) struct PluginEnv {
     pub(crate) plugin_id: String,
     pub(crate) caps: Capabilities,
-    pub(crate) is_provider: bool,
     pub(crate) is_mcp: bool,
     pub(crate) services: HostServices,
 }
@@ -361,13 +360,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                 .as_ref()
                 .map(|g| g.granted_hosts(&env.plugin_id))
                 .unwrap_or_default();
-            let checked = if env.is_provider {
-                env.services
-                    .http_policy
-                    .check_provider(&url, &env.caps, &granted)
-            } else {
-                env.services.http_policy.check(&url, &env.caps, &granted)
-            };
+            let checked = env.services.http_policy.check(&url, &env.caps, &granted);
             let denied = match (&env.services.http, checked) {
                 _ if reserved.is_some() => reserved,
                 (_, Err(e)) => Some(e),
@@ -648,7 +641,8 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             let max = args
                 .get("max-bytes")
                 .and_then(Value::as_u64)
-                .unwrap_or(64 * 1024) as u32;
+                .unwrap_or(64 * 1024)
+                .min(MAX_MESSAGE_BYTES as u64) as u32;
             let env = Arc::clone(&c.data().env);
             let envelope = probe(&env, |pr| {
                 pr.read_text_file(&env.caps, &path, max)

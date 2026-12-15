@@ -125,9 +125,12 @@ pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<Stri
 
 // ------------------------------------------------------------------ 暂存、Diff、应用与回滚
 
-/// 下载地址白名单（ADR-0013 来源绑定）：必须是 `<repository>/releases/download/<tag>/<file>.zenpie-plugin`，
-/// 且不含 `? # \ %`、空段、`.` 或 `..`。
-pub fn validate_download_url(repository: &str, tag: &str, url: &str) -> Result<(), DiscoveryError> {
+fn validate_release_asset_url(
+    repository: &str,
+    tag: &str,
+    url: &str,
+    required_suffix: &str,
+) -> Result<(), DiscoveryError> {
     let bad = |why: &str| DiscoveryError::UntrustedUrl(format!("{url}：{why}"));
     if url.contains(['?', '#', '\\', '%']) {
         return Err(bad("包含 ? # \\ % 等字符"));
@@ -143,7 +146,7 @@ pub fn validate_download_url(repository: &str, tag: &str, url: &str) -> Result<(
         || file.contains('/')
         || file == "."
         || file == ".."
-        || !file.ends_with(".zenpie-plugin")
+        || !file.ends_with(required_suffix)
     {
         return Err(bad("文件名不合法"));
     }
@@ -155,6 +158,34 @@ pub fn validate_download_url(repository: &str, tag: &str, url: &str) -> Result<(
         return Err(bad("路径段不合法"));
     }
     Ok(())
+}
+
+/// 下载地址白名单（ADR-0013 来源绑定）：必须是 `<repository>/releases/download/<tag>/<file>.zenpie-plugin`，
+/// 且不含 `? # \ %`、空段、`.` 或 `..`。
+pub fn validate_download_url(repository: &str, tag: &str, url: &str) -> Result<(), DiscoveryError> {
+    validate_release_asset_url(repository, tag, url, ".zenpie-plugin")
+}
+
+fn validate_sidecar_url(
+    repository: &str,
+    tag: &str,
+    url: &str,
+    release_api_url: Option<&str>,
+) -> Result<(), DiscoveryError> {
+    if validate_release_asset_url(repository, tag, url, ".zenpie-plugin.sha256").is_ok() {
+        return Ok(());
+    }
+    // 仅当调用方显式覆写 `release_api_url`（如本地环回测试桩）时，允许同源 `.sha256` 侧车地址。
+    if let Some(api_url) = release_api_url
+        && !url.contains(['?', '#', '\\', '%'])
+        && url.ends_with(".sha256")
+        && let (Ok(api), Ok(sidecar)) = (reqwest::Url::parse(api_url), reqwest::Url::parse(url))
+        && api.origin() == sidecar.origin()
+        && !sidecar.path().split('/').any(|s| s == "." || s == "..")
+    {
+        return Ok(());
+    }
+    validate_release_asset_url(repository, tag, url, ".zenpie-plugin.sha256")
 }
 
 /// 版本与权限 Diff（原生确认对话框展示的内容）。
@@ -199,8 +230,18 @@ pub struct Staged {
     pub state: InstallState,
 }
 
+const MAX_SHA256_SIDECAR_BYTES: u64 = 64 * 1024;
+
 /// 下载归档（流式计数，超过上限即中止）。
 pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, DiscoveryError> {
+    download_with_limit(client, url, MAX_ARCHIVE_BYTES).await
+}
+
+async fn download_with_limit(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, DiscoveryError> {
     let mut resp = client
         .get(url)
         .send()
@@ -219,10 +260,9 @@ pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, Di
             .map_err(|_| DiscoveryError::Http("下载 30 秒无进展".into()))?
             .map_err(|e| DiscoveryError::Http(e.to_string()))?;
         let Some(chunk) = chunk else { break };
-        if out.len() as u64 + chunk.len() as u64 > MAX_ARCHIVE_BYTES {
+        if out.len() as u64 + chunk.len() as u64 > max_bytes {
             return Err(DiscoveryError::Package(PackageError::TooLarge(format!(
-                "归档超过 {} MiB",
-                MAX_ARCHIVE_BYTES >> 20
+                "下载响应超过上限 {max_bytes} 字节"
             ))));
         }
         out.extend_from_slice(&chunk);
@@ -294,18 +334,26 @@ pub fn stage_archive(
     let unpacked = package::unpack(archive, &dir, policy)?;
     let m = unpacked.manifest;
     if m.id != entry.id || m.version != entry.version {
+        let _ = std::fs::remove_dir_all(&dir);
         return Err(DiscoveryError::Mismatch(format!(
             "包内为 {} {}，索引为 {} {}",
             m.id, m.version, entry.id, entry.version
         )));
     }
     if !repositories_match(&m.repository, &source.repository) {
+        let _ = std::fs::remove_dir_all(&dir);
         return Err(DiscoveryError::Mismatch(format!(
             "包内 repository {} 与来源 {} 不一致",
             m.repository, source.repository
         )));
     }
-    let combined = digest_dir(&dir, &m).map_err(|e| DiscoveryError::Io(e.to_string()))?;
+    let combined = match digest_dir(&dir, &m) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(DiscoveryError::Io(e.to_string()));
+        }
+    };
     let diff = build_update_diff(
         &m,
         source.repository.clone(),
@@ -449,8 +497,19 @@ pub async fn resolve_standalone_release(
         .find(|a| a.name == sha_name)
         .ok_or_else(|| DiscoveryError::Index(format!("Release 缺少 {sha_name} 校验文件")))?;
     validate_download_url(repo, &rel.tag_name, &pkg.browser_download_url)?;
+    validate_sidecar_url(
+        repo,
+        &rel.tag_name,
+        &sha_asset.browser_download_url,
+        release_api_url,
+    )?;
 
-    let sha_bytes = download(client, &sha_asset.browser_download_url).await?;
+    let sha_bytes = download_with_limit(
+        client,
+        &sha_asset.browser_download_url,
+        MAX_SHA256_SIDECAR_BYTES,
+    )
+    .await?;
     let sha_text = String::from_utf8_lossy(&sha_bytes);
     let expected = sha_text
         .split_whitespace()
@@ -634,21 +693,40 @@ pub fn apply(
         }
         let snap = root.join(&old_version);
         move_runtime_files(old_dir, &snap)?;
-        if let Some(prev) = &previous {
-            zenpie_x::atomic_write(
-                &root.join("state.json"),
-                &serde_json::to_vec(prev).map_err(io)?,
-            )
-            .map_err(io)?;
-        }
         snapshot = Some(snap);
+        if let Some(prev) = &previous {
+            let write_res = serde_json::to_vec(prev).map_err(io).and_then(|bytes| {
+                zenpie_x::atomic_write(&root.join("state.json"), &bytes).map_err(io)
+            });
+            if let Err(e) = write_res {
+                if let Some(s) = &snapshot {
+                    let _ = move_runtime_files(s, old_dir);
+                }
+                return Err(e);
+            }
+        }
     }
-    std::fs::create_dir_all(&target).map_err(io)?;
+    let restore_on_error = |migrated_data: bool| {
+        if migrated_data && let Some(legacy_dir) = &legacy_non_canonical {
+            let _ = std::fs::rename(target.join("data"), legacy_dir.join("data"));
+        }
+        if let Some(snap) = &snapshot {
+            let restore_dir = legacy_non_canonical.as_deref().unwrap_or(&target);
+            let _ = move_runtime_files(snap, restore_dir);
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&target).map_err(io) {
+        restore_on_error(false);
+        return Err(e);
+    }
     if let Some(legacy_dir) = &legacy_non_canonical {
         let legacy_data = legacy_dir.join("data");
         let target_data = target.join("data");
         if legacy_data.exists() && !target_data.exists() {
-            std::fs::rename(&legacy_data, &target_data).map_err(io)?;
+            if let Err(e) = std::fs::rename(&legacy_data, &target_data).map_err(io) {
+                restore_on_error(false);
+                return Err(e);
+            }
             migrated_data_from_legacy = true;
         }
     }
@@ -664,13 +742,7 @@ pub fn apply(
                 };
             }
         }
-        if migrated_data_from_legacy && let Some(legacy_dir) = &legacy_non_canonical {
-            let _ = std::fs::rename(target.join("data"), legacy_dir.join("data"));
-        }
-        if let Some(snap) = &snapshot {
-            let restore_dir = legacy_non_canonical.as_deref().unwrap_or(&target);
-            let _ = move_runtime_files(snap, restore_dir);
-        }
+        restore_on_error(migrated_data_from_legacy);
         return Err(e);
     }
     if let Some(legacy_dir) = &legacy_non_canonical {

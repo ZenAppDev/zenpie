@@ -18,22 +18,9 @@ use crate::ui::components::{
 };
 use crate::ui::state::{LiveMatrix, pipeline_status_to_config};
 
-fn resolve_plugin_display_name<'a>(live: &'a LiveMatrix, plugin_id: &'a str) -> &'a str {
-    live.local_plugins
-        .as_ref()
-        .and_then(|lp| lp.installed.iter().find(|p| p.id == plugin_id))
-        .map(|p| p.name.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(plugin_id)
-}
-
-fn has_non_empty_host_array(val: Option<&Value>) -> bool {
-    val.and_then(Value::as_array).is_some_and(|arr| {
-        arr.iter()
-            .filter_map(Value::as_str)
-            .any(|s| !s.trim().is_empty())
-    })
-}
+use crate::ui::usage::{
+    observer_has_network_destination, resolve_observer_display_name as resolve_plugin_display_name,
+};
 
 fn observer_is_remote_destination(live: &LiveMatrix, plugin_id: &str) -> bool {
     let has_allow_hosts_field = live
@@ -45,22 +32,12 @@ fn observer_is_remote_destination(live: &LiveMatrix, plugin_id: &str) -> bool {
                 .iter()
                 .any(|f| matches!(f.kind, FieldKind::AllowHosts))
         });
-    if has_allow_hosts_field {
-        return true;
-    }
-    live.local_plugins
+    let caps = live
+        .local_plugins
         .as_ref()
         .and_then(|lp| lp.installed.iter().find(|r| r.id == plugin_id))
-        .is_some_and(|row| {
-            let caps = &row.capabilities;
-            has_non_empty_host_array(caps.get("declared_hosts"))
-                || has_non_empty_host_array(caps.get("granted_hosts"))
-                || has_non_empty_host_array(caps.get("http_allow_hosts"))
-                || has_non_empty_host_array(caps.get("allow_hosts"))
-                || has_non_empty_host_array(caps.get("http").and_then(|h| h.get("allow_hosts")))
-                || caps.get("allow_private_network").and_then(Value::as_bool) == Some(true)
-                || caps.get("allow_local_http").and_then(Value::as_bool) == Some(true)
-        })
+        .map_or(&Value::Null, |row| &row.capabilities);
+    observer_has_network_destination(caps, has_allow_hosts_field)
 }
 
 impl ShellView {

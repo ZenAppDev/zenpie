@@ -8,9 +8,8 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use zenpie_api::Status;
 
-use super::{Shared, admin, lock};
+use super::{Shared, admin};
 
 fn ok(v: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({ "ok": v })).unwrap_or_default()
@@ -35,24 +34,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
     let result: Result<Value, String> = async {
         match cmd {
             "status" => {
-                let cfg = s.config();
-                let mut val = serde_json::to_value(Status {
-                    version: env!("CARGO_PKG_VERSION").to_string(),
-                    instance_id: s.instance_id().to_string(),
-                    zone: zenpie_api::NetworkZone::parse_lossy(&cfg.zone),
-                    federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
-                    inference_addr: lock(&s.inference_addr).clone(),
-                    admin_addr: lock(&s.admin_addr).clone(),
-                    uptime_secs: s.started.elapsed().as_secs(),
-                    safe_mode: s.safe_mode,
-                    revision: s.revision(),
-                    mcp_enabled: s.mcp_enabled(),
-                    skills_enabled: false,
-                    web_search_mode: super::admin::api_web_search_mode(cfg.web_search_mode),
-                    active_requests: s.active_requests(),
-                    idle_secs: s.idle_secs(),
-                })
-                .unwrap_or(Value::Null);
+                let mut val = serde_json::to_value(s.status_snapshot()).unwrap_or(Value::Null);
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("pid".into(), json!(std::process::id()));
                 }

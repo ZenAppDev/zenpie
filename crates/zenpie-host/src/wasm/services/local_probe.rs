@@ -377,12 +377,16 @@ impl LocalProbe for FsLocalProbe {
         virtual_path: &str,
         max_bytes: u32,
     ) -> Result<Option<String>, PluginError> {
+        use std::io::Read as _;
         let Some(real) = self.resolve(caps, virtual_path)? else {
             return Ok(None);
         };
-        let bytes = std::fs::read(&real).map_err(|e| io_err(&e))?;
-        let end = bytes.len().min(max_bytes as usize);
-        Ok(Some(String::from_utf8_lossy(&bytes[..end]).into_owned()))
+        let file = std::fs::File::open(&real).map_err(|e| io_err(&e))?;
+        let mut bytes = Vec::with_capacity((max_bytes as usize).min(64 * 1024));
+        file.take(u64::from(max_bytes))
+            .read_to_end(&mut bytes)
+            .map_err(|e| io_err(&e))?;
+        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     fn list_dir(

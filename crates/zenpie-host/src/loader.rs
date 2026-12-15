@@ -132,6 +132,7 @@ impl LazyPluginSlot {
         }
         let plugin = build()?;
         *self.plugin.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&plugin));
+        plugin.notify_activity();
         Ok(plugin)
     }
 }
@@ -211,7 +212,7 @@ fn read_entry(dir: &Path, name: &str) -> Result<Vec<u8>, LoadError> {
 }
 
 impl Shared {
-    /// Stage 3 + 4：编译（缓存）→ 构造插件 → 预热一个实例；全程被崩溃探针包裹。
+    /// Stage 3 + 4：编译（缓存）→ 构造 Wasm 插件 → 预热一个实例。
     fn build(
         &self,
         dir: &Path,
@@ -219,16 +220,6 @@ impl Shared {
         sha256: &str,
         volatile_active: Arc<RwLock<bool>>,
     ) -> Result<Arc<WasmPlugin>, LoadError> {
-        let probe = match &self.guard {
-            Some(g) if matches!(manifest.kind, PluginKind::RustDylib) => Some(
-                g.begin_loading(&manifest.id, &manifest.version, sha256)
-                    .map_err(|e| LoadError::Io {
-                        path: g.dir().display().to_string(),
-                        reason: e.to_string(),
-                    })?,
-            ),
-            _ => None,
-        };
         let key = (manifest.id.clone(), sha256.to_string());
         let cached = self
             .modules
@@ -260,9 +251,6 @@ impl Shared {
         plugin
             .warm_up()
             .map_err(|e| LoadError::Instantiate(e.to_string()))?;
-        if let Some(p) = probe {
-            let _ = p.complete();
-        }
         Ok(plugin)
     }
 
@@ -275,16 +263,7 @@ impl Shared {
         volatile_active: Arc<RwLock<bool>>,
         settings_override: Option<Arc<dyn SettingsProvider>>,
     ) -> Result<Arc<WasmPlugin>, LoadError> {
-        let probe = match &self.guard {
-            Some(g) if matches!(manifest.kind, PluginKind::RustDylib) => Some(
-                g.begin_loading(&manifest.id, &manifest.version, sha256)
-                    .map_err(|e| LoadError::Io {
-                        path: g.dir().display().to_string(),
-                        reason: e.to_string(),
-                    })?,
-            ),
-            _ => None,
-        };
+        let _ = sha256;
         let bytes = read_entry(dir, "plugin.wasm")?;
         let module = self.runtime.compile(&bytes, manifest)?;
         let mut services = self.services.clone();
@@ -298,11 +277,7 @@ impl Shared {
                 active: volatile_active,
             }));
         }
-        let plugin = self.runtime.plugin(module, manifest, services);
-        if let Some(p) = probe {
-            let _ = p.complete();
-        }
-        Ok(plugin)
+        Ok(self.runtime.plugin(module, manifest, services))
     }
 
     fn forget_module(&self, id: &str, sha256: &str) {
@@ -522,6 +497,9 @@ impl Loader {
                     volatile_active,
                 },
             );
+        if cell.initialized() {
+            self.shared.runtime.notify_activity();
+        }
         if let Some(prev) = &previous {
             *prev
                 .volatile_active
@@ -739,6 +717,7 @@ impl Loader {
         self.shared
             .bus
             .grant(&manifest.id, &manifest.capabilities.use_slots);
+        let instantiated = cell.initialized();
         let previous = self
             .plugins
             .lock()
@@ -754,6 +733,9 @@ impl Loader {
                     volatile_active: new_active,
                 },
             );
+        if instantiated {
+            self.shared.runtime.notify_activity();
+        }
         if old_sha != candidate.sha256 {
             self.shared.forget_module(&candidate.manifest.id, &old_sha);
         }
@@ -1034,20 +1016,22 @@ impl Loader {
             if !should_evict {
                 continue;
             }
-            let still_current = self
-                .plugins
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            let plugins_guard = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
+            let still_current = plugins_guard
                 .get(&id)
                 .is_some_and(|l| Arc::ptr_eq(&l.cell, &cell));
             if !still_current {
                 continue;
             }
-            let taken = cell
-                .plugin
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let taken = {
+                let mut guard = cell.plugin.write().unwrap_or_else(PoisonError::into_inner);
+                let still_idle = guard.as_ref().is_some_and(|p| {
+                    p.active_calls() == 0
+                        && p.idle_instances() == 0
+                        && p.idle_since_last_use() >= cold_after
+                });
+                if still_idle { guard.take() } else { None }
+            };
             if taken.is_some() {
                 self.reset_lazy_routes_for_cold_eviction(
                     &dir,
@@ -1057,6 +1041,7 @@ impl Loader {
                     &volatile_active,
                 );
                 self.shared.forget_module(&id, &sha256);
+                drop(plugins_guard);
                 drop(taken);
                 evicted += 1;
             }
@@ -1064,18 +1049,35 @@ impl Loader {
         evicted
     }
 
-    /// 起一个后台任务，按 `every` 周期做闲置回收。
-    pub fn spawn_reclaimer(self: &Arc<Self>, every: Duration) -> tokio::task::JoinHandle<()> {
-        let weak = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(every);
-            loop {
-                tick.tick().await;
-                let Some(loader) = weak.upgrade() else {
-                    return;
-                };
-                loader.reclaim_idle();
+    /// 计算下一次需要执行实例池回收或懒加载模块冷淘汰的精确等待时长；
+    /// 若当前没有任何常驻实例或待淘汰的懒加载模块，返回 `None`（调用方应通过 [`Self::wait_for_reclaim_activity`] 挂起，零轮询）。
+    pub fn next_reclaim_delay(&self) -> Option<Duration> {
+        let cold_after = self.shared.runtime.config().lazy_module_evict_after;
+        let mut earliest: Option<Duration> = None;
+        let plugins = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
+        for loaded in plugins.values() {
+            let Some(p) = loaded.cell.get() else {
+                continue;
+            };
+            let delay = if let Some(oldest_idle) = p.oldest_idle_age() {
+                Some(p.idle_reclaim().saturating_sub(oldest_idle))
+            } else if p.active_calls() > 0 {
+                // 池中无空闲实例且仍有在途调用时，无法回收实例也无法冷淘汰模块；等待调用结束时的 notify_activity 唤醒即可。
+                None
+            } else if loaded.manifest.activation == Activation::Lazy {
+                Some(cold_after.saturating_sub(p.idle_since_last_use()))
+            } else {
+                None
+            };
+            if let Some(d) = delay {
+                earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
             }
-        })
+        }
+        earliest
+    }
+
+    /// 等待下一次插件装载或调用事件，供网关事件驱动回收任务在空闲期零开销挂起。
+    pub async fn wait_for_reclaim_activity(&self) {
+        self.shared.runtime.wait_for_activity().await;
     }
 }
