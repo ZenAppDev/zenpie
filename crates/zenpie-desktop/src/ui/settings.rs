@@ -14,6 +14,7 @@ mod about_notes;
 mod gateway;
 mod gateway_pipeline;
 mod gateway_quickstart;
+mod gateway_quickstart_cards;
 #[cfg(test)]
 mod gateway_tests;
 mod general_storage;
