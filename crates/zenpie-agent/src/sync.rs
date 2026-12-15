@@ -3,7 +3,7 @@
 //! ```text
 //! SyncPlan ──preview()──▶ 白名单复核（resolve_for_write）→ 内存中保格式变换 → Preview（逐文件 before/after + 摘要）
 //!                              │ 受管区块 / 受管 Skill 被手改 → SyncError::Drift（暂停覆盖）
-//!          ──apply(摘要)──▶ 复核摘要与磁盘未变 → 快照落盘 → 逐文件原子写入（任一失败整组还原）
+//!          ──apply(摘要)──▶ 复核摘要与磁盘未变 → 快照落盘 → 逐文件原子写入（任一失败整组还原）→ 清理已删技能留下的空目录
 //!          ──rollback(id)─▶ 复核文件仍是当时写入的内容 → 逆序字节级还原 → 删除当时新建的空目录
 //! ```
 //!
@@ -22,6 +22,11 @@ use zenpie_x::crypto::sha256_hex;
 
 /// 受管 Skill 目录里的跟踪清单。
 pub const SKILL_MANIFEST: &str = ".zenpie-managed.json";
+
+/// ZenPie 按需渐进加载技能时合成的保留路由技能目录名（`zenpie-skills/SKILL.md` + `.skills/<name>/*`）。
+pub const DYNAMIC_SKILLS_ROUTER_NAME: &str = "zenpie-skills";
+
+const MAX_EMPTY_DIR_DEPTH: usize = 16;
 
 /// 落盘失败。
 #[derive(Debug, Error)]
@@ -190,6 +195,160 @@ fn remove_empty_dirs(dirs: &[PathBuf]) {
     }
 }
 
+fn is_symlink_or_junction(path: &Path, meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || std::fs::read_link(path).is_ok()
+}
+
+/// 判断 `dir` 是否为「实质为空」的真实目录树：整个子树内不含任何普通文件、符号链接/联接点或不可读项，
+/// 仅包含零个或多个空子目录（例如旧版本删除受管技能后残留的 `zenpie-skills/.skills/<name>/` 骨架）。
+///
+/// 遇到任意 I/O 错误、符号链接/联接点或超过深度上限时保守返回 `false`，绝不把用户有效目录误判为空。
+pub fn is_dir_tree_empty(dir: &Path) -> bool {
+    is_dir_tree_empty_inner(dir, MAX_EMPTY_DIR_DEPTH)
+}
+
+fn is_dir_tree_empty_inner(dir: &Path, remaining_depth: usize) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if is_symlink_or_junction(dir, &meta) || !meta.is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let path = entry.path();
+        let Ok(cmeta) = std::fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if is_symlink_or_junction(&path, &cmeta) || !cmeta.is_dir() {
+            return false;
+        }
+        if remaining_depth == 0 || !is_dir_tree_empty_inner(&path, remaining_depth - 1) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 自底向上清理真实目录 `dir` 下所有空子目录，若 `dir` 自身变空也一并移除；
+/// 绝不跟随或删除符号链接/联接点，也绝不删除任何文件。
+pub(crate) fn prune_empty_dir_tree(dir: &Path) {
+    prune_empty_dir_tree_inner(dir, MAX_EMPTY_DIR_DEPTH);
+}
+
+fn prune_empty_dir_tree_inner(dir: &Path, remaining_depth: usize) {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if is_symlink_or_junction(dir, &meta) || !meta.is_dir() {
+        return;
+    }
+    if remaining_depth > 0
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let child = entry.path();
+            if let Ok(cmeta) = std::fs::symlink_metadata(&child)
+                && !is_symlink_or_junction(&child, &cmeta)
+                && cmeta.is_dir()
+            {
+                prune_empty_dir_tree_inner(&child, remaining_depth - 1);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
+fn find_managed_skill_root(file_path: &Path) -> Option<PathBuf> {
+    let mut cur = file_path.parent()?;
+    for _ in 0..=MAX_EMPTY_DIR_DEPTH {
+        if cur.join(SKILL_MANIFEST).is_file() {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+fn infer_pruned_skill_dir(virt_path: &str, real_path: &Path) -> Option<PathBuf> {
+    let segs: Vec<&str> = virt_path.split('/').filter(|s| !s.is_empty()).collect();
+    let skills_idx = segs.iter().position(|s| *s == "skills")?;
+    let skill_dir_idx = skills_idx + 1;
+    // 至少包含 `<skills>/<skill-name>/<file>`，严格止步于技能目录本身，绝不触碰上层 `skills/` 根目录
+    if skill_dir_idx + 1 >= segs.len() {
+        return None;
+    }
+    let pops = segs.len() - 1 - skill_dir_idx;
+    let mut dir = real_path;
+    for _ in 0..pops {
+        dir = dir.parent()?;
+    }
+    Some(dir.to_path_buf())
+}
+
+fn prune_empty_ancestors_below(start_dir: &Path, stop_exclusive: &Path) {
+    let mut cur = Some(start_dir);
+    while let Some(d) = cur {
+        if d == stop_exclusive {
+            break;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(d) else {
+            break;
+        };
+        if is_symlink_or_junction(d, &meta) || !meta.is_dir() {
+            break;
+        }
+        if std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        cur = d.parent();
+    }
+}
+
+/// 在 `apply()` 全部文件变更落盘成功后，回收已删技能（含渐进式路由 `zenpie-skills/.skills/*`、
+/// 含子目录的受管技能、以及全权接管清理的私有技能）留下的空目录骨架，绝不触碰 Agent 配置根目录或 `skills/` 根目录。
+fn prune_empty_dirs_after_deletions(changes: &[FileChange]) {
+    let mut removed_skill_dirs: Vec<PathBuf> = Vec::new();
+    for c in changes.iter().filter(|c| c.after.is_none()) {
+        if c.real.file_name().and_then(|n| n.to_str()) == Some(SKILL_MANIFEST)
+            && let Some(skill_dir) = c.real.parent()
+            && !removed_skill_dirs.iter().any(|d| d == skill_dir)
+        {
+            removed_skill_dirs.push(skill_dir.to_path_buf());
+        }
+    }
+    for skill_dir in &removed_skill_dirs {
+        prune_empty_dir_tree(skill_dir);
+    }
+
+    let mut pruned_unmanaged_skill_dirs: Vec<PathBuf> = Vec::new();
+    for c in changes.iter().filter(|c| c.after.is_none()) {
+        if removed_skill_dirs
+            .iter()
+            .any(|root| c.real.starts_with(root))
+        {
+            continue;
+        }
+        if let Some(skill_root) = find_managed_skill_root(&c.real) {
+            if let Some(parent) = c.real.parent() {
+                prune_empty_ancestors_below(parent, &skill_root);
+            }
+        } else if let Some(skill_dir) = infer_pruned_skill_dir(&c.path, &c.real)
+            && !pruned_unmanaged_skill_dirs.iter().any(|d| d == &skill_dir)
+        {
+            pruned_unmanaged_skill_dirs.push(skill_dir);
+        }
+    }
+    for skill_dir in &pruned_unmanaged_skill_dirs {
+        prune_empty_dir_tree(skill_dir);
+    }
+}
+
 #[derive(Default)]
 struct Work {
     files: Vec<FileChange>,
@@ -343,8 +502,9 @@ impl SyncExecutor {
         };
         match &old {
             None => {
-                // 同名目录不是 ZenPie 管理的：用户自己的 Skill，绝不覆盖
-                if dir.is_dir() && std::fs::read_dir(&dir).map_err(io)?.next().is_some() {
+                // 同名目录不是 ZenPie 管理的：若含真实文件/链接则视为用户自己的 Skill，绝不覆盖；
+                // 仅包含空子目录的旧残留骨架（如历史版本移除 `zenpie-skills` 后残留的空 `.skills/`）视为空目录。
+                if dir.is_dir() && !is_dir_tree_empty(&dir) {
                     return Err(SyncError::Drift(dir_v));
                 }
             }
@@ -458,6 +618,7 @@ impl SyncExecutor {
                 return Err(e);
             }
         }
+        prune_empty_dirs_after_deletions(&preview.changes);
         Ok(id)
     }
 

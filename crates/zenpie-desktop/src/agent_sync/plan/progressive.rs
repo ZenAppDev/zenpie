@@ -22,7 +22,7 @@ use crate::matrix::{
 /// Maximum character length of `gateway.mcp_description` (matching `agent-pi`'s 250-char budget).
 pub(crate) const MCP_DESCRIPTION_MAX_CHARS: usize = 250;
 /// Managed router skill directory name synthesized by `zenpie-plugins-kit` when `dynamic_skills` is non-empty.
-pub(crate) const DYNAMIC_SKILLS_ROUTER_NAME: &str = "zenpie-skills";
+pub(crate) use zenpie_agent::DYNAMIC_SKILLS_ROUTER_NAME;
 
 const MCP_DESCRIPTION_PREFIX: &str = "ZenPie MCP: ";
 const MAX_DYNAMIC_SKILL_FILE_BYTES: usize = 1024 * 1024;

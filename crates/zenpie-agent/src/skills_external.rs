@@ -20,7 +20,9 @@ use crate::HostError;
 use crate::skills_discovery::frontmatter::parse_frontmatter_lenient;
 use crate::skills_discovery::{MAX_BYTES, MAX_FILES, portable_part};
 use crate::skills_library::{LOCAL_SKILLS_SUBDIR, valid_skill_id};
-use crate::sync::SKILL_MANIFEST;
+use crate::sync::{
+    DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST, is_dir_tree_empty, prune_empty_dir_tree,
+};
 
 /// 外部技能 `SKILL.md` 预览最大字节数（8 KiB）。
 const PREVIEW_MAX_BYTES: usize = 8 * 1024;
@@ -589,11 +591,27 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            // 3. 跳过空目录
-            let is_empty = fs::read_dir(&entry_path)
-                .map(|mut it| it.next().is_none())
-                .unwrap_or(true);
-            if is_empty {
+            // 3. 跳过空目录（含仅剩空子目录的旧残留目录树）；若为 ZenPie 保留路由目录
+            //    `zenpie-skills` 且无任何文件/链接残留，同时安全回收其空目录骨架。
+            let empty_check_path = if is_symlink {
+                canonical_or_self(&entry_path)
+            } else {
+                entry_path.clone()
+            };
+            if is_dir_tree_empty(&empty_check_path) {
+                if !is_symlink && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME) {
+                    prune_empty_dir_tree(&entry_path);
+                }
+                continue;
+            }
+            // 3b. Agent 技能根目录下的 `zenpie-skills` 为 ZenPie 保留的按需技能路由目录，
+            //     若缺少 `SKILL.md`（例如停用渐进加载后仅残留系统元数据文件如 `.DS_Store`），
+            //     不作为不可纳管的「无效外部技能」误报给用户。
+            if !root.is_local_pool
+                && !is_symlink
+                && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
+                && !entry_path.join("SKILL.md").exists()
+            {
                 continue;
             }
 
