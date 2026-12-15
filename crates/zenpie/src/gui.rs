@@ -5,6 +5,8 @@ mod launcher;
 mod macos_backdrop;
 #[cfg(target_os = "macos")]
 mod macos_login_item;
+#[cfg(target_os = "macos")]
+mod macos_tray_anchor;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod native_tray;
 mod single_instance;
@@ -526,6 +528,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     #[cfg(target_os = "macos")]
     {
         macos_login_item::register_hooks();
+        macos_tray_anchor::register_probe();
     }
 
     let resolved_dirs = match home.as_deref() {
