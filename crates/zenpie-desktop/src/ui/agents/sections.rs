@@ -13,13 +13,12 @@ use super::{
 use crate::agent_sync::AgentOwnershipMode;
 use crate::pages::Status;
 use crate::session::LiveAgentRow;
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     c, c_alpha, dot, hairline_h, label, pointer_on_hover, state_layer_hover, subtle_pill,
     tonal_section, weight,
 };
 use crate::ui::key_sheet::sheet_error_box;
-use crate::ui::models::RouterEngineAvailability;
 use crate::ui::models::route_catalog::{
     format_context_input_value, matches_context_preset, parse_context_tokens_input,
 };
@@ -117,127 +116,6 @@ pub(super) fn format_context_override_summary(
             )
         }
     }
-}
-
-/// Warning alert shown when the core `router` plugin is missing or disabled.
-pub(super) fn render_agent_router_missing_banner(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    availability: &RouterEngineAvailability,
-    actions: &mut Vec<AgentUiAction>,
-) {
-    ui.row()
-        .w_fill()
-        .px(14.0)
-        .py(12.0)
-        .rounded(size::CARD_RADIUS)
-        .bg(c(p.warn_soft))
-        .border(1.0, c_alpha(p.warn, 0.28))
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(12.0)
-        .children(|ui| match availability {
-            RouterEngineAvailability::Disabled {
-                id,
-                host,
-                needs_confirm,
-            } => {
-                ui.row()
-                    .w_fill()
-                    .min_w(220.0)
-                    .items_start()
-                    .gap(10.0)
-                    .children(|ui| {
-                        ui.row().pt(2.0).children(|ui| {
-                            ui.icon(IconName::Warning).size(16.0).text_color(c(p.warn));
-                        });
-                        ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::BODY,
-                                p.text_primary,
-                                format!("路由核心组件（{id}）当前未启用"),
-                            )
-                            .font_weight(weight(600));
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "未启用核心路由组件时无法为 AI 工具选择默认模型；启用智能路由核心组件后即可配置并同步模型。",
-                            )
-                            .w_fill();
-                        });
-                    });
-
-                let primary_lbl = if *needs_confirm {
-                    "前往插件管理"
-                } else {
-                    "立即启用"
-                };
-                let primary_act = if *needs_confirm {
-                    AgentUiAction::OpenCorePlugins
-                } else {
-                    AgentUiAction::EnableRouterPlugin {
-                        id: id.clone(),
-                        host: *host,
-                    }
-                };
-                let secondary =
-                    (!*needs_confirm).then_some(("插件管理", AgentUiAction::OpenCorePlugins));
-
-                ui.row().items_center().gap(6.0).children(|ui| {
-                    if let Some((sec_lbl, sec_act)) = secondary
-                        && ui.button(sec_lbl).outline().clicked()
-                    {
-                        actions.push(sec_act);
-                    }
-                    if ui.button(primary_lbl).primary().clicked() {
-                        actions.push(primary_act);
-                    }
-                });
-            }
-            _ => {
-                ui.row()
-                    .w_fill()
-                    .min_w(0.0)
-                    .items_start()
-                    .gap(10.0)
-                    .children(|ui| {
-                        ui.row().pt(2.0).children(|ui| {
-                            ui.icon(IconName::Warning).size(16.0).text_color(c(p.warn));
-                        });
-                        ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::BODY,
-                                p.text_primary,
-                                "未安装智能路由组件",
-                            )
-                            .font_weight(weight(600));
-                            let clicked = ui
-                                .rich_text(|t| {
-                                    t.text("请先在「");
-                                    t.link("插件市场", ())
-                                        .text_color(c(p.accent_text()))
-                                        .font_weight(weight(600))
-                                        .underline();
-                                    t.text(
-                                        "」安装并启用官方智能路由核心组件，之后即可为各款 AI 工具选择与同步默认模型。",
-                                    );
-                                })
-                                .text_size(type_scale::SUB.0)
-                                .line_height(type_scale::SUB.2)
-                                .text_color(c(p.text_secondary))
-                                .w_fill()
-                                .clicked_key();
-                            if clicked.is_some() {
-                                actions.push(AgentUiAction::OpenRouterMarketplace);
-                            }
-                        });
-                    });
-            }
-        });
 }
 
 /// Shared header for bottom policy cards: rounded accent icon badge + title + subtitle.
@@ -419,7 +297,7 @@ pub(super) fn render_web_search_mode_section(
                                 .w_fill();
                             });
                         if ui.button("前往插件管理").ghost().clicked() {
-                            actions.push(AgentUiAction::OpenRouterMarketplace);
+                            actions.push(AgentUiAction::OpenCorePlugins);
                         }
                     });
             }

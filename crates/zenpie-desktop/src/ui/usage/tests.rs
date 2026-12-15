@@ -722,12 +722,12 @@ fn mcp_noise_filter_agent_labels_target_labels_and_drawer_effort_work_cleanly() 
             "强制指定工具调用",
         ),
         ("disabled:thinking_max_tokens_too_small", "最大输出长度"),
-        ("dropped:thinking.signature", "不支持透传思考签名"),
+        ("dropped:thinking.signature", "不支持原样传递思考签名"),
         ("dropped:redacted_thinking", "加密思考块"),
         ("omitted:sampling_with_thinking", "温度或采样参数"),
         ("disabled:custom_feature", "因协议兼容限制已自动关闭"),
         ("dropped:custom_field", "目标协议不支持，已自动忽略"),
-        ("degraded:custom_schema", "已自动降级兼容处理"),
+        ("degraded:custom_schema", "已自动兼容处理"),
         ("omitted:custom_param", "按目标模型要求已自动省略"),
     ] {
         let friendly = format_translation_warning(raw);

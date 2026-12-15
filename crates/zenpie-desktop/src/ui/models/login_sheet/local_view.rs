@@ -103,7 +103,7 @@ pub(super) fn render_local_import_section(
         ui,
         type_scale::CAPTION,
         p.text_secondary,
-        "安全提示：仅在点击确认后读取上方本机文件；导入后由当前网关独立保存与续期，若上游轮换刷新令牌，原客户端可能需要重新登录。",
+        "安全提示：仅在点击确认后读取上方本机文件；导入后由本机服务独立保存与续期，若服务端刷新了登录令牌，原客户端可能需要重新登录。",
     );
     field_label(ui, p, "账号备注", Some("留空自动使用账号邮箱"));
     ui.text_input(state.label_text)

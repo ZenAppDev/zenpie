@@ -9,22 +9,21 @@ use zenpie_decl::{ActionSpec, DeclNode, FieldKind};
 
 use super::decl_form::save_row;
 use super::inspector::{
-    INSPECTOR_SECTION_ORDER, InspectorSection, PluginInspectorState, SAVE_BLOCKED_NOT_LOADED,
-    native_settings_page,
+    INSPECTOR_SECTION_ORDER, InspectorSection, NativeSettingsPage, PluginInspectorState,
+    SAVE_BLOCKED_NOT_LOADED, native_settings_page,
 };
 use super::search::record_debug_bounds;
 use super::{friendly_plugin_status, plugin_icon_tile, plugin_inspector_scroll_id};
 use crate::pages::Status;
 use crate::plugins::{PluginHost, RemoveConfirmModel, format_capability_summary};
 use crate::session::Command;
-use crate::shell::{PageId, PluginCategory};
+use crate::shell::{PageId, PluginCategory, SettingsSection};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, dot, hairline_h, label, mono_text, pointer_on_hover, scroll_column, status_pill,
     tonal_section,
 };
-use crate::ui::models::RoutingSection;
 use crate::ui::settings::GatewayTab;
 
 /// 详情抽屉内触发的宿主壳层动作（返回给 `inspector_overlay` 在 `&mut ShellView` 上执行）。
@@ -32,7 +31,6 @@ pub(super) enum InspectorHostAction {
     Close,
     NavigateNative {
         page: PageId,
-        routing_section: Option<RoutingSection>,
         gateway_tab: Option<GatewayTab>,
         plugin_id: String,
     },
@@ -238,16 +236,31 @@ impl PluginInspectorState {
         has_schema_fields: bool,
     ) -> Option<InspectorHostAction> {
         let p = self.palette;
-        let native_page = native_settings_page(&self.row.slots).filter(|nav| {
-            if shell.is_remote_workspace() && nav.page.is_local_only() {
-                return false;
-            }
-            match nav.page {
-                PageId::Mcp => shell.is_mcp_enabled(),
-                PageId::Skills => shell.is_skills_enabled(),
-                _ => true,
-            }
-        });
+        let is_active_sync_plugin = shell
+            .live
+            .as_ref()
+            .and_then(|l| l.sync.as_ref())
+            .and_then(|s| s.sync_plugin_id.as_deref())
+            .is_some_and(|pid| pid == self.row.id);
+        let native_page = if is_active_sync_plugin {
+            Some(NativeSettingsPage {
+                page: PageId::Settings(SettingsSection::Sync),
+                gateway_tab: None,
+                title: "备份与同步",
+                button: "前往备份与同步",
+            })
+        } else {
+            native_settings_page(&self.row.slots).filter(|nav| {
+                if shell.is_remote_workspace() && nav.page.is_local_only() {
+                    return false;
+                }
+                match nav.page {
+                    PageId::Mcp => shell.is_mcp_enabled(),
+                    PageId::Skills => shell.is_skills_enabled(),
+                    _ => true,
+                }
+            })
+        };
         let guide_text = match (&native_page, &self.ui_error) {
             (_, Some(ui_err)) => Some(format!(
                 "未能读取插件的设置界面（{ui_err}）。可点右上角的刷新按钮重试，或到页面底部展开「原始设置」修改。"
@@ -283,7 +296,6 @@ impl PluginInspectorState {
                         if btn_resp.clicked() {
                             host_action = Some(InspectorHostAction::NavigateNative {
                                 page: nav.page.clone(),
-                                routing_section: nav.routing_section,
                                 gateway_tab: nav.gateway_tab,
                                 plugin_id: self.row.id.clone(),
                             });
@@ -884,7 +896,7 @@ impl PluginInspectorState {
                                 pinned: !self.row.pinned,
                             });
                         }
-                        if self.row.can_rollback && ui.button("回退版本").ghost().clicked() {
+                        if self.row.can_rollback && ui.button("恢复旧版本").ghost().clicked() {
                             let _ = self.tx.send(Command::Rollback {
                                 id: self.row.id.clone(),
                                 host,

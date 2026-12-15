@@ -98,7 +98,6 @@ impl AgentDetailTab {
 
 pub(super) struct AgentDetailViewFlags<'a> {
     pub(super) gateway_default_model: Option<&'a str>,
-    pub(super) router_blocked: bool,
     pub(super) mcp_enabled: bool,
     pub(super) skills_enabled: bool,
     pub(super) active_tab: AgentDetailTab,
@@ -527,7 +526,10 @@ fn render_config_tab(
         (None, Some(entry), _) => format!("默认 · {}", entry.inline_label()),
         (Some(raw), None, _) => raw.to_string(),
         (None, None, Some(raw)) => format!("默认 · {raw}"),
-        (None, None, None) => "选择模型".to_string(),
+        (None, None, None) => entries
+            .first()
+            .map(|first| format!("自动 · {}", first.inline_label()))
+            .unwrap_or_else(|| "选择模型".to_string()),
     };
 
     let reasoning_efforts: &[String] = resolved_model
@@ -604,52 +606,35 @@ fn render_config_tab(
                         .rounded(10.0)
                         .bg(c(p.surface_container_high()))
                         .border(1.0, c_alpha(p.hairline, 0.95))
-                        .when(!flags.router_blocked, |r| r.hover(|s| s.bg(hover_bg)))
+                        .hover(|s| s.bg(hover_bg))
                         .items_center()
                         .justify_between()
                         .gap(10.0)
                         .children_with_response(|ui| {
-                            let pill_label = if flags.router_blocked {
-                                "请先启用路由核心组件"
-                            } else {
-                                model_pill_text.as_str()
-                            };
                             ui.column().w_fill().min_w(0.0).children(|ui| {
                                 label(
                                     ui,
                                     type_scale::BODY,
-                                    if flags.router_blocked {
-                                        p.text_secondary
-                                    } else {
-                                        p.text_primary
-                                    },
-                                    pill_label,
+                                    p.text_primary,
+                                    model_pill_text.as_str(),
                                 )
                                 .w_fill()
-                                .font_weight(weight(if flags.router_blocked { 400 } else { 500 }));
+                                .font_weight(weight(500));
                             });
-                            ui.icon(IconName::ChevronDown).size(14.0).text_color(c(
-                                if flags.router_blocked {
-                                    p.text_tertiary()
-                                } else {
-                                    p.text_secondary
-                                },
-                            ));
+                            ui.icon(IconName::ChevronDown)
+                                .size(14.0)
+                                .text_color(c(p.text_secondary));
                         });
-                    if !flags.router_blocked {
-                        pointer_on_hover(ui, &model_resp);
-                        if model_resp.clicked() {
-                            actions.push(AgentUiAction::OpenModelSheet {
-                                plugin_id: pid.to_owned(),
-                                agent_name: display_name.to_string(),
-                                policy: policy.clone(),
-                                model_policy: live.model_policy.clone(),
-                                gateway_default: flags
-                                    .gateway_default_model
-                                    .map(ToString::to_string),
-                                entries: entries.to_vec(),
-                            });
-                        }
+                    pointer_on_hover(ui, &model_resp);
+                    if model_resp.clicked() {
+                        actions.push(AgentUiAction::OpenModelSheet {
+                            plugin_id: pid.to_owned(),
+                            agent_name: display_name.to_string(),
+                            policy: policy.clone(),
+                            model_policy: live.model_policy.clone(),
+                            gateway_default: flags.gateway_default_model.map(ToString::to_string),
+                            entries: entries.to_vec(),
+                        });
                     }
                 });
 

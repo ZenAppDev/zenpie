@@ -14,12 +14,12 @@ use zenpie_api::{
 };
 use zenpie_decl::StatusTone;
 
+use super::ProviderDetailTab;
 use super::capabilities::ModelCapabilityFilter;
 use super::login_sheet::LoginTargetSpec;
 use super::rail::PROVIDER_RAIL_W;
 use super::route_aliases::{ALIAS_KEY_COL_W, ALIAS_ROW_ACTIONS_W};
 use super::route_editor::RouteEditorState;
-use super::{ProviderDetailTab, RoutingSection};
 use crate::shell::PageId;
 use crate::tokens::ThemeMode;
 use crate::ui::ShellView;
@@ -359,7 +359,6 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
     shell.live = Some(live);
-    shell.models_ui.routing_section = RoutingSection::Routes;
 
     // 1. `自动备用路线`: alias table + inline expandable composer
     let routes_px = render_offscreen(&mut shell, true);
@@ -385,9 +384,8 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
     let protocol_px = render_offscreen(&mut shell, true);
     assert_ne!(routes_px, protocol_px);
 
-    // 3. `请求处理顺序` under `PageId::Routing`
-    shell.goto(PageId::Routing);
-    shell.models_ui.routing_section = RoutingSection::Pipeline;
+    // 3. `请求处理与统计` lives exclusively under `PageId::Gateway` (`GatewayTab::Pipeline`)
+    shell.gateway_tab = crate::ui::settings::GatewayTab::Pipeline;
     let pipeline_px = render_offscreen(&mut shell, true);
     assert_ne!(protocol_px, pipeline_px);
 }

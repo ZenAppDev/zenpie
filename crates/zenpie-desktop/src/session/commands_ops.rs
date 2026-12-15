@@ -69,7 +69,7 @@ fn format_refresh_models_outcome(
         return match entry.status {
             ProviderModelFetchStatus::Error => Err(format!(
                 "刷新 {label} 模型列表失败：{}",
-                entry.error.as_deref().unwrap_or("上游请求失败")
+                entry.error.as_deref().unwrap_or("服务商请求失败")
             )),
             ProviderModelFetchStatus::Unconfigured => {
                 Err(format!("{label} 尚未配置 API 密钥，无法刷新模型列表"))
@@ -186,7 +186,7 @@ pub(super) async fn dispatch_ops_command(
                         secret: resp.secret,
                     }));
                     let _ = tx.send(Update::Notice(
-                        "已签发新 AI 调用密钥（请及时保存明文）".into(),
+                        "已生成新 AI 调用密钥（请及时复制保存，关闭后不再显示）".into(),
                     ));
                     push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
                 }
@@ -197,7 +197,7 @@ pub(super) async fn dispatch_ops_command(
         }
         Command::RemoveApiKey { id } => match rt.admin.remove_api_key(&id).await {
             Ok(_) => {
-                let _ = tx.send(Update::Notice(format!("已吊销 AI 调用密钥 {id}")));
+                let _ = tx.send(Update::Notice(format!("已删除 AI 调用密钥 {id}")));
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
             }
             Err(e) => {
@@ -212,7 +212,9 @@ pub(super) async fn dispatch_ops_command(
                     label,
                     secret: resp.secret,
                 }));
-                let _ = tx.send(Update::Notice("已签发新管理密钥（请及时保存明文）".into()));
+                let _ = tx.send(Update::Notice(
+                    "已生成新管理密钥（请及时复制保存，关闭后不再显示）".into(),
+                ));
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
             }
             Err(e) => {
@@ -221,7 +223,7 @@ pub(super) async fn dispatch_ops_command(
         },
         Command::RemoveAdminKey { id } => match rt.admin.remove_admin_key(&id).await {
             Ok(_) => {
-                let _ = tx.send(Update::Notice(format!("已吊销管理密钥 {id}")));
+                let _ = tx.send(Update::Notice(format!("已删除管理密钥 {id}")));
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
             }
             Err(e) => {
@@ -552,12 +554,12 @@ pub(super) async fn dispatch_ops_command(
             Ok(res) => {
                 if res.flushed {
                     let _ = tx.send(Update::Notice(format!(
-                        "已同步用量插件 {id} 缓冲队列（累计处理 {} 条）",
+                        "已将用量统计插件 {id} 的待保存记录立即写入（累计处理 {} 条）",
                         res.delivered_events
                     )));
                 } else {
                     let _ = tx.send(Update::Error(format!(
-                        "同步用量插件 {id} 缓冲队列失败：{}",
+                        "写入用量统计插件 {id} 的待保存记录失败：{}",
                         res.error.unwrap_or_default()
                     )));
                 }
@@ -665,7 +667,7 @@ pub(super) async fn dispatch_ops_command(
                 &plugin_id,
                 policy.clone(),
             );
-            match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
+            match Box::pin(crate::agent_sync::plan_agent_sync_preview(
                 &rt.local_admin,
                 &rt.host,
                 &rt.config_dir,
@@ -676,7 +678,13 @@ pub(super) async fn dispatch_ops_command(
             ))
             .await
             {
-                Ok(preview) => {
+                Ok((preview, deferred)) => {
+                    if deferred {
+                        rt.deferred_agent_sync_plans
+                            .insert(plugin_id.clone(), (preview.digest.clone(), policy));
+                    } else {
+                        rt.deferred_agent_sync_plans.remove(&plugin_id);
+                    }
                     let _ = tx.send(Update::AgentPreview { plugin_id, preview });
                 }
                 Err(e) => {
@@ -727,50 +735,65 @@ pub(super) async fn dispatch_ops_command(
             if reject_if_remote_for_local_files(rt, tx) {
                 return CommandFlow::Continue;
             }
-            let digest = preview.digest.clone();
-            match rt.host.apply(&preview, &digest) {
+            let effective_preview = match rt.deferred_agent_sync_plans.remove(&plugin_id) {
+                Some((saved_digest, saved_policy)) if saved_digest == preview.digest => {
+                    match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
+                        &rt.local_admin,
+                        &rt.host,
+                        &rt.config_dir,
+                        &rt.data_dir,
+                        &rt.local_inference_url,
+                        &plugin_id,
+                        &saved_policy,
+                    ))
+                    .await
+                    {
+                        Ok(fresh) => fresh,
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e));
+                            return CommandFlow::Continue;
+                        }
+                    }
+                }
+                _ => preview,
+            };
+            let digest = effective_preview.digest.clone();
+            match rt.host.apply(&effective_preview, &digest) {
                 Ok(snap_id) => {
                     let mut notice = format!("{plugin_id} 配置已保存并写入");
                     let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
-                    let agent_id = crate::agent_sync::resolve_agent_id(&rt.host, &plugin_id).await;
                     if let Some(delivery) = crate::agent_labels::auth_delivery_for(&plugin_id)
                         && delivery.kind == "desktop_key_store"
-                    {
-                        if crate::agent_sync::ensure_agent_api_key(
+                        && crate::agent_sync::ensure_agent_api_key(
                             &rt.local_admin,
                             &store,
                             &delivery.agent_key_id,
                         )
                         .await
                         .is_ok()
-                        {
-                            let detail = if delivery.notice.trim().is_empty() {
-                                "API Key 已保存在 .zenpie/data/desktop-agent-keys.json"
-                            } else {
-                                delivery.notice.trim()
-                            };
-                            notice = format!("{plugin_id} 配置已保存并写入（{detail}）");
-                        }
-                        if delivery.agent_key_id != agent_id {
-                            let _ = crate::agent_sync::prune_stale_agent_api_keys(
-                                &rt.local_admin,
-                                &store,
-                                &delivery.agent_key_id,
-                            )
-                            .await;
-                        }
+                    {
+                        let detail = if delivery.notice.trim().is_empty() {
+                            "API Key 已保存在 .zenpie/data/desktop-agent-keys.json"
+                        } else {
+                            delivery.notice.trim()
+                        };
+                        notice = format!("{plugin_id} 配置已保存并写入（{detail}）");
                     }
-                    if preview.keychain.iter().any(|c| c.value.is_some()) {
+                    if effective_preview.keychain.iter().any(|c| c.value.is_some()) {
                         notice = format!(
                             "{plugin_id} 配置已保存并写入，API Key 已写入系统钥匙串（如工具仍提示认证，重启该工具即可）"
                         );
                     }
-                    let _ = crate::agent_sync::prune_stale_agent_api_keys(
+                    let _ = crate::agent_sync::prune_agent_keys_for_plugin(
                         &rt.local_admin,
-                        &store,
-                        &agent_id,
+                        &rt.host,
+                        &rt.data_dir,
+                        &plugin_id,
                     )
                     .await;
+                    if let Ok(keys) = rt.local_admin.api_keys().await {
+                        let _ = tx.send(Update::ApiKeys(keys));
+                    }
                     let _ = tx.send(Update::AgentSynced {
                         plugin_id: plugin_id.clone(),
                         snapshot: snap_id,
@@ -798,7 +821,7 @@ pub(super) async fn dispatch_ops_command(
                         live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
                     ));
                     let _ = tx.send(Update::Notice(format!(
-                        "{plugin_id} 已回退至备份快照 {snap_id}"
+                        "{plugin_id} 已恢复到备份版本 {snap_id}"
                     )));
                 }
                 Err(e) => {

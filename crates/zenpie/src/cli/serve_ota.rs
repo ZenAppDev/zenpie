@@ -278,7 +278,7 @@ async fn run_headless_idle_ota_loop(
                         }
                     }
                     Err(err) => {
-                        tracing::debug!("无头网关后台检查更新失败：{err}");
+                        tracing::debug!("后台服务自动检查更新失败：{err}");
                     }
                 }
             }
@@ -310,7 +310,7 @@ async fn run_headless_idle_ota_loop(
                     if let Err(err) = replace::ensure_target_writable(&target_dir) {
                         guard.record_failure(&offer.version, &err, Instant::now());
                         idle_deadline = backoff_deadline(&guard);
-                        tracing::warn!(version = %offer.version, "无头网关安装目录不可写，已暂停自动更新：{err}");
+                        tracing::warn!(version = %offer.version, "后台服务安装目录不可写，已暂停自动更新：{err}");
                         continue;
                     }
                     let net_cfg = zenpie_x::proxy::load_network_config(&dirs).unwrap_or_default();
@@ -328,7 +328,7 @@ async fn run_headless_idle_ota_loop(
                         Err(err) => {
                             guard.record_failure(&offer.version, &err, Instant::now());
                             idle_deadline = backoff_deadline(&guard);
-                            tracing::warn!(version = %offer.version, "无头网关后台下载更新失败：{err}");
+                            tracing::warn!(version = %offer.version, "后台服务自动下载更新失败：{err}");
                             continue;
                         }
                     }
@@ -382,7 +382,7 @@ async fn run_headless_idle_ota_loop(
                         tracing::info!(
                             version = %prep.version,
                             idle_secs = shared.idle_secs(),
-                            "无头网关连续空闲，已装弹自动重启更新"
+                            "后台服务连续空闲，已准备好更新并将自动重启应用"
                         );
                         shared.request_shutdown();
                         break;
@@ -390,7 +390,7 @@ async fn run_headless_idle_ota_loop(
                     Err(err) => {
                         guard.record_failure(&prep.version, &err, Instant::now());
                         idle_deadline = backoff_deadline(&guard);
-                        tracing::warn!(version = %prep.version, "无头网关装弹自动重启更新失败：{err}");
+                        tracing::warn!(version = %prep.version, "后台服务准备自动重启更新失败：{err}");
                     }
                 }
             }

@@ -358,7 +358,18 @@ pub(super) async fn push_runtime_views(
     }
     let _ = tx.send(Update::Peers(peers));
     let api_keys = match api_keys_res {
-        Ok(keys) => {
+        Ok(mut keys) => {
+            if local_host.is_some() {
+                let store = crate::agent_sync::AgentKeyStore::in_data_dir(data_dir);
+                if let Ok(pruned) =
+                    crate::agent_sync::self_heal_duplicate_agent_api_keys(admin, &store, &keys)
+                        .await
+                    && pruned > 0
+                    && let Ok(refreshed) = admin.api_keys().await
+                {
+                    keys = refreshed;
+                }
+            }
             let _ = tx.send(Update::ApiKeys(keys.clone()));
             keys
         }

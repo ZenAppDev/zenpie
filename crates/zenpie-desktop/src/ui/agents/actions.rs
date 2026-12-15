@@ -32,21 +32,8 @@ impl ShellView {
             AgentUiAction::OpenPluginsMarketplace => {
                 self.open_plugins(PluginSection::Marketplace, PluginCategory::Agent);
             }
-            AgentUiAction::OpenRouterMarketplace => {
-                self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
-            }
             AgentUiAction::OpenCorePlugins => {
                 self.open_plugins(PluginSection::Installed, PluginCategory::Core);
-            }
-            AgentUiAction::EnableRouterPlugin { id, host } => {
-                if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::SwitchExclusive {
-                        id,
-                        slot: "router".to_string(),
-                        host,
-                    });
-                    live.message = Some("正在启用智能路由组件…".into());
-                }
             }
             AgentUiAction::EnablePlugin(pid) => {
                 if let Some(live) = &mut self.live {

@@ -284,7 +284,7 @@ fn render_system_scopes_tab(
         ),
         (
             "MCP、技能与工具插件",
-            "外部 MCP 服务、联网搜索与观察者出站请求",
+            "外部 MCP 服务、联网搜索与后台统计插件的对外请求",
             &mut scopes.mcp_and_tools,
         ),
     ];
@@ -474,7 +474,7 @@ fn render_agents_routing_tab(
                 ui,
                 type_scale::SUB,
                 p.text_secondary,
-                "优先级高于模型供应商：来自指定 AI 工具的请求优先按此处策略出站",
+                "优先级高于模型供应商：来自指定 AI 工具的请求优先按这里的代理线路发送",
             );
             if agent_overrides > 0 && ui.button("全部恢复继承").ghost().clicked() {
                 clear_all = true;

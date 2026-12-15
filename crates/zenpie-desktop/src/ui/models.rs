@@ -2,10 +2,9 @@
 //! - `模型供应商` (`PageId::Providers`): 2-Pane Master-Detail (`260px` Left Rail + Right 3-Tab
 //!   Workspace `密钥与接入 | 可用模型 (enabled/total) | 连接设置与诊断`, plus OAuth Login &
 //!   Custom Endpoint dialogs);
-//! - `路由与转发` (`PageId::Routing`): Compact unified header with Top Segmented Tabs
-//!   (`路由线路 | 协议兼容 | 请求处理顺序`), Master-Detail 2-pane workspaces for
-//!   `路由线路` (260px rail + detail/composer canvas + route-scoped aliases) and `协议兼容`
-//!   (248px protocol rail + 1×N target mapping + code snippets + full 4×4 matrix drawer).
+//! - `路由与转发` (`PageId::Routing`): Optional route-group & alias workspace with compact
+//!   unified header and Master-Detail 2-pane editor (260px rail + detail/composer canvas +
+//!   route-scoped aliases).
 
 mod capabilities;
 mod catalog;
@@ -32,9 +31,7 @@ mod routing;
 #[cfg(test)]
 mod visual_tests;
 
-pub(in crate::ui) use self::routing::{
-    RouterEngineAvailability, resolve_router_engine_availability,
-};
+pub(in crate::ui) use self::routing::resolve_router_engine_availability;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,14 +64,6 @@ use crate::plugins::InstalledPluginRow;
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory, PluginSection};
 
-/// Top segmented tabs inside `PageId::Routing` (`路由与转发`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(in crate::ui) enum RoutingSection {
-    #[default]
-    Routes,
-    Pipeline,
-}
-
 /// Flat 3-tab detail workspace tabs inside `PageId::Providers` (`模型供应商`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum ProviderDetailTab {
@@ -89,7 +78,6 @@ pub(super) enum ProviderDetailTab {
 #[derive(Debug, Default)]
 pub(super) struct ModelsWindowState {
     pub(super) selected_group: Option<String>,
-    pub(in crate::ui) routing_section: RoutingSection,
     pub(super) provider_search_query: String,
     pub(super) location_filter: usize,
     pub(super) inactive_folded_open: bool,
@@ -608,19 +596,6 @@ impl ShellView {
             match act {
                 ModelsTabAction::GotoKeysTab => {
                     self.models_ui.provider_tab = ProviderDetailTab::Keys;
-                }
-                ModelsTabAction::OpenRouterMarketplace => {
-                    self.open_plugins(PluginSection::Marketplace, PluginCategory::Core);
-                }
-                ModelsTabAction::EnableRouterPlugin { id, host } => {
-                    let _ = tx.send(Command::SwitchExclusive {
-                        id,
-                        slot: "router".to_string(),
-                        host,
-                    });
-                }
-                ModelsTabAction::OpenCorePlugins => {
-                    self.open_plugins(PluginSection::Installed, PluginCategory::Core);
                 }
             }
         }

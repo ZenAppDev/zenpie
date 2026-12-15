@@ -103,7 +103,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     assert_eq!(PluginSection::ALL.len(), 2);
     assert_eq!(PluginCategory::ALL.len(), 7);
 
-    // Pinned Footer: Settings with all 6 2nd-level sub-pages (Logs & Storage, ending with About)
+    // Pinned Footer: Settings with all 7 2nd-level sub-pages (RemoteServers, Logs & Storage, ending with About)
     let settings = nav.group(NavGroupId::Settings).expect("settings group");
     let settings_pages: Vec<_> = settings.children.iter().map(|c| c.page.clone()).collect();
     assert_eq!(
@@ -113,6 +113,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
             PageId::Settings(SettingsSection::Network),
             PageId::Settings(SettingsSection::General),
             PageId::Settings(SettingsSection::Sync),
+            PageId::Settings(SettingsSection::RemoteServers),
             PageId::Logs,
             PageId::Settings(SettingsSection::About),
         ]
@@ -488,6 +489,7 @@ fn e2e_desktop_001_page_keys_are_stable() {
             "settings:network",
             "settings:general",
             "settings:sync",
+            "settings:remote",
             "logs",
             "settings:about",
         ]

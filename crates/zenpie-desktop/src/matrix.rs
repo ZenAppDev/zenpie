@@ -775,6 +775,25 @@ impl Matrix {
 
     /// 清理陈旧的 MCP/技能分配条目（例如已卸载工具插件的 `tool:*` 或已移除远程服务器的 `peer:*`）。
     pub async fn remove(&self, c: Capability, entry_id: &str) -> Result<Value, MatrixError> {
+        if c == Capability::Skills && self.agent.is_none() {
+            let current = self
+                .admin
+                .remote_skills()
+                .await
+                .map_err(|e| MatrixError::Api(e.to_string()))?;
+            let target = entry_id.trim();
+            let filtered: Vec<Assignment> = current
+                .assignments
+                .into_iter()
+                .filter(|a| a.id != target)
+                .collect();
+            let saved = self
+                .admin
+                .put_remote_skill_assignments(filtered)
+                .await
+                .map_err(|e| MatrixError::Api(e.to_string()))?;
+            return Ok(json!({ "assignments": saved.assignments }));
+        }
         let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
         let current = self.settings(c, &plugin).await?;
         let next = if c == Capability::Mcp

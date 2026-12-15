@@ -953,3 +953,115 @@ async fn refresh_endpoint_honors_force_false_query_and_store_detects_new_model_i
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn selection_update_without_router_plugin_does_not_pollute_router_config() {
+    use zenpie_api::{
+        ProviderModelItem, ProviderModelsResponse, UpdateProviderModelsSelectionRequest, paths,
+    };
+
+    use super::store::ProviderMeta;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = zenpie_x::dirs::Dirs::under(tmp.path());
+    dirs.ensure().expect("ensure dirs");
+    let guard = Arc::new(zenpie_host::probe::CrashGuard::open(dirs.state.clone()).expect("guard"));
+    let shared = Arc::new(
+        crate::gateway::Shared::new(crate::gateway::SharedInit {
+            dirs,
+            instance_id: "inst_selection_no_router_test".into(),
+            key: zenpie_core::crypto::MasterKey::from_bytes([0x55; 32]),
+            config: GatewayConfig::default(),
+            host_policy: zenpie_host::HostPolicy::default(),
+            http_policy: zenpie_host::wasm::HttpPolicy::default(),
+            allow_stdio_mcp: true,
+            guard,
+            safe_mode: false,
+        })
+        .expect("shared"),
+    );
+
+    struct DummyProvider;
+    impl SlotHandler for DummyProvider {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+            Box::pin(async move { Ok(b"{}".to_vec()) })
+        }
+    }
+    shared
+        .bus
+        .activate_multi(Slot::Provider, "provider-openai", Arc::new(DummyProvider))
+        .expect("activate provider");
+    shared.provider_models.record_result(
+        ProviderMeta {
+            plugin_id: "provider-openai",
+            provider_id: "openai",
+            label: "OpenAI",
+            pool: "openai",
+            protocols: &["openai_chat".into()],
+        },
+        Ok(vec![ProviderModelItem {
+            id: "gpt-4.1".into(),
+            enabled: false,
+            protocols: vec!["openai_chat".into()],
+            ..ProviderModelItem::default()
+        }]),
+        10,
+        1_000,
+    );
+
+    let app = super::admin_routes().with_state(Arc::clone(&shared));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+        no_proxy: true,
+        ..zenpie_core::net::NetConfig::default()
+    })
+    .expect("http client");
+    let req = UpdateProviderModelsSelectionRequest {
+        plugin_id: "provider-openai".into(),
+        provider_id: "openai".into(),
+        mode: "allowlist".into(),
+        enabled: vec!["gpt-4.1".into()],
+        disabled: Vec::new(),
+    };
+    let resp = client
+        .put(format!(
+            "http://{addr}{}",
+            paths::PROVIDERS_MODELS_SELECTION
+        ))
+        .header("content-type", "application/json")
+        .body(serde_json::to_vec(&req).expect("serialize"))
+        .send()
+        .await
+        .expect("send selection");
+    assert_eq!(resp.status(), 200);
+    let body: ProviderModelsResponse =
+        serde_json::from_slice(&resp.bytes().await.expect("bytes")).expect("json");
+    assert!(
+        body.routes_added.is_empty(),
+        "without Slot::Router active, routes_added must be empty: {:?}",
+        body.routes_added
+    );
+    let cfg_after = shared.config();
+    assert!(
+        cfg_after.is_model_enabled("provider-openai", "openai", "gpt-4.1"),
+        "model_visibility must be persisted"
+    );
+    assert!(
+        cfg_after.router.is_empty(),
+        "cfg.router must stay untouched without Slot::Router, got {:?}",
+        cfg_after.router
+    );
+    server.abort();
+}

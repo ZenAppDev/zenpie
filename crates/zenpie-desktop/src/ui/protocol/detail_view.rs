@@ -116,7 +116,7 @@ pub(in crate::ui) fn render_compat_policy_controls(
                         type_scale::CAPTION,
                         p.text_secondary,
                         format!(
-                            "参数降级时在响应头附加 {} 方便排查。",
+                            "当部分参数不兼容而自动省略或转换时，在响应头附加 {} 方便排查。",
                             protocol_headers::TRANSLATION_WARNINGS
                         ),
                     )

@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
-use zenpie_api::SyncTestResult;
+use zenpie_api::{SyncBackendUiHints, SyncTestResult};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_x::sync::{
@@ -36,6 +36,16 @@ pub(super) struct SyncBackendPlugin {
     pub(super) normalize_target: bool,
     /// 是否实现 `sync-plan-merge` 动作。
     pub(super) plan_merge: bool,
+    /// 插件声明的表单文案提示（可选）。
+    pub(super) ui_hints: Option<SyncBackendUiHints>,
+}
+
+fn opt_trimmed(val: &Value, key: &str) -> Option<String> {
+    val.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// 经 `remote-sync` 插件（或通用回退）规范化后的同步目标。
@@ -128,11 +138,34 @@ pub(super) async fn discover_sync_backend(s: &Shared) -> Option<SyncBackendPlugi
             .get("plan_merge")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let ui_hints = SyncBackendUiHints {
+            dialog_title: opt_trimmed(&val, "dialog_title"),
+            dialog_description: opt_trimmed(&val, "dialog_description"),
+            owner_label: opt_trimmed(&val, "owner_label"),
+            owner_placeholder: opt_trimmed(&val, "owner_placeholder"),
+            repo_label: opt_trimmed(&val, "repo_label"),
+            repo_placeholder: opt_trimmed(&val, "repo_placeholder"),
+            target_label: opt_trimmed(&val, "target_label"),
+            target_placeholder: opt_trimmed(&val, "target_placeholder"),
+            token_label: opt_trimmed(&val, "token_label"),
+            token_placeholder: opt_trimmed(&val, "token_placeholder"),
+            supports_owner_repo: val
+                .get("supports_owner_repo")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        };
+        let has_any_hint = ui_hints.dialog_title.is_some()
+            || ui_hints.dialog_description.is_some()
+            || ui_hints.owner_label.is_some()
+            || ui_hints.repo_label.is_some()
+            || ui_hints.target_label.is_some()
+            || ui_hints.token_label.is_some();
         return Some(SyncBackendPlugin {
             plugin_id,
             label,
             normalize_target,
             plan_merge,
+            ui_hints: has_any_hint.then_some(ui_hints),
         });
     }
     None

@@ -281,7 +281,7 @@ pub(super) async fn connect_remote_server(
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         } else {
-            Err("未能自动获取远程服务器的 AI 调用密钥，可在服务器详情中手动签发".into())
+            Err("未能自动获取远程服务器的 AI 调用密钥，可在服务器详情中手动创建".into())
         };
 
         if let Err(err) = peer_res {

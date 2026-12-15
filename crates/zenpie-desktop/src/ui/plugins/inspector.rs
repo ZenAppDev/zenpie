@@ -19,7 +19,6 @@ use crate::session::Command;
 use crate::shell::PageId;
 use crate::tokens::Palette;
 use crate::ui::key_sheet::PoolKeyModalState;
-use crate::ui::models::RoutingSection;
 use crate::ui::settings::GatewayTab;
 
 pub(super) const DETAIL_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -55,7 +54,6 @@ pub(super) const INSPECTOR_SECTION_ORDER: [InspectorSection; 7] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NativeSettingsPage {
     pub(super) page: PageId,
-    pub(super) routing_section: Option<RoutingSection>,
     pub(super) gateway_tab: Option<GatewayTab>,
     pub(super) title: &'static str,
     pub(super) button: &'static str,
@@ -63,50 +61,29 @@ pub(super) struct NativeSettingsPage {
 
 pub(super) fn native_settings_page(slots: &[String]) -> Option<NativeSettingsPage> {
     slots.iter().find_map(|slot| {
-        let (page, routing_section, gateway_tab, title, button) = match slot.as_str() {
-            "router" => (
-                PageId::Routing,
-                Some(RoutingSection::Routes),
-                None,
-                "路由与转发",
-                "在路由与转发中编辑",
-            ),
+        let (page, gateway_tab, title, button) = match slot.as_str() {
+            "router" => (PageId::Routing, None, "路由与转发", "在路由与转发中编辑"),
             "protocol" => (
                 PageId::Gateway,
-                None,
                 Some(GatewayTab::QuickStart),
                 "服务与密钥",
                 "在服务与密钥中管理",
             ),
             "middleware" => (
-                PageId::Routing,
-                Some(RoutingSection::Pipeline),
-                None,
-                "路由与转发",
-                "在路由与转发中管理",
+                PageId::Gateway,
+                Some(GatewayTab::Pipeline),
+                "服务与密钥",
+                "在服务与密钥中管理",
             ),
-            "observer" => (
-                PageId::Usage,
-                None,
-                None,
-                "用量与额度",
-                "在用量与额度中管理",
-            ),
-            "provider" => (
-                PageId::Providers,
-                None,
-                None,
-                "模型供应商",
-                "在模型供应商中管理",
-            ),
-            "agent" => (PageId::Agents, None, None, "AI 工具", "在 AI 工具中管理"),
-            "mcp" => (PageId::Mcp, None, None, "MCPs", "在 MCPs 中管理"),
-            "skills" => (PageId::Skills, None, None, "技能库", "在技能库中管理"),
+            "observer" => (PageId::Usage, None, "用量与额度", "在用量与额度中管理"),
+            "provider" => (PageId::Providers, None, "模型供应商", "在模型供应商中管理"),
+            "agent" => (PageId::Agents, None, "AI 工具", "在 AI 工具中管理"),
+            "mcp" => (PageId::Mcp, None, "MCPs", "在 MCPs 中管理"),
+            "skills" => (PageId::Skills, None, "技能库", "在技能库中管理"),
             _ => return None,
         };
         Some(NativeSettingsPage {
             page,
-            routing_section,
             gateway_tab,
             title,
             button,

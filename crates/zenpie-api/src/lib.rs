@@ -216,6 +216,11 @@ pub mod paths {
         format!("/api/v1/skills/{id}")
     }
 
+    /// `/api/v1/skills/{id}/markdown`。
+    pub fn skill_markdown(id: &str) -> String {
+        format!("/api/v1/skills/{id}/markdown")
+    }
+
     /// `/api/v1/usage/traces/{id}`。
     pub fn usage_trace(id: &str) -> String {
         format!("/api/v1/usage/traces/{id}")

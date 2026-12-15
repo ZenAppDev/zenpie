@@ -405,14 +405,26 @@ pub(crate) async fn invoke_plugin_ui_action(
     } else {
         match admin.plugin_ui_invoke_action(plugin_id, module, call).await {
             Ok(v) => Ok(v),
-            Err(gw_err) => host
-                .ui_call(
-                    plugin_id,
-                    "invoke-action",
-                    json!({ "module": module, "call": call }),
-                )
-                .await
-                .map_err(|_| gw_err.to_string()),
+            Err(gw_err) => {
+                let fallback_pid = if host.has_plugin(plugin_id) {
+                    Some(plugin_id.to_string())
+                } else if plugin_id == "skills" {
+                    host.active_skills_plugin()
+                } else {
+                    None
+                };
+                if let Some(pid) = fallback_pid {
+                    host.ui_call(
+                        &pid,
+                        "invoke-action",
+                        json!({ "module": module, "call": call }),
+                    )
+                    .await
+                    .map_err(|_| gw_err.to_string())
+                } else {
+                    Err(gw_err.to_string())
+                }
+            }
         }
     }
 }

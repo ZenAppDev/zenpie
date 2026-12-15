@@ -63,12 +63,11 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     });
     assert_eq!(shell.current_page(), PageId::Providers);
 
-    // 3. While managing a remote instance, local-only pages under AI 工具 / 工具与技能 / local Settings cannot be entered.
+    // 3. While managing a remote instance, local-only pages under AI 工具 / 全局规则 / local Settings cannot be entered,
+    //    whereas remote-capable MCPs and Skills remain reachable.
     for blocked in [
         PageId::Agents,
         PageId::AgentDefaults,
-        PageId::Mcp,
-        PageId::Skills,
         PageId::GlobalRules,
         PageId::Capability("translate-hub".into()),
         PageId::Settings(SettingsSection::Appearance),
@@ -84,8 +83,10 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
         );
     }
 
-    // Remote-compatible settings sub-pages remain reachable.
+    // Remote-compatible capability & settings sub-pages remain reachable.
     for allowed in [
+        PageId::Mcp,
+        PageId::Skills,
         PageId::Settings(SettingsSection::Network),
         PageId::Settings(SettingsSection::Sync),
         PageId::Logs,
@@ -98,8 +99,20 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
         );
     }
 
-    // 4. Command palette omits local-only pages and new remote pairing while managing a remote instance.
+    // 4. Command palette omits local-only pages and new remote pairing while offering remote MCPs/Skills.
     let remote_palette = shell.command_palette_items();
+    assert!(
+        remote_palette
+            .iter()
+            .any(|item| matches!(&item.action, PaletteAction::Goto(PageId::Mcp))),
+        "remote command palette must keep MCPs accessible"
+    );
+    assert!(
+        remote_palette
+            .iter()
+            .any(|item| matches!(&item.action, PaletteAction::Goto(PageId::Skills))),
+        "remote command palette must keep Skills accessible"
+    );
     assert!(
         !remote_palette
             .iter()

@@ -490,7 +490,7 @@ impl McpOAuthSheetState {
                                 ui,
                                 type_scale::CAPTION,
                                 p.text_secondary,
-                                "上游防火墙（如 Cloudflare WAF）或代理拦截了 OAuth 发现请求。请检查网络代理配置后重试。",
+                                "目标服务的防火墙（如 Cloudflare WAF）或网络代理拦截了登录检查请求。请检查网络代理设置后重试。",
                             )
                             .w_fill();
                             if ui.button("重试").primary().disabled(busy).clicked() {
@@ -561,7 +561,7 @@ impl McpOAuthSheetState {
                         field_label(
                             ui,
                             p,
-                            "手动粘贴回调链接（兜底）",
+                            "手动粘贴回调链接（备用）",
                             Some("若在另一台设备完成登录或浏览器未自动跳回，可将地址栏回调 URL 粘贴到此处"),
                         );
                         let resp = ui

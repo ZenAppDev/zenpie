@@ -15,8 +15,9 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::{
-    AgentPoliciesDto, AgentRulesDto, Assignment, InstallRemoteSkillRequest, RemoteSkillSummary,
-    RemoteSkillsResponse, UpdateRemoteSkillAssignmentsRequest, paths,
+    AgentPoliciesDto, AgentRulesDto, Assignment, InstallRemoteSkillRequest,
+    RemoteSkillMarkdownResponse, RemoteSkillSummary, RemoteSkillsResponse,
+    UpdateRemoteSkillAssignmentsRequest, paths,
 };
 use zenpie_host::Slot;
 use zenpie_x::sync::{canonical_json_bytes, normalize_lf};
@@ -53,6 +54,7 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
         .route(paths::SKILLS_ASSIGNMENTS, put(put_skill_assignments))
         .route(paths::SKILLS_INSTALL, post(install_skill))
         .route("/api/v1/skills/{id}", delete(delete_skill))
+        .route("/api/v1/skills/{id}/markdown", get(get_skill_markdown))
 }
 
 fn bad_req(msg: impl Into<String>) -> AdminError {
@@ -440,6 +442,59 @@ async fn list_skills(State(s): State<Arc<Shared>>) -> AdminResult<RemoteSkillsRe
     Ok(Json(collect_skills_snapshot(&s)?))
 }
 
+async fn get_skill_markdown(
+    State(s): State<Arc<Shared>>,
+    AxumPath(id): AxumPath<String>,
+) -> AdminResult<RemoteSkillMarkdownResponse> {
+    if !is_valid_skill_id(&id) {
+        return Err(bad_req(format!("非法的技能 ID `{id}`")));
+    }
+    let _guard = io_guard();
+    let root = skills_root_dir(&s);
+    let mut candidate_rel_dirs: Vec<String> = Vec::new();
+    if let Ok(snap) = collect_skills_snapshot(&s)
+        && let Some(found) = snap.skills.into_iter().find(|item| item.id == id)
+        && is_valid_skills_rel_dir(&found.path)
+    {
+        candidate_rel_dirs.push(found.path);
+    }
+    for fallback in [format!("local/{id}"), format!("remote/{id}")] {
+        if !candidate_rel_dirs.contains(&fallback) {
+            candidate_rel_dirs.push(fallback);
+        }
+    }
+
+    for rel in candidate_rel_dirs {
+        let dir = root.join(&rel);
+        let Ok(dir_meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            continue;
+        }
+        let md_path = dir.join("SKILL.md");
+        let Ok(file_meta) = fs::symlink_metadata(&md_path) else {
+            continue;
+        };
+        if file_meta.file_type().is_symlink() || !file_meta.file_type().is_file() {
+            continue;
+        }
+        if usize::try_from(file_meta.len()).unwrap_or(usize::MAX) > MAX_SKILL_FILE_BYTES {
+            return Err(bad_req("技能 SKILL.md 文件超出大小上限"));
+        }
+        let raw = fs::read_to_string(&md_path)
+            .map_err(|e| internal_err(format!("读取技能 SKILL.md 失败：{e}")))?;
+        let content = String::from_utf8_lossy(&normalize_lf(&raw)).into_owned();
+        return Ok(Json(RemoteSkillMarkdownResponse { id, content }));
+    }
+
+    Err(AdminError::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        format!("未找到技能 `{id}` 的 SKILL.md 文件"),
+    ))
+}
+
 async fn put_skill_assignments(
     State(s): State<Arc<Shared>>,
     Json(req): Json<UpdateRemoteSkillAssignmentsRequest>,
@@ -779,6 +834,38 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["skills"][0]["id"], "my-remote-skill");
         assert_eq!(v["skills"][0]["file_count"], 1);
+
+        let (st, v) = json_call(
+            &client,
+            addr,
+            Method::GET,
+            &paths::skill_markdown("my-remote-skill"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["id"], "my-remote-skill");
+        assert_eq!(v["content"], "# Remote Skill\nUse cleanly.\n");
+
+        let (st, _) = json_call(
+            &client,
+            addr,
+            Method::GET,
+            &paths::skill_markdown("does-not-exist"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        let (st, _) = json_call(
+            &client,
+            addr,
+            Method::GET,
+            &paths::skill_markdown(".hidden"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
 
         let (st, v) = json_call(
             &client,

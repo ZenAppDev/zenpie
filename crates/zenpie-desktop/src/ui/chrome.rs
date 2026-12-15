@@ -735,7 +735,8 @@ impl ShellView {
         is_remote: bool,
     ) -> Option<SidebarNavAction> {
         let p = *self.palette();
-        let group_disabled = is_remote && group.id.is_local_only();
+        let group_disabled = is_remote
+            && (group.id.is_local_only() || group.children.iter().all(|c| c.page.is_local_only()));
         let has_active_child = !group_disabled && group.contains_page(&self.page);
         let group_id = group.id;
         let expanded = !group_disabled && self.expanded_groups.contains(&group_id);

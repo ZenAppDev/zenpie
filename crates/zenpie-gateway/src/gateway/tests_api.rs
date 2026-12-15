@@ -349,6 +349,38 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     })
     .expect("http client");
 
+    // Activate mock Slot::Router exposing `cfg.router` routes for `/v1/models` BEFORE updating
+    // model selection (per ADR-0023, `model_visibility` only syncs into `cfg.router` when a
+    // `Slot::Router` plugin is active).
+    struct ListModelsRouter(std::sync::Arc<crate::gateway::Shared>);
+    impl zenpie_host::bus::SlotHandler for ListModelsRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a zenpie_host::bus::CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
+            let items: Vec<Value> = self
+                .0
+                .config()
+                .router
+                .routes
+                .iter()
+                .map(|r| serde_json::json!({"id": r.name}))
+                .collect();
+            let bytes = serde_json::to_vec(&Value::Array(items)).unwrap_or_default();
+            Box::pin(async move { Ok(bytes) })
+        }
+    }
+    gw.shared
+        .bus
+        .activate(
+            zenpie_host::Slot::Router,
+            "router-core",
+            std::sync::Arc::new(ListModelsRouter(std::sync::Arc::clone(&gw.shared))),
+        )
+        .expect("activate mock router");
+
     // 1. Update selection to enable anthropic models & sync routes (All mode).
     let sel_all: ProviderModelsResponse = read_json(
         with_json(
@@ -457,36 +489,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     )
     .await;
     assert_eq!(saved_policy.global_max_context_tokens, Some(524_288));
-
-    // Activate mock Slot::Router exposing `cfg.router` routes for `/v1/models`.
-    struct ListModelsRouter(std::sync::Arc<crate::gateway::Shared>);
-    impl zenpie_host::bus::SlotHandler for ListModelsRouter {
-        fn invoke<'a>(
-            &'a self,
-            _ctx: &'a zenpie_host::bus::CallContext,
-            _method: &'a str,
-            _payload: &'a [u8],
-        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
-            let items: Vec<Value> = self
-                .0
-                .config()
-                .router
-                .routes
-                .iter()
-                .map(|r| serde_json::json!({"id": r.name}))
-                .collect();
-            let bytes = serde_json::to_vec(&Value::Array(items)).unwrap_or_default();
-            Box::pin(async move { Ok(bytes) })
-        }
-    }
-    gw.shared
-        .bus
-        .activate(
-            zenpie_host::Slot::Router,
-            "router-core",
-            std::sync::Arc::new(ListModelsRouter(std::sync::Arc::clone(&gw.shared))),
-        )
-        .expect("activate mock router");
 
     // 3. Query /v1/models as global key: verify provider attribution, colliding provider-qualified ID,
     //    and 512k cap on 1M model while 128k model is NOT inflated!

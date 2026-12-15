@@ -7,7 +7,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::LocalHost;
 
 use super::Update;
-use super::views::{build_plugin_action_call, fetch_plugin_ui, push_runtime_views};
+use super::views::{
+    build_plugin_action_call, fetch_plugin_ui, push_runtime_views, resolve_local_ui_fallback_plugin,
+};
 use crate::client::AdminClient;
 use crate::hub::{CustomProviderPresetsMeta, parse_custom_provider_presets};
 use crate::matrix::catalog::McpCuratedCatalogMeta;
@@ -58,9 +60,11 @@ pub(super) async fn invoke_plugin_action_any(
         {
             Ok(v) => Ok(v),
             Err(gw_err) => {
-                if let Some(host) = local_host {
+                if let Some(host) = local_host
+                    && let Some(fallback_pid) = resolve_local_ui_fallback_plugin(host, plugin_id)
+                {
                     host.ui_call(
-                        plugin_id,
+                        &fallback_pid,
                         "invoke-action",
                         serde_json::json!({ "module": "default", "call": call }),
                     )

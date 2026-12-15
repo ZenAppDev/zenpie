@@ -507,7 +507,7 @@ pub(super) fn preview_telemetry() -> PreviewTelemetry {
             "middleware-redact",
             "warn",
             "zenpie_plugin::redact",
-            "出站脱敏拦截 1 处 API 密钥占位符并在响应流中无损还原",
+            "发出请求前自动将 1 处 API 密钥替换为占位符，并在回复时还原",
         ),
     ]
     .into_iter()
@@ -647,7 +647,7 @@ pub(super) fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot)
     let descriptions = BTreeMap::from([
         (
             s("middleware-redact"),
-            s("请求出站前自动将密钥、邮箱与私网地址替换为占位符，并在响应流中无损还原。"),
+            s("发送请求前自动将密钥、邮箱与内网地址替换为占位符，并在回复时还原。"),
         ),
         (
             s("mcp-hub"),

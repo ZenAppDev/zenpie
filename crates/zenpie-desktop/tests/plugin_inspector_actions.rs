@@ -465,7 +465,7 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
         ))
     );
 
-    // 3. Middleware native page jump navigates to PageId::Routing and closes drawer
+    // 3. Middleware native page jump navigates to PageId::Gateway (Pipeline tab) and closes drawer
     h.shell.open_plugin_inspector("middleware-redact".into());
     h.draw();
     assert!(
@@ -474,7 +474,7 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
             .is_some()
     );
     h.click_bounds("inspector-open-native-page");
-    assert_eq!(h.shell.current_page(), PageId::Routing);
+    assert_eq!(h.shell.current_page(), PageId::Gateway);
     assert!(h.shell.inspected_plugin_id().is_none());
 
     // 4. Marketplace primary CTA dispatches PreviewInstall and sets immediate user feedback

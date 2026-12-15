@@ -1,19 +1,21 @@
-//! 多设备同步右侧页内浮动抽屉（仓库配置 / 离线导入导出快照 / 冲突完整对比裁决）。
+//! 多设备同步右侧页内浮动抽屉（同步后端配置抽屉、离线导入导出抽屉与冲突对比抽屉分发）。
 
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use zenpie_api::{
-    SyncConfigDto, SyncConflictItem, SyncConflictPolicy, SyncResolutionChoice, SyncTestRequest,
+    SyncBackendUiHints, SyncConfigDto, SyncConflictItem, SyncConflictPolicy, SyncTestRequest,
     SyncTestResult,
 };
 use zenpie_x::sync::{format_repo_slug, parse_repo_slug};
 
+use super::conflicts::render_sync_conflict_sheet;
 use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    c, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_text, scroll_column,
+    drawer_header_bar, floating_page_drawer_sized, hairline_h, label, scroll_column,
+    segmented_control,
 };
 use crate::ui::motion::motion_for;
 
@@ -21,10 +23,10 @@ use crate::ui::motion::motion_for;
 pub(super) struct SyncConfigFormState {
     pub(super) open: bool,
     pub(super) base: SyncConfigDto,
-    pub(super) github_owner: String,
-    pub(super) github_repo: String,
-    pub(super) git_token: String,
-    pub(super) clear_git_token: bool,
+    pub(super) owner: String,
+    pub(super) repo: String,
+    pub(super) token: String,
+    pub(super) clear_token: bool,
     pub(super) branch: String,
     pub(super) device_name: String,
     pub(super) auto_fetch: String,
@@ -72,7 +74,7 @@ impl SyncSheetsState {
 
     pub(super) fn open_config(&mut self, _ui: &mut Ui<'_>, base: SyncConfigDto, focus_key: bool) {
         self.close_all();
-        let (github_owner, github_repo) =
+        let (owner, repo) =
             if !base.github_owner.trim().is_empty() || !base.github_repo.trim().is_empty() {
                 (base.github_owner.clone(), base.github_repo.clone())
             } else {
@@ -90,10 +92,10 @@ impl SyncSheetsState {
         self.config = SyncConfigFormState {
             open: true,
             base,
-            github_owner,
-            github_repo,
-            git_token: String::new(),
-            clear_git_token: false,
+            owner,
+            repo,
+            token: String::new(),
+            clear_token: false,
             branch,
             device_name,
             auto_fetch,
@@ -126,6 +128,7 @@ pub(super) struct SyncDrawerCtx<'a> {
     pub(super) tx: Option<&'a UnboundedSender<Command>>,
     pub(super) reduce_motion: bool,
     pub(super) allow_escape: bool,
+    pub(super) backend_ui: Option<&'a SyncBackendUiHints>,
 }
 
 pub(super) fn render_sync_sheets(
@@ -154,7 +157,6 @@ fn render_sync_config_sheet(
         return;
     }
 
-    // 非阻塞轮询连接测试结果
     if let Some(rx) = &mut state.pending_test {
         match rx.try_recv() {
             Ok(Ok(res)) => {
@@ -178,14 +180,42 @@ fn render_sync_config_sheet(
         }
     }
 
-    // 支持粘贴 `owner/repo` 或 GitHub URL 自动拆成用户名 + 仓库名
-    if let Some((po, pr)) = parse_repo_slug(&state.github_owner) {
-        state.github_owner = po;
-        state.github_repo = pr;
-    } else if let Some((po, pr)) = parse_repo_slug(&state.github_repo) {
-        state.github_owner = po;
-        state.github_repo = pr;
+    // 支持粘贴 `owner/repo` 或完整仓库地址自动拆成账户名 + 仓库名
+    if let Some((po, pr)) = parse_repo_slug(&state.owner) {
+        state.owner = po;
+        state.repo = pr;
+    } else if let Some((po, pr)) = parse_repo_slug(&state.repo) {
+        state.owner = po;
+        state.repo = pr;
     }
+
+    let hints = ctx.backend_ui;
+    let dialog_title = hints
+        .and_then(|h| h.dialog_title.as_deref())
+        .unwrap_or("配置远程同步仓库");
+    let dialog_desc = hints
+        .and_then(|h| h.dialog_description.as_deref())
+        .unwrap_or(
+            "填写私有同步仓库信息和访问令牌即可直连同步，无需安装本机 Git，网络自动跟随代理设置。",
+        );
+    let owner_label = hints
+        .and_then(|h| h.owner_label.as_deref())
+        .unwrap_or("账号 / 命名空间");
+    let owner_ph = hints
+        .and_then(|h| h.owner_placeholder.as_deref())
+        .unwrap_or("例如 your-name");
+    let repo_label = hints
+        .and_then(|h| h.repo_label.as_deref())
+        .unwrap_or("私有仓库名");
+    let repo_ph = hints
+        .and_then(|h| h.repo_placeholder.as_deref())
+        .unwrap_or("例如 zenpie-sync");
+    let token_label = hints
+        .and_then(|h| h.token_label.as_deref())
+        .unwrap_or("访问令牌（Token）");
+    let token_ph = hints
+        .and_then(|h| h.token_placeholder.as_deref())
+        .unwrap_or("输入具备私有仓库读写权限的访问令牌");
 
     let has_remote = !state.base.remote_url.trim().is_empty();
     let slide_offset = 24.0 * (1.0 - progress);
@@ -194,7 +224,7 @@ fn render_sync_config_sheet(
     let mut submit_cfg: Option<SyncConfigDto> = None;
 
     let drawer = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
-        if drawer_header_bar(ui, p, "配置 GitHub 私有同步仓库", None).clicked() {
+        if drawer_header_bar(ui, p, dialog_title, None).clicked() {
             close_now = true;
         }
         scroll_column(ui)
@@ -202,176 +232,154 @@ fn render_sync_config_sheet(
             .py(16.0)
             .gap(14.0)
             .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "填写你自己的 GitHub 用户名、私有仓库名和上传 Token（PAT）即可直连同步，无需安装系统 Git，网络自动跟随全局代理设置。",
-                        );
+                label(ui, type_scale::SUB, p.text_secondary, dialog_desc).w_fill();
 
-                        if let Some(err) = &state.error {
-                            label(ui, type_scale::SUB, p.error, err).w_fill();
+                if let Some(err) = &state.error {
+                    label(ui, type_scale::SUB, p.error, err).w_fill();
+                }
+                if let Some(msg) = &state.test_msg {
+                    label(ui, type_scale::SUB, p.ok, msg).w_fill();
+                }
+
+                ui.row().w_fill().gap(10.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, owner_label);
+                        let mut input = ui
+                            .text_input(&mut state.owner)
+                            .placeholder(owner_ph)
+                            .mono()
+                            .w_fill();
+                        if !state.focus_key {
+                            input = input.autofocus();
                         }
-                        if let Some(msg) = &state.test_msg {
-                            label(ui, type_scale::SUB, p.ok, msg).w_fill();
-                        }
-
-                        ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "GitHub 用户名");
-                                let mut input = ui
-                                    .text_input(&mut state.github_owner)
-                                    .placeholder("例如 MCapricorns")
-                                    .mono()
-                                    .w_fill();
-                                if !state.focus_key {
-                                    input = input.autofocus();
-                                }
-                                drop(input);
-                            });
-                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "私有仓库名");
-                                ui.text_input(&mut state.github_repo)
-                                    .placeholder("例如 config-zenpie")
-                                    .mono()
-                                    .w_fill();
-                            });
-                        });
-
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(8.0)
-                                .children(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_primary,
-                                        "GitHub 上传 Token（PAT）",
-                                    );
-                                    if state.base.has_git_token
-                                        && !state.clear_git_token
-                                        && ui.button("清除已存 Token").ghost().clicked()
-                                    {
-                                        state.clear_git_token = true;
-                                        state.git_token.clear();
-                                    }
-                                });
-                            ui.text_input(&mut state.git_token)
-                                .password()
-                                .revealable()
-                                .placeholder(if state.base.has_git_token && !state.clear_git_token {
-                                    "已保存 Token，留空保持不变；输入新 Token 将覆盖"
-                                } else {
-                                    "ghp_... 或 github_pat_...（需目标私有仓库 Contents 读写权限）"
-                                })
-                                .mono()
-                                .w_fill();
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_secondary,
-                                if state.clear_git_token {
-                                    "保存后将清除本机已保存的 GitHub Token。"
-                                } else if state.base.has_git_token {
-                                    "当前已保存 GitHub Token（存于 .zenpie/data/sync-git.token，0600 文件，绝不上传到仓库）。"
-                                } else {
-                                    "Token 仅以 0600 文件保存在本机 .zenpie/data/sync-git.token，绝不会上传到同步仓库。"
-                                },
-                            );
-                        });
-
-                        ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "分支");
-                                ui.text_input(&mut state.branch)
-                                    .placeholder("main")
-                                    .mono()
-                                    .w_fill();
-                            });
-                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, "本机电脑名称");
-                                ui.text_input(&mut state.device_name)
-                                    .placeholder("留空自动使用本机名称（如 windows-pc）")
-                                    .w_fill();
-                            });
-                        });
-
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                "自动检查仓库更新周期（分钟，0 为手动，推荐 15）",
-                            );
-                            ui.text_input(&mut state.auto_fetch)
-                                .placeholder("0 表示手动检查，如 15")
-                                .w_fill();
-                        });
-
-                        ui.checkbox(
-                            &mut state.auto_sync,
-                            "到达周期时自动执行双向同步（关闭时仅只读检查）",
-                        );
-
-                        ui.column().w_fill().gap(6.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "并发冲突处理策略");
-                            ui.row().flex_wrap().gap(6.0).items_center().children(|ui| {
-                                let is_latest =
-                                    !matches!(state.conflict_policy, SyncConflictPolicy::Manual);
-                                let latest_btn = ui.button("较新优先（自动）");
-                                let latest_clicked = if is_latest {
-                                    latest_btn.primary().clicked()
-                                } else {
-                                    latest_btn.outline().clicked()
-                                };
-                                if latest_clicked {
-                                    state.conflict_policy = SyncConflictPolicy::LatestWins;
-                                }
-
-                                let manual_btn = ui.button("手动裁决（暂停提示）");
-                                let manual_clicked = if !is_latest {
-                                    manual_btn.primary().clicked()
-                                } else {
-                                    manual_btn.outline().clicked()
-                                };
-                                if manual_clicked {
-                                    state.conflict_policy = SyncConflictPolicy::Manual;
-                                }
-                            });
-                        });
-
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                "填写同步恢复口令（选填，开启加密同步密钥时使用）",
-                            );
-                            let mut key_input = ui
-                                .text_input(&mut state.sync_key_phrase)
-                                .password()
-                                .revealable()
-                                .placeholder("选填：在新电脑上填写其他电脑生成的同步恢复口令")
-                                .w_fill();
-                            if state.focus_key {
-                                key_input = key_input.autofocus();
-                            }
-                            drop(key_input);
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_secondary,
-                                if let Some(fp) = &state.base.sync_key_fingerprint {
-                                    format!("当前已绑定同步恢复口令（指纹 {fp} · 存于 .zenpie/data/sync.key），留空则保持不变。")
-                                } else {
-                                    "口令保存在本机 .zenpie/data/sync.key（0600 文件）中，不会上传到 Git 仓库；同步仓库必须设为私有。".into()
-                                },
-                            );
-                        });
+                        drop(input);
+                    });
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, repo_label);
+                        ui.text_input(&mut state.repo)
+                            .placeholder(repo_ph)
+                            .mono()
+                            .w_fill();
+                    });
                 });
+
+                ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, token_label);
+                            if state.base.has_git_token
+                                && !state.clear_token
+                                && ui.button("清除已存令牌").ghost().clicked()
+                            {
+                                state.clear_token = true;
+                                state.token.clear();
+                            }
+                        });
+                    ui.text_input(&mut state.token)
+                        .password()
+                        .revealable()
+                        .placeholder(if state.base.has_git_token && !state.clear_token {
+                            "已保存访问令牌，留空保持不变；输入新令牌将覆盖"
+                        } else {
+                            token_ph
+                        })
+                        .mono()
+                        .w_fill();
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_secondary,
+                        if state.clear_token {
+                            "保存后将清除本机已保存的访问令牌。"
+                        } else if state.base.has_git_token {
+                            "访问令牌仅以受保护文件保存在本机，绝不会上传到同步仓库。"
+                        } else {
+                            "令牌仅保存在本机受保护文件中，绝不会上传到同步仓库。"
+                        },
+                    )
+                    .w_fill();
+                });
+
+                ui.row().w_fill().gap(10.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "分支");
+                        ui.text_input(&mut state.branch)
+                            .placeholder("main")
+                            .mono()
+                            .w_fill();
+                    });
+                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "本机设备名称");
+                        ui.text_input(&mut state.device_name)
+                            .placeholder("留空自动使用本机名称（如 windows-pc）")
+                            .w_fill();
+                    });
+                });
+
+                ui.column().w_fill().gap(4.0).children(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_primary,
+                        "自动检查更新周期（分钟，0 为手动，推荐 15）",
+                    );
+                    ui.text_input(&mut state.auto_fetch)
+                        .placeholder("0 表示手动检查，如 15")
+                        .w_fill();
+                });
+
+                ui.checkbox(
+                    &mut state.auto_sync,
+                    "到达周期时自动双向同步（关闭时仅检查更新）",
+                );
+
+                ui.column().w_fill().gap(6.0).children(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, "遇到冲突时如何处理");
+                    let is_manual = matches!(state.conflict_policy, SyncConflictPolicy::Manual);
+                    let labels = ["自动保留较新版本", "暂停由我决定"];
+                    if let Some(idx) = segmented_control(ui, p, &labels, usize::from(is_manual)) {
+                        state.conflict_policy = if idx == 1 {
+                            SyncConflictPolicy::Manual
+                        } else {
+                            SyncConflictPolicy::LatestWins
+                        };
+                    }
+                });
+
+                ui.column().w_fill().gap(4.0).children(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_primary,
+                        "同步恢复口令（选填，开启加密同步密钥时使用）",
+                    );
+                    let mut key_input = ui
+                        .text_input(&mut state.sync_key_phrase)
+                        .password()
+                        .revealable()
+                        .placeholder("选填：在新电脑上填写另一台电脑生成的同步恢复口令")
+                        .w_fill();
+                    if state.focus_key {
+                        key_input = key_input.autofocus();
+                    }
+                    drop(key_input);
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_secondary,
+                        if let Some(fp) = &state.base.sync_key_fingerprint {
+                            format!("当前已绑定同步恢复口令（指纹 {fp}），留空保持不变。")
+                        } else {
+                            "口令仅保存在本机受保护文件中，不会上传到同步仓库。".into()
+                        },
+                    )
+                    .w_fill();
+                });
+            });
 
         hairline_h(ui, p);
         ui.row()
@@ -437,17 +445,17 @@ fn render_sync_config_sheet(
     if test_clicked {
         state.error = None;
         state.test_msg = None;
-        let owner = state.github_owner.trim().to_string();
-        let repo = state.github_repo.trim().to_string();
+        let owner = state.owner.trim().to_string();
+        let repo = state.repo.trim().to_string();
         let branch = if state.branch.trim().is_empty() {
             "main".to_string()
         } else {
             state.branch.trim().to_string()
         };
         if owner.is_empty() || repo.is_empty() {
-            state.error = Some("请先填写 GitHub 用户名和私有仓库名".into());
+            state.error = Some("请先填写账号名称和私有仓库名".into());
         } else if let Some(sender) = ctx.tx {
-            let token_in = state.git_token.trim().to_string();
+            let token_in = state.token.trim().to_string();
             let req = SyncTestRequest {
                 github_owner: owner,
                 github_repo: repo,
@@ -488,13 +496,13 @@ fn render_sync_config_sheet(
 }
 
 fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, String> {
-    let owner = state.github_owner.trim().to_string();
-    let repo = state.github_repo.trim().to_string();
+    let owner = state.owner.trim().to_string();
+    let repo = state.repo.trim().to_string();
     let remote_url = if owner.is_empty() && repo.is_empty() {
         String::new()
     } else {
         format_repo_slug(&owner, &repo)
-            .ok_or_else(|| "请填写有效的用户名和私有仓库名".to_string())?
+            .ok_or_else(|| "请填写有效的账号名称和私有仓库名".to_string())?
     };
     let branch_raw = state.branch.trim().to_string();
     let branch = if branch_raw.is_empty() {
@@ -513,7 +521,7 @@ fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, Strin
     };
     let phrase_raw = state.sync_key_phrase.trim().to_string();
     let sync_key_phrase = (!phrase_raw.is_empty()).then_some(phrase_raw);
-    let token_raw = state.git_token.trim().to_string();
+    let token_raw = state.token.trim().to_string();
     let git_token = (!token_raw.is_empty()).then_some(token_raw);
 
     let mut next = state.base.clone();
@@ -537,7 +545,7 @@ fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, Strin
         next.sync_secrets = true;
     }
     next.sync_key_phrase = sync_key_phrase;
-    next.clear_git_token = state.clear_git_token && git_token.is_none();
+    next.clear_git_token = state.clear_token && git_token.is_none();
     next.git_token = git_token;
     if remote_url.is_empty() {
         next.enabled = false;
@@ -562,7 +570,6 @@ fn render_sync_snapshot_sheet(
         return;
     }
 
-    // 非阻塞轮询异步 oneshot 响应（仅在导出/导入执行中请求短暂重绘，空闲零开销）。
     if let Some(rx) = &mut state.pending_export {
         match rx.try_recv() {
             Ok(Ok(json)) => {
@@ -628,12 +635,13 @@ fn render_sync_snapshot_sheet(
                     ui,
                     type_scale::SUB,
                     p.text_secondary,
-                    "适用于离线电脑间的配置迁移，导入时会自动使用本机密钥重新加密保存。",
-                );
+                    "适用于离线电脑间的配置迁移，导入时会自动使用本机主密钥重新加密保存。",
+                )
+                .w_fill();
 
                 ui.checkbox(
                     &mut state.include_secrets,
-                    "导出时包含密钥明文（高敏感，请仅通过离线加密方式传输）",
+                    "导出时包含未加密的 API 密钥（高度敏感，仅限离线安全传输）",
                 );
 
                 if let Some(err) = &state.error {
@@ -758,146 +766,5 @@ fn render_sync_snapshot_sheet(
         state.pending_export = None;
         state.pending_import = None;
         state.busy = false;
-    }
-}
-
-fn render_sync_conflict_sheet(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    state: &mut SyncConflictModalState,
-    ctx: &SyncDrawerCtx<'_>,
-) {
-    let progress = ui.animate_with(
-        "settings-sync-conflict-drawer",
-        if state.item.is_some() { 1.0 } else { 0.0 },
-        motion_for(ctx.reduce_motion, 0.18),
-    );
-    let Some(item) = state.item.clone() else {
-        return;
-    };
-    if progress <= 0.0 {
-        return;
-    }
-
-    let slide_offset = 24.0 * (1.0 - progress);
-    let mut resolve_choice: Option<SyncResolutionChoice> = None;
-    let mut close_now = false;
-
-    let drawer = floating_page_drawer_sized(ui, p, 680.0, slide_offset, progress, |ui| {
-        if drawer_header_bar(ui, p, "配置冲突完整对比", None).clicked() {
-            close_now = true;
-        }
-        ui.column()
-            .w_fill()
-            .px(20.0)
-            .pt(14.0)
-            .pb(10.0)
-            .gap(4.0)
-            .children(|ui| {
-                mono_text(ui, p.text_primary, &item.path);
-                label(
-                    ui,
-                    type_scale::SUB,
-                    p.text_secondary,
-                    format!(
-                        "本机版本 {} · 远程版本 {}（已暂停自动写入，请选择保留哪一版）",
-                        item.local_hash
-                            .as_deref()
-                            .map_or("—", |h| &h[..h.floor_char_boundary(8)]),
-                        item.remote_hash
-                            .as_deref()
-                            .map_or("—", |h| &h[..h.floor_char_boundary(8)]),
-                    ),
-                );
-            });
-        hairline_h(ui, p);
-
-        scroll_column(ui).px(20.0).py(14.0).children(|ui| {
-            ui.row().w_fill().gap(10.0).children(|ui| {
-                ui.column()
-                    .w_fill()
-                    .min_w(0.0)
-                    .p(10.0)
-                    .gap(6.0)
-                    .rounded(size::CARD_RADIUS)
-                    .bg(c(p.surface_container_high))
-                    .children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "本机版本内容");
-                        mono_text(
-                            ui,
-                            p.text_primary,
-                            if item.local_preview.trim().is_empty() {
-                                "（本机版本已删除或为空）"
-                            } else {
-                                item.local_preview.as_str()
-                            },
-                        )
-                        .w_fill()
-                        .selectable();
-                    });
-
-                ui.column()
-                    .w_fill()
-                    .min_w(0.0)
-                    .p(10.0)
-                    .gap(6.0)
-                    .rounded(size::CARD_RADIUS)
-                    .bg(c(p.surface_container_high))
-                    .children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "远程版本内容");
-                        mono_text(
-                            ui,
-                            p.text_primary,
-                            if item.remote_preview.trim().is_empty() {
-                                "（远程版本已删除或为空）"
-                            } else {
-                                item.remote_preview.as_str()
-                            },
-                        )
-                        .w_fill()
-                        .selectable();
-                    });
-            });
-        });
-
-        hairline_h(ui, p);
-        ui.row()
-            .w_fill()
-            .px(20.0)
-            .py(12.0)
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(8.0)
-            .children(|ui| {
-                if ui.button("暂不处理").ghost().clicked() {
-                    close_now = true;
-                }
-                ui.row().items_center().gap(8.0).children(|ui| {
-                    if ui.button("保留本机版本").outline().clicked() {
-                        resolve_choice = Some(SyncResolutionChoice::KeepLocal);
-                        close_now = true;
-                    }
-                    if ui.button("使用远程版本").primary().clicked() {
-                        resolve_choice = Some(SyncResolutionChoice::AcceptRemote);
-                        close_now = true;
-                    }
-                });
-            });
-    });
-
-    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
-        close_now = true;
-    }
-    if let Some(choice) = resolve_choice
-        && let Some(sender) = ctx.tx
-    {
-        let _ = sender.send(Command::SyncResolve {
-            path: item.path,
-            choice,
-        });
-    }
-    if close_now {
-        state.item = None;
     }
 }

@@ -171,6 +171,8 @@ pub(super) struct WorkspaceRuntime {
     pub(super) models_fresh_in_flight: Arc<AtomicBool>,
     pub(super) last_models_fresh_check: ModelsFreshStamp,
     pub(super) agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) deferred_agent_sync_plans:
+        BTreeMap<String, (String, crate::agent_sync::AgentSyncPolicy)>,
     pub(super) stream: Option<EventStream>,
     pub(super) sse_reconnect_at: Option<tokio::time::Instant>,
 }
@@ -190,6 +192,17 @@ impl WorkspaceRuntime {
 
     pub(super) fn active_local_host_arc(&self) -> Option<Arc<LocalHost>> {
         if self.active_workspace.is_local() {
+            Some(Arc::clone(&self.host))
+        } else {
+            None
+        }
+    }
+
+    /// Return the local plugin host for read-only UI metadata/schema lookup:
+    /// always available in local workspace, and allowed as read-only schema/catalog
+    /// fallback for remote headless Skills (`plugin_id == "skills"`).
+    pub(super) fn ui_host_for_plugin(&self, plugin_id: &str) -> Option<Arc<LocalHost>> {
+        if self.active_workspace.is_local() || plugin_id == "skills" {
             Some(Arc::clone(&self.host))
         } else {
             None
@@ -614,6 +627,7 @@ pub(super) async fn run(
         models_fresh_in_flight: Arc::new(AtomicBool::new(false)),
         last_models_fresh_check: Arc::new(Mutex::new(None)),
         agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
+        deferred_agent_sync_plans: BTreeMap::new(),
         stream: None,
         sse_reconnect_at: None,
     };

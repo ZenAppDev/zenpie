@@ -20,7 +20,7 @@ MCP 是把外部工具接给 AI 用的协议。ZenPie 用官方插件 `mcp-hub` 
 - 只接受结构化的命令和参数，直接执行，不经 shell。命令里拒绝控制字符和 `..` 路径穿越。
 - 环境变量的值加密保存。启动子进程时只继承最少的一组系统变量，不继承 `ZENPIE_*` 这类宿主自己的变量。
 - 每次调用按需启动子进程，结束后清理整棵进程树。
-- 无头 `zenpie serve` 默认关闭 stdio MCP，要显式加 `--allow-stdio-mcp` 或设 `ZENPIE_ALLOW_STDIO_MCP=1`；本机桌面服务默认开放。
+- 无头 `zenpie serve` 默认关闭 stdio MCP，要显式加 `--allow-stdio-mcp` 或设 `ZENPIE_ALLOW_STDIO_MCP=1`；本机桌面服务默认开放。桌面端切换到远程服务器工作区管理 MCP 时，会在页面顶部展示远程工作区提示条并在手动添加与粘贴导入中拦截本机命令行 `stdio` 条目（完整支持远程 HTTP / SSE MCP、OAuth 授权与工具矩阵分配，且绝不触碰本机 AI 工具配置）。
 - 插件 HTTP 出站同时允许 `https://` 与 `http://`，只要目标主机位于清单 `http_allow_hosts` 或用户运行期授权的 `granted_hosts` 白名单内（含 `localhost`、回环地址、内网 RFC1918 / CGNAT / Tailscale、IPv6 ULA 与公网地址）；宿主始终拒绝 URL 内联凭据以及云元数据、链路本地、多播与 `0.0.0.0` 等危险地址，见 [`crates/zenpie-host/src/wasm/services.rs`](../../crates/zenpie-host/src/wasm/services.rs) 的 `HttpPolicy`。
 
 ## 工具太多时怎么给 AI 看

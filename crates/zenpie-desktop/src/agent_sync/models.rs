@@ -165,11 +165,14 @@ pub fn merge_gateway_models(
 fn direct_provider_models(
     provider_models: &ProviderModelsResponse,
     keypools: Option<&[PoolStatus]>,
+    active_provider_plugins: Option<&BTreeSet<String>>,
 ) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for entry in &provider_models.providers {
-        if !is_provider_entry_configured(entry, keypools) {
+        if active_provider_plugins.is_some_and(|active| !active.contains(&entry.plugin_id))
+            || !is_provider_entry_configured(entry, keypools)
+        {
             continue;
         }
         for item in &entry.models {
@@ -240,7 +243,7 @@ pub(super) fn merge_live_or_fallback_models_with_plugins(
                 available_agent_models_with_context(router, pm, keypools, active_provider_plugins);
             return filtered;
         }
-        return direct_provider_models(pm, keypools);
+        return direct_provider_models(pm, keypools, active_provider_plugins);
     }
     let fallback = merge_gateway_models(&[], router_settings);
     if inactive_routes.is_empty() {
@@ -465,11 +468,15 @@ fn evaluate_router_models(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(provider);
-            return pools.iter().any(|kp| {
-                kp.plugin == plugin
-                    && (kp.pool == pool || kp.pool == provider)
-                    && !kp.keys.is_empty()
-            });
+            if let Some(kp) = pools
+                .iter()
+                .find(|kp| kp.plugin == plugin && (kp.pool == pool || kp.pool == provider))
+            {
+                return !kp.keys.is_empty();
+            }
+            if !pools.is_empty() || auto_discovered {
+                return false;
+            }
         }
         !(auto_discovered && !plugin.is_empty())
     };

@@ -244,7 +244,7 @@ impl LocalCallbackListener {
                     target.port
                 )
             } else {
-                format!("无法启动本机回环回调监听：{e}")
+                format!("无法启动本机回调端口监听：{e}")
             }
         })?;
         let bound_port = listener

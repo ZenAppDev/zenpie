@@ -1,6 +1,8 @@
 //! 本地服务与密钥页（`PageId::Gateway`）：
-//! 精简页头 + 3 分段工作区（密钥与访问规则 / 快速接入代码 / 中间件与观察器）
+//! 精简页头 + 3 分段工作区（密钥与访问规则 / 快速接入代码 / 请求处理与统计）
 //! 与右侧密钥/访问规则表单抽屉。
+
+use std::collections::BTreeSet;
 
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
@@ -54,7 +56,7 @@ pub(in crate::ui) enum GatewayTab {
     KeysAndRules,
     /// Tab 2：协议引擎状态条 + 统一端点与调用示例主从工作区 + 4×4 协议兼容矩阵与兼容策略。
     QuickStart,
-    /// Tab 3：请求链路拓扑条 + 网关中间件排序与开关 + 运行观察器队列与刷盘。
+    /// Tab 3：请求链路拓扑条 + 请求处理插件排序/策略/开关 + 用量统计插件状态与立即保存。
     Pipeline,
 }
 
@@ -62,6 +64,7 @@ pub(in crate::ui) enum GatewayTab {
 struct GatewayPageState {
     sheets: KeysZonesSheetsState,
     quickstart: GatewayQuickStartState,
+    expanded_middlewares: BTreeSet<String>,
 }
 
 struct GatewayInstanceMeta {
@@ -143,7 +146,7 @@ impl ShellView {
                     ui,
                     &p,
                     "网关服务与密钥",
-                    Some("管理网关接口地址、AI 调用密钥、快速接入代码与网关管线"),
+                    Some("管理网关接口地址、AI 调用密钥、快速接入代码与请求处理"),
                     |_| {},
                 );
                 scroll_column(ui).gap(16.0).children(|ui| {
@@ -233,7 +236,7 @@ impl ShellView {
                     ui,
                     &p,
                     "网关服务与密钥",
-                    Some("支持多套 AI 协议自动互转，统一管理网关接口地址、调用密钥与网关管线"),
+                    Some("支持多套 AI 协议自动互转，统一管理网关接口地址、调用密钥与请求处理"),
                     |ui| {
                         status_pill(ui, &p, status, status_label);
                     },
@@ -302,7 +305,7 @@ impl ShellView {
                             );
                         }
                         GatewayTab::Pipeline => {
-                            self.gateway_pipeline_tab(ui);
+                            self.gateway_pipeline_tab(ui, &mut state.expanded_middlewares);
                         }
                     }
                 });
@@ -670,7 +673,7 @@ fn render_gateway_tabs_bar(
         ),
         (
             GatewayTab::Pipeline,
-            "中间件与观察器",
+            "请求处理与统计",
             pipeline_count.to_string(),
         ),
     ];

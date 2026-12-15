@@ -237,12 +237,15 @@ pub(super) fn render_agent_model_picker_body(
     let follow_label = match &state.gateway_default {
         Some(gw) => {
             if let Some(found) = resolve_model_entry(gw, &state.entries) {
-                format!("跟随默认模型（{}）", found.inline_label())
+                format!("跟随路由默认模型（{}）", found.inline_label())
             } else {
-                format!("跟随默认模型（{gw}）")
+                format!("跟随路由默认模型（{gw}）")
             }
         }
-        None => "跟随默认模型".to_string(),
+        None => match state.entries.first() {
+            Some(first) => format!("自动（首个可用模型：{}）", first.inline_label()),
+            None => "自动（首个可用模型）".to_string(),
+        },
     };
     let follow_selected = current.is_none();
 

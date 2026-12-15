@@ -178,13 +178,9 @@ impl ShellView {
             }
             Some(InspectorHostAction::NavigateNative {
                 page,
-                routing_section,
                 gateway_tab,
                 plugin_id,
             }) => {
-                if let Some(sec) = routing_section {
-                    self.models_ui.routing_section = sec;
-                }
                 if let Some(tab) = gateway_tab {
                     self.gateway_tab = tab;
                 }

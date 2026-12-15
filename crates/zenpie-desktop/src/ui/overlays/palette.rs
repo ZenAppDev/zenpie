@@ -133,23 +133,23 @@ impl ShellView {
             }
         }
 
+        if self.is_mcp_enabled() {
+            items.push(PaletteItem {
+                title: "工具与技能 · MCPs".into(),
+                subtitle: "管理内置与远程 MCPs、联网搜索源及可用工具分配".into(),
+                keywords: "capability mcp tools search web_search".into(),
+                action: PaletteAction::Goto(PageId::Mcp),
+            });
+        }
+        if self.is_skills_enabled() {
+            items.push(PaletteItem {
+                title: "工具与技能 · 技能库".into(),
+                subtitle: "浏览并管理 AI 技能指令文件（SKILL.md），按需同步给各 AI 工具".into(),
+                keywords: "capability skills library markdown".into(),
+                action: PaletteAction::Goto(PageId::Skills),
+            });
+        }
         if !is_remote {
-            if self.is_mcp_enabled() {
-                items.push(PaletteItem {
-                    title: "工具与技能 · MCPs".into(),
-                    subtitle: "管理内置与远程 MCPs、联网搜索源及可用工具分配".into(),
-                    keywords: "capability mcp tools search web_search".into(),
-                    action: PaletteAction::Goto(PageId::Mcp),
-                });
-            }
-            if self.is_skills_enabled() {
-                items.push(PaletteItem {
-                    title: "工具与技能 · 技能库".into(),
-                    subtitle: "浏览并管理 AI 技能指令文件（SKILL.md），按需同步给各 AI 工具".into(),
-                    keywords: "capability skills library markdown".into(),
-                    action: PaletteAction::Goto(PageId::Skills),
-                });
-            }
             items.push(PaletteItem {
                 title: "工具与技能 · 全局规则".into(),
                 subtitle: "集中编写并保存所有 AI 工具共享的全局规则（AGENTS.md）".into(),
@@ -202,7 +202,7 @@ impl ShellView {
             },
             PaletteItem {
                 title: "插件管理 · 已安装".into(),
-                subtitle: "管理已安装的核心组件与扩展插件，支持更新、权限设置与回退".into(),
+                subtitle: "管理已安装的核心组件与扩展插件，支持更新、权限设置与恢复旧版本".into(),
                 keywords: "plugins installed manage update rollback uninstall".into(),
                 action: PaletteAction::OpenPlugins(PluginSection::Installed, PluginCategory::All),
             },

@@ -921,8 +921,8 @@ async fn proxy_dispatch_with_guard(
     tb.trace.decision = decision_trace;
     if candidates.is_empty() {
         if !has_router_plugin {
-            let has_router_rules = cfg_snapshot.router.resolve_route(&model).is_some()
-                || !cfg_snapshot.router.is_empty();
+            let has_router_rules = cfg_snapshot.router.routes.iter().any(|r| r.name == model)
+                || cfg_snapshot.router.aliases.contains_key(&model);
             let installed_router_id = s.has_installed_slot(Slot::Router).then(|| {
                 s.plugin_infos()
                     .into_iter()

@@ -6,11 +6,11 @@ use zenpie_api::{
     ClearCacheResult, ClearLogsResult, DiscoverResponse, InstallRemoteSkillRequest,
     ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus, PluginCatalogResponse,
     PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus, ProtocolConfig,
-    ProtocolStatus, RemoteSkillsResponse, RollbackResult, RouterStatus, SourceInfo, SourcesList,
-    StorageStats, SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
-    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
-    SyncResolveRequest, SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest,
-    UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
+    ProtocolStatus, RemoteSkillMarkdownResponse, RemoteSkillsResponse, RollbackResult,
+    RouterStatus, SourceInfo, SourcesList, StorageStats, SyncConfigDto, SyncConfigUpdateResponse,
+    SyncGatewaySnapshot, SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest,
+    SyncPushResult, SyncResolutionChoice, SyncResolveRequest, SyncStatus, SyncTestRequest,
+    SyncTestResult, UpdatePeerRequest, UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
 };
 
 use super::{AdminClient, ClientError, encode_query};
@@ -429,5 +429,17 @@ impl AdminClient {
     /// 删除远程实例指定技能。
     pub async fn delete_remote_skill(&self, id: &str) -> Result<RemoteSkillsResponse, ClientError> {
         self.delete(&paths::skill(id)).await
+    }
+
+    /// 读取远程实例指定技能的 `SKILL.md` 正文（旧版本服务器返回 404 时平滑降级为 `Ok(None)`）。
+    pub async fn remote_skill_markdown(&self, id: &str) -> Result<Option<String>, ClientError> {
+        match self
+            .get::<RemoteSkillMarkdownResponse>(&paths::skill_markdown(id))
+            .await
+        {
+            Ok(resp) => Ok(Some(resp.content)),
+            Err(ClientError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }

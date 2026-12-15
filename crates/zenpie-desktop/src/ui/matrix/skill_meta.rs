@@ -221,6 +221,39 @@ pub(crate) fn refresh_skill_meta_cache(data_dir: &Path, plugin_id: &str) {
     *cache = entries;
 }
 
+/// Hydrate the in-memory skill metadata cache from a remote server's `/api/v1/skills` snapshot.
+pub(crate) fn refresh_remote_skill_meta_cache(resp: &zenpie_api::RemoteSkillsResponse) {
+    let mut entries = BTreeMap::new();
+    for skill in &resp.skills {
+        let is_remote = skill.origin.eq_ignore_ascii_case("remote");
+        let origin = if is_remote {
+            SkillOriginKind::Remote {
+                source_label: Some("远程服务器".into()),
+                repository: String::new(),
+                commit_sha: String::new(),
+            }
+        } else {
+            SkillOriginKind::Local
+        };
+        entries.insert(
+            skill.id.clone(),
+            SkillOriginMeta {
+                origin,
+                display_path: format_skill_display_path(
+                    Some(skill.path.as_str()),
+                    &skill.id,
+                    is_remote,
+                ),
+                summary: skill.summary.clone().unwrap_or_default().trim().to_string(),
+            },
+        );
+    }
+    let mut cache = SKILL_META_CACHE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *cache = entries;
+}
+
 /// Pure memory lookup for render frames (zero disk I/O on UI thread).
 pub(super) fn cached_skill_meta(_plugin_id: &str, skill_id: &str) -> SkillOriginMeta {
     if let Ok(cache) = SKILL_META_CACHE.read()
@@ -285,5 +318,25 @@ mod tests {
         assert!(remote.is_remote());
         assert_eq!(remote.source_chip_label(), "社区目录");
         assert_eq!(remote.commit_short().as_deref(), Some("abcdef1"));
+    }
+
+    #[test]
+    fn refresh_remote_skill_meta_cache_hydrates_summary_and_path() {
+        let resp = zenpie_api::RemoteSkillsResponse {
+            skills: vec![zenpie_api::RemoteSkillSummary {
+                id: "remote-guide".into(),
+                name: "Remote Guide".into(),
+                summary: Some("远程规范指南".into()),
+                origin: "local".into(),
+                path: "local/remote-guide".into(),
+                file_count: 1,
+                total_bytes: 128,
+            }],
+            assignments: Vec::new(),
+        };
+        refresh_remote_skill_meta_cache(&resp);
+        let meta = cached_skill_meta("skills", "remote-guide");
+        assert_eq!(meta.display_path, "skills/local/remote-guide");
+        assert_eq!(meta.summary, "远程规范指南");
     }
 }

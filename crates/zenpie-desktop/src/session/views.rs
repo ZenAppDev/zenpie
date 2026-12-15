@@ -90,19 +90,25 @@ pub(super) async fn snapshot(
             crate::ui::matrix::refresh_skill_meta_cache(host.data_dir(), pid);
         }
         id
-    } else if let Some(active) = gw_plugins
-        .iter()
-        .find(|p| {
-            matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|s| s.slot == "skills")
-        })
-        .map(|p| p.id.clone())
-    {
-        Some(active)
-    } else if admin.remote_skills().await.is_ok() {
-        Some("skills".to_string())
     } else {
-        None
+        let remote_skills = admin.remote_skills().await.ok();
+        if let Some(ref resp) = remote_skills {
+            crate::ui::matrix::refresh_remote_skill_meta_cache(resp);
+        }
+        if let Some(active) = gw_plugins
+            .iter()
+            .find(|p| {
+                matches!(p.state, PluginState::Active { .. })
+                    && p.slots.iter().any(|s| s.slot == "skills")
+            })
+            .map(|p| p.id.clone())
+        {
+            Some(active)
+        } else if remote_skills.is_some() {
+            Some("skills".to_string())
+        } else {
+            None
+        }
     };
     let mut caps = Vec::new();
     for plugin in &gw_plugins {
@@ -296,6 +302,34 @@ pub(super) fn build_plugin_action_call(
     }
 }
 
+pub(super) fn resolve_local_ui_fallback_plugin(
+    host: &LocalHost,
+    plugin_id: &str,
+) -> Option<String> {
+    if host.has_plugin(plugin_id) {
+        Some(plugin_id.to_string())
+    } else if plugin_id == "skills" {
+        host.active_skills_plugin()
+    } else {
+        None
+    }
+}
+
+pub(super) async fn read_skill_markdown(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    skill_id: &str,
+    rel_path_hint: Option<&str>,
+) -> Option<String> {
+    if let Some(h) = local_host {
+        h.read_skill_markdown(skill_id, rel_path_hint)
+            .ok()
+            .flatten()
+    } else {
+        admin.remote_skill_markdown(skill_id).await.ok().flatten()
+    }
+}
+
 pub(super) async fn fetch_plugin_ui(
     admin: &AdminClient,
     local_host: Option<&LocalHost>,
@@ -325,9 +359,12 @@ pub(super) async fn fetch_plugin_ui(
             match admin.plugin_ui_describe(plugin_id, "default").await {
                 Ok(d) => Ok(d),
                 Err(gw_err) => {
-                    if let Some(host) = local_host {
+                    if let Some(host) = local_host
+                        && let Some(fallback_pid) =
+                            resolve_local_ui_fallback_plugin(host, plugin_id)
+                    {
                         host.ui_call(
-                            plugin_id,
+                            &fallback_pid,
                             "describe",
                             serde_json::json!({ "module": "default" }),
                         )
@@ -366,9 +403,15 @@ pub(super) async fn fetch_plugin_ui(
             {
                 Ok(v) => Ok(v),
                 Err(gw_err) => {
-                    if let Some(host) = local_host {
+                    if plugin_id == "skills" {
+                        // Remote headless skills workspace only uses local describe schema; never leak local skill counts.
+                        Err(gw_err.to_string())
+                    } else if let Some(host) = local_host
+                        && let Some(fallback_pid) =
+                            resolve_local_ui_fallback_plugin(host, plugin_id)
+                    {
                         host.ui_call(
-                            plugin_id,
+                            &fallback_pid,
                             "render-view",
                             serde_json::json!({ "module": "default", "query": {} }),
                         )

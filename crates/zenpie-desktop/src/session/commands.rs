@@ -503,11 +503,13 @@ pub(super) async fn dispatch_command(
             rel_path_hint,
             reply,
         } => {
-            let content = rt.active_local_host().and_then(|h| {
-                h.read_skill_markdown(&skill_id, rel_path_hint.as_deref())
-                    .ok()
-                    .flatten()
-            });
+            let content = super::views::read_skill_markdown(
+                &rt.admin,
+                rt.active_local_host(),
+                &skill_id,
+                rel_path_hint.as_deref(),
+            )
+            .await;
             let _ = reply.send(content);
             rt.wake_ui();
         }
@@ -538,7 +540,7 @@ pub(super) async fn dispatch_command(
                             }
                         })
                 } else {
-                    Err("本地插件宿主未就绪".into())
+                    Err("本机插件运行环境未就绪".into())
                 };
                 match res {
                     Ok(()) => {
@@ -630,7 +632,7 @@ pub(super) async fn dispatch_command(
                             format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
                         } else {
                             format!(
-                                "{} 更新失败已回退至 v{}",
+                                "{} 更新失败，已恢复到 v{}",
                                 dialog.plugin_id,
                                 res.rolled_back.unwrap_or_default()
                             )
@@ -797,7 +799,7 @@ pub(super) async fn dispatch_command(
                         }
                     } else {
                         format!(
-                            "{} 更新失败已回退至 v{}",
+                            "{} 更新失败，已恢复到 v{}",
                             dialog.plugin_id,
                             res.rolled_back.unwrap_or_default()
                         )
@@ -811,7 +813,7 @@ pub(super) async fn dispatch_command(
         }
         Command::Rollback { id, host: h } => match rt.plugins.rollback(&id, h).await {
             Ok(ver) => {
-                let _ = tx.send(Update::Notice(format!("{id} 已回退至 v{ver}")));
+                let _ = tx.send(Update::Notice(format!("{id} 已恢复到 v{ver}")));
                 let local = refresh_after_plugin_mutation(rt, tx).await;
                 maybe_spawn_plugin_model_refresh(rt, tx, local.as_ref(), &[id.as_str()]);
             }
@@ -1036,12 +1038,8 @@ pub(super) async fn dispatch_command(
             }
         },
         Command::LoadPluginUi(plugin_id) => {
-            spawn_load_plugin_ui(
-                rt.admin.clone(),
-                rt.active_local_host_arc(),
-                tx.clone(),
-                plugin_id,
-            );
+            let host = rt.ui_host_for_plugin(&plugin_id);
+            spawn_load_plugin_ui(rt.admin.clone(), host, tx.clone(), plugin_id);
         }
         Command::LoadMcpCuratedMeta(plugin_id) => {
             super::plugin_ui::spawn_load_mcp_curated_meta(
@@ -1052,9 +1050,10 @@ pub(super) async fn dispatch_command(
             );
         }
         Command::LoadSkillsCuratedMeta(plugin_id) => {
+            let host = rt.ui_host_for_plugin(&plugin_id);
             super::plugin_ui::spawn_load_skills_curated_meta(
                 rt.admin.clone(),
-                rt.active_local_host_arc(),
+                host,
                 tx.clone(),
                 plugin_id,
             );

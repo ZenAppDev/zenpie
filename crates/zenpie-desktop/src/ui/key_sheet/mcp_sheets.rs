@@ -325,6 +325,10 @@ impl ShellView {
             })
         });
 
+        let workspace_is_local = self
+            .live
+            .as_ref()
+            .is_none_or(|live| live.active_workspace.is_local());
         let ks = &mut self.models_ui.key_sheets;
         let single_progress = ui.animate_with(
             "zenpie-single-key-drawer",
@@ -348,6 +352,7 @@ impl ShellView {
                     describe_error: e.as_deref(),
                     progress: mcp_progress,
                     allow_escape,
+                    workspace_is_local,
                 },
                 None => McpEditDrawerCtx {
                     describe: None,
@@ -355,6 +360,7 @@ impl ShellView {
                     describe_error: None,
                     progress: mcp_progress,
                     allow_escape,
+                    workspace_is_local,
                 },
             };
             render_mcp_edit_sheet(ui, &p, tx_ref, ctx, s)
@@ -556,6 +562,7 @@ struct McpEditDrawerCtx<'a> {
     describe_error: Option<&'a str>,
     progress: f32,
     allow_escape: bool,
+    workspace_is_local: bool,
 }
 
 fn render_mcp_edit_sheet(
@@ -571,6 +578,7 @@ fn render_mcp_edit_sheet(
         describe_error,
         progress,
         allow_escape,
+        workspace_is_local,
     } = ctx;
     if let Some(toast) = st.meta.poll_mcp_edit(ui) {
         return (true, Some(toast));
@@ -597,6 +605,13 @@ fn render_mcp_edit_sheet(
             .children(|ui| {
                 if let Some(err) = &st.meta.error {
                     sheet_error_box(ui, p, err);
+                }
+                if !workspace_is_local && is_stdio {
+                    sheet_info_bar(
+                        ui,
+                        p,
+                        "这是远程服务器上的命令行（stdio）MCP 条目。修改与删除仅作用于该远程服务器，不会在本机启动子进程。",
+                    );
                 }
 
                 if let Some(action) = edit_action {
