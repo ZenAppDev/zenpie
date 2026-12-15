@@ -38,21 +38,13 @@ fn id_like(name: &str) -> bool {
     !name.bytes().any(|b| b.is_ascii_uppercase()) && !name.contains(char::is_whitespace)
 }
 
-// 聚合器加在名称前的“厂商: ”（`OpenAI: GPT-6.3 Astra`）不是名称的一部分，判定与 magpie 的 `unrouted` 一致。
-fn unrouted(name: &str) -> Option<&str> {
-    let (vendor, rest) = name.split_once(": ")?;
-    let rest = rest.trim();
-    let vendor_like = !vendor.is_empty() && vendor.len() <= 24 && vendor.matches(' ').count() <= 2;
-    (vendor_like && !rest.is_empty()).then_some(rest)
-}
-
 fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, str> {
-    let name = name.trim();
-    // 带厂商前缀的名称交给目录名；目录没有时用去掉前缀的部分。
-    let routed = unrouted(name);
-    let name = routed.unwrap_or(name);
-    let placeholder =
-        routed.is_some() || name.is_empty() || name.eq_ignore_ascii_case(id) || id_like(name);
+    // 聚合器带“厂商: ”前缀的名称（`OpenAI: GPT-6.3 Astra`）不算名称，与 magpie 一致：
+    // 用目录名，其次按 ID 推断，都没有时显示 ID。
+    let name = Some(name.trim())
+        .filter(|name| !name.contains(": "))
+        .unwrap_or_default();
+    let placeholder = name.is_empty() || name.eq_ignore_ascii_case(id) || id_like(name);
     if let Some(canonical) = catalog
         && (placeholder || same_spelling(name, canonical))
     {
@@ -143,6 +135,7 @@ fn capitalized(word: &str) -> Option<String> {
 
 // 与 magpie 的 `guessName` 一致：只认按固定规则命名的两家，家族名与变体词不设白名单（`claude-fable-5.2`、`gpt-6.2-astra`）。
 fn guess_title(id: &str) -> Option<String> {
+    let id = id.rsplit_once('/').map_or(id, |(_, bare)| bare);
     if let Some(rest) = id.strip_prefix("claude-") {
         let (family, version) = rest.split_once('-')?;
         let family = capitalized(family)?;
@@ -266,15 +259,15 @@ mod tests {
         );
         assert_eq!(
             title("cloudflare/clef-2", "Cloudflare: Clef-2", None),
-            "Clef-2"
+            "cloudflare/clef-2"
         );
         assert_eq!(
             title("claude-opus-5.5", "Anthropic: Opus (Fast)", None),
             "Claude Opus 5.5"
         );
         assert_eq!(
-            title("route", "Our own team route: Sonnet", Some("Other")),
-            "Our own team route: Sonnet"
+            title("openai/gpt-9-nova", "OpenAI: GPT 9 Nova (Preview)", None),
+            "GPT-9 Nova"
         );
     }
 }
