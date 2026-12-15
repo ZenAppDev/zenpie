@@ -38,7 +38,7 @@ pub const STABLE_PAGE_KEYS: &[&str] = &[
     "settings:network",
     "settings:general",
     "settings:sync",
-    "settings:storage",
+    "settings:about",
 ];
 
 /// Return all 17 stable [`PageId`] values in canonical display order.
@@ -60,7 +60,7 @@ pub fn all_stable_pages() -> Vec<PageId> {
         PageId::Settings(SettingsSection::Network),
         PageId::Settings(SettingsSection::General),
         PageId::Settings(SettingsSection::Sync),
-        PageId::Settings(SettingsSection::Storage),
+        PageId::Settings(SettingsSection::About),
     ]
 }
 

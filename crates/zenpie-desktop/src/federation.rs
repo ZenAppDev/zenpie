@@ -161,22 +161,22 @@ impl DesktopNodeStore {
         &self,
         record: DesktopNodeRecord,
     ) -> Result<Vec<DesktopNodeRecord>, FederationError> {
-        let mut list = self.load().unwrap_or_default();
+        let mut list = self.load()?;
         if let Some(existing) = list.iter_mut().find(|r| r.id == record.id) {
             *existing = record;
         } else {
             list.push(record);
         }
         self.save(&list)?;
-        self.load()
+        Ok(list)
     }
 
     /// 按 ID 移除单台远程服务器记录并返回最新全量列表。
     pub fn remove(&self, id: &str) -> Result<Vec<DesktopNodeRecord>, FederationError> {
-        let mut list = self.load().unwrap_or_default();
+        let mut list = self.load()?;
         list.retain(|r| r.id != id);
         self.save(&list)?;
-        self.load()
+        Ok(list)
     }
 }
 

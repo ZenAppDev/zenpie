@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use zenpie_host::discovery::{
     self, DEFAULT_FRESH_TTL_SECS, InstallState, Sources, cleanup_staging_dirs, read_manifest,
 };
-use zenpie_host::{Candidate, Manifest, TrustRecord, Version, digest_dir};
+use zenpie_host::{Candidate, Manifest, TrustRecord, digest_dir};
 use zenpie_x::remove_dir_all_resilient;
 
 use super::{
@@ -220,9 +220,10 @@ impl LocalHost {
         release_api_url: Option<&str>,
     ) -> Result<Value, HostError> {
         let repo = repository.trim().trim_end_matches('/');
-        if !(repo.starts_with("https://") || repo.starts_with("http://")) {
+        let allow_http = self.http_policy.allow_plain_http || release_api_url.is_some();
+        if !(repo.starts_with("https://") || (allow_http && repo.starts_with("http://"))) {
             return Err(HostError::InvalidPlan(format!(
-                "仓库地址 {repo} 必须以 http:// 或 https:// 开头"
+                "仓库地址 {repo} 必须是 https 地址"
             )));
         }
         let http = self.http_client();
@@ -244,18 +245,9 @@ impl LocalHost {
             &self.host_policy,
         )
         .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        if let Some(min_raw) = &staged.manifest.min_host_version {
-            let min_ver = min_raw.parse::<Version>().map_err(|_| {
-                let _ = remove_dir_all_resilient(&staged.dir);
-                HostError::InvalidPlan(format!("清单 min_host_version `{min_raw}` 不是合法 SemVer"))
-            })?;
-            let cur = host_version();
-            if min_ver > cur {
-                let _ = remove_dir_all_resilient(&staged.dir);
-                return Err(HostError::InvalidPlan(format!(
-                    "插件要求宿主版本 >= {min_ver}（当前 {cur}）"
-                )));
-            }
+        if let Err(err) = discovery::check_min_host_version(&staged.manifest, host_version()) {
+            let _ = remove_dir_all_resilient(&staged.dir);
+            return Err(HostError::InvalidPlan(err.to_string()));
         }
         if staged
             .manifest
@@ -476,7 +468,7 @@ impl LocalHost {
                 InstallState {
                     source_id: Some(src.id.clone()),
                     repository: src.repository.clone(),
-                    installed_version: manifest.version.clone(),
+                    installed_version: manifest.version,
                     installed_tag: None,
                     package_sha256: None,
                     combined_sha256,

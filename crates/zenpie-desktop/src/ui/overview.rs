@@ -56,18 +56,7 @@ fn summarize_today_traces(traces: &[TraceRow], now_ms: u64) -> TodaySummary {
     out
 }
 
-/// Format token counts compactly for tabular display (`0`, `842`, `12.4K`, `1.8M`).
-fn format_compact_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 10_000 {
-        format!("{:.0}K", tokens as f64 / 1_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}K", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
-}
+use super::usage::format_token_count;
 
 /// Format relative elapsed time for a trace timestamp (`刚刚`, `3 分钟前`, etc.).
 fn format_trace_ago(started_at_ms: u64, now_ms: u64) -> String {
@@ -163,8 +152,8 @@ impl ShellView {
         } else {
             format!(
                 "输入 {} · 输出 {}",
-                format_compact_tokens(today.input_tokens),
-                format_compact_tokens(today.output_tokens)
+                format_token_count(today.input_tokens),
+                format_token_count(today.output_tokens)
             )
         };
 
@@ -214,7 +203,7 @@ impl ShellView {
             (
                 "ov-metric-tokens",
                 "今日 Token",
-                format_compact_tokens(today.total_tokens()),
+                format_token_count(today.total_tokens()),
                 tok_sub,
                 PageId::Usage,
             ),
@@ -252,12 +241,10 @@ impl ShellView {
         };
         let copy_hover_bg = state_layer_hover(&p, gateway_copied);
 
-        let selected_id = live.selected_trace_id.clone();
-        let selected_trace = selected_id
-            .as_deref()
-            .and_then(|id| visible_traces.iter().copied().find(|t| t.request_id == id))
-            .cloned();
-        let selected_model_meta = selected_trace.as_ref().and_then(|tr| {
+        let selected_id = live.selected_trace_id.as_deref();
+        let selected_trace =
+            selected_id.and_then(|id| visible_traces.iter().copied().find(|t| t.request_id == id));
+        let selected_model_meta = selected_trace.and_then(|tr| {
             let find_meta = |cand: &str| {
                 let c = cand.trim();
                 if c.is_empty() {
@@ -279,9 +266,11 @@ impl ShellView {
             .and_then(|l| l.context);
         let selected_supports_reasoning = selected_model_meta
             .map(|m| !m.reasoning_efforts.is_empty() || m.default_reasoning_effort.is_some());
-        let detail_snapshot = live.usage.detail.clone();
+        let detail_snapshot = live.usage.detail.as_ref();
         let detail_loading = live.usage.detail_loading;
-        let mut card_state = live.usage.context_card.clone();
+        let mut card_state = selected_trace
+            .is_some()
+            .then(|| live.usage.context_card.clone());
         let mut card_state_updated = false;
         let mut fetch_preview: Option<(String, Option<String>, Option<String>)> = None;
 
@@ -481,13 +470,12 @@ impl ShellView {
                                 .unwrap_or(0)
                                 .saturating_add(tr.output_tokens.unwrap_or(0));
                             let tok_text = if tok_total > 0 {
-                                format!("{} tok", format_compact_tokens(tok_total))
+                                format!("{} tok", format_token_count(tok_total))
                             } else {
                                 String::new()
                             };
 
-                            let selected =
-                                selected_id.as_deref() == Some(tr.request_id.as_str());
+                            let selected = selected_id == Some(tr.request_id.as_str());
                             let row_hover_bg = state_layer_hover(&p, selected);
                             let primary_fg = if selected {
                                 p.on_primary_container()
@@ -596,17 +584,28 @@ impl ShellView {
                                                 .tabular_nums(true)
                                                 .text_align(Align::End);
                                             });
-                                            ui.row().min_w(40.0).justify_end().children(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    status_color(&p, row_status),
-                                                    tr.status,
-                                                )
-                                                .mono()
-                                                .font_weight(weight(500))
-                                                .tabular_nums(true)
-                                                .text_align(Align::End);
+                                            ui.row().min_w(44.0).justify_end().children(|ui| {
+                                                if tr.status == 499 {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        status_color(&p, row_status),
+                                                        "已取消",
+                                                    )
+                                                    .font_weight(weight(500))
+                                                    .text_align(Align::End);
+                                                } else {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        status_color(&p, row_status),
+                                                        tr.status,
+                                                    )
+                                                    .mono()
+                                                    .font_weight(weight(500))
+                                                    .tabular_nums(true)
+                                                    .text_align(Align::End);
+                                                }
                                             });
                                             ui.row().w(14.0).justify_end().children(|ui| {
                                                 ui.icon(IconName::ChevronRight)
@@ -727,7 +726,7 @@ impl ShellView {
             });
 
             // Right-side 580px floating trace detail drawer (overlaps page without squeezing)
-            if let Some(trace) = &selected_trace {
+            if let (Some(trace), Some(drawer_card_state)) = (selected_trace, card_state.as_mut()) {
                 let drawer = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
                     super::usage::trace_drawer::render_trace_drawer(
                         ui,
@@ -735,11 +734,11 @@ impl ShellView {
                         trace,
                         hide_accounts,
                         Some(super::usage::trace_drawer::TraceDrawerContext {
-                            detail: detail_snapshot.as_ref(),
+                            detail: detail_snapshot,
                             detail_loading,
                             context_window: selected_context_window,
                             supports_reasoning: selected_supports_reasoning,
-                            card_state: &mut card_state,
+                            card_state: drawer_card_state,
                         }),
                     )
                 });
@@ -756,8 +755,11 @@ impl ShellView {
             }
         });
 
-        if card_state_updated && let Some(live) = &mut self.live {
-            live.usage.context_card = card_state;
+        if card_state_updated
+            && let Some(next_card_state) = card_state
+            && let Some(live) = &mut self.live
+        {
+            live.usage.context_card = next_card_state;
         }
         if let Some((request_id, kind, item_name)) = fetch_preview
             && let Some(live) = &mut self.live
@@ -824,7 +826,7 @@ mod tests {
         assert_eq!(sum.requests, 1);
         assert_eq!(sum.succeeded, 1);
         assert_eq!(sum.total_tokens(), 1500);
-        assert_eq!(format_compact_tokens(sum.total_tokens()), "1.5K");
+        assert_eq!(format_token_count(sum.total_tokens()), "1.5K");
     }
 
     #[core::prelude::v1::test]

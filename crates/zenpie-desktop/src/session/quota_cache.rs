@@ -59,6 +59,20 @@ fn read_quota_stamp(stamp: &QuotaFetchStamp) -> Option<Instant> {
     stamp.lock().ok().and_then(|g| *g)
 }
 
+struct QuotaInFlightGuard {
+    in_flight: Arc<AtomicBool>,
+    loading_tx: Option<UnboundedSender<Update>>,
+}
+
+impl Drop for QuotaInFlightGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = &self.loading_tx {
+            let _ = tx.send(Update::ProviderQuotasLoading(false));
+        }
+        self.in_flight.store(false, Ordering::Release);
+    }
+}
+
 /// 异步触发一次配额刷新（自动按 60 秒 TTL 与单飞标志防抖）。
 ///
 /// 返回 `true` 表示确实派发了异步拉取；返回 `false` 表示命中缓存或已有请求在途。
@@ -84,6 +98,10 @@ pub(super) fn spawn_quota_refresh(
         let _ = tx.send(Update::ProviderQuotasLoading(true));
     }
     tokio::spawn(async move {
+        let _guard = QuotaInFlightGuard {
+            in_flight,
+            loading_tx: show_loading.then(|| tx.clone()),
+        };
         match admin.provider_quotas_configured_with_force(force).await {
             Ok(resp) => {
                 mark_quota_fetched(&stamp, Instant::now());
@@ -97,10 +115,6 @@ pub(super) fn spawn_quota_refresh(
                 }
             }
         }
-        if show_loading {
-            let _ = tx.send(Update::ProviderQuotasLoading(false));
-        }
-        in_flight.store(false, Ordering::Release);
     });
     true
 }

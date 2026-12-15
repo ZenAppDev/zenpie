@@ -235,13 +235,43 @@ pub(crate) fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64, output_token
     }
 }
 
-pub(super) fn format_token_count(n: u64) -> String {
-    if n >= 1_000_000 {
-        let s = format!("{:.2}", n as f64 / 1_000_000.0);
-        format!("{}M", s.trim_end_matches('0').trim_end_matches('.'))
-    } else if n >= 1_000 {
-        let s = format!("{:.1}", n as f64 / 1_000.0);
-        format!("{}K", s.trim_end_matches('0').trim_end_matches('.'))
+/// Format a token count compactly using `K` (10^3), `M` (10^6), and `B` (10^9, 10亿).
+///
+/// Uses integer half-up rounding with carry promotion across tier boundaries so boundary
+/// values like `999_950` and `999_995_000` promote cleanly to `"1M"` / `"1B"` instead of
+/// producing `"1000K"` / `"1000M"`.
+pub(crate) fn format_token_count(n: u64) -> String {
+    const THOUSAND: u64 = 1_000;
+    const K_PROMOTE_THRESHOLD: u64 = 999_950;
+    const M_PROMOTE_THRESHOLD: u64 = 999_995_000;
+
+    fn format_hundredths(scaled_hundredths: u128, suffix: char) -> String {
+        let whole = scaled_hundredths / 100;
+        let frac = scaled_hundredths % 100;
+        if frac == 0 {
+            format!("{whole}{suffix}")
+        } else if frac % 10 == 0 {
+            format!("{whole}.{}{suffix}", frac / 10)
+        } else {
+            format!("{whole}.{frac:02}{suffix}")
+        }
+    }
+
+    if n >= M_PROMOTE_THRESHOLD {
+        let hundredths = (u128::from(n) + 5_000_000) / 10_000_000;
+        format_hundredths(hundredths, 'B')
+    } else if n >= K_PROMOTE_THRESHOLD {
+        let hundredths = (u128::from(n) + 5_000) / 10_000;
+        format_hundredths(hundredths, 'M')
+    } else if n >= THOUSAND {
+        let tenths = (u128::from(n) + 50) / 100;
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        if frac == 0 {
+            format!("{whole}K")
+        } else {
+            format!("{whole}.{frac}K")
+        }
     } else {
         n.to_string()
     }
@@ -428,7 +458,7 @@ pub(super) fn primary_quota_max_ratio(snap: &ProviderQuotaSnapshot) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
-fn format_quota_number(v: f64) -> String {
+pub(super) fn format_quota_number(v: f64) -> String {
     if !v.is_finite() {
         return "-".into();
     }

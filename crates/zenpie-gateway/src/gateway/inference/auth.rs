@@ -272,10 +272,7 @@ pub(super) fn authenticate_for(
         ));
     };
     let presented_hash = hash_secret(presented);
-    let cfg = s
-        .config
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cfg = s.config();
     cfg.api_keys
         .iter()
         .find(|k| verify_secret_hash(&presented_hash, &k.sha256))

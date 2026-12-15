@@ -62,7 +62,7 @@ const fn exclusive_slot_index(slot: Slot) -> Option<usize> {
 /// 能力槽位总线。
 pub struct SlotBus {
     routes: [ArcSwapOption<Route>; EXCLUSIVE_SLOTS.len()],
-    multi_routes: RwLock<BTreeMap<(Slot, String), Arc<Route>>>,
+    multi_routes: RwLock<BTreeMap<Slot, BTreeMap<String, Arc<Route>>>>,
     grants: RwLock<BTreeMap<String, BTreeSet<Slot>>>,
     entities: EntityRegistry,
     max_hops: usize,
@@ -187,9 +187,16 @@ impl SlotBus {
             .multi_routes
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        Ok(multi
-            .remove(&(slot, plugin_id.to_string()))
-            .map(Retired::new))
+        let removed = if let Some(by_plugin) = multi.get_mut(&slot) {
+            let old = by_plugin.remove(plugin_id);
+            if by_plugin.is_empty() {
+                multi.remove(&slot);
+            }
+            old
+        } else {
+            None
+        };
+        Ok(removed.map(Retired::new))
     }
 
     /// 某个独占槽位当前生效的路由。
@@ -210,10 +217,9 @@ impl SlotBus {
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         multi
-            .keys()
-            .filter(|(s, _)| *s == slot)
-            .map(|(_, id)| id.clone())
-            .collect()
+            .get(&slot)
+            .map(|by_plugin| by_plugin.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// 多例槽位的实体 id 归属表。
@@ -294,7 +300,11 @@ impl SlotBus {
                 .multi_routes
                 .read()
                 .unwrap_or_else(PoisonError::into_inner);
-            let Some(route) = multi.get(&(slot, plugin_id.to_string())).cloned() else {
+            let Some(route) = multi
+                .get(&slot)
+                .and_then(|by_plugin| by_plugin.get(plugin_id))
+                .cloned()
+            else {
                 return Err(BusError::PluginNotActive {
                     slot,
                     plugin_id: plugin_id.to_string(),
@@ -381,7 +391,9 @@ impl SlotBus {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         Ok(multi
-            .insert((slot, plugin_id.to_string()), Arc::new(build(generation)))
+            .entry(slot)
+            .or_default()
+            .insert(plugin_id.to_string(), Arc::new(build(generation)))
             .map(Retired::new))
     }
 

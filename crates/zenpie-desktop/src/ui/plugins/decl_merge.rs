@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec, StatusTone, VisibleWhen};
 
+use crate::agent_labels::strip_prefix_ci;
 use crate::pages::Status;
 
 use zenpie_x::is_valid_allow_host;
@@ -14,20 +15,9 @@ fn normalize_single_host(raw: &str) -> Result<String, String> {
     if token.is_empty() {
         return Ok(String::new());
     }
-    let without_scheme = if let Some(rest) = token
-        .strip_prefix("https://")
-        .or_else(|| token.strip_prefix("http://"))
-        .or_else(|| token.strip_prefix("HTTPS://"))
-        .or_else(|| token.strip_prefix("HTTP://"))
-    {
-        rest
-    } else if token.len() > 8 && token[..8].eq_ignore_ascii_case("https://") {
-        &token[8..]
-    } else if token.len() > 7 && token[..7].eq_ignore_ascii_case("http://") {
-        &token[7..]
-    } else {
-        token
-    };
+    let without_scheme = strip_prefix_ci(token, "https://")
+        .or_else(|| strip_prefix_ci(token, "http://"))
+        .unwrap_or(token);
     if without_scheme.contains("://") || without_scheme.contains('@') {
         return Err(format!(
             "允许访问的域名「{token}」格式无效：请填写纯域名（例如 api.example.com），不要包含协议或账号信息"
@@ -463,6 +453,11 @@ mod tests {
         let err = parse_and_normalize_hosts_text("*.example.com")
             .expect_err("wildcard host must fail with clear message");
         assert!(err.contains("纯域名"));
+
+        // Multi-byte UTF-8 input shorter/longer than ASCII scheme length must never panic on slicing.
+        let zh_err = parse_and_normalize_hosts_text("你好世界域名测试")
+            .expect_err("non-ASCII Chinese host must return Err without panicking");
+        assert!(zh_err.contains("纯域名"));
     }
 
     #[core::prelude::v1::test]

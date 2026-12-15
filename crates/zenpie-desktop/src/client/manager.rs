@@ -214,40 +214,39 @@ impl InstanceManager {
             return Ok(snap);
         };
 
-        let t0 = Instant::now();
-        let snap = match client.status().await {
-            Ok(status) => {
-                let latency_ms = t0.elapsed().as_millis() as u64;
-                let plugins = client.plugins().await;
-                let keypools = client.keypools().await;
-                let peers = client.peers().await;
-                let logs = client.logs().await;
-                InstanceSnapshot {
-                    config: cfg,
-                    access,
-                    online: true,
-                    latency_ms: Some(latency_ms),
-                    status: Some(status),
-                    plugins: plugins.unwrap_or_default(),
-                    keypools: keypools.unwrap_or_default(),
-                    peers: peers.unwrap_or_default(),
-                    logs: logs.unwrap_or_default(),
-                    error: None,
-                }
-            }
-            Err(e) => InstanceSnapshot::offline(cfg, access, Some(e.to_string())),
-        };
+        let snap = fetch_node_snapshot(cfg, access, client).await;
         if let Some(entry) = self.nodes.get_mut(id) {
             entry.snapshot = snap.clone();
         }
         Ok(snap)
     }
 
-    /// 刷新所有已登记节点（互不阻塞）。
+    /// 并发刷新所有已登记节点（互不阻塞）。
     pub async fn refresh_all(&mut self) -> Vec<InstanceSnapshot> {
-        let ids: Vec<String> = self.nodes.keys().cloned().collect();
-        for id in ids {
-            let _ = self.refresh_node(&id).await;
+        let mut set = tokio::task::JoinSet::new();
+        for (id, entry) in &self.nodes {
+            let id = id.clone();
+            let cfg = entry.config.clone();
+            let access = entry.access;
+            let client = entry.client.clone();
+            set.spawn(async move {
+                let snap = match client {
+                    Some(c) => fetch_node_snapshot(cfg, access, c).await,
+                    None => InstanceSnapshot::offline(
+                        cfg,
+                        access,
+                        Some("未填写管理密钥，当前仅可调用模型（只读）".into()),
+                    ),
+                };
+                (id, snap)
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok((id, snap)) = res
+                && let Some(entry) = self.nodes.get_mut(&id)
+            {
+                entry.snapshot = snap;
+            }
         }
         self.snapshots()
     }
@@ -283,27 +282,27 @@ impl InstanceManager {
 
     /// 汇总已连接节点关联的、但尚未登记进桌面端直管列表的对等节点（遵守「默认不越界」：仅提示，不自动连接）。
     pub fn discovered_unmanaged_peers(&self) -> Vec<DiscoveredPeerHint> {
-        let known_instances: std::collections::BTreeSet<String> = self
+        let known_instances: std::collections::BTreeSet<&str> = self
             .nodes
             .values()
-            .filter_map(|e| e.snapshot.status.as_ref().map(|s| s.instance_id.clone()))
+            .filter_map(|e| e.snapshot.status.as_ref().map(|s| s.instance_id.as_str()))
             .filter(|id| !id.is_empty())
             .collect();
-        let known_urls: std::collections::BTreeSet<String> = self
+        let known_urls: std::collections::BTreeSet<&str> = self
             .nodes
             .values()
-            .map(|e| e.config.inference_url.trim_end_matches('/').to_string())
+            .map(|e| e.config.inference_url.trim_end_matches('/'))
             .collect();
 
         let mut out = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for (node_id, entry) in &self.nodes {
             for peer in &entry.snapshot.peers {
-                let norm_url = peer.inference_url.trim_end_matches('/').to_string();
-                let already_known = known_urls.contains(&norm_url)
+                let norm_url = peer.inference_url.trim_end_matches('/');
+                let already_known = known_urls.contains(norm_url)
                     || peer
                         .instance_id
-                        .as_ref()
+                        .as_deref()
                         .is_some_and(|iid| known_instances.contains(iid));
                 if already_known || !seen.insert(norm_url) {
                     continue;
@@ -320,6 +319,38 @@ impl InstanceManager {
             }
         }
         out
+    }
+}
+
+async fn fetch_node_snapshot(
+    cfg: InstanceConfig,
+    access: NodeAccessMode,
+    client: AdminClient,
+) -> InstanceSnapshot {
+    let t0 = Instant::now();
+    match client.status().await {
+        Ok(status) => {
+            let latency_ms = t0.elapsed().as_millis() as u64;
+            let (plugins, keypools, peers, logs) = tokio::join!(
+                client.plugins(),
+                client.keypools(),
+                client.peers(),
+                client.logs(),
+            );
+            InstanceSnapshot {
+                config: cfg,
+                access,
+                online: true,
+                latency_ms: Some(latency_ms),
+                status: Some(status),
+                plugins: plugins.unwrap_or_default(),
+                keypools: keypools.unwrap_or_default(),
+                peers: peers.unwrap_or_default(),
+                logs: logs.unwrap_or_default(),
+                error: None,
+            }
+        }
+        Err(e) => InstanceSnapshot::offline(cfg, access, Some(e.to_string())),
     }
 }
 

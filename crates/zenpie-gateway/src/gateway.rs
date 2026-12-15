@@ -31,6 +31,8 @@ pub(crate) mod trace;
 #[cfg(test)]
 mod tests_api;
 #[cfg(test)]
+mod tests_cancel;
+#[cfg(test)]
 mod tests_lifecycle;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};

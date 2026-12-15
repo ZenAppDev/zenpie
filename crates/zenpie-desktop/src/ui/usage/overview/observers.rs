@@ -11,13 +11,16 @@ use serde_json::Value;
 use zenpie_api::{ObserverCircuitState, ObserverRuntimeStatus};
 use zenpie_decl::FieldKind;
 
-use super::UsageOverviewActions;
+use super::{UsageOverviewActions, compute_usage_grid_cols};
 use crate::pages::Status;
-use crate::tokens::{Palette, type_scale};
+use crate::plugins::resolve_plugin_icon_svg;
+use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    hairline_h, label, section_heading, status_pill, tonal_section, weight,
+    c, hairline_h, label, section_heading, state_layer_hover, status_pill, subtle_pill,
+    tonal_section,
 };
 use crate::ui::state::LiveMatrix;
+use crate::ui::svg_icon::plugin_icon_badge;
 
 #[cfg(test)]
 std::thread_local! {
@@ -83,12 +86,16 @@ pub(super) fn render_pipeline_observer_section(
     ui: &mut Ui<'_>,
     p: &Palette,
     live: &LiveMatrix,
+    sidebar_pref_collapsed: bool,
     actions: &mut UsageOverviewActions,
 ) {
     #[cfg(test)]
     let mut probed_rows: Vec<(String, String)> = Vec::new();
 
-    tonal_section(ui, p).p(20.0).gap(12.0).children(|ui| {
+    let cols = compute_usage_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
+    let hover_bg = state_layer_hover(p, false);
+
+    ui.column().w_fill().gap(12.0).children(|ui| {
         section_heading(
             ui,
             p,
@@ -97,84 +104,164 @@ pub(super) fn render_pipeline_observer_section(
             |_| {},
         );
 
-        for (idx, obs) in live.pipeline.observers.iter().enumerate() {
-            let (st, status_desc) = match obs.circuit_state {
-                ObserverCircuitState::Open => (Status::Error, "已暂停"),
-                ObserverCircuitState::HalfOpen => (Status::Warn, "恢复中"),
-                _ => {
-                    if !obs.active || !obs.enabled {
-                        (Status::Idle, "未开启")
-                    } else if obs.dropped_events > 0 {
-                        (Status::Warn, "部分丢弃")
-                    } else {
-                        (Status::Ok, "运行正常")
-                    }
-                }
-            };
+        ui.grid_cols(cols)
+            .w_fill()
+            .gap(size::GRID_GAP)
+            .items_stretch()
+            .children(|ui| {
+                for (idx, obs) in live.pipeline.observers.iter().enumerate() {
+                    let (st, status_desc) = match obs.circuit_state {
+                        ObserverCircuitState::Open => (Status::Error, "已暂停"),
+                        ObserverCircuitState::HalfOpen => (Status::Warn, "恢复中"),
+                        _ => {
+                            if !obs.active || !obs.enabled {
+                                (Status::Idle, "未开启")
+                            } else if obs.dropped_events > 0 {
+                                (Status::Warn, "部分丢弃")
+                            } else {
+                                (Status::Ok, "运行正常")
+                            }
+                        }
+                    };
 
-            let display_name = resolve_observer_display_name(live, &obs.plugin_id);
-            let installed_caps = live
-                .local_plugins
-                .as_ref()
-                .and_then(|lp| lp.installed.iter().find(|r| r.id == obs.plugin_id))
-                .map(|r| &r.capabilities);
-            let has_allow_hosts_field = live
-                .plugin_ui_cache
-                .get(&obs.plugin_id)
-                .and_then(|d| d.config_schema.as_ref())
-                .is_some_and(|s| {
-                    s.fields
-                        .iter()
-                        .any(|f| matches!(f.kind, FieldKind::AllowHosts))
-                });
-            let is_remote = installed_caps
-                .is_some_and(|caps| observer_has_network_destination(caps, has_allow_hosts_field))
-                || has_allow_hosts_field;
-            let subtitle = format_observer_destination_subtitle(is_remote, obs);
+                    let display_name = resolve_observer_display_name(live, &obs.plugin_id);
+                    let installed_caps = live
+                        .local_plugins
+                        .as_ref()
+                        .and_then(|lp| lp.installed.iter().find(|r| r.id == obs.plugin_id))
+                        .map(|r| &r.capabilities);
+                    let has_allow_hosts_field = live
+                        .plugin_ui_cache
+                        .get(&obs.plugin_id)
+                        .and_then(|d| d.config_schema.as_ref())
+                        .is_some_and(|s| {
+                            s.fields
+                                .iter()
+                                .any(|f| matches!(f.kind, FieldKind::AllowHosts))
+                        });
+                    let is_remote = installed_caps.is_some_and(|caps| {
+                        observer_has_network_destination(caps, has_allow_hosts_field)
+                    }) || has_allow_hosts_field;
+                    let subtitle = format_observer_destination_subtitle(is_remote, obs);
+                    let icon_svg = resolve_plugin_icon_svg(
+                        &obs.plugin_id,
+                        live.local_plugins.as_ref(),
+                        live.remote_catalog.as_ref(),
+                    );
 
-            #[cfg(test)]
-            probed_rows.push((display_name.to_string(), subtitle.clone()));
+                    #[cfg(test)]
+                    probed_rows.push((display_name.to_string(), subtitle.clone()));
 
-            hairline_h(ui, p);
-            ui.key(("obs-row", idx, &obs.plugin_id), |ui| {
-                ui.row()
-                    .w_fill()
-                    .pt(2.0)
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(16.0)
-                    .children(|ui| {
-                        ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-                            ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                                label(ui, type_scale::BODY, p.text_primary, display_name)
-                                    .font_weight(weight(500));
-                                status_pill(ui, p, st, status_desc);
+                    ui.key(("obs-card", idx, &obs.plugin_id), |ui| {
+                        tonal_section(ui, p)
+                            .w_fill()
+                            .min_w(0.0)
+                            .p(16.0)
+                            .gap(12.0)
+                            .border(1.0, c(p.hairline))
+                            .hover(|s| s.bg(hover_bg))
+                            .justify_between()
+                            .children(|ui| {
+                                ui.column().w_fill().min_w(0.0).gap(10.0).children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .min_w(0.0)
+                                        .items_start()
+                                        .justify_between()
+                                        .gap(10.0)
+                                        .children(|ui| {
+                                            ui.row()
+                                                .w_fill()
+                                                .min_w(0.0)
+                                                .items_center()
+                                                .gap(10.0)
+                                                .children(|ui| {
+                                                    plugin_icon_badge(
+                                                        ui,
+                                                        p,
+                                                        icon_svg,
+                                                        IconName::Diagram,
+                                                        34.0,
+                                                        17.0,
+                                                    );
+                                                    ui.column()
+                                                        .w_fill()
+                                                        .min_w(0.0)
+                                                        .gap(2.0)
+                                                        .children(|ui| {
+                                                            label(
+                                                                ui,
+                                                                type_scale::GROUP,
+                                                                p.text_primary,
+                                                                display_name,
+                                                            )
+                                                            .w_fill()
+                                                            .truncate();
+                                                            label(
+                                                                ui,
+                                                                type_scale::CAPTION,
+                                                                p.text_tertiary,
+                                                                &obs.plugin_id,
+                                                            )
+                                                            .w_fill()
+                                                            .truncate();
+                                                        });
+                                                });
+                                            status_pill(ui, p, st, status_desc);
+                                        });
+
+                                    label(ui, type_scale::SUB, p.text_secondary, &subtitle)
+                                        .tabular_nums(true)
+                                        .w_fill();
+                                });
+
+                                ui.column().w_fill().min_w(0.0).gap(10.0).children(|ui| {
+                                    hairline_h(ui, p);
+                                    ui.row()
+                                        .w_fill()
+                                        .min_w(0.0)
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(8.0)
+                                        .children(|ui| {
+                                            subtle_pill(
+                                                ui,
+                                                p,
+                                                if is_remote {
+                                                    "远端推送"
+                                                } else {
+                                                    "本地存储"
+                                                },
+                                            );
+                                            ui.row().flex_wrap().items_center().gap(6.0).children(
+                                                |ui| {
+                                                    if ui.button("插件详情").ghost().clicked() {
+                                                        actions.inspect_observer_id =
+                                                            Some(obs.plugin_id.clone());
+                                                    }
+                                                    if ui
+                                                        .button("立即同步")
+                                                        .outline()
+                                                        .tooltip(SYNC_TOOLTIP)
+                                                        .clicked()
+                                                    {
+                                                        actions.flush_observer_id =
+                                                            Some(obs.plugin_id.clone());
+                                                    }
+                                                    let mut enabled = obs.enabled;
+                                                    if ui.switch(&mut enabled, "").changed() {
+                                                        actions.toggle_observer =
+                                                            Some((idx, enabled));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                });
                             });
-                            label(ui, type_scale::SUB, p.text_secondary, &subtitle)
-                                .tabular_nums(true);
-                        });
-
-                        ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                            if ui.button("插件详情").ghost().clicked() {
-                                actions.inspect_observer_id = Some(obs.plugin_id.clone());
-                            }
-                            if ui
-                                .button("立即同步")
-                                .outline()
-                                .tooltip(SYNC_TOOLTIP)
-                                .clicked()
-                            {
-                                actions.flush_observer_id = Some(obs.plugin_id.clone());
-                            }
-                            let mut enabled = obs.enabled;
-                            if ui.switch(&mut enabled, "").changed() {
-                                actions.toggle_observer = Some((idx, enabled));
-                            }
-                        });
                     });
+                }
             });
-        }
     });
 
     #[cfg(test)]

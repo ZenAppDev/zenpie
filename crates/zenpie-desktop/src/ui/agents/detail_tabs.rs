@@ -135,8 +135,8 @@ fn render_capability_matrix_tab(
     let live = ctx.live;
     let row = ctx.row;
     let agent_id = ctx.agent_id;
-    let pid = row.plugin_id.clone();
-    let policy = row.policy.clone();
+    let pid = row.plugin_id.as_str();
+    let policy = &row.policy;
     let is_private = policy.mode == AgentOwnershipMode::Private;
     let items = all_matrix_items_for_agent(live, cap, agent_id);
     let col_agents = collect_known_agent_columns(live);
@@ -146,8 +146,8 @@ fn render_capability_matrix_tab(
         Capability::Skills => policy.sync_skills,
     };
     let explicit_custom = with_agents_ui(|s| match cap {
-        Capability::Mcp => s.custom_mcp_agents.get(&pid).copied(),
-        Capability::Skills => s.custom_skills_agents.get(&pid).copied(),
+        Capability::Mcp => s.custom_mcp_agents.get(pid).copied(),
+        Capability::Skills => s.custom_skills_agents.get(pid).copied(),
     });
     let mut follow_default =
         is_following_default_matrix(explicit_custom, policy_sync_enabled, &items);
@@ -194,10 +194,10 @@ fn render_capability_matrix_tab(
                         let next_custom = !follow_default;
                         with_agents_ui(|s| match cap {
                             Capability::Mcp => {
-                                s.custom_mcp_agents.insert(pid.clone(), next_custom);
+                                s.custom_mcp_agents.insert(pid.to_owned(), next_custom);
                             }
                             Capability::Skills => {
-                                s.custom_skills_agents.insert(pid.clone(), next_custom);
+                                s.custom_skills_agents.insert(pid.to_owned(), next_custom);
                             }
                         });
                         if follow_default {
@@ -209,7 +209,7 @@ fn render_capability_matrix_tab(
                                     Capability::Skills => next.sync_skills = true,
                                 }
                                 actions.push(AgentUiAction::ApplyPolicy {
-                                    plugin_id: pid.clone(),
+                                    plugin_id: pid.to_owned(),
                                     policy: next,
                                 });
                             }
@@ -252,7 +252,7 @@ fn render_capability_matrix_tab(
                                         Capability::Skills => next.sync_skills = true,
                                     }
                                     actions.push(AgentUiAction::ApplyPolicy {
-                                        plugin_id: pid.clone(),
+                                        plugin_id: pid.to_owned(),
                                         policy: next,
                                     });
                                 }
@@ -347,7 +347,7 @@ fn render_capability_matrix_tab(
                         for it in &items {
                             let mut checked = it.enabled_for_agent;
                             ui.key(
-                                ("agent-cap-item", pid.as_str(), it.row.assignment.id.as_str()),
+                                ("agent-cap-item", pid, it.row.assignment.id.as_str()),
                                 |ui| {
                                     ui.row()
                                         .px(10.0)
@@ -375,7 +375,7 @@ fn render_capability_matrix_tab(
                                                         }
                                                     }
                                                     actions.push(AgentUiAction::ApplyPolicy {
-                                                        plugin_id: pid.clone(),
+                                                        plugin_id: pid.to_owned(),
                                                         policy: next,
                                                     });
                                                 }
@@ -422,8 +422,8 @@ pub(super) fn render_rules_tab(
 ) {
     let p = ctx.p;
     let row = ctx.row;
-    let pid = row.plugin_id.clone();
-    let policy = row.policy.clone();
+    let pid = row.plugin_id.as_str();
+    let policy = &row.policy;
     let has_global = row.rules_support.global_path.is_some();
     let mut sync_rules = has_global && policy.sync_rules;
     let is_private = policy.mode == AgentOwnershipMode::Private;
@@ -460,7 +460,7 @@ pub(super) fn render_rules_tab(
                         let mut next = policy.clone();
                         next.sync_rules = sync_rules;
                         actions.push(AgentUiAction::ApplyPolicy {
-                            plugin_id: pid.clone(),
+                            plugin_id: pid.to_owned(),
                             policy: next,
                         });
                     }
@@ -517,7 +517,7 @@ pub(super) fn render_history_tab(
 ) {
     let p = ctx.p;
     let row = ctx.row;
-    let pid = row.plugin_id.clone();
+    let pid = row.plugin_id.as_str();
 
     ui.column()
         .w_fill()
@@ -561,7 +561,7 @@ pub(super) fn render_history_tab(
                             .clicked()
                     {
                         actions.push(AgentUiAction::RollbackSync {
-                            plugin_id: pid.clone(),
+                            plugin_id: pid.to_owned(),
                             snapshot: snap.clone(),
                             close_preview: false,
                         });

@@ -123,48 +123,45 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     );
     let router_cfg = crate::gateway::state::effective_router_config(s);
 
-    let mut provider_labels: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut provider_only_labels: BTreeMap<String, String> = BTreeMap::new();
-    let mut provider_only_plugins: BTreeMap<String, String> = BTreeMap::new();
-    let mut model_meta: BTreeMap<(String, String, String), zenpie_api::ProviderModelItem> =
+    let mut provider_labels: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    let mut provider_only_labels: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut provider_only_plugins: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut model_meta: BTreeMap<(&str, &str, &str), &zenpie_api::ProviderModelItem> =
         BTreeMap::new();
     let mut model_id_index: BTreeMap<
-        String,
-        Vec<(String, String, String, zenpie_api::ProviderModelItem)>,
+        &str,
+        Vec<(&str, &str, &str, &zenpie_api::ProviderModelItem)>,
     > = BTreeMap::new();
     for entry in &pm_snap.providers {
         if entry.status == ProviderModelFetchStatus::Unconfigured {
             continue;
         }
         let lbl = if entry.label.trim().is_empty() {
-            entry.provider_id.clone()
+            entry.provider_id.as_str()
         } else {
-            entry.label.clone()
+            entry.label.as_str()
         };
-        provider_labels.insert(
-            (entry.plugin_id.clone(), entry.provider_id.clone()),
-            lbl.clone(),
-        );
+        provider_labels.insert((entry.plugin_id.as_str(), entry.provider_id.as_str()), lbl);
         provider_only_labels
-            .entry(entry.provider_id.clone())
-            .or_insert_with(|| lbl.clone());
+            .entry(entry.provider_id.as_str())
+            .or_insert(lbl);
         provider_only_plugins
-            .entry(entry.provider_id.clone())
-            .or_insert_with(|| entry.plugin_id.clone());
+            .entry(entry.provider_id.as_str())
+            .or_insert(entry.plugin_id.as_str());
         for item in &entry.models {
             model_meta.insert(
                 (
-                    entry.plugin_id.clone(),
-                    entry.provider_id.clone(),
-                    item.id.clone(),
+                    entry.plugin_id.as_str(),
+                    entry.provider_id.as_str(),
+                    item.id.as_str(),
                 ),
-                item.clone(),
+                item,
             );
-            model_id_index.entry(item.id.clone()).or_default().push((
-                entry.plugin_id.clone(),
-                entry.provider_id.clone(),
-                lbl.clone(),
-                item.clone(),
+            model_id_index.entry(item.id.as_str()).or_default().push((
+                entry.plugin_id.as_str(),
+                entry.provider_id.as_str(),
+                lbl,
+                item,
             ));
         }
     }
@@ -286,23 +283,23 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
 
             if !raw_origins.is_empty() {
                 for (plugin, provider, pool, up_model) in &raw_origins {
-                    let eff_plugin = if !plugin.is_empty() {
-                        plugin.clone()
+                    let eff_plugin: &str = if !plugin.is_empty() {
+                        plugin.as_str()
                     } else {
                         provider_only_plugins
-                            .get(provider)
-                            .cloned()
+                            .get(provider.as_str())
+                            .copied()
                             .unwrap_or_default()
                     };
                     if has_gateway_plugins
                         && !eff_plugin.is_empty()
-                        && !live_provider_plugins.contains(&eff_plugin)
+                        && !live_provider_plugins.contains(eff_plugin)
                     {
                         continue;
                     }
                     if !eff_plugin.is_empty()
                         && !provider.is_empty()
-                        && !cfg.is_model_enabled(&eff_plugin, provider, up_model)
+                        && !cfg.is_model_enabled(eff_plugin, provider, up_model)
                     {
                         continue;
                     }
@@ -311,7 +308,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                         &active_plugins,
                         &pm_snap,
                         CandidateOriginCheck {
-                            plugin: &eff_plugin,
+                            plugin: eff_plugin,
                             provider,
                             pool,
                             auto_discovered: route_auto_discovered,
@@ -322,7 +319,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                         continue;
                     }
                     if let Some(meta) =
-                        model_meta.get(&(eff_plugin.clone(), provider.clone(), up_model.clone()))
+                        model_meta.get(&(eff_plugin, provider.as_str(), up_model.as_str()))
                     {
                         if meta.is_media_only_model() {
                             continue;
@@ -336,12 +333,13 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                         }
                     }
                     let label = provider_labels
-                        .get(&(eff_plugin.clone(), provider.clone()))
-                        .or_else(|| provider_only_labels.get(provider))
-                        .cloned()
-                        .unwrap_or_else(|| provider.clone());
+                        .get(&(eff_plugin, provider.as_str()))
+                        .or_else(|| provider_only_labels.get(provider.as_str()))
+                        .copied()
+                        .unwrap_or(provider.as_str())
+                        .to_string();
                     let origin = ModelProviderOrigin {
-                        plugin: eff_plugin.clone(),
+                        plugin: eff_plugin.to_string(),
                         provider: provider.clone(),
                         label,
                     };
@@ -351,7 +349,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     bare_providers
                         .entry(up_model.clone())
                         .or_default()
-                        .insert((eff_plugin.clone(), provider.clone()));
+                        .insert((eff_plugin.to_string(), provider.clone()));
                 }
                 if enabled_providers.is_empty() && !has_peer_candidates {
                     continue;
@@ -363,14 +361,14 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 if !any_enabled && !has_peer_candidates {
                     continue;
                 }
-                for (plugin, provider, label, item) in matches {
+                for &(plugin, provider, label, item) in matches {
                     if !item.enabled || item.is_media_only_model() {
                         continue;
                     }
                     let origin = ModelProviderOrigin {
-                        plugin: plugin.clone(),
-                        provider: provider.clone(),
-                        label: label.clone(),
+                        plugin: plugin.to_string(),
+                        provider: provider.to_string(),
+                        label: label.to_string(),
                     };
                     if !enabled_providers.contains(&origin) {
                         enabled_providers.push(origin);
@@ -378,7 +376,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     bare_providers
                         .entry(id.to_string())
                         .or_default()
-                        .insert((plugin.clone(), provider.clone()));
+                        .insert((plugin.to_string(), provider.to_string()));
                     if merged_limit.is_none() && item.limit.is_some() {
                         merged_limit = item.limit.clone();
                     }
@@ -410,14 +408,14 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     // Disambiguate colliding enabled models via `{provider_id}/{model_id}` whenever
     // 2+ configured enabled providers expose the same bare model ID, or when an enabled configured
     // provider is not yet covered by a bare route candidate.
-    let mut enabled_provider_count: BTreeMap<String, usize> = BTreeMap::new();
+    let mut enabled_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
     for entry in &pm_snap.providers {
         if entry.status != ProviderModelFetchStatus::Ok {
             continue;
         }
         for item in &entry.models {
             if item.enabled && !item.id.trim().is_empty() && !item.is_media_only_model() {
-                *enabled_provider_count.entry(item.id.clone()).or_insert(0) += 1;
+                *enabled_provider_count.entry(item.id.as_str()).or_insert(0) += 1;
             }
         }
     }
@@ -426,17 +424,22 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             continue;
         }
         let label = if entry.label.trim().is_empty() {
-            entry.provider_id.clone()
+            entry.provider_id.as_str()
         } else {
-            entry.label.clone()
+            entry.label.as_str()
         };
         for item in &entry.models {
             if !item.enabled || item.id.trim().is_empty() || item.is_media_only_model() {
                 continue;
             }
-            let collides = enabled_provider_count.get(&item.id).copied().unwrap_or(0) >= 2;
+            let collides = enabled_provider_count
+                .get(item.id.as_str())
+                .copied()
+                .unwrap_or(0)
+                >= 2;
             let already_on_bare = bare_providers.get(&item.id).is_some_and(|set| {
-                set.contains(&(entry.plugin_id.clone(), entry.provider_id.clone()))
+                set.iter()
+                    .any(|(pl, pr)| pl == &entry.plugin_id && pr == &entry.provider_id)
             });
             if already_on_bare && !collides {
                 continue;
@@ -468,7 +471,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 providers: vec![ModelProviderOrigin {
                     plugin: entry.plugin_id.clone(),
                     provider: entry.provider_id.clone(),
-                    label: label.clone(),
+                    label: label.to_string(),
                 }],
                 limit: item.limit.clone(),
                 reasoning_efforts: if pure_passthrough {

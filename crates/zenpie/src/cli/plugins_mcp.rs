@@ -54,16 +54,19 @@ pub(super) fn plugins_list(
     };
     let mut rows = Vec::new();
     let mut candidates = Vec::new();
-    for dir in &scan.plugins {
+    for dir in scan.plugins {
         match digest_dir(&dir.path, &dir.manifest) {
-            Ok(sha256) => candidates.push(Candidate {
-                manifest: dir.manifest.clone(),
-                sha256,
-                source: dir.manifest.repository.clone(),
-            }),
+            Ok(sha256) => {
+                let source = dir.manifest.repository.clone();
+                candidates.push(Candidate {
+                    manifest: dir.manifest,
+                    sha256,
+                    source,
+                });
+            }
             Err(e) => rows.push(PluginRow {
-                id: dir.manifest.id.clone(),
-                version: dir.manifest.version.clone(),
+                id: dir.manifest.id,
+                version: dir.manifest.version,
                 kind: format!("{:?}", dir.manifest.kind),
                 sha256: None,
                 outcome: format!("rejected: {e}"),
@@ -78,17 +81,17 @@ pub(super) fn plugins_list(
         .parse()
         .unwrap_or(Version::new(0, 0, 0));
     let report = gate(&candidates, &active, &ledger, host_version);
-    for c in &candidates {
+    for c in candidates {
         let outcome = match report.outcome(c.id()) {
             Some(GateOutcome::Ready) => "ready".to_string(),
             Some(other) => format!("{other:?}"),
             None => "inactive".to_string(),
         };
         rows.push(PluginRow {
-            id: c.id().to_string(),
-            version: c.manifest.version.clone(),
+            id: c.manifest.id,
+            version: c.manifest.version,
             kind: format!("{:?}", c.manifest.kind),
-            sha256: Some(c.sha256.clone()),
+            sha256: Some(c.sha256),
             outcome,
         });
     }

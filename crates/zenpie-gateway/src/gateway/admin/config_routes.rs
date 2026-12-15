@@ -212,8 +212,11 @@ fn network_config_from_dto(
 pub(super) async fn get_network(State(s): State<Arc<Shared>>) -> AdminResult<NetworkConfigDto> {
     let cfg = zenpie_x::proxy::load_network_config(&s.dirs)
         .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
-    let fallback = s.config().net.proxy;
-    Ok(Json(network_config_to_dto(&cfg, fallback.as_deref())))
+    let gw_cfg = s.config();
+    Ok(Json(network_config_to_dto(
+        &cfg,
+        gw_cfg.net.proxy.as_deref(),
+    )))
 }
 
 /// `PUT /api/v1/network`：原子保存 `~/.zenpie/config/network.toml` 并无锁热替换网关与插件出站 HTTP 客户端。
@@ -223,8 +226,11 @@ pub(super) async fn put_network(
 ) -> AdminResult<NetworkConfigDto> {
     let net_cfg = network_config_from_dto(&req)?;
     let saved = s.apply_network_config(&net_cfg)?;
-    let fallback = s.config().net.proxy;
-    Ok(Json(network_config_to_dto(&saved, fallback.as_deref())))
+    let gw_cfg = s.config();
+    Ok(Json(network_config_to_dto(
+        &saved,
+        gw_cfg.net.proxy.as_deref(),
+    )))
 }
 
 /// `POST /api/v1/network/test`：使用指定或当前代理配置探测目标 URL 连通性。
@@ -271,15 +277,9 @@ pub(super) async fn test_network(
                 net_cfg.default_target,
                 zenpie_x::proxy::ProxyTarget::System | zenpie_x::proxy::ProxyTarget::Inherit
             );
-        let fallback = (!has_explicit_non_system)
-            .then(|| s.config().net.proxy)
-            .flatten();
-        zenpie_x::proxy::test_proxy_connectivity_with_fallback(
-            &net_cfg,
-            fallback.as_deref(),
-            test_url,
-        )
-        .await
+        let gw_cfg = (!has_explicit_non_system).then(|| s.config());
+        let fallback = gw_cfg.as_deref().and_then(|c| c.net.proxy.as_deref());
+        zenpie_x::proxy::test_proxy_connectivity_with_fallback(&net_cfg, fallback, test_url).await
     }
     .map_err(|msg| AdminError::new(StatusCode::BAD_GATEWAY, "proxy_test_failed", msg))?;
     Ok(Json(NetworkTestResultDto {

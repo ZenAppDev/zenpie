@@ -32,8 +32,6 @@ impl MatrixWorkbenchState {
         p: &Palette,
         props: &WorkbenchProps,
         filtered_rows: &[DisplayGridRow],
-        filtered_underlying: &[MatrixRow],
-        all_col_ids: &[String],
         filter: MatrixFilter,
         show_external_skills: bool,
         effects: &mut Vec<MatrixSideEffect>,
@@ -56,8 +54,6 @@ impl MatrixWorkbenchState {
                     p,
                     &props.agent_columns,
                     filtered_rows,
-                    filtered_underlying,
-                    all_col_ids,
                     effects,
                 );
 
@@ -148,7 +144,6 @@ impl MatrixWorkbenchState {
                                         p,
                                         dr,
                                         &props.agent_columns,
-                                        all_col_ids,
                                         is_last.then_some(inner_r),
                                         effects,
                                     ) {
@@ -309,25 +304,20 @@ impl MatrixWorkbenchState {
         });
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Bulk action bar needs columns, filtered rows, and side-effect collector"
-    )]
     fn render_bulk_action_bar(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
         columns: &[AgentColumnSpec],
         filtered_rows: &[DisplayGridRow],
-        filtered_underlying: &[MatrixRow],
-        all_col_ids: &[String],
         effects: &mut Vec<MatrixSideEffect>,
     ) {
         if let Some(active_col_id) = self.bulk_popover_col.clone()
             && let Some(col_spec) = columns.iter().find(|c| c.id == active_col_id)
         {
-            let col_label = col_spec.label.clone();
+            let col_label = col_spec.label.as_str();
             let (blur, oy, col) = overlay_shadow(p);
+            let mut bulk_enable: Option<bool> = None;
             ui.row()
                 .w_fill()
                 .px(14.0)
@@ -352,51 +342,44 @@ impl MatrixWorkbenchState {
                     );
                     ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         if ui.button("全部开启").primary().clicked() {
-                            let batch = apply_column_bulk_toggle(
-                                filtered_underlying,
-                                &active_col_id,
-                                all_col_ids,
-                                true,
-                            );
-                            self.bulk_popover_col = None;
-                            effects.push(MatrixSideEffect::MutateRows {
-                                cell_key: None,
-                                batch,
-                            });
+                            bulk_enable = Some(true);
                         }
                         if ui.button("全部关闭").outline().clicked() {
-                            let batch = apply_column_bulk_toggle(
-                                filtered_underlying,
-                                &active_col_id,
-                                all_col_ids,
-                                false,
-                            );
-                            self.bulk_popover_col = None;
-                            effects.push(MatrixSideEffect::MutateRows {
-                                cell_key: None,
-                                batch,
-                            });
+                            bulk_enable = Some(false);
                         }
                         if ui.button("收起").ghost().clicked() {
                             self.bulk_popover_col = None;
                         }
                     });
                 });
+            if let Some(enable) = bulk_enable {
+                let filtered_underlying: Vec<MatrixRow> = filtered_rows
+                    .iter()
+                    .flat_map(|dr| dr.underlying_rows.iter().cloned())
+                    .collect();
+                let all_col_ids: Vec<String> = columns.iter().map(|c| c.id.clone()).collect();
+                let batch = apply_column_bulk_toggle(
+                    &filtered_underlying,
+                    &active_col_id,
+                    &all_col_ids,
+                    enable,
+                );
+                self.bulk_popover_col = None;
+                effects.push(MatrixSideEffect::MutateRows {
+                    cell_key: None,
+                    batch,
+                });
+            }
         }
     }
 
     /// 渲染统一圆角表格内的单条数据行（左信息区 + 中间工具勾选列 + 「加载方式」列 + 「启用开关」列）。
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Unified table row accepts optional bottom corner radius for last row"
-    )]
     fn render_unified_table_row(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
         dr: &DisplayGridRow,
         columns: &[AgentColumnSpec],
-        all_col_ids: &[String],
         bottom_radius: Option<f32>,
         effects: &mut Vec<MatrixSideEffect>,
     ) -> Option<String> {
@@ -463,15 +446,7 @@ impl MatrixWorkbenchState {
                 }
 
                 // Middle Agent columns
-                self.render_agent_cells(
-                    ui,
-                    p,
-                    dr,
-                    columns,
-                    all_col_ids,
-                    row_detached_peer,
-                    effects,
-                );
+                self.render_agent_cells(ui, p, dr, columns, row_detached_peer, effects);
 
                 // 「加载方式」column (centered)
                 ui.row()
@@ -495,17 +470,12 @@ impl MatrixWorkbenchState {
         inspect_clicked.then(|| dr.row_id.clone())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Shared agent cell matrix row renderer forwards row metadata and effects"
-    )]
     fn render_agent_cells(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
         dr: &DisplayGridRow,
         columns: &[AgentColumnSpec],
-        all_col_ids: &[String],
         row_detached_peer: bool,
         effects: &mut Vec<MatrixSideEffect>,
     ) {
@@ -514,18 +484,17 @@ impl MatrixWorkbenchState {
         }
         ui.row().items_center().children(|ui| {
             for col in columns {
-                let cell_key = (dr.row_id.clone(), col.id.clone());
                 let col_hovered = self.hovered_col.as_deref() == Some(col.id.as_str());
                 let checked = dr
                     .underlying_rows
                     .iter()
                     .any(|r| is_agent_enabled_on_assignment(&r.assignment, &col.id));
-                let busy_dimmed = self.cell_is_busy_dimmed(&cell_key);
-                let failed_entry = self.failed_cells.get(&cell_key).cloned();
-                let incompatible = if row_detached_peer && !checked {
-                    Some("该远程服务器已移除，无法新增分配，可在右侧详情中清理".to_string())
+                let busy_dimmed = self.cell_is_busy_dimmed(&dr.row_id, &col.id);
+                let has_failed = self.failed_cell(&dr.row_id, &col.id).is_some();
+                let incompatible: Option<&str> = if row_detached_peer && !checked {
+                    Some("该远程服务器已移除，无法新增分配，可在右侧详情中清理")
                 } else {
-                    col.incompatible_reason.clone()
+                    col.incompatible_reason.as_deref()
                 };
                 let hit_hover = state_layer_hover(p, false);
 
@@ -545,7 +514,7 @@ impl MatrixWorkbenchState {
                             .hover(|s| s.bg(hit_hover))
                             .center()
                             .children_with_response(|ui| {
-                                if failed_entry.is_some() {
+                                if has_failed {
                                     ui.row()
                                         .size(18.0, 18.0)
                                         .rounded(4.0)
@@ -595,23 +564,25 @@ impl MatrixWorkbenchState {
                             let r = cell_resp.rect();
                             self.test_probes
                                 .cell_centers
-                                .insert(cell_key.clone(), r.x + r.w * 0.5);
+                                .insert((dr.row_id.clone(), col.id.clone()), r.x + r.w * 0.5);
                         }
                         pointer_on_hover(ui, &cell_resp);
                         if cell_resp.clicked() {
-                            if let Some(failed) = &failed_entry {
+                            if let Some(failed) = self.failed_cell(&dr.row_id, &col.id).cloned() {
                                 self.status_hint =
                                     Some(format!("正在重试同步（上次失败：{}）", failed.reason));
                                 effects.push(MatrixSideEffect::MutateRows {
-                                    cell_key: Some(cell_key.clone()),
-                                    batch: failed.retry_rows.clone(),
+                                    cell_key: Some((dr.row_id.clone(), col.id.clone())),
+                                    batch: failed.retry_rows,
                                 });
-                            } else if let Some(reason) = &incompatible
+                            } else if let Some(reason) = incompatible
                                 && !checked
                             {
-                                self.status_hint = Some(reason.clone());
+                                self.status_hint = Some(reason.to_string());
                             } else {
                                 self.status_hint = None;
+                                let all_col_ids: Vec<String> =
+                                    columns.iter().map(|c| c.id.clone()).collect();
                                 let next_rows: Vec<MatrixRow> = dr
                                     .underlying_rows
                                     .iter()
@@ -620,13 +591,13 @@ impl MatrixWorkbenchState {
                                         r.assignment = toggle_agent_on_assignment(
                                             &r.assignment,
                                             &col.id,
-                                            all_col_ids,
+                                            &all_col_ids,
                                         );
                                         r
                                     })
                                     .collect();
                                 effects.push(MatrixSideEffect::MutateRows {
-                                    cell_key: Some(cell_key.clone()),
+                                    cell_key: Some((dr.row_id.clone(), col.id.clone())),
                                     batch: next_rows,
                                 });
                             }

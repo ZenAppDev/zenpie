@@ -222,7 +222,8 @@ pub(super) async fn dispatch_command(
         Command::RefreshWorkspaceServers => {
             rt.managed_nodes = super::views::load_managed_nodes(rt.data_dir.clone()).await;
             rt.refresh_local_peers().await;
-            rt.remote_health = probe_all_managed_servers(&rt.managed_nodes).await;
+            rt.remote_health =
+                probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;
             rt.emit_workspace_state(tx);
         }
         Command::ProbeRemoteServer {
@@ -231,8 +232,9 @@ pub(super) async fn dispatch_command(
         } => {
             let _ = tx.send(Update::RemoteProbeTesting(true));
             let p_tx = tx.clone();
+            let http_template = rt.local_admin.clone();
             tokio::spawn(async move {
-                let res = probe_remote_server(&admin_url, &admin_key).await;
+                let res = probe_remote_server(&admin_url, &admin_key, Some(&http_template)).await;
                 let _ = p_tx.send(Update::RemoteProbeResult(res));
                 let _ = p_tx.send(Update::RemoteProbeTesting(false));
             });

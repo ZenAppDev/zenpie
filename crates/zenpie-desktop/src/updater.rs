@@ -169,6 +169,8 @@ pub struct DesktopUpdater {
     client: HttpClient,
     prefs: UpdatePreferences,
     state: UpdateState,
+    /// 最近一次发现版本的发布说明与链接，用于在 `Downloading` 阶段或兼容旧清单时继续展示更新内容。
+    last_offer_notes: Option<(String, Option<String>, Option<String>)>,
     applied_notice: Option<String>,
     armed_background: Option<ArmedReplacer>,
 }
@@ -209,6 +211,7 @@ impl DesktopUpdater {
             client,
             prefs,
             state: UpdateState::Idle,
+            last_offer_notes: None,
             applied_notice: None,
             armed_background: None,
         })
@@ -237,6 +240,44 @@ impl DesktopUpdater {
     /// 当前更新状态。
     pub fn state(&self) -> &UpdateState {
         &self.state
+    }
+
+    /// 当前待更新或已暂存版本的发布说明正文（若存在）。
+    pub fn active_release_notes(&self) -> Option<&str> {
+        match &self.state {
+            UpdateState::Available(offer) => offer.release_notes.as_deref(),
+            UpdateState::Ready(prep) => prep.manifest.release_notes.as_deref().or_else(|| {
+                self.last_offer_notes
+                    .as_ref()
+                    .filter(|(ver, _, _)| ver == &prep.version)
+                    .and_then(|(_, notes, _)| notes.as_deref())
+            }),
+            UpdateState::Downloading { version } => self
+                .last_offer_notes
+                .as_ref()
+                .filter(|(ver, _, _)| ver == version)
+                .and_then(|(_, notes, _)| notes.as_deref()),
+            _ => None,
+        }
+    }
+
+    /// 当前待更新或已暂存版本的 GitHub Release 页面链接（若存在）。
+    pub fn active_notes_url(&self) -> Option<&str> {
+        match &self.state {
+            UpdateState::Available(offer) => offer.notes_url.as_deref(),
+            UpdateState::Ready(prep) => prep.manifest.notes_url.as_deref().or_else(|| {
+                self.last_offer_notes
+                    .as_ref()
+                    .filter(|(ver, _, _)| ver == &prep.version)
+                    .and_then(|(_, _, url)| url.as_deref())
+            }),
+            UpdateState::Downloading { version } => self
+                .last_offer_notes
+                .as_ref()
+                .filter(|(ver, _, _)| ver == version)
+                .and_then(|(_, _, url)| url.as_deref()),
+            _ => None,
+        }
     }
 
     /// 是否已有校验完成的更新等待应用。
@@ -297,6 +338,11 @@ impl DesktopUpdater {
                     self.config.channel,
                     SharedOtaState::Available(offer.clone()),
                 );
+                self.last_offer_notes = Some((
+                    offer.version.clone(),
+                    offer.release_notes.clone(),
+                    offer.notes_url.clone(),
+                ));
                 self.state = UpdateState::Available(offer);
             }
             Ok(None) => {
@@ -339,6 +385,11 @@ impl DesktopUpdater {
             self.config.channel,
             SharedOtaState::Available(offer.clone()),
         );
+        self.last_offer_notes = Some((
+            offer.version.clone(),
+            offer.release_notes.clone(),
+            offer.notes_url.clone(),
+        ));
         self.state = UpdateState::Available(offer);
         true
     }
@@ -384,6 +435,11 @@ impl DesktopUpdater {
             self.config.channel,
         ) {
             Some(SharedOtaState::Available(offer)) => {
+                self.last_offer_notes = Some((
+                    offer.version.clone(),
+                    offer.release_notes.clone(),
+                    offer.notes_url.clone(),
+                ));
                 self.state = UpdateState::Available(offer);
                 true
             }
@@ -573,6 +629,11 @@ impl DesktopUpdater {
         &mut self,
         offer: ReleaseOffer,
     ) -> Result<&PreparedUpdate, OtaError> {
+        self.last_offer_notes = Some((
+            offer.version.clone(),
+            offer.release_notes.clone(),
+            offer.notes_url.clone(),
+        ));
         let (client, config, data_dir, target_dir) =
             self.begin_background_download(offer.version.clone())?;
         let prepared =
@@ -641,11 +702,11 @@ fn ensure_gui_relaunch_args(
     manifest_path: &Path,
     manifest: &mut zenpie_x::ota::PendingManifest,
 ) -> Result<(), OtaError> {
-    let want = vec![crate::win_install::GUI_ARG.to_string()];
-    if manifest.relaunch_args == want {
+    if manifest.relaunch_args.len() == 1 && manifest.relaunch_args[0] == crate::win_install::GUI_ARG
+    {
         return Ok(());
     }
-    manifest.relaunch_args = want;
+    manifest.relaunch_args = vec![crate::win_install::GUI_ARG.to_string()];
     let bytes = serde_json::to_vec_pretty(manifest)
         .map_err(|e| OtaError::InvalidManifest(format!("序列化更新清单失败：{e}")))?;
     zenpie_x::atomic_write(manifest_path, &bytes)

@@ -258,10 +258,9 @@ impl PluginInspectorState {
             self.start_action_or_invoke(act, clock_offset);
         } else if cancel_pending {
             self.pending_action = None;
-        } else if confirm_pending && let Some(pa) = self.pending_action.as_ref() {
+        } else if confirm_pending && let Some(pa) = self.pending_action.take() {
             match pa.form.build_values(&pa.action.inputs).map(Value::Object) {
                 Ok(payload) => {
-                    let pa = self.pending_action.take().expect("checked");
                     let action_label = if pa.action.label.trim().is_empty() {
                         pa.action.id.clone()
                     } else {
@@ -275,6 +274,7 @@ impl PluginInspectorState {
                     );
                 }
                 Err(err) => {
+                    self.pending_action = Some(pa);
                     self.error = Some(err.clone());
                     self.pending_toast = Some((err, true));
                 }
@@ -288,12 +288,14 @@ impl PluginInspectorState {
         ui: &mut Ui<'_>,
         all_actions: &[ActionSpec],
     ) {
-        let Some((action_id, value)) = self.latest_action_result.clone() else {
-            return;
-        };
-        if self.dismissed_action_result.as_ref() == Some(&(action_id.clone(), value.clone())) {
+        if self.latest_action_result.is_none()
+            || self.dismissed_action_result == self.latest_action_result
+        {
             return;
         }
+        let Some((action_id, value)) = self.latest_action_result.take() else {
+            return;
+        };
         let p = self.palette;
         let is_ok = action_result_is_ok(&value);
         let headline = action_result_headline(&value, is_ok);
@@ -472,8 +474,9 @@ impl PluginInspectorState {
         record_debug_bounds(shell, "inspector-action-result-panel", panel_resp.rect());
 
         if dismiss_clicked {
-            self.dismissed_action_result = Some((action_id, value));
+            self.dismissed_action_result = Some((action_id.clone(), value.clone()));
         }
+        self.latest_action_result = Some((action_id, value));
     }
 }
 

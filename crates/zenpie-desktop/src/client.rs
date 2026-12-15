@@ -96,11 +96,27 @@ pub struct AdminClient {
 impl AdminClient {
     /// `base` 形如 `http://127.0.0.1:3626`。
     pub fn new(base: impl Into<String>, admin_key: impl Into<String>) -> Result<Self, ClientError> {
+        let mut base = base.into();
+        let trimmed_len = base.trim_end_matches('/').len();
+        base.truncate(trimmed_len);
         Ok(Self {
-            base: base.into().trim_end_matches('/').to_string(),
+            base,
             admin_key: admin_key.into(),
             http: build_http(None)?,
         })
+    }
+
+    /// 复用已有 `reqwest::Client`（含纯 Rust TLS 根证书与连接池）构造指向另一节点的客户端，
+    /// 避免在多节点探测与追踪聚合中反复加载操作系统证书库。
+    pub fn with_shared_http(&self, base: impl Into<String>, admin_key: impl Into<String>) -> Self {
+        let mut base = base.into();
+        let trimmed_len = base.trim_end_matches('/').len();
+        base.truncate(trimmed_len);
+        Self {
+            base,
+            admin_key: admin_key.into(),
+            http: self.http.clone(),
+        }
     }
 
     /// 管理面基础地址。
@@ -373,22 +389,26 @@ impl AdminClient {
                 message: e.message,
             });
         }
-        let payload: Value =
+        let mut payload: Value =
             serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))?;
+        let items = match payload.as_object_mut().and_then(|m| m.remove("data")) {
+            Some(Value::Array(arr)) => arr,
+            _ => Vec::new(),
+        };
         let mut seen = std::collections::BTreeSet::new();
-        let mut out = Vec::new();
-        for item in payload
-            .get("data")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Ok(mut parsed) = serde_json::from_value::<InferenceModelItem>(item.clone()) else {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let Ok(mut parsed) = serde_json::from_value::<InferenceModelItem>(item) else {
                 continue;
             };
             let trimmed = parsed.id.trim();
-            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.len() != parsed.id.len() {
                 parsed.id = trimmed.to_string();
+            }
+            if seen.insert(parsed.id.clone()) {
                 out.push(parsed);
             }
         }

@@ -818,10 +818,10 @@ fn render_sync_conflict_sheet(
                         "本机版本 {} · 远程版本 {}（已暂停自动写入，请选择保留哪一版）",
                         item.local_hash
                             .as_deref()
-                            .map_or("—", |h| &h[..h.len().min(8)]),
+                            .map_or("—", |h| &h[..h.floor_char_boundary(8)]),
                         item.remote_hash
                             .as_deref()
-                            .map_or("—", |h| &h[..h.len().min(8)]),
+                            .map_or("—", |h| &h[..h.floor_char_boundary(8)]),
                     ),
                 );
             });

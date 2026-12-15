@@ -181,6 +181,16 @@ impl PeerManager {
         }
     }
 
+    /// 在持锁作用域内只读访问单个 Peer 的缓存目录，避免热路径整表克隆所有对等节点目录。
+    pub(crate) fn with_peer_catalog<R>(
+        &self,
+        id: &str,
+        f: impl FnOnce(Option<&FederationCatalog>) -> R,
+    ) -> R {
+        let states = self.lock_states();
+        f(states.get(id).and_then(|rt| rt.catalog.as_ref()))
+    }
+
     /// 列出所有已知 Peer 的缓存目录。
     pub(crate) fn catalogs(&self) -> BTreeMap<String, (PeerHealth, FederationCatalog)> {
         self.lock_states()

@@ -380,7 +380,7 @@ pub(crate) async fn refresh_models(
 
     if !newly_discovered.is_empty() {
         let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
-        let mut preview_cfg = s.config();
+        let mut preview_cfg = (*s.config()).clone();
         if apply_initial_catalog_policy(
             &mut preview_cfg,
             active_router.as_deref(),

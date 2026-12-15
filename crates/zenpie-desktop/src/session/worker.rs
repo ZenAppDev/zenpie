@@ -1,6 +1,8 @@
 //! 会话主后台循环：本地服务启动、实时 SSE 事件流监听、OTA 后台检查与本机/远程服务器工作区热切换。
 
-use std::collections::BTreeMap;
+mod ota_bg;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -10,7 +12,10 @@ use crate::client::{AdminClient, EventStream};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::LocalHost;
 use zenpie_api::PeerInfo;
-use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
+use zenpie_x::ota::UpdateState;
+
+pub(super) use ota_bg::OtaBgEvent;
+use ota_bg::{handle_ota_bg_event, spawn_background_ota_check};
 
 use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
 use super::commands::{CommandFlow, dispatch_command};
@@ -26,9 +31,9 @@ use super::remote::{
 };
 use super::views::{
     list_local_only_log_files, live_agent_rows, load_managed_nodes, load_workspace_log_files,
-    manual_ota_check_feedback, open_directory_in_explorer, ota_snapshot, push_global_rules,
-    push_monitor_views, push_remote_global_rules, push_runtime_views, push_traces,
-    remote_agent_rows, session_autostart_config, snapshot, spawn_external_skills_scan,
+    open_directory_in_explorer, ota_snapshot, push_global_rules, push_monitor_views,
+    push_remote_global_rules, push_runtime_views, push_traces, remote_agent_rows,
+    session_autostart_config, snapshot, spawn_external_skills_scan,
 };
 use super::{Command, Update, WorkspaceTarget};
 use crate::autostart;
@@ -38,6 +43,9 @@ use crate::matrix::Matrix;
 use crate::plugins::PluginCenter;
 use crate::prefs::DesktopPrefs;
 use crate::updater::{DesktopUpdater, UpdatePreferences};
+
+/// 存在活跃在途请求时，兜底与网关 `/api/v1/requests/inflight` 对账的周期（空载时完全休眠、零轮询）。
+const INFLIGHT_RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
 
 /// 桌面端后台定时检查软件（OTA）更新的轮询周期（1 小时；命中 6 小时本地缓存时零网络请求）。
 pub(super) const PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -61,33 +69,6 @@ pub(super) fn should_run_periodic_ota_check(
             state,
             UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)
         )
-}
-
-fn spawn_background_ota_check(
-    updater: &DesktopUpdater,
-    dirs: &zenpie_x::dirs::Dirs,
-    ota_bg_tx: &UnboundedSender<OtaBgEvent>,
-    delay: Option<Duration>,
-) {
-    let (_, bg_cfg, bg_cache) = updater.background_check_params();
-    let bg_dirs = dirs.clone();
-    let bg_ota_tx = ota_bg_tx.clone();
-    tokio::spawn(async move {
-        if let Some(d) = delay {
-            tokio::time::sleep(d).await;
-        }
-        let net_cfg = zenpie_x::proxy::load_network_config(&bg_dirs).unwrap_or_default();
-        let result = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
-            Ok(bg_client) => {
-                zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await
-            }
-            Err(e) => Err(e),
-        };
-        let _ = bg_ota_tx.send(OtaBgEvent::Checked {
-            manual: false,
-            result,
-        });
-    });
 }
 
 /// 后端 SSE 事件到本地视图刷新动作的纯分类映射。
@@ -264,18 +245,6 @@ pub(super) async fn wait_startup_retry_backoff_with_opener(
             }
         }
     }
-}
-
-pub(super) enum OtaBgEvent {
-    Checked {
-        manual: bool,
-        result: Result<Option<ReleaseOffer>, OtaError>,
-    },
-    Staged {
-        manual: bool,
-        version: String,
-        result: Result<PreparedUpdate, OtaError>,
-    },
 }
 
 pub(super) struct WorkspaceRuntime {
@@ -470,7 +439,13 @@ impl WorkspaceRuntime {
                     return Err(FederationError::ReadOnlyNode(record.name).to_string());
                 }
 
-                let probe = match probe_remote_server(&admin_url, &admin_key).await {
+                let probe = match probe_remote_server(
+                    &admin_url,
+                    &admin_key,
+                    Some(&self.local_admin),
+                )
+                .await
+                {
                     Ok(rep) => {
                         self.remote_health.insert(
                             record.id.clone(),
@@ -498,8 +473,9 @@ impl WorkspaceRuntime {
                     }
                 };
 
-                let remote_client = AdminClient::new(probe.admin_url.clone(), admin_key)
-                    .map_err(|e| format!("初始化远程服务器连接失败：{e}"))?;
+                let remote_client = self
+                    .local_admin
+                    .with_shared_http(probe.admin_url.clone(), admin_key);
 
                 self.active_workspace = WorkspaceTarget::Remote(record.id.clone());
                 self.admin = remote_client;
@@ -769,9 +745,10 @@ pub(super) async fn run(
         let active_clone = rt.active_workspace.clone();
         let local_inf_clone = rt.local_inference_url.clone();
         let peers_clone = rt.local_peers.clone();
+        let probe_http = rt.local_admin.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(800)).await;
-            let health = probe_all_managed_servers(&cmd_probe_nodes).await;
+            let health = probe_all_managed_servers(&cmd_probe_nodes, Some(&probe_http)).await;
             let servers = build_workspace_summaries(&cmd_probe_nodes, &peers_clone, &health);
             let _ = probe_tx.send(Update::WorkspaceState {
                 active: active_clone,
@@ -801,6 +778,11 @@ pub(super) async fn run(
     plugin_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     plugin_sync_interval.tick().await;
 
+    let mut inflight_reconcile_interval = tokio::time::interval(INFLIGHT_RECONCILE_INTERVAL);
+    inflight_reconcile_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    inflight_reconcile_interval.tick().await;
+    let mut active_inflight_ids: BTreeSet<String> = BTreeSet::new();
+
     loop {
         if rt.stream.is_none()
             && rt
@@ -812,6 +794,14 @@ pub(super) async fn run(
                     rt.stream = Some(s);
                     rt.sse_reconnect_at = None;
                     let _ = tx.send(Update::SseConnected(true));
+                    // Hydrate active_inflight_ids immediately on cold-start & SSE reconnect
+                    // (and evict any flights that finished or were cancelled while disconnected).
+                    super::runtime_views::reconcile_inflight_snapshot(
+                        &rt.admin,
+                        &mut active_inflight_ids,
+                        tx,
+                    )
+                    .await;
                 }
                 Ok(Err(e)) => {
                     let _ = tx.send(Update::SseConnected(false));
@@ -836,8 +826,17 @@ pub(super) async fn run(
         }
         let reconnect_deadline = rt.sse_reconnect_at;
         let has_stream = rt.stream.is_some();
+        let has_active_inflight = has_stream && !active_inflight_ids.is_empty();
         tokio::select! {
             _ = tx.closed() => break,
+            _ = inflight_reconcile_interval.tick(), if has_active_inflight => {
+                super::runtime_views::reconcile_inflight_snapshot(
+                    &rt.admin,
+                    &mut active_inflight_ids,
+                    tx,
+                )
+                .await;
+            }
             _ = async {
                 if let Some(at) = reconnect_deadline {
                     tokio::time::sleep_until(at).await;
@@ -888,8 +887,13 @@ pub(super) async fn run(
                 Some(Ok(e)) => match classify_sse_event(&e.event) {
                     SseAction::RequestPhase => {
                         if let Ok(flight) =
-                            serde_json::from_value::<zenpie_api::InFlightRequest>(e.data.clone())
+                            serde_json::from_value::<zenpie_api::InFlightRequest>(e.data)
                         {
+                            if flight.phase.is_terminal() {
+                                active_inflight_ids.remove(&flight.request_id);
+                            } else if !flight.request_id.trim().is_empty() {
+                                active_inflight_ids.insert(flight.request_id.clone());
+                            }
                             let _ = tx.send(Update::RequestPhaseEvent(flight));
                         }
                     }
@@ -958,6 +962,7 @@ pub(super) async fn run(
                 },
                 _ => {
                     rt.stream = None;
+                    active_inflight_ids.clear();
                     rt.sse_reconnect_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
                     let _ = tx.send(Update::SseConnected(false));
                 }
@@ -976,99 +981,4 @@ pub(super) async fn run(
         u.keep_armed_until_exit();
     }
     Ok(())
-}
-
-fn handle_ota_bg_event(rt: &mut WorkspaceRuntime, bg: OtaBgEvent, tx: &UnboundedSender<Update>) {
-    let Some(u) = &mut rt.updater else {
-        return;
-    };
-    match bg {
-        OtaBgEvent::Checked { manual, result } => {
-            if !manual && rt.manual_check_in_flight {
-                return;
-            }
-            if manual {
-                rt.manual_check_in_flight = false;
-            }
-            let _ = u.apply_check_result(result);
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            let auto_download_offer = if u.prefs().auto_download
-                && let UpdateState::Available(offer) = u.state().clone()
-            {
-                Some(offer)
-            } else {
-                None
-            };
-            if manual
-                && let Some(feedback) =
-                    manual_ota_check_feedback(u.state(), auto_download_offer.is_some())
-            {
-                let _ = tx.send(feedback);
-            }
-            if let Some(offer) = auto_download_offer {
-                let version = offer.version.clone();
-                match u.begin_background_download(version.clone()) {
-                    Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
-                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                        let bg_ota_tx = rt.ota_bg_tx.clone();
-                        tokio::spawn(async move {
-                            let result = zenpie_x::ota::download_and_stage(
-                                &dl_client, &dl_cfg, &offer, &dl_data, &dl_target,
-                            )
-                            .await;
-                            let _ = bg_ota_tx.send(OtaBgEvent::Staged {
-                                manual,
-                                version,
-                                result,
-                            });
-                        });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                        if manual {
-                            let _ = tx.send(Update::Error(format!("启动自动下载失败：{e}")));
-                        }
-                    }
-                }
-            }
-        }
-        OtaBgEvent::Staged {
-            manual,
-            version,
-            result: Ok(prepared),
-        } => {
-            let is_manual = manual || std::mem::take(&mut rt.pending_manual_download);
-            match u.arm_staged(prepared) {
-                Ok(prep) => {
-                    let ready_ver = prep.version.clone();
-                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                    if is_manual {
-                        let _ = tx.send(Update::Notice(format!(
-                            "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
-                        )));
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                    if is_manual {
-                        let _ = tx.send(Update::Error(format!("准备更新包 v{version} 失败：{e}")));
-                    }
-                }
-            }
-        }
-        OtaBgEvent::Staged {
-            manual,
-            version,
-            result: Err(e),
-        } => {
-            let is_manual = manual || std::mem::take(&mut rt.pending_manual_download);
-            u.apply_stage_error(&e);
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            if is_manual {
-                let _ = tx.send(Update::Error(format!(
-                    "下载或校验更新包 v{version} 失败：{e}"
-                )));
-            }
-        }
-    }
 }

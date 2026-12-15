@@ -210,16 +210,14 @@ impl PluginCenter {
     ) -> Result<PluginDetailSnapshot, PluginCenterError> {
         match host {
             PluginHost::Gateway => {
-                let granted_hosts = self
-                    .admin
-                    .granted_hosts(id)
-                    .await
-                    .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
-                let settings = self
-                    .admin
-                    .settings(id, module)
-                    .await
-                    .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+                let (granted_res, settings_res) = tokio::join!(
+                    self.admin.granted_hosts(id),
+                    self.admin.settings(id, module)
+                );
+                let granted_hosts =
+                    granted_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+                let settings =
+                    settings_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
                 Ok(PluginDetailSnapshot {
                     id: id.to_string(),
                     host,

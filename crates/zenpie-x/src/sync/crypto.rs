@@ -9,13 +9,12 @@ use std::path::Path;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 
 use crate::atomic_write_restricted;
 use crate::crypto::{
-    AES_GCM_NONCE_LEN, AES_GCM_TAG_LEN, aes_256_gcm_open, aes_256_gcm_seal, hex_lower,
-    hkdf_sha256_32, hmac_sha256, random_bytes,
+    AES_GCM_NONCE_LEN, AES_GCM_TAG_LEN, aes_256_gcm_open, aes_256_gcm_seal, constant_time_eq,
+    hex_lower, hkdf_sha256_32, hmac_sha256, random_bytes,
 };
 
 /// 密文前缀（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
@@ -76,7 +75,7 @@ impl fmt::Debug for SyncKey {
 
 impl PartialEq for SyncKey {
     fn eq(&self, other: &Self) -> bool {
-        self.0.ct_eq(&other.0).into()
+        constant_time_eq(&self.0, &other.0)
     }
 }
 
@@ -154,7 +153,7 @@ impl SyncKey {
     /// 校验与远端 `manifest.json` 的 `sync_key_fingerprint` 是否一致。
     pub fn verify_fingerprint(&self, expected: &str) -> Result<(), SyncCryptoError> {
         let actual = self.fingerprint();
-        if actual.as_bytes().ct_eq(expected.as_bytes()).into() {
+        if constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
             Ok(())
         } else {
             Err(SyncCryptoError::FingerprintMismatch {
@@ -223,7 +222,7 @@ impl SyncKey {
         if let Some(prev) = existing_sealed
             && let Ok(old_plain) = self.open_entry(item_path, prev)
             && old_plain.len() == plaintext.len()
-            && bool::from(old_plain.as_slice().ct_eq(plaintext))
+            && constant_time_eq(&old_plain, plaintext)
         {
             return Ok(prev.to_string());
         }

@@ -94,6 +94,7 @@ pub(crate) struct TickerItem {
     pub(crate) target_label: String,
     pub(crate) latency_label: String,
     pub(crate) is_error: bool,
+    pub(crate) is_cancelled: bool,
 }
 
 /// Real-time telemetry metrics displayed in the integrated card header.
@@ -572,8 +573,19 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
             } else {
                 fl.model_label.clone()
             },
-            latency_label: "进行中".into(),
+            latency_label: if fl.is_cancelled() {
+                "已取消".into()
+            } else if !fl.is_active() {
+                if fl.is_error {
+                    "失败".into()
+                } else {
+                    "已完成".into()
+                }
+            } else {
+                "进行中".into()
+            },
             is_error: fl.is_error,
+            is_cancelled: fl.is_cancelled(),
         });
     }
     for tr in traces.iter().filter(|tr| !is_mcp_noise_trace_row(tr)) {
@@ -590,6 +602,8 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
             .cloned()
             .unwrap_or_else(|| friendly_provider_label(&pkey, Some(&tr.provider)));
         let target_label = resolve_trace_model_label(tr).unwrap_or_else(|| tr.target.clone());
+        let is_cancelled = tr.status == 499;
+        let is_error = !is_cancelled && (tr.status >= 400 || tr.error_summary.is_some());
         ticker.push(TickerItem {
             request_id: tr.request_id.clone(),
             time_hms,
@@ -597,7 +611,8 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
             provider_label,
             target_label,
             latency_label: format_duration_ms_compact(tr.total_ms),
-            is_error: tr.status >= 400 || tr.error_summary.is_some(),
+            is_error,
+            is_cancelled,
         });
     }
 

@@ -95,8 +95,15 @@ impl ShellView {
             return;
         }
 
-        if matches!(self.page, PageId::Settings(SettingsSection::Appearance)) {
-            self.live_appearance_settings(ui);
+        if matches!(
+            self.page,
+            PageId::Settings(SettingsSection::Appearance | SettingsSection::About)
+        ) {
+            if self.page == PageId::Settings(SettingsSection::Appearance) {
+                self.live_appearance_settings(ui);
+            } else {
+                self.live_settings_section(ui, SettingsSection::About);
+            }
             return;
         }
 

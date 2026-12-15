@@ -39,7 +39,7 @@ pub(crate) struct CachedRouterSettings {
 /// 直接从一等 `cfg.router` 合成路由/别名/默认路由并与 `cfg.plugin_settings[id]["default"]` 中的插件私有键合并，
 /// 并按配置版本号 `revision` 缓存合成结果以避免每次推理请求重复序列化 `cfg.router`。
 pub(crate) struct ConfigSettings {
-    pub(crate) config: Arc<RwLock<GatewayConfig>>,
+    pub(crate) config: Arc<ArcSwap<GatewayConfig>>,
     pub(crate) bus: Arc<SlotBus>,
     pub(crate) revision: Option<Arc<AtomicU64>>,
     pub(crate) router_cache: ArcSwapOption<CachedRouterSettings>,
@@ -49,7 +49,7 @@ pub(crate) struct ConfigSettings {
 pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::RouterConfig {
     let cfg = s.config();
     if !cfg.router.is_empty() {
-        return cfg.router;
+        return cfg.router.clone();
     }
     if let Some(active) = s.bus.active(Slot::Router) {
         return zenpie_core::router::RouterConfig::from_legacy_value(
@@ -129,7 +129,7 @@ impl SettingsProvider for ConfigSettings {
                 .bus
                 .active(Slot::Router)
                 .is_some_and(|route| route.plugin_id == plugin_id);
-            let cfg = self.config.read().unwrap_or_else(PoisonError::into_inner);
+            let cfg = self.config.load();
             let val = synthesize_router_settings(&cfg, &self.bus, plugin_id, module_id);
             if is_active_router && !cfg.router.is_empty() {
                 self.router_cache.store(Some(Arc::new(CachedRouterSettings {
@@ -140,7 +140,7 @@ impl SettingsProvider for ConfigSettings {
             }
             return Ok(val);
         }
-        let cfg = self.config.read().unwrap_or_else(PoisonError::into_inner);
+        let cfg = self.config.load();
         Ok(synthesize_router_settings(
             &cfg, &self.bus, plugin_id, module_id,
         ))
@@ -148,13 +148,12 @@ impl SettingsProvider for ConfigSettings {
 }
 
 /// 用户授权主机：直接读网关配置。
-pub(crate) struct ConfigGrants(pub(crate) Arc<RwLock<GatewayConfig>>);
+pub(crate) struct ConfigGrants(pub(crate) Arc<ArcSwap<GatewayConfig>>);
 
 impl zenpie_host::wasm::HostGrants for ConfigGrants {
     fn granted_hosts(&self, plugin_id: &str) -> Vec<String> {
         self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .load()
             .granted_hosts
             .get(plugin_id)
             .cloned()
@@ -317,7 +316,8 @@ pub struct Shared {
     pub(crate) dirs: Dirs,
     pub(crate) instance_id: String,
     pub(crate) key: MasterKey,
-    pub(crate) config: Arc<RwLock<GatewayConfig>>,
+    pub(crate) config: Arc<ArcSwap<GatewayConfig>>,
+    config_write_lock: Mutex<()>,
     pub(crate) network: RwLock<zenpie_x::proxy::NetworkConfig>,
     pub(crate) revision: Arc<AtomicU64>,
     pub(crate) events: broadcast::Sender<Event>,
@@ -473,7 +473,7 @@ impl Shared {
             guard,
             safe_mode,
         } = init;
-        let config = Arc::new(RwLock::new(config));
+        let config = Arc::new(ArcSwap::from_pointee(config));
         let bus = Arc::new(SlotBus::new());
         let keypools = Arc::new(HostKeyPools::default());
         let keypool_health_dirty = Arc::new(tokio::sync::Notify::new());
@@ -490,16 +490,13 @@ impl Shared {
         let net_override = zenpie_x::proxy::load_network_config_if_exists(&dirs)
             .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
         let active_network = net_override.clone().unwrap_or_default();
-        let net = {
-            let cfg = config.read().unwrap_or_else(PoisonError::into_inner);
-            build_net_config(&cfg.net, net_override)?
-        };
+        let net = build_net_config(&config.load().net, net_override)?;
         let clients = build_outbound_clients_from_net(&net, http_policy.allow_private_ip)?;
-        let plugin_transport = Arc::new(
-            ReqwestTransport::from_plugin_config(&net, !http_policy.allow_private_ip)
-                .map_err(|e| GatewayError::Config(e.to_string()))?,
-        );
-        plugin_transport.swap_network_config(net.clone(), clients.plugin_http);
+        let plugin_transport = Arc::new(ReqwestTransport::with_client_and_config(
+            clients.plugin_http,
+            net.clone(),
+            !http_policy.allow_private_ip,
+        ));
         let plugin_private_transport = Arc::new(LazyPrivateTransport::new(
             net,
             http_policy.allow_private_ip,
@@ -526,11 +523,7 @@ impl Shared {
             local_probe: None,
             allow_stdio_mcp,
         };
-        let protocol_max_instances = config
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .protocol
-            .max_instances;
+        let protocol_max_instances = config.load().protocol.max_instances;
         let runtime_cfg = zenpie_host::wasm::RuntimeConfig {
             protocol_max_instances,
             // provider.call 等上游回复的时间按单次推理请求的预算算
@@ -560,6 +553,7 @@ impl Shared {
             instance_id,
             key,
             config,
+            config_write_lock: Mutex::new(()),
             network: RwLock::new(active_network),
             revision,
             events,
@@ -610,7 +604,7 @@ impl Shared {
                 if let Some(s) = weak_phase.upgrade() {
                     let is_terminal = matches!(
                         payload.get("phase").and_then(Value::as_str),
-                        Some("completed" | "failed")
+                        Some("completed" | "cancelled" | "failed")
                     );
                     if s.events.receiver_count() > 0 {
                         s.emit("request.phase", payload);
@@ -723,19 +717,19 @@ impl Shared {
         }
     }
 
-    /// 修改配置：闭包里改，成功后落盘、递增修订号并广播 `config.changed`。
+    /// 修改配置：闭包里改，成功后落盘、原子切换快照、递增修订号并广播 `config.changed`。
     pub(crate) fn mutate_config<T>(
         &self,
         what: &str,
         f: impl FnOnce(&mut GatewayConfig) -> Result<T, GatewayError>,
     ) -> Result<T, GatewayError> {
         let out = {
-            let mut cfg = self.config.write().unwrap_or_else(PoisonError::into_inner);
-            let mut next = cfg.clone();
+            let _guard = lock(&self.config_write_lock);
+            let mut next = (**self.config.load()).clone();
             let out = f(&mut next)?;
             next.save(&self.dirs.data.join("gateway.json"))
                 .map_err(|e| GatewayError::Config(e.to_string()))?;
-            *cfg = next;
+            self.config.store(Arc::new(next));
             out
         };
         self.revision.fetch_add(1, Ordering::SeqCst);
@@ -743,12 +737,9 @@ impl Shared {
         Ok(out)
     }
 
-    /// 读配置快照。
-    pub(crate) fn config(&self) -> GatewayConfig {
-        self.config
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// 读配置快照（`ArcSwap` 无锁 `O(1)` 引用计数快照，零整份配置深拷贝）。
+    pub(crate) fn config(&self) -> Arc<GatewayConfig> {
+        self.config.load_full()
     }
 
     /// Snapshot of the outbound discovery/registry HTTP client (hot-swappable via `PUT /api/v1/network`).
@@ -778,8 +769,8 @@ impl Shared {
             net.default_target,
             zenpie_x::proxy::ProxyTarget::Inherit | zenpie_x::proxy::ProxyTarget::System
         ) {
-            let fallback = self.config().net.proxy;
-            zenpie_x::proxy::resolve_proxy(&net, fallback.as_deref())
+            let cfg = self.config();
+            zenpie_x::proxy::resolve_proxy(&net, cfg.net.proxy.as_deref())
         } else {
             net.resolve_target(&target)
         }
@@ -817,8 +808,8 @@ impl Shared {
         normalized
             .validate()
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
-        let gw_net = self.config().net;
-        let core_net = build_net_config(&gw_net, Some(normalized.clone()))?;
+        let cfg = self.config();
+        let core_net = build_net_config(&cfg.net, Some(normalized.clone()))?;
         let clients =
             build_outbound_clients_from_net(&core_net, self.http_policy.allow_private_ip)?;
         zenpie_x::proxy::save_network_config(&self.dirs, &normalized)

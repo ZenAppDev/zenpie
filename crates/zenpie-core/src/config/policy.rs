@@ -90,11 +90,11 @@ pub struct ProviderModelSelection {
 }
 
 fn clean_unique_strings(items: &[String]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let trimmed = item.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+        if !trimmed.is_empty() && seen.insert(trimmed) {
             out.push(trimmed.to_string());
         }
     }

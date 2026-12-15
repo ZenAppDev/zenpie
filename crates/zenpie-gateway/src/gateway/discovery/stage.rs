@@ -123,7 +123,7 @@ impl Shared {
                 manifest.id
             )));
         }
-        let id = manifest.id.clone();
+        let id = manifest.id;
         discovery::check_plugin_id(&id).map_err(de)?;
         let installed_dir = self.dirs.plugins().join(&id);
         let current = read_manifest(&installed_dir);
@@ -180,6 +180,10 @@ impl Shared {
             &self.host_policy,
         )
         .map_err(de)?;
+        if let Err(err) = discovery::check_min_host_version(&staged.manifest, host_version()) {
+            let _ = remove_dir_all_resilient(&staged.dir);
+            return Err(GatewayError::Invalid(err.to_string()));
+        }
         if staged
             .manifest
             .modules
@@ -496,7 +500,7 @@ impl Shared {
                 InstallState {
                     source_id: Some(src.id.clone()),
                     repository: src.repository.clone(),
-                    installed_version: manifest.version.clone(),
+                    installed_version: manifest.version,
                     installed_tag: None,
                     package_sha256: None,
                     combined_sha256,

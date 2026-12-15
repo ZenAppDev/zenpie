@@ -315,49 +315,9 @@ pub(super) fn provider_group_key(cap: &ProviderCapabilityInfo) -> String {
     }
 }
 
-fn split_trailing_paren(name: &str) -> (&str, Option<&str>) {
-    let trimmed = name.trim();
-    if let Some(rest) = trimmed.strip_suffix(')')
-        && let Some((head, inner)) = rest.rsplit_once('(')
-    {
-        let h = head.trim();
-        let i = inner.trim();
-        if !h.is_empty() && !i.is_empty() {
-            return (h, Some(i));
-        }
-    }
-    if let Some(rest) = trimmed.strip_suffix('）')
-        && let Some((head, inner)) = rest.rsplit_once('（')
-    {
-        let h = head.trim();
-        let i = inner.trim();
-        if !h.is_empty() && !i.is_empty() {
-            return (h, Some(i));
-        }
-    }
-    (trimmed, None)
-}
-
-fn is_raw_ascii_slug(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
-
-pub(super) fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = s.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then(|| s.get(prefix.len()..))
-        .flatten()
-}
-
-pub(super) fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
-    let start = s.len().checked_sub(suffix.len())?;
-    let tail = s.get(start..)?;
-    tail.eq_ignore_ascii_case(suffix)
-        .then(|| s.get(..start))
-        .flatten()
-}
+pub(super) use crate::agent_labels::{
+    is_raw_ascii_slug, split_trailing_paren, strip_prefix_ci, strip_suffix_ci,
+};
 
 fn clean_plugin_brand_name(plugin_id: &str, plugin_name: &str) -> Option<String> {
     let mut s = plugin_name.trim();

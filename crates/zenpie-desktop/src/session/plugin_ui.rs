@@ -17,12 +17,15 @@ use crate::ui::protocol::{
     parse_protocol_snippets_meta,
 };
 
-fn parse_action_meta<T: serde::de::DeserializeOwned + Default>(value: &serde_json::Value) -> T {
+fn parse_action_meta<T: serde::de::DeserializeOwned + Default>(mut value: serde_json::Value) -> T {
     if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
         return T::default();
     }
-    let root = value.get("data").unwrap_or(value);
-    serde_json::from_value(root.clone()).unwrap_or_default()
+    let root = value
+        .as_object_mut()
+        .and_then(|m| m.remove("data"))
+        .unwrap_or(value);
+    serde_json::from_value(root).unwrap_or_default()
 }
 
 pub(super) async fn invoke_plugin_action_any(
@@ -33,9 +36,7 @@ pub(super) async fn invoke_plugin_action_any(
     payload: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let call = build_plugin_action_call(action_id, payload);
-    let is_local = local_host.is_some_and(|h| h.has_plugin(plugin_id));
-    if is_local {
-        let host = local_host.expect("checked is_local");
+    if let Some(host) = local_host.filter(|h| h.has_plugin(plugin_id)) {
         match host
             .ui_call(
                 plugin_id,
@@ -87,7 +88,7 @@ pub(super) async fn fetch_mcp_curated_meta(
     )
     .await
     {
-        Ok(val) => parse_action_meta(&val),
+        Ok(val) => parse_action_meta(val),
         Err(_) => McpCuratedCatalogMeta::default(),
     }
 }
@@ -106,7 +107,7 @@ pub(super) async fn fetch_skills_curated_meta(
     )
     .await
     {
-        Ok(val) => parse_action_meta(&val),
+        Ok(val) => parse_action_meta(val),
         Err(_) => SkillsCuratedCatalogMeta::default(),
     }
 }
@@ -277,6 +278,7 @@ pub(super) fn spawn_invoke_plugin_action(
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("已执行插件 {plugin_id} 操作 {action_id}"));
+                let is_err = res.get("ok").and_then(serde_json::Value::as_bool) == Some(false);
                 let (describe, status_view, error) =
                     fetch_plugin_ui(&admin, local_host.as_deref(), &plugin_id).await;
                 let _ = tx.send(Update::PluginUiLoaded {
@@ -288,14 +290,14 @@ pub(super) fn spawn_invoke_plugin_action(
                 let _ = tx.send(Update::PluginActionResult {
                     plugin_id: plugin_id.clone(),
                     action_id: action_id.clone(),
-                    result: res.clone(),
+                    result: res,
                 });
                 let _ = tx.send(Update::PluginActionRunning {
                     plugin_id: plugin_id.clone(),
                     action_id: None,
                 });
                 push_runtime_views(&admin, local_host.as_deref(), &data_dir, &tx).await;
-                if res.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+                if is_err {
                     let _ = tx.send(Update::Error(msg));
                 } else {
                     let _ = tx.send(Update::Notice(msg));

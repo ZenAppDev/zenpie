@@ -411,7 +411,7 @@ pub fn clear_cache(dirs: &dirs::Dirs) -> io::Result<u64> {
             let path = entry.path();
             let ft = entry.file_type()?;
             if ft.is_dir() && !ft.is_symlink() {
-                fs::remove_dir_all(&path)?;
+                remove_dir_all_resilient(&path)?;
             } else {
                 fs::remove_file(&path)?;
             }

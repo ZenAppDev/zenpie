@@ -261,19 +261,15 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
     l.func_wrap(
         HOST_MODULE,
         "log",
-        |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
+        |c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
             let args = read_json(&c, p, n)?;
             let level = field(&args, "level")?.as_u64().unwrap_or(2).min(4) as u8;
-            let target = args
-                .get("target")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("");
             let raw = str_field(&args, "message")?;
-            let env = Arc::clone(&c.data_mut().env);
-            let message = match &env.services.keypools {
-                Some(pools) => pools.redact(raw),
-                None => raw.to_string(),
+            let env = &c.data().env;
+            let message: std::borrow::Cow<'_, str> = match &env.services.keypools {
+                Some(pools) => std::borrow::Cow::Owned(pools.redact(raw)),
+                None => std::borrow::Cow::Borrowed(raw),
             };
             match level {
                 0 | 1 => tracing::debug!(plugin = %env.plugin_id, %target, "{message}"),
@@ -285,8 +281,8 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                 sink.log(LogRecord {
                     plugin_id: env.plugin_id.clone(),
                     level,
-                    target,
-                    message,
+                    target: target.to_string(),
+                    message: message.into_owned(),
                 });
             }
             Ok(0)
@@ -383,8 +379,10 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             }
             let body = match body_handle {
                 Some(h) => {
+                    let h32 =
+                        u32::try_from(h).map_err(|_| violation(format!("非法请求体句柄 {h}")))?;
                     let table = c.data().bodies()?;
-                    let body = lock(&table).take(h as u32);
+                    let body = lock(&table).take(h32);
                     Some(body.ok_or_else(|| violation(format!("未知请求体句柄 {h}")))?)
                 }
                 None => None,

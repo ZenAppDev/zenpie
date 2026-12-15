@@ -126,6 +126,20 @@ pub(super) fn record_debug_bounds(shell: &ShellView, selector: impl Into<String>
     });
 }
 
+pub(super) fn record_debug_bounds_lazy(
+    shell: &ShellView,
+    selector: impl FnOnce() -> String,
+    rect: Rect,
+) {
+    if !TEST_TAP_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    let key = selector();
+    with_plugins_ui_mut(shell, |st| {
+        st.debug_bounds.insert(key, rect);
+    });
+}
+
 /// 将无头测试通道中排队的 `Command` 同步转发至 `PluginSessionTap`，消除后台线程竞态。
 pub(super) fn pump_test_tap(shell: &ShellView) {
     with_plugins_ui_mut(shell, |st| {

@@ -40,12 +40,13 @@ impl PipelineManager {
         let bindings: Vec<MiddlewareConfigRecord> = cfg
             .pipeline
             .middlewares
-            .into_iter()
+            .iter()
             .filter(|m| {
                 m.enabled
                     && m.surfaces.iter().any(|sf| sf == surface_str)
                     && s.loader.has_slot(&m.plugin_id, Slot::Middleware)
             })
+            .cloned()
             .collect();
         if bindings.is_empty() {
             return OnRequestOutcome::Continue {
@@ -85,8 +86,6 @@ impl PipelineManager {
                 CallContext::host().with_budget(Duration::from_millis(binding.timeout_ms.max(1)));
             let wire_ctx = ctx.to_wire();
             let wire_headers = header_map_to_wire(&req.headers, true, &extra_auth_headers);
-            let method = req.method.clone();
-            let url = req.url.clone();
             let timeout_ms = binding.timeout_ms;
             let body_input = Body::from_bytes(req.body.clone());
             let mut input_handle = 0u32;
@@ -100,11 +99,11 @@ impl PipelineManager {
                     |h| {
                         input_handle = h[0];
                         serde_json::to_vec(&json!({
-                            "ctx": wire_ctx,
+                            "ctx": &wire_ctx,
                             "req": {
-                                "method": method,
-                                "url": url,
-                                "headers": wire_headers,
+                                "method": &req.method,
+                                "url": &req.url,
+                                "headers": &wire_headers,
                                 "body": h[0],
                                 "timeout-ms": timeout_ms,
                             }
@@ -196,7 +195,8 @@ impl PipelineManager {
                 let sc_status = sc
                     .get("status")
                     .and_then(Value::as_u64)
-                    .and_then(|s| StatusCode::from_u16(s as u16).ok())
+                    .and_then(|s| u16::try_from(s).ok())
+                    .and_then(|s| StatusCode::from_u16(s).ok())
                     .unwrap_or(StatusCode::OK);
                 let sc_headers_raw = sc
                     .get("headers")
@@ -233,7 +233,11 @@ impl PipelineManager {
                         sc_headers.append(n, v);
                     }
                 }
-                let body_handle = sc.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let body_handle = sc
+                    .get("body")
+                    .and_then(Value::as_u64)
+                    .and_then(|h| u32::try_from(h).ok())
+                    .unwrap_or(0);
                 let sc_body = out.take_body(body_handle).unwrap_or_else(Body::empty);
                 let mut hold = Vec::new();
                 if body_handle != 0 && body_handle != input_handle {
@@ -313,49 +317,50 @@ impl PipelineManager {
                     }
                     req.headers = merged;
                 }
-                if let Some(new_h) = nr.get("body").and_then(Value::as_u64) {
-                    let new_h = new_h as u32;
-                    if new_h != input_handle {
-                        let new_body = out.take_body(new_h).unwrap_or_else(Body::empty);
-                        match new_body.collect().await {
-                            Ok(bytes) if bytes.len() <= MAX_REWRITTEN_REQUEST_BYTES => {
-                                req.body = Bytes::from(bytes);
-                                if ctx.surface == PipelineSurface::Inference
-                                    && !ctx.model_in_path
-                                    && let Ok(env) =
-                                        serde_json::from_slice::<ModelOnlyEnvelope<'_>>(&req.body)
-                                    && let Some(m) = env.model
-                                {
-                                    ctx.model = Some(m.into_owned());
-                                }
+                if let Some(new_h) = nr
+                    .get("body")
+                    .and_then(Value::as_u64)
+                    .and_then(|h| u32::try_from(h).ok())
+                    && new_h != input_handle
+                {
+                    let new_body = out.take_body(new_h).unwrap_or_else(Body::empty);
+                    match new_body.collect().await {
+                        Ok(bytes) if bytes.len() <= MAX_REWRITTEN_REQUEST_BYTES => {
+                            req.body = Bytes::from(bytes);
+                            if ctx.surface == PipelineSurface::Inference
+                                && !ctx.model_in_path
+                                && let Ok(env) =
+                                    serde_json::from_slice::<ModelOnlyEnvelope<'_>>(&req.body)
+                                && let Some(m) = env.model
+                            {
+                                ctx.model = Some(m.into_owned());
                             }
-                            Ok(bytes) => {
-                                let msg = format!(
-                                    "中间件 {} 改写后的请求体 {} 字节超过上限",
-                                    binding.plugin_id,
-                                    bytes.len()
-                                );
-                                metrics.record_error(msg.clone());
-                                if policy == MiddlewareErrorPolicy::FailClosed {
-                                    return OnRequestOutcome::FailClosed {
-                                        plugin_id: binding.plugin_id,
-                                        message: msg,
-                                    };
-                                }
-                                continue;
+                        }
+                        Ok(bytes) => {
+                            let msg = format!(
+                                "中间件 {} 改写后的请求体 {} 字节超过上限",
+                                binding.plugin_id,
+                                bytes.len()
+                            );
+                            metrics.record_error(msg.clone());
+                            if policy == MiddlewareErrorPolicy::FailClosed {
+                                return OnRequestOutcome::FailClosed {
+                                    plugin_id: binding.plugin_id,
+                                    message: msg,
+                                };
                             }
-                            Err(e) => {
-                                let msg =
-                                    format!("读取中间件 {} 新请求体失败：{e}", binding.plugin_id);
-                                metrics.record_error(msg.clone());
-                                if policy == MiddlewareErrorPolicy::FailClosed {
-                                    return OnRequestOutcome::FailClosed {
-                                        plugin_id: binding.plugin_id,
-                                        message: msg,
-                                    };
-                                }
-                                continue;
+                            continue;
+                        }
+                        Err(e) => {
+                            let msg = format!("读取中间件 {} 新请求体失败：{e}", binding.plugin_id);
+                            metrics.record_error(msg.clone());
+                            if policy == MiddlewareErrorPolicy::FailClosed {
+                                return OnRequestOutcome::FailClosed {
+                                    plugin_id: binding.plugin_id,
+                                    message: msg,
+                                };
                             }
+                            continue;
                         }
                     }
                 }
@@ -394,7 +399,6 @@ impl PipelineManager {
                 CallContext::host().with_budget(Duration::from_millis(mw.timeout_ms.max(1)));
             let mut input_handle = 0u32;
             let status_u16 = resp.status.as_u16();
-            let ctx_clone = wire_ctx.clone();
             let body_in = std::mem::replace(&mut resp.body, Body::empty());
 
             let call_res = mw
@@ -402,10 +406,10 @@ impl PipelineManager {
                 .call_with_bodies(&call_ctx, "middleware", "on-response", vec![body_in], |h| {
                     input_handle = h[0];
                     serde_json::to_vec(&json!({
-                        "ctx": ctx_clone,
+                        "ctx": &wire_ctx,
                         "resp": {
                             "status": status_u16,
-                            "headers": wire_headers,
+                            "headers": &wire_headers,
                             "body": h[0],
                         }
                     }))
@@ -454,7 +458,8 @@ impl PipelineManager {
             let next_status = val
                 .get("status")
                 .and_then(Value::as_u64)
-                .and_then(|s| StatusCode::from_u16(s as u16).ok())
+                .and_then(|s| u16::try_from(s).ok())
+                .and_then(|s| StatusCode::from_u16(s).ok())
                 .unwrap_or(orig_status);
 
             let parsed_headers = match val.get("headers").and_then(Value::as_array) {
@@ -521,7 +526,8 @@ impl PipelineManager {
             let out_handle = val
                 .get("body")
                 .and_then(Value::as_u64)
-                .map_or(input_handle, |h| h as u32);
+                .and_then(|h| u32::try_from(h).ok())
+                .unwrap_or(input_handle);
             if out_handle == input_handle {
                 // 零拷贝直通：直接取回原流，立即释放本次 CallOutput 句柄表
                 resp.body = out.take_body(input_handle).unwrap_or_else(Body::empty);

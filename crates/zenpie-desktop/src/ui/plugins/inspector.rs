@@ -352,29 +352,35 @@ impl PluginInspectorState {
 
     pub(super) fn has_unsaved_schema_changes(&self) -> bool {
         self.detail_loaded
-            && self
-                .clean_form_baseline
-                .as_ref()
-                .is_some_and(|base| *base != self.current_form_snapshot())
+            && self.clean_form_baseline.as_ref().is_some_and(|base| {
+                base.text_fields != self.text_fields
+                    || base.multiline_fields != self.multiline_fields
+                    || base.bool_fields != self.bool_fields
+                    || base.select_fields != self.select_fields
+                    || base.multi_fields != self.multi_fields
+                    || base.hosts_input != self.hosts_input
+            })
     }
 
     fn compute_schema_signature(&self, schema: &ConfigSchema) -> String {
+        use std::fmt::Write as _;
+
         let mod_name = schema
             .module
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("default");
-        format!(
-            "{}:{mod_name}:{}",
-            self.row.id,
-            schema
-                .fields
-                .iter()
-                .map(|f| format!("{}:{}", f.key, f.kind.kind_str()))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
+        let mut sig =
+            String::with_capacity(self.row.id.len() + mod_name.len() + schema.fields.len() * 20);
+        let _ = write!(&mut sig, "{}:{mod_name}:", self.row.id);
+        for (idx, field) in schema.fields.iter().enumerate() {
+            if idx > 0 {
+                sig.push(',');
+            }
+            let _ = write!(&mut sig, "{}:{}", field.key, field.kind.kind_str());
+        }
+        sig
     }
 
     fn reset_and_populate_schema_fields(&mut self, schema: &ConfigSchema, from_loaded: bool) {
@@ -390,32 +396,34 @@ impl PluginInspectorState {
     }
 
     pub(super) fn ensure_schema_inputs(&mut self) {
-        let Some(schema) = self
+        let Some(schema_ref) = self
             .describe
             .as_ref()
             .and_then(|d| d.config_schema.as_ref())
-            .cloned()
         else {
             return;
         };
-        let sig = self.compute_schema_signature(&schema);
         if self.detail_loaded {
             let target_mod = self.target_module();
             if self.loaded_module.as_deref() != Some(target_mod.as_str()) {
                 return;
             }
+            let sig = self.compute_schema_signature(schema_ref);
             // Persisted settings are now loaded: ALWAYS re-populate once from `raw_settings`
             // (never allow a first-frame empty `{}` signature to lock defaults over saved data).
             if !self.schema_populated_for_loaded
                 || self.schema_signature.as_deref() != Some(sig.as_str())
             {
+                let schema = schema_ref.clone();
                 self.reset_and_populate_schema_fields(&schema, true);
             }
             return;
         }
+        let sig = self.compute_schema_signature(schema_ref);
         // Before initial LoadDetail finishes, initialize default buffers for display only
         // without marking `schema_populated_for_loaded = true`.
         if self.schema_signature.as_deref() != Some(sig.as_str()) {
+            let schema = schema_ref.clone();
             self.reset_and_populate_schema_fields(&schema, false);
         }
     }

@@ -151,19 +151,21 @@ impl reqwest::dns::Resolve for OutboundDns {
         let overrides = self.overrides.clone();
         Box::pin(async move {
             #[cfg(any(test, feature = "test-dns"))]
-            let resolved: Vec<SocketAddr> = if let Some(ips) = overrides.get(&host) {
+            let addrs: Vec<SocketAddr> = if let Some(ips) = overrides.get(&host) {
                 ips.iter()
                     .copied()
+                    .filter(|ip| allowed_outbound_destination(*ip))
                     .map(|ip| SocketAddr::new(ip, 0))
                     .collect()
             } else {
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect()
+                tokio::net::lookup_host((host.as_str(), 0))
+                    .await?
+                    .filter(|address| allowed_outbound_destination(address.ip()))
+                    .collect()
             };
             #[cfg(not(any(test, feature = "test-dns")))]
-            let resolved: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            let addrs: Vec<_> = resolved
-                .into_iter()
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
                 .filter(|address| allowed_outbound_destination(address.ip()))
                 .collect();
             if addrs.is_empty() {
@@ -206,18 +208,21 @@ pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
     build_http_client(config, DnsPolicy::Unrestricted)
 }
 
+fn map_tls_err(err: zenpie_x::tls::TlsError) -> NetError {
+    match err {
+        zenpie_x::tls::TlsError::RootCert(msg) => NetError::RootCert(msg),
+        zenpie_x::tls::TlsError::Config(msg) => NetError::Tls(msg),
+        other => NetError::Tls(other.to_string()),
+    }
+}
+
 fn build_http_client(
     config: &NetConfig,
     dns_policy: DnsPolicy,
 ) -> Result<reqwest::Client, NetError> {
     let tls = if config.extra_roots_pem.is_empty() {
-        (*zenpie_x::tls::shared_client_config(config.webpki_roots, config.native_roots).map_err(
-            |e| match e {
-                zenpie_x::tls::TlsError::RootCert(msg) => NetError::RootCert(msg),
-                zenpie_x::tls::TlsError::Config(msg) => NetError::Tls(msg),
-                other => NetError::Tls(other.to_string()),
-            },
-        )?)
+        (*zenpie_x::tls::shared_client_config(config.webpki_roots, config.native_roots)
+            .map_err(map_tls_err)?)
         .clone()
     } else {
         let extra_roots: Vec<&[u8]> = config.extra_roots_pem.iter().map(Vec::as_slice).collect();
@@ -227,26 +232,25 @@ fn build_http_client(
             &extra_roots,
             true,
         )
-        .map_err(|e| match e {
-            zenpie_x::tls::TlsError::RootCert(msg) => NetError::RootCert(msg),
-            zenpie_x::tls::TlsError::Config(msg) => NetError::Tls(msg),
-            other => NetError::Tls(other.to_string()),
-        })?
+        .map_err(map_tls_err)?
     };
     let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(config.connect_timeout)
-        .user_agent(config.user_agent.clone())
+        .user_agent(&config.user_agent)
         .redirect(match config.max_redirects {
             0 => reqwest::redirect::Policy::none(),
             n => reqwest::redirect::Policy::limited(n),
         });
-    let resolved = if config.no_proxy {
-        zenpie_x::proxy::ResolvedProxy::direct()
+    let resolved: std::borrow::Cow<'_, zenpie_x::proxy::ResolvedProxy> = if config.no_proxy {
+        std::borrow::Cow::Owned(zenpie_x::proxy::ResolvedProxy::direct())
     } else if let Some(explicit) = &config.resolved_proxy {
-        explicit.clone()
+        std::borrow::Cow::Borrowed(explicit)
     } else if let Some(net_cfg) = &config.network {
-        zenpie_x::proxy::resolve_proxy(net_cfg, config.proxy.as_deref())
+        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(
+            net_cfg,
+            config.proxy.as_deref(),
+        ))
     } else if let Some(url) = config
         .proxy
         .as_deref()
@@ -257,10 +261,10 @@ fn build_http_client(
             no_proxy: String::new(),
             ..zenpie_x::proxy::NetworkConfig::default()
         };
-        zenpie_x::proxy::resolve_proxy(&explicit_cfg, Some(url))
+        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(&explicit_cfg, Some(url)))
     } else {
         let net_cfg = zenpie_x::proxy::load_default_network_config();
-        zenpie_x::proxy::resolve_proxy(&net_cfg, None)
+        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(&net_cfg, None))
     };
     let (mut builder, _) = zenpie_x::proxy::try_apply_proxy_to_reqwest(builder, &resolved)
         .map_err(|e| NetError::Proxy {

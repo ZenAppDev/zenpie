@@ -582,15 +582,19 @@ pub(super) fn try_ipc(
                 endpoint.display()
             ))
         })?;
-    let v: serde_json::Value =
+    let mut v: serde_json::Value =
         serde_json::from_slice(&raw).map_err(|e| IpcError::Remote(e.to_string()))?;
-    match (v.get("ok"), v.get("err")) {
-        (Some(ok), _) => Ok(ok.clone()),
-        (_, Some(e)) => Err(IpcError::Remote(
-            e.as_str().unwrap_or("未知错误").to_string(),
-        )),
-        _ => Err(IpcError::Remote("IPC 响应格式错误".into())),
+    if let Some(obj) = v.as_object_mut() {
+        if let Some(ok) = obj.remove("ok") {
+            return Ok(ok);
+        }
+        if let Some(e) = obj.get("err") {
+            return Err(IpcError::Remote(
+                e.as_str().unwrap_or("未知错误").to_string(),
+            ));
+        }
     }
+    Err(IpcError::Remote("IPC 响应格式错误".into()))
 }
 
 pub(super) fn ipc(

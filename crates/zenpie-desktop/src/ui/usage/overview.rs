@@ -1,36 +1,83 @@
-//! `PageId::Usage` (`用量与额度`): 4-metric KPI strip, provider quota cards with progress bars,
-//! inline management-key dialog, and usage observer plugin controls.
+//! `PageId::Usage` (`用量与额度`): compact 4-card KPI strip, Plugins-style responsive small-card
+//! provider quota grid, inline management-key dialog, and usage observer plugin cards.
 
 mod observers;
+mod quota_cards;
+#[cfg(test)]
+mod tests;
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::ProviderQuotaStatus;
 
 use observers::render_pipeline_observer_section;
+use quota_cards::{QuotaSectionCtx, render_provider_quota_section};
 
-use super::{
-    UsageTelemetrySummary, actionable_unconfigured_quotas, format_duration_ms,
-    format_quota_balance, format_token_count, visible_quota_entries,
-};
+use super::{UsageTelemetrySummary, format_duration_ms, format_token_count};
 use crate::pages::Status;
-use crate::prefs::quota_provider_key;
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory, PluginSection};
-use crate::tokens::type_scale;
+use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, empty_state_card, hairline_h, label, mask_account, metric_text, padded_page,
-    page_header_bar_with_title_slot, scroll_column, section_heading, status_pill, tonal_section,
-    weight,
+    c, dot, empty_state_card, label, padded_page, page_header_bar_with_title_slot, scroll_column,
+    tonal_section,
 };
 use crate::ui::key_sheet::PoolKeyModalState;
-use crate::ui::models::quota_card::{quota_snapshot_status_and_tier, render_quota_snapshot_body};
 use crate::ui::state::{format_synced_ago, pipeline_status_to_config};
+
+/// Compact KPI primary readout scale (`18px`, SemiBold, `24px` line-height) — noticeably crisper
+/// than `type_scale::METRIC` (`24px`) so paired `输入 / 输出` `B`-scale readouts stay balanced
+/// without crowding or clipping across 960–1560px viewports.
+const KPI_METRIC_SCALE: (f32, u16, f32) = (18.0, 600, 24.0);
 
 #[cfg(test)]
 std::thread_local! {
-    static TEST_USAGE_SECTIONS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TEST_USAGE_SECTIONS: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    pub(super) static TEST_USAGE_BOUNDS: std::cell::RefCell<std::collections::BTreeMap<String, cpui::Rect>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+#[cfg(test)]
+pub(super) fn record_test_bound(key: impl Into<String>, rect: cpui::Rect) {
+    TEST_USAGE_BOUNDS.with(|slot| {
+        slot.borrow_mut().insert(key.into(), rect);
+    });
+}
+
+#[cfg(not(test))]
+pub(super) fn record_test_bound(_key: impl Into<String>, _rect: cpui::Rect) {}
+
+/// Available horizontal content width inside the workspace sheet, matching `plugins/marketplace.rs`.
+fn usage_content_avail_w(viewport_w: f32, sidebar_pref_collapsed: bool) -> f32 {
+    let sidebar_w = if sidebar_pref_collapsed || sidebar_collapsed(viewport_w) {
+        size::SIDEBAR_COLLAPSED_W
+    } else {
+        size::SIDEBAR_W
+    };
+    (viewport_w - sidebar_w - 2.0 * size::CONTENT_PAD.1 - 24.0)
+        .min(size::CONTENT_MAX_W - 2.0 * size::CONTENT_PAD.1)
+        .max(320.0)
+}
+
+/// Responsive 2/3-column small-card grid count (identical breakpoint contract to `plugins/marketplace.rs`).
+pub(super) fn compute_usage_grid_cols(viewport_w: f32, sidebar_pref_collapsed: bool) -> u32 {
+    let mut cols = grid_columns(viewport_w);
+    let content_avail = usage_content_avail_w(viewport_w, sidebar_pref_collapsed);
+    let calc_card_w = |n: usize| -> f32 {
+        ((content_avail - size::GRID_GAP * (n as f32 - 1.0)) / n as f32).floor()
+    };
+    while cols > 1 && calc_card_w(cols) < size::MIN_CARD_W {
+        cols -= 1;
+    }
+    cols.max(1) as u32
+}
+
+/// Responsive KPI strip columns: 4 columns on standard/wide viewports, 2×2 on narrow widths so
+/// large `B`-scale `输入 / 输出` readouts never crowd or clip.
+fn compute_kpi_grid_cols(viewport_w: f32, sidebar_pref_collapsed: bool) -> u32 {
+    let content_avail = usage_content_avail_w(viewport_w, sidebar_pref_collapsed);
+    if content_avail >= 860.0 { 4 } else { 2 }
 }
 
 enum QuotaSetupAction {
@@ -42,6 +89,88 @@ enum QuotaSetupAction {
     GotoProvider(String),
 }
 
+enum QuotaDisplayAction {
+    Move {
+        all_keys: Vec<String>,
+        key: String,
+        delta: isize,
+    },
+    ToggleHide {
+        plugin_id: String,
+        provider_id: String,
+    },
+    Reset,
+}
+
+#[derive(Default)]
+struct UsageOverviewActions {
+    nav_target: Option<PageId>,
+    open_usage_marketplace: bool,
+    refresh_quotas: bool,
+    quota_setup_action: Option<QuotaSetupAction>,
+    quota_display_action: Option<QuotaDisplayAction>,
+    set_manage_quota_mode: Option<bool>,
+    flush_observer_id: Option<String>,
+    inspect_observer_id: Option<String>,
+    toggle_observer: Option<(usize, bool)>,
+}
+
+fn kpi_metric_text<'u, 'a>(
+    ui: &'u mut Ui<'a>,
+    color: u32,
+    text: impl std::fmt::Display,
+) -> cpui::Element<'u, 'a, cpui::Text> {
+    label(ui, KPI_METRIC_SCALE, color, text).tabular_nums(true)
+}
+
+fn render_kpi_card(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    idx: usize,
+    title: &str,
+    note: &str,
+    status: Status,
+    metric: impl FnOnce(&mut Ui<'_>),
+) {
+    let (_, card_resp) = ui.key(("usage-kpi-card", idx), |ui| {
+        tonal_section(ui, p)
+            .w_fill()
+            .min_w(0.0)
+            .px(16.0)
+            .py(13.0)
+            .gap(6.0)
+            .border(1.0, c(p.hairline))
+            .justify_between()
+            .children_with_response(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(5.0).children(|ui| {
+                    ui.row().w_fill().min_h(18.0).items_center().children(|ui| {
+                        label(ui, type_scale::CAPTION, p.text_secondary, title);
+                    });
+                    ui.flow()
+                        .w_fill()
+                        .min_h(24.0)
+                        .items_center()
+                        .gap(5.0)
+                        .children(metric);
+                });
+                ui.row()
+                    .w_fill()
+                    .min_w(0.0)
+                    .min_h(18.0)
+                    .items_center()
+                    .gap(6.0)
+                    .children(|ui| {
+                        dot(ui, p, status);
+                        label(ui, type_scale::CAPTION, p.text_secondary, note)
+                            .tabular_nums(true)
+                            .w_fill()
+                            .line_clamp(2);
+                    });
+            })
+    });
+    record_test_bound(format!("kpi-card-{idx}"), card_resp.rect());
+}
+
 impl ShellView {
     /// Render `PageId::Usage` (`用量与额度`).
     pub(super) fn live_usage_overview_page(&mut self, ui: &mut Ui<'_>) {
@@ -49,8 +178,12 @@ impl ShellView {
             return;
         };
 
+        #[cfg(test)]
+        TEST_USAGE_BOUNDS.with(|slot| slot.borrow_mut().clear());
+
         let p = self.palette;
         let hide_accounts = self.hide_accounts();
+        let sidebar_pref_collapsed = self.sidebar_collapsed;
         let mut manage_quota_mode = ui.local("usage-quota-manage-mode", || false);
         let now_secs = zenpie_x::now_unix_secs();
         let usage_unavailable = live.usage.is_plugin_unavailable();
@@ -77,7 +210,7 @@ impl ShellView {
             }
         };
 
-        // ------------------------------------------------------------ 4-metric KPI strip values
+        // ------------------------------------------------------------ 4-card KPI strip values
         let req_val = format!("{}", tel.today_requests);
         let mut req_parts = Vec::new();
         if tel.tool_call_inference_requests > 0 {
@@ -163,6 +296,7 @@ impl ShellView {
             Status::Idle
         };
 
+        let kpi_cols = compute_kpi_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
         let mut actions = UsageOverviewActions::default();
 
         padded_page(ui).gap(16.0).children(|ui| {
@@ -223,78 +357,98 @@ impl ShellView {
                 } else {
                     #[cfg(test)]
                     rendered_sections.push("kpi_strip");
-                    // Equal-width 4-column KPI strip with locked baseline & tabular numerals
-                    tonal_section(ui, &p).py(16.0).px(4.0).children(|ui| {
-                        ui.grid_cols(4).w_fill().items_stretch().children(|ui| {
-                            render_kpi_cell(
+                    // Compact 4-card (or 2x2 on narrow viewports) KPI strip with smaller tabular
+                    // readout and indivisible wrapping pairs so huge B-scale values never clip.
+                    ui.grid_cols(kpi_cols)
+                        .w_fill()
+                        .gap(12.0)
+                        .items_stretch()
+                        .children(|ui| {
+                            render_kpi_card(ui, &p, 0, "今日请求", &req_note, req_st, |ui| {
+                                kpi_metric_text(ui, p.text_primary, &req_val);
+                            });
+                            render_kpi_card(
                                 ui,
                                 &p,
-                                false,
-                                "今日请求",
-                                &req_note,
-                                req_st,
-                                |ui| {
-                                    metric_text(ui, p.text_primary, &req_val).truncate();
-                                },
-                            );
-                            render_kpi_cell(
-                                ui,
-                                &p,
-                                true,
+                                1,
                                 "输入 / 输出 Token",
                                 &token_note,
                                 token_st,
                                 |ui| {
-                                    label(ui, type_scale::CAPTION, p.text_tertiary, "输入");
-                                    metric_text(ui, p.text_primary, &input_val);
-                                    label(ui, type_scale::BODY, p.text_tertiary, "/");
-                                    label(ui, type_scale::CAPTION, p.text_tertiary, "输出");
-                                    metric_text(ui, p.text_primary, &output_val);
+                                    let (_, in_resp) = ui
+                                        .row()
+                                        .items_baseline()
+                                        .gap(3.0)
+                                        .children_with_response(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                p.text_tertiary,
+                                                "输入",
+                                            );
+                                            kpi_metric_text(ui, p.text_primary, &input_val);
+                                        });
+                                    record_test_bound("kpi-token-input", in_resp.rect());
+                                    label(ui, type_scale::SUB, p.text_tertiary, "/");
+                                    let (_, out_resp) = ui
+                                        .row()
+                                        .items_baseline()
+                                        .gap(3.0)
+                                        .children_with_response(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::CAPTION,
+                                                p.text_tertiary,
+                                                "输出",
+                                            );
+                                            kpi_metric_text(ui, p.text_primary, &output_val);
+                                        });
+                                    record_test_bound("kpi-token-output", out_resp.rect());
                                 },
                             );
-                            render_kpi_cell(
+                            render_kpi_card(ui, &p, 2, "缓存命中", &cache_note, cache_st, |ui| {
+                                kpi_metric_text(ui, cache_fg, &cache_val);
+                            });
+                            render_kpi_card(
                                 ui,
                                 &p,
-                                true,
-                                "缓存命中",
-                                &cache_note,
-                                cache_st,
-                                |ui| {
-                                    metric_text(ui, cache_fg, &cache_val).truncate();
-                                },
-                            );
-                            render_kpi_cell(
-                                ui,
-                                &p,
-                                true,
+                                3,
                                 "平均耗时",
                                 &latency_note,
                                 latency_st,
                                 |ui| {
-                                    metric_text(ui, p.text_primary, &latency_val).truncate();
+                                    kpi_metric_text(ui, p.text_primary, &latency_val);
                                 },
                             );
                         });
-                    });
 
-                    // Provider quota section
+                    // Provider quota small-card grid
                     #[cfg(test)]
                     rendered_sections.push("provider_quotas");
                     render_provider_quota_section(
                         ui,
                         &p,
                         live,
-                        hide_accounts,
-                        manage_quota_mode,
-                        now_secs,
+                        QuotaSectionCtx {
+                            sidebar_pref_collapsed,
+                            hide_accounts,
+                            manage_mode: manage_quota_mode,
+                            now_secs,
+                        },
                         &mut actions,
                     );
 
-                    // Pipeline observers section (when configured)
+                    // Pipeline observers small-card grid (when configured)
                     if !live.pipeline.observers.is_empty() {
                         #[cfg(test)]
                         rendered_sections.push("pipeline_observers");
-                        render_pipeline_observer_section(ui, &p, live, &mut actions);
+                        render_pipeline_observer_section(
+                            ui,
+                            &p,
+                            live,
+                            sidebar_pref_collapsed,
+                            &mut actions,
+                        );
                     }
                 }
                 #[cfg(test)]
@@ -401,6 +555,9 @@ impl ShellView {
     }
 
     fn render_quota_key_dialog(&mut self, ui: &mut Ui<'_>) {
+        if self.quota_key_modal.is_none() {
+            return;
+        }
         let Some(tx) = self.live.as_ref().map(|l| l.tx.clone()) else {
             return;
         };
@@ -421,569 +578,5 @@ impl ShellView {
                 self.push_toast("管理密钥已保存，正在刷新额度", false);
             }
         }
-    }
-}
-
-enum QuotaDisplayAction {
-    Move {
-        all_keys: Vec<String>,
-        key: String,
-        delta: isize,
-    },
-    ToggleHide {
-        plugin_id: String,
-        provider_id: String,
-    },
-    Reset,
-}
-
-#[derive(Default)]
-struct UsageOverviewActions {
-    nav_target: Option<PageId>,
-    open_usage_marketplace: bool,
-    refresh_quotas: bool,
-    quota_setup_action: Option<QuotaSetupAction>,
-    quota_display_action: Option<QuotaDisplayAction>,
-    set_manage_quota_mode: Option<bool>,
-    pub(self) flush_observer_id: Option<String>,
-    pub(self) inspect_observer_id: Option<String>,
-    pub(self) toggle_observer: Option<(usize, bool)>,
-}
-
-fn render_kpi_cell(
-    ui: &mut Ui<'_>,
-    p: &crate::tokens::Palette,
-    divider_left: bool,
-    title: &str,
-    note: &str,
-    status: Status,
-    metric: impl FnOnce(&mut Ui<'_>),
-) {
-    ui.row().w_fill().h_fill().items_stretch().children(|ui| {
-        if divider_left {
-            ui.column()
-                .w(1.0)
-                .h_fill()
-                .my(2.0)
-                .bg(c(p.outline_variant()));
-        }
-        ui.column()
-            .w_fill()
-            .min_w(0.0)
-            .px(18.0)
-            .gap(6.0)
-            .children(|ui| {
-                ui.row().w_fill().min_h(20.0).items_center().children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, title);
-                });
-                ui.row()
-                    .w_fill()
-                    .min_h(32.0)
-                    .items_baseline()
-                    .flex_wrap()
-                    .gap(6.0)
-                    .children(metric);
-                ui.row()
-                    .w_fill()
-                    .min_h(20.0)
-                    .items_center()
-                    .gap(6.0)
-                    .children(|ui| {
-                        dot(ui, p, status);
-                        label(ui, type_scale::SUB, p.text_secondary, note)
-                            .tabular_nums(true)
-                            .w_fill()
-                            .truncate();
-                    });
-            });
-    });
-}
-
-fn render_provider_quota_section(
-    ui: &mut Ui<'_>,
-    p: &crate::tokens::Palette,
-    live: &crate::ui::state::LiveMatrix,
-    hide_accounts: bool,
-    manage_mode: bool,
-    now_secs: u64,
-    actions: &mut UsageOverviewActions,
-) {
-    let Some(resp) = &live.provider_quotas else {
-        if live.provider_quotas_loading {
-            tonal_section(ui, p).p(20.0).gap(8.0).children(|ui| {
-                section_heading(ui, p, IconName::Diagram, "供应商额度与余额", |ui| {
-                    ui.row().items_center().gap(6.0).children(|ui| {
-                        ui.spinner().size(13.0);
-                        label(ui, type_scale::SUB, p.text_secondary, "正在查询额度信息…");
-                    });
-                });
-            });
-            return;
-        }
-        empty_state_card(
-            ui,
-            p,
-            IconName::Diagram,
-            "尚未查询供应商额度",
-            "点击标题旁的刷新按钮，获取已配置模型供应商的套餐用量与账户余额。",
-            |ui| {
-                if ui.button("立即查询").primary().clicked() {
-                    actions.refresh_quotas = true;
-                }
-            },
-        );
-        return;
-    };
-
-    let raw_visible = visible_quota_entries(resp);
-    let ordered_all = live
-        .prefs
-        .order_and_filter_quota_items(raw_visible, true, |e| (&e.plugin_id, &e.provider_id));
-    let all_keys: Vec<String> = ordered_all
-        .iter()
-        .map(|e| quota_provider_key(&e.plugin_id, &e.provider_id))
-        .collect();
-    let hidden_count = ordered_all
-        .iter()
-        .filter(|e| {
-            live.prefs
-                .is_quota_provider_hidden(&e.plugin_id, &e.provider_id)
-        })
-        .count();
-    let visible: Vec<_> = if manage_mode {
-        ordered_all.clone()
-    } else {
-        ordered_all
-            .iter()
-            .copied()
-            .filter(|e| {
-                !live
-                    .prefs
-                    .is_quota_provider_hidden(&e.plugin_id, &e.provider_id)
-            })
-            .collect()
-    };
-    let unconfigured = actionable_unconfigured_quotas(resp, &live.keypools);
-
-    if ordered_all.is_empty() && unconfigured.is_empty() {
-        empty_state_card(
-            ui,
-            p,
-            IconName::Diagram,
-            "暂无可显示的供应商额度",
-            "为支持额度查询的模型供应商填写密钥后，这里会自动展示套餐使用进度与余额。",
-            |ui| {
-                if ui.button("前往模型供应商").outline().clicked() {
-                    actions.nav_target = Some(PageId::Providers);
-                }
-            },
-        );
-        return;
-    }
-
-    let sync_note = if live.provider_quotas_loading {
-        format!("{} · 刷新中…", format_synced_ago(Some(resp.fetched_at)))
-    } else {
-        format_synced_ago(Some(resp.fetched_at))
-    };
-    let shown_count = ordered_all.len().saturating_sub(hidden_count);
-    let heading_title = if ordered_all.is_empty() {
-        "供应商额度与余额".to_string()
-    } else if hidden_count > 0 {
-        format!("供应商额度与余额（{shown_count}/{}）", ordered_all.len())
-    } else {
-        format!("供应商额度与余额（{shown_count}）")
-    };
-    let has_custom_prefs = !live.prefs.quota_provider_order.is_empty()
-        || !live.prefs.hidden_quota_providers.is_empty();
-
-    tonal_section(ui, p).p(20.0).gap(14.0).children(|ui| {
-        section_heading(ui, p, IconName::Diagram, heading_title, |ui| {
-            ui.row().items_center().gap(8.0).children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, &sync_note);
-                if ui.button("去模型供应商管理").ghost().clicked() {
-                    actions.nav_target = Some(PageId::Providers);
-                }
-                if !ordered_all.is_empty() {
-                    if manage_mode && has_custom_prefs && ui.button("恢复默认").ghost().clicked()
-                    {
-                        actions.quota_display_action = Some(QuotaDisplayAction::Reset);
-                    }
-                    let manage_label = if manage_mode {
-                        "完成排序".to_string()
-                    } else if hidden_count > 0 {
-                        format!("管理显示（已隐藏 {hidden_count}）")
-                    } else {
-                        "管理显示 / 排序".to_string()
-                    };
-                    let btn = ui.button(&manage_label);
-                    let clicked = if manage_mode {
-                        btn.primary().clicked()
-                    } else {
-                        btn.outline().clicked()
-                    };
-                    if clicked {
-                        actions.set_manage_quota_mode = Some(!manage_mode);
-                    }
-                }
-            });
-        });
-
-        if !manage_mode && visible.is_empty() && hidden_count > 0 {
-            hairline_h(ui, p);
-            ui.row()
-                .w_fill()
-                .py(8.0)
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        format!(
-                            "已隐藏 {hidden_count} 个供应商额度卡片（主窗口与托盘小窗同步生效）"
-                        ),
-                    );
-                    ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("管理显示").outline().clicked() {
-                            actions.set_manage_quota_mode = Some(true);
-                        }
-                        if ui.button("全部恢复显示").primary().clicked() {
-                            actions.quota_display_action = Some(QuotaDisplayAction::Reset);
-                        }
-                    });
-                });
-        }
-
-        let visible_len = visible.len();
-        for (idx, entry) in visible.into_iter().enumerate() {
-            let entry_key = quota_provider_key(&entry.plugin_id, &entry.provider_id);
-            let is_hidden = live
-                .prefs
-                .is_quota_provider_hidden(&entry.plugin_id, &entry.provider_id);
-            let raw_title = if entry.label.trim().is_empty() {
-                entry.provider_id.clone()
-            } else {
-                entry.label.clone()
-            };
-            let title = mask_account(&raw_title, hide_accounts);
-
-            let (status_dot, tier_label) = match entry.status {
-                ProviderQuotaStatus::Ok => match &entry.quota {
-                    Some(snap) => quota_snapshot_status_and_tier(snap, hide_accounts),
-                    None => (Status::Ok, None),
-                },
-                ProviderQuotaStatus::Error => (Status::Error, None),
-                _ => continue,
-            };
-
-            hairline_h(ui, p);
-            ui.key(
-                ("quota-entry", &entry.plugin_id, &entry.provider_id),
-                |ui| {
-                    ui.column().w_fill().pt(4.0).gap(10.0).children(|ui| {
-                        // Header row: status dot + title + optional tier | controls + balance / status pill
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .justify_between()
-                            .gap(12.0)
-                            .children(|ui| {
-                                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                    dot(ui, p, if is_hidden { Status::Idle } else { status_dot });
-                                    label(
-                                        ui,
-                                        type_scale::GROUP,
-                                        if is_hidden {
-                                            p.text_secondary
-                                        } else {
-                                            p.text_primary
-                                        },
-                                        &title,
-                                    )
-                                    .truncate();
-                                    if is_hidden {
-                                        status_pill(ui, p, Status::Idle, "已隐藏");
-                                    }
-                                    if let Some(tier) = &tier_label {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            format!("· {tier}"),
-                                        )
-                                        .truncate();
-                                    }
-                                });
-
-                                ui.row().items_center().gap(8.0).children(|ui| {
-                                    if manage_mode {
-                                        if ui.button("上移").ghost().disabled(idx == 0).clicked()
-                                        {
-                                            actions.quota_display_action =
-                                                Some(QuotaDisplayAction::Move {
-                                                    all_keys: all_keys.clone(),
-                                                    key: entry_key.clone(),
-                                                    delta: -1,
-                                                });
-                                        }
-                                        if ui
-                                            .button("下移")
-                                            .ghost()
-                                            .disabled(idx + 1 >= visible_len)
-                                            .clicked()
-                                        {
-                                            actions.quota_display_action =
-                                                Some(QuotaDisplayAction::Move {
-                                                    all_keys: all_keys.clone(),
-                                                    key: entry_key.clone(),
-                                                    delta: 1,
-                                                });
-                                        }
-                                        let hide_btn = ui.button(if is_hidden {
-                                            "恢复显示"
-                                        } else {
-                                            "隐藏"
-                                        });
-                                        let toggled = if is_hidden {
-                                            hide_btn.outline().clicked()
-                                        } else {
-                                            hide_btn.ghost().clicked()
-                                        };
-                                        if toggled {
-                                            actions.quota_display_action =
-                                                Some(QuotaDisplayAction::ToggleHide {
-                                                    plugin_id: entry.plugin_id.clone(),
-                                                    provider_id: entry.provider_id.clone(),
-                                                });
-                                        }
-                                    } else {
-                                        match entry.status {
-                                            ProviderQuotaStatus::Ok => {
-                                                if let Some(snap) = &entry.quota {
-                                                    if let Some(bal) = format_quota_balance(snap) {
-                                                        let color = if snap
-                                                            .balance
-                                                            .is_some_and(|b| b < 0.0)
-                                                        {
-                                                            p.error
-                                                        } else {
-                                                            p.text_primary
-                                                        };
-                                                        label(ui, (18.0, 600, 24.0), color, bal)
-                                                            .font_weight(weight(600))
-                                                            .tabular_nums(true);
-                                                    } else if let Some(acc) = snap
-                                                        .account_status
-                                                        .as_deref()
-                                                        .map(str::trim)
-                                                        .filter(|v| !v.is_empty())
-                                                    {
-                                                        status_pill(
-                                                            ui,
-                                                            p,
-                                                            status_dot,
-                                                            mask_account(acc, hide_accounts),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                            ProviderQuotaStatus::Error => {
-                                                status_pill(ui, p, Status::Error, "查询失败");
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                });
-                            });
-
-                        // Body details
-                        match entry.status {
-                            ProviderQuotaStatus::Ok => {
-                                if let Some(snap) = &entry.quota {
-                                    let _ = render_quota_snapshot_body(
-                                        ui,
-                                        p,
-                                        snap,
-                                        hide_accounts,
-                                        format_quota_balance(snap).is_some(),
-                                        now_secs,
-                                    );
-                                }
-                            }
-                            ProviderQuotaStatus::Error => {
-                                let err = entry
-                                    .message
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or("查询该供应商额度失败，请稍后重试。");
-                                label(ui, type_scale::SUB, p.error, err);
-                            }
-                            _ => {}
-                        }
-                    });
-                },
-            );
-        }
-
-        for entry in unconfigured {
-            let raw_title = if entry.label.trim().is_empty() {
-                entry.provider_id.clone()
-            } else {
-                entry.label.clone()
-            };
-            let title = mask_account(&raw_title, hide_accounts);
-            let hint = entry
-                .message
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("尚未填写管理密钥，补充后即可实时查看剩余套餐与账户余额。");
-            let quota_pool = entry
-                .quota_pool
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-
-            hairline_h(ui, p);
-            ui.key(
-                ("quota-setup", &entry.plugin_id, &entry.provider_id),
-                |ui| {
-                    ui.row()
-                        .w_fill()
-                        .pt(4.0)
-                        .items_center()
-                        .justify_between()
-                        .gap(16.0)
-                        .children(|ui| {
-                            ui.column().w_fill().gap(3.0).children(|ui| {
-                                ui.row().items_center().gap(8.0).children(|ui| {
-                                    dot(ui, p, Status::Warn);
-                                    label(ui, type_scale::BODY, p.text_primary, &title);
-                                });
-                                label(ui, type_scale::SUB, p.text_secondary, hint);
-                            });
-                            if ui.button("去填写管理密钥").outline().clicked() {
-                                actions.quota_setup_action = match quota_pool {
-                                    Some(pool) => Some(QuotaSetupAction::OpenPoolDialog {
-                                        title: format!("填写管理密钥 · {raw_title}"),
-                                        plugin_id: entry.plugin_id.clone(),
-                                        pool,
-                                    }),
-                                    None => Some(QuotaSetupAction::GotoProvider(
-                                        entry.provider_id.clone(),
-                                    )),
-                                };
-                            }
-                        });
-                },
-            );
-        }
-    });
-}
-
-#[cfg(test)]
-mod overview_tests {
-    use cpui::{Context, Offscreen, Theme};
-    use zenpie_api::{
-        ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus,
-        UsageStatusDto,
-    };
-
-    use crate::shell::PageId;
-    use crate::tokens::ThemeMode;
-    use crate::ui::ShellView;
-    use crate::ui::state::LiveMatrix;
-
-    #[core::prelude::v1::test]
-    fn usage_page_hides_kpi_and_quota_cards_until_usage_plugin_is_enabled() {
-        let (mut live, _rx) = LiveMatrix::new_for_test();
-        live.usage.status = Some(UsageStatusDto {
-            available: false,
-            ..UsageStatusDto::default()
-        });
-        live.provider_quotas = Some(ProviderQuotaResponse {
-            fetched_at: 1_700_000_000,
-            entries: vec![ProviderQuotaEntry {
-                plugin_id: "provider-zenmux".into(),
-                provider_id: "zenmux".into(),
-                label: "ZenMux".into(),
-                status: ProviderQuotaStatus::Ok,
-                quota: Some(ProviderQuotaSnapshot {
-                    display: Some("$18.50".into()),
-                    ..ProviderQuotaSnapshot::default()
-                }),
-                ..ProviderQuotaEntry::default()
-            }],
-        });
-
-        let mut shell = ShellView::new(PageId::Usage, ThemeMode::Light, false);
-        shell.live = Some(live);
-        let mut target = Offscreen::new(1240.0, 800.0, 1.0).expect("offscreen");
-        let mut ctx = Context::new(Theme::light());
-        ctx.frame(&mut target, &mut shell);
-        ctx.frame(&mut target, &mut shell);
-
-        let sections = super::TEST_USAGE_SECTIONS.with(|s| s.borrow().clone());
-        assert_eq!(
-            sections,
-            vec!["empty_state"],
-            "zeroed KPI strip and provider quota section must stay hidden when usage plugin is unavailable"
-        );
-        let button_labels: Vec<String> = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.label().map(str::to_string))
-            .collect();
-        assert!(button_labels.iter().any(|l| l == "前往插件市场安装"));
-        assert!(button_labels.iter().any(|l| l == "前往模型供应商查看额度"));
-        assert!(!button_labels.iter().any(|l| l == "刷新额度"));
-        assert!(!button_labels.iter().any(|l| l == "去模型供应商管理"));
-
-        // Clicking `前往模型供应商查看额度` navigates cleanly to `PageId::Providers`.
-        let btn_bounds = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some("前往模型供应商查看额度"))
-            .and_then(|(_, n)| n.bounds())
-            .expect("goto providers button bounds");
-        let cx = ((btn_bounds.x0 + btn_bounds.x1) * 0.5) as f32;
-        let cy = ((btn_bounds.y0 + btn_bounds.y1) * 0.5) as f32;
-        ctx.input.pointer = Some((cx, cy));
-        ctx.input.pressed = true;
-        ctx.input.down = true;
-        ctx.frame(&mut target, &mut shell);
-        ctx.input.pointer = Some((cx, cy));
-        ctx.input.down = false;
-        ctx.input.released = true;
-        ctx.frame(&mut target, &mut shell);
-        assert_eq!(shell.page, PageId::Providers);
-
-        // Once usage plugin IS available, KPI strip + aggregated provider quotas + jump button render.
-        shell.page = PageId::Usage;
-        if let Some(live) = &mut shell.live {
-            live.usage.status = Some(UsageStatusDto {
-                available: true,
-                ..UsageStatusDto::default()
-            });
-        }
-        ctx.frame(&mut target, &mut shell);
-        ctx.frame(&mut target, &mut shell);
-        let active_sections = super::TEST_USAGE_SECTIONS.with(|s| s.borrow().clone());
-        assert_eq!(active_sections, vec!["kpi_strip", "provider_quotas"]);
-        let active_buttons: Vec<String> = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.label().map(str::to_string))
-            .collect();
-        assert!(active_buttons.iter().any(|l| l == "刷新额度"));
-        assert!(active_buttons.iter().any(|l| l == "去模型供应商管理"));
     }
 }

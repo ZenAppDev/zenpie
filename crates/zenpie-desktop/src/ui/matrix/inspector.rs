@@ -2,6 +2,7 @@
 //!
 //! 远程 MCPs 与动态反射 `Slot::Tools` 插件详情位于 `ui/matrix/inspector_cards.rs`。
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use cpui::{Key, Ui};
@@ -67,28 +68,28 @@ impl MatrixWorkbenchState {
         effects: &mut Vec<MatrixSideEffect>,
     ) -> bool {
         let p = &props.palette;
-        let target_id = self
-            .inspected_entry_id
-            .clone()
-            .or_else(|| self.last_inspected_entry_id.clone())
-            .or_else(|| props.current_entry_id.clone())
-            .unwrap_or_default();
+        let (target_tool_pid, raw_target_rows): (Option<&str>, Vec<&MatrixRow>) = {
+            let target_id = self
+                .inspected_entry_id
+                .as_deref()
+                .or(self.last_inspected_entry_id.as_deref())
+                .or(props.current_entry_id.as_deref())
+                .unwrap_or("");
+            let t_pid = (props.capability == Capability::Mcp)
+                .then(|| tool_plugin_id(target_id))
+                .flatten();
+            let rows = props
+                .rows
+                .iter()
+                .filter(|r| match t_pid {
+                    Some(pid) => tool_plugin_id(&r.assignment.id) == Some(pid),
+                    None => r.assignment.id == target_id,
+                })
+                .collect();
+            (t_pid, rows)
+        };
 
-        let target_tool_pid = (props.capability == Capability::Mcp)
-            .then(|| tool_plugin_id(&target_id))
-            .flatten();
-
-        let raw_target_rows: Vec<MatrixRow> = props
-            .rows
-            .iter()
-            .filter(|r| match target_tool_pid {
-                Some(t_pid) => tool_plugin_id(&r.assignment.id) == Some(t_pid),
-                None => r.assignment.id == target_id,
-            })
-            .cloned()
-            .collect();
-
-        let Some(first_row) = raw_target_rows.first().cloned() else {
+        let Some(&first_row) = raw_target_rows.first() else {
             label(ui, type_scale::SUB, p.text_secondary, "该条目已被移除。");
             return false;
         };
@@ -97,54 +98,68 @@ impl MatrixWorkbenchState {
             .map(|pid| tools_for_plugin(&props.reflected_tools, pid))
             .unwrap_or_default();
 
-        let (primary_row, target_rows, title, id_chip_text) = if let Some(t_pid) = target_tool_pid {
+        let (primary_row, target_rows, title, id_chip_text): (
+            Cow<'_, MatrixRow>,
+            Vec<Cow<'_, MatrixRow>>,
+            Cow<'_, str>,
+            Cow<'_, str>,
+        ) = if let Some(t_pid) = target_tool_pid {
             let plugin_name = plugin_tools
                 .iter()
                 .find_map(|t| (!t.plugin_name.trim().is_empty()).then_some(t.plugin_name.trim()))
                 .unwrap_or("");
             let friendly = friendly_tool_plugin_label(t_pid, plugin_name, &plugin_tools);
-            let canonical_id = if plugin_tools.is_empty() && raw_target_rows.len() == 1 {
-                first_row.assignment.id.clone()
-            } else {
-                unified_tool_assignment_id(t_pid)
-            };
+            let canonical_id: Cow<'_, str> =
+                if plugin_tools.is_empty() && raw_target_rows.len() == 1 {
+                    Cow::Borrowed(first_row.assignment.id.as_str())
+                } else {
+                    Cow::Owned(unified_tool_assignment_id(t_pid))
+                };
             let candidates: Vec<_> = raw_target_rows.iter().map(|r| &r.assignment).collect();
             let merged = merge_tool_assignments(
-                &canonical_id,
+                canonical_id.as_ref(),
                 &friendly,
                 &candidates,
                 plugin_tools.len() > 1 || raw_target_rows.len() > 1 || plugin_tools.is_empty(),
             );
-            let mut primary = first_row;
-            primary.assignment = merged.clone();
-            let normalized = vec![primary.clone()];
+            let merged_title = merged.label.clone();
+            let mut primary = first_row.clone();
+            primary.assignment = merged;
             let has_search = plugin_tools.iter().any(|t| t.name == "web_search");
             let has_fetch = plugin_tools.iter().any(|t| t.name == "fetch");
             let has_image = plugin_tools.iter().any(|t| t.name == "generate_image");
             let has_video = plugin_tools.iter().any(|t| t.name == "generate_video");
-            let sub_label = if plugin_tools.is_empty() {
-                format!("扩展工具插件未启用 · {t_pid}")
+            let sub_label: Cow<'_, str> = if plugin_tools.is_empty() {
+                Cow::Owned(format!("扩展工具插件未启用 · {t_pid}"))
             } else if has_search && has_fetch {
-                "包含网页搜索与网页正文抓取".to_string()
+                Cow::Borrowed("包含网页搜索与网页正文抓取")
             } else if has_image && has_video {
-                "包含 AI 图像生成、AI 视频生成与结果查询".to_string()
+                Cow::Borrowed("包含 AI 图像生成、AI 视频生成与结果查询")
             } else if !plugin_name.is_empty() {
-                format!("扩展工具 · {plugin_name}")
+                Cow::Owned(format!("扩展工具 · {plugin_name}"))
             } else {
-                "扩展工具能力".to_string()
+                Cow::Borrowed("扩展工具能力")
             };
-            (primary, normalized, merged.label, sub_label)
+            (
+                Cow::Owned(primary.clone()),
+                vec![Cow::Owned(primary)],
+                Cow::Owned(merged_title),
+                sub_label,
+            )
         } else {
             let row_title = if first_row.assignment.label.trim().is_empty() {
-                first_row.assignment.id.clone()
+                Cow::Borrowed(first_row.assignment.id.as_str())
             } else {
-                first_row.assignment.label.clone()
+                Cow::Borrowed(first_row.assignment.label.as_str())
             };
-            let chip = first_row.assignment.id.clone();
-            (first_row, raw_target_rows, row_title, chip)
+            let chip = Cow::Borrowed(first_row.assignment.id.as_str());
+            let borrowed_rows: Vec<Cow<'_, MatrixRow>> =
+                raw_target_rows.into_iter().map(Cow::Borrowed).collect();
+            (Cow::Borrowed(first_row), borrowed_rows, row_title, chip)
         };
         let mut group_enabled = target_rows.iter().any(|r| r.assignment.enabled);
-        let detached_tool_plugin = target_tool_pid.is_some() && plugin_tools.is_empty();
+        let is_tool_plugin = target_tool_pid.is_some();
+        let detached_tool_plugin = is_tool_plugin && plugin_tools.is_empty();
         let detached_peer = primary_row
             .assignment
             .id
@@ -182,7 +197,7 @@ impl MatrixWorkbenchState {
                                 label(ui, type_scale::GROUP, p.text_primary, &title);
                                 status_pill(ui, p, header_status, header_status_label);
                             });
-                        if target_tool_pid.is_some() {
+                        if is_tool_plugin {
                             label(ui, type_scale::SUB, p.text_secondary, &id_chip_text);
                         } else {
                             ui.row().children(|ui| {
@@ -195,10 +210,10 @@ impl MatrixWorkbenchState {
                         if ui.switch(&mut group_enabled, "").changed() {
                             let batch: Vec<MatrixRow> = target_rows
                                 .iter()
-                                .cloned()
-                                .map(|mut r| {
-                                    r.assignment.enabled = group_enabled;
-                                    r
+                                .map(|r| {
+                                    let mut owned = r.as_ref().clone();
+                                    owned.assignment.enabled = group_enabled;
+                                    owned
                                 })
                                 .collect();
                             effects.push(MatrixSideEffect::MutateRows {
@@ -228,7 +243,7 @@ impl MatrixWorkbenchState {
                 .gap(14.0)
                 .children(|ui| {
                     if props.capability == Capability::Mcp {
-                        if target_tool_pid.is_some() {
+                        if is_tool_plugin {
                             if self.render_inspector_reflected_tool_card(
                                 ui,
                                 props,
@@ -281,8 +296,8 @@ impl MatrixWorkbenchState {
         meta: &SkillOriginMeta,
     ) -> bool {
         let p = &props.palette;
-        let skill_id = row.assignment.id.clone();
-        let confirming = self.pending_delete_skill.as_deref() == Some(skill_id.as_str());
+        let skill_id = row.assignment.id.as_str();
+        let confirming = self.pending_delete_skill.as_deref() == Some(skill_id);
         let mut deleted_and_close = false;
 
         tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
@@ -365,9 +380,12 @@ impl MatrixWorkbenchState {
                 });
 
             // Load SKILL.md asynchronously off the UI thread once per inspected skill.
-            let md_key = (skill_id.clone(), meta.display_path.clone());
-            if self.skill_md_loaded_key.as_ref() != Some(&md_key) {
-                self.skill_md_loaded_key = Some(md_key);
+            let md_loaded = self
+                .skill_md_loaded_key
+                .as_ref()
+                .is_some_and(|(id, path)| id == skill_id && path == &meta.display_path);
+            if !md_loaded {
+                self.skill_md_loaded_key = Some((skill_id.to_string(), meta.display_path.clone()));
                 self.skill_md_content = None;
                 self.skill_md_review_key = None;
                 self.skill_md_review_cached.clear();
@@ -375,7 +393,7 @@ impl MatrixWorkbenchState {
                 if props
                     .tx
                     .send(Command::ReadSkillMarkdown {
-                        skill_id: skill_id.clone(),
+                        skill_id: skill_id.to_string(),
                         rel_path_hint: Some(meta.display_path.clone()),
                         reply: reply_tx,
                     })
@@ -405,10 +423,13 @@ impl MatrixWorkbenchState {
                 let end = md_body.floor_char_boundary(
                     ((self.skill_md_page + 1) * SKILL_MD_PAGE_BYTES).min(md_body.len()),
                 );
-                let review_key = (skill_id.clone(), self.skill_md_page);
-                if self.skill_md_review_key.as_ref() != Some(&review_key) {
+                let review_ready = self
+                    .skill_md_review_key
+                    .as_ref()
+                    .is_some_and(|(id, page)| id == skill_id && *page == self.skill_md_page);
+                if !review_ready {
                     self.skill_md_review_cached = skills::review_text(&md_body[start..end]);
-                    self.skill_md_review_key = Some(review_key);
+                    self.skill_md_review_key = Some((skill_id.to_string(), self.skill_md_page));
                 }
                 let total_len = md_body.len();
 
@@ -462,7 +483,7 @@ impl MatrixWorkbenchState {
                             }
                             if ui.button("确认删除此技能").danger().clicked() {
                                 let _ = props.tx.send(Command::DeleteRemoteSkill {
-                                    id: skill_id.clone(),
+                                    id: skill_id.to_string(),
                                 });
                                 self.pending_delete_skill = None;
                                 deleted_and_close = true;
@@ -471,7 +492,7 @@ impl MatrixWorkbenchState {
                 } else {
                     ui.row().w_fill().justify_end().children(|ui| {
                         if ui.button("删除已导入技能").danger().clicked() {
-                            self.pending_delete_skill = Some(skill_id.clone());
+                            self.pending_delete_skill = Some(skill_id.to_string());
                         }
                     });
                 }
@@ -486,12 +507,11 @@ fn render_inspector_targets_card(
     ui: &mut Ui<'_>,
     props: &WorkbenchProps,
     primary_row: &MatrixRow,
-    target_rows: &[MatrixRow],
+    target_rows: &[Cow<'_, MatrixRow>],
     effects: &mut Vec<MatrixSideEffect>,
 ) {
     let p = &props.palette;
     let is_specific = matches!(primary_row.assignment.targets, Targets::Specific { .. });
-    let all_cols: Vec<String> = props.agent_columns.iter().map(|c| c.id.clone()).collect();
 
     tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
         ui.row()
@@ -505,18 +525,23 @@ fn render_inspector_targets_card(
                 if let Some(idx) =
                     segmented_control(ui, p, &["全部工具", "指定工具"], usize::from(is_specific))
                 {
+                    let all_cols: Vec<String> = if idx == 0 {
+                        Vec::new()
+                    } else {
+                        props.agent_columns.iter().map(|c| c.id.clone()).collect()
+                    };
                     let batch: Vec<MatrixRow> = target_rows
                         .iter()
-                        .cloned()
-                        .map(|mut r| {
-                            r.assignment.targets = if idx == 0 {
+                        .map(|r| {
+                            let mut owned = r.as_ref().clone();
+                            owned.assignment.targets = if idx == 0 {
                                 Targets::Global
                             } else {
                                 Targets::Specific {
                                     agents: all_cols.clone(),
                                 }
                             };
-                            r
+                            owned
                         })
                         .collect();
                     effects.push(MatrixSideEffect::MutateRows {
@@ -531,13 +556,18 @@ fn render_inspector_targets_card(
                 for col in &props.agent_columns {
                     let is_on = is_agent_enabled_on_assignment(&primary_row.assignment, &col.id);
                     if render_agent_toggle_chip(ui, p, &col.id, is_on) {
+                        let all_cols: Vec<String> =
+                            props.agent_columns.iter().map(|c| c.id.clone()).collect();
                         let batch: Vec<MatrixRow> = target_rows
                             .iter()
-                            .cloned()
-                            .map(|mut r| {
-                                r.assignment =
-                                    toggle_agent_on_assignment(&r.assignment, &col.id, &all_cols);
-                                r
+                            .map(|r| {
+                                let mut owned = r.as_ref().clone();
+                                owned.assignment = toggle_agent_on_assignment(
+                                    &owned.assignment,
+                                    &col.id,
+                                    &all_cols,
+                                );
+                                owned
                             })
                             .collect();
                         effects.push(MatrixSideEffect::MutateRows {
@@ -600,7 +630,7 @@ fn render_inspector_load_mode_card(
     ui: &mut Ui<'_>,
     props: &WorkbenchProps,
     primary_row: &MatrixRow,
-    target_rows: &[MatrixRow],
+    target_rows: &[Cow<'_, MatrixRow>],
     effects: &mut Vec<MatrixSideEffect>,
 ) {
     let p = &props.palette;
@@ -639,10 +669,10 @@ fn render_inspector_load_mode_card(
                     };
                     let batch: Vec<MatrixRow> = target_rows
                         .iter()
-                        .cloned()
-                        .map(|mut r| {
-                            r.assignment.load_mode = mode;
-                            r
+                        .map(|r| {
+                            let mut owned = r.as_ref().clone();
+                            owned.assignment.load_mode = mode;
+                            owned
                         })
                         .collect();
                     effects.push(MatrixSideEffect::MutateRows {

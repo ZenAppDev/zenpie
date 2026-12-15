@@ -22,7 +22,7 @@ tokio-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio.workspace = true
 toml_edit.workspace = true
 zenpie-core = { workspace = true, features = ["test-dns"] }
 zenpie-desktop.workspace = true

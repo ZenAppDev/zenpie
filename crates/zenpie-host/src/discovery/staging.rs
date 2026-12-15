@@ -50,7 +50,26 @@ pub fn remove_staged_meta(state_dir: &Path, id: &str) {
     if check_plugin_id(id).is_err() {
         return;
     }
-    let _ = std::fs::remove_dir_all(staged_meta_dir(state_dir, id));
+    let _ = zenpie_x::remove_dir_all_resilient(&staged_meta_dir(state_dir, id));
+}
+
+/// 校验清单声明的 `min_host_version` 是否兼容当前宿主版本。
+pub fn check_min_host_version(
+    manifest: &Manifest,
+    current: crate::Version,
+) -> Result<(), DiscoveryError> {
+    let Some(min_raw) = &manifest.min_host_version else {
+        return Ok(());
+    };
+    let min_ver = min_raw.parse::<crate::Version>().map_err(|_| {
+        DiscoveryError::Mismatch(format!("清单 min_host_version `{min_raw}` 不是合法 SemVer"))
+    })?;
+    if min_ver > current {
+        return Err(DiscoveryError::Mismatch(format!(
+            "插件要求宿主版本 >= {min_ver}（当前 {current}）"
+        )));
+    }
+    Ok(())
 }
 
 /// 启动自检并恢复未过期（`< 24h`）且暂存目录仍完整的待确认包，过期或损坏的自动清理（09-persistence-and-caching.md 的「目录分工」一节）。

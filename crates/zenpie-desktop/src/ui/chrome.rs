@@ -86,7 +86,7 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
         PageId::Settings(SettingsSection::Network) => IconName::Globe,
         PageId::Settings(SettingsSection::General) => IconName::Gear,
         PageId::Settings(SettingsSection::Sync) => IconName::Sync,
-        PageId::Settings(SettingsSection::Storage) => IconName::HardDrive,
+        PageId::Settings(SettingsSection::About) => IconName::Info,
         PageId::Capability(id) => {
             let slot = capabilities
                 .iter()
@@ -99,6 +99,11 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
             }
         }
     }
+}
+
+enum SidebarNavAction {
+    Goto(PageId),
+    ToggleGroup(NavGroupId),
 }
 
 impl ShellView {
@@ -203,6 +208,23 @@ impl ShellView {
         let remote_label = self.active_remote_label();
         let is_remote = remote_label.is_some();
         let ota_hint = self.ota_hint.clone();
+        let ota_tooltip = ota_hint.as_ref().map(|hint| {
+            let notes_md = self
+                .live
+                .as_ref()
+                .and_then(|l| l.ota.as_ref())
+                .and_then(|o| match &o.state {
+                    zenpie_x::ota::UpdateState::Available(offer) => offer.release_notes.as_deref(),
+                    zenpie_x::ota::UpdateState::Ready(prep) => {
+                        prep.manifest.release_notes.as_deref()
+                    }
+                    _ => None,
+                });
+            match notes_md.and_then(|md| super::settings::summarize_release_notes_tooltip(md, 3)) {
+                Some(summary) => format!("{hint}\n{summary}"),
+                None => format!("{hint}\n点击前往「设置 → 关于」查看更新详情"),
+            }
+        });
         let brand_bmp = if p.is_dark() {
             self.brand_dark.clone()
         } else {
@@ -377,7 +399,7 @@ impl ShellView {
                                         .text_color(c(p.on_primary_container))
                                         .truncate();
                                 });
-                            ui.tooltip(&ota_resp, hint);
+                            ui.tooltip(&ota_resp, ota_tooltip.as_deref().unwrap_or(hint));
                             pointer_on_hover(ui, &ota_resp);
                             if ota_resp.clicked() {
                                 click_ota = true;
@@ -488,7 +510,7 @@ impl ShellView {
             if state::dismiss_applied_ota_hint(&mut self.ota_hint) {
                 self.ota_hint_deadline = None;
             }
-            self.goto(PageId::Settings(SettingsSection::Storage));
+            self.goto(PageId::Settings(SettingsSection::About));
         }
         if toggle_privacy {
             self.toggle_hide_accounts();
@@ -522,14 +544,24 @@ impl ShellView {
         }
     }
 
-    fn nav_leaf_pill(&mut self, ui: &mut Ui<'_>, item: &NavItem, collapsed: bool, is_child: bool) {
+    fn render_nav_leaf_pill(
+        &self,
+        ui: &mut Ui<'_>,
+        item: &NavItem,
+        collapsed: bool,
+        is_child: bool,
+    ) -> Option<SidebarNavAction> {
         let p = *self.palette();
         let active = item.page == self.page;
-        let icon = nav_icon(&item.page, &self.capabilities);
-        let nav_svg = self
-            .nav_plugin_id(&item.page)
-            .and_then(|pid| self.live.as_ref().and_then(|l| l.plugin_icon_svg(pid)))
-            .and_then(crate::ui::svg_icon::parse_svg_icon);
+        let show_icon = !is_child || collapsed;
+        let icon = show_icon.then(|| nav_icon(&item.page, &self.capabilities));
+        let nav_svg = if show_icon {
+            self.nav_plugin_id(&item.page)
+                .and_then(|pid| self.live.as_ref().and_then(|l| l.plugin_icon_svg(pid)))
+                .and_then(crate::ui::svg_icon::parse_svg_icon)
+        } else {
+            None
+        };
         let update_count = if item.page == PageId::Plugins {
             self.live
                 .as_ref()
@@ -571,11 +603,11 @@ impl ShellView {
             .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
             .children_with_response(|ui| {
                 ui.row().min_w(0.0).items_center().gap(10.0).children(|ui| {
-                    if !is_child || collapsed {
+                    if let Some(fallback_icon) = icon {
                         crate::ui::svg_icon::render_parsed_plugin_icon(
                             ui,
                             nav_svg.clone(),
-                            icon,
+                            fallback_icon,
                             16.0,
                             icon_fg,
                         );
@@ -608,13 +640,16 @@ impl ShellView {
                 .align(Align::Center);
         }
         pointer_on_hover(ui, &resp);
-        if resp.clicked() {
-            self.goto(item.page.clone());
-            self.drawer = false;
-        }
+        resp.clicked()
+            .then(|| SidebarNavAction::Goto(item.page.clone()))
     }
 
-    fn nav_group_block(&mut self, ui: &mut Ui<'_>, group: &NavGroup, collapsed: bool) {
+    fn render_nav_group_block(
+        &self,
+        ui: &mut Ui<'_>,
+        group: &NavGroup,
+        collapsed: bool,
+    ) -> Option<SidebarNavAction> {
         let p = *self.palette();
         let has_active_child = group.contains_page(&self.page);
         let group_id = group.id;
@@ -643,11 +678,9 @@ impl ShellView {
                 .side(Side::Right)
                 .align(Align::Center);
             pointer_on_hover(ui, &resp);
-            if resp.clicked() {
-                self.goto(group.default_page.clone());
-                self.drawer = false;
-            }
-            return;
+            return resp
+                .clicked()
+                .then(|| SidebarNavAction::Goto(group.default_page.clone()));
         }
 
         let parent_fg = if has_active_child && !expanded {
@@ -662,6 +695,7 @@ impl ShellView {
         };
 
         let mut clicked_header = false;
+        let mut child_action: Option<SidebarNavAction> = None;
         ui.column().w_fill().gap(2.0).children(|ui| {
             let (_, resp) = ui
                 .row()
@@ -713,21 +747,26 @@ impl ShellView {
                         });
                         ui.column().w_fill().gap(2.0).children(|ui| {
                             for child in &group.children {
-                                self.nav_leaf_pill(ui, child, false, true);
+                                if let Some(act) = self.render_nav_leaf_pill(ui, child, false, true)
+                                {
+                                    child_action = Some(act);
+                                }
                             }
                         });
                     });
             }
         });
 
-        if clicked_header {
-            if group_id == NavGroupId::Settings && !self.expanded_groups.contains(&group_id) {
-                self.goto(group.default_page.clone());
-                self.drawer = false;
-            } else {
-                self.toggle_nav_group(group_id);
-            }
+        if let Some(act) = child_action {
+            return Some(act);
         }
+        if clicked_header {
+            if group_id == NavGroupId::Settings && !expanded {
+                return Some(SidebarNavAction::Goto(group.default_page.clone()));
+            }
+            return Some(SidebarNavAction::ToggleGroup(group_id));
+        }
+        None
     }
 
     /// 左侧两级可折叠导航抽屉（`228px` / `64px` 平滑宽度动画），底部固定设置组与服务异常胶囊。
@@ -741,11 +780,10 @@ impl ShellView {
         );
         let rail_w = size::SIDEBAR_W + (size::SIDEBAR_COLLAPSED_W - size::SIDEBAR_W) * t;
 
-        let main_nodes: Vec<NavNode> = self.nav.main_nodes().cloned().collect();
-        let footer_nodes: Vec<NavNode> = self.nav.footer_nodes().cloned().collect();
         let (_, gw_status) = self.gateway_endpoint_and_status();
         let is_remote = self.active_remote_label().is_some();
         let hover_bg = state_layer_hover(&p, false);
+        let mut nav_action: Option<SidebarNavAction> = None;
         let mut goto_gateway = false;
 
         ui.column()
@@ -754,10 +792,10 @@ impl ShellView {
             .justify_between()
             .overflow_hidden()
             .children(|ui| {
-                // Scrollable main navigation list
+                // Scrollable main navigation list (borrows `self.nav` directly — zero per-frame node cloning)
                 scroll_column(ui).py(6.0).gap(2.0).children(|ui| {
                     let mut prev_section: Option<NavSection> = None;
-                    for node in &main_nodes {
+                    for node in self.nav.main_nodes() {
                         let sec = node.section();
                         if prev_section != Some(sec) {
                             if prev_section.is_some() {
@@ -785,13 +823,16 @@ impl ShellView {
                             }
                             prev_section = Some(sec);
                         }
-                        match node {
+                        let act = match node {
                             NavNode::Item(item) => {
-                                self.nav_leaf_pill(ui, item, effective_collapsed, false);
+                                self.render_nav_leaf_pill(ui, item, effective_collapsed, false)
                             }
                             NavNode::Group(group) => {
-                                self.nav_group_block(ui, group, effective_collapsed);
+                                self.render_nav_group_block(ui, group, effective_collapsed)
                             }
+                        };
+                        if act.is_some() {
+                            nav_action = act;
                         }
                     }
                 });
@@ -804,14 +845,17 @@ impl ShellView {
                     .gap(6.0)
                     .children(|ui| {
                         hairline_h(ui, &p);
-                        for node in &footer_nodes {
-                            match node {
+                        for node in self.nav.footer_nodes() {
+                            let act = match node {
                                 NavNode::Item(item) => {
-                                    self.nav_leaf_pill(ui, item, effective_collapsed, false);
+                                    self.render_nav_leaf_pill(ui, item, effective_collapsed, false)
                                 }
                                 NavNode::Group(group) => {
-                                    self.nav_group_block(ui, group, effective_collapsed);
+                                    self.render_nav_group_block(ui, group, effective_collapsed)
                                 }
+                            };
+                            if act.is_some() {
+                                nav_action = act;
                             }
                         }
 
@@ -867,6 +911,17 @@ impl ShellView {
                     });
             });
 
+        if let Some(action) = nav_action {
+            match action {
+                SidebarNavAction::Goto(page) => {
+                    self.goto(page);
+                    self.drawer = false;
+                }
+                SidebarNavAction::ToggleGroup(group_id) => {
+                    self.toggle_nav_group(group_id);
+                }
+            }
+        }
         if goto_gateway {
             self.goto(PageId::Gateway);
         }

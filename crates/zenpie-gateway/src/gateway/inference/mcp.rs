@@ -737,7 +737,7 @@ pub(super) async fn mcp(
     };
     let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
     let base_url = request_base_url(&s, &headers);
-    let cfg_zone = s.config().zone;
+    let cfg_zone = s.config().zone.clone();
     let started_ms = s.now_ms();
     let emit_failed = |status: u16, code: &str, stage: &str, plugin_err: Option<(&str, &str)>| {
         let mut ev = json!({

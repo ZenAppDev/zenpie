@@ -175,6 +175,7 @@ fn sample_offer(version: &str) -> zenpie_x::ota::ReleaseOffer {
             "https://github.com/ZenAppDev/zenpie/releases/download/v{version}/zenpie-v{version}-x86_64-pc-windows-msvc.zip.sha256"
         ),
         notes_url: None,
+        release_notes: None,
         is_zip: true,
         is_prerelease: version.contains('-'),
     }
@@ -190,6 +191,8 @@ fn sample_prepared(version: &str) -> zenpie_x::ota::PreparedUpdate {
             entries: Vec::new(),
             relaunch_target: None,
             relaunch_args: vec!["--gui".into()],
+            release_notes: None,
+            notes_url: None,
         },
     }
 }
@@ -390,7 +393,7 @@ fn with_preview_live_renders_all_live_pages_offscreen() {
         (PageId::Settings(SettingsSection::Network), false),
         (PageId::Settings(SettingsSection::General), false),
         (PageId::Settings(SettingsSection::Sync), false),
-        (PageId::Settings(SettingsSection::Storage), false),
+        (PageId::Settings(SettingsSection::About), false),
     ];
 
     let mut target = Offscreen::new(1240.0, 800.0, 1.0).expect("offscreen");

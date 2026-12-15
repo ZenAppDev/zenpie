@@ -446,6 +446,7 @@ fn models_fresh_throttle_and_periodic_ota_check_gates_work() {
         checksum_url:
             "https://github.com/ZenAppDev/zenpie/releases/download/v0.0.8/zenpie.zip.sha256".into(),
         notes_url: None,
+        release_notes: None,
         is_zip: true,
         is_prerelease: false,
     };
@@ -458,6 +459,8 @@ fn models_fresh_throttle_and_periodic_ota_check_gates_work() {
             entries: Vec::new(),
             relaunch_target: None,
             relaunch_args: Vec::new(),
+            release_notes: None,
+            notes_url: None,
         },
     };
 

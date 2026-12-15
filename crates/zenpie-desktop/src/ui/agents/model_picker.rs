@@ -47,8 +47,19 @@ impl ModelPickerEntry {
         }
         self.id == trimmed
             || (!self.provider_id.is_empty()
-                && format!("{}/{}", self.provider_id, self.display_model) == trimmed)
+                && trimmed
+                    .strip_prefix(self.provider_id.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    == Some(self.display_model.as_str()))
     }
+}
+
+fn strip_provider_prefix<'a>(raw_id: &'a str, provider: &str) -> &'a str {
+    raw_id
+        .strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|r| !r.is_empty())
+        .unwrap_or(raw_id)
 }
 
 /// Build model picker entries from `detailed_models` + `provider_models`, keeping only enabled
@@ -95,50 +106,48 @@ pub(super) fn build_model_picker_entries_for_router(
         Some(provider_models),
     );
     let has_catalog = !provider_models.providers.is_empty();
-    let mut configured_provider_labels: BTreeMap<String, String> = BTreeMap::new();
-    let mut configured_provider_entries: BTreeMap<String, &zenpie_api::ProviderModelsEntry> =
+    let mut configured_provider_labels: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut configured_provider_entries: BTreeMap<&str, &zenpie_api::ProviderModelsEntry> =
         BTreeMap::new();
-    let mut known_providers: BTreeSet<String> = BTreeSet::new();
-    let mut known_model_enabled: BTreeMap<String, bool> = BTreeMap::new();
-    let mut bare_provider_count: BTreeMap<String, usize> = BTreeMap::new();
-    let mut pm_by_pair: BTreeMap<(String, String), (String, &zenpie_api::ProviderModelItem)> =
+    let mut known_providers: BTreeSet<&str> = BTreeSet::new();
+    let mut known_model_enabled: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut bare_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut pm_by_pair: BTreeMap<(&str, &str), (&str, &zenpie_api::ProviderModelItem)> =
         BTreeMap::new();
-    let mut pm_by_bare: BTreeMap<String, Vec<(String, String, &zenpie_api::ProviderModelItem)>> =
+    let mut pm_by_bare: BTreeMap<&str, Vec<(&str, &str, &zenpie_api::ProviderModelItem)>> =
         BTreeMap::new();
 
     for prov in &provider_models.providers {
-        known_providers.insert(prov.provider_id.clone());
+        let pid = prov.provider_id.as_str();
+        known_providers.insert(pid);
         let configured = is_provider_entry_configured(prov, keypools);
         let lbl = if prov.label.trim().is_empty() {
-            prov.provider_id.clone()
+            pid
         } else {
-            prov.label.clone()
+            prov.label.as_str()
         };
         if configured {
-            configured_provider_labels.insert(prov.provider_id.clone(), lbl.clone());
-            configured_provider_entries.insert(prov.provider_id.clone(), prov);
+            configured_provider_labels.insert(pid, lbl);
+            configured_provider_entries.insert(pid, prov);
         }
         for m in &prov.models {
-            let mid = m.id.trim().to_string();
+            let mid = m.id.trim();
             if mid.is_empty() {
                 continue;
             }
             let active = configured
                 && m.enabled
                 && !crate::agent_sync::provider_item_is_pure_passthrough(prov, m);
-            let slot = known_model_enabled.entry(mid.clone()).or_insert(false);
+            let slot = known_model_enabled.entry(mid).or_insert(false);
             if active {
                 *slot = true;
             }
             if !active {
                 continue;
             }
-            *bare_provider_count.entry(mid.clone()).or_insert(0) += 1;
-            pm_by_pair.insert((prov.provider_id.clone(), mid.clone()), (lbl.clone(), m));
-            pm_by_bare
-                .entry(mid)
-                .or_default()
-                .push((prov.provider_id.clone(), lbl.clone(), m));
+            *bare_provider_count.entry(mid).or_insert(0) += 1;
+            pm_by_pair.insert((pid, mid), (lbl, m));
+            pm_by_bare.entry(mid).or_default().push((pid, lbl, m));
         }
     }
 
@@ -158,8 +167,8 @@ pub(super) fn build_model_picker_entries_for_router(
     };
 
     let mut entries = Vec::new();
-    let mut seen_ids = BTreeSet::new();
-    let mut seen_provider_models: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut seen_provider_models: BTreeSet<(&str, &str)> = BTreeSet::new();
 
     let make_ctx = |native: Option<u64>| -> (Option<u64>, bool) {
         let eff = model_policy.cap_context(Some(agent_id), native);
@@ -168,7 +177,7 @@ pub(super) fn build_model_picker_entries_for_router(
     };
 
     for item in detailed_models {
-        let raw_id = item.id.trim().to_string();
+        let raw_id = item.id.trim();
         if raw_id.is_empty()
             || crate::agent_sync::is_inference_model_pure_passthrough(item, &passthrough_ids)
         {
@@ -177,18 +186,15 @@ pub(super) fn build_model_picker_entries_for_router(
 
         // Remote server models are surfaced under their remote server label.
         if let Some(peer) = item.owned_by.strip_prefix("peer:") {
-            if !seen_ids.insert(raw_id.clone()) {
+            if seen_ids.contains(raw_id) {
                 continue;
             }
-            let display_model = raw_id
-                .strip_prefix(&format!("{peer}/"))
-                .filter(|r| !r.is_empty())
-                .unwrap_or(&raw_id)
-                .to_string();
+            seen_ids.insert(raw_id.to_owned());
+            let display_model = strip_provider_prefix(raw_id, peer).to_owned();
             let native_ctx = item.limit.as_ref().and_then(|l| l.context);
             let (effective_context, context_capped) = make_ctx(native_ctx);
             entries.push(ModelPickerEntry {
-                id: raw_id,
+                id: raw_id.to_owned(),
                 display_model,
                 provider_id: item.owned_by.clone(),
                 provider_label: format!("远程服务器 {peer}"),
@@ -201,107 +207,96 @@ pub(super) fn build_model_picker_entries_for_router(
         }
 
         let mut is_multi_provider = false;
-        let (provider_id, provider_label, display_model) = if !item.providers.is_empty() {
-            let active_origins: Vec<&zenpie_api::ModelProviderOrigin> = item
-                .providers
-                .iter()
-                .filter(|o| {
-                    let bare = raw_id
-                        .strip_prefix(&format!("{}/", o.provider))
-                        .filter(|r| !r.is_empty())
-                        .unwrap_or(&raw_id);
-                    origin_is_active(&o.provider, bare)
-                })
-                .collect();
-            if active_origins.is_empty() {
+        let (provider_id, provider_label, display_model): (&str, String, &str) =
+            if !item.providers.is_empty() {
+                let active_origins: Vec<&zenpie_api::ModelProviderOrigin> = item
+                    .providers
+                    .iter()
+                    .filter(|o| {
+                        let bare = strip_provider_prefix(raw_id, &o.provider);
+                        origin_is_active(&o.provider, bare)
+                    })
+                    .collect();
+                if active_origins.is_empty() {
+                    continue;
+                }
+                is_multi_provider = active_origins.len() > 1;
+                let pid = active_origins[0].provider.as_str();
+                let labels: Vec<&str> = active_origins
+                    .iter()
+                    .map(|o| {
+                        if o.label.trim().is_empty() {
+                            configured_provider_labels
+                                .get(o.provider.as_str())
+                                .copied()
+                                .unwrap_or(o.provider.as_str())
+                        } else {
+                            o.label.as_str()
+                        }
+                    })
+                    .collect();
+                let disp = strip_provider_prefix(raw_id, pid);
+                (pid, labels.join(" → "), disp)
+            } else if let Some(matches) = pm_by_bare.get(raw_id)
+                && let Some(&(pid, lbl, _)) = matches.first()
+            {
+                (pid, lbl.to_owned(), raw_id)
+            } else if let Some((prefix, rest)) = raw_id.split_once('/')
+                && let Some(&(lbl, _)) = pm_by_pair.get(&(prefix, rest))
+            {
+                (prefix, lbl.to_owned(), rest)
+            } else if has_catalog && known_model_enabled.get(raw_id) == Some(&false) {
                 continue;
-            }
-            is_multi_provider = active_origins.len() > 1;
-            let pid = active_origins[0].provider.clone();
-            let labels: Vec<String> = active_origins
-                .iter()
-                .map(|o| {
-                    if o.label.trim().is_empty() {
-                        configured_provider_labels
-                            .get(&o.provider)
-                            .cloned()
-                            .unwrap_or_else(|| o.provider.clone())
-                    } else {
-                        o.label.clone()
-                    }
-                })
-                .collect();
-            let disp = raw_id
-                .strip_prefix(&format!("{pid}/"))
-                .filter(|r| !r.is_empty())
-                .unwrap_or(&raw_id)
-                .to_string();
-            (pid, labels.join(" → "), disp)
-        } else if let Some(matches) = pm_by_bare.get(&raw_id)
-            && let Some((pid, lbl, _)) = matches.first()
-        {
-            (pid.clone(), lbl.clone(), raw_id.clone())
-        } else if let Some((prefix, rest)) = raw_id.split_once('/')
-            && let Some((lbl, _)) = pm_by_pair.get(&(prefix.to_string(), rest.to_string()))
-        {
-            (prefix.to_string(), lbl.clone(), rest.to_string())
-        } else if has_catalog && known_model_enabled.get(&raw_id) == Some(&false) {
-            continue;
-        } else if has_catalog
-            && let Some((prefix, rest)) = raw_id.split_once('/')
-            && known_providers.contains(prefix)
-            && !origin_is_active(prefix, rest)
-        {
-            continue;
-        } else if !item.owned_by.trim().is_empty()
-            && item.owned_by != "zenpie"
-            && (!has_catalog || configured_provider_labels.contains_key(&item.owned_by))
-        {
-            let lbl = configured_provider_labels
-                .get(&item.owned_by)
-                .cloned()
-                .unwrap_or_else(|| item.owned_by.clone());
-            (item.owned_by.clone(), lbl, raw_id.clone())
-        } else {
-            if has_catalog {
+            } else if has_catalog
+                && let Some((prefix, rest)) = raw_id.split_once('/')
+                && known_providers.contains(prefix)
+                && !origin_is_active(prefix, rest)
+            {
                 continue;
-            }
-            (String::new(), String::new(), raw_id.clone())
-        };
+            } else if !item.owned_by.trim().is_empty()
+                && item.owned_by != "zenpie"
+                && (!has_catalog || configured_provider_labels.contains_key(item.owned_by.as_str()))
+            {
+                let lbl = configured_provider_labels
+                    .get(item.owned_by.as_str())
+                    .copied()
+                    .unwrap_or(item.owned_by.as_str());
+                (item.owned_by.as_str(), lbl.to_owned(), raw_id)
+            } else {
+                if has_catalog {
+                    continue;
+                }
+                ("", String::new(), raw_id)
+            };
 
-        let collided = bare_provider_count
-            .get(&display_model)
-            .copied()
-            .unwrap_or(0)
-            > 1;
+        let collided = bare_provider_count.get(display_model).copied().unwrap_or(0) > 1;
 
         let effective_id = if !is_multi_provider && !provider_id.is_empty() {
-            let key = (provider_id.clone(), display_model.clone());
-            if !seen_provider_models.insert(key) {
+            if !seen_provider_models.insert((provider_id, display_model)) {
                 continue;
             }
             if !router_active || collided {
                 format!("{provider_id}/{display_model}")
             } else {
-                raw_id.clone()
+                raw_id.to_owned()
             }
         } else if !router_active && !raw_id.contains('/') {
             continue;
         } else {
-            raw_id.clone()
+            raw_id.to_owned()
         };
 
         if !seen_ids.insert(effective_id.clone()) {
             continue;
         }
 
-        let exact_pm = pm_by_pair.get(&(provider_id.clone(), display_model.clone()));
+        let exact_pm = pm_by_pair.get(&(provider_id, display_model));
         let mut native_ctx = exact_pm
             .and_then(|(_, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
             .or_else(|| {
                 if exact_pm.is_none() {
                     pm_by_bare
-                        .get(&display_model)
+                        .get(display_model)
                         .and_then(|matches| matches.first())
                         .and_then(|(_, _, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
                 } else {
@@ -309,36 +304,36 @@ pub(super) fn build_model_picker_entries_for_router(
                 }
             })
             .or_else(|| item.limit.as_ref().and_then(|l| l.context));
-        let mut efforts = item.reasoning_efforts.clone();
+        let mut efforts: &[String] = &item.reasoning_efforts;
         if let Some((_, pm_item)) = exact_pm {
             if native_ctx.is_none() {
                 native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
             }
             if efforts.is_empty() {
-                efforts = pm_item.reasoning_efforts.clone();
+                efforts = &pm_item.reasoning_efforts;
             }
         } else if (native_ctx.is_none() || efforts.is_empty())
-            && let Some(matches) = pm_by_bare.get(&display_model)
+            && let Some(matches) = pm_by_bare.get(display_model)
             && let Some((_, _, pm_item)) = matches.first()
         {
             if native_ctx.is_none() {
                 native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
             }
             if efforts.is_empty() {
-                efforts = pm_item.reasoning_efforts.clone();
+                efforts = &pm_item.reasoning_efforts;
             }
         }
 
         let (effective_context, context_capped) = make_ctx(native_ctx);
         entries.push(ModelPickerEntry {
             id: effective_id,
-            display_model,
-            provider_id,
+            display_model: display_model.to_owned(),
+            provider_id: provider_id.to_owned(),
             provider_label,
             native_context: native_ctx,
             effective_context,
             context_capped,
-            reasoning_efforts: zenpie_api::normalize_effort_list(&efforts),
+            reasoning_efforts: zenpie_api::normalize_effort_list(efforts),
         });
     }
 
@@ -346,39 +341,38 @@ pub(super) fn build_model_picker_entries_for_router(
         if !is_provider_entry_configured(prov, keypools) {
             continue;
         }
+        let pid = prov.provider_id.as_str();
         let lbl = if prov.label.trim().is_empty() {
-            prov.provider_id.clone()
+            pid
         } else {
-            prov.label.clone()
+            prov.label.as_str()
         };
         for m in &prov.models {
+            let bare = m.id.trim();
             if !m.enabled
-                || m.id.trim().is_empty()
+                || bare.is_empty()
                 || crate::agent_sync::provider_item_is_pure_passthrough(prov, m)
             {
                 continue;
             }
-            let bare = m.id.trim().to_string();
-            let pair_key = (prov.provider_id.clone(), bare.clone());
-            if seen_provider_models.contains(&pair_key) {
+            if seen_provider_models.contains(&(pid, bare)) {
                 continue;
             }
-            let collided = bare_provider_count.get(&bare).copied().unwrap_or(0) > 1;
-            let qualified = format!("{}/{bare}", prov.provider_id);
-            let candidate_id = if !router_active || collided || seen_ids.contains(&bare) {
-                qualified
+            let collided = bare_provider_count.get(bare).copied().unwrap_or(0) > 1;
+            let candidate_id = if !router_active || collided || seen_ids.contains(bare) {
+                format!("{pid}/{bare}")
             } else {
-                bare.clone()
+                bare.to_owned()
             };
             if seen_ids.insert(candidate_id.clone()) {
-                seen_provider_models.insert(pair_key);
+                seen_provider_models.insert((pid, bare));
                 let native_ctx = m.limit.as_ref().and_then(|l| l.context);
                 let (effective_context, context_capped) = make_ctx(native_ctx);
                 entries.push(ModelPickerEntry {
                     id: candidate_id,
-                    display_model: bare,
-                    provider_id: prov.provider_id.clone(),
-                    provider_label: lbl.clone(),
+                    display_model: bare.to_owned(),
+                    provider_id: pid.to_owned(),
+                    provider_label: lbl.to_owned(),
                     native_context: native_ctx,
                     effective_context,
                     context_capped,
@@ -402,9 +396,9 @@ pub(super) fn build_model_picker_entries_for_router(
             if seen_ids.insert(id.clone()) {
                 let (provider_id, provider_label, display_model) = if let Some((prefix, rest)) =
                     id.split_once('/')
-                    && let Some(lbl) = configured_provider_labels.get(prefix)
+                    && let Some(&lbl) = configured_provider_labels.get(prefix)
                 {
-                    (prefix.to_string(), lbl.clone(), rest.to_string())
+                    (prefix.to_owned(), lbl.to_owned(), rest.to_owned())
                 } else {
                     (String::new(), "自定义路线".into(), id.clone())
                 };

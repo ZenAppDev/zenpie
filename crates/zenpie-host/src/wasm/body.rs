@@ -34,7 +34,13 @@ pub enum Body {
     /// 已在内存中的若干块。
     Bytes(VecDeque<Bytes>),
     /// 异步到达的块；发送端关闭即流结束，`Err` 表示带错误结束。
-    Channel(mpsc::Receiver<Result<Bytes, PluginError>>),
+    /// `head` 缓存 `body-read-chunk` 缓冲区小于单块时退回的尾部片段，避免 O(N^2) 任务转发。
+    Channel {
+        /// 优先于通道消费的回推块。
+        head: VecDeque<Bytes>,
+        /// 异步接收端。
+        rx: mpsc::Receiver<Result<Bytes, PluginError>>,
+    },
 }
 
 impl Body {
@@ -56,14 +62,20 @@ impl Body {
     /// 建一个通道流，返回写端与流本身。
     pub fn channel(capacity: usize) -> (mpsc::Sender<Result<Bytes, PluginError>>, Body) {
         let (tx, rx) = mpsc::channel(capacity.max(1));
-        (tx, Body::Channel(rx))
+        (
+            tx,
+            Body::Channel {
+                head: VecDeque::new(),
+                rx,
+            },
+        )
     }
 
     /// 若当前流已是内存块（非流式通道），以 `O(1)` 引用计数克隆一份副本；流式通道返回 `None`。
     pub fn try_clone_bytes(&self) -> Option<Self> {
         match self {
             Body::Bytes(q) => Some(Body::Bytes(q.clone())),
-            Body::Channel(_) => None,
+            Body::Channel { .. } => None,
         }
     }
 
@@ -71,7 +83,13 @@ impl Body {
     pub async fn next_chunk(&mut self) -> Option<Result<Bytes, PluginError>> {
         match self {
             Body::Bytes(q) => q.pop_front().map(Ok),
-            Body::Channel(rx) => rx.recv().await,
+            Body::Channel { head, rx } => {
+                if let Some(chunk) = head.pop_front() {
+                    Some(Ok(chunk))
+                } else {
+                    rx.recv().await
+                }
+            }
         }
     }
 
@@ -84,34 +102,17 @@ impl Body {
         Ok(out)
     }
 
-    /// 把读多了的尾巴放回流头（`body-read-chunk` 的缓冲区比块小时）。
+    /// 把读多了的尾巴放回流头（`body-read-chunk` 的缓冲区比块小时，O(1) 零任务放回）。
     pub(crate) fn push_front(self, rest: Bytes) -> Self {
         match self {
             Body::Bytes(mut q) => {
                 q.push_front(rest);
                 Body::Bytes(q)
             }
-            Body::Channel(rx) => {
-                // 通道流不能「放回」，改成「先吐剩余、再接通道」的组合。
-                let (tx, combined) = Body::channel(PIPE_CAPACITY);
-                tokio::spawn(forward(rest, rx, tx));
-                combined
+            Body::Channel { mut head, rx } => {
+                head.push_front(rest);
+                Body::Channel { head, rx }
             }
-        }
-    }
-}
-
-async fn forward(
-    head: Bytes,
-    mut rx: mpsc::Receiver<Result<Bytes, PluginError>>,
-    tx: mpsc::Sender<Result<Bytes, PluginError>>,
-) {
-    if tx.send(Ok(head)).await.is_err() {
-        return;
-    }
-    while let Some(item) = rx.recv().await {
-        if tx.send(item).await.is_err() {
-            return;
         }
     }
 }
@@ -211,9 +212,22 @@ impl BodyTable {
         self.created
     }
 
-    /// 全部仍打开的写句柄。
-    pub(crate) fn writer_handles(&self) -> Vec<u32> {
-        self.writers.keys().copied().collect()
+    /// 克隆当前全部活跃写端（供流式插件阶段监测下游是否已全部关闭，以便客户端取消后即时中止上游读取）。
+    pub(crate) fn active_writers(&self) -> Vec<mpsc::Sender<Result<Bytes, PluginError>>> {
+        self.writers.values().cloned().collect()
+    }
+
+    /// 带错误收尾全部仍打开的写端（零额外 Vec 分配）。
+    pub(crate) fn finish_all_writers(&mut self, err: &PluginError) {
+        let count = self.writers.len();
+        if count == 0 {
+            return;
+        }
+        let writers = std::mem::take(&mut self.writers);
+        LIVE_BODY_HANDLES.fetch_sub(count, Ordering::Relaxed);
+        for tx in writers.into_values() {
+            let _ = tx.try_send(Err(err.clone()));
+        }
     }
 
     /// 关闭全部写端（导出调用结束或作废时）：下游读端随之看到流结束。

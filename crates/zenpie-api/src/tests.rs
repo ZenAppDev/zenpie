@@ -649,7 +649,7 @@ fn wave2_model_selection_policy_trace_network_and_log_dtos_roundtrip() {
     );
 
     let net_test = NetworkTestRequest {
-        config: Some(net.clone()),
+        config: Some(net),
         test_url: Some("https://api.github.com".into()),
         target: Some(ProxyTargetDto::Profile("us".into())),
         proxy_url: None,
@@ -869,7 +869,13 @@ fn inflight_and_usage_dtos_roundtrip() {
     );
     assert!(!RequestPhase::Thinking.is_terminal());
     assert!(RequestPhase::Completed.is_terminal());
+    assert!(RequestPhase::Cancelled.is_terminal());
     assert!(RequestPhase::Failed.is_terminal());
+    assert_eq!(RequestPhase::Cancelled.as_str(), "cancelled");
+    assert_eq!(
+        serde_json::from_str::<RequestPhase>("\"cancelled\"").expect("de cancelled"),
+        RequestPhase::Cancelled
+    );
 
     let detail = TraceDetailDto {
         available: true,

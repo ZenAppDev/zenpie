@@ -31,95 +31,6 @@ pub(super) fn synthesize_detailed_models_for_router(
     model_policy: &ModelPolicyDto,
     router_active: bool,
 ) -> Vec<InferenceModelItem> {
-    type PmRef<'a> = (
-        &'a zenpie_api::ProviderModelsEntry,
-        &'a str,
-        &'a zenpie_api::ProviderModelItem,
-    );
-    let mut pm_by_provider_model: BTreeMap<(&str, &str), PmRef<'_>> = BTreeMap::new();
-    let mut pm_by_bare: BTreeMap<&str, Vec<PmRef<'_>>> = BTreeMap::new();
-    let mut enabled_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
-    let has_catalog = !provider_models.providers.is_empty();
-
-    for entry in &provider_models.providers {
-        if entry.status == ProviderModelFetchStatus::Unconfigured
-            || (entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty())
-        {
-            continue;
-        }
-        let lbl = if entry.label.trim().is_empty() {
-            entry.provider_id.as_str()
-        } else {
-            entry.label.as_str()
-        };
-        for item in &entry.models {
-            if !item.enabled
-                || item.id.trim().is_empty()
-                || crate::agent_sync::provider_item_is_pure_passthrough(entry, item)
-            {
-                continue;
-            }
-            let mid = item.id.as_str();
-            *enabled_provider_count.entry(mid).or_insert(0) += 1;
-            pm_by_provider_model.insert((entry.provider_id.as_str(), mid), (entry, lbl, item));
-            pm_by_bare.entry(mid).or_default().push((entry, lbl, item));
-        }
-    }
-
-    let effective_router = if router_active {
-        router_settings
-    } else {
-        &serde_json::Value::Null
-    };
-    let mut route_candidates: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
-    if let Some(routes) = effective_router
-        .get("routes")
-        .and_then(serde_json::Value::as_array)
-    {
-        for r in routes {
-            let Some(name) = r
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-            else {
-                continue;
-            };
-            if name.is_empty() {
-                continue;
-            }
-            let cands: Vec<(String, String, String)> = r
-                .get("candidates")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|c| {
-                    let prov = c
-                        .get("provider")
-                        .and_then(serde_json::Value::as_str)?
-                        .trim();
-                    if prov.is_empty() {
-                        return None;
-                    }
-                    let plugin = c
-                        .get("plugin")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .trim();
-                    let up_model = c
-                        .get("model")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(name);
-                    Some((plugin.to_string(), prov.to_string(), up_model.to_string()))
-                })
-                .collect();
-            if !cands.is_empty() {
-                route_candidates.insert(name.to_string(), cands);
-            }
-        }
-    }
-
     let cap_limit = |lim: Option<&ProviderModelLimit>| -> Option<ProviderModelLimit> {
         let lim = lim?;
         let (context, output) =
@@ -176,6 +87,91 @@ pub(super) fn synthesize_detailed_models_for_router(
             }
         }
         return out;
+    }
+
+    type PmRef<'a> = (
+        &'a zenpie_api::ProviderModelsEntry,
+        &'a str,
+        &'a zenpie_api::ProviderModelItem,
+    );
+    let mut pm_by_provider_model: BTreeMap<(&str, &str), PmRef<'_>> = BTreeMap::new();
+    let mut pm_by_bare: BTreeMap<&str, Vec<PmRef<'_>>> = BTreeMap::new();
+    let mut enabled_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
+    let has_catalog = !provider_models.providers.is_empty();
+
+    for entry in &provider_models.providers {
+        if entry.status == ProviderModelFetchStatus::Unconfigured
+            || (entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty())
+        {
+            continue;
+        }
+        let lbl = if entry.label.trim().is_empty() {
+            entry.provider_id.as_str()
+        } else {
+            entry.label.as_str()
+        };
+        for item in &entry.models {
+            if !item.enabled
+                || item.id.trim().is_empty()
+                || crate::agent_sync::provider_item_is_pure_passthrough(entry, item)
+            {
+                continue;
+            }
+            let mid = item.id.as_str();
+            *enabled_provider_count.entry(mid).or_insert(0) += 1;
+            pm_by_provider_model.insert((entry.provider_id.as_str(), mid), (entry, lbl, item));
+            pm_by_bare.entry(mid).or_default().push((entry, lbl, item));
+        }
+    }
+
+    let effective_router = router_settings;
+    let mut route_candidates: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    if let Some(routes) = effective_router
+        .get("routes")
+        .and_then(serde_json::Value::as_array)
+    {
+        for r in routes {
+            let Some(name) = r
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+            else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let cands: Vec<(String, String, String)> = r
+                .get("candidates")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    let prov = c
+                        .get("provider")
+                        .and_then(serde_json::Value::as_str)?
+                        .trim();
+                    if prov.is_empty() {
+                        return None;
+                    }
+                    let plugin = c
+                        .get("plugin")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    let up_model = c
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(name);
+                    Some((plugin.to_string(), prov.to_string(), up_model.to_string()))
+                })
+                .collect();
+            if !cands.is_empty() {
+                route_candidates.insert(name.to_string(), cands);
+            }
+        }
     }
 
     let (_, ordered_ids) =

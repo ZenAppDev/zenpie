@@ -195,7 +195,7 @@ impl ShellView {
                 self.navigate_to(page);
             }
             Some(InspectorHostAction::UpgradeApp) => {
-                self.navigate_to(PageId::Settings(SettingsSection::Storage));
+                self.navigate_to(PageId::Settings(SettingsSection::About));
             }
             Some(InspectorHostAction::PreviewInstall {
                 id,

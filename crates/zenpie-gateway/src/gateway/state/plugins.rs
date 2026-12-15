@@ -147,7 +147,7 @@ impl Shared {
         if scan_index_dirty || scan_index.entries.len() != before_entries {
             let _ = scan_index.save(&scan_index_path);
         }
-        let active: BTreeSet<String> = self.config().active_plugins.into_iter().collect();
+        let active: BTreeSet<String> = self.config().active_plugins.iter().cloned().collect();
         let report = {
             let ledger = lock(&self.ledger);
             gate(&candidates, &active, &ledger, host_version())
@@ -163,7 +163,7 @@ impl Shared {
         let mut lifecycle_events: Vec<Value> = Vec::new();
         let mut protocol_changed = false;
         for (id, rec) in &mut records {
-            let Some(c) = rec.candidate.clone() else {
+            let Some(c) = rec.candidate.as_ref() else {
                 continue;
             };
             let is_observer = c.manifest.modules.iter().any(|m| m.slot == Slot::Observer);
@@ -192,12 +192,12 @@ impl Shared {
                             }
                             (
                                 Some("reloaded"),
-                                self.loader.reload(&rec.dir, &c).await.map(|_| ()),
+                                self.loader.reload(&rec.dir, c).await.map(|_| ()),
                             )
                         }
                         None => (
                             Some("activated"),
-                            self.loader.activate(&rec.dir, &c).await.map(|_| ()),
+                            self.loader.activate(&rec.dir, c).await.map(|_| ()),
                         ),
                     };
                     rec.state = match result {
@@ -366,7 +366,7 @@ impl Shared {
         }
         let prune_unlisted = !next_active_providers.is_empty();
         let router_id = self.bus.active(Slot::Router).map(|a| a.plugin_id);
-        let mut preview_cfg = cfg_now;
+        let mut preview_cfg = (*cfg_now).clone();
         let preview_pruned = crate::gateway::provider_models::prune_inactive_plugin_routes(
             &mut preview_cfg,
             router_id.as_deref(),
@@ -422,7 +422,7 @@ impl Shared {
 
     /// 插件概览。
     pub fn plugin_infos(&self) -> Vec<PluginInfo> {
-        let active: BTreeSet<String> = self.config().active_plugins.into_iter().collect();
+        let active: BTreeSet<String> = self.config().active_plugins.iter().cloned().collect();
         lock(&self.plugins)
             .iter()
             .map(|(id, rec)| {
@@ -691,7 +691,7 @@ mod tests {
             )]),
         );
 
-        let config = Arc::new(RwLock::new(cfg));
+        let config = Arc::new(arc_swap::ArcSwap::from_pointee(cfg));
         let bus = Arc::new(SlotBus::new());
         let provider = ConfigSettings {
             config: Arc::clone(&config),
@@ -716,8 +716,14 @@ mod tests {
         assert_eq!(merged["aliases"]["fast"], "gpt-4o");
         assert_eq!(merged["routes"][0]["name"], "gpt-4o");
 
+        let update_cfg = |f: &dyn Fn(&mut GatewayConfig)| {
+            let mut next = (**config.load()).clone();
+            f(&mut next);
+            config.store(Arc::new(next));
+        };
+
         // 2. 清空 cfg.router.default_route 后，过期的 stale-route 不会残留泄漏
-        config.write().expect("write").router.default_route = None;
+        update_cfg(&|c| c.router.default_route = None);
         let cleared = provider
             .settings("primary-router", "default", None)
             .expect("cleared default_route");
@@ -725,10 +731,12 @@ mod tests {
         assert_eq!(cleared["affinity_capacity"], 4096);
 
         // 3. 切换激活社区 Slot::Router 插件后，社区路由插件自动获得合成后的 cfg.router，非活跃插件不受污染
-        config.write().expect("write").plugin_settings.insert(
-            "community-router".into(),
-            BTreeMap::from([("default".into(), json!({"custom_flag": true}))]),
-        );
+        update_cfg(&|c| {
+            c.plugin_settings.insert(
+                "community-router".into(),
+                BTreeMap::from([("default".into(), json!({"custom_flag": true}))]),
+            );
+        });
         bus.activate(Slot::Router, "community-router", Arc::new(DummyRouter))
             .expect("activate community-router");
         let comm = provider
@@ -738,11 +746,13 @@ mod tests {
         assert_eq!(comm["routes"][0]["name"], "gpt-4o");
 
         // 4. 当 cfg.router 为空时，不注入空 routes 数组，保持测试夹具插件的原始 plugin_settings
-        config.write().expect("write").router = zenpie_core::router::RouterConfig::default();
-        config.write().expect("write").plugin_settings.insert(
-            "community-router".into(),
-            BTreeMap::from([("default".into(), json!({"router_mode": "decision_fixture"}))]),
-        );
+        update_cfg(&|c| {
+            c.router = zenpie_core::router::RouterConfig::default();
+            c.plugin_settings.insert(
+                "community-router".into(),
+                BTreeMap::from([("default".into(), json!({"router_mode": "decision_fixture"}))]),
+            );
+        });
         let raw_fixture = provider
             .settings("community-router", "default", None)
             .expect("fixture settings");

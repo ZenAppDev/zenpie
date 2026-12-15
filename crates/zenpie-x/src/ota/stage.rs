@@ -137,6 +137,8 @@ pub async fn download_and_stage(
         entries,
         relaunch_target,
         relaunch_args: Vec::new(),
+        release_notes: offer.release_notes.clone(),
+        notes_url: offer.notes_url.clone(),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| OtaError::InvalidManifest(e.to_string()))?;

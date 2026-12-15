@@ -286,7 +286,7 @@ impl SyncWorker {
                 let _ = h.refresh().await;
             }
             self.host_stamp = capture_agent_disk_stamp(&self.dirs);
-        } else if self.store.snapshot().agents.is_empty()
+        } else if self.store.read(|s| s.agents.is_empty())
             && let Some(h) = self.host.as_ref()
         {
             let _ = h.redetect_agents();
@@ -439,9 +439,8 @@ impl SyncWorker {
                     Deferred,
                     Sse(Option<Result<zenpie_api::Event, crate::client::ClientError>>),
                 }
-                let wake = {
-                    let sse = self.stream.as_mut().expect("checked is_some");
-                    tokio::select! {
+                let Some(wake) = (if let Some(sse) = self.stream.as_mut() {
+                    Some(tokio::select! {
                         cmd = rx.recv() => Wake::Command(cmd),
                         () = async {
                             if let Some(delay) = deferred_wait {
@@ -449,7 +448,11 @@ impl SyncWorker {
                             }
                         }, if deferred_wait.is_some() => Wake::Deferred,
                         ev = sse.next() => Wake::Sse(ev),
-                    }
+                    })
+                } else {
+                    None
+                }) else {
+                    continue;
                 };
                 match wake {
                     Wake::Command(Some(cmd)) => {
@@ -543,7 +546,7 @@ impl SyncWorker {
                     let host_was_missing = self.host.is_none();
                     self.throttle.set_mode(TraySyncMode::Active);
                     self.ensure_fresh_host(false).await;
-                    if was_idle || host_was_missing || self.store.snapshot().agents.is_empty() {
+                    if was_idle || host_was_missing || self.store.read(|s| s.agents.is_empty()) {
                         if self.admin.is_none() && !self.user_paused {
                             self.admin = probe_local_admin(&self.dirs).await;
                         }
@@ -761,7 +764,7 @@ impl SyncWorker {
         if !should_refresh_tray_quotas(elapsed, force) {
             return;
         }
-        if self.store.snapshot().quotas_loading {
+        if self.store.read(|s| s.quotas_loading) {
             return;
         }
         if self.admin.is_none() {
@@ -793,7 +796,7 @@ impl SyncWorker {
     }
 
     async fn handle_toggle_gateway(&mut self) {
-        let running = self.store.snapshot().summary.gateway_running;
+        let running = self.store.read(|s| s.summary.gateway_running);
         self.store.update(|s| {
             s.gateway_busy = true;
             s.status_notice = None;

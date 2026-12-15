@@ -128,7 +128,7 @@ pub(super) fn tools_for_plugin<'a>(
 
 pub(super) fn compute_display_rows(
     props: &WorkbenchProps,
-    failed_row_ids: &[String],
+    failed_row_ids: &[&str],
 ) -> Vec<DisplayGridRow> {
     let col_ids: Vec<String> = props.agent_columns.iter().map(|c| c.id.clone()).collect();
     let mut seen_tool_plugins: BTreeSet<String> = BTreeSet::new();
@@ -141,7 +141,7 @@ pub(super) fn compute_display_rows(
         } else {
             row.assignment.label.clone()
         };
-        let has_cell_err = failed_row_ids.iter().any(|fid| fid == id);
+        let has_cell_err = failed_row_ids.contains(&id);
         let is_unassigned = assignment_is_unassigned(&row.assignment, &col_ids);
 
         match props.capability {
@@ -184,8 +184,8 @@ pub(super) fn compute_display_rows(
                     }];
                     let any_cell_err = sibling_rows
                         .iter()
-                        .any(|r| failed_row_ids.iter().any(|fid| fid == &r.assignment.id))
-                        || failed_row_ids.iter().any(|fid| fid == &canonical_id);
+                        .any(|r| failed_row_ids.contains(&r.assignment.id.as_str()))
+                        || failed_row_ids.contains(&canonical_id.as_str());
                     let (icon, source_chip, source_is_accent) =
                         reflected_tool_visuals(plugin_tools.first().copied());
                     let (health_status, health_label, is_unhealthy) = if any_cell_err {
@@ -360,30 +360,32 @@ impl MatrixWorkbenchState {
         let filter = self.active_filter(cap);
 
         let all_display_rows = precomputed_rows.unwrap_or_else(|| {
-            let failed_row_ids: Vec<String> = self
+            let failed_row_ids: Vec<&str> = self
                 .failed_cells
                 .keys()
-                .map(|(rid, _)| rid.clone())
+                .map(|(rid, _)| rid.as_str())
                 .collect();
             compute_display_rows(props, &failed_row_ids)
         });
 
-        let current_query = self.active_query_mut(cap).clone();
-        let filtered_rows: Vec<DisplayGridRow> = all_display_rows
-            .iter()
-            .filter(|r| match filter {
-                MatrixFilter::All => true,
-                MatrixFilter::Unhealthy => r.is_unhealthy,
-                MatrixFilter::Unassigned => r.is_unassigned,
-            })
-            .filter(|r| {
-                matches_terms(
-                    &current_query,
-                    &[&r.row_id, &r.title, &r.source_chip, &r.summary_line],
-                )
-            })
-            .cloned()
-            .collect();
+        let has_any_rows = !all_display_rows.is_empty();
+        let filtered_rows: Vec<DisplayGridRow> = {
+            let query = self.active_query(cap);
+            all_display_rows
+                .into_iter()
+                .filter(|r| match filter {
+                    MatrixFilter::All => true,
+                    MatrixFilter::Unhealthy => r.is_unhealthy,
+                    MatrixFilter::Unassigned => r.is_unassigned,
+                })
+                .filter(|r| {
+                    matches_terms(
+                        query,
+                        &[&r.row_id, &r.title, &r.source_chip, &r.summary_line],
+                    )
+                })
+                .collect()
+        };
 
         let mut open_paste_prefill: Option<Option<String>> = None;
         let mut switch_to_directory = false;
@@ -393,7 +395,7 @@ impl MatrixWorkbenchState {
             && props.workspace_is_local
             && (!props.external_skills.is_empty() || props.external_skills_loading);
 
-        if all_display_rows.is_empty() {
+        if !has_any_rows {
             if show_external_skills {
                 scroll_column(ui).pt(4.0).gap(14.0).children(|ui| {
                     tonal_section(ui, p)
@@ -476,19 +478,11 @@ impl MatrixWorkbenchState {
             return;
         }
 
-        let filtered_underlying: Vec<MatrixRow> = filtered_rows
-            .iter()
-            .flat_map(|dr| dr.underlying_rows.iter().cloned())
-            .collect();
-        let all_col_ids: Vec<String> = props.agent_columns.iter().map(|c| c.id.clone()).collect();
-
         self.render_unified_table(
             ui,
             p,
             props,
             &filtered_rows,
-            &filtered_underlying,
-            &all_col_ids,
             filter,
             show_external_skills,
             effects,

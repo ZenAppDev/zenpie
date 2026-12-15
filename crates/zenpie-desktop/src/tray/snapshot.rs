@@ -686,6 +686,7 @@ pub(super) fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
             _ => "回答中".into(),
         },
         RequestPhase::Completed => "已完成".into(),
+        RequestPhase::Cancelled => "已取消".into(),
         RequestPhase::Failed => "失败".into(),
         _ => "处理中".into(),
     };
@@ -804,7 +805,9 @@ pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Ve
                 .iter()
                 .map(|tc| tc.count)
                 .fold(0u32, u32::saturating_add);
-            let is_error = t.status == 0 || t.status >= 400 || t.error_summary.is_some();
+            let is_cancelled = t.status == 499;
+            let is_error =
+                !is_cancelled && (t.status == 0 || t.status >= 400 || t.error_summary.is_some());
             TrayRequestItem {
                 request_id: t.request_id.clone(),
                 time_label: format_request_time_hms(t.started_at_ms),
@@ -849,9 +852,15 @@ pub(super) async fn pull_live_snapshot(
         crate::agent_labels::refresh_from_local_host_async(h).await;
     }
 
+    let agents_empty_for_idle = lightweight_idle && store.read(|s| s.agents.is_empty());
     let (traces_res, inflight_res, usage_status_res, usage_summary_res) = if lightweight_idle {
-        let traces = admin.requests(None, 200).await;
         let summary = admin.usage_summary("today").await;
+        let need_traces = agents_empty_for_idle || !matches!(&summary, Ok(s) if s.available);
+        let traces = if need_traces {
+            admin.requests(None, 200).await
+        } else {
+            Ok(Vec::new())
+        };
         (traces, Err(()), Err(()), summary)
     } else {
         let (tr, inf, st, sum) = tokio::join!(
@@ -897,7 +906,7 @@ pub(super) async fn pull_live_snapshot(
     };
 
     if lightweight_idle {
-        let idle_agents = if store.snapshot().agents.is_empty() && !traffic_agents.is_empty() {
+        let idle_agents = if agents_empty_for_idle && !traffic_agents.is_empty() {
             Some(build_agent_items_with_traffic(
                 host,
                 dirs,

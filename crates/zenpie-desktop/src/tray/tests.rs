@@ -1051,7 +1051,7 @@ fn build_recent_requests_filters_forwarded_hops_and_maps_tool_calls() {
     assert_eq!(items[0].latency_label, "1.4 s");
     assert_eq!(items[0].tool_call_count, 3);
     assert!(!items[0].is_error);
-    assert_eq!(items[0].tokens_label.as_deref(), Some("1.50K Token"));
+    assert_eq!(items[0].tokens_label.as_deref(), Some("1.5K Token"));
 
     assert_eq!(items[1].request_id, "r2");
     assert_eq!(items[1].agent_label, "Claude");

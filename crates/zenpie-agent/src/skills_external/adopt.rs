@@ -68,7 +68,7 @@ fn collect_external_skill_dir(
             continue;
         }
         let rel = if prefix.is_empty() {
-            raw_name.clone()
+            raw_name
         } else {
             format!("{prefix}/{raw_name}")
         };

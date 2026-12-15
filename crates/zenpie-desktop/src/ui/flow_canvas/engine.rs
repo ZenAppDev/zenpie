@@ -66,6 +66,11 @@ pub(crate) struct FlowFlight {
 
 impl FlowFlight {
     #[inline]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.phase == RequestPhase::Cancelled
+    }
+
+    #[inline]
     pub(crate) fn is_active(&self) -> bool {
         self.completed_at.is_none() && !self.phase.is_terminal()
     }
@@ -162,6 +167,9 @@ impl FlowFlight {
 
     /// Concise everyday Chinese status badge for this live flight.
     pub(crate) fn phase_badge(&self, now_secs: f64) -> String {
+        if self.is_cancelled() {
+            return "已取消".into();
+        }
         if self.is_error {
             return "请求失败".into();
         }
@@ -192,6 +200,7 @@ impl FlowFlight {
                 None => "回答中".into(),
             },
             RequestPhase::Completed => "已完成".into(),
+            RequestPhase::Cancelled => "已取消".into(),
             RequestPhase::Failed => "请求失败".into(),
             _ => "处理中".into(),
         }
@@ -341,7 +350,9 @@ impl FlowEngine {
                     .iter()
                     .rev()
                     .find(|t| t.req.request_id == existing.request_id);
-                let failed = term.is_some_and(|t| t.is_error);
+                let cancelled = term.is_some_and(|t| t.req.phase == RequestPhase::Cancelled);
+                let failed = !cancelled
+                    && term.is_some_and(|t| t.is_error || t.req.phase == RequestPhase::Failed);
                 if let Some(t) = term {
                     let pkey = inflight_provider_key(&t.req);
                     if existing.provider_key == "upstream" && !pkey.is_empty() && pkey != "upstream"
@@ -356,7 +367,9 @@ impl FlowEngine {
                     }
                 }
                 existing.is_error = failed;
-                existing.phase = if failed {
+                existing.phase = if cancelled {
+                    RequestPhase::Cancelled
+                } else if failed {
                     RequestPhase::Failed
                 } else {
                     RequestPhase::Completed
@@ -488,33 +501,39 @@ impl FlowEngine {
             let provider_key = inflight_provider_key(req);
             let model_label = clean_flight_target_label(req);
             let active_tool = clean_flight_active_tool(req);
+            let cancelled = req.phase == RequestPhase::Cancelled;
+            let is_error = !cancelled && (term.is_error || req.phase == RequestPhase::Failed);
             self.flights.push(FlowFlight {
                 request_id: req.request_id.clone(),
                 agent_key,
                 provider_key,
                 model_label,
-                phase: if term.is_error {
+                phase: if cancelled {
+                    RequestPhase::Cancelled
+                } else if is_error {
                     RequestPhase::Failed
                 } else {
                     RequestPhase::Completed
                 },
                 active_tool,
                 output_tokens_est: req.output_tokens_est,
-                is_error: term.is_error,
+                is_error,
                 spawned_at: now_secs,
                 phase_since_secs: now_secs,
                 completed_at: Some(now_secs),
             });
-            self.ripples.push(HubRipple {
-                spawned_at: now_secs,
-                kind: if term.is_error {
-                    RippleKind::Error
-                } else if req.kind == "mcp" {
-                    RippleKind::Outbound
-                } else {
-                    RippleKind::Return
-                },
-            });
+            if !cancelled {
+                self.ripples.push(HubRipple {
+                    spawned_at: now_secs,
+                    kind: if is_error {
+                        RippleKind::Error
+                    } else if req.kind == "mcp" {
+                        RippleKind::Outbound
+                    } else {
+                        RippleKind::Return
+                    },
+                });
+            }
         }
 
         if self.flights.len() > MAX_CONCURRENT_FLIGHTS {
@@ -600,7 +619,7 @@ pub(crate) fn agent_state_from_flights(
                 RequestPhase::Thinking => {
                     st.thinking_intensity = st.thinking_intensity.max(f.thinking_breath(now_secs));
                 }
-                RequestPhase::ToolCalling => {
+                RequestPhase::ToolCalling | RequestPhase::Cancelled => {
                     st.tool_intensity = st.tool_intensity.max(op);
                 }
                 _ => {
@@ -635,7 +654,7 @@ pub(crate) fn provider_state_from_flights(
                 RequestPhase::Thinking => {
                     st.thinking_intensity = st.thinking_intensity.max(f.thinking_breath(now_secs));
                 }
-                RequestPhase::ToolCalling => {
+                RequestPhase::ToolCalling | RequestPhase::Cancelled => {
                     st.tool_intensity = st.tool_intensity.max(op);
                 }
                 RequestPhase::Answering | RequestPhase::Completed => {
@@ -688,7 +707,7 @@ pub(crate) fn hub_charge_from_flights(flights: &[FlowFlight], now_secs: f64) -> 
     let mut outbound: f32 = 0.0;
     let mut returning: f32 = 0.0;
     for f in flights {
-        if f.is_error || !f.is_alive(now_secs) {
+        if f.is_error || f.is_cancelled() || !f.is_alive(now_secs) {
             continue;
         }
         let op = f.opacity(now_secs);

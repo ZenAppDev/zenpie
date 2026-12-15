@@ -222,7 +222,8 @@ pub fn parse_repo_slug(raw: &str) -> Option<(String, String)> {
 /// 将命名空间与仓库名组合为规范短标识 `owner/repo`。
 pub fn format_repo_slug(owner: &str, repo: &str) -> Option<String> {
     let o = owner.trim();
-    let r = repo.trim().strip_suffix(".git").unwrap_or(repo.trim());
+    let r_trimmed = repo.trim();
+    let r = r_trimmed.strip_suffix(".git").unwrap_or(r_trimmed);
     if o.is_empty() && r.is_empty() {
         return None;
     }

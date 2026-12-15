@@ -205,29 +205,39 @@ impl LiveUsageState {
             return;
         }
         let now_ms = zenpie_x::now_unix_ms();
-        let mut pruned: Vec<(InFlightRequest, bool)> = Vec::new();
-        self.inflight.retain(|f| {
+        let prev = std::mem::take(&mut self.inflight);
+        let mut kept = Vec::with_capacity(prev.len());
+        let mut pruned: Vec<(InFlightRequest, RequestPhase, bool)> = Vec::new();
+        for f in prev {
             if let Some(tr) = traces.iter().find(|t| t.request_id == f.request_id) {
-                let is_err = tr.status == 0 || tr.status >= 400 || tr.error_summary.is_some();
-                pruned.push((f.clone(), is_err));
-                false
+                let is_cancelled = tr.status == 499;
+                let is_err = !is_cancelled
+                    && (tr.status == 0 || tr.status >= 400 || tr.error_summary.is_some());
+                let phase = if is_cancelled {
+                    RequestPhase::Cancelled
+                } else if is_err {
+                    RequestPhase::Failed
+                } else {
+                    RequestPhase::Completed
+                };
+                pruned.push((f, phase, is_err));
             } else {
-                true
+                kept.push(f);
             }
-        });
-        for (mut req, is_err) in pruned {
-            req.phase = if is_err {
-                RequestPhase::Failed
-            } else {
-                RequestPhase::Completed
-            };
+        }
+        self.inflight = kept;
+        for (mut req, phase, is_err) in pruned {
+            req.phase = phase;
             self.push_terminal(req, is_err, now_ms);
         }
     }
 
     /// 替换完整在途快照（冷启动水合或 SSE 重连）。
+    ///
+    /// 若先前活跃的请求已从网关权威快照中消失（例如客户端按 Esc 取消或丢帧错过终态事件），
+    /// 将其记入 `recent_terminal` 以阻止迟到/乱序的 SSE 帧将其复活为僵尸「连接中」条目。
     pub(in crate::ui) fn set_inflight_snapshot(&mut self, items: Vec<InFlightRequest>) {
-        let prev = std::mem::take(&mut self.inflight);
+        let mut prev = std::mem::take(&mut self.inflight);
         let mut next: Vec<InFlightRequest> = Vec::with_capacity(items.len());
         for item in items {
             if item.request_id.trim().is_empty()
@@ -237,11 +247,8 @@ impl LiveUsageState {
             {
                 continue;
             }
-            if let Some(mut existing) = prev
-                .iter()
-                .find(|p| p.request_id == item.request_id)
-                .cloned()
-            {
+            if let Some(pos) = prev.iter().position(|p| p.request_id == item.request_id) {
+                let mut existing = prev.swap_remove(pos);
                 merge_inflight_fields(&mut existing, item);
                 next.push(existing);
             } else {
@@ -249,6 +256,17 @@ impl LiveUsageState {
             }
         }
         self.inflight = next;
+        if !prev.is_empty() {
+            let now_ms = zenpie_x::now_unix_ms();
+            for mut vanished in prev {
+                if !vanished.request_id.trim().is_empty()
+                    && !self.was_recently_terminal(&vanished.request_id)
+                {
+                    vanished.phase = RequestPhase::Completed;
+                    self.push_terminal(vanished, false, now_ms);
+                }
+            }
+        }
     }
 
     /// 合并单条 `request.phase` SSE 事件。

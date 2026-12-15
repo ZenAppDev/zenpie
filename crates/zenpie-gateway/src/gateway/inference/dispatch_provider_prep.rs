@@ -169,6 +169,33 @@ pub(super) async fn prepare_provider_candidate(
     prepare_provider_candidate_with_guard(state, candidate, None).await
 }
 
+fn build_model_capabilities_json(m: &zenpie_api::ProviderModelItem) -> Value {
+    let mut obj = serde_json::Map::new();
+    if let Some(lim) = &m.limit
+        && let Ok(v) = serde_json::to_value(lim)
+    {
+        obj.insert("limit".into(), v);
+    }
+    if !m.reasoning_efforts.is_empty() {
+        obj.insert("reasoning_efforts".into(), json!(m.reasoning_efforts));
+    }
+    if let Some(def) = &m.default_reasoning_effort {
+        obj.insert("default_reasoning_effort".into(), json!(def));
+    }
+    if !m.protocols.is_empty() {
+        obj.insert("protocols".into(), json!(m.protocols));
+    }
+    if let Some(caps) = &m.capabilities {
+        obj.insert("capabilities".into(), caps.clone());
+    }
+    if let Some(ws) = &m.web_search
+        && let Ok(v) = serde_json::to_value(ws)
+    {
+        obj.insert("web_search".into(), v);
+    }
+    Value::Object(obj)
+}
+
 pub(super) async fn prepare_provider_candidate_with_guard(
     state: &mut DispatchState<'_>,
     candidate: &RouteCandidate,
@@ -349,32 +376,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             .provider_models
             .find_model(&eff_plugin, &candidate.provider, eff_model)
             .map(|(_, item)| item);
-        let model_capabilities = model_meta.as_ref().map(|m| {
-            let mut obj = serde_json::Map::new();
-            if let Some(lim) = &m.limit
-                && let Ok(v) = serde_json::to_value(lim)
-            {
-                obj.insert("limit".into(), v);
-            }
-            if !m.reasoning_efforts.is_empty() {
-                obj.insert("reasoning_efforts".into(), json!(m.reasoning_efforts));
-            }
-            if let Some(def) = &m.default_reasoning_effort {
-                obj.insert("default_reasoning_effort".into(), json!(def));
-            }
-            if !m.protocols.is_empty() {
-                obj.insert("protocols".into(), json!(m.protocols));
-            }
-            if let Some(caps) = &m.capabilities {
-                obj.insert("capabilities".into(), caps.clone());
-            }
-            if let Some(ws) = &m.web_search
-                && let Ok(v) = serde_json::to_value(ws)
-            {
-                obj.insert("web_search".into(), v);
-            }
-            Value::Object(obj)
-        });
         let model_pricing = model_meta.as_ref().and_then(|m| {
             m.capabilities
                 .as_ref()
@@ -383,7 +384,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         });
         let model_efforts = model_meta
             .as_ref()
-            .map(|m| m.reasoning_efforts.clone())
+            .map(|m| m.reasoning_efforts.as_slice())
             .unwrap_or_default();
         let model_default_effort = model_meta
             .as_ref()
@@ -430,7 +431,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             policy_effort,
             model_meta.is_some(),
             disables_reasoning,
-            &model_efforts,
+            model_efforts,
             model_default_effort.as_deref(),
             cached_clamp.as_deref(),
         );
@@ -439,7 +440,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             eff_ctx_cap,
             media_only,
             model_ws,
-            model_capabilities,
+            model_meta,
             model_pricing,
             disables_reasoning,
             model_default_effort,
@@ -502,8 +503,8 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         if let Some(ctx_cap) = effective_context_cap {
             req_ctx["effective_context_cap"] = json!(ctx_cap);
         }
-        if let Some(ref mc) = model_capabilities {
-            req_ctx["model_capabilities"] = mc.clone();
+        if let Some(ref m) = model_capabilities {
+            req_ctx["model_capabilities"] = build_model_capabilities_json(m);
         }
         match ws_action.as_ref() {
             Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
@@ -774,8 +775,8 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             if let Some(ctx_cap) = effective_context_cap {
                 prep_ctx["effective_context_cap"] = json!(ctx_cap);
             }
-            if let Some(ref mc) = model_capabilities {
-                prep_ctx["model_capabilities"] = mc.clone();
+            if let Some(ref m) = model_capabilities {
+                prep_ctx["model_capabilities"] = build_model_capabilities_json(m);
             }
             match ws_action.as_ref() {
                 Some(web_search::ResolvedWebSearchAction::Strip) => {

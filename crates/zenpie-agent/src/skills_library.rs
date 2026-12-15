@@ -563,7 +563,7 @@ impl LocalSettings {
         zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
 
         if let Ok(rel_path) = removed.rel_path() {
-            let mut target = root.clone();
+            let mut target = root;
             for part in rel_path.split('/') {
                 target.push(part);
             }

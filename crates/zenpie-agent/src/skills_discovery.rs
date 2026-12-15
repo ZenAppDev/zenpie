@@ -130,15 +130,17 @@ fn hidden(c: char) -> bool {
 
 /// 将不可见控制字符以码点显示，便于审阅第三方指令。
 pub fn review_text(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if hidden(c) && !matches!(c, '\n' | '\r' | '\t') {
-                format!("⟦U+{:04X}⟧", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if hidden(c) && !matches!(c, '\n' | '\r' | '\t') {
+            let _ = write!(out, "⟦U+{:04X}⟧", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn portable_path(path: &str) -> bool {
