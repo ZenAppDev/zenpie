@@ -27,6 +27,14 @@ use crate::ui::components::{
     state_layer_hover, status_pill, tonal_section, weight,
 };
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_ITEM_ROW_BOUNDS: std::cell::RefCell<std::collections::BTreeMap<(String, String), Rect>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static TEST_RENDERED_PREVIEW: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// 面积图画布高度（逻辑像素）。
 const TREEMAP_HEIGHT_PX: f32 = 196.0;
 /// 20×10 全宽华夫格画布高度（逻辑像素，每格约 21×21px）。
@@ -231,20 +239,12 @@ fn render_expanded_preview(
                 label(ui, type_scale::CAPTION, p.text_secondary, msg);
             }
             ContextPreviewState::Loaded(sections) => {
-                let matched: Vec<&ContextPreviewSectionDto> = sections
+                let mut matched_any = false;
+                for sec in sections
                     .iter()
                     .filter(|s| s.kind == kind && s.item_name == item_name)
-                    .collect();
-                if matched.is_empty() {
-                    label(
-                        ui,
-                        type_scale::CAPTION,
-                        p.text_tertiary,
-                        "该条目暂无内存预览片段（可能超出截断预算或已随易失缓存滚动清理）。",
-                    );
-                    return;
-                }
-                for sec in matched {
+                {
+                    matched_any = true;
                     for pc in &sec.pieces {
                         ui.row()
                             .w_fill()
@@ -273,11 +273,25 @@ fn render_expanded_preview(
                                 format!("[加密思考块 · {} 字节]", pc.size),
                             );
                         } else {
+                            #[cfg(test)]
+                            TEST_RENDERED_PREVIEW
+                                .with(|slot| slot.borrow_mut().push(pc.text.clone()));
                             mono_text(ui, p.text_primary, &pc.text)
                                 .w_fill()
                                 .selectable();
                         }
                     }
+                }
+                if !matched_any {
+                    #[cfg(test)]
+                    TEST_RENDERED_PREVIEW
+                        .with(|slot| slot.borrow_mut().push("<empty_preview>".into()));
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_tertiary,
+                        "该条目暂无内存预览片段（可能超出截断预算或已随易失缓存滚动清理）。",
+                    );
                 }
             }
         });
@@ -691,6 +705,11 @@ pub(crate) fn render_context_card(
                             });
                         });
                     pointer_on_hover(ui, &row_resp);
+                    #[cfg(test)]
+                    TEST_ITEM_ROW_BOUNDS.with(|slot| {
+                        slot.borrow_mut()
+                            .insert((kind.to_string(), item.name.clone()), row_resp.rect());
+                    });
                     if row_resp.clicked() {
                         if is_expanded {
                             state.expanded_item = None;
@@ -698,11 +717,11 @@ pub(crate) fn render_context_card(
                             state.expanded_item = Some((kind.to_string(), item.name.clone()));
                             if matches!(state.preview, ContextPreviewState::Idle) {
                                 state.preview = ContextPreviewState::Loading;
-                                outcome.fetch_preview = Some((
-                                    input.request_id.to_string(),
-                                    Some(kind.to_string()),
-                                    Some(item.name.clone()),
-                                ));
+                                // Hydrate the full request preview cache once (`kind = None,
+                                // item_name = None`) so clicking any subsequent turn/item in the
+                                // same request resolves locally from `state.preview`.
+                                outcome.fetch_preview =
+                                    Some((input.request_id.to_string(), None, None));
                             }
                         }
                     }
@@ -762,4 +781,188 @@ pub(crate) fn render_context_card(
     }
 
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use cpui::{App, Context, Offscreen, Theme, Ui};
+    use zenpie_api::{PromptPieceDto, TracePreviewDto};
+
+    use super::*;
+    use crate::tokens::LIGHT;
+    use crate::ui::state::usage_state::LiveUsageState;
+
+    struct ContextCardHarness {
+        request_id: String,
+        breakdown: ContextBreakdownDto,
+        usage: LiveUsageState,
+        captured_fetches: Vec<(String, Option<String>, Option<String>)>,
+    }
+
+    impl App for ContextCardHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let input = ContextCardInput {
+                request_id: &self.request_id,
+                breakdown: &self.breakdown,
+                context_window: Some(128_000),
+                input_tokens: Some(4_000),
+                cache_read_tokens: Some(1_000),
+                cache_write_tokens: Some(0),
+            };
+            ui.column().fill().p(16.0).children(|ui| {
+                let outcome = render_context_card(ui, &LIGHT, &input, &mut self.usage.context_card);
+                if let Some(req) = outcome.fetch_preview {
+                    self.captured_fetches.push(req);
+                }
+            });
+        }
+    }
+
+    fn click_item_row(
+        ctx: &mut Context,
+        target: &mut Offscreen,
+        app: &mut ContextCardHarness,
+        kind: &str,
+        item_name: &str,
+    ) {
+        let rect = TEST_ITEM_ROW_BOUNDS.with(|slot| {
+            slot.borrow()
+                .get(&(kind.to_string(), item_name.to_string()))
+                .copied()
+                .unwrap_or_else(|| panic!("missing row bounds for ({kind:?}, {item_name:?})"))
+        });
+        assert!(
+            rect.w > 10.0 && rect.h > 10.0,
+            "degenerate row bounds {rect:?} for ({kind:?}, {item_name:?})"
+        );
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        ctx.input.pointer = Some((cx, cy));
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(target, app);
+        ctx.input.pressed = false;
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(target, app);
+        ctx.input.released = false;
+        ctx.frame(target, app);
+    }
+
+    #[core::prelude::v1::test]
+    fn clicking_first_then_second_item_hydrates_full_request_preview_cache() {
+        TEST_ITEM_ROW_BOUNDS.with(|s| s.borrow_mut().clear());
+        TEST_RENDERED_PREVIEW.with(|s| s.borrow_mut().clear());
+
+        let mut app = ContextCardHarness {
+            request_id: "req_multi_turn".into(),
+            breakdown: ContextBreakdownDto {
+                tokens: 4_000,
+                counted: true,
+                held: false,
+                turns: 2,
+                parts: vec![ContextPartDto {
+                    kind: "chat".into(),
+                    tokens: 4_000,
+                    items: vec![
+                        ContextItemDto {
+                            name: "第 1 轮".into(),
+                            tag: "turn".into(),
+                            n: 1,
+                            tokens: 1_800,
+                        },
+                        ContextItemDto {
+                            name: "第 2 轮".into(),
+                            tag: "turn".into(),
+                            n: 1,
+                            tokens: 2_200,
+                        },
+                    ],
+                }],
+            },
+            usage: LiveUsageState::default(),
+            captured_fetches: Vec::new(),
+        };
+
+        let mut target = Offscreen::new(560.0, 900.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::light());
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+
+        // 1. Clicking item 1 must request the FULL request preview (`None, None`), never filtered
+        //    to only item 1.
+        click_item_row(&mut ctx, &mut target, &mut app, "chat", "第 1 轮");
+        assert_eq!(
+            app.captured_fetches,
+            vec![("req_multi_turn".into(), None, None)]
+        );
+        assert_eq!(
+            app.usage.context_card.expanded_item,
+            Some(("chat".into(), "第 1 轮".into()))
+        );
+        assert_eq!(app.usage.context_card.preview, ContextPreviewState::Loading);
+
+        // 2. Simulate full request preview arriving with sections for BOTH turns.
+        app.usage.apply_trace_preview(
+            "req_multi_turn",
+            Ok(TracePreviewDto {
+                available: true,
+                reason: None,
+                sections: vec![
+                    ContextPreviewSectionDto {
+                        kind: "chat".into(),
+                        item_name: "第 1 轮".into(),
+                        pieces: vec![PromptPieceDto {
+                            role: "user".into(),
+                            name: String::new(),
+                            text: "first turn prompt snippet".into(),
+                            size: 25,
+                        }],
+                        ..ContextPreviewSectionDto::default()
+                    },
+                    ContextPreviewSectionDto {
+                        kind: "chat".into(),
+                        item_name: "第 2 轮".into(),
+                        pieces: vec![PromptPieceDto {
+                            role: "user".into(),
+                            name: String::new(),
+                            text: "second turn prompt snippet".into(),
+                            size: 26,
+                        }],
+                        ..ContextPreviewSectionDto::default()
+                    },
+                ],
+                ..TracePreviewDto::default()
+            }),
+        );
+        TEST_RENDERED_PREVIEW.with(|s| s.borrow_mut().clear());
+        ctx.frame(&mut target, &mut app);
+        let texts_turn1 = TEST_RENDERED_PREVIEW.with(|s| s.borrow().clone());
+        assert_eq!(
+            texts_turn1,
+            vec!["first turn prompt snippet".to_string()],
+            "turn 1 must render its preview snippet without empty placeholder"
+        );
+
+        // 3. Clicking item 2 in the same request resolves locally from the full cache with zero
+        //    refetch and displays item 2's snippet cleanly (never empty placeholder).
+        click_item_row(&mut ctx, &mut target, &mut app, "chat", "第 2 轮");
+        assert_eq!(
+            app.captured_fetches.len(),
+            1,
+            "second item click must reuse cached request preview without refetching"
+        );
+        assert_eq!(
+            app.usage.context_card.expanded_item,
+            Some(("chat".into(), "第 2 轮".into()))
+        );
+        TEST_RENDERED_PREVIEW.with(|s| s.borrow_mut().clear());
+        ctx.frame(&mut target, &mut app);
+        let texts_turn2 = TEST_RENDERED_PREVIEW.with(|s| s.borrow().clone());
+        assert_eq!(
+            texts_turn2,
+            vec!["second turn prompt snippet".to_string()],
+            "turn 2 must render its preview snippet from the cached request preview"
+        );
+    }
 }
