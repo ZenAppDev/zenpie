@@ -355,17 +355,17 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         .as_deref(),
         Some("medium")
     );
-    // Nearest-effort clamping: unsupported explicit choices clamp to closest level (tie -> lower)
+    // Nearest-effort clamping: unsupported explicit choices clamp to closest level (tie -> higher)
     // instead of jumping to highest_supported_effort; off <-> none are treated as equivalent.
     let glm = to_vec(&["low", "high", "max"]);
     let with_none = to_vec(&["none", "high"]);
     assert_eq!(
         reconcile_effort_for_model(Some("medium"), &glm).as_deref(),
-        Some("low")
+        Some("high")
     );
     assert_eq!(
         reconcile_effort_for_model(Some("xhigh"), &glm).as_deref(),
-        Some("high")
+        Some("max")
     );
     assert_eq!(
         reconcile_effort_for_model(Some("off"), &with_none).as_deref(),
@@ -388,7 +388,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
     unsupported_gw
         .per_agent_reasoning_effort
         .insert("opencode".into(), "minimal".into());
-    // `xhigh` on Claude 4.6 (`low, medium, high, max`) clamps to nearest lower tier `high`.
+    // `xhigh` on Claude 4.6 (`low, medium, high, max`) is equidistant from `high` and `max`: tie goes up.
     assert_eq!(
         resolve_sync_reasoning_effort(
             &reasoning_details,
@@ -397,7 +397,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
             "opencode"
         )
         .as_deref(),
-        Some("high")
+        Some("max")
     );
     // When policy is unset and gateway requests `minimal` on Claude 4.6, clamps to `low`.
     assert_eq!(
