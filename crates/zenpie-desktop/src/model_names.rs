@@ -33,9 +33,14 @@ fn same_spelling(name: &str, canonical: &str) -> bool {
             })
 }
 
+// 写成 ID 样式（全小写、无空白）的名称不算名称，如 Kimi 的 `k3`、聚合器的 `vendor/model`，与 magpie 的 `idLike` 一致。
+fn id_like(name: &str) -> bool {
+    !name.bytes().any(|b| b.is_ascii_uppercase()) && !name.contains(char::is_whitespace)
+}
+
 fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, str> {
     let name = name.trim();
-    let placeholder = name.is_empty() || name.eq_ignore_ascii_case(id);
+    let placeholder = name.is_empty() || name.eq_ignore_ascii_case(id) || id_like(name);
     if let Some(canonical) = catalog
         && (placeholder || same_spelling(name, canonical))
     {
@@ -44,7 +49,7 @@ fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, st
     if !placeholder {
         return Cow::Borrowed(name);
     }
-    // 仅大小写不同的上游名称（如 `GLM-5.4`）在无法推断时仍优于原始 ID。
+    // 无法推断时，上游名称（如 `GLM-5.4`）仍优于原始 ID。
     let fallback = if name.is_empty() { id } else { name };
     guess_title(id).map_or(Cow::Borrowed(fallback), Cow::Owned)
 }
@@ -222,5 +227,16 @@ mod tests {
             title("claude-opus-5.5", "CLAUDE-OPUS-5.5", None),
             "Claude Opus 5.5"
         );
+        assert_eq!(title("k3", "k3", Some("Kimi K3")), "Kimi K3");
+        assert_eq!(title("k3", "K3", Some("Kimi K3")), "Kimi K3");
+        assert_eq!(
+            title("k3.1-pro", "k3.1-pro-alias", Some("Kimi K3.1 Pro")),
+            "Kimi K3.1 Pro"
+        );
+        assert_eq!(
+            title("claude-sonnet-5", "anthropic/claude-sonnet-5", None),
+            "Claude Sonnet 5"
+        );
+        assert_eq!(title("custom-route", "My Route", Some("Other")), "My Route");
     }
 }
