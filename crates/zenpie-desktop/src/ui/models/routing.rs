@@ -280,7 +280,7 @@ impl ShellView {
                                 {
                                     live.ensure_plugin_ui_loaded(plugin_id);
                                 }
-                                if let Some(live) = self.live.as_ref() {
+                                let copied_route = self.live.as_ref().and_then(|live| {
                                     let caps = effective_provider_capabilities(live);
                                     let router_cfg = effective_router_config(
                                         &live.router_config,
@@ -291,7 +291,10 @@ impl ShellView {
                                     let tx = live.tx.clone();
                                     self.models_ui
                                         .route_editor
-                                        .render(ui, &p, &tx, &snap, false);
+                                        .render(ui, &p, &tx, &snap, false)
+                                });
+                                if let Some(copied) = copied_route {
+                                    self.push_toast(format!("已复制「{copied}」"), false);
                                 }
                             }
                         }

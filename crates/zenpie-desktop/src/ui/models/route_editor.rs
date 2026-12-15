@@ -6,6 +6,7 @@
 //!   (`route_aliases.rs`).
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -87,6 +88,7 @@ pub(super) struct RouteEditorState {
     pub(super) selected_item: Option<String>,
     pub(super) rail_search_query: String,
     pub(super) show_auto_routes: bool,
+    pub(super) copied_route: Option<(String, Instant)>,
     // Inline route composer (`route_composer.rs`) driven by `router-core`'s `edit_route` ActionSpec
     pub(super) composer_open: bool,
     pub(super) composer_editing_original: Option<String>,
@@ -469,7 +471,7 @@ impl RouteEditorState {
         tx: &UnboundedSender<Command>,
         snap: &RouteEditorSnapshot,
         read_only: bool,
-    ) {
+    ) -> Option<String> {
         if read_only {
             self.composer_open = false;
             self.editing_alias_original = None;
@@ -500,6 +502,7 @@ impl RouteEditorState {
         let mut delete_route: Option<String> = None;
         let mut open_new = false;
         let mut next_selection: Option<String> = None;
+        let mut copied_route: Option<String> = None;
 
         ui.row()
             .fill()
@@ -527,6 +530,9 @@ impl RouteEditorState {
                 }
                 if rail_out.clear_default {
                     set_default = Some(None);
+                }
+                if rail_out.copied_route.is_some() {
+                    copied_route = rail_out.copied_route;
                 }
 
                 // Right detail / composer canvas
@@ -828,5 +834,6 @@ impl RouteEditorState {
                 self.dispatch_save(tx, snap, next);
             }
         }
+        copied_route
     }
 }
