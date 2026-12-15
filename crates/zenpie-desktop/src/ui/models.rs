@@ -2,9 +2,10 @@
 //! - `模型供应商` (`PageId::Providers`): 2-Pane Master-Detail (`260px` Left Rail + Right 3-Tab
 //!   Workspace `密钥与接入 | 可用模型 (enabled/total) | 连接设置与诊断`, plus OAuth Login &
 //!   Custom Endpoint dialogs);
-//! - `路由与转发` (`PageId::Routing`): Top Segmented Tabs (`自动备用路线 | 思考强度 |
-//!   接口协议兼容 (4×4) | 请求处理顺序`) with inline route composer, `200px`-aligned alias table,
-//!   context/thinking policy, and inline `4×4` format compatibility matrix.
+//! - `路由与转发` (`PageId::Routing`): Compact unified header with Top Segmented Tabs
+//!   (`路由线路 | 协议兼容 | 请求处理顺序`), Master-Detail 2-pane workspaces for
+//!   `路由线路` (260px rail + detail/composer canvas + route-scoped aliases) and `协议兼容`
+//!   (248px protocol rail + 1×N target mapping + code snippets + full 4×4 matrix drawer).
 
 mod capabilities;
 mod catalog;
@@ -15,7 +16,6 @@ pub(in crate::ui) mod login_sheet;
 mod models_tab;
 mod plugin_fields;
 mod plugin_tab;
-mod policy_tab;
 mod pool_card;
 pub(in crate::ui) mod quota_card;
 mod rail;
@@ -23,6 +23,7 @@ mod route_aliases;
 pub(super) mod route_catalog;
 mod route_composer;
 mod route_editor;
+mod route_rail;
 mod route_schema;
 #[cfg(test)]
 mod route_tests;
@@ -54,12 +55,12 @@ use self::keys_tab::{KeysTabAction, ProviderKeysTabState, build_keys_tab_snapsho
 use self::login_sheet::{LoginTargetSpec, ProviderLoginOverlayState};
 use self::models_tab::{ModelsTabAction, ProviderModelsTabState, build_models_tab_snapshot};
 use self::plugin_tab::{PluginTabAction, ProviderPluginTabState, build_plugin_tab_snapshot};
-use self::policy_tab::ModelPolicyPanelState;
 use self::rail::{ProviderRailParams, RailAction, render_provider_left_rail};
 use self::route_editor::RouteEditorState;
 use super::ShellView;
 use super::components::{c, empty_state_card, hairline_h, scroll_column};
 use super::key_sheet::KeySheetHost;
+use super::protocol::ProtocolWorkspaceState;
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::session::Command;
@@ -70,7 +71,6 @@ use crate::shell::{PageId, PluginCategory, PluginSection};
 pub(in crate::ui) enum RoutingSection {
     #[default]
     Routes,
-    ModelPolicy,
     Protocol,
     Pipeline,
 }
@@ -104,8 +104,8 @@ pub(super) struct ModelsWindowState {
     plugin_tab: ProviderPluginTabState,
     login_overlay: ProviderLoginOverlayState,
     custom_std_overlay: ProviderStdOverlayState,
-    policy_panel: ModelPolicyPanelState,
     route_editor: RouteEditorState,
+    pub(in crate::ui) protocol_ui: ProtocolWorkspaceState,
     pub(in crate::ui) key_sheets: KeySheetHost,
 }
 

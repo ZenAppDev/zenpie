@@ -2,6 +2,7 @@
 //! runtime summaries driven by `Slot::Protocol` (`protocol-catalog` / `protocol-snippets`).
 
 mod copy;
+mod detail_view;
 mod matrix_view;
 mod snippets;
 
@@ -18,6 +19,7 @@ pub(in crate::ui) use copy::{
     normalize_status_summary,
 };
 
+pub(in crate::ui) use matrix_view::ProtocolWorkspaceState;
 #[cfg(test)]
 pub(in crate::ui) use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W};
 #[cfg(test)]
