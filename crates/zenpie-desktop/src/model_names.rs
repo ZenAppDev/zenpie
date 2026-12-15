@@ -33,9 +33,18 @@ fn same_spelling(name: &str, canonical: &str) -> bool {
             })
 }
 
+// 写成 ID 样式（全小写、无空白）的名称不算名称，如 Kimi 的 `k3`、聚合器的 `vendor/model`，与 magpie 的 `idLike` 一致。
+fn id_like(name: &str) -> bool {
+    !name.bytes().any(|b| b.is_ascii_uppercase()) && !name.contains(char::is_whitespace)
+}
+
 fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, str> {
-    let name = name.trim();
-    let placeholder = name.is_empty() || name.eq_ignore_ascii_case(id);
+    // 聚合器带“厂商: ”前缀的名称（`OpenAI: GPT-6.3 Astra`）不算名称，与 magpie 一致：
+    // 用目录名，其次按 ID 推断，都没有时显示 ID。
+    let name = Some(name.trim())
+        .filter(|name| !name.contains(": "))
+        .unwrap_or_default();
+    let placeholder = name.is_empty() || name.eq_ignore_ascii_case(id) || id_like(name);
     if let Some(canonical) = catalog
         && (placeholder || same_spelling(name, canonical))
     {
@@ -44,7 +53,9 @@ fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, st
     if !placeholder {
         return Cow::Borrowed(name);
     }
-    guess_title(id).map_or(Cow::Borrowed(id), Cow::Owned)
+    // 无法推断时，上游名称（如 `GLM-5.4`）仍优于原始 ID。
+    let fallback = if name.is_empty() { id } else { name };
+    guess_title(id).map_or(Cow::Borrowed(fallback), Cow::Owned)
 }
 
 fn catalog_name(item: &ProviderModelItem) -> Option<&str> {
@@ -115,16 +126,19 @@ fn version_part(s: &str) -> bool {
     (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn capitalized(word: &str) -> Option<String> {
+    let (first, rest) = word.split_at_checked(1)?;
+    word.bytes()
+        .all(|b| b.is_ascii_lowercase())
+        .then(|| first.to_ascii_uppercase() + rest)
+}
+
+// 与 magpie 的 `guessName` 一致：只认按固定规则命名的两家，家族名与变体词不设白名单（`claude-fable-5.2`、`gpt-6.2-astra`）。
 fn guess_title(id: &str) -> Option<String> {
+    let id = id.rsplit_once('/').map_or(id, |(_, bare)| bare);
     if let Some(rest) = id.strip_prefix("claude-") {
         let (family, version) = rest.split_once('-')?;
-        let family = match family {
-            "opus" => "Opus",
-            "sonnet" => "Sonnet",
-            "haiku" => "Haiku",
-            "mythos" => "Mythos",
-            _ => return None,
-        };
+        let family = capitalized(family)?;
         return match version.split_once(['.', '-']) {
             Some((major, minor)) if version_part(major) && version_part(minor) => {
                 Some(format!("Claude {family} {major}.{minor}"))
@@ -142,16 +156,16 @@ fn guess_title(id: &str) -> Option<String> {
     if !valid {
         return None;
     }
-    let suffix = match variant {
-        "" => "",
-        "-mini" => " mini",
-        "-nano" => " nano",
-        "-pro" => " Pro",
-        "-codex" => " Codex",
-        "-codex-spark" => " Codex Spark",
-        _ => return None,
-    };
-    Some(format!("GPT-{version}{suffix}"))
+    let mut title = format!("GPT-{version}");
+    for word in variant.split('-').skip(1) {
+        title.push(' ');
+        match word {
+            // OpenAI 的写法：GPT-5.4 mini、GPT-4.1 nano。
+            "mini" | "nano" => title.push_str(word),
+            _ => title.push_str(&capitalized(word)?),
+        }
+    }
+    Some(title)
 }
 
 #[cfg(test)]
@@ -200,6 +214,9 @@ mod tests {
             ("claude-sonnet-4", "Claude Sonnet 4"),
             ("gpt-5.4-mini", "GPT-5.4 mini"),
             ("gpt-5.3-codex-spark", "GPT-5.3 Codex Spark"),
+            ("gpt-5.2-pro", "GPT-5.2 Pro"),
+            ("claude-fable-5.2", "Claude Fable 5.2"),
+            ("gpt-6.2-astra", "GPT-6.2 Astra"),
         ] {
             assert_eq!(title(id, "", None), expected);
             assert_eq!(title(id, id, None), expected);
@@ -209,10 +226,48 @@ mod tests {
             "claude-opus-5.5-thinking",
             "claude-opus-5.",
             "custom-route",
+            "claude-3-5-sonnet",
             "gpt-5-",
-            "gpt-5-local",
+            "gpt-5-v2",
         ] {
             assert_eq!(title(id, "", None), id);
         }
+        assert_eq!(title("glm-5.4", "GLM-5.4", None), "GLM-5.4");
+        assert_eq!(title("gpt-5.4", "GPT-5.4", None), "GPT-5.4");
+        assert_eq!(
+            title("claude-opus-5.5", "CLAUDE-OPUS-5.5", None),
+            "Claude Opus 5.5"
+        );
+        assert_eq!(title("k3", "k3", Some("Kimi K3")), "Kimi K3");
+        assert_eq!(title("k3", "K3", Some("Kimi K3")), "Kimi K3");
+        assert_eq!(
+            title("k3.1-pro", "k3.1-pro-alias", Some("Kimi K3.1 Pro")),
+            "Kimi K3.1 Pro"
+        );
+        assert_eq!(
+            title("claude-sonnet-5", "anthropic/claude-sonnet-5", None),
+            "Claude Sonnet 5"
+        );
+        assert_eq!(title("custom-route", "My Route", Some("Other")), "My Route");
+        assert_eq!(
+            title(
+                "deepseek/deepseek-v4.1-flash",
+                "DeepSeek: DeepSeek V4.1 Flash 1214",
+                Some("DeepSeek V4.1 Flash")
+            ),
+            "DeepSeek V4.1 Flash"
+        );
+        assert_eq!(
+            title("cloudflare/clef-2", "Cloudflare: Clef-2", None),
+            "cloudflare/clef-2"
+        );
+        assert_eq!(
+            title("claude-opus-5.5", "Anthropic: Opus (Fast)", None),
+            "Claude Opus 5.5"
+        );
+        assert_eq!(
+            title("openai/gpt-9-nova", "OpenAI: GPT 9 Nova (Preview)", None),
+            "GPT-9 Nova"
+        );
     }
 }
