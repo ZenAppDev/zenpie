@@ -38,9 +38,21 @@ fn id_like(name: &str) -> bool {
     !name.bytes().any(|b| b.is_ascii_uppercase()) && !name.contains(char::is_whitespace)
 }
 
+// 聚合器加在名称前的“厂商: ”（`OpenAI: GPT-6.3 Astra`）不是名称的一部分，判定与 magpie 的 `unrouted` 一致。
+fn unrouted(name: &str) -> Option<&str> {
+    let (vendor, rest) = name.split_once(": ")?;
+    let rest = rest.trim();
+    let vendor_like = !vendor.is_empty() && vendor.len() <= 24 && vendor.matches(' ').count() <= 2;
+    (vendor_like && !rest.is_empty()).then_some(rest)
+}
+
 fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, str> {
     let name = name.trim();
-    let placeholder = name.is_empty() || name.eq_ignore_ascii_case(id) || id_like(name);
+    // 带厂商前缀的名称交给目录名；目录没有时用去掉前缀的部分。
+    let routed = unrouted(name);
+    let name = routed.unwrap_or(name);
+    let placeholder =
+        routed.is_some() || name.is_empty() || name.eq_ignore_ascii_case(id) || id_like(name);
     if let Some(canonical) = catalog
         && (placeholder || same_spelling(name, canonical))
     {
@@ -244,5 +256,25 @@ mod tests {
             "Claude Sonnet 5"
         );
         assert_eq!(title("custom-route", "My Route", Some("Other")), "My Route");
+        assert_eq!(
+            title(
+                "deepseek/deepseek-v4.1-flash",
+                "DeepSeek: DeepSeek V4.1 Flash 1214",
+                Some("DeepSeek V4.1 Flash")
+            ),
+            "DeepSeek V4.1 Flash"
+        );
+        assert_eq!(
+            title("cloudflare/clef-2", "Cloudflare: Clef-2", None),
+            "Clef-2"
+        );
+        assert_eq!(
+            title("claude-opus-5.5", "Anthropic: Opus (Fast)", None),
+            "Claude Opus 5.5"
+        );
+        assert_eq!(
+            title("route", "Our own team route: Sonnet", Some("Other")),
+            "Our own team route: Sonnet"
+        );
     }
 }
