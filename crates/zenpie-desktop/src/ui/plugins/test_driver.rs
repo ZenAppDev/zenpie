@@ -54,6 +54,7 @@ impl ShellView {
             workspace_servers: Vec::new(),
             remote_probe_testing: false,
             remote_probe_result: None,
+            probing_servers: BTreeSet::new(),
             remote_connect_busy: false,
             remote_connect_result: None,
             rows: Vec::new(),

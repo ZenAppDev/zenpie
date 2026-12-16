@@ -588,7 +588,7 @@ pub(in crate::ui) fn render_trace_drawer(
                                         type_scale::SUB,
                                         p.text_primary,
                                         format!(
-                                            "请求目标模型为 {}，但服务商实际返回了 {}。对方可能自动替换或切换了备用模型，请核实该渠道。",
+                                            "请求目标模型为 {}，但服务商实际返回了 {}。对方可能自动替换或切换了其他模型，请核实该渠道。",
                                             mm.expected, mm.served
                                         ),
                                     )

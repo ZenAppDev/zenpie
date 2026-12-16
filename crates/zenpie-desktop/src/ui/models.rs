@@ -347,11 +347,13 @@ impl ShellView {
             // Right detail workspace
             ui.column().fill().children(|ui| {
                 if let Some(peer) = &selected_peer {
+                    let is_probing = live.probing_servers.contains(&peer.id);
                     remote_peer_action = render_remote_peer_detail(
                         ui,
                         &p,
                         peer,
                         &detailed_models,
+                        is_probing,
                         &mut self.models_ui.remote_peer_detail,
                     );
                 } else if let Some(inactive) = &selected_inactive {
@@ -525,6 +527,9 @@ impl ShellView {
         if let Some(act) = remote_peer_action {
             match act {
                 RemotePeerDetailAction::Probe(peer_id) => {
+                    if let Some(live) = &mut self.live {
+                        live.probing_servers.insert(peer_id.clone());
+                    }
                     let _ = tx.send(Command::ProbePeer { id: peer_id });
                 }
                 RemotePeerDetailAction::CopyModelId(model_id) => {

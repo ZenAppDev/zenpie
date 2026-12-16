@@ -64,17 +64,6 @@ fn derive_global_policy_defaults(
     )
 }
 
-/// Concise human-readable label for a [`WebSearchMode`] (used in the rail footer summary).
-pub(super) fn web_search_short_label(mode: WebSearchMode) -> &'static str {
-    match mode {
-        WebSearchMode::Auto => "自动",
-        WebSearchMode::NativeOnly => "仅模型自带",
-        WebSearchMode::Emulate => "搜索工具",
-        WebSearchMode::Off => "关闭",
-        _ => "自动",
-    }
-}
-
 /// Summarize which detected active tools currently override the global context limit.
 pub(super) fn format_context_override_summary(
     live: &LiveMatrix,

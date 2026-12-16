@@ -13,7 +13,8 @@ use zenpie_x::ota::{ReleaseOffer, UpdateState};
 use super::models::synthesize_detailed_models;
 use super::plugin_sync::{batch_update_model_refresh_target, format_safe_plugin_update_notice};
 use super::remote::{
-    RemoteHealthEntry, build_workspace_summaries, resolve_reachable_inference_url,
+    RemoteHealthEntry, apply_desktop_node_update, build_workspace_summaries,
+    resolve_reachable_inference_url,
 };
 use super::views::{
     build_plugin_action_call, derive_remote_agent_ids, live_agent_rows, manual_ota_check_feedback,
@@ -162,6 +163,110 @@ fn build_workspace_summaries_merges_managed_and_inference_only_peers() {
     assert!(!list[1].manageable);
     assert_eq!(list[1].online, Some(true));
     assert_eq!(list[1].latency_ms, Some(45));
+}
+
+#[test]
+fn apply_desktop_node_update_preserves_admin_key_and_upgrades_peer_when_key_added() {
+    use super::UpdateRemoteServerRequest;
+    use crate::federation::DesktopNodeStore;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "zenpie-desktop-update-node-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("temp dir");
+    let store = DesktopNodeStore::in_data_dir(&tmp);
+    store
+        .upsert(DesktopNodeRecord {
+            id: "home-nas".into(),
+            name: "旧名称".into(),
+            zone: NetworkZone::Intranet,
+            env: None,
+            inference_url: "http://192.168.1.50:3625".into(),
+            admin_url: Some("http://192.168.1.50:3626".into()),
+            admin_key: Some("zpa_existing_secret".into()),
+        })
+        .expect("seed node");
+
+    // 1. Editing without a new admin_key preserves the existing admin_key while updating metadata.
+    let (touched, list, saved) = apply_desktop_node_update(
+        &store,
+        &UpdateRemoteServerRequest {
+            id: "home-nas".into(),
+            name: "家里 NAS 新名".into(),
+            zone: Some(NetworkZone::External),
+            env: Some("家庭机房".into()),
+            inference_url: "https://nas.example.com/".into(),
+            admin_url: Some("https://admin.nas.example.com/".into()),
+            admin_key: None,
+            api_key: None,
+            proxy: None,
+            enabled: true,
+            allow_insecure_http: false,
+        },
+    )
+    .expect("update existing node");
+    assert!(touched);
+    assert_eq!(list.len(), 1);
+    let saved = saved.expect("saved record");
+    assert_eq!(saved.name, "家里 NAS 新名");
+    assert_eq!(saved.zone, NetworkZone::External);
+    assert_eq!(saved.env.as_deref(), Some("家庭机房"));
+    assert_eq!(saved.inference_url, "https://nas.example.com");
+    assert_eq!(
+        saved.admin_url.as_deref(),
+        Some("https://admin.nas.example.com")
+    );
+    assert_eq!(saved.admin_key.as_deref(), Some("zpa_existing_secret"));
+
+    // 2. Peer-only node without admin_key leaves DesktopNodeStore untouched.
+    let (touched_peer, list_peer, saved_peer) = apply_desktop_node_update(
+        &store,
+        &UpdateRemoteServerRequest {
+            id: "cloud-hk".into(),
+            name: "香港节点".into(),
+            zone: Some(NetworkZone::External),
+            env: None,
+            inference_url: "https://hk.example.com".into(),
+            admin_url: None,
+            admin_key: None,
+            api_key: None,
+            proxy: None,
+            enabled: true,
+            allow_insecure_http: false,
+        },
+    )
+    .expect("peer-only update");
+    assert!(!touched_peer);
+    assert_eq!(list_peer.len(), 1);
+    assert!(saved_peer.is_none());
+
+    // 3. Supplying an admin_key upgrades the peer-only node into DesktopNodeStore.
+    let (touched_upgrade, list_upgrade, saved_upgrade) = apply_desktop_node_update(
+        &store,
+        &UpdateRemoteServerRequest {
+            id: "cloud-hk".into(),
+            name: "香港节点".into(),
+            zone: Some(NetworkZone::External),
+            env: Some("云端".into()),
+            inference_url: "https://hk.example.com".into(),
+            admin_url: Some("https://hk.example.com".into()),
+            admin_key: Some("zpa_hk_admin".into()),
+            api_key: None,
+            proxy: None,
+            enabled: true,
+            allow_insecure_http: false,
+        },
+    )
+    .expect("upgrade peer node");
+    assert!(touched_upgrade);
+    assert_eq!(list_upgrade.len(), 2);
+    let saved_upgrade = saved_upgrade.expect("upgraded record");
+    assert_eq!(saved_upgrade.id, "cloud-hk");
+    assert_eq!(saved_upgrade.admin_key.as_deref(), Some("zpa_hk_admin"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

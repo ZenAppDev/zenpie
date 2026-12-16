@@ -789,8 +789,9 @@ impl ShellView {
             self.goto(target);
         }
         if let Some(pid) = probe_peer_id
-            && let Some(live) = &self.live
+            && let Some(live) = &mut self.live
         {
+            live.probing_servers.insert(pid.clone());
             let _ = live.tx.send(Command::ProbePeer { id: pid });
         }
     }

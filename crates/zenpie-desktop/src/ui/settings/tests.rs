@@ -373,6 +373,7 @@ fn populated_live_matrix() -> LiveMatrix {
         id: "nas-01".into(),
         name: "家里 NAS".into(),
         zone: NetworkZone::Intranet,
+        env: Some("家庭".into()),
         inference_url: "http://192.168.1.50:3625".into(),
         admin_url: Some("http://192.168.1.50:3626".into()),
         manageable: true,

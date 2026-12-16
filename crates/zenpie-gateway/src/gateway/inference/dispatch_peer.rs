@@ -177,14 +177,14 @@ pub(super) async fn dispatch_peer_candidate(
             peer_id,
             cand_model,
             "blocked",
-            Some("未允许切换到远程服务器备用".into()),
+            Some("未允许切换到远程服务器".into()),
         ));
         return CandidateStep::done(
             pipeline_error_for(
                 protocol,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "peer_unreachable",
-                format!("未允许切换到远程服务器备用，已停止转发至 `{peer_id}`"),
+                format!("未允许切换到远程服务器，已停止转发至 `{peer_id}`"),
             ),
             DispatchMeta {
                 target_type: "peer",

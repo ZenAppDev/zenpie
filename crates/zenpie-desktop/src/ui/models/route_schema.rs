@@ -52,7 +52,7 @@ fn fallback_edit_route_inputs() -> Vec<FieldSpec> {
             required: true,
             default: None,
             placeholder: Some("例如 fast、coding 或 gpt-5".into()),
-            description: Some("主模型限流或超时时自动按下方顺序切换备用供应商".into()),
+            description: Some("节点限流或超时时自动按下方顺序切换下一供应商".into()),
             advanced: false,
             visible_when: None,
             group: None,
@@ -89,7 +89,7 @@ fn fallback_edit_route_inputs() -> Vec<FieldSpec> {
         },
         FieldSpec {
             key: "allow_cross_zone_fallback".into(),
-            label: "允许切换到远程服务器备用".into(),
+            label: "允许切换到远程服务器".into(),
             kind: FieldKind::Bool,
             required: false,
             default: Some(Value::Bool(false)),
@@ -220,7 +220,7 @@ impl RouterUiSchema {
             .map(field_display_label)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("允许切换到远程服务器备用")
+            .unwrap_or("允许切换到远程服务器")
             .to_string()
     }
 

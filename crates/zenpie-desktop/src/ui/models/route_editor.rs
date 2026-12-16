@@ -114,7 +114,7 @@ fn strategy_plain_description(strategy: &str) -> &'static str {
     match strategy {
         "round_robin" => "在下方候选节点之间轮流均衡分摊请求，适合多账号提升并发吞吐。",
         "random" => "每次请求从下方可用候选节点中随机选取一个执行。",
-        _ => "优先调用 #1 主用节点；遇到限流、超时或服务异常时自动无缝切换至下一备用节点。",
+        _ => "优先调用 #1 节点；遇到限流、超时或服务异常时自动无缝切换至下一节点。",
     }
 }
 
@@ -671,13 +671,13 @@ impl RouteEditorState {
                                                     p,
                                                     IconName::Replace,
                                                     format!(
-                                                        "主备节点链路（{} 个候选）",
+                                                        "节点链路（{} 个候选）",
                                                         route.candidates.len()
                                                     ),
                                                     |ui| {
                                                         if !read_only
                                                             && ui
-                                                                .button("+ 添加备用节点")
+                                                                .button("+ 添加节点")
                                                                 .outline()
                                                                 .clicked()
                                                         {
@@ -741,7 +741,7 @@ impl RouteEditorState {
                                                                     ));
                                                                 }
                                                                 if ui
-                                                                    .button("转为自定义备用线路")
+                                                                    .button("转为自定义线路")
                                                                     .primary()
                                                                     .clicked()
                                                                 {
@@ -758,7 +758,7 @@ impl RouteEditorState {
                                                     ui,
                                                     type_scale::SUB,
                                                     p.text_secondary,
-                                                    "该模型由已启用的供应商自动同步生成。点击右上角「转为自定义备用线路」即可为其追加多个备用供应商节点，在限流或故障时自动无缝切换。",
+                                                    "该模型由已启用的供应商自动同步生成。点击右上角「转为自定义线路」即可为其追加多个供应商节点，在限流或故障时自动无缝切换。",
                                                 );
                                             });
                                             Self::render_stepped_candidates(ui, snap, route, p);
@@ -779,8 +779,8 @@ impl RouteEditorState {
                                             ui,
                                             p,
                                             IconName::Replace,
-                                            "尚未创建自定义备用线路",
-                                            "将多个供应商的模型按主备顺序编排，当主模型限流或超时时自动无感切换至备用供应商。",
+                                            "尚未创建自定义线路",
+                                            "将多个供应商的模型按顺序编排，当节点限流或超时时自动无感切换至下一供应商。",
                                             |ui| {
                                                 if !read_only
                                                     && ui

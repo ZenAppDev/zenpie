@@ -26,7 +26,7 @@ use crate::session::LiveAgentRow;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     c, c_alpha, dot, hairline_h, label, mono_chip, pointer_on_hover, scroll_column,
-    state_layer_hover, status_pill, tonal_section, weight,
+    state_layer_hover, status_pill, weight,
 };
 use crate::ui::models::route_catalog::matches_context_preset;
 use crate::ui::state::LiveMatrix;
@@ -188,16 +188,27 @@ pub(super) fn render_agent_detail_card(
         AgentDetailTab::Config
     };
 
-    let sub_card_bg = c_alpha(p.canvas, if p.is_dark() { 0.48 } else { 0.86 });
+    let sub_card_bg = c_alpha(
+        p.surface_container_low,
+        if p.is_translucent() { 0.78 } else { 1.0 },
+    );
     let sub_card_border = c_alpha(p.hairline, if p.is_dark() { 0.85 } else { 0.9 });
 
-    let card = tonal_section(ui, p)
+    let card = ui
+        .column()
+        .w_fill()
         .min_w(0.0)
-        .p(22.0)
-        .gap(16.0)
+        .bg(c(p.canvas))
         .when(flags.fill_height, |c| c.h_fill().overflow_hidden());
     let (_, card_resp) = card.children_with_response(|ui| {
-            // 1. Pinned Header: sync switch + tool title/status/sync summary on left; pending + preview CTA on right
+        // 1. Pinned Header + Underline Tabs (aligned with `模型供应商` right detail pane)
+        ui.column()
+            .w_fill()
+            .px(24.0)
+            .pt(18.0)
+            .gap(12.0)
+            .children(|ui| {
+            // Row 1: sync switch + tool title/status/sync summary on left; pending + preview CTA on right
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -389,36 +400,11 @@ pub(super) fn render_agent_detail_card(
                     }
                 }
             });
-            hairline_h(ui, p);
+            });
         });
+        hairline_h(ui, p);
 
-        // 3. Inactive / undetected notice when applicable
-        if !is_detected_active {
-            ui.row()
-                .w_fill()
-                .px(14.0)
-                .py(10.0)
-                .rounded(8.0)
-                .bg(c_alpha(p.surface_container_high(), 0.7))
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        if !row.active {
-                            "该 AI 工具接入插件当前处于停用状态，启用后即可参与本机检测与一键同步。"
-                        } else {
-                            "尚未在本机检测到该工具安装路径；安装对应客户端后，点击顶部刷新图标重新检测。"
-                        },
-                    )
-                    .w_fill();
-                });
-        }
-
-        // 4. Scrollable tab content (content-hugging cards, zero stretched void)
+        // 3. Scrollable tab content (content-hugging cards on canvas, zero stretched void)
         let ctx = DetailTabCtx {
             p,
             live,
@@ -430,29 +416,68 @@ pub(super) fn render_agent_detail_card(
             sub_card_bg,
             sub_card_border,
         };
-        let render_body = |ui: &mut Ui<'_>, actions: &mut Vec<AgentUiAction>| match active_tab {
-            AgentDetailTab::Config => {
-                render_config_tab(ui, &ctx, &entries, &flags, actions);
+        let render_body = |ui: &mut Ui<'_>, actions: &mut Vec<AgentUiAction>| {
+            if !is_detected_active {
+                ui.row()
+                    .w_fill()
+                    .px(14.0)
+                    .py(10.0)
+                    .rounded(8.0)
+                    .bg(c_alpha(p.surface_container_high(), 0.7))
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            if !row.active {
+                                "该 AI 工具接入插件当前处于停用状态，启用后即可参与本机检测与一键同步。"
+                            } else {
+                                "尚未在本机检测到该工具安装路径；安装对应客户端后，点击左侧刷新图标重新检测。"
+                            },
+                        )
+                        .w_fill();
+                    });
             }
-            AgentDetailTab::Mcp => {
-                render_mcp_tab(ui, &ctx, actions);
-            }
-            AgentDetailTab::Skills => {
-                render_skills_tab(ui, &ctx, actions);
-            }
-            AgentDetailTab::Rules => {
-                render_rules_tab(ui, &ctx, actions);
-            }
-            AgentDetailTab::History => {
-                render_history_tab(ui, &ctx, actions);
+            match active_tab {
+                AgentDetailTab::Config => {
+                    render_config_tab(ui, &ctx, &entries, &flags, actions);
+                }
+                AgentDetailTab::Mcp => {
+                    render_mcp_tab(ui, &ctx, actions);
+                }
+                AgentDetailTab::Skills => {
+                    render_skills_tab(ui, &ctx, actions);
+                }
+                AgentDetailTab::Rules => {
+                    render_rules_tab(ui, &ctx, actions);
+                }
+                AgentDetailTab::History => {
+                    render_history_tab(ui, &ctx, actions);
+                }
             }
         };
         if flags.fill_height {
-            scroll_column(ui).min_w(0.0).gap(12.0).children(|ui| {
-                render_body(ui, actions);
-            });
+            scroll_column(ui)
+                .min_w(0.0)
+                .px(24.0)
+                .py(16.0)
+                .gap(12.0)
+                .children(|ui| {
+                    render_body(ui, actions);
+                });
         } else {
-            render_body(ui, actions);
+            ui.column()
+                .w_fill()
+                .min_w(0.0)
+                .px(24.0)
+                .py(16.0)
+                .gap(12.0)
+                .children(|ui| {
+                    render_body(ui, actions);
+                });
         }
     });
     #[cfg(test)]

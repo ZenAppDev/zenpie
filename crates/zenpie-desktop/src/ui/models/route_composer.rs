@@ -1,4 +1,4 @@
-//! Inline expandable route composer card (`surface_container_low`) inside `自动备用路线`:
+//! Inline expandable route composer card (`surface_container_low`) inside `路由与转发`:
 //! - Route metadata fields (`name`, `strategy`, `allow_cross_zone_fallback`, etc.) rendered
 //!   generically from `router-core`'s `edit_route` `ActionSpec` via `DeclActionFormState`;
 //! - Ordered candidate rows (`#1`, `#2`...) with `供应商 ▾` inline picker (local providers +
@@ -139,7 +139,7 @@ impl RouteEditorState {
                 || dto.peer_id.as_deref().is_some_and(|s| !s.trim().is_empty());
             if is_peer {
                 // 远程服务器候选交由网关按实时 FederationCatalog 决议直通或跨协议转换，
-                // 不静态写死协议，避免 router-core 误将该节点降档到备用供应商之后。
+                // 不静态写死协议，避免 router-core 误将该节点降档到其他供应商之后。
                 dto.protocol = None;
                 dto.protocols.clear();
             }
@@ -583,7 +583,7 @@ impl RouteEditorState {
                     .gap(10.0)
                     .children(|ui| {
                         if ui
-                            .button("+ 添加备用供应商节点")
+                            .button("+ 添加供应商节点")
                             .outline()
                             .disabled(is_validating)
                             .clicked()

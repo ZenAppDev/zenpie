@@ -168,6 +168,7 @@ pub(super) fn render_remote_peer_detail(
     p: &Palette,
     peer: &PeerInfo,
     detailed_models: &[InferenceModelItem],
+    is_probing: bool,
     state: &mut RemotePeerDetailState,
 ) -> Option<RemotePeerDetailAction> {
     let copied_model_id = state.copied_model_id.as_ref().map(|(id, _)| id.clone());
@@ -207,9 +208,10 @@ pub(super) fn render_remote_peer_detail(
                     label(ui, type_scale::SUB, status_fg, &peer.id);
                 });
                 if ui
-                    .button("测试连接")
+                    .button(if is_probing { "测试中…" } else { "测试连接" })
                     .icon(IconName::Refresh)
                     .outline()
+                    .loading(is_probing)
                     .clicked()
                 {
                     action = Some(RemotePeerDetailAction::Probe(peer.id.clone()));

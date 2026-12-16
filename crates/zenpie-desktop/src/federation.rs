@@ -255,7 +255,7 @@ pub struct TraceRow {
     pub chain: String,
     /// 完整路由跳数链。
     pub hops: Vec<TraceHop>,
-    /// 是否触发了切换到远程服务器备用。
+    /// 是否触发了切换到远程服务器。
     pub cross_zone_fallback: bool,
     /// 远程服务器记录是否已关联上。
     pub linked: bool,

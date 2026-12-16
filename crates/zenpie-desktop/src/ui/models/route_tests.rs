@@ -97,7 +97,7 @@ pub(super) fn sample_router_describe() -> PluginUiDescribe {
                     },
                     FieldSpec {
                         key: "allow_cross_zone_fallback".into(),
-                        label: "允许切换到远程服务器备用".into(),
+                        label: "允许切换到远程服务器".into(),
                         kind: FieldKind::Bool,
                         required: false,
                         default: Some(Value::Bool(false)),

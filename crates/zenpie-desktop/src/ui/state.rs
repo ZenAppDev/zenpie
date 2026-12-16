@@ -95,6 +95,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) workspace_servers: Vec<WorkspaceServerSummary>,
     pub(in crate::ui) remote_probe_testing: bool,
     pub(in crate::ui) remote_probe_result: Option<Result<RemoteProbeReport, String>>,
+    pub(in crate::ui) probing_servers: BTreeSet<String>,
     pub(in crate::ui) remote_connect_busy: bool,
     pub(in crate::ui) remote_connect_result: Option<Result<String, String>>,
     pub(in crate::ui) rows: Vec<MatrixRow>,
@@ -240,6 +241,7 @@ impl ShellView {
             workspace_servers: vec![],
             remote_probe_testing: false,
             remote_probe_result: None,
+            probing_servers: BTreeSet::new(),
             remote_connect_busy: false,
             remote_connect_result: None,
             rows: vec![],
@@ -568,6 +570,13 @@ impl ShellView {
             }
             Update::RemoteProbeTesting(testing) => live.remote_probe_testing = testing,
             Update::RemoteProbeResult(res) => live.remote_probe_result = Some(res),
+            Update::RemoteServerProbing { id, testing } => {
+                if testing {
+                    live.probing_servers.insert(id);
+                } else {
+                    live.probing_servers.remove(&id);
+                }
+            }
             Update::RemoteConnectBusy(busy) => live.remote_connect_busy = busy,
             Update::RemoteConnectResult(res) => {
                 let succeeded = res.is_ok();

@@ -561,7 +561,7 @@ impl McpOAuthSheetState {
                         field_label(
                             ui,
                             p,
-                            "手动粘贴回调链接（备用）",
+                            "手动粘贴回调链接",
                             Some("若在另一台设备完成登录或浏览器未自动跳回，可将地址栏回调 URL 粘贴到此处"),
                         );
                         let resp = ui

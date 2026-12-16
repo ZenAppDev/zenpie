@@ -178,7 +178,7 @@ impl ShellView {
             },
             PaletteItem {
                 title: "路由与转发".into(),
-                subtitle: "设置默认模型、模型别名与主备故障自动切换顺序".into(),
+                subtitle: "设置默认模型、模型别名与故障自动切换顺序".into(),
                 keywords: "routing router strategy fallback alias".into(),
                 action: PaletteAction::Goto(PageId::Routing),
             },
