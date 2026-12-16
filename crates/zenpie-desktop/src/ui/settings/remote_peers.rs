@@ -1,29 +1,47 @@
-//! 设置 -> 远程服务器列表卡片（工作区受管节点切换/断开/测试/移除 + 联邦上游 Peer 增删改查页内浮动抽屉）。
+//! 设置 -> 远程服务器列表卡片（工作区受管节点与上游转发节点展示 + 页内详情/编辑/移除抽屉）。
 
-use cpui::{Key, Ui};
+mod drawer;
+#[cfg(test)]
+mod tests;
+
+use cpui::Ui;
 use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest};
+use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo};
 
+use self::drawer::{PeerDrawerRenderCtx, render_peer_sheet};
 use super::network_zone_text;
 use crate::federation::{infer_network_zone, looks_like_pairing_uri, parse_connect_input};
 use crate::pages::Status;
-use crate::session::{Command, ConnectRemoteRequest, WorkspaceServerSummary, WorkspaceTarget};
-use crate::tokens::{Palette, type_scale};
+use crate::session::{
+    Command, ConnectRemoteRequest, UpdateRemoteServerRequest, WorkspaceServerSummary,
+    WorkspaceTarget,
+};
+use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, drawer_header_bar, floating_page_drawer, hairline_h, label, mask_account, mono_chip,
-    mono_text, padded_page, page_header_bar, scroll_column, section_heading, subtle_pill,
-    tonal_section,
+    dot, hairline_h, label, mask_account, mono_chip, padded_page, page_header_bar, scroll_column,
+    section_heading, subtle_pill, tonal_section,
 };
-use crate::ui::motion::motion_for;
 
 const REMOTE_SERVERS_PAGE_STATE_KEY: &str = "settings-remote-servers-page-state";
+
+enum PeerDrawerOpenTarget {
+    Create,
+    EditWorkspace {
+        server: WorkspaceServerSummary,
+        peer: Option<PeerInfo>,
+    },
+    EditPeer(PeerInfo),
+}
 
 #[derive(Debug)]
 pub(super) struct PeerFormState {
     pub(super) open: bool,
     pub(super) editing_id: Option<String>,
+    pub(super) is_workspace_server: bool,
+    pub(super) has_peer: bool,
+    pub(super) manageable: bool,
+    pub(super) confirm_remove: bool,
     pub(super) pairing_input: String,
     pub(super) pairing_hint: Option<String>,
     pub(super) id: String,
@@ -45,6 +63,10 @@ impl Default for PeerFormState {
         Self {
             open: false,
             editing_id: None,
+            is_workspace_server: false,
+            has_peer: false,
+            manageable: false,
+            confirm_remove: false,
             pairing_input: String::new(),
             pairing_hint: None,
             id: String::new(),
@@ -63,38 +85,89 @@ impl Default for PeerFormState {
     }
 }
 
+fn zone_to_idx(zone: NetworkZone) -> usize {
+    match zone {
+        NetworkZone::Local => 1,
+        NetworkZone::Intranet => 2,
+        _ => 3,
+    }
+}
+
 impl PeerFormState {
-    pub(super) fn open(&mut self, _ui: &mut Ui<'_>, existing: Option<&PeerInfo>) {
-        *self = match existing {
-            Some(peer) => {
-                let zone_idx = match peer.zone {
-                    NetworkZone::Local => 1,
-                    NetworkZone::Intranet => 2,
-                    _ => 3,
-                };
-                Self {
-                    open: true,
-                    editing_id: Some(peer.id.clone()),
-                    pairing_input: String::new(),
-                    pairing_hint: None,
-                    id: peer.id.clone(),
-                    name: peer.name.clone(),
-                    zone_idx,
-                    env: peer.env.clone().unwrap_or_default(),
-                    inference_url: peer.inference_url.clone(),
-                    admin_url: peer.admin_url.clone().unwrap_or_default(),
-                    admin_key: String::new(),
-                    api_key: String::new(),
-                    proxy: peer.proxy.clone().unwrap_or_default(),
-                    enabled: peer.enabled,
-                    allow_insecure_http: peer.allow_insecure_http,
-                    error: None,
-                }
-            }
-            None => Self {
-                open: true,
-                ..Self::default()
-            },
+    pub(super) fn open_create(&mut self) {
+        *self = Self {
+            open: true,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn open_workspace_server(
+        &mut self,
+        srv: &WorkspaceServerSummary,
+        matched_peer: Option<&PeerInfo>,
+    ) {
+        let env = srv
+            .env
+            .clone()
+            .or_else(|| matched_peer.and_then(|p| p.env.clone()))
+            .unwrap_or_default();
+        let admin_url = srv
+            .admin_url
+            .clone()
+            .or_else(|| matched_peer.and_then(|p| p.admin_url.clone()))
+            .unwrap_or_default();
+        let allow_insecure_http = matched_peer.map_or_else(
+            || srv.inference_url.starts_with("http://") || admin_url.starts_with("http://"),
+            |p| p.allow_insecure_http,
+        );
+        *self = Self {
+            open: true,
+            editing_id: Some(srv.id.clone()),
+            is_workspace_server: true,
+            has_peer: matched_peer.is_some(),
+            manageable: srv.manageable,
+            confirm_remove: false,
+            pairing_input: String::new(),
+            pairing_hint: None,
+            id: srv.id.clone(),
+            name: srv.name.clone(),
+            zone_idx: zone_to_idx(srv.zone),
+            env,
+            inference_url: srv.inference_url.clone(),
+            admin_url,
+            admin_key: String::new(),
+            api_key: String::new(),
+            proxy: matched_peer
+                .and_then(|p| p.proxy.clone())
+                .unwrap_or_default(),
+            enabled: matched_peer.is_some_and(|p| p.enabled),
+            allow_insecure_http,
+            error: None,
+        };
+    }
+
+    pub(super) fn open_peer(&mut self, peer: &PeerInfo) {
+        *self = Self {
+            open: true,
+            editing_id: Some(peer.id.clone()),
+            is_workspace_server: false,
+            has_peer: true,
+            manageable: false,
+            confirm_remove: false,
+            pairing_input: String::new(),
+            pairing_hint: None,
+            id: peer.id.clone(),
+            name: peer.name.clone(),
+            zone_idx: zone_to_idx(peer.zone),
+            env: peer.env.clone().unwrap_or_default(),
+            inference_url: peer.inference_url.clone(),
+            admin_url: peer.admin_url.clone().unwrap_or_default(),
+            admin_key: String::new(),
+            api_key: String::new(),
+            proxy: peer.proxy.clone().unwrap_or_default(),
+            enabled: peer.enabled,
+            allow_insecure_http: peer.allow_insecure_http,
+            error: None,
         };
     }
 
@@ -117,11 +190,7 @@ impl PeerFormState {
                 }
                 self.inference_url = parsed.inference_url;
                 self.admin_url = parsed.admin_url;
-                self.zone_idx = match parsed.zone {
-                    NetworkZone::Local => 1,
-                    NetworkZone::Intranet => 2,
-                    _ => 3,
-                };
+                self.zone_idx = zone_to_idx(parsed.zone);
                 self.allow_insecure_http = parsed.allow_insecure_http;
                 if let Some(api_key) = parsed.api_key {
                     self.api_key = api_key;
@@ -178,21 +247,27 @@ impl PeerFormState {
         };
 
         if let Some(existing_id) = &self.editing_id {
-            let req = UpdatePeerRequest {
-                name: (!name.is_empty()).then_some(name),
+            if self.enabled
+                && !self.has_peer
+                && !self.manageable
+                && api_key_str.is_empty()
+                && admin_key_str.is_empty()
+            {
+                return Err("开启本机调用需填写 AI 调用密钥，或先填写管理密钥自动签发".into());
+            }
+            return Ok(Command::UpdateRemoteServer(UpdateRemoteServerRequest {
+                id: existing_id.clone(),
+                name,
                 zone,
                 env,
-                inference_url: Some(inference_url),
+                inference_url,
                 admin_url,
+                admin_key: (!admin_key_str.is_empty()).then_some(admin_key_str),
                 api_key: (!api_key_str.is_empty()).then_some(api_key_str),
                 proxy,
-                enabled: Some(self.enabled),
-                allow_insecure_http: Some(self.allow_insecure_http),
-            };
-            return Ok(Command::UpdatePeer {
-                id: existing_id.clone(),
-                req,
-            });
+                enabled: self.enabled,
+                allow_insecure_http: self.allow_insecure_http,
+            }));
         }
 
         let id = self.id.trim().to_string();
@@ -240,10 +315,19 @@ impl PeerFormState {
             enabled: self.enabled,
         }))
     }
+
+    pub(super) fn build_remove_command(&self) -> Option<Command> {
+        let id = self.editing_id.clone()?;
+        if self.is_workspace_server {
+            Some(Command::RemoveRemoteServer { id })
+        } else {
+            Some(Command::RemovePeer { id })
+        }
+    }
 }
 
 impl ShellView {
-    /// 渲染「设置 -> 远程服务器」完整页面（受管远程服务器列表 + 运维常用指令 + 联邦上游 Peer 表单抽屉）。
+    /// 渲染「设置 -> 远程服务器」完整页面（受管远程服务器列表 + 运维常用指令 + 远程服务器详情/编辑抽屉）。
     pub(super) fn live_remote_servers_settings_page(
         &mut self,
         ui: &mut Ui<'_>,
@@ -251,7 +335,28 @@ impl ShellView {
         subtitle: &str,
     ) {
         let p = self.palette;
+        let hide = self.hide_accounts();
         let tx = self.live.as_ref().map(|l| l.tx.clone());
+        let workspace_servers = self
+            .live
+            .as_ref()
+            .map(|l| l.workspace_servers.clone())
+            .unwrap_or_default();
+        let peers = self
+            .live
+            .as_ref()
+            .map(|l| l.peers.clone())
+            .unwrap_or_default();
+        let active_workspace = self
+            .live
+            .as_ref()
+            .map(|l| l.active_workspace.clone())
+            .unwrap_or(WorkspaceTarget::Local);
+        let probing_servers = self
+            .live
+            .as_ref()
+            .map(|l| l.probing_servers.clone())
+            .unwrap_or_default();
         let reduce_motion = self.reduce_motion();
         let allow_escape = !self.palette_open
             && !self.remote_sheet_open
@@ -261,6 +366,7 @@ impl ShellView {
             PeerFormState::default,
             std::mem::take,
         );
+        let mut started_probe_id: Option<String> = None;
 
         ui.column().fill().overflow_hidden().children(|ui| {
             padded_page(ui).gap(16.0).children(|ui| {
@@ -271,15 +377,28 @@ impl ShellView {
                 });
             });
 
-            render_peer_sheet(
+            started_probe_id = render_peer_sheet(
                 ui,
                 &p,
                 &mut peer_sheet,
-                tx.as_ref(),
-                reduce_motion,
-                allow_escape,
+                PeerDrawerRenderCtx {
+                    workspace_servers: &workspace_servers,
+                    peers: &peers,
+                    active_workspace: &active_workspace,
+                    probing_servers: &probing_servers,
+                    hide,
+                    tx: tx.as_ref(),
+                    reduce_motion,
+                    allow_escape,
+                },
             );
         });
+
+        if let Some(pid) = started_probe_id
+            && let Some(live) = &mut self.live
+        {
+            live.probing_servers.insert(pid);
+        }
 
         ui.local_mut(
             REMOTE_SERVERS_PAGE_STATE_KEY,
@@ -290,7 +409,7 @@ impl ShellView {
         );
     }
 
-    /// 渲染「远程服务器」列表卡片（支持添加远程节点与逐项管理）。
+    /// 渲染「远程服务器」列表卡片（支持添加远程节点与展开详情抽屉编辑/移除）。
     pub(super) fn settings_federation_card(
         &mut self,
         ui: &mut Ui<'_>,
@@ -304,9 +423,11 @@ impl ShellView {
         let active_workspace = live.active_workspace.clone();
         let workspace_servers = live.workspace_servers.clone();
         let peers = live.peers.clone();
+        let probing_servers = live.probing_servers.clone();
 
-        let mut open_peer_form: Option<Option<PeerInfo>> = None;
+        let mut open_target: Option<PeerDrawerOpenTarget> = None;
         let mut cmd_to_send: Option<Command> = None;
+        let mut started_probe_id: Option<String> = None;
 
         tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
             section_heading(ui, &p, IconName::Globe, "远程服务器", |ui| {
@@ -316,7 +437,7 @@ impl ShellView {
                     .primary()
                     .clicked()
                 {
-                    open_peer_form = Some(None);
+                    open_target = Some(PeerDrawerOpenTarget::Create);
                 }
             });
 
@@ -331,27 +452,43 @@ impl ShellView {
                 for srv in &workspace_servers {
                     let matched_peer = peers.iter().find(|pr| pr.id == srv.id);
                     let is_active = active_workspace == WorkspaceTarget::Remote(srv.id.clone());
-                    let (edit_opt, cmd_opt) = self.render_workspace_server_row(
+                    let is_probing = probing_servers.contains(&srv.id);
+                    let (edit_clicked, cmd_opt) = self.render_workspace_server_row(
                         ui,
                         srv,
                         matched_peer,
                         is_active,
+                        is_probing,
                         hide,
                     );
-                    if let Some(peer) = edit_opt {
-                        open_peer_form = Some(Some(peer));
+                    if edit_clicked {
+                        open_target = Some(PeerDrawerOpenTarget::EditWorkspace {
+                            server: srv.clone(),
+                            peer: matched_peer.cloned(),
+                        });
                     }
                     if let Some(cmd) = cmd_opt {
+                        if matches!(
+                            &cmd,
+                            Command::ProbePeer { .. } | Command::ProbeManagedServer { .. }
+                        ) {
+                            started_probe_id = Some(srv.id.clone());
+                        }
                         cmd_to_send = Some(cmd);
                     }
                 }
                 for peer in &peers {
                     if !workspace_servers.iter().any(|s| s.id == peer.id) {
-                        let (edit_opt, cmd_opt) = self.render_peer_row(ui, peer, hide);
-                        if let Some(pe) = edit_opt {
-                            open_peer_form = Some(Some(pe));
+                        let is_probing = probing_servers.contains(&peer.id);
+                        let (edit_clicked, cmd_opt) =
+                            self.render_peer_row(ui, peer, is_probing, hide);
+                        if edit_clicked {
+                            open_target = Some(PeerDrawerOpenTarget::EditPeer(peer.clone()));
                         }
                         if let Some(cmd) = cmd_opt {
+                            if matches!(&cmd, Command::ProbePeer { .. }) {
+                                started_probe_id = Some(peer.id.clone());
+                            }
                             cmd_to_send = Some(cmd);
                         }
                     }
@@ -359,8 +496,18 @@ impl ShellView {
             }
         });
 
-        if let Some(existing) = open_peer_form {
-            peer_sheet.open(ui, existing.as_ref());
+        match open_target {
+            Some(PeerDrawerOpenTarget::Create) => peer_sheet.open_create(),
+            Some(PeerDrawerOpenTarget::EditWorkspace { server, peer }) => {
+                peer_sheet.open_workspace_server(&server, peer.as_ref());
+            }
+            Some(PeerDrawerOpenTarget::EditPeer(peer)) => peer_sheet.open_peer(&peer),
+            None => {}
+        }
+        if let Some(pid) = started_probe_id
+            && let Some(live) = &mut self.live
+        {
+            live.probing_servers.insert(pid);
         }
         if let Some(cmd) = cmd_to_send
             && let Some(live) = &self.live
@@ -375,8 +522,9 @@ impl ShellView {
         srv: &WorkspaceServerSummary,
         matched_peer: Option<&PeerInfo>,
         is_active: bool,
+        is_probing: bool,
         hide: bool,
-    ) -> (Option<PeerInfo>, Option<Command>) {
+    ) -> (bool, Option<Command>) {
         let p = self.palette;
         let st = match srv.online {
             Some(true) => Status::Ok,
@@ -406,7 +554,7 @@ impl ShellView {
             meta_parts.push(err.clone());
         }
 
-        let mut edit_peer: Option<PeerInfo> = None;
+        let mut edit_clicked = false;
         let mut cmd: Option<Command> = None;
 
         hairline_h(ui, &p);
@@ -453,33 +601,34 @@ impl ShellView {
                     if is_active && ui.button("切回本机").outline().clicked() {
                         cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
                     }
-                    if let Some(pe) = matched_peer
-                        && ui.button("编辑").ghost().clicked()
+                    if ui
+                        .button(if is_probing { "测试中…" } else { "测试" })
+                        .outline()
+                        .loading(is_probing)
+                        .clicked()
                     {
-                        edit_peer = Some(pe.clone());
-                    }
-                    if ui.button("测试").outline().clicked() {
                         cmd = Some(if matched_peer.is_some() {
                             Command::ProbePeer { id: srv.id.clone() }
                         } else {
-                            Command::RefreshWorkspaceServers
+                            Command::ProbeManagedServer { id: srv.id.clone() }
                         });
                     }
-                    if ui.button("移除").danger().clicked() {
-                        cmd = Some(Command::RemoveRemoteServer { id: srv.id.clone() });
+                    if ui.button("编辑").outline().clicked() {
+                        edit_clicked = true;
                     }
                 });
             });
 
-        (edit_peer, cmd)
+        (edit_clicked, cmd)
     }
 
     fn render_peer_row(
         &self,
         ui: &mut Ui<'_>,
         peer: &PeerInfo,
+        is_probing: bool,
         hide: bool,
-    ) -> (Option<PeerInfo>, Option<Command>) {
+    ) -> (bool, Option<Command>) {
         let p = self.palette;
         let st = if !peer.enabled {
             Status::Idle
@@ -509,7 +658,7 @@ impl ShellView {
             meta_parts.push(format!("{ms} ms"));
         }
 
-        let mut edit_peer: Option<PeerInfo> = None;
+        let mut edit_clicked = false;
         let mut cmd: Option<Command> = None;
 
         hairline_h(ui, &p);
@@ -541,344 +690,26 @@ impl ShellView {
                 });
 
                 ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
-                    if ui.button("编辑").ghost().clicked() {
-                        edit_peer = Some(peer.clone());
-                    }
-                    if ui.button("测试连接").outline().clicked() {
+                    if ui
+                        .button(if is_probing {
+                            "测试中…"
+                        } else {
+                            "测试连接"
+                        })
+                        .outline()
+                        .loading(is_probing)
+                        .clicked()
+                    {
                         cmd = Some(Command::ProbePeer {
                             id: peer.id.clone(),
                         });
                     }
-                    if ui.button("移除").danger().clicked() {
-                        cmd = Some(Command::RemovePeer {
-                            id: peer.id.clone(),
-                        });
+                    if ui.button("编辑").outline().clicked() {
+                        edit_clicked = true;
                     }
                 });
             });
 
-        (edit_peer, cmd)
-    }
-}
-
-pub(super) fn render_peer_sheet(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    state: &mut PeerFormState,
-    tx: Option<&UnboundedSender<Command>>,
-    reduce_motion: bool,
-    allow_escape: bool,
-) {
-    let progress = ui.animate_with(
-        "settings-peer-form-drawer",
-        if state.open { 1.0 } else { 0.0 },
-        motion_for(reduce_motion, 0.18),
-    );
-    if !state.open || progress <= 0.0 {
-        return;
-    }
-
-    let is_edit = state.editing_id.is_some();
-    let title = if is_edit {
-        "编辑远程节点"
-    } else {
-        "添加远程节点"
-    };
-    let zone_opts: &[(usize, &str)] = if is_edit {
-        &[(1, "本机"), (2, "局域网"), (3, "公网")]
-    } else {
-        &[(0, "自动识别"), (1, "本机"), (2, "局域网"), (3, "公网")]
-    };
-
-    let slide_offset = 24.0 * (1.0 - progress);
-    let mut close_now = false;
-    let mut submit_cmd: Option<Command> = None;
-
-    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
-        if drawer_header_bar(ui, p, title, None).clicked() {
-            close_now = true;
-        }
-        scroll_column(ui)
-            .px(20.0)
-            .py(16.0)
-            .gap(12.0)
-            .children(|ui| {
-                if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err).w_fill();
-                }
-
-                if !is_edit {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "连接配对串");
-                        let pairing_resp = ui
-                            .textarea(&mut state.pairing_input)
-                            .multiline(3)
-                            .mono()
-                            .autofocus()
-                            .placeholder(
-                                "粘贴 zenpie://connect?url=...&key=... 配对串或服务器地址，将自动识别并填入下方字段",
-                            )
-                            .w_fill()
-                            .response();
-                        if pairing_resp.changed() {
-                            state.apply_pairing_input();
-                        }
-                        if let Some(hint) = &state.pairing_hint {
-                            label(ui, type_scale::CAPTION, p.ok, hint).w_fill();
-                        }
-                    });
-                    hairline_h(ui, p);
-                }
-
-                ui.row().w_fill().gap(10.0).children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "服务器标识");
-                        if let Some(eid) = &state.editing_id {
-                            ui.row()
-                                .w_fill()
-                                .px(10.0)
-                                .py(7.0)
-                                .rounded(6.0)
-                                .bg(c(p.surface_container_high))
-                                .children(|ui| {
-                                    mono_text(ui, p.text_secondary, eid);
-                                });
-                        } else {
-                            ui.text_input(&mut state.id)
-                                .placeholder("小写字母、数字或连字符，如 office-gpu")
-                                .w_fill();
-                        }
-                    });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "显示名称");
-                        let mut input = ui
-                            .text_input(&mut state.name)
-                            .placeholder("显示名称，如 公司服务器")
-                            .w_fill();
-                        if is_edit {
-                            input = input.autofocus();
-                        }
-                        drop(input);
-                    });
-                });
-
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "AI 接口地址");
-                    ui.text_input(&mut state.inference_url)
-                        .placeholder("https://zp.example.com 或 http://10.0.0.5:3625")
-                        .mono()
-                        .w_fill();
-                });
-
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "AI 调用密钥");
-                    ui.text_input(&mut state.api_key)
-                        .password()
-                        .revealable()
-                        .placeholder(if is_edit {
-                            "留空保持原 AI 调用密钥不变"
-                        } else if !state.admin_key.trim().is_empty() {
-                            "选填：已填写管理密钥，留空时将自动签发调用密钥"
-                        } else {
-                            "必填：该远程服务器的 AI 调用密钥（自动加密保存）"
-                        })
-                        .w_fill();
-                });
-
-                ui.column().w_fill().gap(6.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "所属网络范围");
-                    ui.row().flex_wrap().gap(6.0).items_center().children(|ui| {
-                        for &(idx, lbl) in zone_opts {
-                            let active = state.zone_idx == idx;
-                            let btn = ui.button(lbl);
-                            let clicked = if active {
-                                btn.primary().clicked()
-                            } else {
-                                btn.outline().clicked()
-                            };
-                            if clicked {
-                                state.zone_idx = idx;
-                            }
-                        }
-                    });
-                });
-
-                ui.row().w_fill().gap(10.0).children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "环境备注（选填）");
-                        ui.text_input(&mut state.env)
-                            .placeholder("选填：环境备注，如 公司 / 家里 / 云服务器")
-                            .w_fill();
-                    });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "独立代理（选填）");
-                        ui.text_input(&mut state.proxy)
-                            .placeholder("留空跟随全局代理，或填写 direct / http://127.0.0.1:7897")
-                            .mono()
-                            .w_fill();
-                    });
-                });
-
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "管理接口地址（选填）");
-                    ui.text_input(&mut state.admin_url)
-                        .placeholder("选填：远程服务器管理接口地址，如 http://10.0.0.5:3626")
-                        .mono()
-                        .w_fill();
-                });
-
-                if !is_edit {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "管理密钥（选填）");
-                        ui.text_input(&mut state.admin_key)
-                            .password()
-                            .revealable()
-                            .placeholder("选填：zpa_... 管理密钥，填写后可切换管理该远程服务器")
-                            .w_fill();
-                    });
-                }
-
-                ui.flow().w_fill().gap(16.0).children(|ui| {
-                    ui.checkbox(&mut state.enabled, "启用该远程服务器");
-                    ui.checkbox(&mut state.allow_insecure_http, "允许局域网 HTTP 连接");
-                });
-            });
-
-        hairline_h(ui, p);
-        ui.row()
-            .w_fill()
-            .px(20.0)
-            .py(12.0)
-            .justify_end()
-            .gap(8.0)
-            .children(|ui| {
-                if ui.button("取消").ghost().clicked() {
-                    close_now = true;
-                }
-                if ui
-                    .button(if is_edit {
-                        "保存修改"
-                    } else {
-                        "保存并连接"
-                    })
-                    .primary()
-                    .clicked()
-                {
-                    match state.build_command() {
-                        Ok(cmd) => {
-                            submit_cmd = Some(cmd);
-                            close_now = true;
-                        }
-                        Err(err) => {
-                            state.error = Some(err);
-                        }
-                    }
-                }
-            });
-    });
-
-    if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
-        close_now = true;
-    }
-    if let Some(cmd) = submit_cmd
-        && let Some(sender) = tx
-    {
-        let _ = sender.send(cmd);
-    }
-    if close_now {
-        state.open = false;
-        state.error = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn peer_form_pairing_uri_populates_fields_scrubs_secret_and_builds_connect_command() {
-        let mut form = PeerFormState {
-            open: true,
-            pairing_input: "│ 配对串: `zenpie://connect?url=http%3A%2F%2F192.168.1.50%3A3626&key=zpa_admin1234&api_key=zpk_call5678&name=HomeNAS` │"
-                .into(),
-            ..PeerFormState::default()
-        };
-        form.apply_pairing_input();
-
-        assert!(
-            form.pairing_input.is_empty(),
-            "plaintext secret must be scrubbed from pairing textarea"
-        );
-        assert!(form.pairing_hint.is_some());
-        assert!(form.error.is_none());
-        assert_eq!(form.id, "homenas");
-        assert_eq!(form.name, "HomeNAS");
-        assert_eq!(form.admin_url, "http://192.168.1.50:3626");
-        assert_eq!(form.inference_url, "http://192.168.1.50:3625");
-        assert_eq!(form.admin_key, "zpa_admin1234");
-        assert_eq!(form.api_key, "zpk_call5678");
-        assert_eq!(form.zone_idx, 2); // Intranet
-        assert!(form.allow_insecure_http);
-
-        let cmd = form.build_command().expect("valid connect command");
-        assert!(matches!(
-            cmd,
-            Command::ConnectRemoteServer(req)
-                if req.id.as_deref() == Some("homenas")
-                    && req.name == "HomeNAS"
-                    && req.admin_key == "zpa_admin1234"
-                    && req.api_key.as_deref() == Some("zpk_call5678")
-                    && req.zone == NetworkZone::Intranet
-        ));
-    }
-
-    #[test]
-    fn peer_form_pairing_uri_with_only_api_key_builds_add_peer_command() {
-        let mut form = PeerFormState {
-            open: true,
-            pairing_input:
-                "zenpie://connect?url=https://ai.example.com&key=zpk_only9999&id=cloud-hk".into(),
-            ..PeerFormState::default()
-        };
-        form.apply_pairing_input();
-
-        assert!(form.pairing_input.is_empty());
-        assert_eq!(form.id, "cloud-hk");
-        assert_eq!(form.inference_url, "https://ai.example.com");
-        assert_eq!(form.admin_url, "https://ai.example.com");
-        assert_eq!(form.api_key, "zpk_only9999");
-        assert!(form.admin_key.is_empty());
-        assert_eq!(form.zone_idx, 3); // External
-        assert!(!form.allow_insecure_http);
-
-        let cmd = form.build_command().expect("valid add peer command");
-        assert!(matches!(
-            cmd,
-            Command::AddPeer(req)
-                if req.id == "cloud-hk"
-                    && req.api_key == "zpk_only9999"
-                    && req.zone == Some(NetworkZone::External)
-        ));
-    }
-
-    #[test]
-    fn peer_form_pairing_uri_with_admin_key_only_does_not_require_manual_api_key() {
-        let mut form = PeerFormState {
-            open: true,
-            pairing_input: "zenpie://connect?url=http://10.0.0.88:3626&key=zpa_bootonly".into(),
-            ..PeerFormState::default()
-        };
-        form.apply_pairing_input();
-
-        assert_eq!(form.admin_key, "zpa_bootonly");
-        assert!(form.api_key.is_empty());
-        let cmd = form
-            .build_command()
-            .expect("admin key suffices for connect");
-        assert!(matches!(
-            cmd,
-            Command::ConnectRemoteServer(req)
-                if req.admin_key == "zpa_bootonly" && req.api_key.is_none()
-        ));
+        (edit_clicked, cmd)
     }
 }

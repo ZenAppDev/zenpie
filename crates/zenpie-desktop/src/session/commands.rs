@@ -21,7 +21,8 @@ use super::plugin_ui::{
 };
 use super::quota_cache::{mark_quota_fetched, spawn_quota_refresh};
 use super::remote::{
-    RemoteHealthEntry, connect_remote_server, probe_all_managed_servers, probe_remote_server,
+    RemoteHealthEntry, connect_remote_server, handle_probe_managed_server,
+    handle_update_remote_server, probe_all_managed_servers, probe_remote_server,
 };
 use super::views::{fetch_plugin_ui, live_agent_rows, push_runtime_views, snapshot};
 use super::worker::WorkspaceRuntime;
@@ -241,6 +242,9 @@ pub(super) async fn dispatch_command(
                 probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;
             rt.emit_workspace_state(tx);
         }
+        Command::ProbeManagedServer { id } => {
+            handle_probe_managed_server(rt, id, tx).await;
+        }
         Command::ProbeRemoteServer {
             admin_url,
             admin_key,
@@ -305,6 +309,9 @@ pub(super) async fn dispatch_command(
                     let _ = tx.send(Update::Error(err));
                 }
             }
+        }
+        Command::UpdateRemoteServer(req) => {
+            handle_update_remote_server(rt, req, tx).await;
         }
         Command::RemoveRemoteServer { id } => {
             let was_active = rt.active_workspace == WorkspaceTarget::Remote(id.clone());

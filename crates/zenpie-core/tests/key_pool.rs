@@ -280,7 +280,7 @@ fn late_success_does_not_clear_active_cooldown_or_invalid_until_reset() {
     );
     pool.report(KeyId(1), Report::Success);
     assert_eq!(pool.snapshot()[0].health(), Health::Cooldown);
-    assert_eq!(pool.acquire().expect("应使用备用 Key"), KeyId(2));
+    assert_eq!(pool.acquire().expect("应切换到下一 Key"), KeyId(2));
 
     // 1 号标记为 Invalid 后，迟到的 Success 或 Cooling 都不能复活。
     pool.report(KeyId(1), Report::InvalidCredential);

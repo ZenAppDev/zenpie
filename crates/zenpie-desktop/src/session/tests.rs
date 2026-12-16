@@ -3,18 +3,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use zenpie_api::{
-    LogFileInfo, ModelPolicyDto, NetworkZone, PeerHealth, PeerInfo, ProviderModelFetchStatus,
-    ProviderModelItem, ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse, StatusItem,
-    StatusTone, StatusView,
+    LogFileInfo, ModelPolicyDto, ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit,
+    ProviderModelsEntry, ProviderModelsResponse, StatusItem, StatusTone, StatusView,
 };
 use zenpie_x::logging::LogFileEntry;
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
 use super::models::synthesize_detailed_models;
 use super::plugin_sync::{batch_update_model_refresh_target, format_safe_plugin_update_notice};
-use super::remote::{
-    RemoteHealthEntry, build_workspace_summaries, resolve_reachable_inference_url,
-};
 use super::views::{
     build_plugin_action_call, derive_remote_agent_ids, live_agent_rows, manual_ota_check_feedback,
     merge_log_files, open_directory_in_explorer, parse_status_view, session_autostart_config,
@@ -23,146 +19,7 @@ use super::worker::{
     SseAction, StartupBackoffOutcome, classify_sse_event, startup_retry_delay_secs,
     wait_startup_retry_backoff, wait_startup_retry_backoff_with_opener,
 };
-use super::{Command, ConnectRemoteRequest, Update, WorkspaceTarget};
-use crate::federation::DesktopNodeRecord;
-
-#[test]
-fn workspace_target_scope_keys_roundtrip_and_migrate_legacy_federation_all() {
-    assert_eq!(WorkspaceTarget::from_scope_key(""), WorkspaceTarget::Local);
-    assert_eq!(
-        WorkspaceTarget::from_scope_key("local"),
-        WorkspaceTarget::Local
-    );
-    assert_eq!(
-        WorkspaceTarget::from_scope_key("federation_all"),
-        WorkspaceTarget::Local
-    );
-    assert_eq!(
-        WorkspaceTarget::from_scope_key("node:local"),
-        WorkspaceTarget::Local
-    );
-    assert_eq!(
-        WorkspaceTarget::from_scope_key("node:home-nas"),
-        WorkspaceTarget::Remote("home-nas".into())
-    );
-    assert_eq!(
-        WorkspaceTarget::Remote("cloud-hk".into()).to_scope_key(),
-        "node:cloud-hk"
-    );
-    assert_eq!(WorkspaceTarget::Local.to_scope_key(), "local");
-}
-
-#[test]
-fn resolve_reachable_inference_url_replaces_wildcard_docker_bind_and_redacts_secrets() {
-    assert_eq!(
-        resolve_reachable_inference_url("http://192.168.1.50:3626", "0.0.0.0:3625"),
-        "http://192.168.1.50:3625"
-    );
-    assert_eq!(
-        resolve_reachable_inference_url("http://192.168.1.50:4626", "http://0.0.0.0:4625"),
-        "http://192.168.1.50:4625"
-    );
-    assert_eq!(
-        resolve_reachable_inference_url("https://zenpie.example.com", "0.0.0.0:3625"),
-        "https://zenpie.example.com"
-    );
-    assert_eq!(
-        resolve_reachable_inference_url("http://[fd00::5]:3626", "[::]:3625"),
-        "http://[fd00::5]:3625"
-    );
-
-    let req = ConnectRemoteRequest {
-        id: Some("home-nas".into()),
-        name: "Home NAS".into(),
-        zone: NetworkZone::Intranet,
-        inference_url: "http://192.168.1.50:3625".into(),
-        admin_url: "http://192.168.1.50:3626".into(),
-        admin_key: "zp_adm_super_secret_do_not_log".into(),
-        api_key: Some("zp_sk_super_secret_do_not_log".into()),
-        allow_local_forwarding: true,
-        allow_insecure_http: true,
-        switch_immediately: true,
-    };
-    let dbg = format!("{req:?}");
-    assert!(!dbg.contains("zp_adm_super_secret_do_not_log"));
-    assert!(!dbg.contains("zp_sk_super_secret_do_not_log"));
-    assert!(dbg.contains("<redacted>"));
-}
-
-#[test]
-fn build_workspace_summaries_merges_managed_and_inference_only_peers() {
-    let managed = vec![DesktopNodeRecord {
-        id: "home-nas".into(),
-        name: "家里 NAS".into(),
-        zone: NetworkZone::Intranet,
-        env: None,
-        inference_url: "http://192.168.1.50:3625".into(),
-        admin_url: Some("http://192.168.1.50:3626".into()),
-        admin_key: Some("zp_adm_123".into()),
-    }];
-    let peers = vec![
-        PeerInfo {
-            id: "home-nas".into(),
-            name: "家里 NAS".into(),
-            instance_id: Some("inst_nas".into()),
-            zone: NetworkZone::Intranet,
-            env: None,
-            inference_url: "http://192.168.1.50:3625".into(),
-            admin_url: Some("http://192.168.1.50:3626".into()),
-            enabled: true,
-            health: PeerHealth::Online,
-            latency_ms: Some(12),
-            last_error: None,
-            model_count: 0,
-            models: Vec::new(),
-            mcp_tool_count: 0,
-            revision: 1,
-            proxy: None,
-            allow_insecure_http: true,
-        },
-        PeerInfo {
-            id: "ro-cloud".into(),
-            name: "只读云端".into(),
-            instance_id: None,
-            zone: NetworkZone::External,
-            env: None,
-            inference_url: "https://ro.example.com".into(),
-            admin_url: None,
-            enabled: true,
-            health: PeerHealth::Online,
-            latency_ms: Some(45),
-            last_error: None,
-            model_count: 0,
-            models: Vec::new(),
-            mcp_tool_count: 0,
-            revision: 1,
-            proxy: None,
-            allow_insecure_http: false,
-        },
-    ];
-    let mut cache = BTreeMap::new();
-    cache.insert(
-        "home-nas".into(),
-        RemoteHealthEntry {
-            online: true,
-            latency_ms: Some(8),
-            version: Some("0.0.1".into()),
-            last_error: None,
-        },
-    );
-
-    let list = build_workspace_summaries(&managed, &peers, &cache);
-    assert_eq!(list.len(), 2);
-    assert_eq!(list[0].id, "home-nas");
-    assert!(list[0].manageable);
-    assert_eq!(list[0].online, Some(true));
-    assert_eq!(list[0].latency_ms, Some(8));
-
-    assert_eq!(list[1].id, "ro-cloud");
-    assert!(!list[1].manageable);
-    assert_eq!(list[1].online, Some(true));
-    assert_eq!(list[1].latency_ms, Some(45));
-}
+use super::{Command, Update};
 
 #[test]
 fn classify_sse_event_covers_all_gateway_events() {

@@ -11,6 +11,8 @@ mod plugin_sync;
 mod plugin_ui;
 pub(crate) mod quota_cache;
 mod remote;
+#[cfg(test)]
+mod remote_tests;
 mod runtime_views;
 #[cfg(test)]
 mod tests;
@@ -29,8 +31,8 @@ use zenpie_api::{
     ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto,
     RouterStatus, Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto,
     SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult, TraceDetailDto,
-    TracePreviewDto, UpdatePeerRequest, UpdateProviderModelsSelectionRequest, UsageStatusDto,
-    UsageSummaryDto, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+    TracePreviewDto, UpdateProviderModelsSelectionRequest, UsageStatusDto, UsageSummaryDto,
+    WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
@@ -153,6 +155,7 @@ pub(crate) struct WorkspaceServerSummary {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) zone: NetworkZone,
+    pub(crate) env: Option<String>,
     pub(crate) inference_url: String,
     pub(crate) admin_url: Option<String>,
     /// 是否已配置管理密钥（`true` = 可直接切换工作区管理；`false` = 仅调用只读）。
@@ -207,6 +210,40 @@ impl std::fmt::Debug for ConnectRemoteRequest {
     }
 }
 
+/// 「编辑远程服务器」保存请求（同步更新 `.zenpie/data/desktop-nodes.json` 与本地服务转发节点，自定义 `Debug` 隐藏密钥）。
+#[derive(Clone)]
+pub(crate) struct UpdateRemoteServerRequest {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) zone: Option<NetworkZone>,
+    pub(crate) env: Option<String>,
+    pub(crate) inference_url: String,
+    pub(crate) admin_url: Option<String>,
+    pub(crate) admin_key: Option<String>,
+    pub(crate) api_key: Option<String>,
+    pub(crate) proxy: Option<String>,
+    pub(crate) enabled: bool,
+    pub(crate) allow_insecure_http: bool,
+}
+
+impl std::fmt::Debug for UpdateRemoteServerRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateRemoteServerRequest")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("zone", &self.zone)
+            .field("env", &self.env)
+            .field("inference_url", &self.inference_url)
+            .field("admin_url", &self.admin_url)
+            .field("admin_key", &self.admin_key.as_ref().map(|_| "<redacted>"))
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("proxy", &self.proxy)
+            .field("enabled", &self.enabled)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct LiveAgentRow {
     pub(crate) plugin_id: String,
@@ -252,6 +289,10 @@ pub(crate) enum Command {
     SelectWorkspaceScope(WorkspaceTarget),
     /// 刷新顶栏远程服务器列表与后台连通延迟探测。
     RefreshWorkspaceServers,
+    /// 测试单台已保存的桌面端受管远程服务器连通性（用于无上游转发节点的服务器）。
+    ProbeManagedServer {
+        id: String,
+    },
     /// 测试远程服务器管理接口地址与管理密钥。
     ProbeRemoteServer {
         admin_url: String,
@@ -259,6 +300,8 @@ pub(crate) enum Command {
     },
     /// 保存远程服务器管理密钥至 `.zenpie/data/desktop-nodes.json`（`0600`），按需配置本机直接转发，并可立即切换过去。
     ConnectRemoteServer(ConnectRemoteRequest),
+    /// 更新远程服务器配置（同时同步 `.zenpie/data/desktop-nodes.json` 与本地服务上游节点）。
+    UpdateRemoteServer(UpdateRemoteServerRequest),
     /// 从桌面端 `.zenpie/data/desktop-nodes.json` 移除远程服务器记录及管理密钥。
     RemoveRemoteServer {
         id: String,
@@ -366,10 +409,6 @@ pub(crate) enum Command {
         id: String,
     },
     AddPeer(AddPeerRequest),
-    UpdatePeer {
-        id: String,
-        req: UpdatePeerRequest,
-    },
     RemovePeer {
         id: String,
     },
@@ -532,6 +571,10 @@ pub(crate) enum Update {
     ActiveConnectionLost,
     RemoteProbeTesting(bool),
     RemoteProbeResult(Result<RemoteProbeReport, String>),
+    RemoteServerProbing {
+        id: String,
+        testing: bool,
+    },
     RemoteConnectBusy(bool),
     RemoteConnectResult(Result<String, String>),
     Snapshot(

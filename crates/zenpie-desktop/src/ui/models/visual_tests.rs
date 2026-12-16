@@ -360,7 +360,7 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
     shell.live = Some(live);
 
-    // 1. `自动备用路线`: alias table + inline expandable composer
+    // 1. `路由与转发`: alias table + inline expandable composer
     let routes_px = render_offscreen(&mut shell, true);
     let snap = {
         let live_ref = shell.live.as_ref().expect("live");

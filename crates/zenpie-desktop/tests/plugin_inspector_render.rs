@@ -194,7 +194,7 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
 
     let mut descriptions = BTreeMap::new();
     descriptions.insert("mcp-hub".into(), "内置 MCP 工具与网页搜索能力。".into());
-    descriptions.insert("router-core".into(), "多供应商备用路线与智能选路。".into());
+    descriptions.insert("router-core".into(), "多供应商路由线路与智能选路。".into());
     descriptions.insert("provider-glm".into(), "接入智谱 GLM 系列模型。".into());
 
     let local = LocalPluginsSnapshot {

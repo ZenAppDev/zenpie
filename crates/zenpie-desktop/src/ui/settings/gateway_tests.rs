@@ -376,13 +376,42 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
     let add_rule_rect = find_bounds_containing(&ctx, "新增规则").expect("add rule button");
     let create_admin_rect =
         find_bounds_containing(&ctx, "创建管理密钥").expect("create admin key button");
+    let restart_rect =
+        find_bounds_containing(&ctx, "重启服务").expect("gateway instance card restart icon");
+    let stop_rect =
+        find_bounds_containing(&ctx, "停止服务").expect("gateway instance card stop icon");
+    let header_rect = probe1
+        .endpoint_identity_rect
+        .expect("gateway instance card header bounds");
     assert!(
-        find_bounds_containing(&ctx, "重启服务").is_some(),
-        "header must provide restart icon button"
+        restart_rect.y >= header_rect.y - 1.0
+            && restart_rect.y + restart_rect.h <= header_rect.y + header_rect.h + 1.0
+            && stop_rect.y >= header_rect.y - 1.0
+            && stop_rect.y + stop_rect.h <= header_rect.y + header_rect.h + 1.0
+            && restart_rect.x < stop_rect.x
+            && restart_rect.x > header_rect.x + header_rect.w * 0.6,
+        "restart and stop icon buttons must sit on the right side of the 网关实例 card header (header={header_rect:?}, restart={restart_rect:?}, stop={stop_rect:?})"
     );
     assert!(
-        find_bounds_containing(&ctx, "停止服务").is_some(),
-        "header must provide stop icon button"
+        find_bounds_containing(&ctx, "网关实例").is_some(),
+        "gateway instance card must display main title 网关实例"
+    );
+    assert!(
+        find_bounds_containing(&ctx, "实例版本").is_some()
+            && find_bounds_containing(&ctx, "网关地址").is_some()
+            && find_bounds_containing(&ctx, "管理地址").is_some(),
+        "gateway instance card must render 3 columns: 实例版本, 网关地址, 管理地址"
+    );
+    let col0 = probe1.endpoint_col_rects[0].expect("实例版本 col");
+    let col1 = probe1.endpoint_col_rects[1].expect("网关地址 col");
+    let col2 = probe1.endpoint_col_rects[2].expect("管理地址 col");
+    assert!(
+        (col0.y - col1.y).abs() <= 4.0
+            && (col1.y - col2.y).abs() <= 4.0
+            && col0.x < col1.x
+            && col1.x < col2.x,
+        "gateway instance card must lay out 实例版本 / 网关地址 / 管理地址 in a single 3-column row (cols={:?})",
+        probe1.endpoint_col_rects
     );
     assert!(
         find_bounds_containing(&ctx, "复制编号").is_none(),
@@ -662,11 +691,22 @@ fn gateway_compact_viewports_stack_full_width_without_squeezing_or_clipping() {
             .admin_row_right_rect
             .expect("keep-last admin right pill");
 
+        let col0 = probe.endpoint_col_rects[0].expect("compact 实例版本 col");
+        let col1 = probe.endpoint_col_rects[1].expect("compact 网关地址 col");
+        let col2 = probe.endpoint_col_rects[2].expect("compact 管理地址 col");
         assert!(
-            (id_rect.w - (strip_rect.w - 2.0)).abs() <= 2.5
-                && (addr_rect.w - (strip_rect.w - 2.0)).abs() <= 2.5
+            (id_rect.w - strip_rect.w).abs() <= 2.5
+                && (addr_rect.w - strip_rect.w).abs() <= 2.5
                 && id_rect.y < addr_rect.y,
-            "[{tag}] compact endpoint strip must stack two full-width bands without half-width gray cutoff (strip={strip_rect:?}, id={id_rect:?}, addr={addr_rect:?})"
+            "[{tag}] gateway instance card must stack full-width header over full-width 3-column body (strip={strip_rect:?}, id={id_rect:?}, addr={addr_rect:?})"
+        );
+        assert!(
+            (col0.y - col1.y).abs() <= 4.0
+                && (col1.y - col2.y).abs() <= 4.0
+                && col0.x < col1.x
+                && col1.x < col2.x,
+            "[{tag}] gateway instance card body must stay single-row 3 columns at compact width (cols={:?})",
+            probe.endpoint_col_rects
         );
         assert!(
             rules_rect.y < admin_rect.y
@@ -798,6 +838,24 @@ fn gateway_zone_label_reports_remote_when_managing_remote_instance() {
     assert_eq!(
         super::gateway::resolve_gateway_zone_label(true, None),
         "远程"
+    );
+
+    // 远程实例下「网关实例」卡片右侧不展示本机重启/停止按钮
+    let (mut remote_app, _rx) = rich_gateway_shell();
+    if let Some(live) = remote_app.live.as_mut() {
+        live.active_workspace = WorkspaceTarget::Remote("corp-gpu".into());
+    }
+    let fonts = build_font_set(None, None);
+    let theme = palette_to_cpui_theme(remote_app.palette(), true);
+    let mut ctx = Context::new(theme);
+    ctx.set_locale(Locale::zh_cn());
+    let mut off = Offscreen::with_fonts(1280.0, 820.0, 1.0, &fonts).expect("offscreen remote");
+    ctx.frame(&mut off, &mut remote_app);
+    ctx.frame(&mut off, &mut remote_app);
+    assert!(
+        find_bounds_containing(&ctx, "重启服务").is_none()
+            && find_bounds_containing(&ctx, "停止服务").is_none(),
+        "remote workspace must not display local restart/stop icon buttons in 网关实例 card"
     );
 
     // Offscreen smoke render of Gateway page in remote mode (restart/stop hidden).

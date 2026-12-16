@@ -144,7 +144,7 @@ impl PoolKeyModalState {
                         }
                         label(ui, type_scale::SUB, p.text_secondary, "备注名称（选填）");
                         ui.text_input(&mut self.label_input)
-                            .placeholder("例如：主账号 / 备用密钥")
+                            .placeholder("例如：个人账号 / 团队密钥")
                             .w_fill();
                         label(
                             ui,

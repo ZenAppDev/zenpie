@@ -114,42 +114,13 @@ pub(super) async fn dispatch_ops_command(
     tx: &UnboundedSender<Update>,
 ) -> CommandFlow {
     match cmd {
-        Command::ProbePeer { id } => match rt.admin.probe_peer(&id).await {
-            Ok(info) => {
-                let _ = tx.send(Update::Notice(format!(
-                    "远程服务器 {} 连接测试完成（{:?}）",
-                    info.name, info.health
-                )));
-                if rt.active_workspace.is_local() {
-                    rt.refresh_local_peers().await;
-                    rt.emit_workspace_state(tx);
-                }
-                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-            }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        },
+        Command::ProbePeer { id } => {
+            super::remote::handle_probe_peer(rt, id, tx).await;
+        }
         Command::AddPeer(req) => match rt.admin.add_peer(&req).await {
             Ok(info) => {
                 let _ = tx.send(Update::Notice(format!(
                     "已添加远程服务器 {}（{}）",
-                    info.name, info.id
-                )));
-                if rt.active_workspace.is_local() {
-                    rt.refresh_local_peers().await;
-                    rt.emit_workspace_state(tx);
-                }
-                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-            }
-            Err(e) => {
-                let _ = tx.send(Update::Error(e.to_string()));
-            }
-        },
-        Command::UpdatePeer { id, req } => match rt.admin.update_peer(&id, &req).await {
-            Ok(info) => {
-                let _ = tx.send(Update::Notice(format!(
-                    "已更新远程服务器 {}（{}）",
                     info.name, info.id
                 )));
                 if rt.active_workspace.is_local() {
