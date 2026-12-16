@@ -163,8 +163,16 @@ impl MatrixWorkbenchState {
         let is_tool_plugin = target_tool_pid.is_some();
         let detached_tool_plugin = is_tool_plugin && plugin_tools.is_empty();
         let peer_service_pair = parse_peer_service_assignment_id(&primary_row.assignment.id);
+        let peer_ref_for_header = peer_service_pair
+            .and_then(|(peer_id, _)| props.peers.iter().find(|peer| peer.id == peer_id));
+        let peer_probing = peer_ref_for_header
+            .is_some_and(|peer| peer.enabled && peer.health == PeerHealth::Probing);
+        let peer_offline = peer_ref_for_header
+            .is_some_and(|peer| peer.enabled && peer.health == PeerHealth::Unreachable);
         let detached_peer = if let Some((peer_id, service_id)) = peer_service_pair {
             find_peer_service(&props.peers, peer_id, service_id).is_none()
+                && !peer_probing
+                && !peer_offline
         } else {
             primary_row
                 .assignment
@@ -172,9 +180,6 @@ impl MatrixWorkbenchState {
                 .strip_prefix(PEER_PREFIX)
                 .is_some_and(|peer_id| !props.peers.iter().any(|peer| peer.id == peer_id))
         };
-        let peer_offline = peer_service_pair
-            .and_then(|(peer_id, service_id)| find_peer_service(&props.peers, peer_id, service_id))
-            .is_some_and(|(peer, _)| peer.health == PeerHealth::Unreachable);
         let remote_mcp_workspace = props.capability == Capability::Mcp && !props.workspace_is_local;
         let display_title: Cow<'_, str> = if peer_service_pair.is_some() {
             Cow::Borrowed(strip_removed_peer_suffix(title.as_ref()))
@@ -185,6 +190,8 @@ impl MatrixWorkbenchState {
             (Status::Warn, "插件未启用")
         } else if detached_peer {
             (Status::Error, "已移除")
+        } else if peer_probing {
+            (Status::Idle, "探测中…")
         } else if peer_offline {
             (Status::Error, "服务器离线")
         } else if group_enabled {
@@ -598,8 +605,9 @@ impl MatrixWorkbenchState {
                 let (h_st, h_lbl) = match peer.health {
                     PeerHealth::Online => (Status::Ok, "服务器在线"),
                     PeerHealth::Degraded => (Status::Warn, "连接降级"),
+                    PeerHealth::Probing => (Status::Idle, "探测中…"),
                     PeerHealth::Unreachable => (Status::Error, "服务器离线"),
-                    _ => (Status::Idle, "状态未知"),
+                    _ => (Status::Idle, "探测中…"),
                 };
                 ui.row()
                     .w_fill()
@@ -640,6 +648,64 @@ impl MatrixWorkbenchState {
                         props.reduce_motion,
                     );
                 }
+            } else if let Some(peer) = peer_ref
+                && peer.enabled
+                && peer.health == PeerHealth::Probing
+            {
+                let peer_name = peer_display_name(peer);
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(6.0)
+                    .children(|ui| {
+                        info_pill(ui, p, format!("远程 · {peer_name}"));
+                        status_pill(ui, p, Status::Idle, "探测中…");
+                    });
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    format!(
+                        "正在连接远程服务器「{peer_name}」（{}）并获取 MCP 服务目录，请稍候…",
+                        peer.inference_url
+                    ),
+                )
+                .w_fill();
+            } else if let Some(peer) = peer_ref
+                && peer.enabled
+                && peer.health == PeerHealth::Unreachable
+            {
+                let peer_name = peer_display_name(peer);
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(6.0)
+                    .children(|ui| {
+                        info_pill(ui, p, format!("远程 · {peer_name}"));
+                        status_pill(ui, p, Status::Error, "服务器离线");
+                    });
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    format!(
+                        "远程服务器「{peer_name}」（{}）当前离线，恢复连接后将自动同步此 MCP 服务目录；若不再使用也可移除该条目。",
+                        peer.inference_url
+                    ),
+                )
+                .w_fill();
+                ui.row().w_fill().justify_end().children(|ui| {
+                    if ui.button("移除旧条目").danger().clicked() {
+                        self.expanded_mcp_tools.remove(row.assignment.id.as_str());
+                        let _ = props.tx.send(Command::RemoveMatrixEntry {
+                            capability: row.capability,
+                            entry_id: row.assignment.id.clone(),
+                        });
+                        removed_close = true;
+                    }
+                });
             } else {
                 let desc = match peer_ref {
                     Some(info) => format!(

@@ -220,7 +220,11 @@ pub(super) fn compute_display_rows(
                 } else if let Some((peer_id, service_id)) = parse_peer_service_assignment_id(id) {
                     let active_match = find_peer_service(&props.peers, peer_id, service_id);
                     let peer_ref = props.peers.iter().find(|p| p.id == peer_id);
-                    let detached = active_match.is_none();
+                    let peer_probing =
+                        peer_ref.is_some_and(|p| p.enabled && p.health == PeerHealth::Probing);
+                    let peer_offline =
+                        peer_ref.is_some_and(|p| p.enabled && p.health == PeerHealth::Unreachable);
+                    let detached = active_match.is_none() && !peer_probing && !peer_offline;
                     let peer_name = peer_ref.map(peer_display_name).unwrap_or(peer_id);
                     let display_title = match active_match {
                         Some((_, svc)) if !svc.label.trim().is_empty() => {
@@ -237,11 +241,10 @@ pub(super) fn compute_display_rows(
                     };
                     let (health_status, health_label, is_unhealthy) = if has_cell_err {
                         (Status::Error, "同步失败".into(), true)
-                    } else if detached {
-                        (Status::Error, "已移除".into(), true)
                     } else if let Some((peer, svc)) = active_match {
                         let tool_cnt = svc.tool_count.max(svc.tools.len());
                         match peer.health {
+                            PeerHealth::Probing => (Status::Idle, "探测中…".into(), false),
                             PeerHealth::Unreachable => (Status::Error, "服务器离线".into(), true),
                             PeerHealth::Degraded => (Status::Warn, "连接降级".into(), true),
                             PeerHealth::Online if !row.assignment.enabled => {
@@ -251,8 +254,12 @@ pub(super) fn compute_display_rows(
                                 (Status::Ok, format!("{tool_cnt} 个工具"), false)
                             }
                             PeerHealth::Online => (Status::Ok, "正常".into(), false),
-                            _ => (Status::Idle, "未知".into(), false),
+                            _ => (Status::Idle, "探测中…".into(), false),
                         }
+                    } else if peer_probing {
+                        (Status::Idle, "探测中…".into(), false)
+                    } else if peer_offline {
+                        (Status::Error, "服务器离线".into(), true)
                     } else {
                         (Status::Error, "已移除".into(), true)
                     };
@@ -276,6 +283,17 @@ pub(super) fn compute_display_rows(
                                 }
                             } else {
                                 format!("来自远程服务器「{peer_name}」（{}）", peer.inference_url)
+                            }
+                        }
+                        None if peer_probing => {
+                            format!("正在连接远程服务器「{peer_name}」并获取服务目录…")
+                        }
+                        None if peer_offline => {
+                            let url = peer_ref.map_or("", |p| p.inference_url.as_str());
+                            if url.is_empty() {
+                                format!("远程服务器「{peer_name}」当前离线")
+                            } else {
+                                format!("远程服务器「{peer_name}」当前离线（{url}）")
                             }
                         }
                         None if peer_ref.is_none() => {

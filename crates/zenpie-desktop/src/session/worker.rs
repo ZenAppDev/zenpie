@@ -35,7 +35,7 @@ use super::plugin_sync::{
 };
 use super::quota_cache::{QuotaFetchStamp, invalidate_quota_stamp, spawn_quota_refresh};
 use super::remote::{
-    RemoteHealthEntry, build_workspace_summaries, probe_all_managed_servers, probe_remote_server,
+    RemoteHealthEntry, build_workspace_summaries, probe_remote_server, spawn_initial_managed_probes,
 };
 use super::views::{
     list_local_only_log_files, live_agent_rows, load_managed_nodes, load_workspace_log_files,
@@ -668,18 +668,12 @@ pub(super) async fn run(
         let _ = tx.send(Update::Notice(format!("{err}，已自动切回本机服务")));
     }
 
-    // Phase 1：冷启动后台延后任务（1.5s 后在主循环中基于最新活跃工作区触发 SWR 索引同步与模型目录保鲜，
-    // 远程服务器探测结果经内部通道回流更新 `rt.remote_health`，避免旧工作区快照覆盖用户切换后的状态）
+    // Phase 1：冷启动后台延后任务（1.5s 后在主循环中基于最新活跃工作区触发 SWR 索引同步与模型目录保鲜；
+    // 受管远程服务器并发立即探测并按节点逐个回流更新 `rt.remote_health`，避免离线节点阻塞其余节点刷新）
     let mut startup_deferred_at = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
-    let (probe_tx, mut probe_rx) = unbounded_channel::<BTreeMap<String, RemoteHealthEntry>>();
+    let (probe_tx, mut probe_rx) = unbounded_channel::<(String, RemoteHealthEntry)>();
     if !rt.managed_nodes.is_empty() {
-        let cmd_probe_nodes = rt.managed_nodes.clone();
-        let probe_http = rt.local_admin.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(800)).await;
-            let health = probe_all_managed_servers(&cmd_probe_nodes, Some(&probe_http)).await;
-            let _ = probe_tx.send(health);
-        });
+        spawn_initial_managed_probes(&rt.managed_nodes, &rt.local_admin, &probe_tx);
     }
     if !hydrated_ota
         && let Some(u) = &rt.updater
@@ -809,10 +803,8 @@ pub(super) async fn run(
                     );
                 }
             }
-            Some(health) = probe_rx.recv() => {
-                for (id, entry) in health {
-                    rt.remote_health.entry(id).or_insert(entry);
-                }
+            Some((id, entry)) = probe_rx.recv() => {
+                rt.remote_health.entry(id).or_insert(entry);
                 rt.emit_workspace_state(tx);
             }
             _ = ota_check_interval.tick() => {

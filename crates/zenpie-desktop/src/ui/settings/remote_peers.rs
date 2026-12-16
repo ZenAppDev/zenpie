@@ -532,6 +532,9 @@ impl ShellView {
             None => Status::Idle,
         };
         let mut meta_parts = vec![mask_account(&srv.inference_url, hide)];
+        if srv.online.is_none() && !matched_peer.is_some_and(|p| !p.enabled) {
+            meta_parts.push("探测中…".into());
+        }
         if let Some(peer) = matched_peer
             && (peer.model_count > 0 || peer.mcp_tool_count > 0)
         {
@@ -636,6 +639,7 @@ impl ShellView {
             match peer.health {
                 PeerHealth::Online => Status::Ok,
                 PeerHealth::Degraded => Status::Warn,
+                PeerHealth::Probing => Status::Idle,
                 _ => Status::Error,
             }
         };
@@ -648,6 +652,8 @@ impl ShellView {
         }
         if !peer.enabled {
             meta_parts.push("已停用".into());
+        } else if peer.health == PeerHealth::Probing {
+            meta_parts.push("探测中…".into());
         } else if peer.model_count > 0 || peer.mcp_tool_count > 0 {
             meta_parts.push(format!(
                 "{} 模型 · {} 工具",

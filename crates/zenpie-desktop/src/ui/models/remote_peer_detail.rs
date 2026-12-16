@@ -201,11 +201,13 @@ pub(super) fn render_remote_peer_detail(
     let st = match peer.health {
         PeerHealth::Online => Status::Ok,
         PeerHealth::Degraded => Status::Warn,
+        PeerHealth::Probing => Status::Idle,
         PeerHealth::Unreachable | _ => Status::Error,
     };
     let health_label = match peer.health {
         PeerHealth::Online => "在线可用",
         PeerHealth::Degraded => "响应缓慢",
+        PeerHealth::Probing => "探测中…",
         PeerHealth::Unreachable | _ => "无法连接",
     };
     let status_fg = status_color(p, st);
@@ -308,7 +310,9 @@ pub(super) fn render_remote_peer_detail(
                 });
 
             if models.is_empty() {
-                let empty_msg = if peer.health == PeerHealth::Unreachable {
+                let empty_msg = if peer.health == PeerHealth::Probing {
+                    "正在连接该远程服务器并拉取可用模型目录，请稍候…".to_string()
+                } else if peer.health == PeerHealth::Unreachable {
                     "当前无法连接该远程服务器，请检查网络或点击右上角「测试连接」重试。".to_string()
                 } else if peer.model_count > 0 {
                     format!(

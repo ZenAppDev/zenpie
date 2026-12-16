@@ -92,6 +92,72 @@ fn default_server_name_from_url(url: &str) -> String {
         .to_string()
 }
 
+/// 轻量探测远程服务器管理接口（仅请求 `GET /api/v1/status`），用于后台列表健康态刷新。
+pub(super) async fn probe_remote_health(
+    admin_url: &str,
+    admin_key: &str,
+    http_template: Option<&AdminClient>,
+) -> RemoteHealthEntry {
+    let clean_url = admin_url.trim().trim_end_matches('/');
+    let clean_key = admin_key.trim();
+    if clean_url.is_empty() || clean_key.is_empty() {
+        return RemoteHealthEntry {
+            online: false,
+            latency_ms: None,
+            version: None,
+            last_error: Some("未配置远程服务器管理接口地址或管理密钥".into()),
+        };
+    }
+    let normalized_admin = match derive_endpoints(clean_url, None, None) {
+        Ok((adm, _)) => adm,
+        Err(e) => {
+            return RemoteHealthEntry {
+                online: false,
+                latency_ms: None,
+                version: None,
+                last_error: Some(format!("服务器地址格式不正确：{e}")),
+            };
+        }
+    };
+    let client = match http_template {
+        Some(base) => base.with_shared_http(normalized_admin.as_str(), clean_key),
+        None => match AdminClient::new(normalized_admin.as_str(), clean_key) {
+            Ok(c) => c,
+            Err(e) => {
+                return RemoteHealthEntry {
+                    online: false,
+                    latency_ms: None,
+                    version: None,
+                    last_error: Some(format!("无法初始化服务器连接：{e}")),
+                };
+            }
+        },
+    };
+    let started = Instant::now();
+    match tokio::time::timeout(Duration::from_secs(6), client.status()).await {
+        Ok(Ok(status)) => RemoteHealthEntry {
+            online: true,
+            latency_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            version: Some(status.version),
+            last_error: None,
+        },
+        Ok(Err(e)) => RemoteHealthEntry {
+            online: false,
+            latency_ms: None,
+            version: None,
+            last_error: Some(format!("连接远程服务器失败：{e}")),
+        },
+        Err(_) => RemoteHealthEntry {
+            online: false,
+            latency_ms: None,
+            version: None,
+            last_error: Some(
+                "连接远程服务器超时（6 秒），请检查 IP、管理端口（默认 3626）与防火墙设置".into(),
+            ),
+        },
+    }
+}
+
 /// 探测远程服务器管理接口（`GET /api/v1/status` + `X-Zenpie-Admin-Key`）并统计可用模型数。
 pub(super) async fn probe_remote_server(
     admin_url: &str,
@@ -597,6 +663,7 @@ pub(super) fn build_workspace_summaries(
         } else if let Some(peer) = peer_match {
             let is_online = match peer.health {
                 PeerHealth::Online | PeerHealth::Degraded => Some(true),
+                PeerHealth::Probing => None,
                 PeerHealth::Unreachable => Some(false),
                 _ => None,
             };
@@ -628,6 +695,7 @@ pub(super) fn build_workspace_summaries(
         }
         let online = match peer.health {
             PeerHealth::Online | PeerHealth::Degraded => Some(true),
+            PeerHealth::Probing => None,
             PeerHealth::Unreachable => Some(false),
             _ => None,
         };
@@ -665,20 +733,7 @@ pub(super) async fn probe_all_managed_servers(
         let id = rec.id.clone();
         let template = http_template.cloned();
         handles.push(tokio::spawn(async move {
-            let entry = match probe_remote_server(&url, &key, template.as_ref()).await {
-                Ok(rep) => RemoteHealthEntry {
-                    online: true,
-                    latency_ms: Some(rep.latency_ms),
-                    version: Some(rep.version),
-                    last_error: None,
-                },
-                Err(err) => RemoteHealthEntry {
-                    online: false,
-                    latency_ms: None,
-                    version: None,
-                    last_error: Some(err),
-                },
-            };
+            let entry = probe_remote_health(&url, &key, template.as_ref()).await;
             (id, entry)
         }));
     }
@@ -689,6 +744,29 @@ pub(super) async fn probe_all_managed_servers(
         }
     }
     map
+}
+
+/// 启动阶段并发探测所有受管节点，并按节点完成顺序逐个回流结果，避免单台离线阻塞其余节点状态刷新。
+pub(super) fn spawn_initial_managed_probes(
+    managed: &[DesktopNodeRecord],
+    http_template: &AdminClient,
+    probe_tx: &UnboundedSender<(String, RemoteHealthEntry)>,
+) {
+    for rec in managed {
+        let (Some(url), Some(key)) = (rec.admin_url.clone(), rec.admin_key.clone()) else {
+            continue;
+        };
+        if url.trim().is_empty() || key.trim().is_empty() {
+            continue;
+        }
+        let id = rec.id.clone();
+        let template = http_template.clone();
+        let tx = probe_tx.clone();
+        tokio::spawn(async move {
+            let entry = probe_remote_health(&url, &key, Some(&template)).await;
+            let _ = tx.send((id, entry));
+        });
+    }
 }
 
 pub(super) async fn handle_probe_managed_server(

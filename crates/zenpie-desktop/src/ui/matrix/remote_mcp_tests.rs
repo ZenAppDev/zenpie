@@ -217,3 +217,94 @@ fn local_workspace_mcp_flattens_remote_server_services_into_individual_rows() {
         "拉平远程 MCP 服务详情应渲染默认折叠的接口列表"
     );
 }
+
+#[test]
+fn probing_and_offline_peers_render_accurate_remote_mcp_row_states() {
+    use std::collections::BTreeMap;
+
+    use crate::matrix::catalog::McpCuratedCatalogMeta;
+    use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
+    use crate::pages::Status;
+    use crate::tokens::{AccentPreset, Palette, ThemePreset};
+    use crate::ui::matrix::WorkbenchProps;
+    use crate::ui::matrix::app_grid::compute_display_rows;
+
+    let peers = vec![
+        PeerInfo {
+            id: "cloud-hk".into(),
+            name: "香港服务器".into(),
+            zone: NetworkZone::External,
+            inference_url: "https://hk.example.com".into(),
+            enabled: true,
+            health: PeerHealth::Probing,
+            mcp_services: Vec::new(),
+            ..PeerInfo::default()
+        },
+        PeerInfo {
+            id: "office-nas".into(),
+            name: "办公室节点".into(),
+            zone: NetworkZone::Intranet,
+            inference_url: "http://10.0.0.8:3625".into(),
+            enabled: true,
+            health: PeerHealth::Unreachable,
+            mcp_services: Vec::new(),
+            ..PeerInfo::default()
+        },
+    ];
+    let rows = rows_with_peers(
+        Capability::Mcp,
+        "mcp-hub",
+        &serde_json::json!({
+            "assignments": [
+                {"id": "peer:cloud-hk/context7", "label": "Context7", "enabled": true},
+                {"id": "peer:office-nas/github", "label": "GitHub", "enabled": true}
+            ]
+        }),
+        &peers,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let props = WorkbenchProps {
+        palette: Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite),
+        reduce_motion: true,
+        key_sheet_open: false,
+        hide_accounts: false,
+        workspace_is_local: true,
+        capability: Capability::Mcp,
+        plugin_id: "mcp-hub".into(),
+        plugin_ui: None,
+        plugin_ui_loading: false,
+        plugin_ui_error: None,
+        tx,
+        rows,
+        agent_columns: Vec::new(),
+        mcp_servers: Vec::new(),
+        reflected_tools: Vec::new(),
+        mcp_test_results: BTreeMap::new(),
+        keypools: Vec::new(),
+        peers,
+        external_skills: Vec::new(),
+        external_skills_loading: false,
+        current_entry_id: None,
+        live_status: Status::Ok,
+        live_message: None,
+        mcp_curated_meta: McpCuratedCatalogMeta::default(),
+        skills_curated_meta: SkillsCuratedCatalogMeta::default(),
+    };
+
+    let display = compute_display_rows(&props, &[]);
+    assert_eq!(display.len(), 2);
+
+    assert_eq!(display[0].row_id, "peer:cloud-hk/context7");
+    assert_eq!(display[0].health_status, Status::Idle);
+    assert_eq!(display[0].health_label, "探测中…");
+    assert!(!display[0].is_unhealthy);
+    assert!(!display[0].is_detached_peer);
+    assert!(display[0].source_is_accent);
+
+    assert_eq!(display[1].row_id, "peer:office-nas/github");
+    assert_eq!(display[1].health_status, Status::Error);
+    assert_eq!(display[1].health_label, "服务器离线");
+    assert!(display[1].is_unhealthy);
+    assert!(!display[1].is_detached_peer);
+    assert!(display[1].source_is_accent);
+}
