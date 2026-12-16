@@ -877,7 +877,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         pool: Some("custom-api".into()),
         protocol: Some("openai_chat".into()),
         allow_protocol_translation: true,
-        allow_cross_zone_fallback: false,
     };
     let prepared = prepare_provider_candidate(&mut state, &prov_cand)
         .await
@@ -942,7 +941,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         pool: None,
         protocol: Some("openai_chat".into()),
         allow_protocol_translation: true,
-        allow_cross_zone_fallback: false,
     };
     let step = dispatch_peer_candidate(&mut state_peer, &peer_cand, false, None).await;
     assert!(matches!(step, super::dispatch::CandidateStep::Done(_)));

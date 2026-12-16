@@ -1,89 +1,46 @@
-//! Route-level and candidate-level reasoning effort display & editor controls for `路由与转发`.
+//! New-route composer reasoning effort & context-window helper controls for `路由与转发`.
 
 use cpui::Ui;
-use zenpie_api::{EFFORT_ORDER, RouterCandidateDto, RouterRouteDto};
+use zenpie_api::{EFFORT_ORDER, RouterCandidateDto};
 
-use super::route_catalog::{RouteCatalog, format_efforts_summary};
+use super::route_catalog::{RouteCatalog, format_efforts_compact};
 use super::route_editor::RouteEditorState;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::agents::{effort_display_label, inline_choice_pill};
-use crate::ui::components::{
-    c, hairline_h, info_pill, label, mono_chip, segmented_control, subtle_pill, weight,
-};
+use crate::ui::components::{c, label, mono_chip, segmented_control, subtle_pill, weight};
+use crate::ui::key_sheet::format_context_tokens;
 
 fn has_both_off_and_none(efforts: &[String]) -> bool {
     efforts.iter().any(|e| e.eq_ignore_ascii_case("off"))
         && efforts.iter().any(|e| e.eq_ignore_ascii_case("none"))
 }
 
-/// Render the effective reasoning effort summary row inside a custom or auto route detail card.
-pub(super) fn render_route_detail_reasoning_strip(
+/// Render compact context window and reasoning effort pills under a candidate row in the new-route composer.
+pub(super) fn render_composer_candidate_efforts(
     ui: &mut Ui<'_>,
     p: &Palette,
-    catalog: &RouteCatalog,
-    route: &RouterRouteDto,
-    show_when_empty: bool,
+    context_window: Option<u64>,
+    efforts: &[String],
 ) {
-    let (eff_efforts, is_custom) = catalog.effective_route_reasoning_efforts(route);
-    if !show_when_empty && eff_efforts.is_empty() {
+    if context_window.is_none() && efforts.is_empty() {
         return;
     }
-    let has_both = has_both_off_and_none(&eff_efforts);
-    hairline_h(ui, p);
-    ui.row()
-        .w_fill()
-        .items_center()
-        .flex_wrap()
-        .gap(6.0)
-        .children(|ui| {
-            label(ui, type_scale::SUB, p.text_secondary, "推理级别范围：");
-            if is_custom {
-                info_pill(ui, p, "自定义范围");
-            } else {
-                subtle_pill(ui, p, "自动推导自候选节点");
-            }
-            if eff_efforts.is_empty() {
-                label(
-                    ui,
-                    type_scale::CAPTION,
-                    p.text_tertiary,
-                    "当前候选模型暂无推理级别",
-                );
-            } else {
-                for lv in &eff_efforts {
-                    mono_chip(ui, p, effort_display_label(lv, has_both));
-                }
-            }
-        });
-}
-
-/// Render the compact reasoning effort pill for a candidate node in the stepped chain view.
-pub(super) fn render_candidate_reasoning_pill(ui: &mut Ui<'_>, p: &Palette, efforts: &[String]) {
-    if !efforts.is_empty() {
-        subtle_pill(ui, p, format!("推理：{}", format_efforts_summary(efforts)));
-    }
-}
-
-/// Render the inline supported reasoning effort chips under a candidate row in the route composer.
-pub(super) fn render_composer_candidate_efforts(ui: &mut Ui<'_>, p: &Palette, efforts: &[String]) {
-    if efforts.is_empty() {
-        return;
-    }
-    let has_both = has_both_off_and_none(efforts);
     ui.row()
         .w_fill()
         .items_center()
         .flex_wrap()
         .gap(5.0)
         .children(|ui| {
-            label(ui, type_scale::CAPTION, p.text_tertiary, "支持推理级别：");
-            for lv in efforts {
-                mono_chip(ui, p, effort_display_label(lv, has_both));
+            if let Some(ctx) = context_window {
+                subtle_pill(ui, p, format_context_tokens(ctx));
+            }
+            if !efforts.is_empty() {
+                subtle_pill(ui, p, format_efforts_compact(efforts));
             }
         });
 }
 
-/// Render the route-level `"可用推理级别范围"` editor section inside the inline route composer.
+/// Render the route-level `"推理范围"` editor section inside the new-route composer.
 pub(super) fn render_composer_reasoning_section(
     state: &mut RouteEditorState,
     ui: &mut Ui<'_>,
@@ -113,20 +70,11 @@ pub(super) fn render_composer_reasoning_section(
                 .flex_wrap()
                 .gap(8.0)
                 .children(|ui| {
-                    ui.column().min_w(0.0).gap(2.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "可用推理级别范围")
-                            .font_weight(weight(600));
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_secondary,
-                            "控制该路线对外暴露及请求转发时允许的思考强度档位",
-                        );
-                    });
+                    label(ui, type_scale::SUB, p.text_primary, "推理范围").font_weight(weight(600));
                     if let Some(tab) = segmented_control(
                         ui,
                         p,
-                        &["自动跟随候选模型（默认）", "自定义范围"],
+                        &["自动", "自定义"],
                         usize::from(state.composer_custom_efforts_enabled),
                     ) && !is_validating
                     {
@@ -150,20 +98,9 @@ pub(super) fn render_composer_reasoning_section(
                     .gap(6.0)
                     .children(|ui| {
                         if auto_efforts.is_empty() {
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_tertiary,
-                                "当前候选模型暂未声明推理级别（若上游支持思考强度，可切换「自定义范围」手动指定）。",
-                            );
+                            label(ui, type_scale::CAPTION, p.text_tertiary, "—");
                         } else {
                             let has_both = has_both_off_and_none(&auto_efforts);
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_secondary,
-                                "当前候选模型推导范围：",
-                            );
                             for lv in &auto_efforts {
                                 mono_chip(ui, p, effort_display_label(lv, has_both));
                             }
@@ -192,34 +129,6 @@ pub(super) fn render_composer_reasoning_section(
                         }
                     }
                 });
-                if !auto_efforts.is_empty() {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(8.0)
-                        .children(|ui| {
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_tertiary,
-                                format!(
-                                    "候选模型默认支持：{}",
-                                    format_efforts_summary(&auto_efforts)
-                                ),
-                            );
-                            if state.composer_reasoning_efforts != auto_efforts
-                                && ui
-                                    .button("填入候选推导")
-                                    .ghost()
-                                    .disabled(is_validating)
-                                    .clicked()
-                            {
-                                state.composer_reasoning_efforts = auto_efforts.clone();
-                            }
-                        });
-                }
             }
         });
 }

@@ -9,6 +9,7 @@
 //! - 自动读取 `<config-dir>/AGENTS.md`（即 `~/.zenpie/config/AGENTS.md`）作为全局受管规则 `rules`；
 //! - 静态技能统一以 `id`（合法目录名）作为 `skills[].name` 交给 Agent 插件落盘，避免展示名含空格被执行器拒收。
 
+mod efforts;
 mod inspect;
 mod keys;
 #[cfg(test)]

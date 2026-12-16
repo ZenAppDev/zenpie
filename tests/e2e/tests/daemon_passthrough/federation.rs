@@ -1,4 +1,4 @@
-//! `E2E-PASS-004`：单跳联邦透传（`peer_id/model` 与路由别名、`X-Zenpie-Hops-Remaining: 0`、对端协议目录核对）与跨安全域回退守门。
+//! `E2E-PASS-004`：单跳联邦透传（`peer_id/model` 与路由别名、`X-Zenpie-Hops-Remaining: 0`、对端协议目录核对）与远程服务器备用回退。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,16 +17,11 @@ use crate::{
     post_bearer_json, post_raw, provider_candidate, resp_json, wait_requests,
 };
 
-fn peer_candidate(
-    peer_id: &str,
-    model: &str,
-    allow_cross_zone_fallback: Option<bool>,
-) -> RouterCandidateDto {
+fn peer_candidate(peer_id: &str, model: &str) -> RouterCandidateDto {
     RouterCandidateDto {
         target: Some("peer".into()),
         peer_id: Some(peer_id.into()),
         model: model.into(),
-        allow_cross_zone_fallback,
         ..RouterCandidateDto::default()
     }
 }
@@ -387,7 +382,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
         .put_router_config(&RouterConfigDto {
             routes: vec![RouterRouteDto {
                 name: "rag-zone-guarded".into(),
-                allow_cross_zone_fallback: false,
                 candidates: vec![
                     provider_candidate(
                         "e2e-provider",
@@ -395,7 +389,7 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
                         "local-emb-v1",
                         Some("embeddings"),
                     ),
-                    peer_candidate("cloud-c", "cloud-embed", Some(false)),
+                    peer_candidate("cloud-c", "cloud-embed"),
                 ],
                 ..RouterRouteDto::default()
             }],
@@ -516,70 +510,11 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
     assert_eq!(wrong_peer_proto.status(), 404);
     assert!(up.hits("/b_chat/").is_empty());
 
-    // ------------------------------------------------------------------ 2. 安全域门禁：未开启 allow_cross_zone_fallback 时，本机/内网透传失败绝不越界回退公网节点
+    // ------------------------------------------------------------------ 2. 本机透传候选失败后直接按路线顺序回退至远程服务器节点并标注 cross_zone_fallback
     up.once(
         "POST",
         "/local_emb/v1/embeddings",
         Reply::json(502, &json!({"error": "local gpu down"})),
-    );
-    let blocked_resp = post_bearer_json(
-        &format!("{inf_a}/v1/embeddings"),
-        &key_a,
-        &json!({"model": "rag-zone-guarded", "input": "confidential intranet chunk"}),
-    )
-    .await;
-    assert!(
-        blocked_resp.status().as_u16() >= 500,
-        "本机候选失败且跨安全域未放行时应直接报错返回: status={}",
-        blocked_resp.status()
-    );
-    let blocked_rid = blocked_resp
-        .headers()
-        .get(federation_headers::REQUEST_ID)
-        .and_then(|v| v.to_str().ok())
-        .expect("blocked request id")
-        .to_string();
-    assert!(
-        up.hits("/cloud/v1/embeddings").is_empty(),
-        "未开启 allow_cross_zone_fallback 时绝不得将私域透传请求泄露到公网节点 C"
-    );
-    let blocked_trace = wait_requests(&admin_a, Some(&blocked_rid), 5, 1)
-        .await
-        .into_iter()
-        .next()
-        .expect("blocked trace item");
-    assert!(!blocked_trace.cross_zone_fallback);
-    assert!(
-        blocked_trace.hops.iter().any(|h| h.outcome == "blocked"),
-        "跨安全域拦截必须在 RequestTrace 中留下 blocked 跳: {blocked_trace:?}"
-    );
-
-    // 显式开启 allow_cross_zone_fallback = true 后，本机失败可按预期回退至 cloud-c 并标注 cross_zone_fallback
-    admin_a
-        .put_router_config(&RouterConfigDto {
-            routes: vec![RouterRouteDto {
-                name: "rag-zone-guarded".into(),
-                allow_cross_zone_fallback: true,
-                candidates: vec![
-                    provider_candidate(
-                        "e2e-provider",
-                        "local_emb",
-                        "local-emb-v1",
-                        Some("embeddings"),
-                    ),
-                    peer_candidate("cloud-c", "cloud-embed", Some(true)),
-                ],
-                ..RouterRouteDto::default()
-            }],
-            aliases: BTreeMap::new(),
-            default_route: None,
-        })
-        .await
-        .expect("enable cross zone fallback");
-    up.once(
-        "POST",
-        "/local_emb/v1/embeddings",
-        Reply::json(502, &json!({"error": "local gpu still down"})),
     );
     let allowed_resp = post_bearer_json(
         &format!("{inf_a}/v1/embeddings"),

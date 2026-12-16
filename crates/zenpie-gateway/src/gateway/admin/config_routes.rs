@@ -732,8 +732,9 @@ pub(super) fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
             .iter()
             .map(|r| RouterRouteDto {
                 name: r.name.clone(),
+                display_name: r.display_name.clone(),
+                max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
                 strategy: r.strategy.clone(),
-                allow_cross_zone_fallback: r.allow_cross_zone_fallback,
                 allow_protocol_translation: r.allow_protocol_translation,
                 auto_discovered: r.auto_discovered,
                 decision: r.decision.clone(),
@@ -742,6 +743,7 @@ pub(super) fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
                     .candidates
                     .iter()
                     .map(|c| RouterCandidateDto {
+                        enabled: c.enabled,
                         id: c.id.clone(),
                         description: c.description.clone(),
                         supports_images: c.supports_images,
@@ -753,7 +755,6 @@ pub(super) fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
                         model: c.model.clone(),
                         protocol: c.protocol.clone(),
                         protocols: c.protocols.clone(),
-                        allow_cross_zone_fallback: c.allow_cross_zone_fallback,
                         allow_protocol_translation: c.allow_protocol_translation,
                     })
                     .collect(),
@@ -771,8 +772,12 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
             .into_iter()
             .map(|r| RouteGroupConfig {
                 name: r.name,
+                display_name: r
+                    .display_name
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
                 strategy: r.strategy,
-                allow_cross_zone_fallback: r.allow_cross_zone_fallback,
                 allow_protocol_translation: r.allow_protocol_translation,
                 auto_discovered: r.auto_discovered,
                 decision: r.decision,
@@ -781,6 +786,7 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
                     .candidates
                     .into_iter()
                     .map(|c| RouteCandidateConfig {
+                        enabled: c.enabled,
                         id: c.id,
                         description: c.description,
                         supports_images: c.supports_images,
@@ -792,7 +798,6 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
                         model: c.model,
                         protocol: c.protocol,
                         protocols: c.protocols,
-                        allow_cross_zone_fallback: c.allow_cross_zone_fallback,
                         allow_protocol_translation: c.allow_protocol_translation,
                     })
                     .collect(),

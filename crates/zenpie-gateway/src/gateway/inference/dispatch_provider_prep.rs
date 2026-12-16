@@ -1012,7 +1012,6 @@ mod tests {
             model: Some(model.into()),
             protocol: Some("openai_chat".into()),
             allow_protocol_translation: true,
-            allow_cross_zone_fallback: false,
         };
 
         // Uninstalled/disabled plugin candidate is skipped cleanly BEFORE attempted/set_target.

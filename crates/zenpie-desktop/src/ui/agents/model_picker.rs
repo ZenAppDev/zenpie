@@ -253,12 +253,14 @@ pub(super) fn build_model_picker_entries_for_router(
         } else {
             zenpie_api::normalize_effort_list(&raw_efforts)
         };
+        let native_ctx = rm.max_context_tokens.or(native_ctx);
         Some(DerivedRouteMeta {
             provider_id: primary_provider_id,
             provider_label,
             is_multi_provider,
             native_ctx,
             efforts,
+            display_name: rm.display_name.clone(),
         })
     };
 
@@ -453,10 +455,16 @@ pub(super) fn build_model_picker_entries_for_router(
             }
         }
 
+        if let Some(explicit_ctx) = route_meta.and_then(|rm| rm.max_context_tokens) {
+            native_ctx = Some(explicit_ctx);
+        }
         let (effective_context, context_capped) = make_ctx(native_ctx);
+        let display_model = route_meta
+            .and_then(|rm| rm.display_name.clone())
+            .unwrap_or_else(|| agent_title(bare, exact_pm.map(|(_, m)| *m), &provider_label));
         entries.push(ModelPickerEntry {
             id: effective_id,
-            display_model: agent_title(bare, exact_pm.map(|(_, m)| *m), &provider_label),
+            display_model,
             provider_id,
             provider_label,
             native_context: native_ctx,
@@ -527,7 +535,7 @@ pub(super) fn build_model_picker_entries_for_router(
                     let (effective_context, context_capped) = make_ctx(dm.native_ctx);
                     entries.push(ModelPickerEntry {
                         id: id.clone(),
-                        display_model: id,
+                        display_model: dm.display_name.unwrap_or(id),
                         provider_id: dm.provider_id,
                         provider_label: dm.provider_label,
                         native_context: dm.native_ctx,
@@ -572,6 +580,7 @@ struct DerivedRouteMeta {
     is_multi_provider: bool,
     native_ctx: Option<u64>,
     efforts: Vec<String>,
+    display_name: Option<String>,
 }
 
 struct RouteCandidateMeta {
@@ -583,6 +592,8 @@ struct RouteCandidateMeta {
 struct RouteMeta {
     candidates: Vec<RouteCandidateMeta>,
     explicit_efforts: Vec<String>,
+    display_name: Option<String>,
+    max_context_tokens: Option<u64>,
 }
 
 fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String, RouteMeta> {
@@ -616,6 +627,9 @@ fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String
             .into_iter()
             .flatten()
             .filter_map(|c| {
+                if c.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+                    return None;
+                }
                 let is_peer = c.get("target").and_then(serde_json::Value::as_str) == Some("peer")
                     || c.get("plugin").and_then(serde_json::Value::as_str) == Some("peer")
                     || c.get("peer_id")
@@ -652,11 +666,23 @@ fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String
                 })
             })
             .collect();
+        let display_name = r
+            .get("display_name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let max_context_tokens = r
+            .get("max_context_tokens")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|&v| v > 0);
         routes.insert(
             name.to_string(),
             RouteMeta {
                 candidates,
                 explicit_efforts,
+                display_name,
+                max_context_tokens,
             },
         );
     }

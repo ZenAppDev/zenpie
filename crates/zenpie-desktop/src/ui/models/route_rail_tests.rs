@@ -260,6 +260,10 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
                 protocols: vec!["openai_chat".into()],
                 health: "healthy".into(),
                 upstream_summary: None,
+                limit: Some(zenpie_api::ProviderModelLimit {
+                    context: Some(1_000_000),
+                    output: None,
+                }),
                 ..FederationModel::default()
             },
             FederationModel {
@@ -267,6 +271,10 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
                 protocols: vec!["anthropic".into()],
                 health: "healthy".into(),
                 upstream_summary: None,
+                limit: Some(zenpie_api::ProviderModelLimit {
+                    context: Some(200_000),
+                    output: None,
+                }),
                 ..FederationModel::default()
             },
         ],
@@ -287,6 +295,10 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
         id: "home-nas/qwen3-coder".into(),
         owned_by: "peer:home-nas".into(),
         protocols: vec!["openai_chat".into()],
+        limit: Some(zenpie_api::ProviderModelLimit {
+            context: Some(128_000),
+            output: None,
+        }),
         ..InferenceModelItem::default()
     }];
 
@@ -306,6 +318,7 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
             .collect::<Vec<_>>(),
         vec!["gpt-5", "claude-sonnet-4"]
     );
+    assert_eq!(catalog.peers[0].models[0].context_window, Some(1_000_000));
     assert_eq!(
         catalog.peers[1]
             .models
@@ -314,8 +327,9 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
             .collect::<Vec<_>>(),
         vec!["qwen3-coder"]
     );
+    assert_eq!(catalog.peers[1].models[0].context_window, Some(128_000));
 
-    // Render inline route composer with a remote peer candidate and open model picker
+    // Render single-mode route detail with a remote peer candidate and open inline model picker
     let (mut live, _rx) = LiveMatrix::new_for_test();
     live.local_plugins = Some(LocalPluginsSnapshot {
         installed: vec![InstalledPluginRow {
@@ -350,7 +364,6 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
         routes: vec![RouterRouteDto {
             name: "coding".into(),
             strategy: "failover".into(),
-            allow_cross_zone_fallback: true,
             allow_protocol_translation: true,
             auto_discovered: false,
             decision: None,
@@ -375,12 +388,13 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
         let caps = effective_provider_capabilities(live_ref);
         RouteEditorState::build_snapshot(live_ref, &caps, &live_ref.router_config)
     };
-    let route = shell.live.as_ref().expect("live").router_config.routes[0].clone();
+    let route_for_sync = snap.router_cfg.routes[0].clone();
+    shell.models_ui.route_editor.selected_item = Some("route::coding".into());
     shell
         .models_ui
         .route_editor
-        .open_edit_composer(&snap, route, false);
-    shell.models_ui.route_editor.composer_open_model_picker = Some(0);
+        .sync_detail_state_for_route(&route_for_sync);
+    shell.models_ui.route_editor.detail_open_model_picker = Some(0);
 
     let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
@@ -394,35 +408,42 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
         .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
         .collect();
     assert!(
-        texts.iter().any(|t| t == "模型 (2) ▾"),
-        "remote peer candidate in route composer must expose selectable models button, got {texts:?}"
+        texts.iter().any(|t| t == "gpt-5 ▾"),
+        "remote peer candidate in single-mode detail must expose selectable model button, got {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "1M"),
+        "candidate row must display context window capacity (e.g. 1M), got {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == "claude-sonnet-4"),
         "opening remote peer model picker must list remote peer models, got {texts:?}"
     );
     assert!(
+        !texts.iter().any(|t| t == "编辑配置"),
+        "single-mode detail must not render legacy edit mode button, got {texts:?}"
+    );
+    assert!(
         !texts
             .iter()
             .any(|t| t.contains("OpenAI Chat") || t.contains("Anthropic Messages")),
-        "route composer must not display model protocol pills when adding/editing candidates, got {texts:?}"
+        "candidate list must not display model protocol pills, got {texts:?}"
     );
 
-    // Saving the composed route strips pinned static protocols from peer candidates so
+    // Committing an instant update strips pinned static protocols from peer candidates so
     // router-core keeps them in primary order and gateway resolves protocols dynamically.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut no_plugin_snap = snap.clone();
-    no_plugin_snap.router_schema.plugin_id = None;
+    let route = snap.router_cfg.routes[0].clone();
     shell
         .models_ui
         .route_editor
-        .save_composed_route(&tx, &no_plugin_snap);
+        .commit_instant_route_update(&tx, &snap, "coding", route);
     let saved_cfg = std::iter::from_fn(|| rx.try_recv().ok())
         .find_map(|cmd| match cmd {
             Command::SaveRouterConfig(cfg) => Some(cfg),
             _ => None,
         })
-        .expect("saving composed route must emit SaveRouterConfig");
+        .expect("committing instant route update must emit SaveRouterConfig");
     let peer_cand = &saved_cfg.routes[0].candidates[0];
     assert_eq!(peer_cand.target.as_deref(), Some("peer"));
     assert_eq!(peer_cand.peer_id.as_deref(), Some("cloud-hk"));

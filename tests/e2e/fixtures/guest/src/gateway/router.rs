@@ -204,10 +204,6 @@ fn select_candidates(args: Value) -> Option<Value> {
             .get("allow_protocol_translation")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let route_allow_cz = route
-            .get("allow_cross_zone_fallback")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let mut tier1 = Vec::new();
         let mut tier2 = Vec::new();
         for c in route
@@ -223,9 +219,6 @@ fn select_candidates(args: Value) -> Option<Value> {
                 .and_then(Value::as_bool)
                 .unwrap_or(route_allow_tx);
             let mut emitted = c.clone();
-            if is_peer && emitted.get("allow_cross_zone_fallback").is_none() {
-                emitted["allow_cross_zone_fallback"] = Value::Bool(route_allow_cz);
-            }
             if !cand_allow_tx {
                 emitted["allow_protocol_translation"] = Value::Bool(false);
             }

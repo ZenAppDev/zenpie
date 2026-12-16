@@ -846,7 +846,6 @@ async fn proxy_dispatch_with_guard(
             pool: None,
             protocol: None,
             allow_protocol_translation: !is_passthrough,
-            allow_cross_zone_fallback: false,
         });
     }
     if candidates.is_empty() && has_router_plugin {

@@ -19,8 +19,10 @@ mod pool_card;
 mod rail;
 mod remote_peer_detail;
 mod route_aliases;
+mod route_candidates;
 pub(super) mod route_catalog;
 mod route_composer;
+mod route_detail;
 mod route_editor;
 mod route_rail;
 #[cfg(test)]

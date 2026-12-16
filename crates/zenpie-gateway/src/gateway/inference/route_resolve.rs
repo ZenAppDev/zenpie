@@ -61,9 +61,6 @@ pub(super) struct RouteCandidate {
     /// 是否允许跨协议转换（缺省 `true`，设为 `false` 时宿主二次防御拦截异协议转换）。
     #[serde(default = "default_true")]
     pub(super) allow_protocol_translation: bool,
-    /// 默认 `false`：严禁从本机/内网静默回退到外部公网节点（06-multi-instance-federation.md）。
-    #[serde(default)]
-    pub(super) allow_cross_zone_fallback: bool,
 }
 
 impl RouteCandidate {
@@ -76,10 +73,6 @@ impl RouteCandidate {
             .as_deref()
             .filter(|s| !s.is_empty())
             .or_else(|| (!self.provider.is_empty()).then_some(self.provider.as_str()))
-    }
-
-    pub(super) fn allows_cross_zone_fallback(&self) -> bool {
-        self.allow_cross_zone_fallback
     }
 }
 
@@ -288,7 +281,6 @@ pub(super) fn resolve_provider_qualified_candidates(
         pool: (!entry.pool.is_empty()).then_some(entry.pool),
         protocol: Some(target_proto),
         allow_protocol_translation: allow_tx,
-        allow_cross_zone_fallback: false,
     }]
 }
 

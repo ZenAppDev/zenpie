@@ -173,34 +173,6 @@ pub(super) async fn dispatch_peer_candidate(
         ));
         return CandidateStep::Next;
     }
-    // 安全域防外泄硬门禁（06-multi-instance-federation.md）：本机/内网失败后默认严禁静默回退至公网 external 节点
-    if *attempted_private_zone
-        && peer_zone == NetworkZone::External
-        && !candidate.allows_cross_zone_fallback()
-    {
-        tb.hop(peer_hop(
-            peer_id,
-            cand_model,
-            "blocked",
-            Some("未允许切换到远程服务器".into()),
-        ));
-        return CandidateStep::done(
-            pipeline_error_for(
-                protocol,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "peer_unreachable",
-                format!("未允许切换到远程服务器，已停止转发至 `{peer_id}`"),
-            ),
-            DispatchMeta {
-                target_type: "peer",
-                target_id: Some(peer_id.to_string()),
-                provider_id: Some(peer_id.to_string()),
-                zone: peer_zone.as_str().to_string(),
-                stream,
-                ..DispatchMeta::default()
-            },
-        );
-    }
     let crossing_zone = *attempted_private_zone && peer_zone == NetworkZone::External;
     let is_private_peer = matches!(peer_zone, NetworkZone::Local | NetworkZone::Intranet);
     let rt = s.peers.runtime(peer_id);
@@ -623,7 +595,7 @@ pub(super) async fn dispatch_peer_candidate(
         builder = builder.header(hn, hv);
     }
     if crossing_zone {
-        // 用户显式放行的跨安全域回退：日志与追踪里都要明确标注（06-multi-instance-federation.md）
+        // 本机/内网候选失败后回退到远端节点：日志与追踪里明确标注
         tb.trace.cross_zone_fallback = true;
         tracing::warn!(peer = %peer_id, req_id = %fed.request_id, "触发跨安全域回退：本机/内网候选失败后转发到远端节点");
     }

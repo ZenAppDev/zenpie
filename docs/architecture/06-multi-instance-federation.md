@@ -9,7 +9,6 @@
 - 粘贴配对链接就能直接管理那台服务器，不是只看到一个地址的黑盒。
 - 请求只转发一次，远程服务器不会再转给第三台。
 - 每台服务器只对外提供自己直接托管的模型和工具，不从别的服务器借。
-- 默认不跨网络范围回退。
 - AI 工具适配与本机全局规则仅在用户本机桌面端运行，远程服务器绝不触碰本机 AI 工具配置文件；远程 MCPs（仅限 HTTP / SSE，拦截本机 `stdio`）与远程技能库（桌面端完成检索审计后直连远端 `/api/v1/skills/*` 读写与 `SKILL.md` 预览）支持在远程工作区直接管理。
 - 私网穿透交给 Tailscale、WireGuard、SSH 隧道这类底层网络。ZenPie 不做中继，也不内置 SaaS 账号。
 
@@ -37,7 +36,7 @@
 ## 网络范围
 
 - 分本机、内网、远端三档，界面上就用这三个词，见 [`crates/zenpie-api/src/lib.rs`](../../crates/zenpie-api/src/lib.rs) 的 `NetworkZone::label`。
-- 默认不允许从内网回退到远端：内网服务器离线时，绑定它的请求立即失败，不会改走远端服务器。
+- 路线按候选顺序故障转移，可直接切换到配置好的远程服务器模型；如果需要按网络范围限制调用方，为调用密钥配置访问范围白名单。
 - 给调用密钥绑定访问范围规则后，密钥的有效范围是“密钥白名单 ∩ 规则”。
 - 节点地址同时允许 `https://` 与 `http://`（覆盖本机回环、内网与远端自托管节点），继续拒绝非法格式、内联凭据、`#fragment` 以及云元数据、链路本地、多播与 `0.0.0.0` 等不可路由目标，校验逻辑见 [`crates/zenpie-core/src/config.rs`](../../crates/zenpie-core/src/config.rs) 的 `validate_peer_url`。
 - 每台服务器可以单独设代理和额外根证书，字段见 [`crates/zenpie-core/src/config.rs`](../../crates/zenpie-core/src/config.rs) 的 `PeerRecord`。

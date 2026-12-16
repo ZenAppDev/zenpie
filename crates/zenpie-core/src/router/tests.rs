@@ -368,3 +368,51 @@ fn route_group_reasoning_efforts_roundtrip_and_alias_inheritance() {
     assert_eq!(via_alias.name, "fast-think");
     assert_eq!(via_alias.reasoning_efforts, vec!["low", "medium"]);
 }
+
+#[test]
+fn route_group_display_name_and_max_context_roundtrip_and_alias_inheritance() {
+    let legacy = json!({
+        "routes": [
+            {
+                "name": "coding",
+                "display_name": "主力编程路线",
+                "max_context_tokens": 1000000,
+                "candidates": [{"provider": "openai", "model": "gpt-5"}]
+            }
+        ],
+        "aliases": {
+            "code": "coding"
+        }
+    });
+    let cfg = RouterConfig::from_legacy_value(&legacy);
+    assert_eq!(cfg.routes[0].display_name.as_deref(), Some("主力编程路线"));
+    assert_eq!(cfg.routes[0].max_context_tokens, Some(1_000_000));
+
+    let back = cfg.to_legacy_value();
+    assert_eq!(back["routes"][0]["display_name"], json!("主力编程路线"));
+    assert_eq!(back["routes"][0]["max_context_tokens"], json!(1_000_000));
+
+    let via_alias = cfg.resolve_route_exact("code").expect("alias resolves");
+    assert_eq!(via_alias.display_name.as_deref(), Some("主力编程路线"));
+    assert_eq!(via_alias.max_context_tokens, Some(1_000_000));
+}
+
+#[test]
+fn route_candidate_enabled_defaults_true_and_persists_false() {
+    let legacy = json!({
+        "routes": [{
+            "name": "coding",
+            "candidates": [
+                {"provider": "anthropic", "model": "claude-sonnet-4"},
+                {"provider": "openai", "model": "gpt-5", "enabled": false}
+            ]
+        }]
+    });
+    let cfg = RouterConfig::from_legacy_value(&legacy);
+    assert!(cfg.routes[0].candidates[0].enabled);
+    assert!(!cfg.routes[0].candidates[1].enabled);
+
+    let back = cfg.to_legacy_value();
+    assert!(back["routes"][0]["candidates"][0].get("enabled").is_none());
+    assert_eq!(back["routes"][0]["candidates"][1]["enabled"], json!(false));
+}

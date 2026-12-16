@@ -644,7 +644,7 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
     );
 }
 
-/// E2E-FED-003：网络切换离线 0ms 快速失败、安全域防外泄（默认禁止内网静默回退到外网）与显式放行回退。
+/// E2E-FED-003：网络切换离线 0ms 快速失败、路线直接切换远程服务器备用，以及 API Key `allowed_zones` 隔离。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     let up = Upstream::start().await;
@@ -713,6 +713,12 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     .await;
 
     let key_local = add_api_key(&admin_local, "local", vec![]).await;
+    let key_intranet_only = add_api_key(
+        &admin_local,
+        "intranet-only",
+        vec![NetworkZone::Local, NetworkZone::Intranet],
+    )
+    .await;
     let key_corp = add_api_key(&admin_corp, "corp", vec![]).await;
     let key_cloud = add_api_key(&admin_cloud, "cloud", vec![]).await;
 
@@ -739,7 +745,7 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
         .await
         .expect("add cloud");
 
-    // 默认不开启 allow_cross_zone_fallback：corp-gpu（intranet）在前，cloud-hk（external）在后
+    // 路线配置 corp-gpu（intranet）在前，cloud-hk（external）在后，无需任何额外开关
     admin_local
         .put_settings(
             "router-core",
@@ -760,11 +766,11 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     let probed = admin_local.probe_peer("corp-gpu").await.expect("probe");
     assert_eq!(probed.health, PeerHealth::Unreachable);
 
-    // 1. 请求 code-model：必须快速失败 503 peer_unreachable，绝不静默外泄到 cloud-hk
+    // 1. 若调用方 API Key 限制了 allowed_zones（仅本机/内网），仍拦截外网节点并快速失败
     let t0 = Instant::now();
     let denied = post_json(
         &format!("{}/v1/chat/completions", node_local.inference_url()),
-        &key_local,
+        &key_intranet_only,
         &[],
         &json!({
             "model": "code-model",
@@ -773,15 +779,15 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     )
     .await;
     let elapsed = t0.elapsed();
-    assert_eq!(denied.status(), 503);
+    assert_eq!(denied.status(), 403);
     assert!(
         elapsed < Duration::from_secs(2),
         "unreachable peer should fast-fail, took {elapsed:?}"
     );
     let body = resp_json(denied).await;
-    assert_eq!(body["error"]["code"], "peer_unreachable");
+    assert_eq!(body["error"]["code"], "zone_not_allowed");
     // 排除 node_cloud 在添加 KeyPool 后自身触发的后台模型目录发现（GET /cloud/v1/models），
-    // 确保绝没有任何推理请求外泄到 cloud-hk。
+    // 确保受限 API Key 的请求不会访问 cloud-hk。
     let leaked: Vec<_> = up
         .hits("/cloud/")
         .into_iter()
@@ -789,24 +795,11 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
         .collect();
     assert!(
         leaked.is_empty(),
-        "private corp request must NEVER leak to external cloud-hk: {leaked:?}"
+        "zone-restricted key must NEVER reach external cloud-hk: {leaked:?}"
     );
 
-    // 2. 显式开启 allow_cross_zone_fallback = true 后允许回退到 cloud-hk
-    admin_local
-        .put_settings(
-            "router-core",
-            "default",
-            &json!({"routes": [{
-                "name": "code-model",
-                "candidates": [
-                    {"plugin": "peer", "provider": "corp-gpu", "model": "corp-code"},
-                    {"target": "peer", "peer_id": "cloud-hk", "model": "cloud-code", "allow_cross_zone_fallback": true}
-                ]
-            }]}),
-        )
-        .await
-        .expect("route allow fallback");
+    // 2. 正常调用方无需任何额外开关，corp-gpu 不可达后直接 0ms 跳过并回退到 cloud-hk
+    let t1 = Instant::now();
     let ok = post_json(
         &format!("{}/v1/chat/completions", node_local.inference_url()),
         &key_local,
@@ -817,6 +810,10 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
         }),
     )
     .await;
+    assert!(
+        t1.elapsed() < Duration::from_secs(2),
+        "unreachable peer should fast-skip and failover quickly"
+    );
     assert_eq!(ok.status(), 200);
     let ok_rid = ok
         .headers()
@@ -827,7 +824,7 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     let ok_text = ok.text().await.expect("text");
     assert!(ok_text.contains("from-cloud"), "body={ok_text}");
 
-    // 3. 显式放行的跨安全域回退在追踪记录里明确标注（docs/architecture/06-multi-instance-federation.md 的「网络范围」一节），被拦截的那次也留下 blocked 跳
+    // 3. 跨安全域回退在追踪记录里明确标注，受限密钥被拦截的那次也留下 blocked 跳
     let traces = wait_requests(&admin_local, Some(&ok_rid), 5, 1).await;
     assert_eq!(traces.len(), 1);
     assert!(traces[0].cross_zone_fallback);
@@ -837,6 +834,6 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     assert!(
         all.iter()
             .any(|t| t.hops.iter().any(|h| h.outcome == "blocked")),
-        "默认拦截的那次请求应记录 blocked 跳：{all:?}"
+        "受限密钥被拦截的那次请求应记录 blocked 跳：{all:?}"
     );
 }

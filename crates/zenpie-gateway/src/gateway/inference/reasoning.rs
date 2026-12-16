@@ -959,7 +959,6 @@ mod tests {
             pool: Some("opendesign".into()),
             protocol: Some("anthropic".into()),
             allow_protocol_translation: true,
-            allow_cross_zone_fallback: false,
         };
         let prepared_cross = prepare_provider_candidate(&mut state, &cross_cand)
             .await

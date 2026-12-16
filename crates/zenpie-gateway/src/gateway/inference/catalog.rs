@@ -251,11 +251,11 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 .unwrap_or(false)
                 || exact_route
                     .as_ref()
-                    .is_some_and(|r| r.candidates.iter().any(|c| c.is_peer()));
+                    .is_some_and(|r| r.candidates.iter().any(|c| c.enabled && c.is_peer()));
             if raw_origins.is_empty()
                 && let Some(route) = &exact_route
             {
-                for c in &route.candidates {
+                for c in route.candidates.iter().filter(|c| c.enabled) {
                     if c.is_peer() {
                         has_peer_candidates = true;
                         continue;
@@ -392,7 +392,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             }
 
             if let Some(route) = &exact_route {
-                for c in &route.candidates {
+                for c in route.candidates.iter().filter(|c| c.enabled) {
                     if !c.is_peer() {
                         continue;
                     }
@@ -443,6 +443,20 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             } else {
                 normalize_effort_list(&merged_efforts)
             };
+            if let Some(explicit_ctx) = exact_route
+                .as_ref()
+                .and_then(|r| r.max_context_tokens)
+                .filter(|&v| v > 0)
+            {
+                let out_cap = merged_limit
+                    .as_ref()
+                    .and_then(|l| l.output)
+                    .map(|o| o.min(explicit_ctx));
+                merged_limit = Some(ProviderModelLimit {
+                    context: Some(explicit_ctx),
+                    output: out_cap,
+                });
+            }
             if seen_ids.insert(id.to_string()) {
                 out.push(LocalModelEntry {
                     id: id.to_string(),

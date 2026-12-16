@@ -1,5 +1,5 @@
 //! Inline expandable route composer card (`surface_container_low`) inside `路由与转发`:
-//! - Route metadata fields (`name`, `strategy`, `allow_cross_zone_fallback`, etc.) rendered
+//! - Route metadata fields (`name`, `strategy`, etc.) rendered
 //!   generically from `router-core`'s `edit_route` `ActionSpec` via `DeclActionFormState`;
 //! - Ordered candidate rows (`#1`, `#2`...) with `供应商 ▾` inline picker (local providers +
 //!   `远程服务器`), `模型 ▾` inline searchable model picker + input, format tags, and `↑ / ↓ / ×`;
@@ -11,7 +11,8 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 
-use super::route_catalog::format_efforts_summary;
+use super::route_candidates::render_inline_provider_picker;
+use super::route_catalog::format_efforts_compact;
 use super::route_editor::{PendingRouterValidationKind, RouteEditorSnapshot, RouteEditorState};
 use super::route_reasoning::{
     render_composer_candidate_efforts, render_composer_reasoning_section,
@@ -23,7 +24,7 @@ use crate::ui::components::{
     bounded_scroll_box, c, hairline_h, info_pill, label, mono_text, pointer_on_hover,
     state_layer_hover, subtle_pill, weight,
 };
-use crate::ui::key_sheet::sheet_error_box;
+use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
 
 #[derive(Debug, Clone)]
@@ -51,52 +52,6 @@ impl RouteEditorState {
             dto: snap.catalog.default_candidate_dto(),
         }];
         self.composer_open = true;
-    }
-
-    pub(super) fn open_edit_composer(
-        &mut self,
-        snap: &RouteEditorSnapshot,
-        route: RouterRouteDto,
-        promote_from_auto: bool,
-    ) {
-        self.composer_editing_original = (!promote_from_auto).then(|| route.name.clone());
-        let initial = route_form_initial_values(&snap.router_schema, Some(&route));
-        self.composer_form = DeclActionFormState::from_inputs(
-            &snap.router_schema.edit_route_inputs,
-            &initial,
-            Map::new(),
-        );
-        self.composer_decision = route.decision;
-        let normalized_efforts = zenpie_api::normalize_effort_list(&route.reasoning_efforts);
-        self.composer_custom_efforts_enabled = !normalized_efforts.is_empty();
-        self.composer_reasoning_efforts = normalized_efforts;
-        self.composer_open_provider_picker = None;
-        self.composer_open_model_picker = None;
-        self.composer_model_filter.clear();
-        self.composer_error = None;
-        let mut rows: Vec<CandidateDraftRow> = route
-            .candidates
-            .into_iter()
-            .map(|dto| CandidateDraftRow { dto })
-            .collect();
-        if rows.is_empty() {
-            rows.push(CandidateDraftRow {
-                dto: snap.catalog.default_candidate_dto(),
-            });
-        }
-        self.composer_candidates = rows;
-        self.composer_open = true;
-    }
-
-    pub(super) fn open_edit_composer_adding_backup(
-        &mut self,
-        snap: &RouteEditorSnapshot,
-        route: RouterRouteDto,
-    ) {
-        self.open_edit_composer(snap, route, false);
-        self.composer_candidates.push(CandidateDraftRow {
-            dto: snap.catalog.default_candidate_dto(),
-        });
     }
 
     pub(super) fn save_composed_route(
@@ -131,10 +86,6 @@ impl RouteEditorState {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| snap.router_schema.default_strategy());
-        let allow_cross_zone_fallback = values
-            .get("allow_cross_zone_fallback")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
 
         let mut candidates: Vec<RouterCandidateDto> = Vec::new();
         for row in &self.composer_candidates {
@@ -173,8 +124,9 @@ impl RouteEditorState {
 
         let new_route = RouterRouteDto {
             name: name.clone(),
+            display_name: None,
+            max_context_tokens: None,
             strategy: strategy.clone(),
-            allow_cross_zone_fallback,
             allow_protocol_translation: true,
             auto_discovered: false,
             decision: self.composer_decision.clone(),
@@ -201,7 +153,6 @@ impl RouteEditorState {
             let validate_call = build_validate_route_call(
                 &name,
                 &strategy,
-                allow_cross_zone_fallback,
                 &candidates,
                 &snap.router_cfg.routes,
                 editing_original.as_deref(),
@@ -352,6 +303,9 @@ impl RouteEditorState {
 
                         let prov_open = self.composer_open_provider_picker == Some(idx);
                         let model_open = self.composer_open_model_picker == Some(idx);
+                        let cand_ctx = snap
+                            .catalog
+                            .candidate_context_window(&self.composer_candidates[idx].dto);
                         let cand_efforts = snap
                             .catalog
                             .candidate_reasoning_efforts(&self.composer_candidates[idx].dto);
@@ -464,67 +418,24 @@ impl RouteEditorState {
                                             });
                                         });
 
-                                    render_composer_candidate_efforts(ui, p, &cand_efforts);
+                                    render_composer_candidate_efforts(
+                                        ui,
+                                        p,
+                                        cand_ctx,
+                                        &cand_efforts,
+                                    );
 
-                                    // Inline provider picker panel
-                                    if prov_open {
-                                        ui.flow().w_fill().pt(4.0).gap(6.0).children(|ui| {
-                                            for opt in &snap.catalog.providers {
-                                                if ui.button(&opt.name).outline().clicked() {
-                                                    let first_m = opt.models.first();
-                                                    let protos = first_m
-                                                        .filter(|m| !m.protocols.is_empty())
-                                                        .map(|m| m.protocols.clone())
-                                                        .unwrap_or_else(|| {
-                                                            opt.default_protocols.clone()
-                                                        });
-                                                    let cand = &mut self.composer_candidates[idx];
-                                                    let next_model = first_m
-                                                        .map(|m| m.id.clone())
-                                                        .unwrap_or_else(|| cand.dto.model.clone());
-                                                    cand.dto.target = Some("provider".into());
-                                                    cand.dto.peer_id = None;
-                                                    cand.dto.plugin = Some(opt.plugin_id.clone());
-                                                    cand.dto.provider =
-                                                        Some(opt.provider_id.clone());
-                                                    cand.dto.pool = (opt.default_pool
-                                                        != opt.provider_id)
-                                                        .then(|| opt.default_pool.clone());
-                                                    cand.dto.protocol = (protos.len() == 1)
-                                                        .then(|| protos[0].clone());
-                                                    cand.dto.protocols = if protos.len() > 1 {
-                                                        protos
-                                                    } else {
-                                                        Vec::new()
-                                                    };
-                                                    cand.dto.model = next_model;
-                                                    self.composer_open_provider_picker = None;
-                                                }
-                                            }
-                                            for peer in &snap.catalog.peers {
-                                                let peer_lbl = format!("远程服务器：{}", peer.name);
-                                                if ui.button(&peer_lbl).outline().clicked() {
-                                                    let first_m = peer.models.first();
-                                                    let cand = &mut self.composer_candidates[idx];
-                                                    let next_model = first_m
-                                                        .map(|m| m.id.clone())
-                                                        .unwrap_or_else(|| cand.dto.model.clone());
-                                                    cand.dto.target = Some("peer".into());
-                                                    cand.dto.peer_id = Some(peer.id.clone());
-                                                    cand.dto.plugin = None;
-                                                    cand.dto.provider = None;
-                                                    cand.dto.pool = None;
-                                                    cand.dto.protocol = None;
-                                                    cand.dto.protocols.clear();
-                                                    cand.dto.model = next_model;
-                                                    self.composer_form.bools.insert(
-                                                        "allow_cross_zone_fallback".into(),
-                                                        true,
-                                                    );
-                                                    self.composer_open_provider_picker = None;
-                                                }
-                                            }
-                                        });
+                                    // Inline provider picker panel (same tonal chip style as model picker)
+                                    if prov_open
+                                        && let Some(next_c) = render_inline_provider_picker(
+                                            ui,
+                                            p,
+                                            snap,
+                                            &self.composer_candidates[idx].dto,
+                                        )
+                                    {
+                                        self.composer_candidates[idx].dto = next_c;
+                                        self.composer_open_provider_picker = None;
                                     }
 
                                     // Inline searchable model picker panel
@@ -570,6 +481,20 @@ impl RouteEditorState {
                                                                     p.text_primary,
                                                                     &m.id,
                                                                 );
+                                                                if let Some(ctx) = m.context_window
+                                                                {
+                                                                    label(
+                                                                        ui,
+                                                                        type_scale::CAPTION,
+                                                                        p.text_tertiary,
+                                                                        format!(
+                                                                            "· {}",
+                                                                            format_context_tokens(
+                                                                                ctx
+                                                                            )
+                                                                        ),
+                                                                    );
+                                                                }
                                                                 if !m.reasoning_efforts.is_empty() {
                                                                     label(
                                                                         ui,
@@ -577,7 +502,7 @@ impl RouteEditorState {
                                                                         p.text_tertiary,
                                                                         format!(
                                                                             "· {}",
-                                                                            format_efforts_summary(
+                                                                            format_efforts_compact(
                                                                                 &m.reasoning_efforts
                                                                             )
                                                                         ),

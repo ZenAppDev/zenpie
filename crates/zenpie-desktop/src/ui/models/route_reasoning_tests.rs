@@ -47,13 +47,11 @@ fn apply_validated_route_response_preserves_reasoning_efforts_when_plugin_omits_
         "coding",
         &json!({
             "name": "coding-norm",
-            "strategy": "round_robin",
-            "allow_cross_zone_fallback": true
+            "strategy": "round_robin"
         }),
     );
     assert_eq!(omitted.routes[0].name, "coding-norm");
     assert_eq!(omitted.routes[0].strategy, "round_robin");
-    assert!(omitted.routes[0].allow_cross_zone_fallback);
     assert_eq!(
         omitted.routes[0].reasoning_efforts,
         vec!["low", "high"],
@@ -112,6 +110,10 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
                 name: "GPT-5".into(),
                 enabled: true,
                 protocols: vec!["openai_responses".into()],
+                limit: Some(zenpie_api::ProviderModelLimit {
+                    context: Some(1_000_000),
+                    output: None,
+                }),
                 reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
                 ..ProviderModelItem::default()
             }],
@@ -131,6 +133,10 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
             id: "o3-remote".into(),
             protocols: vec!["openai_chat".into()],
             health: "healthy".into(),
+            limit: Some(zenpie_api::ProviderModelLimit {
+                context: Some(200_000),
+                output: None,
+            }),
             reasoning_efforts: vec!["high".into(), "xhigh".into()],
             ..FederationModel::default()
         }],
@@ -139,6 +145,10 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
     live.detailed_models = vec![InferenceModelItem {
         id: "cloud-hk/o3-remote".into(),
         owned_by: "peer:cloud-hk".into(),
+        limit: Some(zenpie_api::ProviderModelLimit {
+            context: Some(200_000),
+            output: None,
+        }),
         reasoning_efforts: vec!["high".into(), "xhigh".into()],
         ..InferenceModelItem::default()
     }];
@@ -198,6 +208,16 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
             .effective_route_reasoning_efforts(&live.router_config.routes[1]),
         (vec!["low".into(), "high".into()], true)
     );
+    assert_eq!(
+        snap.catalog
+            .candidate_context_window(&live.router_config.routes[0].candidates[0]),
+        Some(1_000_000)
+    );
+    assert_eq!(
+        snap.catalog
+            .candidate_context_window(&live.router_config.routes[0].candidates[1]),
+        Some(200_000)
+    );
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
     shell.live = Some(live);
@@ -216,49 +236,73 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
 
     let auto_labels = collect_labels(&mut shell);
     assert!(
-        auto_labels.iter().any(|l| l == "自动推导自候选节点"),
-        "expected auto-derived badge in route detail, got {auto_labels:?}"
+        auto_labels.iter().any(|l| l == "顺序"),
+        "expected concise strategy label 顺序, got {auto_labels:?}"
     );
     assert!(
-        auto_labels.iter().any(|l| l == "推理：low / medium / high"),
-        "expected local candidate reasoning pill, got {auto_labels:?}"
+        !auto_labels
+            .iter()
+            .any(|l| l == "故障转移" || l == "即时生效" || l == "快捷别名" || l == "分配策略"),
+        "must not render removed labels 故障转移 / 即时生效 / 快捷别名 / 分配策略, got {auto_labels:?}"
+    );
+    let row_positions: Vec<usize> = ["显示名称", "别名", "推理范围", "上下文长度", "路由策略"]
+        .iter()
+        .map(|lbl| {
+            auto_labels
+                .iter()
+                .position(|l| l == lbl)
+                .unwrap_or_else(|| panic!("expected property row {lbl}, got {auto_labels:?}"))
+        })
+        .collect();
+    assert!(
+        row_positions.windows(2).all(|w| w[0] < w[1]),
+        "property rows must appear in order 显示名称 -> 别名 -> 推理范围 -> 上下文长度 -> 路由策略, got positions {row_positions:?}"
     );
     assert!(
-        auto_labels.iter().any(|l| l == "推理：high / xhigh"),
-        "expected peer candidate reasoning pill, got {auto_labels:?}"
+        auto_labels.iter().any(|l| l == "1M"),
+        "expected local candidate 1M context window pill, got {auto_labels:?}"
+    );
+    assert!(
+        auto_labels.iter().any(|l| l == "200K"),
+        "expected peer candidate 200K context window pill, got {auto_labels:?}"
+    );
+    assert!(
+        auto_labels.iter().any(|l| l == "low–high"),
+        "expected compact local candidate reasoning pill, got {auto_labels:?}"
+    );
+    assert!(
+        auto_labels.iter().any(|l| l == "high–xhigh"),
+        "expected compact peer candidate reasoning pill, got {auto_labels:?}"
+    );
+    assert!(
+        !auto_labels
+            .iter()
+            .any(|l| l.contains("OpenAI Responses") || l.contains("OpenAI Chat")),
+        "candidate rows must not show protocol pills, got {auto_labels:?}"
     );
 
-    // Switch to custom-effort route and verify custom badge + chips:
+    // Switch to custom-effort route and verify interactive custom pills are rendered directly:
     shell.models_ui.route_editor.selected_item = Some("route::coding-custom".into());
     let custom_labels = collect_labels(&mut shell);
     assert!(
-        custom_labels.iter().any(|l| l == "自定义范围"),
-        "expected custom effort range badge in route detail, got {custom_labels:?}"
+        custom_labels.iter().any(|l| l == "自定义"),
+        "expected custom effort toggle in single-mode route detail, got {custom_labels:?}"
+    );
+    assert!(
+        custom_labels.iter().any(|l| l == "xhigh"),
+        "custom mode in single-mode detail must expose full selectable effort ladder, got {custom_labels:?}"
     );
 
-    // Open edit composer on `coding-custom` -> loads existing `reasoning_efforts` and renders composer controls:
-    let custom_route = shell.live.as_ref().expect("live").router_config.routes[1].clone();
+    // New-route composer validates empty custom effort range and preserves valid normalized range:
+    let tx = shell.live.as_ref().expect("live").tx.clone();
+    shell.models_ui.route_editor.open_new_composer(&snap);
     shell
         .models_ui
         .route_editor
-        .open_edit_composer(&snap, custom_route, false);
-    assert!(shell.models_ui.route_editor.composer_custom_efforts_enabled);
-    assert_eq!(
-        shell.models_ui.route_editor.composer_reasoning_efforts,
-        vec!["low", "high"]
-    );
-    let composer_labels = collect_labels(&mut shell);
-    assert!(
-        composer_labels.iter().any(|l| l == "可用推理级别范围"),
-        "expected reasoning effort range section in composer, got {composer_labels:?}"
-    );
-    assert!(
-        composer_labels.iter().any(|l| l == "支持推理级别："),
-        "expected candidate reasoning hint in composer, got {composer_labels:?}"
-    );
-
-    // Custom mode with empty selection must reject with clear validation error:
-    let tx = shell.live.as_ref().expect("live").tx.clone();
+        .composer_form
+        .text
+        .insert("name".into(), "coding-new".into());
+    shell.models_ui.route_editor.composer_custom_efforts_enabled = true;
     shell
         .models_ui
         .route_editor
@@ -287,7 +331,7 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
     assert!(shell.models_ui.route_editor.composer_error.is_none());
     match rx.try_recv().expect("expected SaveRouterConfig command") {
         Command::SaveRouterConfig(cfg) => {
-            assert_eq!(cfg.routes[0].name, "coding-custom");
+            assert_eq!(cfg.routes[0].name, "coding-new");
             assert_eq!(cfg.routes[0].reasoning_efforts, vec!["low", "max"]);
         }
         other => panic!("unexpected command: {other:?}"),

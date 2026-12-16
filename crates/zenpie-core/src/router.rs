@@ -21,6 +21,10 @@ fn yes() -> bool {
     true
 }
 
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 pub(super) fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -30,8 +34,11 @@ fn default_strategy() -> String {
 }
 
 /// Single candidate entry in a route group (either a local `provider` or a single-hop `peer`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteCandidateConfig {
+    /// Whether this candidate is active for routing (defaults to `true`).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     /// Optional stable candidate ID (preserved verbatim for external router plugins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -65,12 +72,29 @@ pub struct RouteCandidateConfig {
     /// Multi-protocol hint list (takes precedence over `protocol` when non-empty).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<String>,
-    /// Optional per-candidate override for cross-zone fallback (defaults to route group setting).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow_cross_zone_fallback: Option<bool>,
     /// Optional per-candidate override for cross-protocol translation (defaults to route group setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_protocol_translation: Option<bool>,
+}
+
+impl Default for RouteCandidateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            id: None,
+            description: None,
+            supports_images: None,
+            target: None,
+            plugin: None,
+            provider: None,
+            pool: None,
+            peer_id: None,
+            model: String::new(),
+            protocol: None,
+            protocols: Vec::new(),
+            allow_protocol_translation: None,
+        }
+    }
 }
 
 impl RouteCandidateConfig {
@@ -126,12 +150,15 @@ impl RouteCandidateConfig {
 pub struct RouteGroupConfig {
     /// Logical model name requested by clients/agents.
     pub name: String,
+    /// Optional human-facing display name (falls back to `name` / automatic formatting when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Optional explicit context window capacity in tokens (defaults to candidate derivation when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<u64>,
     /// Scheduling strategy: `"failover"` (default), `"round_robin"`, or `"random"`.
     #[serde(default = "default_strategy")]
     pub strategy: String,
-    /// Allow fallback across security zones (default `false` — fail-closed).
-    #[serde(default)]
-    pub allow_cross_zone_fallback: bool,
     /// Allow cross-protocol translation when no same-protocol candidate succeeds (default `true`).
     #[serde(default = "yes")]
     pub allow_protocol_translation: bool,
@@ -153,8 +180,9 @@ impl Default for RouteGroupConfig {
     fn default() -> Self {
         Self {
             name: String::new(),
+            display_name: None,
+            max_context_tokens: None,
             strategy: default_strategy(),
-            allow_cross_zone_fallback: false,
             allow_protocol_translation: true,
             auto_discovered: false,
             decision: None,
@@ -293,8 +321,9 @@ impl RouterConfig {
             {
                 return Some(RouteGroupConfig {
                     name: model.to_string(),
+                    display_name: None,
+                    max_context_tokens: None,
                     strategy: default_strategy(),
-                    allow_cross_zone_fallback: false,
                     allow_protocol_translation: true,
                     auto_discovered: false,
                     decision: None,
@@ -336,8 +365,9 @@ impl RouterConfig {
             if !matched.is_empty() {
                 return Some(RouteGroupConfig {
                     name: model.to_string(),
+                    display_name: None,
+                    max_context_tokens: None,
                     strategy: default_strategy(),
-                    allow_cross_zone_fallback: false,
                     allow_protocol_translation: true,
                     auto_discovered: false,
                     decision: None,
