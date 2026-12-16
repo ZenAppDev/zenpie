@@ -2,7 +2,7 @@
 //! - `gateway`: local service status, listen addresses, quick-start code snippets, middleware pipeline.
 //! - `keys_zones` & `sheets_keys`: AI call keys, admin keys, and network range rules.
 //! - `network`: multi-proxy gateway table, scope routing, live connectivity test, and confirmed save.
-//! - `general_storage`: autostart, tray behavior, Windows shortcuts, and local service control.
+//! - `general_storage`: autostart, tray behavior, CLI PATH installation, Windows shortcuts, and local service control.
 //! - `about` & `about_notes`: version info, software updates & release notes preview, bundled
 //!   current-version changelog, project links, and contributors.
 //! - `sync` (`sync/*`), `remote_peers` & `remote_ops`: multi-device config sync, offline
@@ -19,6 +19,8 @@ mod gateway_quickstart_cards;
 #[cfg(test)]
 mod gateway_tests;
 mod general_storage;
+#[cfg(test)]
+mod general_tests;
 mod keys_zones;
 mod network;
 mod network_routing;
@@ -141,8 +143,8 @@ impl ShellView {
 
         let (title, subtitle) = match section {
             SettingsSection::General => (
-                "常规与托盘",
-                "设置开机启动、窗口关闭行为、本机快捷方式与本地服务控制",
+                "系统与常规",
+                "设置开机启动、窗口关闭行为、命令行工具与本地服务控制",
             ),
             SettingsSection::Sync => (
                 "备份与同步",
@@ -171,6 +173,7 @@ impl ShellView {
             scroll_column(ui).gap(16.0).children(|ui| {
                 if section == SettingsSection::General {
                     self.settings_startup_tray_card(ui);
+                    self.settings_cli_install_card(ui);
                     #[cfg(target_os = "windows")]
                     self.settings_windows_install_card(ui);
                     self.settings_local_service_card(ui);

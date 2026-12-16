@@ -634,6 +634,79 @@ pub(super) async fn dispatch_sync_and_io_command(
                 }
             }
         }
+        Command::RefreshCliInstall => {
+            let s_dirs = rt.dirs.clone();
+            if let Ok(info) =
+                tokio::task::spawn_blocking(move || crate::cli_install::inspect(&s_dirs)).await
+            {
+                let _ = tx.send(Update::CliInstallInfo(info));
+            }
+        }
+        Command::InstallCli => {
+            let _ = tx.send(Update::CliInstallBusy(true));
+            let s_dirs = rt.dirs.clone();
+            let res = tokio::task::spawn_blocking(move || crate::cli_install::install(&s_dirs))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+            match res {
+                Ok(info) => {
+                    let target = info
+                        .install_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "PATH".to_string());
+                    let _ = tx.send(Update::CliInstallInfo(info));
+                    let msg = if cfg!(target_os = "windows") {
+                        format!("已将 {target} 添加到用户 PATH，重新打开终端即可运行 zenpie")
+                    } else {
+                        format!("已安装命令行工具：{target}")
+                    };
+                    let _ = tx.send(Update::Notice(msg));
+                }
+                Err(e) => {
+                    let s_dirs = rt.dirs.clone();
+                    if let Ok(info) =
+                        tokio::task::spawn_blocking(move || crate::cli_install::inspect(&s_dirs))
+                            .await
+                    {
+                        let _ = tx.send(Update::CliInstallInfo(info));
+                    }
+                    let _ = tx.send(Update::Error(format!("安装命令行工具失败：{e}")));
+                }
+            }
+            let _ = tx.send(Update::CliInstallBusy(false));
+        }
+        Command::UninstallCli => {
+            let _ = tx.send(Update::CliInstallBusy(true));
+            let s_dirs = rt.dirs.clone();
+            let res = tokio::task::spawn_blocking(move || crate::cli_install::uninstall(&s_dirs))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+            match res {
+                Ok(info) => {
+                    let _ = tx.send(Update::CliInstallInfo(info));
+                    let msg = if cfg!(target_os = "windows") {
+                        "已从用户 PATH 移除 ZenPie 命令行目录".to_string()
+                    } else {
+                        "已卸载 zenpie 命令行软链".to_string()
+                    };
+                    let _ = tx.send(Update::Notice(msg));
+                }
+                Err(e) => {
+                    let s_dirs = rt.dirs.clone();
+                    if let Ok(info) =
+                        tokio::task::spawn_blocking(move || crate::cli_install::inspect(&s_dirs))
+                            .await
+                    {
+                        let _ = tx.send(Update::CliInstallInfo(info));
+                    }
+                    let _ = tx.send(Update::Error(format!("卸载命令行工具失败：{e}")));
+                }
+            }
+            let _ = tx.send(Update::CliInstallBusy(false));
+        }
         #[cfg(target_os = "windows")]
         Command::RecreateWindowsShortcuts => {
             let s_dirs = rt.dirs.clone();

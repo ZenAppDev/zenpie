@@ -14,6 +14,7 @@
 pub mod agent_labels;
 pub mod agent_sync;
 pub mod autostart;
+pub mod cli_install;
 pub mod client;
 pub mod daemonctl;
 pub mod federation;

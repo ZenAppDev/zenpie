@@ -207,7 +207,7 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     });
     assert_eq!(shell.current_page(), PageId::Overview);
 
-    // 6. Offscreen render of both expanded (including Settings -> 常规与托盘) and collapsed remote sidebar succeeds cleanly.
+    // 6. Offscreen render of both expanded (including Settings -> 系统与常规) and collapsed remote sidebar succeeds cleanly.
     shell.expanded_groups.insert(NavGroupId::Settings);
     let mut off = Offscreen::new(1120.0, 720.0, 1.0).expect("offscreen renderer");
     let mut ctx = Context::new(Theme::light());

@@ -484,25 +484,28 @@ pub fn drawer_header_bar(
     close_resp.expect("drawer_header_bar always renders close button")
 }
 
-/// Clean section heading row with subtle icon and optional right control.
+/// Clean section heading row without decorative leading icon and with optional right control.
 pub fn section_heading(
     ui: &mut Ui<'_>,
     p: &Palette,
-    icon: IconName,
+    _icon: IconName,
     title: impl Display,
     right: impl FnOnce(&mut Ui<'_>),
 ) {
     ui.row()
         .w_fill()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(12.0)
         .children(|ui| {
-            ui.row().items_center().gap(8.0).children(|ui| {
-                ui.icon(icon).size(15.0).text_color(c(p.text_secondary));
-                label(ui, type_scale::GROUP, p.text_primary, title);
-            });
-            ui.row().items_center().gap(8.0).children(right);
+            label(ui, type_scale::GROUP, p.text_primary, title);
+            ui.row()
+                .min_w(0.0)
+                .flex_wrap()
+                .items_center()
+                .gap(8.0)
+                .children(right);
         });
 }
 

@@ -101,6 +101,8 @@ impl LiveMatrix {
             custom_provider_presets_plugin: None,
             meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
             install_info: initial_install_info(),
+            cli_install_info: initial_cli_install_info(),
+            cli_install_busy: false,
             approval: None,
             approval_request_seq: 0,
             pending_remove: None,

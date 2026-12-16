@@ -13,7 +13,6 @@ pub(in crate::ui) mod usage_state;
 pub(in crate::ui) use appearance::FontDownloadOutcome;
 #[cfg(test)]
 use helpers::OTA_DOWNLOADING_MESSAGE;
-use helpers::initial_install_info;
 pub use helpers::{
     APPLIED_NOTICE_AUTO_DISMISS, DiffKind, DiffLine, TOAST_AUTO_DISMISS, compact_host_port,
     format_bytes, format_synced_ago, pipeline_status_to_config, unified_diff_lines,
@@ -23,6 +22,7 @@ pub(in crate::ui) use helpers::{
     dismiss_applied_ota_hint, filter_palette_items, is_applied_update_hint,
     recover_startup_connection_status, row_key,
 };
+use helpers::{initial_cli_install_info, initial_install_info};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -41,6 +41,7 @@ use zenpie_api::{
 use super::ShellView;
 use super::protocol::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::agent_sync::GlobalRulesSnapshot;
+use crate::cli_install::CliInstallInfo;
 use crate::federation::TraceRow;
 use crate::hub::CustomProviderPresetsMeta;
 use crate::matrix::MatrixRow;
@@ -180,6 +181,8 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) custom_provider_presets_plugin: Option<String>,
     pub(in crate::ui) meta_requests_sent: std::sync::Mutex<BTreeSet<String>>,
     pub(in crate::ui) install_info: InstallInfo,
+    pub(in crate::ui) cli_install_info: CliInstallInfo,
+    pub(in crate::ui) cli_install_busy: bool,
     pub(in crate::ui) approval: Option<ApprovalModalState>,
     pub(in crate::ui) approval_request_seq: u64,
     pub(in crate::ui) pending_remove: Option<RemoveConfirmModel>,
@@ -323,6 +326,8 @@ impl ShellView {
             custom_provider_presets_plugin: None,
             meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
             install_info: initial_install_info(),
+            cli_install_info: initial_cli_install_info(),
+            cli_install_busy: false,
             approval: None,
             approval_request_seq: 0,
             pending_remove: None,
@@ -741,6 +746,8 @@ impl ShellView {
                 live.custom_provider_presets = meta;
             }
             Update::InstallInfo(info) => live.install_info = info,
+            Update::CliInstallInfo(info) => live.cli_install_info = info,
+            Update::CliInstallBusy(busy) => live.cli_install_busy = busy,
             Update::Peers(peers) => live.peers = peers,
             Update::ApiKeys(keys) => live.api_keys = keys,
             Update::AdminKeys(keys) => live.admin_keys = keys,

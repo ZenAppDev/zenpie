@@ -6,8 +6,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest};
 
 use super::network_zone_text;
+use crate::federation::{infer_network_zone, looks_like_pairing_uri, parse_connect_input};
 use crate::pages::Status;
-use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
+use crate::session::{Command, ConnectRemoteRequest, WorkspaceServerSummary, WorkspaceTarget};
 use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
@@ -23,12 +24,15 @@ const REMOTE_SERVERS_PAGE_STATE_KEY: &str = "settings-remote-servers-page-state"
 pub(super) struct PeerFormState {
     pub(super) open: bool,
     pub(super) editing_id: Option<String>,
+    pub(super) pairing_input: String,
+    pub(super) pairing_hint: Option<String>,
     pub(super) id: String,
     pub(super) name: String,
     pub(super) zone_idx: usize,
     pub(super) env: String,
     pub(super) inference_url: String,
     pub(super) admin_url: String,
+    pub(super) admin_key: String,
     pub(super) api_key: String,
     pub(super) proxy: String,
     pub(super) enabled: bool,
@@ -41,12 +45,15 @@ impl Default for PeerFormState {
         Self {
             open: false,
             editing_id: None,
+            pairing_input: String::new(),
+            pairing_hint: None,
             id: String::new(),
             name: String::new(),
             zone_idx: 0,
             env: String::new(),
             inference_url: String::new(),
             admin_url: String::new(),
+            admin_key: String::new(),
             api_key: String::new(),
             proxy: String::new(),
             enabled: true,
@@ -68,12 +75,15 @@ impl PeerFormState {
                 Self {
                     open: true,
                     editing_id: Some(peer.id.clone()),
+                    pairing_input: String::new(),
+                    pairing_hint: None,
                     id: peer.id.clone(),
                     name: peer.name.clone(),
                     zone_idx,
                     env: peer.env.clone().unwrap_or_default(),
                     inference_url: peer.inference_url.clone(),
                     admin_url: peer.admin_url.clone().unwrap_or_default(),
+                    admin_key: String::new(),
                     api_key: String::new(),
                     proxy: peer.proxy.clone().unwrap_or_default(),
                     enabled: peer.enabled,
@@ -88,7 +98,65 @@ impl PeerFormState {
         };
     }
 
-    fn build_command(&self) -> Result<Command, String> {
+    /// 解析粘贴的配对串（`zenpie://connect?...`，含容器日志框包裹文本）或地址，自动填充下方字段。
+    pub(super) fn apply_pairing_input(&mut self) {
+        let raw = self.pairing_input.trim().to_string();
+        if raw.is_empty() {
+            self.pairing_hint = None;
+            return;
+        }
+        let is_uri =
+            looks_like_pairing_uri(&raw) || raw.to_ascii_lowercase().starts_with("zenpie://");
+        match parse_connect_input(&raw) {
+            Ok(parsed) => {
+                if self.editing_id.is_none() && !parsed.id.is_empty() {
+                    self.id = parsed.id;
+                }
+                if !parsed.name.is_empty() {
+                    self.name = parsed.name;
+                }
+                self.inference_url = parsed.inference_url;
+                self.admin_url = parsed.admin_url;
+                self.zone_idx = match parsed.zone {
+                    NetworkZone::Local => 1,
+                    NetworkZone::Intranet => 2,
+                    _ => 3,
+                };
+                self.allow_insecure_http = parsed.allow_insecure_http;
+                if let Some(api_key) = parsed.api_key {
+                    self.api_key = api_key;
+                }
+                if let Some(admin_key) = parsed.admin_key {
+                    self.admin_key = admin_key;
+                }
+                self.error = None;
+                if parsed.from_pairing_uri {
+                    if raw.contains("key=") {
+                        self.pairing_input.clear();
+                        self.pairing_hint =
+                            Some("已自动识别配对串并填入下方字段（明文密钥已清除）".into());
+                    } else {
+                        self.pairing_hint = Some("已自动识别配对串并填入下方字段".into());
+                    }
+                } else {
+                    self.pairing_hint = Some("已根据地址自动推导接口地址与网络范围".into());
+                }
+            }
+            Err(err) => {
+                if is_uri {
+                    if raw.contains("key=") {
+                        self.pairing_input.clear();
+                    }
+                    self.pairing_hint = None;
+                    self.error = Some(err.to_string());
+                } else {
+                    self.pairing_hint = None;
+                }
+            }
+        }
+    }
+
+    pub(super) fn build_command(&self) -> Result<Command, String> {
         let name = self.name.trim().to_string();
         let inference_url = self.inference_url.trim().to_string();
         if inference_url.is_empty() {
@@ -97,7 +165,8 @@ impl PeerFormState {
         let env_str = self.env.trim().to_string();
         let env = (!env_str.is_empty()).then_some(env_str);
         let admin_str = self.admin_url.trim().to_string();
-        let admin_url = (!admin_str.is_empty()).then_some(admin_str);
+        let admin_url = (!admin_str.is_empty()).then_some(admin_str.clone());
+        let admin_key_str = self.admin_key.trim().to_string();
         let proxy_str = self.proxy.trim().to_string();
         let proxy = (!proxy_str.is_empty()).then_some(proxy_str);
         let api_key_str = self.api_key.trim().to_string();
@@ -134,8 +203,28 @@ impl PeerFormState {
         if !valid_id {
             return Err("服务器标识必填，且仅限小写字母、数字、- 与 _".into());
         }
+        if !admin_key_str.is_empty() {
+            let resolved_admin = if admin_str.is_empty() {
+                inference_url.clone()
+            } else {
+                admin_str
+            };
+            let resolved_zone = zone.unwrap_or_else(|| infer_network_zone(&resolved_admin));
+            return Ok(Command::ConnectRemoteServer(ConnectRemoteRequest {
+                id: Some(id.clone()),
+                name: if name.is_empty() { id } else { name },
+                zone: resolved_zone,
+                inference_url,
+                admin_url: resolved_admin,
+                admin_key: admin_key_str,
+                api_key: (!api_key_str.is_empty()).then_some(api_key_str),
+                allow_local_forwarding: self.enabled,
+                allow_insecure_http: self.allow_insecure_http,
+                switch_immediately: false,
+            }));
+        }
         if api_key_str.is_empty() {
-            return Err("请填写该远程服务器的 AI 调用密钥".into());
+            return Err("请填写该远程服务器的 AI 调用密钥，或填写管理密钥自动签发".into());
         }
         Ok(Command::AddPeer(AddPeerRequest {
             id: id.clone(),
@@ -201,7 +290,7 @@ impl ShellView {
         );
     }
 
-    /// 渲染「远程服务器」列表卡片（支持一键粘贴配对、连接远程、手动添加上游与逐项管理）。
+    /// 渲染「远程服务器」列表卡片（支持添加远程节点与逐项管理）。
     pub(super) fn settings_federation_card(
         &mut self,
         ui: &mut Ui<'_>,
@@ -212,56 +301,23 @@ impl ShellView {
         let Some(live) = self.live.as_ref() else {
             return;
         };
-        let (instance_id_val, local_zone_val) = live
-            .overview
-            .as_ref()
-            .map(|o| {
-                let iid = if o.status.instance_id.is_empty() {
-                    "—".to_string()
-                } else {
-                    mask_account(&o.status.instance_id, hide)
-                };
-                (iid, network_zone_text(o.status.zone).to_string())
-            })
-            .unwrap_or_else(|| ("—".into(), "本机".into()));
         let active_workspace = live.active_workspace.clone();
         let workspace_servers = live.workspace_servers.clone();
         let peers = live.peers.clone();
 
-        let mut paste_connect = false;
-        let mut open_remote_add = false;
         let mut open_peer_form: Option<Option<PeerInfo>> = None;
         let mut cmd_to_send: Option<Command> = None;
 
         tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
             section_heading(ui, &p, IconName::Globe, "远程服务器", |ui| {
-                ui.row()
-                    .flex_wrap()
-                    .justify_end()
-                    .items_center()
-                    .gap(8.0)
-                    .children(|ui| {
-                        mono_chip(ui, &p, format!("{instance_id_val} · {local_zone_val}"));
-                        if ui
-                            .button("粘贴配对串连接")
-                            .icon(IconName::Copy)
-                            .primary()
-                            .clicked()
-                        {
-                            paste_connect = true;
-                        }
-                        if ui
-                            .button("连接远程服务器")
-                            .icon(IconName::Plus)
-                            .outline()
-                            .clicked()
-                        {
-                            open_remote_add = true;
-                        }
-                        if ui.button("手动添加转发节点").ghost().clicked() {
-                            open_peer_form = Some(None);
-                        }
-                    });
+                if ui
+                    .button("添加远程节点")
+                    .icon(IconName::Plus)
+                    .primary()
+                    .clicked()
+                {
+                    open_peer_form = Some(None);
+                }
             });
 
             if workspace_servers.is_empty() && peers.is_empty() {
@@ -269,7 +325,7 @@ impl ShellView {
                     ui,
                     type_scale::SUB,
                     p.text_secondary,
-                    "当前仅使用本机服务。连接部署在云服务器或局域网 Docker 上的 ZenPie 远程服务器后，可直接使用服务器上的模型与工具，也可粘贴服务器启动时输出的一键配对串快速连接。",
+                    "当前仅使用本机服务。点击右上角「添加远程节点」并粘贴配对串或填写服务器地址，即可连接部署在云服务器或局域网 Docker 上的 ZenPie 远程服务器。",
                 );
             } else {
                 for srv in &workspace_servers {
@@ -303,12 +359,6 @@ impl ShellView {
             }
         });
 
-        if paste_connect {
-            let clip = ui.clipboard_text();
-            self.open_remote_pairing_sheet(clip);
-        } else if open_remote_add {
-            self.open_remote_pairing_sheet(None);
-        }
         if let Some(existing) = open_peer_form {
             peer_sheet.open(ui, existing.as_ref());
         }
@@ -400,14 +450,8 @@ impl ShellView {
                 });
 
                 ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
-                    if is_active {
-                        if ui.button("切回本机").outline().clicked() {
-                            cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
-                        }
-                    } else if srv.manageable && ui.button("切换并管理").primary().clicked() {
-                        cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Remote(
-                            srv.id.clone(),
-                        )));
+                    if is_active && ui.button("切回本机").outline().clicked() {
+                        cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
                     }
                     if let Some(pe) = matched_peer
                         && ui.button("编辑").ghost().clicked()
@@ -536,9 +580,9 @@ pub(super) fn render_peer_sheet(
 
     let is_edit = state.editing_id.is_some();
     let title = if is_edit {
-        "编辑远程服务器"
+        "编辑远程节点"
     } else {
-        "连接远程服务器"
+        "添加远程节点"
     };
     let zone_opts: &[(usize, &str)] = if is_edit {
         &[(1, "本机"), (2, "局域网"), (3, "公网")]
@@ -563,6 +607,29 @@ pub(super) fn render_peer_sheet(
                     label(ui, type_scale::SUB, p.error, err).w_fill();
                 }
 
+                if !is_edit {
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "连接配对串");
+                        let pairing_resp = ui
+                            .textarea(&mut state.pairing_input)
+                            .multiline(3)
+                            .mono()
+                            .autofocus()
+                            .placeholder(
+                                "粘贴 zenpie://connect?url=...&key=... 配对串或服务器地址，将自动识别并填入下方字段",
+                            )
+                            .w_fill()
+                            .response();
+                        if pairing_resp.changed() {
+                            state.apply_pairing_input();
+                        }
+                        if let Some(hint) = &state.pairing_hint {
+                            label(ui, type_scale::CAPTION, p.ok, hint).w_fill();
+                        }
+                    });
+                    hairline_h(ui, p);
+                }
+
                 ui.row().w_fill().gap(10.0).children(|ui| {
                     ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "服务器标识");
@@ -579,7 +646,6 @@ pub(super) fn render_peer_sheet(
                         } else {
                             ui.text_input(&mut state.id)
                                 .placeholder("小写字母、数字或连字符，如 office-gpu")
-                                .autofocus()
                                 .w_fill();
                         }
                     });
@@ -611,6 +677,8 @@ pub(super) fn render_peer_sheet(
                         .revealable()
                         .placeholder(if is_edit {
                             "留空保持原 AI 调用密钥不变"
+                        } else if !state.admin_key.trim().is_empty() {
+                            "选填：已填写管理密钥，留空时将自动签发调用密钥"
                         } else {
                             "必填：该远程服务器的 AI 调用密钥（自动加密保存）"
                         })
@@ -658,6 +726,17 @@ pub(super) fn render_peer_sheet(
                         .mono()
                         .w_fill();
                 });
+
+                if !is_edit {
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "管理密钥（选填）");
+                        ui.text_input(&mut state.admin_key)
+                            .password()
+                            .revealable()
+                            .placeholder("选填：zpa_... 管理密钥，填写后可切换管理该远程服务器")
+                            .w_fill();
+                    });
+                }
 
                 ui.flow().w_fill().gap(16.0).children(|ui| {
                     ui.checkbox(&mut state.enabled, "启用该远程服务器");
@@ -709,5 +788,97 @@ pub(super) fn render_peer_sheet(
     if close_now {
         state.open = false;
         state.error = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_form_pairing_uri_populates_fields_scrubs_secret_and_builds_connect_command() {
+        let mut form = PeerFormState {
+            open: true,
+            pairing_input: "│ 配对串: `zenpie://connect?url=http%3A%2F%2F192.168.1.50%3A3626&key=zpa_admin1234&api_key=zpk_call5678&name=HomeNAS` │"
+                .into(),
+            ..PeerFormState::default()
+        };
+        form.apply_pairing_input();
+
+        assert!(
+            form.pairing_input.is_empty(),
+            "plaintext secret must be scrubbed from pairing textarea"
+        );
+        assert!(form.pairing_hint.is_some());
+        assert!(form.error.is_none());
+        assert_eq!(form.id, "homenas");
+        assert_eq!(form.name, "HomeNAS");
+        assert_eq!(form.admin_url, "http://192.168.1.50:3626");
+        assert_eq!(form.inference_url, "http://192.168.1.50:3625");
+        assert_eq!(form.admin_key, "zpa_admin1234");
+        assert_eq!(form.api_key, "zpk_call5678");
+        assert_eq!(form.zone_idx, 2); // Intranet
+        assert!(form.allow_insecure_http);
+
+        let cmd = form.build_command().expect("valid connect command");
+        assert!(matches!(
+            cmd,
+            Command::ConnectRemoteServer(req)
+                if req.id.as_deref() == Some("homenas")
+                    && req.name == "HomeNAS"
+                    && req.admin_key == "zpa_admin1234"
+                    && req.api_key.as_deref() == Some("zpk_call5678")
+                    && req.zone == NetworkZone::Intranet
+        ));
+    }
+
+    #[test]
+    fn peer_form_pairing_uri_with_only_api_key_builds_add_peer_command() {
+        let mut form = PeerFormState {
+            open: true,
+            pairing_input:
+                "zenpie://connect?url=https://ai.example.com&key=zpk_only9999&id=cloud-hk".into(),
+            ..PeerFormState::default()
+        };
+        form.apply_pairing_input();
+
+        assert!(form.pairing_input.is_empty());
+        assert_eq!(form.id, "cloud-hk");
+        assert_eq!(form.inference_url, "https://ai.example.com");
+        assert_eq!(form.admin_url, "https://ai.example.com");
+        assert_eq!(form.api_key, "zpk_only9999");
+        assert!(form.admin_key.is_empty());
+        assert_eq!(form.zone_idx, 3); // External
+        assert!(!form.allow_insecure_http);
+
+        let cmd = form.build_command().expect("valid add peer command");
+        assert!(matches!(
+            cmd,
+            Command::AddPeer(req)
+                if req.id == "cloud-hk"
+                    && req.api_key == "zpk_only9999"
+                    && req.zone == Some(NetworkZone::External)
+        ));
+    }
+
+    #[test]
+    fn peer_form_pairing_uri_with_admin_key_only_does_not_require_manual_api_key() {
+        let mut form = PeerFormState {
+            open: true,
+            pairing_input: "zenpie://connect?url=http://10.0.0.88:3626&key=zpa_bootonly".into(),
+            ..PeerFormState::default()
+        };
+        form.apply_pairing_input();
+
+        assert_eq!(form.admin_key, "zpa_bootonly");
+        assert!(form.api_key.is_empty());
+        let cmd = form
+            .build_command()
+            .expect("admin key suffices for connect");
+        assert!(matches!(
+            cmd,
+            Command::ConnectRemoteServer(req)
+                if req.admin_key == "zpa_bootonly" && req.api_key.is_none()
+        ));
     }
 }

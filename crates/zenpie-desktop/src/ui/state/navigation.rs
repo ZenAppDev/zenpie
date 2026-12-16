@@ -159,6 +159,9 @@ impl ShellView {
             PageId::Settings(SettingsSection::Network) => {
                 let _ = live.tx.send(Command::LoadNetworkConfig);
             }
+            PageId::Settings(SettingsSection::General) => {
+                let _ = live.tx.send(Command::RefreshCliInstall);
+            }
             PageId::Capability(pid) => {
                 if !live.plugin_ui_cache.contains_key(pid) && !live.plugin_ui_loading.contains(pid)
                 {

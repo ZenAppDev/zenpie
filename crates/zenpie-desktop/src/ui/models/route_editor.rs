@@ -1,7 +1,7 @@
 //! Tab 1 (`路由线路`) Master-Detail 2-pane workspace inside `PageId::Routing` (`路由与转发`):
 //! - Left `260px` master rail (`ROUTE_RAIL_W`): search + `+ 新建`, custom backup routes,
 //!   optional unassociated aliases entry, folded auto-synced models, and default route footer
-//! - Right detail & composer canvas: live stepped `#1 主用 -> #2 备用` chain view, one-click
+//! - Right detail & composer canvas: live stepped `#1 -> #2` chain view, one-click
 //!   edit / add-backup inline composer (`route_composer.rs`), and route-scoped alias chips
 //!   (`route_aliases.rs`).
 
@@ -448,9 +448,9 @@ impl RouteEditorState {
                                     .gap(8.0)
                                     .children(|ui| {
                                         if idx == 0 {
-                                            info_pill(ui, p, "#1 主用");
+                                            info_pill(ui, p, "#1");
                                         } else {
-                                            subtle_pill(ui, p, format!("#{} 备用", idx + 1));
+                                            subtle_pill(ui, p, format!("#{}", idx + 1));
                                         }
                                         label(ui, type_scale::BODY, p.text_primary, &prov_title)
                                             .font_weight(weight(600));

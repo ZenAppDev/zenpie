@@ -24,7 +24,7 @@ use self::data::{
     PREVIEW_NOW_SECS, preview_plugins, preview_providers, preview_router_and_protocol,
     preview_telemetry, s, sv,
 };
-use super::helpers::initial_install_info;
+use super::helpers::{initial_cli_install_info, initial_install_info};
 use super::{LiveMatrix, ShellView};
 use crate::agent_sync::{
     AgentOwnershipMode, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
@@ -475,6 +475,8 @@ impl ShellView {
             custom_provider_presets_plugin: None,
             meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
             install_info: initial_install_info(),
+            cli_install_info: initial_cli_install_info(),
+            cli_install_busy: false,
             approval: None,
             approval_request_seq: 0,
             pending_remove: None,

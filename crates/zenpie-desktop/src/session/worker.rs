@@ -534,6 +534,7 @@ pub(super) async fn run(
     let _ = tx.send(Update::InstallInfo(
         crate::win_install::windows_install_info(&dirs),
     ));
+    let _ = tx.send(Update::CliInstallInfo(crate::cli_install::inspect(&dirs)));
     let config_dir = dirs.config.clone();
     let data_dir = dirs.data.clone();
     let cache_dir = dirs.cache.clone();
