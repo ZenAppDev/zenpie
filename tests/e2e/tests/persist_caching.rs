@@ -339,22 +339,19 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     let fake_target = fake_user_home.join(".codex/config.toml");
     let preview = zenpie_agent::Preview {
         agent: "agent-codex".into(),
-        changes: vec![zenpie_agent::FileChange {
-            path: "$HOME/.codex/config.toml".into(),
-            real: fake_target.clone(),
-            before: None,
-            after: Some("model = \"gpt-5\"\n".into()),
-        }],
+        changes: vec![zenpie_agent::FileChange::inline(
+            "$HOME/.codex/config.toml",
+            fake_target.clone(),
+            None,
+            Some("model = \"gpt-5\"\n".into()),
+        )],
         keychain: Vec::new(),
         digest: String::new(),
-    };
-    let digest =
-        zenpie_x::crypto::sha256_hex(&serde_json::to_vec(&preview.changes).expect("changes"));
-    let preview = zenpie_agent::Preview {
-        digest: digest.clone(),
-        ..preview
-    };
-    let snap_id = agent_host.apply(&preview, &digest).expect("apply preview");
+    }
+    .with_computed_digest();
+    let snap_id = agent_host
+        .apply(&preview, &preview.digest)
+        .expect("apply preview");
     drop(agent_host);
 
     // 3. 准备带 KeyPool 与 Fake Registry 的网关实例

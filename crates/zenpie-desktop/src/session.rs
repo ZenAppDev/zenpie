@@ -22,7 +22,7 @@ mod worker;
 use std::path::PathBuf;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use zenpie_agent::{AdoptExternalSkillRequest, ExternalSkill, Preview};
+use zenpie_agent::{AdoptExternalSkillRequest, ExternalSkill, FileChange, LoadedFileDiff, Preview};
 use zenpie_api::{
     AddPeerRequest, FlowMetricsDto, InFlightRequest, InferenceModelItem, KeySummary, LogEntry,
     LogFileInfo, McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone,
@@ -475,6 +475,11 @@ pub(crate) enum Command {
     PlanAgentUnsync {
         plugin_id: String,
     },
+    /// 按需加载预览抽屉中单条磁盘技能文件的前后文本 Diff。
+    LoadAgentPreviewFileDiff {
+        digest: String,
+        change: FileChange,
+    },
     ApplyAgentSync {
         plugin_id: String,
         preview: Preview,
@@ -704,6 +709,11 @@ pub(crate) enum Update {
     AgentPreview {
         plugin_id: String,
         preview: Preview,
+    },
+    AgentPreviewFileDiff {
+        digest: String,
+        path: String,
+        result: Result<LoadedFileDiff, String>,
     },
     AgentPendingChanges {
         plugin_id: String,

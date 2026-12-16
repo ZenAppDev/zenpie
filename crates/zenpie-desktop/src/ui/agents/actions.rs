@@ -198,13 +198,73 @@ impl ShellView {
                     live.message = Some("正在生成解除同步预览…".into());
                 }
             }
-            AgentUiAction::ApplySync { plugin_id, preview } => {
+            AgentUiAction::ApplySync { plugin_id } => {
                 with_agents_ui(|s| {
                     s.pending_probed.remove(&plugin_id);
                 });
                 if let Some(live) = &mut self.live {
                     live.agent_pending_changes.remove(&plugin_id);
-                    let _ = live.tx.send(Command::ApplyAgentSync { plugin_id, preview });
+                    if let Some(st) = live
+                        .agent_preview
+                        .as_ref()
+                        .filter(|st| st.plugin_id == plugin_id)
+                    {
+                        let _ = live.tx.send(Command::ApplyAgentSync {
+                            plugin_id,
+                            preview: (*st.preview).clone(),
+                        });
+                    }
+                }
+            }
+            AgentUiAction::TogglePreviewSkill(key) => {
+                if let Some(live) = &mut self.live
+                    && let Some(st) = &mut live.agent_preview
+                {
+                    st.toggle_skill(&key);
+                }
+            }
+            AgentUiAction::SetAllPreviewSkillsExpanded(expanded) => {
+                if let Some(live) = &mut self.live
+                    && let Some(st) = &mut live.agent_preview
+                {
+                    st.set_all_skills_expanded(expanded);
+                }
+            }
+            AgentUiAction::TogglePreviewSkillFile(path) => {
+                if let Some(live) = &mut self.live
+                    && let Some(st) = &mut live.agent_preview
+                    && let Some((digest, change)) = st.toggle_skill_file(&path)
+                {
+                    let _ = live
+                        .tx
+                        .send(Command::LoadAgentPreviewFileDiff { digest, change });
+                }
+            }
+            AgentUiAction::RetryPreviewFileDiff(path) => {
+                if let Some(live) = &mut self.live
+                    && let Some(st) = &mut live.agent_preview
+                    && let Some((digest, change)) = st.retry_file_diff(&path)
+                {
+                    let _ = live
+                        .tx
+                        .send(Command::LoadAgentPreviewFileDiff { digest, change });
+                }
+            }
+            AgentUiAction::RequestPreviewConfigDiff(path) => {
+                if let Some(live) = &mut self.live
+                    && let Some(st) = &mut live.agent_preview
+                    && let Some((digest, change)) = st.request_config_file_diff(&path)
+                {
+                    let _ = live
+                        .tx
+                        .send(Command::LoadAgentPreviewFileDiff { digest, change });
+                }
+            }
+            AgentUiAction::TogglePreviewFullDiff(path) => {
+                if let Some(live) = &mut self.live
+                    && let Some(st) = &mut live.agent_preview
+                {
+                    st.toggle_full_diff(&path);
                 }
             }
             AgentUiAction::RollbackSync {

@@ -73,6 +73,24 @@ pub enum SyncOp {
         #[serde(default)]
         files: BTreeMap<String, String>,
     },
+    /// 引用式同步 Skill：直接从宿主受管技能库（`<data>/skills/`）按校验过的相对目录增量复制，
+    /// 避免把 MB 级技能正文经由 Wasm/JSON 传递；同时兼容少量内联文件（如动态路由的 `SKILL.md`）。
+    SyncSkillRef {
+        /// Skill 名称（目录名）。
+        name: String,
+        /// 目标技能根目录虚拟路径（如 `~/.codex/skills`）。
+        #[serde(default)]
+        target: String,
+        /// 可选：整个技能源目录相对 `<data>/skills/` 的规范化 POSIX 路径（如 `"pdf"` 或 `"local/my-skill"`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        /// 可选：子目录挂载表 `目标相对前缀（如 ".skills/pdf"）→ 相对 <data>/skills/ 的源目录路径`。
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        mounts: BTreeMap<String, String>,
+        /// 可选：少量内联文本文件（如按需动态路由索引 `SKILL.md`）。
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        files: BTreeMap<String, String>,
+    },
     /// 管理 ZenPie 自己拥有的文件（解绑时可直接删除）。
     ManageOwnedFile {
         /// 目标文件虚拟路径。
@@ -108,6 +126,7 @@ impl SyncOp {
             SyncOp::EditStructured { .. } => "edit_structured",
             SyncOp::EditManagedMarkdown { .. } => "edit_managed_markdown",
             SyncOp::SyncSkill { .. } => "sync_skill",
+            SyncOp::SyncSkillRef { .. } => "sync_skill_ref",
             SyncOp::ManageOwnedFile { .. } => "manage_owned_file",
             SyncOp::Keychain { .. } => "keychain",
         }

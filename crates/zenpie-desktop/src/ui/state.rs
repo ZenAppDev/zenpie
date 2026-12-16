@@ -3,6 +3,7 @@
 mod appearance;
 mod helpers;
 mod navigation;
+pub(in crate::ui) mod preview_cache;
 mod preview_fixture;
 #[cfg(test)]
 mod remote_workspace_tests;
@@ -18,11 +19,12 @@ pub use helpers::{
     format_bytes, format_synced_ago, pipeline_status_to_config, unified_diff_lines,
 };
 pub(in crate::ui) use helpers::{
-    OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem, RowKey, apply_ota_update,
-    dismiss_applied_ota_hint, filter_palette_items, is_applied_update_hint,
-    recover_startup_connection_status, row_key,
+    ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem,
+    RowKey, apply_ota_update, dismiss_applied_ota_hint, filter_palette_items,
+    is_applied_update_hint, recover_startup_connection_status, row_key,
 };
 use helpers::{initial_cli_install_info, initial_install_info};
+pub(in crate::ui) use preview_cache::{AgentPreviewState, SkillBundleKey};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -48,10 +50,7 @@ use crate::matrix::MatrixRow;
 use crate::matrix::catalog::McpCuratedCatalogMeta;
 use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
 use crate::pages::Status;
-use crate::plugins::{
-    ApprovalDialogModel, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
-    RemoveConfirmModel,
-};
+use crate::plugins::{LocalPluginsSnapshot, RemoteCatalogSnapshot, RemoveConfirmModel};
 use crate::prefs::DesktopPrefs;
 use crate::session::{
     self, Command, InstanceConnectionState, IssuedKeyBanner, LiveAgentRow, LiveOverview,
@@ -60,29 +59,6 @@ use crate::session::{
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::size;
 use crate::win_install::InstallInfo;
-
-/// 预览弹窗处于加载中或失败态时的本地已知上下文（点击即开骨架屏与失败重试共用）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::ui) struct ApprovalLoadingContext {
-    pub(in crate::ui) request_id: u64,
-    pub(in crate::ui) plugin_id: String,
-    pub(in crate::ui) display_name: String,
-    pub(in crate::ui) description: Option<String>,
-    pub(in crate::ui) target_version: Option<String>,
-    pub(in crate::ui) source: Option<String>,
-    pub(in crate::ui) host: PluginHost,
-}
-
-/// 插件安装/更新权限确认弹窗状态机：加载骨架屏 -> 权限核验就绪 / 失败可重试。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::ui) enum ApprovalModalState {
-    Loading(ApprovalLoadingContext),
-    Ready(ApprovalDialogModel),
-    Failed {
-        context: ApprovalLoadingContext,
-        error: String,
-    },
-}
 
 #[derive(Debug)]
 pub(in crate::ui) struct LiveMatrix {
@@ -189,7 +165,7 @@ pub(in crate::ui) struct LiveMatrix {
     pub(in crate::ui) pending_remove: Option<RemoveConfirmModel>,
     pub(in crate::ui) agent_rows: Vec<LiveAgentRow>,
     pub(in crate::ui) global_rules: GlobalRulesSnapshot,
-    pub(in crate::ui) agent_preview: Option<(String, zenpie_agent::Preview)>,
+    pub(in crate::ui) agent_preview: Option<AgentPreviewState>,
     pub(in crate::ui) agent_pending_changes: BTreeMap<String, (u64, bool)>,
     pub(in crate::ui) status: Status,
     pub(in crate::ui) message: Option<String>,
@@ -928,7 +904,16 @@ impl ShellView {
             }
             Update::GlobalRules(snap) => live.global_rules = snap,
             Update::AgentPreview { plugin_id, preview } => {
-                live.agent_preview = Some((plugin_id, preview));
+                live.agent_preview = Some(AgentPreviewState::new(plugin_id, preview));
+            }
+            Update::AgentPreviewFileDiff {
+                digest,
+                path,
+                result,
+            } => {
+                if let Some(st) = &mut live.agent_preview {
+                    st.apply_loaded_file_diff(&digest, &path, result);
+                }
             }
             Update::AgentPendingChanges {
                 plugin_id,

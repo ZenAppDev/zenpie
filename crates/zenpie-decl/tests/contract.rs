@@ -254,6 +254,50 @@ fn sync_op_keychain_roundtrips_and_has_stable_kind() {
 }
 
 #[test]
+fn sync_op_skill_ref_roundtrips_and_has_stable_kind() {
+    let mut mounts = std::collections::BTreeMap::new();
+    mounts.insert(".skills/deep-research".into(), "local/deep-research".into());
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("SKILL.md".into(), "# Router\n".into());
+
+    let op = zenpie_decl::SyncOp::SyncSkillRef {
+        name: "zenpie-skills".into(),
+        target: "~/.codex/skills".into(),
+        source: None,
+        mounts,
+        files,
+    };
+    assert_eq!(op.kind_str(), "sync_skill_ref");
+    let raw = serde_json::to_value(&op).expect("serialize sync_skill_ref");
+    assert_eq!(raw["kind"], "sync_skill_ref");
+    assert!(raw.get("source").is_none());
+    let back: zenpie_decl::SyncOp = serde_json::from_value(raw).expect("deserialize");
+    assert_eq!(back, op);
+
+    let minimal: zenpie_decl::SyncOp = serde_json::from_value(serde_json::json!({
+        "kind": "sync_skill_ref",
+        "name": "pdf",
+        "target": "~/.codex/skills",
+        "source": "pdf"
+    }))
+    .expect("deserialize minimal sync_skill_ref");
+    assert_eq!(minimal.kind_str(), "sync_skill_ref");
+    match minimal {
+        zenpie_decl::SyncOp::SyncSkillRef {
+            source,
+            mounts,
+            files,
+            ..
+        } => {
+            assert_eq!(source.as_deref(), Some("pdf"));
+            assert!(mounts.is_empty());
+            assert!(files.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn config_schema_action_and_status_roundtrip_and_forward_compat() {
     use zenpie_decl::{
         ActionSpec, ActionStyle, ConfigSchema, FieldKind, FieldSpec, PluginUiDescribe,

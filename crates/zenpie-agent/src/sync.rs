@@ -1,74 +1,43 @@
 //! Plan-Only 落盘执行器（01-architecture.md §5）。
 //!
 //! ```text
-//! SyncPlan ──preview()──▶ 白名单复核（resolve_for_write）→ 内存中保格式变换 → Preview（逐文件 before/after + 摘要）
+//! SyncPlan ──preview()──▶ 白名单复核（resolve_for_write）→ 内存保格式变换 / 磁盘引用增量比对 → 轻量 Preview（摘要覆盖真字节 SHA-256）
 //!                              │ 受管区块 / 受管 Skill 被手改 → SyncError::Drift（暂停覆盖）
-//!          ──apply(摘要)──▶ 复核摘要与磁盘未变 → 快照落盘 → 逐文件原子写入（任一失败整组还原）→ 清理已删技能留下的空目录
-//!          ──rollback(id)─▶ 复核文件仍是当时写入的内容 → 逆序字节级还原 → 删除当时新建的空目录
+//!          ──apply(摘要)──▶ 复核摘要与磁盘未变 → 轻量快照落盘（内容寻址 blob）→ 校验流式原子写入（任一失败整组还原）→ 清理空目录
+//!          ──rollback(id)─▶ 复核文件仍是当时写入的 SHA-256 → 逆序字节级还原 → 删除当时新建的空目录
 //! ```
 //!
-//! 插件只给出计划，所有路径由宿主按插件声明的 `agent_paths` 重新展开和复核。
+//! 插件只给出计划，所有路径由宿主按插件声明的 `agent_paths` 重新展开和复核；
+//! 引用式技能源路径严格限定在 `<data>/skills/` 下，绝不允许穿越或符号链接逃逸。
 
 mod keychain;
+mod skill;
+mod snapshot;
+mod types;
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml, edit_yaml};
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
 use zenpie_decl::{StructuredFormat, SyncOp, SyncPlan};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
-use zenpie_x::crypto::sha256_hex;
 
 pub use keychain::{KeychainChange, KeychainRecord, KeychainStore, os_keychain};
+pub use skill::SkillRefTable;
+pub use types::{
+    ChangeGroup, ChangeKind, DEFAULT_DIFF_MAX_BYTES, DYNAMIC_SKILLS_ROUTER_NAME, FileChange,
+    LoadedFileDiff, Preview, SKILL_MANIFEST, SkillChangeSummary, SyncError,
+};
 
-/// 受管 Skill 目录里的跟踪清单。
-pub const SKILL_MANIFEST: &str = ".zenpie-managed.json";
-
-/// ZenPie 按需渐进加载技能时合成的保留路由技能目录名（`zenpie-skills/SKILL.md` + `.skills/<name>/*`）。
-pub const DYNAMIC_SKILLS_ROUTER_NAME: &str = "zenpie-skills";
+use skill::{StatCache, verify_source_file_under};
+use snapshot::{SnapshotFile, disk_file_sha256, inline_sha, restore_entry, write_snapshot};
+use types::digest_of;
 
 const MAX_EMPTY_DIR_DEPTH: usize = 16;
 
-/// 落盘失败。
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum SyncError {
-    /// 路径不在白名单内或不合法。
-    #[error("路径被拒绝：{0}")]
-    Denied(String),
-    /// 无法编辑。
-    #[error("{path}：{reason}")]
-    Edit {
-        /// 虚拟路径。
-        path: String,
-        /// 原因。
-        reason: String,
-    },
-    /// 受管内容被手动修改，暂停自动覆盖。
-    #[error("{0} 已被手动修改，已暂停自动覆盖")]
-    Drift(String),
-    /// 确认的摘要与预览不一致。
-    #[error("确认的摘要与预览不一致，请重新预览")]
-    ConfirmMismatch,
-    /// 预览之后文件被改动。
-    #[error("{0} 在预览后被修改，请重新预览")]
-    Stale(String),
-    /// 快照不存在或损坏。
-    #[error("快照 {0} 不存在或已损坏")]
-    Snapshot(String),
-    /// 计划包含当前宿主不支持的操作。
-    #[error("不支持的操作：{0}")]
-    Unsupported(String),
-    /// IO。
-    #[error("IO 失败：{0}")]
-    Io(String),
-}
-
-fn io(e: impl std::fmt::Display) -> SyncError {
+pub(super) fn io(e: impl std::fmt::Display) -> SyncError {
     SyncError::Io(e.to_string())
 }
 
@@ -79,11 +48,7 @@ fn edit_err(path: &str, e: impl std::fmt::Display) -> SyncError {
     }
 }
 
-fn sha_hex(text: &str) -> String {
-    sha256_hex(text.as_bytes())
-}
-
-fn safe_token(s: &str) -> bool {
+pub(super) fn safe_token(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('.')
         && s.bytes()
@@ -109,72 +74,7 @@ fn keychain_change(op: &SyncOp) -> Option<KeychainChange> {
     }
 }
 
-/// 一个文件的变更（`None` 表示文件不存在 / 删除）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileChange {
-    /// 虚拟路径（展示给用户）。
-    pub path: String,
-    /// 复核后的真实路径。
-    pub real: PathBuf,
-    /// 变更前内容。
-    pub before: Option<String>,
-    /// 变更后内容。
-    pub after: Option<String>,
-}
-
-/// 确认框展示的预览。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Preview {
-    /// Agent 插件 id。
-    pub agent: String,
-    /// 有实际差异的文件（按写入顺序）。
-    pub changes: Vec<FileChange>,
-    /// 待写入或删除的系统钥匙串条目（落盘时先于文件执行）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub keychain: Vec<KeychainChange>,
-    /// 变更摘要：确认时必须原样回传。
-    pub digest: String,
-}
-
-impl Preview {
-    /// 无需落盘。
-    pub fn is_empty(&self) -> bool {
-        self.changes.is_empty() && self.keychain.is_empty()
-    }
-
-    /// 去掉钥匙串条目并重算摘要（无人值守的自动同步用：钥匙串写入可能弹授权框，只在用户手动同步时执行）。
-    #[must_use]
-    pub fn without_keychain(mut self) -> Self {
-        self.keychain.clear();
-        self.digest = digest_of(&self.changes, &self.keychain);
-        self
-    }
-}
-
-fn digest_of(changes: &[FileChange], keychain: &[KeychainChange]) -> String {
-    let bytes = if keychain.is_empty() {
-        serde_json::to_vec(changes)
-    } else {
-        serde_json::to_vec(&(changes, keychain))
-    };
-    sha256_hex(&bytes.unwrap_or_default())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SkillManifest {
-    owner: String,
-    files: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Snapshot {
-    id: String,
-    agent: String,
-    changes: Vec<FileChange>,
-    created_dirs: Vec<PathBuf>,
-}
-
-fn read_text(real: &Path, virt: &str) -> Result<Option<String>, SyncError> {
+pub(super) fn read_text(real: &Path, virt: &str) -> Result<Option<String>, SyncError> {
     match std::fs::read(real) {
         Ok(b) => String::from_utf8(b)
             .map(Some)
@@ -182,14 +82,6 @@ fn read_text(real: &Path, virt: &str) -> Result<Option<String>, SyncError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io(e)),
     }
-}
-
-fn write_state(real: &Path, content: Option<&str>) -> Result<(), SyncError> {
-    match content {
-        Some(t) => zenpie_x::atomic_write(real, t.as_bytes()),
-        None => zenpie_x::remove_if_exists(real),
-    }
-    .map_err(io)
 }
 
 fn remove_empty_dirs(dirs: &[PathBuf]) {
@@ -201,7 +93,7 @@ fn remove_empty_dirs(dirs: &[PathBuf]) {
     }
 }
 
-fn is_symlink_or_junction(path: &Path, meta: &std::fs::Metadata) -> bool {
+pub(super) fn is_symlink_or_junction(path: &Path, meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink() || std::fs::read_link(path).is_ok()
 }
 
@@ -320,7 +212,7 @@ fn prune_empty_ancestors_below(start_dir: &Path, stop_exclusive: &Path) {
 /// 含子目录的受管技能、以及全权接管清理的私有技能）留下的空目录骨架，绝不触碰 Agent 配置根目录或 `skills/` 根目录。
 fn prune_empty_dirs_after_deletions(changes: &[FileChange]) {
     let mut removed_skill_dirs: Vec<PathBuf> = Vec::new();
-    for c in changes.iter().filter(|c| c.after.is_none()) {
+    for c in changes.iter().filter(|c| !c.exists_after()) {
         if c.real.file_name().and_then(|n| n.to_str()) == Some(SKILL_MANIFEST)
             && let Some(skill_dir) = c.real.parent()
             && !removed_skill_dirs.iter().any(|d| d == skill_dir)
@@ -333,7 +225,7 @@ fn prune_empty_dirs_after_deletions(changes: &[FileChange]) {
     }
 
     let mut pruned_unmanaged_skill_dirs: Vec<PathBuf> = Vec::new();
-    for c in changes.iter().filter(|c| c.after.is_none()) {
+    for c in changes.iter().filter(|c| !c.exists_after()) {
         if removed_skill_dirs
             .iter()
             .any(|root| c.real.starts_with(root))
@@ -356,7 +248,7 @@ fn prune_empty_dirs_after_deletions(changes: &[FileChange]) {
 }
 
 #[derive(Default)]
-struct Work {
+pub(super) struct Work {
     files: Vec<FileChange>,
 }
 
@@ -366,14 +258,38 @@ impl Work {
             return Ok(&mut self.files[i]);
         }
         let before = read_text(&real, virt)?;
-        self.files.push(FileChange {
-            path: virt.to_string(),
-            real,
-            after: before.clone(),
-            before,
-        });
+        self.files
+            .push(FileChange::inline(virt, real, before.clone(), before));
         Ok(self.files.last_mut().expect("刚刚压入"))
     }
+
+    pub(super) fn upsert(&mut self, next: FileChange) {
+        if let Some(existing) = self.files.iter_mut().find(|f| f.real == next.real) {
+            existing.after = next.after;
+            existing.after_sha256 = next.after_sha256;
+            existing.after_bytes = next.after_bytes;
+            existing.source_real = next.source_real;
+            existing.group = next.group;
+            existing.is_binary |= next.is_binary;
+        } else {
+            self.files.push(next);
+        }
+    }
+}
+
+fn finalize_change(mut f: FileChange) -> FileChange {
+    if let Some(text) = &f.before {
+        f.before_sha256 = Some(inline_sha(text));
+        f.before_bytes = text.len() as u64;
+    }
+    if let Some(text) = &f.after {
+        f.after_sha256 = Some(inline_sha(text));
+        f.after_bytes = text.len() as u64;
+    } else if f.source_real.is_none() {
+        f.after_sha256 = None;
+        f.after_bytes = 0;
+    }
+    f
 }
 
 /// 落盘执行器。
@@ -381,7 +297,9 @@ impl Work {
 pub struct SyncExecutor {
     probe: FsLocalProbe,
     snapshots: PathBuf,
+    skills_root: Option<PathBuf>,
     keychain: Option<Arc<dyn KeychainStore>>,
+    stat_cache: Arc<StatCache>,
 }
 
 impl SyncExecutor {
@@ -391,8 +309,17 @@ impl SyncExecutor {
         Self {
             probe,
             snapshots: snapshots.into(),
+            skills_root: None,
             keychain: None,
+            stat_cache: Arc::new(StatCache::default()),
         }
+    }
+
+    /// 绑定受管技能库根目录（`<data>/skills`），供 `SyncOp::SyncSkillRef` 安全读取源目录与按需 Diff。
+    #[must_use]
+    pub fn with_skills_root(mut self, skills_root: impl Into<PathBuf>) -> Self {
+        self.skills_root = Some(skills_root.into());
+        self
     }
 
     /// 接入系统钥匙串后端（`None` 关闭）。
@@ -419,10 +346,19 @@ impl SyncExecutor {
         preview.digest = digest_of(&preview.changes, &preview.keychain);
     }
 
-    fn resolve(&self, caps: &Capabilities, virt: &str) -> Result<PathBuf, SyncError> {
+    pub(super) fn resolve(&self, caps: &Capabilities, virt: &str) -> Result<PathBuf, SyncError> {
         self.probe
             .resolve_for_write(caps, virt)
             .map_err(|e| SyncError::Denied(e.message))
+    }
+
+    /// 按需加载单条变更的前后文本（供预览抽屉展开技能文件时计算逐行 Diff）。
+    pub fn load_file_diff(
+        &self,
+        change: &FileChange,
+        max_bytes: usize,
+    ) -> Result<LoadedFileDiff, SyncError> {
+        snapshot::load_file_diff(self.skills_root.as_deref(), change, max_bytes)
     }
 
     /// 生成预览：全程只读，不碰磁盘上的任何文件。
@@ -486,9 +422,27 @@ impl SyncExecutor {
                     target,
                     files,
                 } => self.plan_skill(&mut work, caps, &plan.agent, name, target, files)?,
+                SyncOp::SyncSkillRef {
+                    name,
+                    target,
+                    source,
+                    mounts,
+                    files,
+                } => self.plan_skill_ref(
+                    &mut work,
+                    caps,
+                    &plan.agent,
+                    name,
+                    target,
+                    source.as_deref(),
+                    mounts,
+                    files,
+                )?,
                 SyncOp::ManageOwnedFile { path, content } => {
                     let real = self.resolve(caps, path)?;
-                    work.slot(path, real)?.after = content.clone();
+                    let slot = work.slot(path, real)?;
+                    slot.after = content.clone();
+                    slot.after_sha256 = content.as_deref().map(inline_sha);
                 }
                 SyncOp::Keychain { .. } => {
                     let Some(change) = keychain_change(op) else {
@@ -507,7 +461,8 @@ impl SyncExecutor {
         let changes: Vec<FileChange> = work
             .files
             .into_iter()
-            .filter(|f| f.before != f.after)
+            .map(finalize_change)
+            .filter(|f| f.effective_before_sha256() != f.effective_after_sha256())
             .collect();
         Ok(Preview {
             agent: plan.agent.clone(),
@@ -517,87 +472,38 @@ impl SyncExecutor {
         })
     }
 
-    fn plan_skill(
-        &self,
-        work: &mut Work,
-        caps: &Capabilities,
-        agent: &str,
-        name: &str,
-        target: &str,
-        files: &BTreeMap<String, String>,
-    ) -> Result<(), SyncError> {
-        if !safe_token(name) {
-            return Err(SyncError::Denied(format!("Skill 名称 {name:?} 不合法")));
+    fn apply_single_change(&self, c: &FileChange, fsync: bool) -> Result<(), SyncError> {
+        if !c.exists_after() {
+            return zenpie_x::remove_if_exists(&c.real).map_err(io);
         }
-        let dir_v = format!("{}/{name}", target.trim_end_matches('/'));
-        let dir = self.resolve(caps, &dir_v)?;
-        let manifest_v = format!("{dir_v}/{SKILL_MANIFEST}");
-        let manifest_real = self.resolve(caps, &manifest_v)?;
-        let old: Option<SkillManifest> = match read_text(&manifest_real, &manifest_v)? {
-            Some(t) => {
-                Some(serde_json::from_str(&t).map_err(|_| SyncError::Drift(manifest_v.clone()))?)
-            }
-            None => None,
-        };
-        match &old {
-            None => {
-                // 同名目录不是 ZenPie 管理的：若含真实文件/链接则视为用户自己的 Skill，绝不覆盖；
-                // 仅包含空子目录的旧残留骨架（如历史版本移除 `zenpie-skills` 后残留的空 `.skills/`）视为空目录。
-                if dir.is_dir() && !is_dir_tree_empty(&dir) {
-                    return Err(SyncError::Drift(dir_v));
-                }
-            }
-            Some(m) => {
-                if m.owner != agent {
-                    return Err(SyncError::Drift(dir_v));
-                }
-                for (rel, sha) in &m.files {
-                    let v = format!("{dir_v}/{rel}");
-                    let real = self.resolve(caps, &v)?;
-                    let cur = read_text(&real, &v)?;
-                    if cur.as_deref().map(sha_hex).as_deref() != Some(sha.as_str()) {
-                        return Err(SyncError::Drift(v));
+        if let Some(src) = &c.source_real {
+            let verified_src = verify_source_file_under(self.skills_root.as_deref(), src)?;
+            let expected_sha = c
+                .after_sha256
+                .as_deref()
+                .ok_or(SyncError::ConfirmMismatch)?;
+            zenpie_x::atomic_copy_verified(&verified_src, &c.real, expected_sha, fsync, false)
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::InvalidData {
+                        SyncError::Stale(c.path.clone())
+                    } else {
+                        io(e)
                     }
-                }
-                for rel in m.files.keys().filter(|r| !files.contains_key(*r)) {
-                    let v = format!("{dir_v}/{rel}");
-                    let real = self.resolve(caps, &v)?;
-                    work.slot(&v, real)?.after = None;
-                }
-            }
+                })?;
+            return Ok(());
         }
-        let mut hashes = BTreeMap::new();
-        for (rel, content) in files {
-            let bad = rel.is_empty()
-                || rel == SKILL_MANIFEST
-                || rel.contains('\\')
-                || rel.starts_with('/')
-                || rel
-                    .split('/')
-                    .any(|s| s.is_empty() || s == "." || s == "..");
-            if bad {
-                return Err(SyncError::Denied(format!("Skill 文件路径 {rel:?} 不合法")));
+        if let Some(text) = &c.after {
+            if fsync {
+                zenpie_x::atomic_write(&c.real, text.as_bytes()).map_err(io)?;
+            } else {
+                zenpie_x::atomic_write_nosync(&c.real, text.as_bytes()).map_err(io)?;
             }
-            let v = format!("{dir_v}/{rel}");
-            let real = self.resolve(caps, &v)?;
-            work.slot(&v, real)?.after = Some(content.clone());
-            hashes.insert(rel.clone(), sha_hex(content));
+            return Ok(());
         }
-        // 清单最后写：中途失败时不会留下「清单说受管、文件却没写」的状态
-        let manifest = work.slot(&manifest_v, manifest_real)?;
-        manifest.after = if files.is_empty() {
-            None
-        } else {
-            let m = SkillManifest {
-                owner: agent.to_string(),
-                files: hashes,
-            };
-            Some(serde_json::to_string_pretty(&m).map_err(io)? + "\n")
-        };
-        Ok(())
+        Err(SyncError::ConfirmMismatch)
     }
 
-    /// 用户在原生确认框核对后回传 `confirmed_digest`：快照 → 写入。返回快照 id（用于一键回滚）。
+    /// 用户在原生确认框核对后回传 `confirmed_digest`：轻量快照 → 校验原子写入。返回快照 id（用于一键回滚）。
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, SyncError> {
         if confirmed_digest != preview.digest
             || digest_of(&preview.changes, &preview.keychain) != preview.digest
@@ -607,11 +513,39 @@ impl SyncExecutor {
         if !safe_token(&preview.agent) {
             return Err(SyncError::Denied(preview.agent.clone()));
         }
+
+        // 写前复核：目标文件未变（防并发手改）+ 引用源文件仍在受管库且未变
         for c in &preview.changes {
-            if read_text(&c.real, &c.path)? != c.before {
-                return Err(SyncError::Stale(c.path.clone()));
+            if c.after.is_some() && c.source_real.is_some() {
+                return Err(SyncError::ConfirmMismatch);
+            }
+            let expected_before = c.effective_before_sha256();
+            match expected_before {
+                None => match std::fs::symlink_metadata(&c.real) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(_) => return Err(SyncError::Stale(c.path.clone())),
+                    Err(e) => return Err(io(e)),
+                },
+                Some(ref expected_sha) => {
+                    let cur_sha = disk_file_sha256(&c.real).map_err(|e| match e {
+                        SyncError::Drift(_) => SyncError::Stale(c.path.clone()),
+                        other => other,
+                    })?;
+                    if cur_sha.as_deref() != Some(expected_sha.as_str()) {
+                        return Err(SyncError::Stale(c.path.clone()));
+                    }
+                }
+            }
+            if let Some(src) = &c.source_real {
+                let verified_src = verify_source_file_under(self.skills_root.as_deref(), src)?;
+                let meta = std::fs::symlink_metadata(&verified_src)
+                    .map_err(|_| SyncError::Stale(c.path.clone()))?;
+                if meta.len() != c.effective_after_bytes() {
+                    return Err(SyncError::Stale(c.path.clone()));
+                }
             }
         }
+
         if !preview.keychain.is_empty() {
             let store = self
                 .keychain
@@ -622,8 +556,9 @@ impl SyncExecutor {
                 store.apply(change).map_err(SyncError::Io)?;
             }
         }
+
         let mut created: Vec<PathBuf> = Vec::new();
-        for c in preview.changes.iter().filter(|c| c.after.is_some()) {
+        for c in preview.changes.iter().filter(|c| c.exists_after()) {
             let mut p = c.real.parent();
             while let Some(d) = p {
                 if d.exists() {
@@ -635,6 +570,7 @@ impl SyncExecutor {
                 p = d.parent();
             }
         }
+
         let millis = zenpie_x::now_unix_ms();
         // 同一毫秒内连续落盘（如同步后立即解绑）时加序号，绝不覆盖已有快照
         let mut seq = 0u32;
@@ -646,51 +582,70 @@ impl SyncExecutor {
             }
             seq += 1;
         };
-        let snap = Snapshot {
-            id: id.clone(),
-            agent: preview.agent.clone(),
-            changes: preview.changes.clone(),
-            created_dirs: created.clone(),
-        };
-        // 快照里有用户配置原文（可能含凭据）：先创建并收紧目录权限再以 0600 原子写入
-        std::fs::create_dir_all(&snap_dir).map_err(io)?;
-        let _ = zenpie_x::dirs::restrict_dir(&snap_dir);
-        zenpie_x::atomic_write_restricted(
-            &snap_dir.join("snapshot.json"),
-            &serde_json::to_vec_pretty(&snap).map_err(io)?,
-        )
-        .map_err(io)?;
+
+        let snap = write_snapshot(&snap_dir, &id, &preview.agent, &preview.changes, &created)?;
+        let mut pending_sync_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+
         for (i, c) in preview.changes.iter().enumerate() {
-            if let Err(e) = write_state(&c.real, c.after.as_deref()) {
-                for done in preview.changes[..i].iter().rev() {
-                    let _ = write_state(&done.real, done.before.as_deref());
+            let fsync = matches!(
+                c.group,
+                ChangeGroup::Config
+                    | ChangeGroup::Skill {
+                        is_manifest: true,
+                        ..
+                    }
+            );
+            if let Err(e) = self.apply_single_change(c, fsync) {
+                for entry in snap.entries[..i].iter().rev() {
+                    let _ = restore_entry(&snap_dir, entry);
+                    self.stat_cache.invalidate(&entry.real);
                 }
                 remove_empty_dirs(&created);
                 let _ = std::fs::remove_dir_all(&snap_dir);
                 return Err(e);
             }
+            if let Some(after_sha) = c.effective_after_sha256() {
+                self.stat_cache
+                    .record_written(&c.real, after_sha, c.is_binary);
+                if !fsync && let Some(parent) = c.real.parent() {
+                    pending_sync_dirs.insert(parent.to_path_buf());
+                }
+            } else {
+                self.stat_cache.invalidate(&c.real);
+            }
+        }
+
+        for dir in pending_sync_dirs {
+            let _ = zenpie_x::sync_dir(&dir);
         }
         prune_empty_dirs_after_deletions(&preview.changes);
         Ok(id)
     }
 
-    /// 一键回滚：文件必须仍是当时写入的内容（否则视为手改，拒绝覆盖），逆序字节级还原。
+    /// 一键回滚：文件必须仍是当时写入的字节哈希（否则视为手改，拒绝覆盖），逆序字节级还原。
     pub fn rollback(&self, id: &str) -> Result<(), SyncError> {
         if !safe_token(id) {
             return Err(SyncError::Snapshot(id.to_string()));
         }
         let dir = self.snapshots.join(id);
-        let snap: Snapshot = std::fs::read(dir.join("snapshot.json"))
+        let snap: SnapshotFile = std::fs::read(dir.join("snapshot.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .ok_or_else(|| SyncError::Snapshot(id.to_string()))?;
-        for c in &snap.changes {
-            if read_text(&c.real, &c.path)? != c.after {
-                return Err(SyncError::Drift(c.path.clone()));
+        let entries = snap.normalized_entries();
+
+        for entry in &entries {
+            let actual_sha = disk_file_sha256(&entry.real).map_err(|e| match e {
+                SyncError::Drift(_) => SyncError::Drift(entry.path.clone()),
+                other => other,
+            })?;
+            if actual_sha != entry.after_sha256 {
+                return Err(SyncError::Drift(entry.path.clone()));
             }
         }
-        for c in snap.changes.iter().rev() {
-            write_state(&c.real, c.before.as_deref())?;
+        for entry in entries.iter().rev() {
+            restore_entry(&dir, entry)?;
+            self.stat_cache.invalidate(&entry.real);
         }
         remove_empty_dirs(&snap.created_dirs);
         std::fs::remove_dir_all(&dir).map_err(io)

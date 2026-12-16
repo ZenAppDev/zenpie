@@ -8,6 +8,8 @@ mod actions;
 mod detail;
 mod detail_tabs;
 mod drawer;
+#[cfg(test)]
+mod drawer_tests;
 mod model_picker;
 #[cfg(test)]
 mod route_picker_tests;
@@ -191,8 +193,13 @@ enum AgentUiAction {
     },
     ApplySync {
         plugin_id: String,
-        preview: zenpie_agent::Preview,
     },
+    TogglePreviewSkill(crate::ui::state::SkillBundleKey),
+    SetAllPreviewSkillsExpanded(bool),
+    TogglePreviewSkillFile(String),
+    RetryPreviewFileDiff(String),
+    RequestPreviewConfigDiff(String),
+    TogglePreviewFullDiff(String),
     RollbackSync {
         plugin_id: String,
         snapshot: String,
@@ -819,7 +826,7 @@ impl ShellView {
             let sheet_shown = render_agent_model_sheet(ui, &p, &tx_for_sheets, allow_escape);
             if !sheet_shown
                 && let Some(live) = self.live.as_ref()
-                && let Some((pid, preview)) = &live.agent_preview
+                && let Some(preview_state) = &live.agent_preview
             {
                 if allow_escape && ui.take_key(Key::Escape) {
                     drawer_actions.push(AgentUiAction::ClosePreview);
@@ -829,8 +836,7 @@ impl ShellView {
                         ui,
                         &p,
                         live,
-                        pid,
-                        preview,
+                        preview_state,
                         &mut drawer_actions,
                     );
                 });
