@@ -17,6 +17,8 @@ mod models;
 mod plan;
 mod protocols;
 #[cfg(test)]
+mod route_model_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;

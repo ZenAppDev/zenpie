@@ -709,6 +709,7 @@ pub fn build_agent_model_details(
     }
 
     let mut route_candidates: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut route_explicit_efforts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Some(routes) = router_settings
         .and_then(|s| s.get("routes"))
         .and_then(Value::as_array)
@@ -719,6 +720,17 @@ pub fn build_agent_model_details(
             };
             if name.is_empty() {
                 continue;
+            }
+            let explicit_raw: Vec<String> = r
+                .get("reasoning_efforts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let explicit = zenpie_api::normalize_effort_list(&explicit_raw);
+            if !explicit.is_empty() {
+                route_explicit_efforts.insert(name.to_string(), explicit);
             }
             let cands: Vec<(String, String)> = r
                 .get("candidates")
@@ -825,6 +837,17 @@ pub fn build_agent_model_details(
                         catalog_items.push(*item);
                     }
                 }
+                if catalog_items.is_empty()
+                    && let Some(cands) = route_candidates.get(id)
+                {
+                    for (prov, up_model) in cands {
+                        if let Some((_, _, item)) =
+                            pm_by_provider_model.get(&(prov.as_str(), up_model.as_str()))
+                        {
+                            catalog_items.push(*item);
+                        }
+                    }
+                }
                 if catalog_items.is_empty() {
                     if let Some((prefix, rest)) = id.split_once('/')
                         && let Some((_, _, item)) = pm_by_provider_model.get(&(prefix, rest))
@@ -845,6 +868,11 @@ pub fn build_agent_model_details(
                 let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
                 let mut reasoning_efforts =
                     zenpie_api::normalize_effort_list(&live.reasoning_efforts);
+                if reasoning_efforts.is_empty()
+                    && let Some(explicit) = route_explicit_efforts.get(id)
+                {
+                    reasoning_efforts = explicit.clone();
+                }
                 if reasoning_efforts.is_empty() {
                     let mut fallback_efforts = Vec::new();
                     for item in &catalog_items {
@@ -930,6 +958,10 @@ pub fn build_agent_model_details(
                 let display_name =
                     agent_display_name(id, Some(&first_prov), Some(&combined_label), named_item);
                 let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
+                let reasoning_efforts = route_explicit_efforts
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| zenpie_api::normalize_effort_list(&efforts));
                 return AgentModelDetail {
                     id: id.to_string(),
                     display_name,
@@ -937,7 +969,7 @@ pub fn build_agent_model_details(
                     provider_label: Some(combined_label),
                     max_tokens,
                     max_output_tokens,
-                    reasoning_efforts: zenpie_api::normalize_effort_list(&efforts),
+                    reasoning_efforts,
                     supports_images,
                 };
             }
@@ -1048,36 +1080,4 @@ pub fn resolve_sync_reasoning_effort(
         gateway_effort,
         active_efforts,
     )
-}
-
-#[cfg(test)]
-mod inactive_router_tests {
-    use zenpie_api::{
-        ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse,
-    };
-
-    use super::merge_live_or_fallback_models;
-
-    #[test]
-    fn fallback_without_router_settings_emits_provider_qualified_models() {
-        let pm = ProviderModelsResponse {
-            providers: vec![ProviderModelsEntry {
-                plugin_id: "provider-mimo".into(),
-                provider_id: "mimo".into(),
-                label: "Xiaomi MiMo".into(),
-                status: ProviderModelFetchStatus::Ok,
-                models: vec![ProviderModelItem {
-                    id: "mimo-v2.6-pro".into(),
-                    name: "MiMo V2.6 Pro".into(),
-                    enabled: true,
-                    protocols: vec!["openai_chat".into()],
-                    ..ProviderModelItem::default()
-                }],
-                ..ProviderModelsEntry::default()
-            }],
-            ..ProviderModelsResponse::default()
-        };
-        let models = merge_live_or_fallback_models(None, None, Some(&pm));
-        assert_eq!(models, vec!["mimo/mimo-v2.6-pro"]);
-    }
 }

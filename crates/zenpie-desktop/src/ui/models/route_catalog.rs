@@ -18,6 +18,7 @@ use crate::ui::key_sheet::effective_extra_pools;
 pub(super) struct RouteModelOption {
     pub(super) id: String,
     pub(super) protocols: Vec<String>,
+    pub(super) reasoning_efforts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +90,21 @@ fn build_peer_model_options(
     detailed_models: &[InferenceModelItem],
 ) -> Vec<RouteModelOption> {
     let prefix = format!("{}/", peer.id);
+    let expected_owner = format!("peer:{}", peer.id);
+    let detailed_efforts = |model_id: &str| -> Vec<String> {
+        detailed_models
+            .iter()
+            .find(|item| {
+                let belongs = item.owned_by == expected_owner || item.id.starts_with(&prefix);
+                if !belongs {
+                    return false;
+                }
+                let raw = item.id.trim();
+                raw.strip_prefix(&prefix).unwrap_or(raw) == model_id
+            })
+            .map(|item| zenpie_api::normalize_effort_list(&item.reasoning_efforts))
+            .unwrap_or_default()
+    };
     let mut seen = BTreeSet::new();
     if !peer.models.is_empty() {
         return peer
@@ -100,15 +116,16 @@ fn build_peer_model_options(
                 if model_id.is_empty() || !seen.insert(model_id.clone()) {
                     return None;
                 }
+                let reasoning_efforts = detailed_efforts(&model_id);
                 Some(RouteModelOption {
                     id: model_id,
                     protocols: m.protocols.clone(),
+                    reasoning_efforts,
                 })
             })
             .collect();
     }
 
-    let expected_owner = format!("peer:{}", peer.id);
     detailed_models
         .iter()
         .filter_map(|item| {
@@ -124,6 +141,7 @@ fn build_peer_model_options(
             Some(RouteModelOption {
                 id: model_id,
                 protocols: item.protocols.clone(),
+                reasoning_efforts: zenpie_api::normalize_effort_list(&item.reasoning_efforts),
             })
         })
         .collect()
@@ -194,6 +212,7 @@ pub(super) fn build_route_catalog(
                         } else {
                             m.protocols.clone()
                         },
+                        reasoning_efforts: zenpie_api::normalize_effort_list(&m.reasoning_efforts),
                     })
                     .collect()
             })

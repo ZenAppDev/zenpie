@@ -9,6 +9,8 @@ mod detail;
 mod detail_tabs;
 mod drawer;
 mod model_picker;
+#[cfg(test)]
+mod route_picker_tests;
 mod row;
 mod sections;
 mod sheets;

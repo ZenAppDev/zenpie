@@ -163,9 +163,109 @@ pub(super) fn build_model_picker_entries_for_router(
             && !crate::agent_sync::is_pure_passthrough_protocols(&prov.protocols)
     };
 
+    let router_routes = extract_router_routes(effective_router);
+    let peer_detailed_by_pair: BTreeMap<(&str, &str), &InferenceModelItem> = detailed_models
+        .iter()
+        .filter_map(|item| {
+            let peer = item.owned_by.strip_prefix("peer:")?;
+            let bare = bare_id(item.id.trim(), peer);
+            (!bare.is_empty()).then_some(((peer, bare), item))
+        })
+        .collect();
+
+    let route_candidate_is_active = |c: &RouteCandidateMeta| -> bool {
+        if c.is_peer {
+            true
+        } else {
+            !c.provider.is_empty() && origin_is_active(&c.provider, &c.up_model)
+        }
+    };
+
+    let derive_route_meta =
+        |rm: &RouteMeta| -> Option<(String, String, bool, Option<u64>, Vec<String>)> {
+            let active_cands: Vec<&RouteCandidateMeta> = rm
+                .candidates
+                .iter()
+                .filter(|c| route_candidate_is_active(c))
+                .collect();
+            if active_cands.is_empty() {
+                return None;
+            }
+            let primary_provider_id = active_cands
+                .first()
+                .map(|c| {
+                    if c.is_peer {
+                        if c.provider.is_empty() {
+                            String::new()
+                        } else {
+                            format!("peer:{}", c.provider)
+                        }
+                    } else {
+                        c.provider.clone()
+                    }
+                })
+                .unwrap_or_default();
+            let mut labels: Vec<String> = Vec::new();
+            let mut native_ctx: Option<u64> = None;
+            let mut raw_efforts: Vec<String> = Vec::new();
+            for cand in &active_cands {
+                let lbl = if cand.is_peer {
+                    if cand.provider.is_empty() {
+                        "远程服务器".to_string()
+                    } else {
+                        format!("远程服务器 {}", cand.provider)
+                    }
+                } else {
+                    configured_provider_labels
+                        .get(cand.provider.as_str())
+                        .copied()
+                        .unwrap_or(cand.provider.as_str())
+                        .to_string()
+                };
+                if !lbl.is_empty() && !labels.contains(&lbl) {
+                    labels.push(lbl);
+                }
+                if cand.is_peer {
+                    if let Some(peer_item) =
+                        peer_detailed_by_pair.get(&(cand.provider.as_str(), cand.up_model.as_str()))
+                    {
+                        if native_ctx.is_none() {
+                            native_ctx = peer_item.limit.as_ref().and_then(|l| l.context);
+                        }
+                        raw_efforts.extend(peer_item.reasoning_efforts.iter().cloned());
+                    }
+                } else if let Some((_, pm_item)) =
+                    pm_by_pair.get(&(cand.provider.as_str(), cand.up_model.as_str()))
+                {
+                    if native_ctx.is_none() {
+                        native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
+                    }
+                    raw_efforts.extend(pm_item.reasoning_efforts.iter().cloned());
+                }
+            }
+            let provider_label = if labels.is_empty() {
+                "自定义路线".to_string()
+            } else {
+                labels.join(" → ")
+            };
+            let is_multi_provider = active_cands.len() > 1 || labels.len() > 1;
+            let efforts = if !rm.explicit_efforts.is_empty() {
+                rm.explicit_efforts.clone()
+            } else {
+                zenpie_api::normalize_effort_list(&raw_efforts)
+            };
+            Some((
+                primary_provider_id,
+                provider_label,
+                is_multi_provider,
+                native_ctx,
+                efforts,
+            ))
+        };
+
     let mut entries = Vec::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
-    let mut seen_provider_models: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut seen_provider_models: BTreeSet<(String, String)> = BTreeSet::new();
 
     let make_ctx = |native: Option<u64>| -> (Option<u64>, bool) {
         let eff = model_policy.cap_context(Some(agent_id), native);
@@ -203,45 +303,68 @@ pub(super) fn build_model_picker_entries_for_router(
             continue;
         }
 
+        let route_meta = router_routes.get(raw_id);
         let mut is_multi_provider = false;
-        let (provider_id, provider_label, bare): (&str, String, &str) =
+        let (provider_id, provider_label, bare): (String, String, &str) =
             if !item.providers.is_empty() {
                 let active_origins: Vec<&zenpie_api::ModelProviderOrigin> = item
                     .providers
                     .iter()
                     .filter(|o| {
+                        if o.plugin == "peer" || o.provider.starts_with("peer:") {
+                            return true;
+                        }
                         let bare = bare_id(raw_id, &o.provider);
-                        origin_is_active(&o.provider, bare)
+                        if origin_is_active(&o.provider, bare) {
+                            return true;
+                        }
+                        route_meta.is_some_and(|rm| {
+                            rm.candidates.iter().any(|c| {
+                                !c.is_peer
+                                    && c.provider == o.provider
+                                    && origin_is_active(&c.provider, &c.up_model)
+                            })
+                        })
                     })
                     .collect();
                 if active_origins.is_empty() {
-                    continue;
+                    if let Some((pid, lbl, multi, _, _)) = route_meta.and_then(&derive_route_meta) {
+                        is_multi_provider = multi;
+                        (pid, lbl, raw_id)
+                    } else {
+                        continue;
+                    }
+                } else {
+                    is_multi_provider = active_origins.len() > 1
+                        || route_meta.is_some_and(|rm| rm.candidates.iter().any(|c| c.is_peer));
+                    let pid = active_origins[0].provider.as_str();
+                    let labels: Vec<&str> = active_origins
+                        .iter()
+                        .map(|o| {
+                            if o.label.trim().is_empty() {
+                                configured_provider_labels
+                                    .get(o.provider.as_str())
+                                    .copied()
+                                    .unwrap_or(o.provider.as_str())
+                            } else {
+                                o.label.as_str()
+                            }
+                        })
+                        .collect();
+                    let disp = bare_id(raw_id, pid);
+                    (pid.to_owned(), labels.join(" → "), disp)
                 }
-                is_multi_provider = active_origins.len() > 1;
-                let pid = active_origins[0].provider.as_str();
-                let labels: Vec<&str> = active_origins
-                    .iter()
-                    .map(|o| {
-                        if o.label.trim().is_empty() {
-                            configured_provider_labels
-                                .get(o.provider.as_str())
-                                .copied()
-                                .unwrap_or(o.provider.as_str())
-                        } else {
-                            o.label.as_str()
-                        }
-                    })
-                    .collect();
-                let disp = bare_id(raw_id, pid);
-                (pid, labels.join(" → "), disp)
             } else if let Some(matches) = pm_by_bare.get(raw_id)
                 && let Some(&(pid, lbl, _)) = matches.first()
             {
-                (pid, lbl.to_owned(), raw_id)
+                (pid.to_owned(), lbl.to_owned(), raw_id)
             } else if let Some((prefix, rest)) = raw_id.split_once('/')
                 && let Some(&(lbl, _)) = pm_by_pair.get(&(prefix, rest))
             {
-                (prefix, lbl.to_owned(), rest)
+                (prefix.to_owned(), lbl.to_owned(), rest)
+            } else if let Some((pid, lbl, multi, _, _)) = route_meta.and_then(&derive_route_meta) {
+                is_multi_provider = multi;
+                (pid, lbl, raw_id)
             } else if has_catalog && known_model_enabled.get(raw_id) == Some(&false) {
                 continue;
             } else if has_catalog
@@ -258,18 +381,18 @@ pub(super) fn build_model_picker_entries_for_router(
                     .get(item.owned_by.as_str())
                     .copied()
                     .unwrap_or(item.owned_by.as_str());
-                (item.owned_by.as_str(), lbl.to_owned(), raw_id)
+                (item.owned_by.clone(), lbl.to_owned(), raw_id)
             } else {
                 if has_catalog {
                     continue;
                 }
-                ("", String::new(), raw_id)
+                (String::new(), String::new(), raw_id)
             };
 
         let collided = bare_provider_count.get(bare).copied().unwrap_or(0) > 1;
 
         let effective_id = if !is_multi_provider && !provider_id.is_empty() {
-            if !seen_provider_models.insert((provider_id, bare)) {
+            if !seen_provider_models.insert((provider_id.clone(), bare.to_owned())) {
                 continue;
             }
             if !router_active || collided {
@@ -287,7 +410,7 @@ pub(super) fn build_model_picker_entries_for_router(
             continue;
         }
 
-        let exact_pm = pm_by_pair.get(&(provider_id, bare));
+        let exact_pm = pm_by_pair.get(&(provider_id.as_str(), bare));
         let mut native_ctx = exact_pm
             .and_then(|(_, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
             .or_else(|| {
@@ -301,13 +424,13 @@ pub(super) fn build_model_picker_entries_for_router(
                 }
             })
             .or_else(|| item.limit.as_ref().and_then(|l| l.context));
-        let mut efforts: &[String] = &item.reasoning_efforts;
+        let mut efforts = zenpie_api::normalize_effort_list(&item.reasoning_efforts);
         if let Some((_, pm_item)) = exact_pm {
             if native_ctx.is_none() {
                 native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
             }
             if efforts.is_empty() {
-                efforts = &pm_item.reasoning_efforts;
+                efforts = zenpie_api::normalize_effort_list(&pm_item.reasoning_efforts);
             }
         } else if (native_ctx.is_none() || efforts.is_empty())
             && let Some(matches) = pm_by_bare.get(bare)
@@ -317,7 +440,18 @@ pub(super) fn build_model_picker_entries_for_router(
                 native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
             }
             if efforts.is_empty() {
-                efforts = &pm_item.reasoning_efforts;
+                efforts = zenpie_api::normalize_effort_list(&pm_item.reasoning_efforts);
+            }
+        }
+        if (native_ctx.is_none() || efforts.is_empty())
+            && let Some((_, _, _, route_ctx, route_efforts)) =
+                route_meta.and_then(&derive_route_meta)
+        {
+            if native_ctx.is_none() {
+                native_ctx = route_ctx;
+            }
+            if efforts.is_empty() {
+                efforts = route_efforts;
             }
         }
 
@@ -325,12 +459,12 @@ pub(super) fn build_model_picker_entries_for_router(
         entries.push(ModelPickerEntry {
             id: effective_id,
             display_model: agent_title(bare, exact_pm.map(|(_, m)| *m), &provider_label),
-            provider_id: provider_id.to_owned(),
+            provider_id,
             provider_label,
             native_context: native_ctx,
             effective_context,
             context_capped,
-            reasoning_efforts: zenpie_api::normalize_effort_list(efforts),
+            reasoning_efforts: efforts,
         });
     }
 
@@ -352,7 +486,7 @@ pub(super) fn build_model_picker_entries_for_router(
             {
                 continue;
             }
-            if seen_provider_models.contains(&(pid, bare)) {
+            if seen_provider_models.contains(&(pid.to_owned(), bare.to_owned())) {
                 continue;
             }
             let collided = bare_provider_count.get(bare).copied().unwrap_or(0) > 1;
@@ -362,7 +496,7 @@ pub(super) fn build_model_picker_entries_for_router(
                 bare.to_owned()
             };
             if seen_ids.insert(candidate_id.clone()) {
-                seen_provider_models.insert((pid, bare));
+                seen_provider_models.insert((pid.to_owned(), bare.to_owned()));
                 let native_ctx = m.limit.as_ref().and_then(|l| l.context);
                 let (effective_context, context_capped) = make_ctx(native_ctx);
                 entries.push(ModelPickerEntry {
@@ -391,6 +525,26 @@ pub(super) fn build_model_picker_entries_for_router(
                 continue;
             }
             if seen_ids.insert(id.clone()) {
+                if let Some((provider_id, provider_label, _, native_ctx, efforts)) =
+                    router_routes.get(id.as_str()).and_then(&derive_route_meta)
+                {
+                    let (effective_context, context_capped) = make_ctx(native_ctx);
+                    entries.push(ModelPickerEntry {
+                        id: id.clone(),
+                        display_model: id,
+                        provider_id,
+                        provider_label,
+                        native_context: native_ctx,
+                        effective_context,
+                        context_capped,
+                        reasoning_efforts: efforts,
+                    });
+                    continue;
+                }
+                let explicit_efforts = router_routes
+                    .get(id.as_str())
+                    .map(|rm| rm.explicit_efforts.clone())
+                    .unwrap_or_default();
                 let (provider_id, provider_label, display_model) = if let Some((prefix, rest)) =
                     id.split_once('/')
                     && let Some(&lbl) = configured_provider_labels.get(prefix)
@@ -407,13 +561,102 @@ pub(super) fn build_model_picker_entries_for_router(
                     native_context: None,
                     effective_context: None,
                     context_capped: false,
-                    reasoning_efforts: Vec::new(),
+                    reasoning_efforts: explicit_efforts,
                 });
             }
         }
     }
 
     entries
+}
+
+struct RouteCandidateMeta {
+    is_peer: bool,
+    provider: String,
+    up_model: String,
+}
+
+struct RouteMeta {
+    candidates: Vec<RouteCandidateMeta>,
+    explicit_efforts: Vec<String>,
+}
+
+fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String, RouteMeta> {
+    let mut routes = BTreeMap::new();
+    let Some(arr) = router_settings
+        .get("routes")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return routes;
+    };
+    for r in arr {
+        let Some(name) = r
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let raw_explicit: Vec<String> = r
+            .get("reasoning_efforts")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let explicit_efforts = zenpie_api::normalize_effort_list(&raw_explicit);
+        let candidates: Vec<RouteCandidateMeta> = r
+            .get("candidates")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                let is_peer = c.get("target").and_then(serde_json::Value::as_str) == Some("peer")
+                    || c.get("plugin").and_then(serde_json::Value::as_str) == Some("peer")
+                    || c.get("peer_id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                let provider = if is_peer {
+                    c.get("peer_id")
+                        .and_then(serde_json::Value::as_str)
+                        .or_else(|| c.get("provider").and_then(serde_json::Value::as_str))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                } else {
+                    c.get("provider")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                };
+                if !is_peer && provider.is_empty() {
+                    return None;
+                }
+                let up_model = c
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name)
+                    .to_string();
+                Some(RouteCandidateMeta {
+                    is_peer,
+                    provider,
+                    up_model,
+                })
+            })
+            .collect();
+        routes.insert(
+            name.to_string(),
+            RouteMeta {
+                candidates,
+                explicit_efforts,
+            },
+        );
+    }
+    routes
 }
 
 /// Resolve a tool's active model metadata (provider origin + real plugin `reasoning_efforts`).
