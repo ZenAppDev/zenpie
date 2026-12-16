@@ -24,7 +24,7 @@ use super::auth::{Caller, check_federation_headers_for};
 use super::catalog::{federation_catalog, models};
 use super::dispatch::DispatchState;
 use super::dispatch_peer::dispatch_peer_candidate;
-use super::dispatch_provider_prep::prepare_provider_candidate;
+use super::dispatch_provider_prep::{build_model_capabilities_json, prepare_provider_candidate};
 use super::reasoning::{
     CandidateEffortInput, ResolvedCandidateEffort, resolve_candidate_reasoning_effort,
 };
@@ -178,7 +178,7 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 7. Known non-reasoning model (capabilities.reasoning == false) must NOT inject policy effort.
+    // 7. Known non-reasoning model (capabilities.reasoning == false) must NOT inject policy or inbound effort.
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
             inbound_effort: None,
@@ -196,6 +196,44 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
             trace: Some("off".into()),
         }
     );
+    assert_eq!(
+        resolve_candidate_reasoning_effort(CandidateEffortInput {
+            inbound_effort: Some("high"),
+            policy_effort: None,
+            model_known: true,
+            model_disables_reasoning: true,
+            model_efforts: &[],
+            model_default_effort: None,
+            cached_clamp: None,
+            route_efforts: &route_lm,
+        }),
+        ResolvedCandidateEffort {
+            inject: None,
+            sent: Some("high".into()),
+            trace: Some("high".into()),
+        }
+    );
+
+    // 7b. build_model_capabilities_json must not advertise route_efforts on a non-reasoning model,
+    // and must omit default_reasoning_effort when excluded by the effective advertised pool.
+    let non_reasoning_item = ProviderModelItem {
+        id: "non-reasoning".into(),
+        capabilities: Some(json!({"reasoning": false})),
+        reasoning_efforts: Vec::new(),
+        ..Default::default()
+    };
+    let non_reasoning_caps = build_model_capabilities_json(&non_reasoning_item, &route_lm);
+    assert!(non_reasoning_caps.get("reasoning_efforts").is_none());
+
+    let bounded_item = ProviderModelItem {
+        id: "bounded".into(),
+        reasoning_efforts: wide.clone(),
+        default_reasoning_effort: Some("high".into()),
+        ..Default::default()
+    };
+    let bounded_caps = build_model_capabilities_json(&bounded_item, &route_lm);
+    assert_eq!(bounded_caps["reasoning_efforts"], json!(["low", "medium"]));
+    assert!(bounded_caps.get("default_reasoning_effort").is_none());
 
     // 8. Disable-only route (["off"]) clamps enabling requests to candidate's "none" spelling (or "off" when empty).
     let route_off = s(&["off"]);

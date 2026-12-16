@@ -261,6 +261,7 @@ pub(super) fn resolve_candidate_reasoning_effort(
 ) -> ResolvedCandidateEffort {
     let route_norm = normalize_effort_list(input.route_efforts);
     let candidate_pool = input.cached_clamp.unwrap_or(input.model_efforts);
+    let allow_route_override = !input.model_disables_reasoning || !candidate_pool.is_empty();
     let clean_default = input
         .model_default_effort
         .map(|s| s.trim().to_ascii_lowercase())
@@ -270,7 +271,9 @@ pub(super) fn resolve_candidate_reasoning_effort(
     if let Some(inb_raw) = input.inbound_effort {
         let inb = inb_raw.trim().to_ascii_lowercase();
         if !inb.is_empty() && inb != "default" {
-            if let Some(clamped) = clamp_with_route_and_candidate(&inb, &route_norm, candidate_pool)
+            if allow_route_override
+                && let Some(clamped) =
+                    clamp_with_route_and_candidate(&inb, &route_norm, candidate_pool)
             {
                 let inject = (clamped != inb).then(|| clamped.clone());
                 return ResolvedCandidateEffort {
@@ -290,8 +293,6 @@ pub(super) fn resolve_candidate_reasoning_effort(
     if let Some(desired_raw) = input.policy_effort {
         let desired = desired_raw.trim().to_ascii_lowercase();
         if !desired.is_empty() && desired != "default" {
-            let allow_route_override =
-                !input.model_disables_reasoning || !candidate_pool.is_empty();
             if allow_route_override
                 && let Some(clamped) =
                     clamp_with_route_and_candidate(&desired, &route_norm, candidate_pool)

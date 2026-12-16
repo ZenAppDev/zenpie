@@ -143,7 +143,7 @@ pub(super) async fn prepare_provider_candidate(
     prepare_provider_candidate_with_guard(state, candidate, None).await
 }
 
-fn build_model_capabilities_json(
+pub(super) fn build_model_capabilities_json(
     m: &zenpie_api::ProviderModelItem,
     route_efforts: &[String],
 ) -> Value {
@@ -153,7 +153,12 @@ fn build_model_capabilities_json(
     {
         obj.insert("limit".into(), v);
     }
-    let effs = effective_effort_pool(route_efforts, &m.reasoning_efforts);
+    let disables_reasoning = model_capabilities_disable_reasoning(m.capabilities.as_ref());
+    let effs = if !disables_reasoning || !m.reasoning_efforts.is_empty() {
+        effective_effort_pool(route_efforts, &m.reasoning_efforts)
+    } else {
+        Vec::new()
+    };
     let advertised = if !effs.is_empty() {
         &effs
     } else {
@@ -162,7 +167,9 @@ fn build_model_capabilities_json(
     if !advertised.is_empty() {
         obj.insert("reasoning_efforts".into(), json!(advertised));
     }
-    if let Some(def) = &m.default_reasoning_effort {
+    if let Some(def) = &m.default_reasoning_effort
+        && (advertised.is_empty() || advertised.iter().any(|e| e.eq_ignore_ascii_case(def)))
+    {
         obj.insert("default_reasoning_effort".into(), json!(def));
     }
     if !m.protocols.is_empty() {
