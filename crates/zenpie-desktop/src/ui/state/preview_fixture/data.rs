@@ -276,7 +276,6 @@ pub(super) fn preview_router_and_protocol() -> (RouterConfigDto, ProtocolStatus,
             RouterRouteDto {
                 name: s("coding"),
                 strategy: s("failover"),
-                allow_cross_zone_fallback: false,
                 allow_protocol_translation: true,
                 auto_discovered: false,
                 candidates: vec![

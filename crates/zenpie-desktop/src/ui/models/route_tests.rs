@@ -267,9 +267,16 @@ fn router_schema_drives_edit_route_edit_alias_and_triggers_describe_load() {
     assert_eq!(schema.strategy_label("round_robin"), "轮询分摊");
     assert_eq!(schema.strategy_label("random"), "随机分配");
     assert_eq!(schema.strategy_label("latency_weighted"), "低延迟优先");
+    assert!(
+        schema
+            .edit_route_inputs
+            .iter()
+            .all(|f| f.key != "allow_cross_zone_fallback"),
+        "deprecated allow_cross_zone_fallback toggle must be filtered out from route editor schema"
+    );
     assert_eq!(
         schema.route_field_description("allow_cross_zone_fallback"),
-        Some("仅在显式开启时允许跨节点切换")
+        None
     );
 
     // Entering `PageId::Routing` with active `router-core` triggers `Command::LoadPluginUi`.
@@ -348,10 +355,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         .composer_form
         .select
         .insert("strategy".into(), "random".into());
-    editor
-        .composer_form
-        .bools
-        .insert("allow_cross_zone_fallback".into(), true);
     editor.composer_candidates = vec![CandidateDraftRow {
         dto: RouterCandidateDto {
             target: Some("provider".into()),
@@ -377,7 +380,7 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
                 assert_eq!(call["action"], "validate_route");
                 assert_eq!(call["input"]["name"], "coding-new");
                 assert_eq!(call["input"]["strategy"], "random");
-                assert_eq!(call["input"]["allow_cross_zone_fallback"], true);
+                assert!(call["input"].get("allow_cross_zone_fallback").is_none());
                 assert_eq!(call["input"]["existing_names"], json!(["existing"]));
             }
             other => panic!("expected Request::PluginUiAction, got {other:?}"),
@@ -408,7 +411,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         RouterRouteDto {
             name: "coding-new".into(),
             strategy: "failover".into(),
-            allow_cross_zone_fallback: false,
             ..RouterRouteDto::default()
         },
     );
@@ -422,8 +424,7 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         ok_kind,
         Ok(Response::PluginUiAction(json!({
             "name": "coding-normalized",
-            "strategy": "random",
-            "allow_cross_zone_fallback": true
+            "strategy": "random"
         }))),
         &live.tx,
     );
@@ -433,7 +434,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         Command::SaveRouterConfig(saved) => {
             assert_eq!(saved.routes[0].name, "coding-normalized");
             assert_eq!(saved.routes[0].strategy, "random");
-            assert!(saved.routes[0].allow_cross_zone_fallback);
         }
         other => panic!("expected Command::SaveRouterConfig, got {other:?}"),
     }
@@ -502,7 +502,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
     let edit_route_call = build_validate_route_call(
         "existing",
         "failover",
-        false,
         &[],
         &snap.router_cfg.routes,
         Some("existing"),
@@ -603,12 +602,12 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
         "selecting another custom route in left rail must update right detail canvas"
     );
 
-    // 2. Expanding inline route-scoped alias composer updates canvas
-    shell.models_ui.route_editor.route_alias_add_open = true;
-    let alias_open_px = render_routing_offscreen(&mut shell, false);
+    // 2. Opening inline model picker in single-mode detail updates canvas
+    shell.models_ui.route_editor.detail_open_model_picker = Some(0);
+    let picker_open_px = render_routing_offscreen(&mut shell, false);
     assert_ne!(
-        fast_px, alias_open_px,
-        "opening route-scoped inline alias input must update detail canvas"
+        fast_px, picker_open_px,
+        "opening inline candidate model picker must update detail canvas"
     );
 
     // 3. Consolidated Master-Detail protocol & quickstart selection + engine drawer on `PageId::Gateway`
@@ -731,7 +730,8 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
 
         shell.goto(PageId::Routing);
         shell.models_ui.route_editor.selected_item = Some("route::coding".into());
-        shell.models_ui.route_editor.route_alias_add_open = false;
+        shell.models_ui.route_editor.detail_open_model_picker = None;
+        shell.models_ui.route_editor.detail_open_provider_picker = None;
         dump_frame(&mut shell, false, "actual-routes-light.png");
 
         shell.open_protocol_details();

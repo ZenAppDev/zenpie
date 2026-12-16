@@ -198,7 +198,7 @@ pub struct RequestTrace {
     /// Prompt Cache 写入创建 Token 数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u64>,
-    /// 本次是否触发了用户显式放行的跨安全域回退（06-multi-instance-federation.md 的「网络范围」一节）。
+    /// 本次是否触发了跨安全域回退（本机/内网候选失败后转发到远端节点）。
     #[serde(default)]
     pub cross_zone_fallback: bool,
     /// 实际发往上游的路由模型 ID（来自最终承接跳）。

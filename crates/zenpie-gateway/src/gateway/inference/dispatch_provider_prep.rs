@@ -13,9 +13,9 @@ use zenpie_host::wasm::{Body, CallOutput};
 use super::auth::pipeline_error_for;
 use super::dispatch::{CandidateStep, DispatchState};
 use super::reasoning::{
-    ResolvedCandidateEffort, effort_clamp_get, has_protocol_thinking_safety_disable,
-    model_capabilities_disable_reasoning, resolve_candidate_reasoning_effort,
-    should_skip_post_translation_effort,
+    CandidateEffortInput, ResolvedCandidateEffort, effective_effort_pool, effort_clamp_get,
+    has_protocol_thinking_safety_disable, model_capabilities_disable_reasoning,
+    resolve_candidate_reasoning_effort, should_skip_post_translation_effort,
 };
 use super::route_resolve::{RouteCandidate, provider_hop, resolve_preferred_target_protocol};
 use super::{CONTROL_BUDGET, rewrite_model_only_body, validate_path_model, web_search};
@@ -143,17 +143,33 @@ pub(super) async fn prepare_provider_candidate(
     prepare_provider_candidate_with_guard(state, candidate, None).await
 }
 
-fn build_model_capabilities_json(m: &zenpie_api::ProviderModelItem) -> Value {
+pub(super) fn build_model_capabilities_json(
+    m: &zenpie_api::ProviderModelItem,
+    route_efforts: &[String],
+) -> Value {
     let mut obj = serde_json::Map::new();
     if let Some(lim) = &m.limit
         && let Ok(v) = serde_json::to_value(lim)
     {
         obj.insert("limit".into(), v);
     }
-    if !m.reasoning_efforts.is_empty() {
-        obj.insert("reasoning_efforts".into(), json!(m.reasoning_efforts));
+    let disables_reasoning = model_capabilities_disable_reasoning(m.capabilities.as_ref());
+    let effs = if !disables_reasoning || !m.reasoning_efforts.is_empty() {
+        effective_effort_pool(route_efforts, &m.reasoning_efforts)
+    } else {
+        Vec::new()
+    };
+    let advertised = if !effs.is_empty() {
+        &effs
+    } else {
+        &m.reasoning_efforts
+    };
+    if !advertised.is_empty() {
+        obj.insert("reasoning_efforts".into(), json!(advertised));
     }
-    if let Some(def) = &m.default_reasoning_effort {
+    if let Some(def) = &m.default_reasoning_effort
+        && (advertised.is_empty() || advertised.iter().any(|e| e.eq_ignore_ascii_case(def)))
+    {
         obj.insert("default_reasoning_effort".into(), json!(def));
     }
     if !m.protocols.is_empty() {
@@ -191,6 +207,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         needs_synthetic_search_sanitize,
         ref inbound_web_search,
         ref inbound_effort,
+        ref route_reasoning_efforts,
         protocol,
         protocol_str,
         ref translatable_protocols,
@@ -397,15 +414,16 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             inject,
             sent,
             trace,
-        } = resolve_candidate_reasoning_effort(
-            inbound_effort.as_deref(),
+        } = resolve_candidate_reasoning_effort(CandidateEffortInput {
+            inbound_effort: inbound_effort.as_deref(),
             policy_effort,
-            model_meta.is_some(),
-            disables_reasoning,
+            model_known: model_meta.is_some(),
+            model_disables_reasoning: disables_reasoning,
             model_efforts,
-            model_default_effort.as_deref(),
-            cached_clamp.as_deref(),
-        );
+            model_default_effort: model_default_effort.as_deref(),
+            cached_clamp: cached_clamp.as_deref(),
+            route_efforts: route_reasoning_efforts,
+        });
         (
             max_output,
             eff_ctx_cap,
@@ -475,7 +493,8 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             req_ctx["effective_context_cap"] = json!(ctx_cap);
         }
         if let Some(ref m) = model_capabilities {
-            req_ctx["model_capabilities"] = build_model_capabilities_json(m);
+            req_ctx["model_capabilities"] =
+                build_model_capabilities_json(m, route_reasoning_efforts);
         }
         match ws_action.as_ref() {
             Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
@@ -735,7 +754,8 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                 prep_ctx["effective_context_cap"] = json!(ctx_cap);
             }
             if let Some(ref m) = model_capabilities {
-                prep_ctx["model_capabilities"] = build_model_capabilities_json(m);
+                prep_ctx["model_capabilities"] =
+                    build_model_capabilities_json(m, route_reasoning_efforts);
             }
             match ws_action.as_ref() {
                 Some(web_search::ResolvedWebSearchAction::Strip) => {
@@ -957,6 +977,7 @@ mod tests {
             needs_synthetic_search_sanitize: false,
             inbound_web_search: None,
             inbound_effort: None,
+            route_reasoning_efforts: Vec::new(),
             protocol: &protocol,
             protocol_str: protocol.as_str(),
             translatable_protocols: Vec::new(),
@@ -991,7 +1012,6 @@ mod tests {
             model: Some(model.into()),
             protocol: Some("openai_chat".into()),
             allow_protocol_translation: true,
-            allow_cross_zone_fallback: false,
         };
 
         // Uninstalled/disabled plugin candidate is skipped cleanly BEFORE attempted/set_target.

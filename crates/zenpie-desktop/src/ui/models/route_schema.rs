@@ -1,6 +1,6 @@
 //! Dynamic `zenpie-decl 1.1` schema extraction and validation payload builders for `PageId::Routing`.
 //!
-//! Drives route composer options, field labels/placeholders, cross-zone toggle copy, alias editor
+//! Drives route composer options, field labels/placeholders, alias editor
 //! labels, and default-route copy from the active `Slot::Router` plugin's cached `PluginUiDescribe`
 //! (`edit_route`, `edit_alias`, `set_default_route`), with clean fallback metadata while describe
 //! is still loading.
@@ -87,18 +87,6 @@ fn fallback_edit_route_inputs() -> Vec<FieldSpec> {
             visible_when: None,
             group: None,
         },
-        FieldSpec {
-            key: "allow_cross_zone_fallback".into(),
-            label: "允许切换到远程服务器".into(),
-            kind: FieldKind::Bool,
-            required: false,
-            default: Some(Value::Bool(false)),
-            placeholder: None,
-            description: Some("仅在显式开启时允许跨节点切换".into()),
-            advanced: false,
-            visible_when: None,
-            group: None,
-        },
     ]
 }
 
@@ -139,9 +127,15 @@ impl RouterUiSchema {
         let edit_alias = describe.and_then(|d| find_action(d, ACTION_EDIT_ALIAS));
         let set_default = describe.and_then(|d| find_action(d, ACTION_SET_DEFAULT_ROUTE));
 
-        let edit_route_inputs = edit_route
-            .filter(|a| !a.inputs.is_empty())
-            .map(|a| a.inputs.clone())
+        let edit_route_inputs: Vec<FieldSpec> = edit_route
+            .map(|a| {
+                a.inputs
+                    .iter()
+                    .filter(|f| f.key != "allow_cross_zone_fallback")
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|inputs| !inputs.is_empty())
             .unwrap_or_else(fallback_edit_route_inputs);
 
         let alias_field = edit_alias.and_then(|a| find_input(a, "alias"));
@@ -212,18 +206,6 @@ impl RouterUiSchema {
         }
     }
 
-    /// Label for the cross-zone fallback switch (used in badges/pills on saved routes).
-    pub(super) fn cross_zone_label(&self) -> String {
-        self.edit_route_inputs
-            .iter()
-            .find(|f| f.key == "allow_cross_zone_fallback")
-            .map(field_display_label)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("允许切换到远程服务器")
-            .to_string()
-    }
-
     /// Optional helper description for a field inside `edit_route`.
     #[cfg(test)]
     pub(super) fn route_field_description(&self, key: &str) -> Option<&str> {
@@ -249,15 +231,10 @@ pub(super) fn route_form_initial_values(
             };
             map.insert("name".into(), Value::String(r.name.clone()));
             map.insert("strategy".into(), Value::String(strat));
-            map.insert(
-                "allow_cross_zone_fallback".into(),
-                Value::Bool(r.allow_cross_zone_fallback),
-            );
         }
         None => {
             map.insert("name".into(), Value::String(String::new()));
             map.insert("strategy".into(), Value::String(schema.default_strategy()));
-            map.insert("allow_cross_zone_fallback".into(), Value::Bool(false));
         }
     }
     map
@@ -267,7 +244,6 @@ pub(super) fn route_form_initial_values(
 pub(super) fn build_validate_route_call(
     name: &str,
     strategy: &str,
-    allow_cross_zone_fallback: bool,
     candidates: &[RouterCandidateDto],
     existing_routes: &[RouterRouteDto],
     editing_original: Option<&str>,
@@ -282,7 +258,6 @@ pub(super) fn build_validate_route_call(
         "input": {
             "name": name,
             "strategy": strategy,
-            "allow_cross_zone_fallback": allow_cross_zone_fallback,
             "candidates": candidates,
             "existing_names": existing_names,
         }
@@ -330,23 +305,45 @@ pub(super) fn apply_validated_route_response(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let norm_cross_zone = response
-        .get("allow_cross_zone_fallback")
-        .and_then(Value::as_bool);
+    let norm_efforts = response
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let raw: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            zenpie_api::normalize_effort_list(&raw)
+        })
+        .filter(|v| !v.is_empty());
 
-    if let Some(first) = next_cfg.routes.first_mut() {
-        first.name = norm_name.clone();
+    let target_idx = next_cfg
+        .routes
+        .iter()
+        .position(|r| r.name == fallback_name)
+        .unwrap_or(0);
+    if let Some(target) = next_cfg.routes.get_mut(target_idx) {
+        target.name = norm_name.clone();
         if let Some(s) = norm_strategy {
-            first.strategy = s;
+            target.strategy = s;
         }
-        if let Some(cz) = norm_cross_zone {
-            first.allow_cross_zone_fallback = cz;
+        // Preserve user-configured `reasoning_efforts` from `next_cfg` when the external
+        // `validate_route` plugin response omits or does not echo the field.
+        if let Some(efforts) = norm_efforts {
+            target.reasoning_efforts = efforts;
         }
     }
-    if let Some(orig) = editing_original
-        && next_cfg.default_route.as_deref() == Some(orig)
-    {
-        next_cfg.default_route = Some(norm_name);
+    if let Some(orig) = editing_original {
+        if next_cfg.default_route.as_deref() == Some(orig) {
+            next_cfg.default_route = Some(norm_name.clone());
+        }
+        if orig != norm_name {
+            for target in next_cfg.aliases.values_mut() {
+                if target == orig {
+                    *target = norm_name.clone();
+                }
+            }
+        }
     }
     next_cfg
 }

@@ -825,12 +825,14 @@ mod tests {
                         protocols: vec!["openai_chat".into(), "openai_responses".into()],
                         health: "healthy".into(),
                         upstream_summary: None,
+                        ..Default::default()
                     },
                     FederationModel {
                         id: "claude-sonnet-4".into(),
                         protocols: vec!["anthropic".into()],
                         health: "degraded".into(),
                         upstream_summary: Some("2/3 Key 正常".into()),
+                        ..Default::default()
                     },
                 ],
                 mcp_tools: vec![zenpie_api::FederationMcpTool {

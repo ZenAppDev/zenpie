@@ -9,12 +9,12 @@ use zenpie_api::{
     ProviderModelsEntry, ProviderModelsResponse,
 };
 
+use super::AgentModelDetail;
 use super::protocols::{
     collect_known_pure_passthrough_ids, extract_json_protocols,
     is_inference_model_pure_passthrough, is_provider_entry_configured,
     is_pure_passthrough_protocols, provider_item_is_pure_passthrough,
 };
-use super::{AgentModelDetail, AgentSyncPolicy};
 use crate::model_names::{agent_display_name, bare_id, disambiguate_duplicate_names};
 
 fn capabilities_supports_images(capabilities: &Option<Value>) -> Option<bool> {
@@ -708,40 +708,79 @@ pub fn build_agent_model_details(
         }
     }
 
+    struct RouteMetaOverride {
+        display_name: Option<String>,
+        max_context_tokens: Option<u64>,
+        reasoning_efforts: Vec<String>,
+    }
     let mut route_candidates: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    if let Some(routes) = router_settings
+    let mut route_overrides: BTreeMap<String, RouteMetaOverride> = BTreeMap::new();
+    for r in router_settings
         .and_then(|s| s.get("routes"))
         .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
     {
-        for r in routes {
-            let Some(name) = r.get("name").and_then(Value::as_str).map(str::trim) else {
-                continue;
-            };
-            if name.is_empty() {
-                continue;
-            }
-            let cands: Vec<(String, String)> = r
-                .get("candidates")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|c| {
-                    let prov = c.get("provider").and_then(Value::as_str)?.trim();
-                    if prov.is_empty() || (has_catalog && !provider_labels.contains_key(prov)) {
-                        return None;
-                    }
-                    let up = c
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(name);
-                    Some((prov.to_string(), up.to_string()))
-                })
-                .collect();
-            if !cands.is_empty() {
-                route_candidates.insert(name.to_string(), cands);
-            }
+        let Some(name) = r
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let display_name = r
+            .get("display_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let max_ctx = r
+            .get("max_context_tokens")
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0);
+        let explicit_raw: Vec<String> = r
+            .get("reasoning_efforts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let explicit = zenpie_api::normalize_effort_list(&explicit_raw);
+        if display_name.is_some() || max_ctx.is_some() || !explicit.is_empty() {
+            route_overrides.insert(
+                name.to_string(),
+                RouteMetaOverride {
+                    display_name,
+                    max_context_tokens: max_ctx,
+                    reasoning_efforts: explicit,
+                },
+            );
+        }
+        let cands: Vec<(String, String)> = r
+            .get("candidates")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                if c.get("enabled").and_then(Value::as_bool) == Some(false) {
+                    return None;
+                }
+                let prov = c.get("provider").and_then(Value::as_str)?.trim();
+                if prov.is_empty() || (has_catalog && !provider_labels.contains_key(prov)) {
+                    return None;
+                }
+                let up = c
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name);
+                Some((prov.to_string(), up.to_string()))
+            })
+            .collect();
+        if !cands.is_empty() {
+            route_candidates.insert(name.to_string(), cands);
         }
     }
 
@@ -825,6 +864,17 @@ pub fn build_agent_model_details(
                         catalog_items.push(*item);
                     }
                 }
+                if catalog_items.is_empty()
+                    && let Some(cands) = route_candidates.get(id)
+                {
+                    for (prov, up_model) in cands {
+                        if let Some((_, _, item)) =
+                            pm_by_provider_model.get(&(prov.as_str(), up_model.as_str()))
+                        {
+                            catalog_items.push(*item);
+                        }
+                    }
+                }
                 if catalog_items.is_empty() {
                     if let Some((prefix, rest)) = id.split_once('/')
                         && let Some((_, _, item)) = pm_by_provider_model.get(&(prefix, rest))
@@ -842,9 +892,18 @@ pub fn build_agent_model_details(
                     max_output =
                         min_positive(max_output, primary.limit.as_ref().and_then(|l| l.output));
                 }
+                let ovr = route_overrides.get(id);
+                if let Some(explicit_ctx) = ovr.and_then(|o| o.max_context_tokens) {
+                    native_ctx = Some(explicit_ctx);
+                }
                 let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
                 let mut reasoning_efforts =
                     zenpie_api::normalize_effort_list(&live.reasoning_efforts);
+                if reasoning_efforts.is_empty()
+                    && let Some(explicit) = ovr.filter(|o| !o.reasoning_efforts.is_empty())
+                {
+                    reasoning_efforts = explicit.reasoning_efforts.clone();
+                }
                 if reasoning_efforts.is_empty() {
                     let mut fallback_efforts = Vec::new();
                     for item in &catalog_items {
@@ -856,12 +915,14 @@ pub fn build_agent_model_details(
                     let bare = bare_id(id, pid);
                     pm_by_provider_model.get(&(pid, bare)).map(|(_, _, m)| *m)
                 });
-                let display_name = agent_display_name(
-                    id,
-                    provider.as_deref(),
-                    provider_label.as_deref(),
-                    named_item,
-                );
+                let display_name = ovr.and_then(|o| o.display_name.clone()).or_else(|| {
+                    agent_display_name(
+                        id,
+                        provider.as_deref(),
+                        provider_label.as_deref(),
+                        named_item,
+                    )
+                });
                 let supports_images = catalog_items
                     .iter()
                     .find_map(|item| capabilities_supports_images(&item.capabilities));
@@ -927,9 +988,18 @@ pub fn build_agent_model_details(
                 let named_item = pm_by_provider_model
                     .get(&(first_prov.as_str(), cands[0].1.as_str()))
                     .map(|(_, _, m)| *m);
-                let display_name =
-                    agent_display_name(id, Some(&first_prov), Some(&combined_label), named_item);
+                let ovr = route_overrides.get(id);
+                let display_name = ovr.and_then(|o| o.display_name.clone()).or_else(|| {
+                    agent_display_name(id, Some(&first_prov), Some(&combined_label), named_item)
+                });
+                if let Some(explicit_ctx) = ovr.and_then(|o| o.max_context_tokens) {
+                    native_ctx = Some(explicit_ctx);
+                }
                 let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
+                let reasoning_efforts = ovr
+                    .filter(|o| !o.reasoning_efforts.is_empty())
+                    .map(|o| o.reasoning_efforts.clone())
+                    .unwrap_or_else(|| zenpie_api::normalize_effort_list(&efforts));
                 return AgentModelDetail {
                     id: id.to_string(),
                     display_name,
@@ -937,7 +1007,7 @@ pub fn build_agent_model_details(
                     provider_label: Some(combined_label),
                     max_tokens,
                     max_output_tokens,
-                    reasoning_efforts: zenpie_api::normalize_effort_list(&efforts),
+                    reasoning_efforts,
                     supports_images,
                 };
             }
@@ -960,124 +1030,7 @@ pub fn build_agent_model_details(
     details
 }
 
-/// Return the highest active thinking effort level supported by a model.
-///
-/// Ranking: `max` > `xhigh` > `high` > `medium` > `low` > `minimal`, ignoring `off` / `none`.
-/// Falls back to the last non-off custom token when no standard tier is present.
-pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
-    const RANKED: [&str; 6] = ["max", "xhigh", "high", "medium", "low", "minimal"];
-    for target in RANKED {
-        if let Some(found) = efforts
-            .iter()
-            .find(|e| e.trim().eq_ignore_ascii_case(target))
-        {
-            return Some(found.trim());
-        }
-    }
-    efforts.iter().rev().map(|e| e.trim()).find(|e| {
-        !e.is_empty()
-            && !e.eq_ignore_ascii_case("off")
-            && !e.eq_ignore_ascii_case("none")
-            && !e.eq_ignore_ascii_case("default")
-    })
-}
-
-/// Clamp `desired` effort onto the nearest supported level in `efforts`.
-fn clamp_effort_nearest(desired: &str, efforts: &[String]) -> Option<String> {
-    zenpie_api::clamp_effort(desired, efforts)
-}
-
-/// Reconcile a saved thinking effort against a target model's supported `efforts`.
-///
-/// - Non-reasoning model (`efforts.is_empty()`): returns `None`.
-/// - Explicit choice: exact match -> `"off"`/`"none"` equivalence -> nearest supported effort
-///   (tie-breaks to the higher level) instead of silently jumping to the highest tier.
-/// - Missing (`None`, blank, or `"default"`) or unrecognized custom token: defaults to
-///   [`highest_supported_effort`].
-pub fn reconcile_effort_for_model(current: Option<&str>, efforts: &[String]) -> Option<String> {
-    resolve_effective_agent_effort(current, None, efforts)
-}
-
-/// Resolve the effective thinking effort for an agent against a model's real supported `efforts`.
-///
-/// Precedence:
-/// 1. Explicit per-agent `policy_effort` (clamped to the nearest level in `efforts`)
-/// 2. Gateway `gateway_effort` (`model_policy.reasoning_effort_for_agent`, clamped to nearest)
-/// 3. Highest supported effort for the model ([`highest_supported_effort`])
-///
-/// Always returns `None` when `efforts` is empty (non-reasoning model).
-pub fn resolve_effective_agent_effort(
-    policy_effort: Option<&str>,
-    gateway_effort: Option<&str>,
-    efforts: &[String],
-) -> Option<String> {
-    if efforts.is_empty() {
-        return None;
-    }
-    for candidate in [policy_effort, gateway_effort] {
-        if let Some(cur) = candidate
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
-            && let Some(clamped) = clamp_effort_nearest(cur, efforts)
-        {
-            return Some(clamped);
-        }
-    }
-    highest_supported_effort(efforts).map(ToString::to_string)
-}
-
-/// Resolve the active model's effective thinking effort to emit in `plan-sync`.
-///
-/// Inspects the active (index 0) model's real `reasoning_efforts` from `model_details`:
-/// - Non-reasoning or unknown active model (`reasoning_efforts.is_empty()`): returns `None`.
-/// - Reasoning active model: follows explicit `policy.reasoning_effort` -> gateway `model_policy`
-///   -> [`highest_supported_effort`] by default.
-pub fn resolve_sync_reasoning_effort(
-    model_details: &[AgentModelDetail],
-    policy: &AgentSyncPolicy,
-    model_policy: Option<&ModelPolicyDto>,
-    agent_id: &str,
-) -> Option<String> {
-    let active_efforts = model_details
-        .first()
-        .map(|d| d.reasoning_efforts.as_slice())
-        .unwrap_or(&[]);
-    let gateway_effort = model_policy.and_then(|p| p.reasoning_effort_for_agent(Some(agent_id)));
-    resolve_effective_agent_effort(
-        policy.reasoning_effort.as_deref(),
-        gateway_effort,
-        active_efforts,
-    )
-}
-
-#[cfg(test)]
-mod inactive_router_tests {
-    use zenpie_api::{
-        ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse,
-    };
-
-    use super::merge_live_or_fallback_models;
-
-    #[test]
-    fn fallback_without_router_settings_emits_provider_qualified_models() {
-        let pm = ProviderModelsResponse {
-            providers: vec![ProviderModelsEntry {
-                plugin_id: "provider-mimo".into(),
-                provider_id: "mimo".into(),
-                label: "Xiaomi MiMo".into(),
-                status: ProviderModelFetchStatus::Ok,
-                models: vec![ProviderModelItem {
-                    id: "mimo-v2.6-pro".into(),
-                    name: "MiMo V2.6 Pro".into(),
-                    enabled: true,
-                    protocols: vec!["openai_chat".into()],
-                    ..ProviderModelItem::default()
-                }],
-                ..ProviderModelsEntry::default()
-            }],
-            ..ProviderModelsResponse::default()
-        };
-        let models = merge_live_or_fallback_models(None, None, Some(&pm));
-        assert_eq!(models, vec!["mimo/mimo-v2.6-pro"]);
-    }
-}
+pub use super::efforts::{
+    highest_supported_effort, reconcile_effort_for_model, resolve_effective_agent_effort,
+    resolve_sync_reasoning_effort,
+};

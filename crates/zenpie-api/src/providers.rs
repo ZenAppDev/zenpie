@@ -283,9 +283,16 @@ impl From<ProviderCapabilityInfo> for ProviderDescriptorInfo {
     }
 }
 
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 /// 路由配置中的候选节点 DTO（`GET/PUT /api/v1/router`，由独占 `Slot::Router` 插件消费）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterCandidateDto {
+    /// Whether this candidate is active for routing (defaults to `true`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     /// Optional stable candidate ID (preserved verbatim for external router plugins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -319,12 +326,29 @@ pub struct RouterCandidateDto {
     /// Multi-protocol hint list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<String>,
-    /// Optional cross-zone fallback override.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow_cross_zone_fallback: Option<bool>,
     /// Optional cross-protocol translation override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_protocol_translation: Option<bool>,
+}
+
+impl Default for RouterCandidateDto {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            id: None,
+            description: None,
+            supports_images: None,
+            target: None,
+            plugin: None,
+            provider: None,
+            pool: None,
+            peer_id: None,
+            model: String::new(),
+            protocol: None,
+            protocols: Vec::new(),
+            allow_protocol_translation: None,
+        }
+    }
 }
 
 /// 路由组 DTO（`GET/PUT /api/v1/router`，由独占 `Slot::Router` 插件消费）。
@@ -332,12 +356,15 @@ pub struct RouterCandidateDto {
 pub struct RouterRouteDto {
     /// Logical model name.
     pub name: String,
+    /// Optional human-facing display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Optional explicit context window capacity in tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<u64>,
     /// `"failover"` (default), `"round_robin"`, or `"random"`.
     #[serde(default = "default_router_strategy")]
     pub strategy: String,
-    /// Allow fallback across security zones (default `false`).
-    #[serde(default)]
-    pub allow_cross_zone_fallback: bool,
     /// Allow cross-protocol translation when needed (default `true`).
     #[serde(default = "default_true")]
     pub allow_protocol_translation: bool,
@@ -347,6 +374,9 @@ pub struct RouterRouteDto {
     /// Opaque per-route decision configuration (preserved verbatim across `GET/PUT /api/v1/router`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Value>,
+    /// Explicit allowed canonical reasoning effort levels for this route (empty = auto-derive from candidates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
     /// Ordered candidates.
     #[serde(default)]
     pub candidates: Vec<RouterCandidateDto>,
@@ -360,11 +390,13 @@ impl Default for RouterRouteDto {
     fn default() -> Self {
         Self {
             name: String::new(),
+            display_name: None,
+            max_context_tokens: None,
             strategy: default_router_strategy(),
-            allow_cross_zone_fallback: false,
             allow_protocol_translation: true,
             auto_discovered: false,
             decision: None,
+            reasoning_efforts: Vec::new(),
             candidates: Vec::new(),
         }
     }

@@ -269,8 +269,9 @@ pub(crate) fn remove_provider_std_instance(
 }
 
 /// Draft model for a candidate in a `router-core` model route (local provider or remote server).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RouterCandidateDraft {
+    pub(crate) enabled: bool,
     pub(crate) id: Option<String>,
     pub(crate) description: Option<String>,
     /// Preserved verbatim when explicitly set in settings.
@@ -286,14 +287,34 @@ pub(crate) struct RouterCandidateDraft {
     pub(crate) protocols: Vec<String>,
 }
 
+impl Default for RouterCandidateDraft {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            id: None,
+            description: None,
+            supports_images: None,
+            is_peer: false,
+            plugin: String::new(),
+            provider: String::new(),
+            pool: String::new(),
+            peer_id: String::new(),
+            model: String::new(),
+            protocols: Vec::new(),
+        }
+    }
+}
+
 /// Draft model for a single `router-core` model route.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct RouterRouteDraft {
     pub(crate) name: String,
+    pub(crate) display_name: Option<String>,
+    pub(crate) max_context_tokens: Option<u64>,
     pub(crate) strategy: String,
-    pub(crate) allow_cross_zone_fallback: bool,
     pub(crate) auto_discovered: bool,
     pub(crate) decision: Option<Value>,
+    pub(crate) reasoning_efforts: Vec<String>,
     pub(crate) candidates: Vec<RouterCandidateDraft>,
 }
 
@@ -309,15 +330,21 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                     if name.is_empty() {
                         return None;
                     }
+                    let display_name = r
+                        .get("display_name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let max_context_tokens = r
+                        .get("max_context_tokens")
+                        .and_then(Value::as_u64)
+                        .filter(|&v| v > 0);
                     let strategy = r
                         .get("strategy")
                         .and_then(Value::as_str)
                         .unwrap_or("failover")
                         .to_string();
-                    let allow_cross_zone_fallback = r
-                        .get("allow_cross_zone_fallback")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
                     let auto_discovered = r
                         .get("auto_discovered")
                         .and_then(Value::as_bool)
@@ -345,6 +372,10 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                                         protocols.push(p.to_string());
                                     }
                                     RouterCandidateDraft {
+                                        enabled: c
+                                            .get("enabled")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(true),
                                         id: c.get("id").and_then(Value::as_str).map(str::to_string),
                                         description: c
                                             .get("description")
@@ -393,12 +424,22 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                         })
                         .unwrap_or_default();
                     let decision = r.get("decision").filter(|v| !v.is_null()).cloned();
+                    let raw_efforts: Vec<String> = r
+                        .get("reasoning_efforts")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                    let reasoning_efforts = zenpie_api::normalize_effort_list(&raw_efforts);
                     Some(RouterRouteDraft {
                         name,
+                        display_name,
+                        max_context_tokens,
                         strategy,
-                        allow_cross_zone_fallback,
                         auto_discovered,
                         decision,
+                        reasoning_efforts,
                         candidates,
                     })
                 })
@@ -440,6 +481,9 @@ pub(crate) fn apply_router_settings(
                 .iter()
                 .map(|c| {
                     let mut obj = Map::new();
+                    if !c.enabled {
+                        obj.insert("enabled".into(), json!(false));
+                    }
                     if let Some(id) = &c.id {
                         obj.insert("id".into(), json!(id));
                     }
@@ -475,6 +519,17 @@ pub(crate) fn apply_router_settings(
                 .collect();
             let mut obj = Map::new();
             obj.insert("name".into(), json!(r.name.trim()));
+            if let Some(dn) = r
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("display_name".into(), json!(dn));
+            }
+            if let Some(ctx) = r.max_context_tokens.filter(|&v| v > 0) {
+                obj.insert("max_context_tokens".into(), json!(ctx));
+            }
             obj.insert(
                 "strategy".into(),
                 json!(if r.strategy == "round_robin" {
@@ -483,14 +538,15 @@ pub(crate) fn apply_router_settings(
                     "failover"
                 }),
             );
-            if r.allow_cross_zone_fallback {
-                obj.insert("allow_cross_zone_fallback".into(), json!(true));
-            }
             if r.auto_discovered {
                 obj.insert("auto_discovered".into(), json!(true));
             }
             if let Some(decision) = &r.decision {
                 obj.insert("decision".into(), decision.clone());
+            }
+            let norm_efforts = zenpie_api::normalize_effort_list(&r.reasoning_efforts);
+            if !norm_efforts.is_empty() {
+                obj.insert("reasoning_efforts".into(), json!(norm_efforts));
             }
             obj.insert("candidates".into(), Value::Array(cands));
             Value::Object(obj)

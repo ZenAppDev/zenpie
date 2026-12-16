@@ -18,6 +18,8 @@ mod providers;
 mod telemetry;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_reasoning;
 mod usage;
 
 use std::collections::BTreeMap;

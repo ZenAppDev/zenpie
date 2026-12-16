@@ -181,27 +181,99 @@ pub(super) struct ResolvedCandidateEffort {
     pub(super) trace: Option<String>,
 }
 
-/// Resolve the effective `(inject, sent, trace)` reasoning effort for a candidate model from
-/// inbound request effort, `ModelPolicy`, catalog capabilities/defaults, and Tier 4 clamp cache.
-pub(super) fn resolve_candidate_reasoning_effort(
-    inbound_effort: Option<&str>,
-    policy_effort: Option<&str>,
-    model_known: bool,
-    model_disables_reasoning: bool,
-    model_efforts: &[String],
-    model_default_effort: Option<&str>,
-    cached_clamp: Option<&[String]>,
-) -> ResolvedCandidateEffort {
-    let supported_pool = cached_clamp.unwrap_or(model_efforts);
-    let clean_default = model_default_effort
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty() && s != "default");
+/// Inputs for candidate-level reasoning effort resolution.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct CandidateEffortInput<'a> {
+    pub(super) inbound_effort: Option<&'a str>,
+    pub(super) policy_effort: Option<&'a str>,
+    pub(super) model_known: bool,
+    pub(super) model_disables_reasoning: bool,
+    pub(super) model_efforts: &'a [String],
+    pub(super) model_default_effort: Option<&'a str>,
+    pub(super) cached_clamp: Option<&'a [String]>,
+    pub(super) route_efforts: &'a [String],
+}
 
-    if let Some(inb_raw) = inbound_effort {
+fn effort_token_matches(a: &str, b: &str) -> bool {
+    let la = a.trim().to_ascii_lowercase();
+    let lb = b.trim().to_ascii_lowercase();
+    la == lb || (matches!(la.as_str(), "off" | "none") && matches!(lb.as_str(), "off" | "none"))
+}
+
+/// Intersect explicit route-level `route_efforts` with candidate capabilities (`candidate_efforts`),
+/// treating `"off"`/`"none"` as equivalent while preserving candidate spelling for upstream wire tokens.
+pub(super) fn effective_effort_pool(
+    route_efforts: &[String],
+    candidate_efforts: &[String],
+) -> Vec<String> {
+    let route_norm = normalize_effort_list(route_efforts);
+    if route_norm.is_empty() {
+        return candidate_efforts.to_vec();
+    }
+    if candidate_efforts.is_empty() {
+        return route_norm;
+    }
+    candidate_efforts
+        .iter()
+        .filter(|cand| route_norm.iter().any(|r| effort_token_matches(r, cand)))
+        .cloned()
+        .collect()
+}
+
+fn clamp_against_pool(desired: &str, pool: &[String], allow_disable_only: bool) -> Option<String> {
+    clamp_effort(desired, pool).or_else(|| {
+        (allow_disable_only && is_canonical_effort(desired))
+            .then(|| {
+                pool.iter()
+                    .find(|e| matches!(e.trim().to_ascii_lowercase().as_str(), "off" | "none"))
+                    .map(|e| e.trim().to_string())
+            })
+            .flatten()
+    })
+}
+
+fn clamp_with_route_and_candidate(
+    desired: &str,
+    route_norm: &[String],
+    candidate_pool: &[String],
+) -> Option<String> {
+    if route_norm.is_empty() {
+        return clamp_effort(desired, candidate_pool);
+    }
+    if candidate_pool.is_empty() {
+        return clamp_against_pool(desired, route_norm, true);
+    }
+    let overlap = effective_effort_pool(route_norm, candidate_pool);
+    if !overlap.is_empty() {
+        return clamp_against_pool(desired, &overlap, true);
+    }
+    // Disjoint pools: constrain to route range first, then clamp to candidate capability
+    // so the final sent effort is always accepted by the upstream candidate.
+    let route_clamped = clamp_against_pool(desired, route_norm, true)?;
+    clamp_effort(&route_clamped, candidate_pool)
+}
+
+/// Resolve the effective `(inject, sent, trace)` reasoning effort for a candidate model from
+/// inbound request effort, `ModelPolicy`, catalog capabilities/defaults, Tier 4 clamp cache,
+/// and optional explicit route-level `reasoning_efforts`.
+pub(super) fn resolve_candidate_reasoning_effort(
+    input: CandidateEffortInput<'_>,
+) -> ResolvedCandidateEffort {
+    let route_norm = normalize_effort_list(input.route_efforts);
+    let candidate_pool = input.cached_clamp.unwrap_or(input.model_efforts);
+    let allow_route_override = !input.model_disables_reasoning || !candidate_pool.is_empty();
+    let clean_default = input
+        .model_default_effort
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "default")
+        .filter(|d| route_norm.is_empty() || route_norm.iter().any(|r| effort_token_matches(r, d)));
+
+    if let Some(inb_raw) = input.inbound_effort {
         let inb = inb_raw.trim().to_ascii_lowercase();
         if !inb.is_empty() && inb != "default" {
-            if !supported_pool.is_empty()
-                && let Some(clamped) = clamp_effort(&inb, supported_pool)
+            if allow_route_override
+                && let Some(clamped) =
+                    clamp_with_route_and_candidate(&inb, &route_norm, candidate_pool)
             {
                 let inject = (clamped != inb).then(|| clamped.clone());
                 return ResolvedCandidateEffort {
@@ -218,11 +290,12 @@ pub(super) fn resolve_candidate_reasoning_effort(
         }
     }
 
-    if let Some(desired_raw) = policy_effort {
+    if let Some(desired_raw) = input.policy_effort {
         let desired = desired_raw.trim().to_ascii_lowercase();
         if !desired.is_empty() && desired != "default" {
-            if !supported_pool.is_empty()
-                && let Some(clamped) = clamp_effort(&desired, supported_pool)
+            if allow_route_override
+                && let Some(clamped) =
+                    clamp_with_route_and_candidate(&desired, &route_norm, candidate_pool)
             {
                 return ResolvedCandidateEffort {
                     inject: Some(clamped.clone()),
@@ -230,7 +303,11 @@ pub(super) fn resolve_candidate_reasoning_effort(
                     trace: Some(clamped),
                 };
             }
-            if !model_known && !model_disables_reasoning && is_canonical_effort(&desired) {
+            if route_norm.is_empty()
+                && !input.model_known
+                && !input.model_disables_reasoning
+                && is_canonical_effort(&desired)
+            {
                 return ResolvedCandidateEffort {
                     inject: Some(desired.clone()),
                     sent: Some(desired.clone()),
@@ -240,7 +317,7 @@ pub(super) fn resolve_candidate_reasoning_effort(
         }
     }
 
-    let trace = clean_default.or_else(|| model_disables_reasoning.then(|| "off".to_string()));
+    let trace = clean_default.or_else(|| input.model_disables_reasoning.then(|| "off".to_string()));
     ResolvedCandidateEffort {
         inject: None,
         sent: None,
@@ -603,18 +680,22 @@ mod tests {
     fn resolve_candidate_reasoning_effort_covers_inbound_policy_default_and_non_reasoning() {
         let lhm = vec!["low".to_string(), "high".to_string(), "max".to_string()];
         let lmh = vec!["low".to_string(), "medium".to_string(), "high".to_string()];
+        let run = |inbound, policy, known, disables, efforts, def, clamp| {
+            resolve_candidate_reasoning_effort(CandidateEffortInput {
+                inbound_effort: inbound,
+                policy_effort: policy,
+                model_known: known,
+                model_disables_reasoning: disables,
+                model_efforts: efforts,
+                model_default_effort: def,
+                cached_clamp: clamp,
+                route_efforts: &[],
+            })
+        };
 
         // 1. Explicit inbound already supported -> sent & trace without rewrite.
         assert_eq!(
-            resolve_candidate_reasoning_effort(
-                Some("high"),
-                Some("low"),
-                true,
-                false,
-                &lhm,
-                None,
-                None
-            ),
+            run(Some("high"), Some("low"), true, false, &lhm, None, None),
             ResolvedCandidateEffort {
                 inject: None,
                 sent: Some("high".into()),
@@ -624,7 +705,7 @@ mod tests {
 
         // 2. Explicit inbound clamped to supported pool -> inject + sent + trace updated.
         assert_eq!(
-            resolve_candidate_reasoning_effort(Some("xhigh"), None, true, false, &lmh, None, None),
+            run(Some("xhigh"), None, true, false, &lmh, None, None),
             ResolvedCandidateEffort {
                 inject: Some("high".into()),
                 sent: Some("high".into()),
@@ -634,7 +715,7 @@ mod tests {
 
         // 3. No inbound effort + ModelPolicy on reasoning model -> clamped (tie goes up) & traced.
         assert_eq!(
-            resolve_candidate_reasoning_effort(None, Some("medium"), true, false, &lhm, None, None),
+            run(None, Some("medium"), true, false, &lhm, None, None),
             ResolvedCandidateEffort {
                 inject: Some("high".into()),
                 sent: Some("high".into()),
@@ -644,7 +725,7 @@ mod tests {
 
         // 4. No inbound effort + ModelPolicy on uncached/custom model -> applied & traced.
         assert_eq!(
-            resolve_candidate_reasoning_effort(None, Some("high"), false, false, &[], None, None),
+            run(None, Some("high"), false, false, &[], None, None),
             ResolvedCandidateEffort {
                 inject: Some("high".into()),
                 sent: Some("high".into()),
@@ -654,7 +735,7 @@ mod tests {
 
         // 5. Known non-reasoning model (`capabilities.reasoning == false`) -> no wire injection, trace = "off".
         assert_eq!(
-            resolve_candidate_reasoning_effort(None, Some("high"), true, true, &[], None, None),
+            run(None, Some("high"), true, true, &[], None, None),
             ResolvedCandidateEffort {
                 inject: None,
                 sent: None,
@@ -664,7 +745,7 @@ mod tests {
 
         // 6. Model catalog `default_reasoning_effort` surfaces in trace when no inbound or policy override exists.
         assert_eq!(
-            resolve_candidate_reasoning_effort(None, None, true, false, &lmh, Some("medium"), None),
+            run(None, None, true, false, &lmh, Some("medium"), None),
             ResolvedCandidateEffort {
                 inject: None,
                 sent: None,
@@ -675,7 +756,7 @@ mod tests {
         // 7. Known levelless model (`reasoning_efforts` empty, `disables_reasoning` false) leaves trace `None`
         // so response telemetry (`reasoning_observed`) can distinguish always-thinking vs non-thinking.
         assert_eq!(
-            resolve_candidate_reasoning_effort(None, Some("high"), true, false, &[], None, None),
+            run(None, Some("high"), true, false, &[], None, None),
             ResolvedCandidateEffort {
                 inject: None,
                 sent: None,
@@ -844,6 +925,7 @@ mod tests {
             needs_synthetic_search_sanitize: false,
             inbound_web_search: None,
             inbound_effort: Some("high".into()),
+            route_reasoning_efforts: Vec::new(),
             protocol: &oai,
             protocol_str: oai.as_str(),
             translatable_protocols: vec!["anthropic".into()],
@@ -877,7 +959,6 @@ mod tests {
             pool: Some("opendesign".into()),
             protocol: Some("anthropic".into()),
             allow_protocol_translation: true,
-            allow_cross_zone_fallback: false,
         };
         let prepared_cross = prepare_provider_candidate(&mut state, &cross_cand)
             .await
@@ -906,6 +987,7 @@ mod tests {
             needs_synthetic_search_sanitize: false,
             inbound_web_search: None,
             inbound_effort: None,
+            route_reasoning_efforts: Vec::new(),
             protocol: &oai,
             protocol_str: oai.as_str(),
             translatable_protocols: Vec::new(),

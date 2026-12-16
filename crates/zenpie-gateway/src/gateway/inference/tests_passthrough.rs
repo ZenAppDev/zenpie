@@ -274,30 +274,35 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                             protocols: vec!["embeddings".into()],
                             health: "healthy".into(),
                             upstream_summary: None,
+                            ..Default::default()
                         },
                         FederationModel {
                             id: "peer-embed".into(),
                             protocols: vec!["embeddings".into()],
                             health: "healthy".into(),
                             upstream_summary: None,
+                            ..Default::default()
                         },
                         FederationModel {
                             id: "peer-rerank".into(),
                             protocols: vec!["rerank".into()],
                             health: "healthy".into(),
                             upstream_summary: None,
+                            ..Default::default()
                         },
                         FederationModel {
                             id: "peer-jev".into(),
                             protocols: vec!["systemone".into()],
                             health: "healthy".into(),
                             upstream_summary: None,
+                            ..Default::default()
                         },
                         FederationModel {
                             id: "peer-chat".into(),
                             protocols: vec!["openai_chat".into()],
                             health: "healthy".into(),
                             upstream_summary: None,
+                            ..Default::default()
                         },
                     ],
                     mcp_tools: Vec::new(),

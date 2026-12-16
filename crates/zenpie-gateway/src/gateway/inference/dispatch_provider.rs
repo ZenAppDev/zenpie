@@ -13,7 +13,7 @@ use super::auth::pipeline_error_for;
 use super::catalog::plugin_error_pipeline;
 use super::dispatch::{CandidateStep, DispatchMeta, DispatchState};
 use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate_with_guard};
-use super::reasoning::{effort_clamp_put, parse_effort_refusal_accepted};
+use super::reasoning::{effective_effort_pool, effort_clamp_put, parse_effort_refusal_accepted};
 use super::route_resolve::{
     OutcomeArgs, OutcomeSession, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
 };
@@ -167,6 +167,7 @@ pub(super) async fn dispatch_provider_candidate(
         fed,
         effective_agent,
         ref inbound_web_search,
+        ref route_reasoning_efforts,
         protocol,
         protocol_str,
         ref model,
@@ -575,10 +576,18 @@ pub(super) async fn dispatch_provider_candidate(
             Ok(err_bytes) => {
                 if let Some(accepted) =
                     parse_effort_refusal_accepted(s, ctx, &err_bytes, &sent).await
-                    && let Some(clamped) = clamp_effort(&sent, &accepted)
+                    && let Some(clamped) = {
+                        let overlap = effective_effort_pool(route_reasoning_efforts, &accepted);
+                        let target = if overlap.is_empty() {
+                            &accepted
+                        } else {
+                            &overlap
+                        };
+                        effort_clamp_put(s, &candidate.provider, eff_model, accepted.clone());
+                        clamp_effort(&sent, target)
+                    }
                     && clamped != sent
                 {
-                    effort_clamp_put(s, &candidate.provider, eff_model, accepted);
                     let mut retry_ctx = json!({
                         "schema_version": 1,
                         "request_id": fed.request_id,

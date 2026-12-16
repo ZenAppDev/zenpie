@@ -16,6 +16,9 @@ use super::dispatch::{
     CandidateStep, DispatchMeta, DispatchState, peer_catalog_supports_passthrough,
     resolve_peer_target_protocol,
 };
+use super::reasoning::{
+    CandidateEffortInput, ResolvedCandidateEffort, resolve_candidate_reasoning_effort,
+};
 use super::route_resolve::{
     OutcomeArgs, RouteCandidate, ms_since, peer_hop, report_outcome, resolve_peer_forward_headers,
 };
@@ -72,6 +75,8 @@ pub(super) async fn dispatch_peer_candidate(
         ref request,
         ref raw_body_model,
         is_recursive_search,
+        ref inbound_effort,
+        ref route_reasoning_efforts,
         protocol,
         protocol_str,
         ref translatable_protocols,
@@ -167,34 +172,6 @@ pub(super) async fn dispatch_peer_candidate(
             format!("当前 API Key 不允许访问安全域 {}", peer_zone.as_str()),
         ));
         return CandidateStep::Next;
-    }
-    // 安全域防外泄硬门禁（06-multi-instance-federation.md）：本机/内网失败后默认严禁静默回退至公网 external 节点
-    if *attempted_private_zone
-        && peer_zone == NetworkZone::External
-        && !candidate.allows_cross_zone_fallback()
-    {
-        tb.hop(peer_hop(
-            peer_id,
-            cand_model,
-            "blocked",
-            Some("未允许切换到远程服务器".into()),
-        ));
-        return CandidateStep::done(
-            pipeline_error_for(
-                protocol,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "peer_unreachable",
-                format!("未允许切换到远程服务器，已停止转发至 `{peer_id}`"),
-            ),
-            DispatchMeta {
-                target_type: "peer",
-                target_id: Some(peer_id.to_string()),
-                provider_id: Some(peer_id.to_string()),
-                zone: peer_zone.as_str().to_string(),
-                stream,
-                ..DispatchMeta::default()
-            },
-        );
     }
     let crossing_zone = *attempted_private_zone && peer_zone == NetworkZone::External;
     let is_private_peer = matches!(peer_zone, NetworkZone::Local | NetworkZone::Intranet);
@@ -331,9 +308,40 @@ pub(super) async fn dispatch_peer_candidate(
         ));
         return CandidateStep::Next;
     }
+    let peer_inject_effort = if !is_passthrough && !route_reasoning_efforts.is_empty() {
+        let (peer_known, peer_efforts, peer_default) = s.peers.with_peer_catalog(peer_id, |cat| {
+            cat.and_then(|c| c.models.iter().find(|m| m.id == eff_model))
+                .map(|m| {
+                    (
+                        true,
+                        m.reasoning_efforts.clone(),
+                        m.default_reasoning_effort.clone(),
+                    )
+                })
+                .unwrap_or((false, Vec::new(), None))
+        });
+        let policy_effort = cfg_snapshot
+            .model_policy
+            .reasoning_effort_for_agent(effective_agent);
+        let ResolvedCandidateEffort { inject, trace, .. } =
+            resolve_candidate_reasoning_effort(CandidateEffortInput {
+                inbound_effort: inbound_effort.as_deref(),
+                policy_effort,
+                model_known: peer_known,
+                model_disables_reasoning: false,
+                model_efforts: &peer_efforts,
+                model_default_effort: peer_default.as_deref(),
+                cached_clamp: None,
+                route_efforts: route_reasoning_efforts,
+            });
+        tb.trace.reasoning_effort = trace;
+        inject
+    } else {
+        None
+    };
     let (target_url, peer_body, peer_translated_headers, peer_translated) =
         if needs_peer_translation {
-            let req_ctx = json!({
+            let mut req_ctx = json!({
                 "schema_version": 1,
                 "request_id": fed.request_id,
                 "from_protocol": protocol_str,
@@ -344,6 +352,9 @@ pub(super) async fn dispatch_peer_candidate(
                 "lossy_mode": proto_cfg.lossy_mode,
                 "agent_id": effective_agent,
             });
+            if let Some(ref eff) = peer_inject_effort {
+                req_ctx["reasoning_effort"] = json!(eff);
+            }
             let translated = match s
                 .protocol
                 .translate_request(
@@ -458,7 +469,7 @@ pub(super) async fn dispatch_peer_candidate(
                 Some((lease, req_meta, req_warnings)),
             )
         } else {
-            let (u, b) = match path_target {
+            let (peer_path, fallback_body) = match path_target {
                 Some(g) => {
                     if let Err(reason) = validate_path_model(eff_model) {
                         if is_private_peer {
@@ -478,18 +489,53 @@ pub(super) async fn dispatch_peer_candidate(
                         ));
                         return CandidateStep::Next;
                     }
-                    let peer_path = g.canonical_path(eff_model);
-                    (
-                        format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
-                        body.clone(),
-                    )
+                    (g.canonical_path(eff_model), body.clone())
                 }
                 None => (
-                    format!("{}{path}", rec.inference_url.trim_end_matches('/')),
+                    path.to_string(),
                     rewrite_model_only_body(request, body, raw_body_model, eff_model),
                 ),
             };
-            (u, b, None, None)
+            let peer_body = if let Some(ref eff) = peer_inject_effort {
+                let prep_ctx = json!({
+                    "schema_version": 1,
+                    "request_id": fed.request_id,
+                    "protocol": protocol_str,
+                    "from_protocol": protocol_str,
+                    "to_protocol": peer_target_protocol,
+                    "inbound_model": model,
+                    "upstream_model": eff_model,
+                    "stream": stream,
+                    "rewrite_model_field": path_target.is_none(),
+                    "reasoning_effort": eff,
+                });
+                match s
+                    .protocol
+                    .call_request_control_op(
+                        s,
+                        ctx,
+                        crate::gateway::protocol::ControlRequestInput {
+                            op: "prepare-same-protocol",
+                            req_ctx: prep_ctx,
+                            url: &peer_path,
+                            headers: forward.clone(),
+                            body: body.clone(),
+                        },
+                    )
+                    .await
+                {
+                    Ok(Some(out)) if !out.body.is_empty() => out.body,
+                    _ => fallback_body,
+                }
+            } else {
+                fallback_body
+            };
+            (
+                format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
+                peer_body,
+                None,
+                None,
+            )
         };
     let client = match s
         .peers
@@ -549,7 +595,7 @@ pub(super) async fn dispatch_peer_candidate(
         builder = builder.header(hn, hv);
     }
     if crossing_zone {
-        // 用户显式放行的跨安全域回退：日志与追踪里都要明确标注（06-multi-instance-federation.md）
+        // 本机/内网候选失败后回退到远端节点：日志与追踪里明确标注
         tb.trace.cross_zone_fallback = true;
         tracing::warn!(peer = %peer_id, req_id = %fed.request_id, "触发跨安全域回退：本机/内网候选失败后转发到远端节点");
     }

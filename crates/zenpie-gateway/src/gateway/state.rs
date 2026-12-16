@@ -2,6 +2,10 @@
 
 pub(crate) mod activity;
 mod plugins;
+mod router_settings;
+
+use self::router_settings::synthesize_router_settings_for_runtime;
+pub(crate) use self::router_settings::{effective_router_config, synthesize_router_settings};
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -46,69 +50,6 @@ pub(crate) struct ConfigSettings {
     pub(crate) router_cache: ArcSwapOption<CachedRouterSettings>,
 }
 
-/// 读取生效路由配置（优先一等 `cfg.router`，否则回退当前活跃或已声明 `Slot::Router` 插件的遗留 `default` 设置）。
-pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::RouterConfig {
-    let cfg = s.config();
-    if !cfg.router.is_empty() {
-        return cfg.router.clone();
-    }
-    if let Some(active) = s.bus.active(Slot::Router) {
-        return zenpie_core::router::RouterConfig::from_legacy_value(
-            &cfg.settings(&active.plugin_id, "default"),
-        );
-    }
-    if let Some(pid) = s
-        .plugin_infos()
-        .into_iter()
-        .find(|info| info.slots.iter().any(|sl| sl.slot == "router"))
-        .map(|info| info.id)
-    {
-        return zenpie_core::router::RouterConfig::from_legacy_value(
-            &cfg.settings(&pid, "default"),
-        );
-    }
-    zenpie_core::router::RouterConfig::default()
-}
-
-pub(crate) fn synthesize_router_settings(
-    cfg: &GatewayConfig,
-    bus: &SlotBus,
-    plugin_id: &str,
-    module_id: &str,
-) -> Value {
-    let base = cfg.settings(plugin_id, module_id);
-    if module_id != "default" || cfg.router.is_empty() {
-        return base;
-    }
-    let is_active_router = bus
-        .active(Slot::Router)
-        .is_some_and(|route| route.plugin_id == plugin_id);
-    if !is_active_router {
-        return base;
-    }
-    let mut out = match base {
-        Value::Object(m) => m,
-        _ => serde_json::Map::new(),
-    };
-    out.insert(
-        "routes".into(),
-        serde_json::to_value(&cfg.router.routes).unwrap_or_else(|_| json!([])),
-    );
-    out.insert(
-        "aliases".into(),
-        serde_json::to_value(&cfg.router.aliases).unwrap_or_else(|_| json!({})),
-    );
-    match &cfg.router.default_route {
-        Some(def) => {
-            out.insert("default_route".into(), json!(def));
-        }
-        None => {
-            out.remove("default_route");
-        }
-    }
-    Value::Object(out)
-}
-
 impl SettingsProvider for ConfigSettings {
     fn settings(
         &self,
@@ -131,7 +72,7 @@ impl SettingsProvider for ConfigSettings {
                 .active(Slot::Router)
                 .is_some_and(|route| route.plugin_id == plugin_id);
             let cfg = self.config.load();
-            let val = synthesize_router_settings(&cfg, &self.bus, plugin_id, module_id);
+            let val = synthesize_router_settings_for_runtime(&cfg, &self.bus, plugin_id, module_id);
             if is_active_router && !cfg.router.is_empty() {
                 self.router_cache.store(Some(Arc::new(CachedRouterSettings {
                     revision: rev,
@@ -142,7 +83,7 @@ impl SettingsProvider for ConfigSettings {
             return Ok(val);
         }
         let cfg = self.config.load();
-        Ok(synthesize_router_settings(
+        Ok(synthesize_router_settings_for_runtime(
             &cfg, &self.bus, plugin_id, module_id,
         ))
     }

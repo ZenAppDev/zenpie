@@ -6,7 +6,9 @@ use zenpie_core::config::{GatewayConfig, NewPoolKey};
 use zenpie_core::router::RouterConfig;
 use zenpie_host::wasm::HostKeyPools;
 
-use super::config_routes::{router_from_dto, router_to_dto};
+use super::config_routes::{
+    get_router, put_router, router_from_dto, router_to_dto, validate_router_dto,
+};
 use super::providers::{
     ConfiguredQuotaAction, ProviderDescriptor, classify_quota_error, interpret_quota_value,
     parse_provider_descriptors, plan_configured_quota_check, provider_quota_pool_configured,
@@ -648,4 +650,122 @@ async fn background_loops_keep_zero_event_receivers_and_wake_on_real_lifecycle_e
         "request.phase",
         json!({"phase": "completed"}),
     );
+}
+
+#[tokio::test]
+async fn router_put_and_get_validate_normalize_and_persist_reasoning_efforts() {
+    use std::sync::Arc;
+
+    use axum::Json;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use zenpie_api::{RouterCandidateDto, RouterRouteDto};
+    use zenpie_core::crypto::MasterKey;
+    use zenpie_host::HostPolicy;
+    use zenpie_host::probe::CrashGuard;
+    use zenpie_host::wasm::HttpPolicy;
+    use zenpie_x::dirs::Dirs;
+
+    use crate::gateway::state::SharedInit;
+
+    let tmp = tempfile::tempdir().expect("tmp");
+    let dirs = Dirs::resolve(Some(&tmp.path().to_string_lossy())).expect("dirs");
+    dirs.ensure().expect("ensure");
+    let guard = Arc::new(CrashGuard::open(&dirs.state).expect("guard"));
+    let shared = crate::gateway::Shared::new(SharedInit {
+        dirs,
+        instance_id: "inst_router_test".into(),
+        key: MasterKey::from_bytes([7u8; 32]),
+        config: GatewayConfig::default(),
+        host_policy: HostPolicy::default(),
+        http_policy: HttpPolicy::default(),
+        allow_stdio_mcp: true,
+        guard,
+        safe_mode: false,
+    })
+    .expect("shared");
+
+    // 1. Unknown, empty, and "default" effort tokens are rejected with 400 + Chinese error message.
+    for bad in ["ultra", "", "default", "super-high"] {
+        let bad_dto = RouterConfigDto {
+            routes: vec![RouterRouteDto {
+                name: "coding-fast".into(),
+                reasoning_efforts: vec!["low".into(), bad.into()],
+                candidates: vec![RouterCandidateDto {
+                    provider: Some("openai".into()),
+                    model: "o3-mini".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let err = validate_router_dto(&bad_dto).expect_err("must reject invalid effort");
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096)
+            .await
+            .expect("body");
+        let v: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(v["code"], "invalid_input");
+        let msg = v["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("coding-fast"), "msg={msg}");
+        assert!(msg.contains("low / medium / high"), "msg={msg}");
+
+        assert!(
+            put_router(State(Arc::clone(&shared)), Json(bad_dto))
+                .await
+                .is_err()
+        );
+    }
+
+    // 2. Valid mixed-case, duplicated, out-of-order tokens are normalized to canonical order and persisted.
+    let good_dto = RouterConfigDto {
+        routes: vec![
+            RouterRouteDto {
+                name: "coding-bounded".into(),
+                reasoning_efforts: vec!["HIGH".into(), "low".into(), "Medium".into(), "low".into()],
+                candidates: vec![RouterCandidateDto {
+                    plugin: Some("provider-custom".into()),
+                    provider: Some("openai".into()),
+                    model: "o3-mini".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            RouterRouteDto {
+                name: "coding-inherit".into(),
+                reasoning_efforts: Vec::new(),
+                candidates: vec![RouterCandidateDto {
+                    plugin: Some("provider-custom".into()),
+                    provider: Some("openai".into()),
+                    model: "gpt-5".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let Json(put_body) = put_router(State(Arc::clone(&shared)), Json(good_dto))
+        .await
+        .expect("put_router succeeds");
+    assert_eq!(put_body["ok"], json!(true));
+
+    let Json(fetched) = get_router(State(Arc::clone(&shared))).await;
+    assert_eq!(fetched.routes.len(), 2);
+    assert_eq!(
+        fetched.routes[0].reasoning_efforts,
+        vec!["low", "medium", "high"]
+    );
+    assert!(fetched.routes[1].reasoning_efforts.is_empty());
+
+    // Verify disk persistence via router_from_dto / router_to_dto roundtrip.
+    let core_cfg = router_from_dto(fetched.clone());
+    assert_eq!(
+        core_cfg.routes[0].reasoning_efforts,
+        vec!["low", "medium", "high"]
+    );
+    assert_eq!(router_to_dto(&core_cfg), fetched);
 }

@@ -9,7 +9,10 @@ mod detail;
 mod detail_tabs;
 mod drawer;
 mod model_picker;
+#[cfg(test)]
+mod route_picker_tests;
 mod row;
+pub(in crate::ui) use row::inline_choice_pill;
 mod sections;
 mod sheets;
 #[cfg(test)]
@@ -219,7 +222,7 @@ pub(super) fn partition_installed_agent_rows(
 pub(super) use crate::ui::key_sheet::format_context_tokens;
 
 /// Format plugin-reported thinking effort token using canonical levels (`low`/`medium`/`high`/`xhigh`/`max`).
-pub(super) fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {
+pub(in crate::ui) fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {
     match level.trim().to_ascii_lowercase().as_str() {
         "off" => "off".into(),
         "none" => {

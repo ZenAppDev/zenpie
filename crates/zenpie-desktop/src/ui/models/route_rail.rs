@@ -11,6 +11,7 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::RouterRouteDto;
 
+use super::route_detail::short_strategy_label;
 use super::route_editor::{
     ROUTE_RAIL_W, ResolvedRouteSelection, RouteEditorSnapshot, RouteEditorState,
 };
@@ -223,7 +224,8 @@ impl RouteEditorState {
                                 .values()
                                 .filter(|v| v.as_str() == route.name.as_str())
                                 .count();
-                            let strat = snap.router_schema.strategy_label(&route.strategy);
+                            let raw_strat = snap.router_schema.strategy_label(&route.strategy);
+                            let strat = short_strategy_label(&route.strategy, &raw_strat);
                             let sub_line = if alias_cnt > 0 {
                                 format!(
                                     "{} 个节点 · {strat} · {alias_cnt} 别名",

@@ -18,6 +18,8 @@ use crate::ui::key_sheet::effective_extra_pools;
 pub(super) struct RouteModelOption {
     pub(super) id: String,
     pub(super) protocols: Vec<String>,
+    pub(super) reasoning_efforts: Vec<String>,
+    pub(super) context_window: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +84,128 @@ impl RouteCatalog {
             RouterCandidateDto::default()
         }
     }
+
+    fn find_candidate_model(&self, cand: &RouterCandidateDto) -> Option<&RouteModelOption> {
+        let model_id = cand.model.trim();
+        if model_id.is_empty() {
+            return None;
+        }
+        let is_peer = cand.target.as_deref() == Some("peer")
+            || cand
+                .peer_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+        if is_peer {
+            let pid = cand.peer_id.as_deref().map(str::trim).unwrap_or_default();
+            return self
+                .peers
+                .iter()
+                .find(|pr| pr.id == pid)
+                .and_then(|pr| pr.models.iter().find(|m| m.id == model_id));
+        }
+        let plugin = cand.plugin.as_deref().map(str::trim).unwrap_or_default();
+        let provider = cand.provider.as_deref().map(str::trim).unwrap_or_default();
+        let matched_provider = if !plugin.is_empty() && !provider.is_empty() {
+            self.providers
+                .iter()
+                .find(|opt| opt.plugin_id == plugin && opt.provider_id == provider)
+                .or_else(|| {
+                    self.providers
+                        .iter()
+                        .find(|opt| opt.provider_id == provider)
+                })
+        } else if !provider.is_empty() {
+            self.providers
+                .iter()
+                .find(|opt| opt.provider_id == provider)
+        } else {
+            None
+        };
+        matched_provider.and_then(|opt| opt.models.iter().find(|m| m.id == model_id))
+    }
+
+    /// Look up the supported canonical reasoning effort levels for a single route candidate
+    /// from the local provider or remote peer catalog.
+    pub(super) fn candidate_reasoning_efforts(&self, cand: &RouterCandidateDto) -> Vec<String> {
+        self.find_candidate_model(cand)
+            .map(|m| m.reasoning_efforts.clone())
+            .unwrap_or_default()
+    }
+
+    /// Look up the context window capacity (in tokens) for a single route candidate.
+    pub(super) fn candidate_context_window(&self, cand: &RouterCandidateDto) -> Option<u64> {
+        self.find_candidate_model(cand)
+            .and_then(|m| m.context_window)
+            .filter(|&v| v > 0)
+    }
+
+    /// Auto-derive the default context window capacity across enabled `candidates` (minimum positive
+    /// context across enabled candidates with known context window).
+    pub(super) fn derive_route_context_window(
+        &self,
+        candidates: &[RouterCandidateDto],
+    ) -> Option<u64> {
+        candidates
+            .iter()
+            .filter(|c| c.enabled)
+            .filter_map(|c| self.candidate_context_window(c))
+            .min()
+    }
+
+    /// Auto-derive the union of canonical reasoning effort levels supported across enabled `candidates`.
+    pub(super) fn derive_route_reasoning_efforts(
+        &self,
+        candidates: &[RouterCandidateDto],
+    ) -> Vec<String> {
+        let mut merged = Vec::new();
+        for cand in candidates.iter().filter(|c| c.enabled) {
+            merged.extend(self.candidate_reasoning_efforts(cand));
+        }
+        zenpie_api::normalize_effort_list(&merged)
+    }
+
+    /// Resolve a route's effective reasoning effort range, returning `(efforts, is_custom)`.
+    #[cfg(test)]
+    pub(super) fn effective_route_reasoning_efforts(
+        &self,
+        route: &RouterRouteDto,
+    ) -> (Vec<String>, bool) {
+        let explicit = zenpie_api::normalize_effort_list(&route.reasoning_efforts);
+        if !explicit.is_empty() {
+            (explicit, true)
+        } else {
+            (
+                self.derive_route_reasoning_efforts(&route.candidates),
+                false,
+            )
+        }
+    }
+}
+
+/// Format a normalized effort list compactly as a range (e.g. `low–high`) for node rows.
+pub(super) fn format_efforts_compact(efforts: &[String]) -> String {
+    let has_both = efforts.iter().any(|e| e.eq_ignore_ascii_case("off"))
+        && efforts.iter().any(|e| e.eq_ignore_ascii_case("none"));
+    match efforts {
+        [] => String::new(),
+        [only] => crate::ui::agents::effort_display_label(only, has_both),
+        [first, .., last] => format!(
+            "{}–{}",
+            crate::ui::agents::effort_display_label(first, has_both),
+            crate::ui::agents::effort_display_label(last, has_both),
+        ),
+    }
+}
+
+/// Format a normalized effort list compactly using the same display labels as `agents.rs`.
+pub(super) fn format_efforts_summary(efforts: &[String]) -> String {
+    let has_both = efforts.iter().any(|e| e.eq_ignore_ascii_case("off"))
+        && efforts.iter().any(|e| e.eq_ignore_ascii_case("none"));
+    efforts
+        .iter()
+        .map(|lv| crate::ui::agents::effort_display_label(lv, has_both))
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 fn build_peer_model_options(
@@ -89,6 +213,17 @@ fn build_peer_model_options(
     detailed_models: &[InferenceModelItem],
 ) -> Vec<RouteModelOption> {
     let prefix = format!("{}/", peer.id);
+    let expected_owner = format!("peer:{}", peer.id);
+    let detailed_match = |model_id: &str| -> Option<&InferenceModelItem> {
+        detailed_models.iter().find(|item| {
+            let belongs = item.owned_by == expected_owner || item.id.starts_with(&prefix);
+            if !belongs {
+                return false;
+            }
+            let raw = item.id.trim();
+            raw.strip_prefix(&prefix).unwrap_or(raw) == model_id
+        })
+    };
     let mut seen = BTreeSet::new();
     if !peer.models.is_empty() {
         return peer
@@ -100,15 +235,36 @@ fn build_peer_model_options(
                 if model_id.is_empty() || !seen.insert(model_id.clone()) {
                     return None;
                 }
+                let matched_detail = detailed_match(&model_id);
+                let from_peer = zenpie_api::normalize_effort_list(&m.reasoning_efforts);
+                let reasoning_efforts = if from_peer.is_empty() {
+                    matched_detail
+                        .map(|item| zenpie_api::normalize_effort_list(&item.reasoning_efforts))
+                        .unwrap_or_default()
+                } else {
+                    from_peer
+                };
+                let context_window = m
+                    .limit
+                    .as_ref()
+                    .and_then(|l| l.context)
+                    .filter(|&v| v > 0)
+                    .or_else(|| {
+                        matched_detail
+                            .and_then(|item| item.limit.as_ref())
+                            .and_then(|l| l.context)
+                            .filter(|&v| v > 0)
+                    });
                 Some(RouteModelOption {
                     id: model_id,
                     protocols: m.protocols.clone(),
+                    reasoning_efforts,
+                    context_window,
                 })
             })
             .collect();
     }
 
-    let expected_owner = format!("peer:{}", peer.id);
     detailed_models
         .iter()
         .filter_map(|item| {
@@ -124,6 +280,12 @@ fn build_peer_model_options(
             Some(RouteModelOption {
                 id: model_id,
                 protocols: item.protocols.clone(),
+                reasoning_efforts: zenpie_api::normalize_effort_list(&item.reasoning_efforts),
+                context_window: item
+                    .limit
+                    .as_ref()
+                    .and_then(|l| l.context)
+                    .filter(|&v| v > 0),
             })
         })
         .collect()
@@ -184,16 +346,40 @@ pub(super) fn build_route_catalog(
             .unwrap_or_else(|| vec!["openai".to_string()]);
         let models = models_entry
             .map(|e| {
+                let prov_prefix = format!("{}/", cap.provider_id);
                 e.models
                     .iter()
                     .filter(|m| m.enabled)
-                    .map(|m| RouteModelOption {
-                        id: m.id.clone(),
-                        protocols: if m.protocols.is_empty() {
-                            default_protocols.clone()
-                        } else {
-                            m.protocols.clone()
-                        },
+                    .map(|m| {
+                        let context_window = m
+                            .limit
+                            .as_ref()
+                            .and_then(|l| l.context)
+                            .filter(|&v| v > 0)
+                            .or_else(|| {
+                                detailed_models
+                                    .iter()
+                                    .find(|item| {
+                                        item.id == m.id
+                                            || item.id.strip_prefix(&prov_prefix)
+                                                == Some(m.id.as_str())
+                                    })
+                                    .and_then(|item| item.limit.as_ref())
+                                    .and_then(|l| l.context)
+                                    .filter(|&v| v > 0)
+                            });
+                        RouteModelOption {
+                            id: m.id.clone(),
+                            protocols: if m.protocols.is_empty() {
+                                default_protocols.clone()
+                            } else {
+                                m.protocols.clone()
+                            },
+                            reasoning_efforts: zenpie_api::normalize_effort_list(
+                                &m.reasoning_efforts,
+                            ),
+                            context_window,
+                        }
                     })
                     .collect()
             })
@@ -260,10 +446,12 @@ pub(super) fn router_config_to_legacy_settings(
         .iter()
         .map(|r| RouterRouteDraft {
             name: r.name.clone(),
+            display_name: r.display_name.clone(),
+            max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
             strategy: r.strategy.clone(),
-            allow_cross_zone_fallback: r.allow_cross_zone_fallback,
             auto_discovered: r.auto_discovered,
             decision: r.decision.clone(),
+            reasoning_efforts: zenpie_api::normalize_effort_list(&r.reasoning_efforts),
             candidates: r
                 .candidates
                 .iter()
@@ -278,6 +466,7 @@ pub(super) fn router_config_to_legacy_settings(
                         Vec::new()
                     };
                     RouterCandidateDraft {
+                        enabled: c.enabled,
                         id: c.id.clone(),
                         description: c.description.clone(),
                         supports_images: c.supports_images,
@@ -315,15 +504,18 @@ pub(super) fn effective_router_config(
         .into_iter()
         .map(|r| RouterRouteDto {
             name: r.name,
+            display_name: r.display_name,
+            max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
             strategy: r.strategy,
-            allow_cross_zone_fallback: r.allow_cross_zone_fallback,
             allow_protocol_translation: true,
             auto_discovered: r.auto_discovered,
             decision: r.decision,
+            reasoning_efforts: zenpie_api::normalize_effort_list(&r.reasoning_efforts),
             candidates: r
                 .candidates
                 .into_iter()
                 .map(|c| RouterCandidateDto {
+                    enabled: c.enabled,
                     id: c.id,
                     description: c.description,
                     supports_images: c.supports_images,
@@ -339,7 +531,6 @@ pub(super) fn effective_router_config(
                     } else {
                         Vec::new()
                     },
-                    allow_cross_zone_fallback: None,
                     allow_protocol_translation: None,
                 })
                 .collect(),

@@ -159,7 +159,6 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
             &json!({
                 "routes": [{
                     "name": "zone-guarded",
-                    "allow_cross_zone_fallback": false,
                     "candidates": [
                         {"target": "peer", "peer_id": "peer-down", "model": "claude-remote"},
                         {"target": "peer", "peer_id": "peer-ext", "model": "claude-remote", "protocol": "anthropic"}
@@ -195,8 +194,35 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
     let st_after_ok = admin_a.protocol().await.expect("status a");
     assert_eq!(st_after_ok.translations_ok, 1);
 
-    // 2. 安全域防外泄门禁优先于转换：zone-guarded 拦截跳向 peer-ext，绝不触发 protocol 插件转换
+    // 2. API Key 安全域门禁优先于转换：受限密钥拦截跳向 peer-ext，绝不触发 protocol 插件转换
+    let restricted_key = admin_a
+        .add_api_key(&zenpie_api::NewKeyRequest {
+            label: "intranet-only".into(),
+            allowed_zones: vec![NetworkZone::Local, NetworkZone::Intranet],
+            ..zenpie_api::NewKeyRequest::default()
+        })
+        .await
+        .expect("restricted key")
+        .secret;
     let r_blocked = send_protocol_request(
+        &daemon_a.inference_url(),
+        &restricted_key,
+        "openai_chat",
+        "zone-guarded",
+        false,
+        json!({}),
+    )
+    .await;
+    assert_eq!(r_blocked.status(), 403);
+    let st_after_blocked = admin_a.protocol().await.expect("status a after block");
+    assert_eq!(
+        st_after_blocked.translations_ok, 1,
+        "被安全域门禁拦截的候选不得调用转换插件"
+    );
+    assert_eq!(st_after_blocked.translations_failed, 0);
+
+    // 3. 未限制安全域的密钥无需路线开关，peer-down 停用后可直接回退到 peer-ext 并完成跨协议转换
+    let r_fallback = send_protocol_request(
         &daemon_a.inference_url(),
         &entry_key,
         "openai_chat",
@@ -205,13 +231,14 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
         json!({}),
     )
     .await;
-    assert_eq!(r_blocked.status(), 503);
-    let st_after_blocked = admin_a.protocol().await.expect("status a after block");
+    assert_eq!(r_fallback.status(), 200);
+    let fb_body = resp_json(r_fallback).await;
     assert_eq!(
-        st_after_blocked.translations_ok, 1,
-        "被安全域门禁拦截的候选不得调用转换插件"
+        fb_body["choices"][0]["message"]["content"],
+        "Hello from peer-b anthropic!"
     );
-    assert_eq!(st_after_blocked.translations_failed, 0);
+    let st_after_fallback = admin_a.protocol().await.expect("status a after fallback");
+    assert_eq!(st_after_fallback.translations_ok, 2);
     let _ = federation_headers::HOPS_REMAINING;
 }
 

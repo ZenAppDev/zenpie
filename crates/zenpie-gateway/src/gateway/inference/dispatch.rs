@@ -22,8 +22,9 @@ use super::dispatch_provider::dispatch_provider_candidate;
 use super::reasoning::{body_mentions_reasoning, inspect_inbound};
 use super::route_resolve::{
     OutcomeSession, RouteCandidate, RouteQuery, collect_forward_headers_with_extra,
-    extract_multipart_model, is_multipart_content_type, ms_since, report_clear_affinity,
-    resolve_provider_qualified_candidates, resolve_route_candidates,
+    extract_multipart_model, is_multipart_content_type, is_passthrough_candidate_compatible,
+    ms_since, report_clear_affinity, resolve_matched_route_efforts,
+    resolve_provider_qualified_candidates, resolve_route_candidates, router_needs_message_features,
 };
 use super::telemetry::{
     ServedModelSlot, StreamCompletionContext, build_inference_observer_event, summarize_error_text,
@@ -508,35 +509,6 @@ pub(super) fn peer_catalog_supports_passthrough(
     })
 }
 
-fn is_passthrough_candidate_compatible(
-    s: &Shared,
-    candidate: &RouteCandidate,
-    inbound_model: &str,
-    inbound_protocol: &str,
-) -> bool {
-    if let Some(p) = candidate
-        .protocol
-        .as_deref()
-        .filter(|p| !p.trim().is_empty())
-        && !same_protocol(p, inbound_protocol)
-    {
-        return false;
-    }
-    if candidate.is_peer()
-        && let Some(peer_id) = candidate.resolved_peer_id()
-    {
-        let eff_model = candidate
-            .model
-            .as_deref()
-            .filter(|m| !m.is_empty())
-            .unwrap_or(inbound_model);
-        if !peer_catalog_supports_passthrough(s, peer_id, eff_model, inbound_protocol) {
-            return false;
-        }
-    }
-    true
-}
-
 pub(super) struct ProxyDispatchArgs<'a> {
     pub(super) caller: &'a Caller,
     pub(super) fed: &'a FederationContext,
@@ -581,6 +553,7 @@ pub(super) struct DispatchState<'a> {
     pub(super) needs_synthetic_search_sanitize: bool,
     pub(super) inbound_web_search: Option<web_search::InboundWebSearchInfo>,
     pub(super) inbound_effort: Option<String>,
+    pub(super) route_reasoning_efforts: Vec<String>,
     pub(super) protocol: &'a InboundProtocol,
     pub(super) protocol_str: &'a str,
     pub(super) translatable_protocols: Vec<String>,
@@ -848,6 +821,8 @@ async fn proxy_dispatch_with_guard(
     } else {
         (Vec::new(), None)
     };
+    let matched_exact_route = !candidates.is_empty();
+    let mut matched_default_route = false;
     if candidates.is_empty() {
         candidates = resolve_provider_qualified_candidates(
             &s,
@@ -871,7 +846,6 @@ async fn proxy_dispatch_with_guard(
             pool: None,
             protocol: None,
             allow_protocol_translation: !is_passthrough,
-            allow_cross_zone_fallback: false,
         });
     }
     if candidates.is_empty() && has_router_plugin {
@@ -913,6 +887,7 @@ async fn proxy_dispatch_with_guard(
             )
             .await;
             candidates = default_cands;
+            matched_default_route = !candidates.is_empty();
             if decision_trace.is_none() {
                 decision_trace = default_trace;
             }
@@ -979,6 +954,11 @@ async fn proxy_dispatch_with_guard(
     // 原样透传原生 Agent 的 User-Agent、会话头及自定义业务头，仅剥离凭据（含协议专属鉴权头）、逐跳与 x-zenpie-* 内部头
     let forward = collect_forward_headers_with_extra(headers, &compiled_table.all_auth_headers);
 
+    let route_reasoning_efforts = if is_passthrough {
+        Vec::new()
+    } else {
+        resolve_matched_route_efforts(&s, &model, matched_exact_route, matched_default_route)
+    };
     let total = candidates.len();
     let mut state = DispatchState {
         s: Arc::clone(&s),
@@ -997,6 +977,7 @@ async fn proxy_dispatch_with_guard(
         needs_synthetic_search_sanitize,
         inbound_web_search,
         inbound_effort,
+        route_reasoning_efforts,
         protocol,
         protocol_str,
         translatable_protocols,
@@ -1079,13 +1060,4 @@ async fn proxy_dispatch_with_guard(
         )
     });
     (attach_pipeline_exhausted(failed), default_meta)
-}
-
-fn router_needs_message_features(router: &zenpie_core::router::RouterConfig, model: &str) -> bool {
-    if router.is_empty() {
-        return true;
-    }
-    router.resolve_route(model).is_some_and(|r| {
-        r.decision.is_some() || r.candidates.iter().any(|c| c.supports_images == Some(true))
-    })
 }

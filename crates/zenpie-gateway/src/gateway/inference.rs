@@ -32,6 +32,8 @@ mod tests_passthrough;
 #[cfg(test)]
 mod tests_reasoning;
 #[cfg(test)]
+mod tests_route_reasoning;
+#[cfg(test)]
 mod tests_tools_limits;
 mod web_search;
 

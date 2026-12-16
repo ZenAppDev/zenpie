@@ -10,12 +10,13 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{InferenceModelItem, PeerHealth, PeerInfo};
 
+use super::route_catalog::format_efforts_summary;
 use crate::federation::zone_label;
 use crate::pages::Status;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    dot, hairline_h, label, mono_text, scroll_column, state_layer_hover, status_color, status_pill,
-    subtle_pill, tonal_section, weight,
+    dot, hairline_h, label, mono_chip, mono_text, scroll_column, state_layer_hover, status_color,
+    status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::{format_protocol_name, sheet_error_box};
 
@@ -59,6 +60,7 @@ pub(super) struct RemotePeerModelRow {
     pub(super) model_id: String,
     pub(super) qualified_id: String,
     pub(super) protocols: Vec<&'static str>,
+    pub(super) reasoning_efforts: Vec<String>,
     pub(super) health: String,
     pub(super) upstream_summary: Option<String>,
 }
@@ -82,6 +84,7 @@ pub(super) fn resolve_remote_peer_models(
     detailed_models: &[InferenceModelItem],
 ) -> Vec<RemotePeerModelRow> {
     let prefix = format!("{}/", peer.id);
+    let expected_owner = format!("peer:{}", peer.id);
     if !peer.models.is_empty() {
         return peer
             .models
@@ -97,10 +100,25 @@ pub(super) fn resolve_remote_peer_models(
                 } else {
                     format!("{}/{model_id}", peer.id)
                 };
+                let mut reasoning_efforts = zenpie_api::normalize_effort_list(&m.reasoning_efforts);
+                if reasoning_efforts.is_empty()
+                    && let Some(item) = detailed_models.iter().find(|item| {
+                        (item.owned_by == expected_owner || item.id.starts_with(&prefix))
+                            && item
+                                .id
+                                .trim()
+                                .strip_prefix(&prefix)
+                                .unwrap_or(item.id.trim())
+                                == model_id
+                    })
+                {
+                    reasoning_efforts = zenpie_api::normalize_effort_list(&item.reasoning_efforts);
+                }
                 Some(RemotePeerModelRow {
                     model_id,
                     qualified_id,
                     protocols: format_distinct_protocols(&m.protocols),
+                    reasoning_efforts,
                     health: m.health.clone(),
                     upstream_summary: m
                         .upstream_summary
@@ -113,7 +131,6 @@ pub(super) fn resolve_remote_peer_models(
             .collect();
     }
 
-    let expected_owner = format!("peer:{}", peer.id);
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     for item in detailed_models {
@@ -135,6 +152,7 @@ pub(super) fn resolve_remote_peer_models(
             model_id,
             qualified_id,
             protocols: format_distinct_protocols(&item.protocols),
+            reasoning_efforts: zenpie_api::normalize_effort_list(&item.reasoning_efforts),
             health: "healthy".into(),
             upstream_summary: None,
         });
@@ -152,6 +170,13 @@ fn peer_model_matches_query(row: &RemotePeerModelRow, q_lower: &str) -> bool {
             .protocols
             .iter()
             .any(|proto| proto.to_ascii_lowercase().contains(q_lower))
+        || (!row.reasoning_efforts.is_empty()
+            && ("深度思考".contains(q_lower)
+                || "reasoning".contains(q_lower)
+                || row
+                    .reasoning_efforts
+                    .iter()
+                    .any(|e| e.to_ascii_lowercase().contains(q_lower))))
         || row
             .upstream_summary
             .as_deref()
@@ -372,6 +397,14 @@ pub(super) fn render_remote_peer_detail(
                                         .justify_end()
                                         .gap(6.0)
                                         .children(|ui| {
+                                            if !row.reasoning_efforts.is_empty() {
+                                                subtle_pill(ui, p, "深度思考");
+                                                mono_chip(
+                                                    ui,
+                                                    p,
+                                                    format_efforts_summary(&row.reasoning_efforts),
+                                                );
+                                            }
                                             for proto in &row.protocols {
                                                 subtle_pill(ui, p, *proto);
                                             }
@@ -423,12 +456,15 @@ mod tests {
                     protocols: vec!["openai_chat".into(), "openai".into()],
                     health: "healthy".into(),
                     upstream_summary: None,
+                    reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    ..FederationModel::default()
                 },
                 FederationModel {
                     id: "cloud-hk/claude-sonnet-4".into(),
                     protocols: vec!["anthropic".into()],
                     health: "degraded".into(),
                     upstream_summary: Some("2/3 Key".into()),
+                    ..FederationModel::default()
                 },
             ],
             ..PeerInfo::default()
@@ -438,6 +474,7 @@ mod tests {
         assert_eq!(rows[0].model_id, "gpt-5");
         assert_eq!(rows[0].qualified_id, "cloud-hk/gpt-5");
         assert_eq!(rows[0].protocols, vec!["OpenAI Chat"]);
+        assert_eq!(rows[0].reasoning_efforts, vec!["low", "medium", "high"]);
         assert_eq!(rows[1].model_id, "claude-sonnet-4");
         assert_eq!(rows[1].qualified_id, "cloud-hk/claude-sonnet-4");
         assert_eq!(rows[1].protocols, vec!["Anthropic Messages"]);
@@ -494,12 +531,15 @@ mod tests {
                     protocols: vec!["openai_chat".into()],
                     health: "healthy".into(),
                     upstream_summary: None,
+                    reasoning_efforts: vec!["low".into(), "high".into()],
+                    ..FederationModel::default()
                 },
                 FederationModel {
                     id: "claude-sonnet-4".into(),
                     protocols: vec!["anthropic".into()],
                     health: "healthy".into(),
                     upstream_summary: None,
+                    ..FederationModel::default()
                 },
             ],
             ..PeerInfo::default()
@@ -539,6 +579,14 @@ mod tests {
         assert!(
             labels.iter().any(|l| l == "claude-sonnet-4"),
             "expected claude-sonnet-4 model row, got {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|l| l == "深度思考"),
+            "expected reasoning badge for peer model, got {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|l| l == "low / high"),
+            "expected reasoning effort summary pill for peer model, got {labels:?}"
         );
     }
 }
