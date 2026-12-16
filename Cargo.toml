@@ -115,6 +115,23 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
+# dev/test 下为纯 Rust Wasm 解释器热路径开启优化，避免本地 cargo run 执行大载荷插件（如同步多技能）时触发 15s 超时；
+# 仅作用于 dev 与继承自 dev 的 test，不影响 release / dist / dist-rc 发版构建。
+[profile.dev.package.wasmi]
+opt-level = 3
+
+[profile.dev.package.wasmi_core]
+opt-level = 3
+
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+
+[profile.dev.package.wasmparser]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "fat"
