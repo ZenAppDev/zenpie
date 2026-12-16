@@ -175,8 +175,7 @@ impl MatrixWorkbenchState {
         let peer_offline = peer_service_pair
             .and_then(|(peer_id, service_id)| find_peer_service(&props.peers, peer_id, service_id))
             .is_some_and(|(peer, _)| peer.health == PeerHealth::Unreachable);
-        let remote_mcp_workspace =
-            props.capability == Capability::Mcp && !props.workspace_is_local;
+        let remote_mcp_workspace = props.capability == Capability::Mcp && !props.workspace_is_local;
         let display_title: Cow<'_, str> = if peer_service_pair.is_some() {
             Cow::Borrowed(strip_removed_peer_suffix(title.as_ref()))
         } else {

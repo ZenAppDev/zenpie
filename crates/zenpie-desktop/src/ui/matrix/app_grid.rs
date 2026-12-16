@@ -221,9 +221,7 @@ pub(super) fn compute_display_rows(
                     let active_match = find_peer_service(&props.peers, peer_id, service_id);
                     let peer_ref = props.peers.iter().find(|p| p.id == peer_id);
                     let detached = active_match.is_none();
-                    let peer_name = peer_ref
-                        .map(peer_display_name)
-                        .unwrap_or(peer_id);
+                    let peer_name = peer_ref.map(peer_display_name).unwrap_or(peer_id);
                     let display_title = match active_match {
                         Some((_, svc)) if !svc.label.trim().is_empty() => {
                             svc.label.trim().to_string()
@@ -277,10 +275,7 @@ pub(super) fn compute_display_rows(
                                     format!("来自远程服务器「{peer_name}」的扩展工具")
                                 }
                             } else {
-                                format!(
-                                    "来自远程服务器「{peer_name}」（{}）",
-                                    peer.inference_url
-                                )
+                                format!("来自远程服务器「{peer_name}」（{}）", peer.inference_url)
                             }
                         }
                         None if peer_ref.is_none() => {

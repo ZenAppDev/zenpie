@@ -96,7 +96,10 @@ fn peer_rows_flatten_remote_mcp_services_and_keep_detached_service_assignments()
         "远程服务器应按具体可用 MCP 服务拉平展示，不出现整服务器维度条目，也不出现无 MCP 的服务器"
     );
     assert_eq!(rows[0].assignment.label, "Context7");
-    assert!(rows[0].assignment.enabled, "已分配的远程 MCP 服务沿用分配记录");
+    assert!(
+        rows[0].assignment.enabled,
+        "已分配的远程 MCP 服务沿用分配记录"
+    );
     assert_eq!(rows[1].assignment.label, "GitHub");
     assert!(!rows[1].assignment.enabled, "未分配的远程 MCP 服务默认关闭");
     assert!(rows[2].assignment.label.contains("已移除"));

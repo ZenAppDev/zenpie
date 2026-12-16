@@ -202,10 +202,7 @@ fn local_workspace_mcp_flattens_remote_server_services_into_individual_rows() {
         2,
         "本地实例应保留全部 AI 工具列"
     );
-    assert!(
-        probes.load_mode_col_rendered,
-        "本地实例应保留加载方式列"
-    );
+    assert!(probes.load_mode_col_rendered, "本地实例应保留加载方式列");
     assert!(probes.switch_col_rendered, "本地实例应保留启用开关列");
 
     // 展开拉平的远程 MCP 服务详情时应展示 AI 工具分配、加载方式与接口列表折叠区

@@ -21,10 +21,10 @@ mod paste_skill_steps;
 mod shell_entry;
 mod skill_meta;
 pub(crate) use skill_meta::{refresh_remote_skill_meta_cache, refresh_skill_meta_cache};
-mod skills_directory;
-mod skills_repo_sheet;
 #[cfg(test)]
 mod remote_mcp_tests;
+mod skills_directory;
+mod skills_repo_sheet;
 #[cfg(test)]
 mod tests;
 mod third_party;
