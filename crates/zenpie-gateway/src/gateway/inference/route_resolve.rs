@@ -13,8 +13,8 @@ use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use super::{CONTROL_BUDGET, InboundProtocol};
 use crate::gateway::Shared;
 use crate::gateway::pipeline::b64;
-use crate::gateway::protocol::normalize_protocol;
-use crate::gateway::provider_models::active_provider_plugins;
+use crate::gateway::protocol::{normalize_protocol, same_protocol};
+use crate::gateway::provider_models::{active_provider_plugins, normalize_effort_list};
 use crate::gateway::routing::{
     RouteFeatures, RouterStepReply, build_prompt_digest, finalize_prompt_digest, parse_router_reply,
 };
@@ -81,6 +81,73 @@ impl RouteCandidate {
     pub(super) fn allows_cross_zone_fallback(&self) -> bool {
         self.allow_cross_zone_fallback
     }
+}
+
+/// Resolve explicit route-level `reasoning_efforts` for the matched route group (`exact` or `default_route`).
+pub(super) fn resolve_matched_route_efforts(
+    s: &Shared,
+    model: &str,
+    matched_exact: bool,
+    matched_default: bool,
+) -> Vec<String> {
+    if !matched_exact && !matched_default {
+        return Vec::new();
+    }
+    let router_cfg = crate::gateway::state::effective_router_config(s);
+    let route = if matched_exact {
+        router_cfg.resolve_route_exact(model)
+    } else {
+        router_cfg.resolve_route(model)
+    };
+    route
+        .map(|r| normalize_effort_list(&r.reasoning_efforts))
+        .unwrap_or_default()
+}
+
+pub(super) fn router_needs_message_features(
+    router: &zenpie_core::router::RouterConfig,
+    model: &str,
+) -> bool {
+    if router.is_empty() {
+        return true;
+    }
+    router.resolve_route(model).is_some_and(|r| {
+        r.decision.is_some() || r.candidates.iter().any(|c| c.supports_images == Some(true))
+    })
+}
+
+pub(super) fn is_passthrough_candidate_compatible(
+    s: &Shared,
+    candidate: &RouteCandidate,
+    inbound_model: &str,
+    inbound_protocol: &str,
+) -> bool {
+    if let Some(p) = candidate
+        .protocol
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        && !same_protocol(p, inbound_protocol)
+    {
+        return false;
+    }
+    if candidate.is_peer()
+        && let Some(peer_id) = candidate.resolved_peer_id()
+    {
+        let eff_model = candidate
+            .model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .unwrap_or(inbound_model);
+        if !super::dispatch::peer_catalog_supports_passthrough(
+            s,
+            peer_id,
+            eff_model,
+            inbound_protocol,
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 /// 调用激活的独占 `Slot::Router` 插件执行选路或模型目录列举（无内置引擎兜底）。

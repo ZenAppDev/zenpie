@@ -297,12 +297,14 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
                             protocols: vec!["anthropic".into()],
                             health: "healthy".into(),
                             upstream_summary: None,
+                            ..Default::default()
                         },
                         FederationModel {
                             id: "gpt-5.2".into(),
                             protocols: vec!["openai_chat".into()],
                             health: "healthy".into(),
                             upstream_summary: None,
+                            ..Default::default()
                         },
                     ],
                     mcp_tools: Vec::new(),

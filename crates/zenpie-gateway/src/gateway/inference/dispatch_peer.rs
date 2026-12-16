@@ -16,6 +16,9 @@ use super::dispatch::{
     CandidateStep, DispatchMeta, DispatchState, peer_catalog_supports_passthrough,
     resolve_peer_target_protocol,
 };
+use super::reasoning::{
+    CandidateEffortInput, ResolvedCandidateEffort, resolve_candidate_reasoning_effort,
+};
 use super::route_resolve::{
     OutcomeArgs, RouteCandidate, ms_since, peer_hop, report_outcome, resolve_peer_forward_headers,
 };
@@ -72,6 +75,8 @@ pub(super) async fn dispatch_peer_candidate(
         ref request,
         ref raw_body_model,
         is_recursive_search,
+        ref inbound_effort,
+        ref route_reasoning_efforts,
         protocol,
         protocol_str,
         ref translatable_protocols,
@@ -331,9 +336,40 @@ pub(super) async fn dispatch_peer_candidate(
         ));
         return CandidateStep::Next;
     }
+    let peer_inject_effort = if !is_passthrough && !route_reasoning_efforts.is_empty() {
+        let (peer_known, peer_efforts, peer_default) = s.peers.with_peer_catalog(peer_id, |cat| {
+            cat.and_then(|c| c.models.iter().find(|m| m.id == eff_model))
+                .map(|m| {
+                    (
+                        true,
+                        m.reasoning_efforts.clone(),
+                        m.default_reasoning_effort.clone(),
+                    )
+                })
+                .unwrap_or((false, Vec::new(), None))
+        });
+        let policy_effort = cfg_snapshot
+            .model_policy
+            .reasoning_effort_for_agent(effective_agent);
+        let ResolvedCandidateEffort { inject, trace, .. } =
+            resolve_candidate_reasoning_effort(CandidateEffortInput {
+                inbound_effort: inbound_effort.as_deref(),
+                policy_effort,
+                model_known: peer_known,
+                model_disables_reasoning: false,
+                model_efforts: &peer_efforts,
+                model_default_effort: peer_default.as_deref(),
+                cached_clamp: None,
+                route_efforts: route_reasoning_efforts,
+            });
+        tb.trace.reasoning_effort = trace;
+        inject
+    } else {
+        None
+    };
     let (target_url, peer_body, peer_translated_headers, peer_translated) =
         if needs_peer_translation {
-            let req_ctx = json!({
+            let mut req_ctx = json!({
                 "schema_version": 1,
                 "request_id": fed.request_id,
                 "from_protocol": protocol_str,
@@ -344,6 +380,9 @@ pub(super) async fn dispatch_peer_candidate(
                 "lossy_mode": proto_cfg.lossy_mode,
                 "agent_id": effective_agent,
             });
+            if let Some(ref eff) = peer_inject_effort {
+                req_ctx["reasoning_effort"] = json!(eff);
+            }
             let translated = match s
                 .protocol
                 .translate_request(
@@ -458,7 +497,7 @@ pub(super) async fn dispatch_peer_candidate(
                 Some((lease, req_meta, req_warnings)),
             )
         } else {
-            let (u, b) = match path_target {
+            let (peer_path, fallback_body) = match path_target {
                 Some(g) => {
                     if let Err(reason) = validate_path_model(eff_model) {
                         if is_private_peer {
@@ -478,18 +517,53 @@ pub(super) async fn dispatch_peer_candidate(
                         ));
                         return CandidateStep::Next;
                     }
-                    let peer_path = g.canonical_path(eff_model);
-                    (
-                        format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
-                        body.clone(),
-                    )
+                    (g.canonical_path(eff_model), body.clone())
                 }
                 None => (
-                    format!("{}{path}", rec.inference_url.trim_end_matches('/')),
+                    path.to_string(),
                     rewrite_model_only_body(request, body, raw_body_model, eff_model),
                 ),
             };
-            (u, b, None, None)
+            let peer_body = if let Some(ref eff) = peer_inject_effort {
+                let prep_ctx = json!({
+                    "schema_version": 1,
+                    "request_id": fed.request_id,
+                    "protocol": protocol_str,
+                    "from_protocol": protocol_str,
+                    "to_protocol": peer_target_protocol,
+                    "inbound_model": model,
+                    "upstream_model": eff_model,
+                    "stream": stream,
+                    "rewrite_model_field": path_target.is_none(),
+                    "reasoning_effort": eff,
+                });
+                match s
+                    .protocol
+                    .call_request_control_op(
+                        s,
+                        ctx,
+                        crate::gateway::protocol::ControlRequestInput {
+                            op: "prepare-same-protocol",
+                            req_ctx: prep_ctx,
+                            url: &peer_path,
+                            headers: forward.clone(),
+                            body: body.clone(),
+                        },
+                    )
+                    .await
+                {
+                    Ok(Some(out)) if !out.body.is_empty() => out.body,
+                    _ => fallback_body,
+                }
+            } else {
+                fallback_body
+            };
+            (
+                format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
+                peer_body,
+                None,
+                None,
+            )
         };
     let client = match s
         .peers

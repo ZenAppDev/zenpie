@@ -332,3 +332,39 @@ fn route_group_native_protocols_aggregates_standard_order() {
         vec!["openai_chat", "anthropic", "embeddings", "rerank"]
     );
 }
+
+#[test]
+fn route_group_reasoning_efforts_roundtrip_and_alias_inheritance() {
+    let legacy = json!({
+        "routes": [
+            {
+                "name": "legacy-no-efforts",
+                "candidates": [{"provider": "openai", "model": "gpt-5"}]
+            },
+            {
+                "name": "bounded-reasoning",
+                "reasoning_efforts": ["low", "medium"],
+                "candidates": [{"provider": "openai", "model": "o3-mini"}]
+            }
+        ],
+        "aliases": {
+            "fast-think": "bounded-reasoning"
+        }
+    });
+    let cfg = RouterConfig::from_legacy_value(&legacy);
+    assert!(cfg.routes[0].reasoning_efforts.is_empty());
+    assert_eq!(cfg.routes[1].reasoning_efforts, vec!["low", "medium"]);
+
+    let back = cfg.to_legacy_value();
+    assert!(back["routes"][0].get("reasoning_efforts").is_none());
+    assert_eq!(
+        back["routes"][1]["reasoning_efforts"],
+        json!(["low", "medium"])
+    );
+
+    let via_alias = cfg
+        .resolve_route_exact("fast-think")
+        .expect("alias resolves");
+    assert_eq!(via_alias.name, "fast-think");
+    assert_eq!(via_alias.reasoning_efforts, vec!["low", "medium"]);
+}

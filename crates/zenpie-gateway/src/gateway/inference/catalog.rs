@@ -122,6 +122,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         &active_plugins,
     );
     let router_cfg = crate::gateway::state::effective_router_config(s);
+    let peer_catalogs = s.peers.catalogs();
 
     let mut provider_labels: BTreeMap<(&str, &str), &str> = BTreeMap::new();
     let mut provider_only_labels: BTreeMap<&str, &str> = BTreeMap::new();
@@ -247,7 +248,10 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let mut has_peer_candidates = m
                 .get("has_peer_candidates")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || exact_route
+                    .as_ref()
+                    .is_some_and(|r| r.candidates.iter().any(|c| c.is_peer()));
             if raw_origins.is_empty()
                 && let Some(route) = &exact_route
             {
@@ -354,11 +358,11 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 if enabled_providers.is_empty() && !has_peer_candidates {
                     continue;
                 }
-            } else if let Some(matches) = model_id_index.get(id) {
+            } else if !has_peer_candidates && let Some(matches) = model_id_index.get(id) {
                 let any_enabled = matches
                     .iter()
                     .any(|(_, _, _, item)| item.enabled && !item.is_media_only_model());
-                if !any_enabled && !has_peer_candidates {
+                if !any_enabled {
                     continue;
                 }
                 for &(plugin, provider, label, item) in matches {
@@ -387,10 +391,58 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 }
             }
 
-            if pure_passthrough {
-                merged_efforts.clear();
-                default_effort = None;
+            if let Some(route) = &exact_route {
+                for c in &route.candidates {
+                    if !c.is_peer() {
+                        continue;
+                    }
+                    let Some(peer_id) = c.resolved_peer_id() else {
+                        continue;
+                    };
+                    let peer_allowed = cfg.peers.iter().find(|p| p.id == peer_id).is_none_or(|p| {
+                        p.enabled
+                            && caller.allows_zone_env(
+                                NetworkZone::parse_lossy(&p.zone),
+                                p.env.as_deref(),
+                            )
+                    });
+                    if !peer_allowed {
+                        continue;
+                    }
+                    let up_model = if c.model.trim().is_empty() {
+                        id
+                    } else {
+                        c.model.trim()
+                    };
+                    if let Some((health, cat)) = peer_catalogs.get(peer_id)
+                        && *health != PeerHealth::Unreachable
+                        && let Some(pm) = cat.models.iter().find(|m| m.id == up_model)
+                    {
+                        if merged_limit.is_none() && pm.limit.is_some() {
+                            merged_limit = pm.limit.clone();
+                        }
+                        merged_efforts.extend(pm.reasoning_efforts.iter().cloned());
+                        if default_effort.is_none() && pm.default_reasoning_effort.is_some() {
+                            default_effort = pm.default_reasoning_effort.clone();
+                        }
+                    }
+                }
             }
+
+            let reasoning_efforts = if pure_passthrough {
+                default_effort = None;
+                Vec::new()
+            } else if let Some(explicit) = exact_route
+                .as_ref()
+                .map(|r| normalize_effort_list(&r.reasoning_efforts))
+                .filter(|v| !v.is_empty())
+            {
+                default_effort = default_effort
+                    .filter(|def| explicit.iter().any(|e| e.eq_ignore_ascii_case(def)));
+                explicit
+            } else {
+                normalize_effort_list(&merged_efforts)
+            };
             if seen_ids.insert(id.to_string()) {
                 out.push(LocalModelEntry {
                     id: id.to_string(),
@@ -398,7 +450,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     allow_protocol_translation,
                     providers: enabled_providers,
                     limit: merged_limit,
-                    reasoning_efforts: normalize_effort_list(&merged_efforts),
+                    reasoning_efforts,
                     default_reasoning_effort: default_effort,
                 });
             }
@@ -692,6 +744,9 @@ pub(super) async fn federation_catalog(
             protocols: m.protocols,
             health: "healthy".into(),
             upstream_summary: None,
+            reasoning_efforts: m.reasoning_efforts,
+            default_reasoning_effort: m.default_reasoning_effort,
+            limit: m.limit,
         })
         .collect();
 
@@ -777,30 +832,10 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
             if let Some(def) = &m.default_reasoning_effort {
                 item["default_reasoning_effort"] = json!(def);
             }
-            if let Some(lim) = &m.limit {
-                let effective_cap = cfg.model_policy.effective_context_cap(effective_agent);
-                let capped_ctx = cfg.model_policy.cap_context(effective_agent, lim.context);
-                let out_ceiling = match (capped_ctx, effective_cap) {
-                    (Some(c), Some(cap)) => Some(c.min(cap)),
-                    (Some(c), None) => Some(c),
-                    (None, Some(cap)) => Some(cap),
-                    (None, None) => None,
-                };
-                let capped_out = match (lim.output, out_ceiling) {
-                    (Some(o), Some(ceil)) => Some(o.min(ceil)),
-                    (Some(o), None) => Some(o),
-                    (None, _) => None,
-                };
-                if capped_ctx.is_some() || capped_out.is_some() {
-                    let mut lim_obj = serde_json::Map::new();
-                    if let Some(ctx) = capped_ctx {
-                        lim_obj.insert("context".into(), json!(ctx));
-                    }
-                    if let Some(out_tok) = capped_out {
-                        lim_obj.insert("output".into(), json!(out_tok));
-                    }
-                    item["limit"] = Value::Object(lim_obj);
-                }
+            if let Some(lim) = &m.limit
+                && let Some(lim_val) = format_capped_limit(&cfg.model_policy, effective_agent, lim)
+            {
+                item["limit"] = lim_val;
             }
             if translated {
                 item["translated"] = Value::Bool(true);
@@ -823,6 +858,7 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
             }
             for m in &cat.models {
                 let norm_protos = normalize_protocol_list(m.protocols.iter().map(String::as_str));
+                let pure_passthrough = is_pure_passthrough_slice(&norm_protos);
                 let native = norm_protos.is_empty()
                     || supports_any(&norm_protos, &["openai_chat", "openai_responses"]);
                 let translated =
@@ -846,6 +882,29 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
                 if !norm_protos.is_empty() {
                     item["protocols"] = json!(norm_protos);
                 }
+                if !pure_passthrough {
+                    let efforts = normalize_effort_list(&m.reasoning_efforts);
+                    if !efforts.is_empty() {
+                        item["reasoning_efforts"] = json!(efforts);
+                    }
+                    if let Some(def) = m
+                        .default_reasoning_effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .filter(|d| {
+                            efforts.is_empty() || efforts.iter().any(|e| e.eq_ignore_ascii_case(d))
+                        })
+                    {
+                        item["default_reasoning_effort"] = json!(def);
+                    }
+                }
+                if let Some(lim) = &m.limit
+                    && let Some(lim_val) =
+                        format_capped_limit(&cfg.model_policy, effective_agent, lim)
+                {
+                    item["limit"] = lim_val;
+                }
                 if translated {
                     item["translated"] = Value::Bool(true);
                 }
@@ -857,6 +916,37 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
         Json(json!({"object": "list", "data": data})).into_response(),
         &fed.request_id,
     )
+}
+
+fn format_capped_limit(
+    policy: &zenpie_core::config::ModelPolicyConfig,
+    agent: Option<&str>,
+    lim: &ProviderModelLimit,
+) -> Option<Value> {
+    let effective_cap = policy.effective_context_cap(agent);
+    let capped_ctx = policy.cap_context(agent, lim.context);
+    let out_ceiling = match (capped_ctx, effective_cap) {
+        (Some(c), Some(cap)) => Some(c.min(cap)),
+        (Some(c), None) => Some(c),
+        (None, Some(cap)) => Some(cap),
+        (None, None) => None,
+    };
+    let capped_out = match (lim.output, out_ceiling) {
+        (Some(o), Some(ceil)) => Some(o.min(ceil)),
+        (Some(o), None) => Some(o),
+        (None, _) => None,
+    };
+    if capped_ctx.is_none() && capped_out.is_none() {
+        return None;
+    }
+    let mut lim_obj = serde_json::Map::new();
+    if let Some(ctx) = capped_ctx {
+        lim_obj.insert("context".into(), json!(ctx));
+    }
+    if let Some(out_tok) = capped_out {
+        lim_obj.insert("output".into(), json!(out_tok));
+    }
+    Some(Value::Object(lim_obj))
 }
 
 /// `GET /v1beta/models`：原生模型目录（鉴权头由协议表动态驱动，线缆格式优先委托 `Slot::Protocol` `format-models-catalog`）。

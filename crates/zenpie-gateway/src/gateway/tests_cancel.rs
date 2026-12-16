@@ -113,6 +113,7 @@ fn catalog_router(model_id: &'static str) -> Router {
                     protocols: vec!["openai_chat".into()],
                     health: "healthy".into(),
                     upstream_summary: None,
+                    ..Default::default()
                 }],
                 mcp_tools: Vec::new(),
                 mcp_services: Vec::new(),

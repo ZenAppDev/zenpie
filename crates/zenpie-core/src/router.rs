@@ -141,6 +141,9 @@ pub struct RouteGroupConfig {
     /// Opaque per-route decision configuration (preserved verbatim without host parsing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Value>,
+    /// Explicit allowed canonical reasoning effort levels for this route (empty = auto-derive from candidates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
     /// Ordered candidate chain.
     #[serde(default)]
     pub candidates: Vec<RouteCandidateConfig>,
@@ -155,6 +158,7 @@ impl Default for RouteGroupConfig {
             allow_protocol_translation: true,
             auto_discovered: false,
             decision: None,
+            reasoning_efforts: Vec::new(),
             candidates: Vec::new(),
         }
     }
@@ -294,6 +298,7 @@ impl RouterConfig {
                     allow_protocol_translation: true,
                     auto_discovered: false,
                     decision: None,
+                    reasoning_efforts: Vec::new(),
                     candidates: vec![RouteCandidateConfig {
                         target: Some("peer".to_string()),
                         peer_id: Some(peer.to_string()),
@@ -336,6 +341,7 @@ impl RouterConfig {
                     allow_protocol_translation: true,
                     auto_discovered: false,
                     decision: None,
+                    reasoning_efforts: Vec::new(),
                     candidates: matched,
                 });
             }

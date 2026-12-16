@@ -737,6 +737,7 @@ pub(super) fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
                 allow_protocol_translation: r.allow_protocol_translation,
                 auto_discovered: r.auto_discovered,
                 decision: r.decision.clone(),
+                reasoning_efforts: r.reasoning_efforts.clone(),
                 candidates: r
                     .candidates
                     .iter()
@@ -775,6 +776,7 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
                 allow_protocol_translation: r.allow_protocol_translation,
                 auto_discovered: r.auto_discovered,
                 decision: r.decision,
+                reasoning_efforts: provider_models::normalize_effort_list(&r.reasoning_efforts),
                 candidates: r
                     .candidates
                     .into_iter()
@@ -806,10 +808,32 @@ pub(super) async fn get_router(State(s): State<Arc<Shared>>) -> Json<RouterConfi
     Json(router_to_dto(&effective))
 }
 
+pub(super) fn validate_router_dto(dto: &RouterConfigDto) -> Result<(), AdminError> {
+    for route in &dto.routes {
+        for raw in &route.reasoning_efforts {
+            let effort = raw.trim();
+            if !provider_models::is_canonical_effort(effort) {
+                return Err(AdminError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    format!(
+                        "路由 `{}` 的思考强度 `{}` 不合法，仅支持 {}",
+                        route.name,
+                        effort,
+                        provider_models::EFFORT_ORDER.join(" / ")
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn put_router(
     State(s): State<Arc<Shared>>,
     Json(req): Json<RouterConfigDto>,
 ) -> AdminResult<Value> {
+    validate_router_dto(&req)?;
     let router_cfg = router_from_dto(req);
     s.mutate_config("router.updated", |cfg| {
         cfg.router = router_cfg;

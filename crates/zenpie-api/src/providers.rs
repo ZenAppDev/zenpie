@@ -347,6 +347,9 @@ pub struct RouterRouteDto {
     /// Opaque per-route decision configuration (preserved verbatim across `GET/PUT /api/v1/router`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Value>,
+    /// Explicit allowed canonical reasoning effort levels for this route (empty = auto-derive from candidates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
     /// Ordered candidates.
     #[serde(default)]
     pub candidates: Vec<RouterCandidateDto>,
@@ -365,6 +368,7 @@ impl Default for RouterRouteDto {
             allow_protocol_translation: true,
             auto_discovered: false,
             decision: None,
+            reasoning_efforts: Vec::new(),
             candidates: Vec::new(),
         }
     }

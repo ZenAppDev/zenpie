@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
-use crate::{McpServerToolInfo, NetworkZone, default_true};
+use crate::{McpServerToolInfo, NetworkZone, ProviderModelLimit, default_true};
 
 // ------------------------------------------------------------------ 多实例对等联邦契约（06-multi-instance-federation.md）
 
@@ -37,6 +37,15 @@ pub struct FederationModel {
     /// 上游摘要（已脱敏，如 `provider-std · 3/4 Key 正常`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_summary: Option<String>,
+    /// 支持的思考强度档位列表（旧版服务端缺省为空）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
+    /// 默认思考强度（可选，旧版服务端缺省为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
+    /// 上下文与输出上限（可选，旧版服务端缺省为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<ProviderModelLimit>,
 }
 
 /// 联邦自有 MCP 工具条目（`GET /v1/federation/catalog`）。
