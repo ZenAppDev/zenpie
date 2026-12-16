@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16
+
 ### Added
 
 - 本机「MCPs」列表按具体服务维度拉平展示远程服务器可用的 MCP 服务：网关通过 `GET /v1/federation/catalog` 与 `PeerInfo.mcp_services` 按服务聚合远程可用 MCP（含脱敏端点、工具数与接口摘要，兼容旧版服务端），支持在本地按单条远程服务独立开关、分配给不同 AI 工具与控制加载方式，同步更新详情抽屉、系统托盘与 AI 工具同步配置，且不再展示无可用 MCP 的远程服务器。
@@ -325,7 +327,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...v0.1.0
 [0.0.9]: https://github.com/ZenAppDev/zenpie/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/ZenAppDev/zenpie/compare/v0.0.7...v0.0.8
