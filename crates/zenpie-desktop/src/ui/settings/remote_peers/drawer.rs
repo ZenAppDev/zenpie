@@ -61,17 +61,18 @@ fn render_server_info_summary(
         match s.online {
             Some(true) => (Status::Ok, "在线"),
             Some(false) => (Status::Error, "离线"),
-            None => (Status::Idle, "未探测"),
+            None => (Status::Idle, "探测中…"),
         }
     } else if let Some(pr) = peer {
         match pr.health {
             PeerHealth::Online => (Status::Ok, "在线"),
             PeerHealth::Degraded => (Status::Warn, "已降级"),
+            PeerHealth::Probing => (Status::Idle, "探测中…"),
             PeerHealth::Unreachable => (Status::Error, "离线"),
-            _ => (Status::Idle, "未探测"),
+            _ => (Status::Idle, "探测中…"),
         }
     } else {
-        (Status::Idle, "未探测")
+        (Status::Idle, "探测中…")
     };
 
     let mode_desc = match (manageable, peer.map(|pr| pr.enabled)) {

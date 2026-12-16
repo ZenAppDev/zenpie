@@ -449,7 +449,10 @@ fn select_cached_models_secret(
 pub(super) fn append_peer_models_from_info(out: &mut Vec<InferenceModelItem>, peers: &[PeerInfo]) {
     let mut seen: BTreeSet<String> = out.iter().map(|m| m.id.clone()).collect();
     for peer in peers {
-        if !peer.enabled || peer.health == PeerHealth::Unreachable || peer.models.is_empty() {
+        if !peer.enabled
+            || matches!(peer.health, PeerHealth::Unreachable | PeerHealth::Probing)
+            || peer.models.is_empty()
+        {
             continue;
         }
         let prefix = format!("{}/", peer.id);

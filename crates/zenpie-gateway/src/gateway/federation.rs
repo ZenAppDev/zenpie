@@ -89,11 +89,21 @@ impl Default for PeerRuntime {
     fn default() -> Self {
         Self {
             instance_id: None,
-            health: PeerHealth::Unreachable,
+            health: PeerHealth::Probing,
             latency_ms: None,
             last_error: None,
             catalog: None,
             consecutive_failures: 0,
+        }
+    }
+}
+
+impl PeerRuntime {
+    /// 已停用节点对应的明确不可达运行态。
+    fn disabled() -> Self {
+        Self {
+            health: PeerHealth::Unreachable,
+            ..Self::default()
         }
     }
 }
@@ -417,7 +427,11 @@ impl Shared {
         let client = build_peer_http(&self.dirs, &self.config().net, &record)?;
 
         // 握手探测：若对端可达且返回自身 instance_id，直接拒绝 `federation_self_peer`（06-multi-instance-federation.md）
-        let mut rt = PeerRuntime::default();
+        let mut rt = if record.enabled {
+            PeerRuntime::default()
+        } else {
+            PeerRuntime::disabled()
+        };
         if record.enabled {
             match fetch_peer_catalog(
                 self.instance_id(),
@@ -582,7 +596,7 @@ impl Shared {
             Ok(())
         })?;
         self.peers.invalidate_client(id);
-        let rt = probed_rt.unwrap_or_default();
+        let rt = probed_rt.unwrap_or_else(PeerRuntime::disabled);
         self.peers.set_runtime(id, rt.clone());
         self.emit(
             "peer.state_changed",
@@ -614,7 +628,7 @@ impl Shared {
     pub async fn probe_peer(&self, id: &str) -> Result<PeerInfo, GatewayError> {
         let (rec, secret) = self.peer_record_and_key(id)?;
         if !rec.enabled {
-            let rt = PeerRuntime::default();
+            let rt = PeerRuntime::disabled();
             self.peers.set_runtime(id, rt.clone());
             return Ok(to_peer_info(&rec, &rt));
         }
@@ -665,7 +679,7 @@ impl Shared {
         Ok(to_peer_info(&rec, &next))
     }
 
-    /// 探活所有已启用的对等节点（启动期与后台轻量恢复循环调用；无 Peer 时零开销）。
+    /// 并发探活所有已启用的对等节点（启动期与后台轻量恢复循环调用；无 Peer 时零开销）。
     pub async fn probe_all_peers(&self) {
         let ids: Vec<String> = self
             .config()
@@ -674,9 +688,7 @@ impl Shared {
             .filter(|p| p.enabled)
             .map(|p| p.id.clone())
             .collect();
-        for id in ids {
-            let _ = self.probe_peer(&id).await;
-        }
+        futures_util::future::join_all(ids.iter().map(|id| self.probe_peer(id))).await;
     }
 }
 
@@ -860,5 +872,41 @@ mod tests {
         assert_eq!(info.mcp_services[0].tool_count, 1);
         assert_eq!(info.mcp_services[0].tools.len(), 1);
         assert_eq!(info.mcp_services[0].tools[0].name, "resolve-library-id");
+    }
+
+    #[test]
+    fn unprobed_enabled_peer_defaults_to_probing_while_disabled_is_unreachable() {
+        use super::{PeerRuntime, to_peer_info};
+        use zenpie_api::PeerHealth;
+        use zenpie_core::config::PeerRecord;
+
+        let enabled_rec = PeerRecord {
+            id: "cloud-hk".into(),
+            name: "香港服务器".into(),
+            zone: "external".into(),
+            env: None,
+            inference_url: "https://hk.example.com".into(),
+            admin_url: None,
+            api_key: String::new(),
+            proxy: None,
+            extra_roots: Vec::new(),
+            allow_insecure_http: false,
+            enabled: true,
+        };
+        let default_rt = PeerRuntime::default();
+        assert_eq!(default_rt.health, PeerHealth::Probing);
+        assert_eq!(
+            to_peer_info(&enabled_rec, &default_rt).health,
+            PeerHealth::Probing
+        );
+
+        let disabled_rec = PeerRecord {
+            enabled: false,
+            ..enabled_rec
+        };
+        assert_eq!(
+            to_peer_info(&disabled_rec, &default_rt).health,
+            PeerHealth::Unreachable
+        );
     }
 }

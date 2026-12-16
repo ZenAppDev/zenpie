@@ -262,6 +262,7 @@ pub(super) fn render_provider_left_rail(
                             let st = match pr.health {
                                 PeerHealth::Online => Status::Ok,
                                 PeerHealth::Degraded => Status::Warn,
+                                PeerHealth::Probing => Status::Idle,
                                 PeerHealth::Unreachable | _ => Status::Error,
                             };
                             let title_fg = if selected {

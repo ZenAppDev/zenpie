@@ -110,6 +110,46 @@ fn peer_rows_flatten_remote_mcp_services_and_keep_detached_service_assignments()
 }
 
 #[test]
+fn probing_or_offline_peer_keeps_remote_mcp_assignment_without_removed_suffix() {
+    use zenpie_api::{NetworkZone, PeerHealth};
+
+    let s = json!({
+        "assignments": [
+            {"id": "peer:cloud-hk/context7", "label": "Context7", "enabled": true},
+            {"id": "peer:office-nas/github", "label": "GitHub", "enabled": true}
+        ]
+    });
+    let peers = vec![
+        PeerInfo {
+            id: "cloud-hk".into(),
+            name: "香港云".into(),
+            zone: NetworkZone::External,
+            inference_url: "https://hk.example.com".into(),
+            enabled: true,
+            health: PeerHealth::Probing,
+            mcp_services: Vec::new(),
+            ..PeerInfo::default()
+        },
+        PeerInfo {
+            id: "office-nas".into(),
+            name: "办公室".into(),
+            zone: NetworkZone::Intranet,
+            inference_url: "http://10.0.0.8:3625".into(),
+            enabled: true,
+            health: PeerHealth::Unreachable,
+            mcp_services: Vec::new(),
+            ..PeerInfo::default()
+        },
+    ];
+    let rows = rows_with_peers(Capability::Mcp, "mcp-hub", &s, &peers);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].assignment.label, "Context7");
+    assert!(!rows[0].assignment.label.contains("已移除"));
+    assert_eq!(rows[1].assignment.label, "GitHub");
+    assert!(!rows[1].assignment.label.contains("已移除"));
+}
+
+#[test]
 fn per_agent_cell_toggle_and_column_bulk_operations_preserve_other_columns() {
     let cols = vec!["claude".to_string(), "codex".to_string(), "zed".to_string()];
     let global = default_assignment("context7", "Context7");

@@ -208,11 +208,16 @@ impl ShellView {
                                     Some(false) => Status::Error,
                                     None => Status::Idle,
                                 };
-                                let meta = format_remote_server_meta(
+                                let base_meta = format_remote_server_meta(
                                     srv.version.as_deref(),
                                     srv.zone,
                                     srv.latency_ms,
                                 );
+                                let meta = if srv.online.is_none() {
+                                    format!("探测中… · {base_meta}")
+                                } else {
+                                    base_meta
+                                };
                                 let row_hover = state_layer_hover(&p, is_sel);
 
                                 let (_, row_resp) = ui

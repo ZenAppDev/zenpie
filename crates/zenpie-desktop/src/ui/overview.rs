@@ -648,11 +648,13 @@ impl ShellView {
                             let peer_status = match peer.health {
                                 PeerHealth::Online => Status::Ok,
                                 PeerHealth::Degraded => Status::Warn,
+                                PeerHealth::Probing => Status::Idle,
                                 PeerHealth::Unreachable | _ => Status::Error,
                             };
                             let health_str = match peer.health {
                                 PeerHealth::Online => "在线",
                                 PeerHealth::Degraded => "响应较慢",
+                                PeerHealth::Probing => "探测中…",
                                 PeerHealth::Unreachable | _ => "离线",
                             };
                             let latency_part = peer

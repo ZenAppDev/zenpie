@@ -18,6 +18,8 @@ pub enum PeerHealth {
     Online,
     /// 间歇超时或上游 5xx / 429。
     Degraded,
+    /// 网关刚启动或刚启用，正在执行首次连通性探测。
+    Probing,
     /// 不可达 / 离线（例如移动办公切换网络），触发 0 ms 快速失败。
     #[default]
     Unreachable,

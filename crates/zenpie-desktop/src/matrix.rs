@@ -31,7 +31,7 @@ use crate::client::AdminClient;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_agent::LocalHost;
-use zenpie_api::{PeerInfo, ReflectedToolInfo, RemoteSkillsResponse};
+use zenpie_api::{PeerHealth, PeerInfo, ReflectedToolInfo, RemoteSkillsResponse};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
 /// 设置模块名。
@@ -479,9 +479,10 @@ pub fn rows_with_peers_and_tools(
                 });
             }
         }
-        // 保留已有独立分配记录但远端已下线/移除的具体远程 MCP 服务行，方便用户在详情中清理。
+        // 保留已有独立分配记录但远端尚未同步完目录或已下线/移除的具体远程 MCP 服务行；
+        // 仅当所属服务器已不存在、已停用，或服务器已在线但目录中不再提供该服务时才追加「（已移除）」后缀。
         for a in &assigned {
-            let Some((_, service_id)) = parse_peer_service_assignment_id(&a.id) else {
+            let Some((peer_id, service_id)) = parse_peer_service_assignment_id(&a.id) else {
                 continue;
             };
             if !seen_peer_service_ids.insert(a.id.clone()) {
@@ -493,13 +494,20 @@ pub fn rows_with_peers_and_tools(
             } else {
                 base_label
             };
+            let peer_pending_or_offline = peers.iter().any(|p| {
+                p.id == peer_id
+                    && p.enabled
+                    && matches!(p.health, PeerHealth::Probing | PeerHealth::Unreachable)
+            });
+            let label = if peer_pending_or_offline {
+                base.to_string()
+            } else {
+                format!("{base}{REMOVED_PEER_SUFFIX}")
+            };
             peer_service_rows.push(MatrixRow {
                 capability,
                 plugin_id: plugin_id.to_string(),
-                assignment: Assignment {
-                    label: format!("{base}{REMOVED_PEER_SUFFIX}"),
-                    ..a.clone()
-                },
+                assignment: Assignment { label, ..a.clone() },
             });
         }
 

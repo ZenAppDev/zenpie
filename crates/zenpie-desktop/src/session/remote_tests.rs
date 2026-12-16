@@ -147,6 +147,25 @@ fn build_workspace_summaries_merges_managed_and_inference_only_peers() {
     assert!(!list[1].manageable);
     assert_eq!(list[1].online, Some(true));
     assert_eq!(list[1].latency_ms, Some(45));
+
+    // When health_cache is empty and peer is still probing, workspace summary stays probing (`None`)
+    // instead of flashing disconnected (`Some(false)`).
+    let probing_peers = vec![
+        PeerInfo {
+            health: PeerHealth::Probing,
+            latency_ms: None,
+            ..peers[0].clone()
+        },
+        PeerInfo {
+            health: PeerHealth::Probing,
+            latency_ms: None,
+            ..peers[1].clone()
+        },
+    ];
+    let probing_list = build_workspace_summaries(&managed, &probing_peers, &BTreeMap::new());
+    assert_eq!(probing_list.len(), 2);
+    assert_eq!(probing_list[0].online, None);
+    assert_eq!(probing_list[1].online, None);
 }
 
 #[test]
