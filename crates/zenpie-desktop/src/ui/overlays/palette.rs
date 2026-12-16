@@ -195,9 +195,9 @@ impl ShellView {
                 action: PaletteAction::Goto(PageId::Usage),
             },
             PaletteItem {
-                title: "请求记录".into(),
+                title: "请求与详情".into(),
                 subtitle: "查看近期模型调用记录、耗时与返回状态".into(),
-                keywords: "requests traces latency inspect".into(),
+                keywords: "requests traces latency inspect 请求记录 请求与详情".into(),
                 action: PaletteAction::Goto(PageId::Requests),
             },
             PaletteItem {
@@ -215,6 +215,14 @@ impl ShellView {
         ]);
         if !is_remote {
             items.push(PaletteItem {
+                title: "设置 · 系统与常规".into(),
+                subtitle: "设置开机启动、窗口关闭行为、命令行工具及重启本地服务".into(),
+                keywords:
+                    "settings system general tray autostart cli service 系统 常规 托盘 命令行"
+                        .into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::General)),
+            });
+            items.push(PaletteItem {
                 title: "设置 · 外观与字体".into(),
                 subtitle: "切换主题风格、强调色、字体方案、字号缩放与界面动效".into(),
                 keywords: "settings appearance theme font scale zoom motion glass graphite".into(),
@@ -227,14 +235,6 @@ impl ShellView {
             keywords: "settings network proxy http socks gateway".into(),
             action: PaletteAction::Goto(PageId::Settings(SettingsSection::Network)),
         });
-        if !is_remote {
-            items.push(PaletteItem {
-                title: "设置 · 常规与托盘".into(),
-                subtitle: "设置开机启动、关闭时隐藏到托盘及重启本地服务".into(),
-                keywords: "settings general tray autostart service".into(),
-                action: PaletteAction::Goto(PageId::Settings(SettingsSection::General)),
-            });
-        }
         items.push(PaletteItem {
             title: "设置 · 备份与同步".into(),
             subtitle: "通过私有 Git 仓库或离线快照备份与同步配置".into(),

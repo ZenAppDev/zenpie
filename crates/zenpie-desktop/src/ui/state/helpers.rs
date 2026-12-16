@@ -9,6 +9,7 @@ use zenpie_api::{
 use zenpie_x::ota::UpdateState;
 
 use super::LiveMatrix;
+use crate::cli_install::CliInstallInfo;
 use crate::matrix::MatrixRow;
 use crate::pages::Status;
 use crate::session::{
@@ -238,6 +239,13 @@ pub fn format_synced_ago(ts: Option<u64>) -> String {
 
 /// Strip scheme and trailing slash from an endpoint URL for compact badge display.
 pub use crate::federation::compact_host_port;
+
+pub(super) fn initial_cli_install_info() -> CliInstallInfo {
+    if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
+        return crate::cli_install::inspect(&dirs);
+    }
+    CliInstallInfo::default()
+}
 
 pub(super) fn initial_install_info() -> InstallInfo {
     if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {

@@ -11,7 +11,7 @@ use zenpie_api::{
 use super::network_routing::{
     NetworkRoutingTab, render_proxy_target_pills, render_scope_and_entity_routing_card,
 };
-use super::{DEFAULT_PROXY_TEST_URL, friendly_proxy_source};
+use super::{DEFAULT_PROXY_TEST_URL, friendly_proxy_source, truncating_mono_chip};
 use crate::agent_labels::{
     canonical_agent_key, resolve_agent_label, resolve_agent_label_with_fallback,
 };
@@ -196,21 +196,19 @@ impl ShellView {
         );
         state.sync_from_live(live);
 
-        let effective_summary = match (
-            state.saved_config.effective_source.as_deref(),
-            state
-                .saved_config
-                .effective_proxy
-                .as_deref()
-                .filter(|s| !s.trim().is_empty()),
-        ) {
-            (Some(src), Some(proxy)) => {
-                format!("当前生效：{} · {proxy}", friendly_proxy_source(src))
-            }
-            (Some(src), None) => format!("当前生效：{}", friendly_proxy_source(src)),
-            (None, Some(proxy)) => format!("当前生效：{proxy}"),
-            (None, None) => "当前生效：自动检测系统代理".into(),
-        };
+        let effective_source_label = state
+            .saved_config
+            .effective_source
+            .as_deref()
+            .map(friendly_proxy_source)
+            .unwrap_or_else(|| "自动检测系统代理".into());
+        let effective_proxy_addr = state
+            .saved_config
+            .effective_proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
 
         let mut save_cmd: Option<NetworkConfigDto> = None;
         let mut test_cmd: Option<PendingNetworkTest> = None;
@@ -228,17 +226,17 @@ impl ShellView {
             scroll_column(ui).gap(16.0).children(|ui| {
                 // Card 1: Global default outbound strategy + NO_PROXY + save/test bar
                 tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+                    let mut next_default_picked: Option<ProxyTargetDto> = None;
                     section_heading(ui, &p, IconName::Globe, "全局默认策略", |ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, &effective_summary);
+                        next_default_picked = render_proxy_target_pills(
+                            ui,
+                            &p,
+                            &state.default_target,
+                            &state.proxies,
+                            false,
+                        );
                     });
-
-                    if let Some(next_default) = render_proxy_target_pills(
-                        ui,
-                        &p,
-                        &state.default_target,
-                        &state.proxies,
-                        false,
-                    ) {
+                    if let Some(next_default) = next_default_picked {
                         state.default_target = next_default;
                         state.dirty = true;
                         state.save_requested_at_seq = None;
@@ -255,7 +253,24 @@ impl ShellView {
                             "自动读取系统网络代理或环境变量（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY），开箱即用。"
                         }
                     };
-                    label(ui, type_scale::SUB, p.text_secondary, strategy_hint);
+                    label(ui, type_scale::SUB, p.text_secondary, strategy_hint).w_fill();
+
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                format!("当前生效：{effective_source_label}"),
+                            );
+                            if let Some(proxy) = &effective_proxy_addr {
+                                truncating_mono_chip(ui, &p, proxy);
+                            }
+                        });
 
                     // Global NO_PROXY & test URL row
                     hairline_h(ui, &p);
@@ -304,10 +319,24 @@ impl ShellView {
                         .justify_between()
                         .gap(12.0)
                         .children(|ui| {
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                if state.dirty {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.warn,
+                                        if state.save_requested_at_seq.is_some() {
+                                            "正在保存代理更改…"
+                                        } else {
+                                            "有未保存的代理更改"
+                                        },
+                                    );
+                                }
+                            });
+
                             ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                                if ui.button("保存并立即生效").primary().clicked() {
-                                    state.save_requested_at_seq = Some(state.seen_config_seq);
-                                    save_cmd = Some(state.build_draft_config());
+                                if state.dirty && ui.button("重置").ghost().clicked() {
+                                    state.reset_to_saved();
                                 }
                                 if ui
                                     .button(if state.testing {
@@ -328,23 +357,11 @@ impl ShellView {
                                         proxy_url: None,
                                     });
                                 }
-                                if state.dirty && ui.button("重置").ghost().clicked() {
-                                    state.reset_to_saved();
+                                if ui.button("保存并立即生效").primary().clicked() {
+                                    state.save_requested_at_seq = Some(state.seen_config_seq);
+                                    save_cmd = Some(state.build_draft_config());
                                 }
                             });
-
-                            if state.dirty {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.warn,
-                                    if state.save_requested_at_seq.is_some() {
-                                        "正在保存代理更改…"
-                                    } else {
-                                        "有未保存的代理更改"
-                                    },
-                                );
-                            }
                         });
 
                     if let Some(res) = &state.test_result {

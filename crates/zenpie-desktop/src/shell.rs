@@ -13,13 +13,13 @@ use zenpie_decl::PageLayout;
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsSection {
-    /// 外观与字体 (themes, accents, UI/Mono fonts, text scale).
+    /// 系统与常规 (autostart, close-to-tray, CLI PATH, local service lifecycle).
     #[default]
+    General,
+    /// 外观与字体 (themes, accents, UI/Mono fonts, text scale).
     Appearance,
     /// 网络与代理 (proxy, listen addresses, remote server access rules).
     Network,
-    /// 常规与托盘 (autostart, close-to-tray, local service lifecycle).
-    General,
     /// 备份与同步 (cross-device git backup/sync & offline snapshots).
     Sync,
     /// 远程服务器 (managed remote servers & upstream peer connections).
@@ -31,9 +31,9 @@ pub enum SettingsSection {
 impl SettingsSection {
     /// Ordered list of all Settings sub-pages.
     pub const ALL: &'static [Self] = &[
+        Self::General,
         Self::Appearance,
         Self::Network,
-        Self::General,
         Self::Sync,
         Self::RemoteServers,
         Self::About,
@@ -69,7 +69,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => "外观与字体",
             Self::Network => "网络与代理",
-            Self::General => "常规与托盘",
+            Self::General => "系统与常规",
             Self::Sync => "备份与同步",
             Self::RemoteServers => "远程服务器",
             Self::About => "关于",
@@ -296,7 +296,7 @@ pub enum PageId {
     Gateway,
     /// 使用情况 · 用量与额度.
     Usage,
-    /// 使用情况 · 请求记录.
+    /// 使用情况 · 请求与详情.
     Requests,
     /// 设置 · 日志与存储.
     Logs,
@@ -344,7 +344,7 @@ impl PageId {
             "requests" => PageId::Requests,
             "logs" => PageId::Logs,
             "plugins" => PageId::Plugins,
-            "settings" => PageId::Settings(SettingsSection::Appearance),
+            "settings" => PageId::Settings(SettingsSection::General),
             other => {
                 if let Some(sec) = other.strip_prefix("settings:") {
                     PageId::Settings(SettingsSection::parse(sec)?)
@@ -409,7 +409,7 @@ pub enum NavSection {
     Work,
     /// 模型与服务 (`模型供应商`, `路由与转发`, `服务与密钥`).
     ModelsGateway,
-    /// 使用情况 (`用量与额度`, `请求记录`).
+    /// 使用情况 (`用量与额度`, `请求与详情`).
     Insights,
     /// 扩展 (`插件管理`).
     Extend,
@@ -437,9 +437,9 @@ pub enum NavGroupId {
     Capabilities,
     /// 模型与服务 (`模型供应商`, `路由与转发`, `服务与密钥`).
     ModelsGateway,
-    /// 使用情况 (`用量与额度`, `请求记录`).
+    /// 使用情况 (`用量与额度`, `请求与详情`).
     Insights,
-    /// 设置 (`外观与字体`, `网络与代理`, `常规与托盘`, `备份与同步`, `远程服务器`, `日志与存储`, `关于`).
+    /// 设置 (`系统与常规`, `外观与字体`, `网络与代理`, `备份与同步`, `远程服务器`, `日志与存储`, `关于`).
     Settings,
 }
 
@@ -681,7 +681,7 @@ impl NavModel {
             default_page: PageId::Usage,
             children: vec![
                 leaf(PageId::Usage, "用量与额度", "用", NavSection::Insights),
-                leaf(PageId::Requests, "请求记录", "请", NavSection::Insights),
+                leaf(PageId::Requests, "请求与详情", "请", NavSection::Insights),
             ],
         }));
 
@@ -707,9 +707,9 @@ impl NavModel {
             )
         };
         let settings_children = vec![
+            settings_section_item(SettingsSection::General),
             settings_section_item(SettingsSection::Appearance),
             settings_section_item(SettingsSection::Network),
-            settings_section_item(SettingsSection::General),
             settings_section_item(SettingsSection::Sync),
             settings_section_item(SettingsSection::RemoteServers),
             leaf(PageId::Logs, "日志与存储", "日", NavSection::Footer),
@@ -720,7 +720,7 @@ impl NavModel {
             id: NavGroupId::Settings,
             label: "设置".into(),
             section: NavSection::Footer,
-            default_page: PageId::Settings(SettingsSection::Appearance),
+            default_page: PageId::Settings(SettingsSection::General),
             children: settings_children,
         }));
 
@@ -801,7 +801,7 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
         PageId::Routing => "路由与转发".into(),
         PageId::Gateway => "服务与密钥".into(),
         PageId::Usage => "用量与额度".into(),
-        PageId::Requests => "请求记录".into(),
+        PageId::Requests => "请求与详情".into(),
         PageId::Logs => "日志与存储".into(),
         PageId::Plugins => "插件管理".into(),
         PageId::Settings(sec) => format!("设置 · {}", sec.label()),
@@ -856,7 +856,7 @@ mod tests {
         );
         assert_eq!(
             PageId::parse("settings"),
-            Some(PageId::Settings(SettingsSection::Appearance))
+            Some(PageId::Settings(SettingsSection::General))
         );
         assert_eq!(
             PageId::parse("capability:custom-hub"),
@@ -1046,12 +1046,13 @@ mod tests {
         let settings_group = nav.group(NavGroupId::Settings).expect("settings group");
         assert_eq!(
             settings_group.default_page_for(false),
-            PageId::Settings(SettingsSection::Appearance)
+            PageId::Settings(SettingsSection::General)
         );
         assert_eq!(
             settings_group.default_page_for(true),
             PageId::Settings(SettingsSection::Network)
         );
+        assert_eq!(SettingsSection::General.label(), "系统与常规");
         assert_eq!(SettingsSection::Sync.label(), "备份与同步");
         assert_eq!(SettingsSection::RemoteServers.label(), "远程服务器");
     }

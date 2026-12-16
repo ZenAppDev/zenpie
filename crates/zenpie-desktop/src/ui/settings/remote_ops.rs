@@ -493,20 +493,33 @@ fn render_command_row(
     let mut copied_toast = None;
     ui.key(item.id, |ui| {
         ui.column().w_fill().min_w(0.0).gap(8.0).children(|ui| {
+            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                    label(ui, type_scale::BODY, p.text_primary, item.title)
+                        .font_weight(weight(500));
+                    subtle_pill(ui, p, item.tag);
+                });
+                label(ui, type_scale::SUB, p.text_secondary, item.summary).w_fill();
+            });
+
+            // Code block with compact icon-only copy button anchored at the top-right corner
             ui.row()
                 .w_fill()
-                .flex_wrap()
-                .items_center()
+                .min_w(0.0)
+                .pl(12.0)
+                .pr(6.0)
+                .py(7.0)
+                .gap(8.0)
+                .items_start()
                 .justify_between()
-                .gap(10.0)
+                .rounded(size::COMPACT_TRACK_RADIUS)
+                .bg(c(p.surface_container_low))
+                .border(1.0, c(p.hairline))
                 .children(|ui| {
-                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
-                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
-                            label(ui, type_scale::BODY, p.text_primary, item.title)
-                                .font_weight(weight(500));
-                            subtle_pill(ui, p, item.tag);
-                        });
-                        label(ui, type_scale::SUB, p.text_secondary, item.summary).w_fill();
+                    ui.row().w_fill().min_w(0.0).py(3.0).children(|ui| {
+                        mono_text(ui, p.text_primary, item.command)
+                            .w_fill()
+                            .selectable();
                     });
 
                     let btn_label = if recently_copied {
@@ -519,24 +532,21 @@ fn render_command_row(
                     } else {
                         IconName::Copy
                     };
-                    if ui.button(btn_label).icon(btn_icon).outline().clicked() {
+                    if ui
+                        .button(btn_label)
+                        .icon(btn_icon)
+                        .ghost()
+                        .icon_only()
+                        .tooltip(if recently_copied {
+                            "已复制"
+                        } else {
+                            "复制指令"
+                        })
+                        .clicked()
+                    {
                         ui.copy_text(item.command);
                         copied_toast = Some(format!("已复制「{}」指令", item.title));
                     }
-                });
-
-            ui.row()
-                .w_fill()
-                .min_w(0.0)
-                .px(12.0)
-                .py(9.0)
-                .rounded(size::COMPACT_TRACK_RADIUS)
-                .bg(c(p.surface_container_low))
-                .border(1.0, c(p.hairline))
-                .children(|ui| {
-                    mono_text(ui, p.text_primary, item.command)
-                        .w_fill()
-                        .selectable();
                 });
         });
     });
@@ -576,7 +586,18 @@ fn render_env_row(
                 } else {
                     IconName::Copy
                 };
-                if ui.button(btn_label).icon(btn_icon).outline().clicked() {
+                if ui
+                    .button(btn_label)
+                    .icon(btn_icon)
+                    .ghost()
+                    .icon_only()
+                    .tooltip(if recently_copied {
+                        "已复制"
+                    } else {
+                        "复制环境变量"
+                    })
+                    .clicked()
+                {
                     ui.copy_text(item.example);
                     copied_toast = Some(format!("已复制环境变量 {}", item.name));
                 }

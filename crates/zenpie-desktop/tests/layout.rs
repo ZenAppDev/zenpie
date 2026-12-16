@@ -109,9 +109,9 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     assert_eq!(
         settings_pages,
         vec![
+            PageId::Settings(SettingsSection::General),
             PageId::Settings(SettingsSection::Appearance),
             PageId::Settings(SettingsSection::Network),
-            PageId::Settings(SettingsSection::General),
             PageId::Settings(SettingsSection::Sync),
             PageId::Settings(SettingsSection::RemoteServers),
             PageId::Logs,
@@ -485,9 +485,9 @@ fn e2e_desktop_001_page_keys_are_stable() {
             "usage",
             "requests",
             "plugins",
+            "settings:general",
             "settings:appearance",
             "settings:network",
-            "settings:general",
             "settings:sync",
             "settings:remote",
             "logs",

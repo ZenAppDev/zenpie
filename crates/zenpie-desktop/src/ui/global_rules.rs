@@ -8,16 +8,21 @@ use cpui_icons::IconName;
 
 use super::ShellView;
 use super::components::{
-    dot, hairline_h, label, mono_chip, padded_page, page_header_bar, status_pill, subtle_pill,
-    tonal_section,
+    c, c_alpha, dot, hairline_h, label, mono_chip, padded_page, page_header_bar, status_pill,
+    subtle_pill, tonal_section,
 };
 use super::state::format_bytes;
 use crate::pages::Status;
 use crate::session::{Command, WorkspaceTarget};
-use crate::shell::{PageId, SettingsSection};
-use crate::tokens::type_scale;
+use crate::tokens::{size, type_scale};
 
 const GLOBAL_RULES_STATE_KEY: &str = "global-rules-page-state";
+
+#[cfg(test)]
+thread_local! {
+    static LAST_GLOBAL_RULES_CARD_RECT: std::cell::RefCell<Option<cpui::Rect>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Default starter template inserted by the `"填入常用模板"` action.
 pub(super) const AGENTS_MD_TEMPLATE: &str = "\
@@ -57,6 +62,22 @@ impl GlobalRulesPageState {
             }
         }
     }
+}
+
+fn compact_rules_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    if path.as_os_str().is_empty() {
+        return "~/.zenpie/config/AGENTS.md".to_string();
+    }
+    if let Some(h) = home
+        && let Ok(rel) = path.strip_prefix(h)
+    {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str.is_empty() {
+            return "~".to_string();
+        }
+        return format!("~/{}", rel_str.trim_start_matches('/'));
+    }
+    path.display().to_string()
 }
 
 fn apply_template_to_draft(draft: &mut String) -> bool {
@@ -101,11 +122,10 @@ impl ShellView {
         let is_local = live.active_workspace.is_local();
         let workspace = live.active_workspace.clone();
         let rules_exists = live.global_rules.exists;
-        let path_display = if live.global_rules.path.as_os_str().is_empty() {
-            "~/.zenpie/config/AGENTS.md".to_string()
-        } else {
-            live.global_rules.path.display().to_string()
-        };
+        let path_display = compact_rules_path(
+            &live.global_rules.path,
+            zenpie_x::dirs::home_dir().as_deref(),
+        );
         let sync_enabled = live
             .sync
             .as_ref()
@@ -151,145 +171,169 @@ impl ShellView {
         };
 
         let subtitle = if is_local {
-            "集中编写所有 AI 工具共享的全局规则（AGENTS.md），各工具可在「AI 工具」页按需开启同步"
+            "集中编写所有 AI 工具共享的全局规则（AGENTS.md）"
         } else {
             "正在编辑当前远程服务器的全局规则（AGENTS.md），保存后将在该服务器生效"
         };
 
-        // Size editor height proportionally to viewport so the full page fits in 1 screen with zero scrollbars.
-        let (_, vp_h) = ui.window_size();
-        let editor_h = (vp_h - 336.0).clamp(220.0, 560.0);
+        let card_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
 
-        let mut nav_target: Option<PageId> = None;
         let mut save_content: Option<String> = None;
         let mut reset_draft = false;
         let mut insert_template = false;
 
-        padded_page(ui).gap(14.0).children(|ui| {
-            page_header_bar(ui, &p, "全局规则", Some(subtitle), |ui| {
-                if ui
-                    .button("备份与同步")
-                    .icon(IconName::Sync)
-                    .outline()
-                    .clicked()
-                {
-                    nav_target = Some(PageId::Settings(SettingsSection::Sync));
-                }
-            });
+        padded_page(ui)
+            .pb(size::CONTENT_PAD.0)
+            .gap(14.0)
+            .children(|ui| {
+                page_header_bar(ui, &p, "全局规则", Some(subtitle), |_| {});
 
-            // Compact status & multi-device sync summary strip
-            tonal_section(ui, &p)
-                .px(18.0)
-                .py(12.0)
-                .gap(10.0)
-                .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.row()
-                                .min_w(0.0)
-                                .flex_wrap()
-                                .items_center()
-                                .gap(8.0)
-                                .children(|ui| {
-                                    status_pill(ui, &p, file_status, file_status_text);
-                                    mono_chip(ui, &p, &path_display);
-                                    if synced_agents_count > 0 {
-                                        subtle_pill(
-                                            ui,
-                                            &p,
-                                            format!("{synced_agents_count} 款 AI 工具已勾选同步"),
-                                        );
+                // Unified focus document card (integrated top toolbar + unframed h_fill editor + quiet status bar).
+                // `.h_fill()` gives the clipping card an explicit main-axis extent inside `padded_page`,
+                // while `.p(1.0)` prevents the inner elevated editor band from painting over the 1px outer border.
+                let (_, card_resp) = ui
+                    .column()
+                    .w_fill()
+                    .h_fill()
+                    .min_h(260.0)
+                    .p(1.0)
+                    .rounded(size::CARD_RADIUS)
+                    .bg(c_alpha(p.surface_container_low, card_alpha))
+                    .border(
+                        1.0,
+                        c_alpha(p.hairline, if p.is_dark() { 0.85 } else { 0.9 }),
+                    )
+                    .overflow_hidden()
+                    .children_with_response(|ui| {
+                        // Integrated top toolbar: path + save status + synced tools | actions
+                        ui.row()
+                            .w_fill()
+                            .px(16.0)
+                            .py(11.0)
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .children(|ui| {
+                                ui.row()
+                                    .min_w(0.0)
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(8.0)
+                                    .children(|ui| {
+                                        mono_chip(ui, &p, &path_display);
+                                        status_pill(ui, &p, file_status, file_status_text);
+                                        if synced_agents_count > 0 {
+                                            subtle_pill(
+                                                ui,
+                                                &p,
+                                                format!("{synced_agents_count} 款工具已同步"),
+                                            );
+                                        }
+                                    });
+
+                                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                                    if is_dirty && ui.button("放弃修改").ghost().clicked() {
+                                        reset_draft = true;
+                                    }
+                                    if ui.button("填入常用模板").outline().clicked() {
+                                        insert_template = true;
+                                    }
+                                    if ui
+                                        .button("保存规则")
+                                        .primary()
+                                        .disabled(!is_dirty && rules_exists)
+                                        .clicked()
+                                    {
+                                        save_content = Some(state.draft.clone());
                                     }
                                 });
-
-                            ui.row().items_center().gap(8.0).children(|ui| {
-                                dot(ui, &p, sync_status);
-                                label(ui, type_scale::SUB, p.text_secondary, sync_status_text);
                             });
-                        });
+
+                        hairline_h(ui, &p);
+
+                        // Distraction-free unframed monospace AGENTS.md body filling remaining card height
+                        ui.column()
+                            .w_fill()
+                            .h_fill()
+                            .min_h(160.0)
+                            .px(18.0)
+                            .py(16.0)
+                            .bg(c_alpha(
+                                p.elevated,
+                                if p.is_translucent() { 0.72 } else { 1.0 },
+                            ))
+                            .children(|ui| {
+                                ui.textarea(&mut state.draft)
+                                    .w_fill()
+                                    .h_fill()
+                                    .mono()
+                                    .unframed()
+                                    .placeholder(
+                                        "在这里输入所有 AI 工具通用的协作习惯、代码规范与安全约束（支持 Markdown）…",
+                                    );
+                            });
+
+                        hairline_h(ui, &p);
+
+                        // Quiet bottom status bar: safety hint | line/byte stats + sync status
+                        ui.row()
+                            .w_fill()
+                            .px(16.0)
+                            .py(10.0)
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .min_w(220.0)
+                                    .items_center()
+                                    .gap(6.0)
+                                    .children(|ui| {
+                                        ui.icon(IconName::Info)
+                                            .size(13.0)
+                                            .text_color(c(p.text_tertiary));
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            p.text_secondary,
+                                            "保存后不会直接改动本机配置，前往「AI 工具」预览确认后写入",
+                                        )
+                                        .w_fill();
+                                    });
+
+                                ui.row().items_center().gap(12.0).children(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_tertiary,
+                                        format!(
+                                            "{draft_lines} 行 · {}",
+                                            format_bytes(draft_bytes as u64)
+                                        ),
+                                    )
+                                    .tabular_nums(true);
+                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                        dot(ui, &p, sync_status);
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            p.text_secondary,
+                                            sync_status_text,
+                                        );
+                                    });
+                                });
+                            });
+                    });
+                #[cfg(test)]
+                LAST_GLOBAL_RULES_CARD_RECT.with(|slot| {
+                    *slot.borrow_mut() = Some(card_resp.rect());
                 });
-
-            // Flat in-page AGENTS.md editor card (no drawer, zero page overflow)
-            tonal_section(ui, &p)
-                .p(18.0)
-                .gap(12.0)
-                .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
-                                ui.icon(IconName::FileText)
-                                    .size(15.0)
-                                    .text_color(super::components::c(p.text_secondary));
-                                label(ui, type_scale::GROUP, p.text_primary, "AGENTS.md 规则正文");
-                            });
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_tertiary,
-                                format!(
-                                    "{draft_lines} 行 · {}",
-                                    format_bytes(draft_bytes as u64)
-                                ),
-                            )
-                            .tabular_nums(true);
-                        });
-
-                    hairline_h(ui, &p);
-
-                    ui.textarea(&mut state.draft)
-                        .w_fill()
-                        .h(editor_h)
-                        .mono()
-                        .placeholder(
-                            "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯、代码规范与安全约束…",
-                        );
-
-                    ui.row()
-                        .w_fill()
-                        .pt(2.0)
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(220.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    "保存后不会直接改动本机 AI 工具配置；前往「AI 工具」页预览确认后再写入。",
-                                )
-                                .w_fill();
-                            });
-
-                            ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                                if is_dirty && ui.button("放弃修改").ghost().clicked() {
-                                    reset_draft = true;
-                                }
-                                if ui.button("填入常用模板").outline().clicked() {
-                                    insert_template = true;
-                                }
-                                if ui
-                                    .button("保存规则")
-                                    .primary()
-                                    .disabled(!is_dirty && rules_exists)
-                                    .clicked()
-                                {
-                                    save_content = Some(state.draft.clone());
-                                }
-                            });
-                        });
-                });
-        });
+                #[cfg(not(test))]
+                let _ = card_resp;
+            });
 
         if reset_draft {
             if let Some(live) = &self.live {
@@ -314,16 +358,13 @@ impl ShellView {
                 *slot = state;
             },
         );
-
-        if let Some(target) = nav_target {
-            self.goto(target);
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::PageId;
     use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemeMode, ThemePreset, size};
     use crate::ui::theme_sync::{build_font_set, palette_to_cpui_theme};
 
@@ -372,6 +413,44 @@ mod tests {
             ctx.frame(&mut target, &mut shell);
             ctx.frame(&mut target, &mut shell);
             assert!(!target.snapshot().pixels.is_empty());
+            let rect = LAST_GLOBAL_RULES_CARD_RECT
+                .with(|slot| *slot.borrow())
+                .expect("unified global rules card must lay out");
+            assert!(
+                rect.w > 400.0 && rect.h > 300.0,
+                "unified global rules card must not collapse: {rect:?}"
+            );
         }
+
+        // Also verify the empty / not-yet-created state renders the full document card (no blank page).
+        let pal = Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite);
+        let (mut live, _rx) = crate::ui::state::LiveMatrix::new_for_test();
+        live.global_rules = crate::agent_sync::GlobalRulesSnapshot::default();
+        let mut shell = ShellView::new(PageId::GlobalRules, ThemeMode::Light, false)
+            .with_preview_appearance(
+                ThemePreset::GraphiteLight,
+                AppearanceMode::Light,
+                AccentPreset::Graphite,
+                true,
+            );
+        shell.live = Some(live);
+        let mut target = cpui::Offscreen::with_fonts(
+            size::DEFAULT_WINDOW.0,
+            size::DEFAULT_WINDOW.1,
+            1.0,
+            &fonts,
+        )
+        .expect("offscreen");
+        let mut ctx = cpui::Context::new(palette_to_cpui_theme(&pal, true));
+        ctx.set_locale(cpui::Locale::zh_cn());
+        ctx.frame(&mut target, &mut shell);
+        ctx.frame(&mut target, &mut shell);
+        let rect = LAST_GLOBAL_RULES_CARD_RECT
+            .with(|slot| *slot.borrow())
+            .expect("not-created global rules card must lay out");
+        assert!(
+            rect.w > 400.0 && rect.h > 300.0,
+            "not-created global rules card must not collapse: {rect:?}"
+        );
     }
 }

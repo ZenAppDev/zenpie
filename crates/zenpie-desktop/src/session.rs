@@ -37,6 +37,7 @@ use zenpie_x::ota::{ReleaseOffer, UpdateState};
 use crate::agent_sync::{
     AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
+use crate::cli_install::CliInstallInfo;
 use crate::federation::TraceRow;
 use crate::hub::CustomProviderPresetsMeta;
 use crate::matrix::MatrixRow;
@@ -509,6 +510,9 @@ pub(crate) enum Command {
     AdoptExternalSkill(AdoptExternalSkillRequest),
     RemoveBrokenExternalLink(PathBuf),
     RemoveInvalidLocalSkill(PathBuf),
+    RefreshCliInstall,
+    InstallCli,
+    UninstallCli,
     #[cfg(target_os = "windows")]
     RecreateWindowsShortcuts,
     CloseForTray,
@@ -599,6 +603,8 @@ pub(crate) enum Update {
         meta: Option<CustomProviderPresetsMeta>,
     },
     InstallInfo(InstallInfo),
+    CliInstallInfo(CliInstallInfo),
+    CliInstallBusy(bool),
     Peers(Vec<PeerInfo>),
     ApiKeys(Vec<KeySummary>),
     AdminKeys(Vec<KeySummary>),

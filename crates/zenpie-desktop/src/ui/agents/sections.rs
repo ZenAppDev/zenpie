@@ -118,30 +118,11 @@ pub(super) fn format_context_override_summary(
     }
 }
 
-/// Shared header for bottom policy cards: rounded accent icon badge + title + subtitle.
-fn render_policy_section_header(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    icon: IconName,
-    title: &str,
-    subtitle: &str,
-) {
-    ui.row().w_fill().items_center().gap(14.0).children(|ui| {
-        ui.row()
-            .size(40.0, 40.0)
-            .rounded(12.0)
-            .bg(c_alpha(
-                p.primary_container(),
-                if p.is_dark() { 0.52 } else { 0.72 },
-            ))
-            .center()
-            .children(|ui| {
-                ui.icon(icon).size(20.0).text_color(c(p.accent_text()));
-            });
-        ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-            label(ui, type_scale::GROUP, p.text_primary, title).font_weight(weight(600));
-            label(ui, type_scale::SUB, p.text_secondary, subtitle).w_fill();
-        });
+/// Shared header for policy cards on `AI 工具 → 默认策略`: title + subtitle.
+fn render_policy_section_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) {
+    ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+        label(ui, type_scale::GROUP, p.text_primary, title).font_weight(weight(600));
+        label(ui, type_scale::SUB, p.text_secondary, subtitle).w_fill();
     });
 }
 
@@ -256,7 +237,6 @@ pub(super) fn render_web_search_mode_section(
             render_policy_section_header(
                 ui,
                 p,
-                IconName::Globe,
                 "默认联网搜索方式",
                 "自动模式优先使用模型自带联网搜索，不支持时自动切换到已启用的 MCPs 搜索工具。",
             );
@@ -346,7 +326,6 @@ pub(super) fn render_global_strategy_strip(
                         render_policy_section_header(
                             ui,
                             p,
-                            IconName::Modules,
                             "默认接入策略",
                             "一键批量调整所有已启用 AI 工具的同步范围与写入方式；单个工具可在「工具配置」中单独覆盖。",
                         );
@@ -637,7 +616,6 @@ pub(super) fn render_global_context_limit_section(
             render_policy_section_header(
                 ui,
                 p,
-                IconName::Layers,
                 "全局上下文限制",
                 "自动将超过上限的超大上下文模型限制到该值，避免长对话占满费用或触发截断错误；不会放大原本更小的模型。",
             );

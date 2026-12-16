@@ -1,4 +1,4 @@
-//! `PageId::Requests` (`请求记录`): filterable compact trace table
+//! `PageId::Requests` (`请求与详情`): filterable compact trace table
 //! and right-side 580px trace detail drawer with Escape dismiss.
 
 use cpui::{Align, Key, Ui};
@@ -284,7 +284,7 @@ pub(in crate::ui) fn trace_model_window_and_reasoning(
 }
 
 impl ShellView {
-    /// Render `PageId::Requests` (`请求记录`) with trace list and detail drawer.
+    /// Render `PageId::Requests` (`请求与详情`) with trace list and detail drawer.
     pub(super) fn live_requests_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let hide_accounts = self.hide_accounts();
@@ -362,28 +362,34 @@ impl ShellView {
 
         ui.column().fill().overflow_hidden().children(|ui| {
             // Full-width page body: header + scrollable trace table
-            padded_page(ui).gap(14.0).children(|ui| {
+            padded_page(ui).gap(12.0).children(|ui| {
                 page_header_bar(
                     ui,
                     &p,
-                    "请求记录",
+                    "请求与详情",
                     Some("点击任意一条请求，在右侧查看完整模型路线、上下文构成、Token 明细与转发路径"),
-                    |ui| {
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            if let Some(picked) =
-                                segmented_control(ui, &p, &filter_options, req_filter)
-                            {
-                                req_filter = picked;
-                            }
-                            if has_traces
-                                && !usage_unavailable
-                                && ui.button("清空记录").ghost().clicked()
-                            {
-                                clear_usage_clicked = true;
-                            }
-                        });
-                    },
+                    |_| {},
                 );
+
+                // Filter toolbar row below header: segmented filter left, contextual clear action right (matching Plugins page).
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .children(|ui| {
+                        if let Some(picked) = segmented_control(ui, &p, &filter_options, req_filter)
+                        {
+                            req_filter = picked;
+                        }
+                        if has_traces
+                            && !usage_unavailable
+                            && ui.button("清空记录").ghost().clicked()
+                        {
+                            clear_usage_clicked = true;
+                        }
+                    });
 
                 scroll_column(ui).gap(14.0).children(|ui| {
                     if inflight_count > 0 {

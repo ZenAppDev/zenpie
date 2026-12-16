@@ -1,7 +1,7 @@
 //! Inline expandable route composer card (`surface_container_low`) inside `自动备用路线`:
 //! - Route metadata fields (`name`, `strategy`, `allow_cross_zone_fallback`, etc.) rendered
 //!   generically from `router-core`'s `edit_route` `ActionSpec` via `DeclActionFormState`;
-//! - Ordered candidate rows (`#1 主用`, `#2 备用`...) with `供应商 ▾` inline picker (local providers +
+//! - Ordered candidate rows (`#1`, `#2`...) with `供应商 ▾` inline picker (local providers +
 //!   `远程服务器`), `模型 ▾` inline searchable model picker + input, format tags, and `↑ / ↓ / ×`;
 //! - Submits through `router-core`'s `ui-decl#invoke-action` (`validate_route`) before saving.
 
@@ -355,13 +355,9 @@ impl RouteEditorState {
                                                 .gap(6.0)
                                                 .children(|ui| {
                                                     if idx == 0 {
-                                                        info_pill(ui, p, "#1 主用");
+                                                        info_pill(ui, p, "#1");
                                                     } else {
-                                                        subtle_pill(
-                                                            ui,
-                                                            p,
-                                                            format!("#{} 备用", idx + 1),
-                                                        );
+                                                        subtle_pill(ui, p, format!("#{}", idx + 1));
                                                     }
                                                     if ui
                                                         .button(&provider_label)

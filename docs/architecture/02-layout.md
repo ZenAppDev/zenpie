@@ -28,7 +28,7 @@
 
 ## 侧栏不随插件数量变长
 
-侧栏分两级，可以折叠成只剩图标。导航项由代码定义，见 [`crates/zenpie-desktop/src/shell.rs`](../../crates/zenpie-desktop/src/shell.rs)。其中「AI 工具」作为二级折叠组展开为「工具配置」（按工具独立配置的主从双栏）与「默认策略」（全局上下文限制、默认联网搜索方式与默认接入策略的唯一入口，「设置 → 常规与托盘」不再重复放置联网搜索卡片）；侧栏展开时页内不重复绘制二级标签，折叠为图标栏时才在页头自动提供切换条，见 [`crates/zenpie-desktop/src/ui/agents.rs`](../../crates/zenpie-desktop/src/ui/agents.rs)。
+侧栏分两级，可以折叠成只剩图标。导航项由代码定义，见 [`crates/zenpie-desktop/src/shell.rs`](../../crates/zenpie-desktop/src/shell.rs)。其中「AI 工具」作为二级折叠组展开为「工具配置」（按工具独立配置的主从双栏）与「默认策略」（全局上下文限制、默认联网搜索方式与默认接入策略的唯一入口，「设置 → 系统与常规」不再重复放置联网搜索卡片）；侧栏展开时页内不重复绘制二级标签，折叠为图标栏时才在页头自动提供切换条，见 [`crates/zenpie-desktop/src/ui/agents.rs`](../../crates/zenpie-desktop/src/ui/agents.rs)。
 
 下面这条规则没有例外：这些插件不许往一级侧栏加菜单项。
 
