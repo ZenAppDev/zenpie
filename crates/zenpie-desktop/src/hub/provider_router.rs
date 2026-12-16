@@ -294,6 +294,7 @@ pub(crate) struct RouterRouteDraft {
     pub(crate) allow_cross_zone_fallback: bool,
     pub(crate) auto_discovered: bool,
     pub(crate) decision: Option<Value>,
+    pub(crate) reasoning_efforts: Vec<String>,
     pub(crate) candidates: Vec<RouterCandidateDraft>,
 }
 
@@ -393,12 +394,21 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                         })
                         .unwrap_or_default();
                     let decision = r.get("decision").filter(|v| !v.is_null()).cloned();
+                    let raw_efforts: Vec<String> = r
+                        .get("reasoning_efforts")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                    let reasoning_efforts = zenpie_api::normalize_effort_list(&raw_efforts);
                     Some(RouterRouteDraft {
                         name,
                         strategy,
                         allow_cross_zone_fallback,
                         auto_discovered,
                         decision,
+                        reasoning_efforts,
                         candidates,
                     })
                 })
@@ -491,6 +501,10 @@ pub(crate) fn apply_router_settings(
             }
             if let Some(decision) = &r.decision {
                 obj.insert("decision".into(), decision.clone());
+            }
+            let norm_efforts = zenpie_api::normalize_effort_list(&r.reasoning_efforts);
+            if !norm_efforts.is_empty() {
+                obj.insert("reasoning_efforts".into(), json!(norm_efforts));
             }
             obj.insert("candidates".into(), Value::Array(cands));
             Value::Object(obj)

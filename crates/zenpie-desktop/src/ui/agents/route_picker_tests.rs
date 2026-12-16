@@ -191,3 +191,43 @@ fn router_fallback_derives_efforts_context_and_provider_label_for_custom_routes(
     assert_eq!(explicit.effective_context, Some(256_000));
     assert_eq!(explicit.reasoning_efforts, vec!["low", "high"]);
 }
+
+#[test]
+fn peer_backed_custom_route_fallback_derives_metadata_from_peer_detailed_models() {
+    let pm = allowlist_provider_models();
+    let router = json!({
+        "routes": [{
+            "name": "remote-reasoner",
+            "strategy": "failover",
+            "candidates": [
+                {"target": "peer", "peer_id": "cloud-hk", "model": "o3-remote"}
+            ]
+        }]
+    });
+    // Only the peer's own model entry is in detailed_models; custom route falls back to router_settings.
+    let detailed = vec![InferenceModelItem {
+        id: "cloud-hk/o3-remote".into(),
+        owned_by: "peer:cloud-hk".into(),
+        reasoning_efforts: vec!["medium".into(), "high".into()],
+        limit: Some(ProviderModelLimit {
+            context: Some(300_000),
+            output: Some(64_000),
+        }),
+        ..Default::default()
+    }];
+    let policy = ModelPolicyDto {
+        global_max_context_tokens: Some(200_000),
+        ..Default::default()
+    };
+
+    let entries = build_model_picker_entries_with_keypools(
+        &detailed, &pm, &router, &policy, "opencode", None,
+    );
+    let remote =
+        resolve_model_entry("remote-reasoner", &entries).expect("remote-reasoner fallback");
+    assert_eq!(remote.provider_label, "远程服务器 cloud-hk");
+    assert_eq!(remote.native_context, Some(300_000));
+    assert_eq!(remote.effective_context, Some(200_000));
+    assert!(remote.context_capped);
+    assert_eq!(remote.reasoning_efforts, vec!["medium", "high"]);
+}

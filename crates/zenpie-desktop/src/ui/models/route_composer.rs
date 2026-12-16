@@ -11,7 +11,11 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 
+use super::route_catalog::format_efforts_summary;
 use super::route_editor::{PendingRouterValidationKind, RouteEditorSnapshot, RouteEditorState};
+use super::route_reasoning::{
+    render_composer_candidate_efforts, render_composer_reasoning_section,
+};
 use super::route_schema::{build_validate_route_call, route_form_initial_values};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
@@ -37,6 +41,8 @@ impl RouteEditorState {
             Map::new(),
         );
         self.composer_decision = None;
+        self.composer_custom_efforts_enabled = false;
+        self.composer_reasoning_efforts.clear();
         self.composer_open_provider_picker = None;
         self.composer_open_model_picker = None;
         self.composer_model_filter.clear();
@@ -61,6 +67,9 @@ impl RouteEditorState {
             Map::new(),
         );
         self.composer_decision = route.decision;
+        let normalized_efforts = zenpie_api::normalize_effort_list(&route.reasoning_efforts);
+        self.composer_custom_efforts_enabled = !normalized_efforts.is_empty();
+        self.composer_reasoning_efforts = normalized_efforts;
         self.composer_open_provider_picker = None;
         self.composer_open_model_picker = None;
         self.composer_model_filter.clear();
@@ -150,6 +159,18 @@ impl RouteEditorState {
             return;
         }
 
+        let reasoning_efforts = if self.composer_custom_efforts_enabled {
+            let norm = zenpie_api::normalize_effort_list(&self.composer_reasoning_efforts);
+            if norm.is_empty() {
+                self.composer_error =
+                    Some("请至少选择一个推理级别，或切换为「自动跟随候选模型（默认）」".into());
+                return;
+            }
+            norm
+        } else {
+            Vec::new()
+        };
+
         let new_route = RouterRouteDto {
             name: name.clone(),
             strategy: strategy.clone(),
@@ -157,6 +178,7 @@ impl RouteEditorState {
             allow_protocol_translation: true,
             auto_discovered: false,
             decision: self.composer_decision.clone(),
+            reasoning_efforts,
             candidates: candidates.clone(),
         };
 
@@ -330,6 +352,9 @@ impl RouteEditorState {
 
                         let prov_open = self.composer_open_provider_picker == Some(idx);
                         let model_open = self.composer_open_model_picker == Some(idx);
+                        let cand_efforts = snap
+                            .catalog
+                            .candidate_reasoning_efforts(&self.composer_candidates[idx].dto);
 
                         ui.key(idx, |ui| {
                             ui.column()
@@ -439,6 +464,8 @@ impl RouteEditorState {
                                             });
                                         });
 
+                                    render_composer_candidate_efforts(ui, p, &cand_efforts);
+
                                     // Inline provider picker panel
                                     if prov_open {
                                         ui.flow().w_fill().pt(4.0).gap(6.0).children(|ui| {
@@ -532,6 +559,8 @@ impl RouteEditorState {
                                                             .row()
                                                             .px(8.0)
                                                             .py(4.0)
+                                                            .items_center()
+                                                            .gap(6.0)
                                                             .rounded(size::COMPACT_CONTROL_RADIUS)
                                                             .bg(c(p.surface_container_high))
                                                             .hover(|h| h.bg(hover_bg))
@@ -541,6 +570,19 @@ impl RouteEditorState {
                                                                     p.text_primary,
                                                                     &m.id,
                                                                 );
+                                                                if !m.reasoning_efforts.is_empty() {
+                                                                    label(
+                                                                        ui,
+                                                                        type_scale::CAPTION,
+                                                                        p.text_tertiary,
+                                                                        format!(
+                                                                            "· {}",
+                                                                            format_efforts_summary(
+                                                                                &m.reasoning_efforts
+                                                                            )
+                                                                        ),
+                                                                    );
+                                                                }
                                                             });
                                                         pointer_on_hover(ui, &resp);
                                                         if resp.clicked() {
@@ -592,6 +634,9 @@ impl RouteEditorState {
                         }
                     });
 
+                // Route-level reasoning effort range section
+                render_composer_reasoning_section(self, ui, p, &snap.catalog, is_validating);
+
                 hairline_h(ui, p);
 
                 // Footer save/cancel
@@ -639,6 +684,8 @@ impl RouteEditorState {
         }
         if cancel_clicked {
             self.composer_open = false;
+            self.composer_custom_efforts_enabled = false;
+            self.composer_reasoning_efforts.clear();
             self.composer_error = None;
         } else if save_clicked {
             self.save_composed_route(tx, snap);

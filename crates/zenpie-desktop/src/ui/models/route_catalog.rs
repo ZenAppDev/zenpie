@@ -83,6 +83,91 @@ impl RouteCatalog {
             RouterCandidateDto::default()
         }
     }
+
+    /// Look up the supported canonical reasoning effort levels for a single route candidate
+    /// from the local provider or remote peer catalog.
+    pub(super) fn candidate_reasoning_efforts(&self, cand: &RouterCandidateDto) -> Vec<String> {
+        let model_id = cand.model.trim();
+        if model_id.is_empty() {
+            return Vec::new();
+        }
+        let is_peer = cand.target.as_deref() == Some("peer")
+            || cand
+                .peer_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+        if is_peer {
+            let pid = cand.peer_id.as_deref().map(str::trim).unwrap_or_default();
+            return self
+                .peers
+                .iter()
+                .find(|pr| pr.id == pid)
+                .and_then(|pr| pr.models.iter().find(|m| m.id == model_id))
+                .map(|m| m.reasoning_efforts.clone())
+                .unwrap_or_default();
+        }
+        let plugin = cand.plugin.as_deref().map(str::trim).unwrap_or_default();
+        let provider = cand.provider.as_deref().map(str::trim).unwrap_or_default();
+        let matched_provider = if !plugin.is_empty() && !provider.is_empty() {
+            self.providers
+                .iter()
+                .find(|opt| opt.plugin_id == plugin && opt.provider_id == provider)
+                .or_else(|| {
+                    self.providers
+                        .iter()
+                        .find(|opt| opt.provider_id == provider)
+                })
+        } else if !provider.is_empty() {
+            self.providers
+                .iter()
+                .find(|opt| opt.provider_id == provider)
+        } else {
+            None
+        };
+        matched_provider
+            .and_then(|opt| opt.models.iter().find(|m| m.id == model_id))
+            .map(|m| m.reasoning_efforts.clone())
+            .unwrap_or_default()
+    }
+
+    /// Auto-derive the union of canonical reasoning effort levels supported across `candidates`.
+    pub(super) fn derive_route_reasoning_efforts(
+        &self,
+        candidates: &[RouterCandidateDto],
+    ) -> Vec<String> {
+        let mut merged = Vec::new();
+        for cand in candidates {
+            merged.extend(self.candidate_reasoning_efforts(cand));
+        }
+        zenpie_api::normalize_effort_list(&merged)
+    }
+
+    /// Resolve a route's effective reasoning effort range, returning `(efforts, is_custom)`.
+    pub(super) fn effective_route_reasoning_efforts(
+        &self,
+        route: &RouterRouteDto,
+    ) -> (Vec<String>, bool) {
+        let explicit = zenpie_api::normalize_effort_list(&route.reasoning_efforts);
+        if !explicit.is_empty() {
+            (explicit, true)
+        } else {
+            (
+                self.derive_route_reasoning_efforts(&route.candidates),
+                false,
+            )
+        }
+    }
+}
+
+/// Format a normalized effort list compactly using the same display labels as `agents.rs`.
+pub(super) fn format_efforts_summary(efforts: &[String]) -> String {
+    let has_both = efforts.iter().any(|e| e.eq_ignore_ascii_case("off"))
+        && efforts.iter().any(|e| e.eq_ignore_ascii_case("none"));
+    efforts
+        .iter()
+        .map(|lv| crate::ui::agents::effort_display_label(lv, has_both))
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 fn build_peer_model_options(
@@ -116,7 +201,12 @@ fn build_peer_model_options(
                 if model_id.is_empty() || !seen.insert(model_id.clone()) {
                     return None;
                 }
-                let reasoning_efforts = detailed_efforts(&model_id);
+                let from_peer = zenpie_api::normalize_effort_list(&m.reasoning_efforts);
+                let reasoning_efforts = if from_peer.is_empty() {
+                    detailed_efforts(&model_id)
+                } else {
+                    from_peer
+                };
                 Some(RouteModelOption {
                     id: model_id,
                     protocols: m.protocols.clone(),
@@ -283,6 +373,7 @@ pub(super) fn router_config_to_legacy_settings(
             allow_cross_zone_fallback: r.allow_cross_zone_fallback,
             auto_discovered: r.auto_discovered,
             decision: r.decision.clone(),
+            reasoning_efforts: zenpie_api::normalize_effort_list(&r.reasoning_efforts),
             candidates: r
                 .candidates
                 .iter()
@@ -339,6 +430,7 @@ pub(super) fn effective_router_config(
             allow_protocol_translation: true,
             auto_discovered: r.auto_discovered,
             decision: r.decision,
+            reasoning_efforts: zenpie_api::normalize_effort_list(&r.reasoning_efforts),
             candidates: r
                 .candidates
                 .into_iter()

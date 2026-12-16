@@ -11,7 +11,7 @@ use crate::ui::ShellView;
 use crate::ui::components::{c, c_alpha, label, pointer_on_hover, state_layer_hover, weight};
 
 /// Compact rounded choice pill used for inline thinking-effort and context-cap selection.
-pub(super) fn inline_choice_pill(
+pub(in crate::ui) fn inline_choice_pill(
     ui: &mut Ui<'_>,
     p: &Palette,
     text: &str,

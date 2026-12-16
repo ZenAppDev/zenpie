@@ -20,6 +20,9 @@ use super::route_catalog::{
 };
 use super::route_composer::CandidateDraftRow;
 use super::route_rail::RouteRailParams;
+use super::route_reasoning::{
+    render_candidate_reasoning_pill, render_route_detail_reasoning_strip,
+};
 use super::route_schema::{
     RouterUiSchema, apply_validated_alias_response, apply_validated_route_response,
     build_validate_alias_call,
@@ -94,6 +97,8 @@ pub(super) struct RouteEditorState {
     pub(super) composer_editing_original: Option<String>,
     pub(super) composer_form: DeclActionFormState,
     pub(super) composer_decision: Option<Value>,
+    pub(super) composer_custom_efforts_enabled: bool,
+    pub(super) composer_reasoning_efforts: Vec<String>,
     pub(super) composer_candidates: Vec<CandidateDraftRow>,
     pub(super) composer_open_provider_picker: Option<usize>,
     pub(super) composer_open_model_picker: Option<usize>,
@@ -273,6 +278,8 @@ impl RouteEditorState {
                 self.selected_item = Some(format!("route::{saved_name}"));
                 self.composer_open = false;
                 self.composer_editing_original = None;
+                self.composer_custom_efforts_enabled = false;
+                self.composer_reasoning_efforts.clear();
                 self.composer_error = None;
             }
             (PendingRouterValidationKind::Route { .. }, Err(err)) => {
@@ -429,6 +436,7 @@ impl RouteEditorState {
                 }
                 let prov_title = candidate_provider_title(snap, cand);
                 let protos = candidate_protocols(cand);
+                let cand_efforts = snap.catalog.candidate_reasoning_efforts(cand);
                 tonal_section(ui, p)
                     .px(14.0)
                     .py(11.0)
@@ -456,8 +464,13 @@ impl RouteEditorState {
                                             .font_weight(weight(600));
                                         mono_chip(ui, p, &cand.model);
                                     });
-                                if !protos.is_empty() {
-                                    subtle_pill(ui, p, format_protocols_line(&protos));
+                                if !cand_efforts.is_empty() || !protos.is_empty() {
+                                    ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
+                                        render_candidate_reasoning_pill(ui, p, &cand_efforts);
+                                        if !protos.is_empty() {
+                                            subtle_pill(ui, p, format_protocols_line(&protos));
+                                        }
+                                    });
                                 }
                             });
                     });
@@ -629,11 +642,11 @@ impl RouteEditorState {
                                                     }
                                                 });
 
-                                            // Strategy summary strip
+                                            // Strategy & reasoning effort summary strip
                                             tonal_section(ui, p)
                                                 .px(14.0)
                                                 .py(11.0)
-                                                .gap(6.0)
+                                                .gap(8.0)
                                                 .children(|ui| {
                                                     ui.row()
                                                         .w_fill()
@@ -661,6 +674,13 @@ impl RouteEditorState {
                                                         type_scale::SUB,
                                                         p.text_secondary,
                                                         strategy_plain_description(&route.strategy),
+                                                    );
+                                                    render_route_detail_reasoning_strip(
+                                                        ui,
+                                                        p,
+                                                        &snap.catalog,
+                                                        route,
+                                                        true,
                                                     );
                                                 });
 
@@ -753,12 +773,19 @@ impl RouteEditorState {
                                                     }
                                                 });
 
-                                            tonal_section(ui, p).p(14.0).gap(6.0).children(|ui| {
+                                            tonal_section(ui, p).p(14.0).gap(8.0).children(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::SUB,
                                                     p.text_secondary,
                                                     "该模型由已启用的供应商自动同步生成。点击右上角「转为自定义线路」即可为其追加多个供应商节点，在限流或故障时自动无缝切换。",
+                                                );
+                                                render_route_detail_reasoning_strip(
+                                                    ui,
+                                                    p,
+                                                    &snap.catalog,
+                                                    route,
+                                                    false,
                                                 );
                                             });
                                             Self::render_stepped_candidates(ui, snap, route, p);

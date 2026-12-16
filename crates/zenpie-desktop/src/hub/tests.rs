@@ -461,3 +461,49 @@ fn provider_local_import_and_host_grant_finish_trigger_mutation_creds_and_model_
     assert!(!mutates_credentials(&auth_step1));
     assert_eq!(model_refresh_target(&auth_step1), None);
 }
+
+#[test]
+fn router_settings_roundtrip_preserves_route_reasoning_efforts() {
+    let raw = json!({
+        "routes": [
+            {
+                "name": "coding-custom",
+                "strategy": "failover",
+                "reasoning_efforts": ["high", "low", "high", "invalid"],
+                "candidates": [{
+                    "plugin": "provider-std",
+                    "provider": "openai",
+                    "model": "gpt-5"
+                }]
+            },
+            {
+                "name": "coding-auto",
+                "strategy": "failover",
+                "candidates": [{
+                    "plugin": "provider-std",
+                    "provider": "openai",
+                    "model": "gpt-5"
+                }]
+            }
+        ]
+    });
+    let drafts = router_routes_from_settings(&raw);
+    assert_eq!(drafts.len(), 2);
+    assert_eq!(drafts[0].reasoning_efforts, vec!["low", "high"]);
+    assert!(drafts[1].reasoning_efforts.is_empty());
+
+    let written = apply_router_settings(
+        &json!({}),
+        &drafts,
+        None,
+        &std::collections::BTreeMap::new(),
+    );
+    assert_eq!(
+        written["routes"][0]["reasoning_efforts"],
+        json!(["low", "high"])
+    );
+    assert!(
+        written["routes"][1].get("reasoning_efforts").is_none(),
+        "empty reasoning_efforts should be omitted from legacy router settings"
+    );
+}

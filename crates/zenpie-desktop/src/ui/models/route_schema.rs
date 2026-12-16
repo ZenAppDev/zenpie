@@ -333,6 +333,17 @@ pub(super) fn apply_validated_route_response(
     let norm_cross_zone = response
         .get("allow_cross_zone_fallback")
         .and_then(Value::as_bool);
+    let norm_efforts = response
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let raw: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            zenpie_api::normalize_effort_list(&raw)
+        })
+        .filter(|v| !v.is_empty());
 
     if let Some(first) = next_cfg.routes.first_mut() {
         first.name = norm_name.clone();
@@ -341,6 +352,11 @@ pub(super) fn apply_validated_route_response(
         }
         if let Some(cz) = norm_cross_zone {
             first.allow_cross_zone_fallback = cz;
+        }
+        // Preserve user-configured `reasoning_efforts` from `next_cfg` when the external
+        // `validate_route` plugin response omits or does not echo the field.
+        if let Some(efforts) = norm_efforts {
+            first.reasoning_efforts = efforts;
         }
     }
     if let Some(orig) = editing_original

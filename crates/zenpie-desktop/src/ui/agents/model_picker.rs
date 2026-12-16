@@ -181,87 +181,86 @@ pub(super) fn build_model_picker_entries_for_router(
         }
     };
 
-    let derive_route_meta =
-        |rm: &RouteMeta| -> Option<(String, String, bool, Option<u64>, Vec<String>)> {
-            let active_cands: Vec<&RouteCandidateMeta> = rm
-                .candidates
-                .iter()
-                .filter(|c| route_candidate_is_active(c))
-                .collect();
-            if active_cands.is_empty() {
-                return None;
-            }
-            let primary_provider_id = active_cands
-                .first()
-                .map(|c| {
-                    if c.is_peer {
-                        if c.provider.is_empty() {
-                            String::new()
-                        } else {
-                            format!("peer:{}", c.provider)
-                        }
+    let derive_route_meta = |rm: &RouteMeta| -> Option<DerivedRouteMeta> {
+        let active_cands: Vec<&RouteCandidateMeta> = rm
+            .candidates
+            .iter()
+            .filter(|c| route_candidate_is_active(c))
+            .collect();
+        if active_cands.is_empty() {
+            return None;
+        }
+        let primary_provider_id = active_cands
+            .first()
+            .map(|c| {
+                if c.is_peer {
+                    if c.provider.is_empty() {
+                        String::new()
                     } else {
-                        c.provider.clone()
-                    }
-                })
-                .unwrap_or_default();
-            let mut labels: Vec<String> = Vec::new();
-            let mut native_ctx: Option<u64> = None;
-            let mut raw_efforts: Vec<String> = Vec::new();
-            for cand in &active_cands {
-                let lbl = if cand.is_peer {
-                    if cand.provider.is_empty() {
-                        "远程服务器".to_string()
-                    } else {
-                        format!("远程服务器 {}", cand.provider)
+                        format!("peer:{}", c.provider)
                     }
                 } else {
-                    configured_provider_labels
-                        .get(cand.provider.as_str())
-                        .copied()
-                        .unwrap_or(cand.provider.as_str())
-                        .to_string()
-                };
-                if !lbl.is_empty() && !labels.contains(&lbl) {
-                    labels.push(lbl);
+                    c.provider.clone()
                 }
-                if cand.is_peer {
-                    if let Some(peer_item) =
-                        peer_detailed_by_pair.get(&(cand.provider.as_str(), cand.up_model.as_str()))
-                    {
-                        if native_ctx.is_none() {
-                            native_ctx = peer_item.limit.as_ref().and_then(|l| l.context);
-                        }
-                        raw_efforts.extend(peer_item.reasoning_efforts.iter().cloned());
-                    }
-                } else if let Some((_, pm_item)) =
-                    pm_by_pair.get(&(cand.provider.as_str(), cand.up_model.as_str()))
+            })
+            .unwrap_or_default();
+        let mut labels: Vec<String> = Vec::new();
+        let mut native_ctx: Option<u64> = None;
+        let mut raw_efforts: Vec<String> = Vec::new();
+        for cand in &active_cands {
+            let lbl = if cand.is_peer {
+                if cand.provider.is_empty() {
+                    "远程服务器".to_string()
+                } else {
+                    format!("远程服务器 {}", cand.provider)
+                }
+            } else {
+                configured_provider_labels
+                    .get(cand.provider.as_str())
+                    .copied()
+                    .unwrap_or(cand.provider.as_str())
+                    .to_string()
+            };
+            if !lbl.is_empty() && !labels.contains(&lbl) {
+                labels.push(lbl);
+            }
+            if cand.is_peer {
+                if let Some(peer_item) =
+                    peer_detailed_by_pair.get(&(cand.provider.as_str(), cand.up_model.as_str()))
                 {
                     if native_ctx.is_none() {
-                        native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
+                        native_ctx = peer_item.limit.as_ref().and_then(|l| l.context);
                     }
-                    raw_efforts.extend(pm_item.reasoning_efforts.iter().cloned());
+                    raw_efforts.extend(peer_item.reasoning_efforts.iter().cloned());
                 }
+            } else if let Some((_, pm_item)) =
+                pm_by_pair.get(&(cand.provider.as_str(), cand.up_model.as_str()))
+            {
+                if native_ctx.is_none() {
+                    native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
+                }
+                raw_efforts.extend(pm_item.reasoning_efforts.iter().cloned());
             }
-            let provider_label = if labels.is_empty() {
-                "自定义路线".to_string()
-            } else {
-                labels.join(" → ")
-            };
-            let is_multi_provider = active_cands.len() > 1 || labels.len() > 1;
-            let efforts = if !rm.explicit_efforts.is_empty() {
-                rm.explicit_efforts.clone()
-            } else {
-                zenpie_api::normalize_effort_list(&raw_efforts)
-            };
-            Some((
-                primary_provider_id,
-                provider_label,
-                is_multi_provider,
-                native_ctx,
-                efforts,
-            ))
+        }
+        let provider_label = if labels.is_empty() {
+            "自定义路线".to_string()
+        } else {
+            labels.join(" → ")
         };
+        let is_multi_provider = active_cands.len() > 1 || labels.len() > 1;
+        let efforts = if !rm.explicit_efforts.is_empty() {
+            rm.explicit_efforts.clone()
+        } else {
+            zenpie_api::normalize_effort_list(&raw_efforts)
+        };
+        Some(DerivedRouteMeta {
+            provider_id: primary_provider_id,
+            provider_label,
+            is_multi_provider,
+            native_ctx,
+            efforts,
+        })
+    };
 
     let mut entries = Vec::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
@@ -328,9 +327,9 @@ pub(super) fn build_model_picker_entries_for_router(
                     })
                     .collect();
                 if active_origins.is_empty() {
-                    if let Some((pid, lbl, multi, _, _)) = route_meta.and_then(&derive_route_meta) {
-                        is_multi_provider = multi;
-                        (pid, lbl, raw_id)
+                    if let Some(dm) = route_meta.and_then(derive_route_meta) {
+                        is_multi_provider = dm.is_multi_provider;
+                        (dm.provider_id, dm.provider_label, raw_id)
                     } else {
                         continue;
                     }
@@ -362,9 +361,9 @@ pub(super) fn build_model_picker_entries_for_router(
                 && let Some(&(lbl, _)) = pm_by_pair.get(&(prefix, rest))
             {
                 (prefix.to_owned(), lbl.to_owned(), rest)
-            } else if let Some((pid, lbl, multi, _, _)) = route_meta.and_then(&derive_route_meta) {
-                is_multi_provider = multi;
-                (pid, lbl, raw_id)
+            } else if let Some(dm) = route_meta.and_then(derive_route_meta) {
+                is_multi_provider = dm.is_multi_provider;
+                (dm.provider_id, dm.provider_label, raw_id)
             } else if has_catalog && known_model_enabled.get(raw_id) == Some(&false) {
                 continue;
             } else if has_catalog
@@ -444,14 +443,13 @@ pub(super) fn build_model_picker_entries_for_router(
             }
         }
         if (native_ctx.is_none() || efforts.is_empty())
-            && let Some((_, _, _, route_ctx, route_efforts)) =
-                route_meta.and_then(&derive_route_meta)
+            && let Some(dm) = route_meta.and_then(derive_route_meta)
         {
             if native_ctx.is_none() {
-                native_ctx = route_ctx;
+                native_ctx = dm.native_ctx;
             }
             if efforts.is_empty() {
-                efforts = route_efforts;
+                efforts = dm.efforts;
             }
         }
 
@@ -525,19 +523,17 @@ pub(super) fn build_model_picker_entries_for_router(
                 continue;
             }
             if seen_ids.insert(id.clone()) {
-                if let Some((provider_id, provider_label, _, native_ctx, efforts)) =
-                    router_routes.get(id.as_str()).and_then(&derive_route_meta)
-                {
-                    let (effective_context, context_capped) = make_ctx(native_ctx);
+                if let Some(dm) = router_routes.get(id.as_str()).and_then(derive_route_meta) {
+                    let (effective_context, context_capped) = make_ctx(dm.native_ctx);
                     entries.push(ModelPickerEntry {
                         id: id.clone(),
                         display_model: id,
-                        provider_id,
-                        provider_label,
-                        native_context: native_ctx,
+                        provider_id: dm.provider_id,
+                        provider_label: dm.provider_label,
+                        native_context: dm.native_ctx,
                         effective_context,
                         context_capped,
-                        reasoning_efforts: efforts,
+                        reasoning_efforts: dm.efforts,
                     });
                     continue;
                 }
@@ -568,6 +564,14 @@ pub(super) fn build_model_picker_entries_for_router(
     }
 
     entries
+}
+
+struct DerivedRouteMeta {
+    provider_id: String,
+    provider_label: String,
+    is_multi_provider: bool,
+    native_ctx: Option<u64>,
+    efforts: Vec<String>,
 }
 
 struct RouteCandidateMeta {

@@ -126,6 +126,7 @@ pub(super) fn synthesize_detailed_models_for_router(
 
     let effective_router = router_settings;
     let mut route_candidates: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    let mut route_explicit_efforts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Some(routes) = effective_router
         .get("routes")
         .and_then(serde_json::Value::as_array)
@@ -140,6 +141,17 @@ pub(super) fn synthesize_detailed_models_for_router(
             };
             if name.is_empty() {
                 continue;
+            }
+            let raw_explicit: Vec<String> = r
+                .get("reasoning_efforts")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let norm_explicit = normalize_effort_list(&raw_explicit);
+            if !norm_explicit.is_empty() {
+                route_explicit_efforts.insert(name.to_string(), norm_explicit);
             }
             let cands: Vec<(String, String, String)> = r
                 .get("candidates")
@@ -280,6 +292,16 @@ pub(super) fn synthesize_detailed_models_for_router(
             "zenpie".to_string()
         };
 
+        let final_efforts = route_explicit_efforts
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| normalize_effort_list(&efforts));
+        if let Some(def) = &default_effort
+            && !final_efforts.is_empty()
+            && !final_efforts.iter().any(|e| e.eq_ignore_ascii_case(def))
+        {
+            default_effort = None;
+        }
         out.push(InferenceModelItem {
             id,
             owned_by,
@@ -288,7 +310,7 @@ pub(super) fn synthesize_detailed_models_for_router(
             translated: false,
             protocols,
             providers,
-            reasoning_efforts: normalize_effort_list(&efforts),
+            reasoning_efforts: final_efforts,
             default_reasoning_effort: default_effort,
             limit,
         });
@@ -453,9 +475,9 @@ pub(super) fn append_peer_models_from_info(out: &mut Vec<InferenceModelItem>, pe
                 translated: false,
                 protocols: m.protocols.clone(),
                 providers: Vec::new(),
-                reasoning_efforts: Vec::new(),
-                default_reasoning_effort: None,
-                limit: None,
+                reasoning_efforts: normalize_effort_list(&m.reasoning_efforts),
+                default_reasoning_effort: m.default_reasoning_effort.clone(),
+                limit: m.limit.clone(),
             });
         }
     }
@@ -663,12 +685,14 @@ mod tests {
                         protocols: vec!["openai_responses".into()],
                         health: "healthy".into(),
                         upstream_summary: None,
+                        ..FederationModel::default()
                     },
                     FederationModel {
                         id: "openai/gpt-6.3-astra".into(),
                         protocols: vec!["openai_chat".into()],
                         health: "healthy".into(),
                         upstream_summary: None,
+                        ..FederationModel::default()
                     },
                 ],
                 ..PeerInfo::default()
@@ -684,6 +708,7 @@ mod tests {
                     protocols: vec!["openai_chat".into()],
                     health: "healthy".into(),
                     upstream_summary: None,
+                    ..FederationModel::default()
                 }],
                 ..PeerInfo::default()
             },
@@ -734,5 +759,80 @@ mod tests {
         );
         let ids: Vec<&str> = out.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["mimo/mimo-v2.6-pro"]);
+    }
+
+    #[test]
+    fn peer_info_and_route_synthesis_preserve_reasoning_efforts_and_limits() {
+        let pm = ProviderModelsResponse {
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-std".into(),
+                provider_id: "openai".into(),
+                label: "OpenAI".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![ProviderModelItem {
+                    id: "gpt-5".into(),
+                    name: "GPT-5".into(),
+                    enabled: true,
+                    protocols: vec!["openai_responses".into()],
+                    reasoning_efforts: vec![
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                        "xhigh".into(),
+                    ],
+                    default_reasoning_effort: Some("xhigh".into()),
+                    ..ProviderModelItem::default()
+                }],
+                ..ProviderModelsEntry::default()
+            }],
+            ..ProviderModelsResponse::default()
+        };
+        let router = json!({
+            "routes": [{
+                "name": "coding-capped",
+                "reasoning_efforts": ["low", "medium"],
+                "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "gpt-5"}]
+            }]
+        });
+
+        let mut out = super::synthesize_detailed_models(&pm, &router, &ModelPolicyDto::default());
+        let coding = out
+            .iter()
+            .find(|m| m.id == "coding-capped")
+            .expect("coding-capped route");
+        assert_eq!(coding.reasoning_efforts, vec!["low", "medium"]);
+        assert_eq!(coding.default_reasoning_effort, None);
+
+        let peers = vec![PeerInfo {
+            id: "cloud-hk".into(),
+            name: "香港服务器".into(),
+            zone: NetworkZone::External,
+            enabled: true,
+            health: PeerHealth::Online,
+            models: vec![FederationModel {
+                id: "o3-remote".into(),
+                protocols: vec!["openai_chat".into()],
+                health: "healthy".into(),
+                reasoning_efforts: vec!["high".into(), "low".into()],
+                default_reasoning_effort: Some("high".into()),
+                limit: Some(zenpie_api::ProviderModelLimit {
+                    context: Some(200_000),
+                    output: Some(64_000),
+                }),
+                ..FederationModel::default()
+            }],
+            ..PeerInfo::default()
+        }];
+        append_peer_models_from_info(&mut out, &peers);
+        let peer_item = out
+            .iter()
+            .find(|m| m.id == "cloud-hk/o3-remote")
+            .expect("peer model appended");
+        assert_eq!(peer_item.reasoning_efforts, vec!["low", "high"]);
+        assert_eq!(peer_item.default_reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(
+            peer_item.limit.as_ref().and_then(|l| l.context),
+            Some(200_000)
+        );
     }
 }

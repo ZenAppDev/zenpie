@@ -25,6 +25,9 @@ mod route_editor;
 mod route_rail;
 #[cfg(test)]
 mod route_rail_tests;
+mod route_reasoning;
+#[cfg(test)]
+mod route_reasoning_tests;
 mod route_schema;
 #[cfg(test)]
 mod route_tests;

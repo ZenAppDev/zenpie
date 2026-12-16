@@ -260,12 +260,14 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
                 protocols: vec!["openai_chat".into()],
                 health: "healthy".into(),
                 upstream_summary: None,
+                ..FederationModel::default()
             },
             FederationModel {
                 id: "claude-sonnet-4".into(),
                 protocols: vec!["anthropic".into()],
                 health: "healthy".into(),
                 upstream_summary: None,
+                ..FederationModel::default()
             },
         ],
         ..PeerInfo::default()
@@ -360,6 +362,7 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
                 protocols: vec!["openai_chat".into(), "anthropic".into()],
                 ..RouterCandidateDto::default()
             }],
+            ..RouterRouteDto::default()
         }],
         aliases: BTreeMap::new(),
     };
