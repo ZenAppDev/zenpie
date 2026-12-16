@@ -11,6 +11,8 @@ mod plugin_sync;
 mod plugin_ui;
 pub(crate) mod quota_cache;
 mod remote;
+#[cfg(test)]
+mod remote_tests;
 mod runtime_views;
 #[cfg(test)]
 mod tests;

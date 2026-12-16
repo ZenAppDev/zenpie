@@ -4,14 +4,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use tokio::sync::mpsc::UnboundedSender;
+
 use crate::client::AdminClient;
 use zenpie_api::{
     AddPeerRequest, NetworkZone, NewKeyRequest, PeerHealth, PeerInfo, ProviderModelFetchStatus,
     UpdatePeerRequest,
 };
 
+use super::views::{load_managed_nodes, push_runtime_views};
+use super::worker::WorkspaceRuntime;
 use super::{
-    ConnectRemoteRequest, RemoteProbeReport, UpdateRemoteServerRequest, WorkspaceServerSummary,
+    ConnectRemoteRequest, RemoteProbeReport, Update, UpdateRemoteServerRequest,
+    WorkspaceServerSummary,
 };
 use crate::federation::{
     DesktopNodeRecord, DesktopNodeStore, derive_endpoints, infer_network_zone, sanitize_server_id,
@@ -684,4 +689,153 @@ pub(super) async fn probe_all_managed_servers(
         }
     }
     map
+}
+
+pub(super) async fn handle_probe_managed_server(
+    rt: &mut WorkspaceRuntime,
+    id: String,
+    tx: &UnboundedSender<Update>,
+) {
+    let _ = tx.send(Update::RemoteServerProbing {
+        id: id.clone(),
+        testing: true,
+    });
+    rt.wake_ui();
+    rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
+    if let Some(rec) = rt.managed_nodes.iter().find(|r| r.id == id).cloned() {
+        if let (Some(url), Some(key)) = (&rec.admin_url, &rec.admin_key)
+            && !url.trim().is_empty()
+            && !key.trim().is_empty()
+        {
+            match probe_remote_server(url, key, Some(&rt.local_admin)).await {
+                Ok(rep) => {
+                    rt.remote_health.insert(
+                        id.clone(),
+                        RemoteHealthEntry {
+                            online: true,
+                            latency_ms: Some(rep.latency_ms),
+                            version: Some(rep.version.clone()),
+                            last_error: None,
+                        },
+                    );
+                    rt.emit_workspace_state(tx);
+                    let _ = tx.send(Update::Notice(format!(
+                        "远程服务器「{}」连接正常（v{} · {} ms）",
+                        rec.name, rep.version, rep.latency_ms
+                    )));
+                }
+                Err(err) => {
+                    rt.remote_health.insert(
+                        id.clone(),
+                        RemoteHealthEntry {
+                            online: false,
+                            latency_ms: None,
+                            version: None,
+                            last_error: Some(err.clone()),
+                        },
+                    );
+                    rt.emit_workspace_state(tx);
+                    let _ = tx.send(Update::Error(format!(
+                        "远程服务器「{}」连接失败：{err}",
+                        rec.name
+                    )));
+                }
+            }
+        } else {
+            let _ = tx.send(Update::Error(format!(
+                "远程服务器「{}」未配置管理接口地址或管理密钥",
+                rec.name
+            )));
+        }
+    } else {
+        let _ = tx.send(Update::Error(format!("未找到远程服务器 {id}")));
+    }
+    let _ = tx.send(Update::RemoteServerProbing { id, testing: false });
+    rt.wake_ui();
+}
+
+pub(super) async fn handle_update_remote_server(
+    rt: &mut WorkspaceRuntime,
+    req: UpdateRemoteServerRequest,
+    tx: &UnboundedSender<Update>,
+) {
+    match update_remote_server(&rt.data_dir, &rt.local_admin, req).await {
+        Ok(outcome) => {
+            rt.managed_nodes = outcome.managed_nodes;
+            if let Some(entry) = outcome.health {
+                rt.remote_health.insert(outcome.id.clone(), entry);
+            }
+            rt.refresh_local_peers().await;
+            rt.emit_workspace_state(tx);
+            if rt.active_workspace.is_local() {
+                push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+            }
+            if let Some(warn) = outcome.forwarding_warning {
+                let _ = tx.send(Update::Notice(format!(
+                    "已更新远程服务器「{}」（本机转发同步提示：{warn}）",
+                    outcome.name
+                )));
+            } else {
+                let _ = tx.send(Update::Notice(format!(
+                    "已更新远程服务器「{}」",
+                    outcome.name
+                )));
+            }
+        }
+        Err(err) => {
+            let _ = tx.send(Update::Error(err));
+        }
+    }
+}
+
+pub(super) async fn handle_probe_peer(
+    rt: &mut WorkspaceRuntime,
+    id: String,
+    tx: &UnboundedSender<Update>,
+) {
+    let _ = tx.send(Update::RemoteServerProbing {
+        id: id.clone(),
+        testing: true,
+    });
+    rt.wake_ui();
+    match rt.admin.probe_peer(&id).await {
+        Ok(info) => {
+            if rt.active_workspace.is_local()
+                && let Some(rec) = rt.managed_nodes.iter().find(|r| r.id == id).cloned()
+                && let (Some(url), Some(key)) = (&rec.admin_url, &rec.admin_key)
+                && !url.trim().is_empty()
+                && !key.trim().is_empty()
+            {
+                let entry = match probe_remote_server(url, key, Some(&rt.local_admin)).await {
+                    Ok(rep) => RemoteHealthEntry {
+                        online: true,
+                        latency_ms: Some(rep.latency_ms),
+                        version: Some(rep.version),
+                        last_error: None,
+                    },
+                    Err(err) => RemoteHealthEntry {
+                        online: false,
+                        latency_ms: None,
+                        version: None,
+                        last_error: Some(err),
+                    },
+                };
+                rt.remote_health.insert(id.clone(), entry);
+            }
+            let _ = tx.send(Update::Notice(format!(
+                "远程服务器 {} 连接测试完成（{:?}）",
+                info.name, info.health
+            )));
+            if rt.active_workspace.is_local() {
+                rt.refresh_local_peers().await;
+                rt.emit_workspace_state(tx);
+            }
+            push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+        }
+        Err(e) => {
+            let _ = tx.send(Update::Error(e.to_string()));
+        }
+    }
+    let _ = tx.send(Update::RemoteServerProbing { id, testing: false });
+    rt.wake_ui();
 }

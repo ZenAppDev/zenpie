@@ -115,57 +115,7 @@ pub(super) async fn dispatch_ops_command(
 ) -> CommandFlow {
     match cmd {
         Command::ProbePeer { id } => {
-            let _ = tx.send(Update::RemoteServerProbing {
-                id: id.clone(),
-                testing: true,
-            });
-            rt.wake_ui();
-            match rt.admin.probe_peer(&id).await {
-                Ok(info) => {
-                    if rt.active_workspace.is_local()
-                        && let Some(rec) = rt.managed_nodes.iter().find(|r| r.id == id).cloned()
-                        && let (Some(url), Some(key)) = (&rec.admin_url, &rec.admin_key)
-                        && !url.trim().is_empty()
-                        && !key.trim().is_empty()
-                    {
-                        let entry = match super::remote::probe_remote_server(
-                            url,
-                            key,
-                            Some(&rt.local_admin),
-                        )
-                        .await
-                        {
-                            Ok(rep) => super::remote::RemoteHealthEntry {
-                                online: true,
-                                latency_ms: Some(rep.latency_ms),
-                                version: Some(rep.version),
-                                last_error: None,
-                            },
-                            Err(err) => super::remote::RemoteHealthEntry {
-                                online: false,
-                                latency_ms: None,
-                                version: None,
-                                last_error: Some(err),
-                            },
-                        };
-                        rt.remote_health.insert(id.clone(), entry);
-                    }
-                    let _ = tx.send(Update::Notice(format!(
-                        "远程服务器 {} 连接测试完成（{:?}）",
-                        info.name, info.health
-                    )));
-                    if rt.active_workspace.is_local() {
-                        rt.refresh_local_peers().await;
-                        rt.emit_workspace_state(tx);
-                    }
-                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e.to_string()));
-                }
-            }
-            let _ = tx.send(Update::RemoteServerProbing { id, testing: false });
-            rt.wake_ui();
+            super::remote::handle_probe_peer(rt, id, tx).await;
         }
         Command::AddPeer(req) => match rt.admin.add_peer(&req).await {
             Ok(info) => {
