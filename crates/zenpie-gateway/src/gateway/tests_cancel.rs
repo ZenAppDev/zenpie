@@ -115,6 +115,7 @@ fn catalog_router(model_id: &'static str) -> Router {
                     upstream_summary: None,
                 }],
                 mcp_tools: Vec::new(),
+                mcp_services: Vec::new(),
             })
         }),
     )

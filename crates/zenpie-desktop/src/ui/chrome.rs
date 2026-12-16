@@ -12,7 +12,7 @@ use super::motion::motion_for;
 use super::{ShellView, state};
 use crate::federation::zone_label;
 use crate::pages::Status;
-use crate::session::{Command, InstanceConnectionState, WorkspaceTarget};
+use crate::session::{Command, InstanceConnectionState};
 use crate::shell::{
     CapabilityPlugin, NavGroup, NavGroupId, NavItem, NavNode, NavSection, PageId, SettingsSection,
 };
@@ -114,13 +114,12 @@ enum SidebarNavAction {
 }
 
 impl ShellView {
-    /// 聚焦在远程服务器时显示在工作区顶部的 28px 轻量横幅（带一键「切回本机」按钮）。
+    /// 聚焦在远程服务器时显示在工作区顶部的 28px 轻量横幅。
     pub(in crate::ui) fn remote_workspace_banner(&mut self, ui: &mut Ui<'_>) {
         let Some(remote_name) = self.active_remote_label() else {
             return;
         };
         let p = *self.palette();
-        let hover_bg = state_layer_hover(&p, false);
         let zone_suffix = self
             .live
             .as_ref()
@@ -131,7 +130,6 @@ impl ShellView {
             })
             .unwrap_or_default();
 
-        let mut switch_local = false;
         ui.column().w_fill().children(|ui| {
             ui.row()
                 .w_fill()
@@ -140,7 +138,6 @@ impl ShellView {
                 .py(3.0)
                 .bg(c(p.info_soft))
                 .items_center()
-                .justify_between()
                 .gap(10.0)
                 .children(|ui| {
                     ui.row()
@@ -159,38 +156,9 @@ impl ShellView {
                             .text_color(c(p.info))
                             .truncate();
                         });
-
-                    let (_, resp) = ui
-                        .row()
-                        .min_h(21.0)
-                        .px(9.0)
-                        .py(2.0)
-                        .rounded(size::COMPACT_CONTROL_RADIUS)
-                        .bg(c(p.canvas))
-                        .border(1.0, c_alpha(p.info, 0.32))
-                        .hover(|s| s.bg(hover_bg))
-                        .items_center()
-                        .gap(4.0)
-                        .children_with_response(|ui| {
-                            ui.text("切回本机")
-                                .text_size(11.5)
-                                .font_semibold()
-                                .text_color(c(p.info))
-                                .truncate();
-                        });
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
-                        switch_local = true;
-                    }
                 });
             ui.row().w_fill().h(1.0).bg(c_alpha(p.info, 0.24));
         });
-
-        if switch_local && let Some(live) = &self.live {
-            let _ = live
-                .tx
-                .send(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
-        }
     }
 
     /// 集成标题栏与顶栏：侧栏折叠、品牌图标、常驻工作区切换胶囊、居中搜索触发器、OTA 提示、隐私模式、快捷外观与窗口控制按钮。

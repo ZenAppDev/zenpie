@@ -8,22 +8,25 @@ use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::oneshot;
 use zenpie_agent::skills_discovery as skills;
+use zenpie_api::PeerHealth;
 use zenpie_decl::{LoadMode, Targets};
 
 use super::app_grid::tools_for_plugin;
 use super::skill_meta::{SkillOriginKind, SkillOriginMeta, cached_skill_meta, friendly_tool_label};
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
-    Capability, MatrixRow, PEER_PREFIX, friendly_tool_plugin_label, is_agent_enabled_on_assignment,
-    merge_tool_assignments, toggle_agent_on_assignment, tool_plugin_id, unified_tool_assignment_id,
+    Capability, MatrixRow, PEER_PREFIX, find_peer_service, friendly_tool_plugin_label,
+    is_agent_enabled_on_assignment, merge_tool_assignments, parse_peer_service_assignment_id,
+    peer_display_name, strip_removed_peer_suffix, toggle_agent_on_assignment, tool_plugin_id,
+    unified_tool_assignment_id,
 };
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, floating_page_drawer, hairline_h, label, mono_chip, mono_text,
-    pointer_on_hover, scroll_column, segmented_control, state_layer_hover, status_pill,
-    tonal_section, weight,
+    bounded_scroll_box, c, floating_page_drawer, hairline_h, info_pill, label, mono_chip,
+    mono_text, pointer_on_hover, scroll_column, segmented_control, state_layer_hover, status_pill,
+    subtle_pill, tonal_section, weight,
 };
 use crate::ui::hub_drawer::open_external_url;
 
@@ -159,15 +162,32 @@ impl MatrixWorkbenchState {
         let mut group_enabled = target_rows.iter().any(|r| r.assignment.enabled);
         let is_tool_plugin = target_tool_pid.is_some();
         let detached_tool_plugin = is_tool_plugin && plugin_tools.is_empty();
-        let detached_peer = primary_row
-            .assignment
-            .id
-            .strip_prefix(PEER_PREFIX)
-            .is_some_and(|peer_id| !props.peers.iter().any(|peer| peer.id == peer_id));
+        let peer_service_pair = parse_peer_service_assignment_id(&primary_row.assignment.id);
+        let detached_peer = if let Some((peer_id, service_id)) = peer_service_pair {
+            find_peer_service(&props.peers, peer_id, service_id).is_none()
+        } else {
+            primary_row
+                .assignment
+                .id
+                .strip_prefix(PEER_PREFIX)
+                .is_some_and(|peer_id| !props.peers.iter().any(|peer| peer.id == peer_id))
+        };
+        let peer_offline = peer_service_pair
+            .and_then(|(peer_id, service_id)| find_peer_service(&props.peers, peer_id, service_id))
+            .is_some_and(|(peer, _)| peer.health == PeerHealth::Unreachable);
+        let remote_mcp_workspace =
+            props.capability == Capability::Mcp && !props.workspace_is_local;
+        let display_title: Cow<'_, str> = if peer_service_pair.is_some() {
+            Cow::Borrowed(strip_removed_peer_suffix(title.as_ref()))
+        } else {
+            title
+        };
         let (header_status, header_status_label) = if detached_tool_plugin {
             (Status::Warn, "插件未启用")
         } else if detached_peer {
             (Status::Error, "已移除")
+        } else if peer_offline {
+            (Status::Error, "服务器离线")
         } else if group_enabled {
             (Status::Ok, "已启用")
         } else {
@@ -193,7 +213,7 @@ impl MatrixWorkbenchState {
                             .items_center()
                             .gap(8.0)
                             .children(|ui| {
-                                label(ui, type_scale::GROUP, p.text_primary, &title);
+                                label(ui, type_scale::GROUP, p.text_primary, &display_title);
                                 status_pill(ui, p, header_status, header_status_label);
                             });
                         if is_tool_plugin {
@@ -212,6 +232,9 @@ impl MatrixWorkbenchState {
                                 .map(|r| {
                                     let mut owned = r.as_ref().clone();
                                     owned.assignment.enabled = group_enabled;
+                                    if remote_mcp_workspace && group_enabled {
+                                        owned.assignment.targets = Targets::Global;
+                                    }
                                     owned
                                 })
                                 .collect();
@@ -252,10 +275,25 @@ impl MatrixWorkbenchState {
                             ) {
                                 close_requested = true;
                             }
+                        } else if let Some((peer_id, service_id)) = peer_service_pair {
+                            if self.render_inspector_peer_service_card(
+                                ui,
+                                props,
+                                &primary_row,
+                                peer_id,
+                                service_id,
+                            ) {
+                                close_requested = true;
+                            }
                         } else if let Some(peer_id) =
                             primary_row.assignment.id.strip_prefix(PEER_PREFIX)
                         {
-                            if render_inspector_peer_mcp_card(ui, props, &primary_row, peer_id) {
+                            if self.render_inspector_legacy_peer_card(
+                                ui,
+                                props,
+                                &primary_row,
+                                peer_id,
+                            ) {
                                 close_requested = true;
                             }
                         } else if let Some(srv) = props
@@ -279,8 +317,27 @@ impl MatrixWorkbenchState {
                         }
                     }
 
-                    render_inspector_targets_card(ui, props, &primary_row, &target_rows, effects);
-                    render_inspector_load_mode_card(ui, props, &primary_row, &target_rows, effects);
+                    if !remote_mcp_workspace {
+                        #[cfg(test)]
+                        {
+                            self.test_probes.inspector_targets_card_rendered = true;
+                            self.test_probes.inspector_load_mode_card_rendered = true;
+                        }
+                        render_inspector_targets_card(
+                            ui,
+                            props,
+                            &primary_row,
+                            &target_rows,
+                            effects,
+                        );
+                        render_inspector_load_mode_card(
+                            ui,
+                            props,
+                            &primary_row,
+                            &target_rows,
+                            effects,
+                        );
+                    }
                 });
         });
 
@@ -521,6 +578,125 @@ impl MatrixWorkbenchState {
 
         deleted_and_close
     }
+    fn render_inspector_peer_service_card(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+        row: &MatrixRow,
+        peer_id: &str,
+        service_id: &str,
+    ) -> bool {
+        let p = &props.palette;
+        let active_match = find_peer_service(&props.peers, peer_id, service_id);
+        let peer_ref = props.peers.iter().find(|item| item.id == peer_id);
+        let mut removed_close = false;
+
+        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+            label(ui, type_scale::GROUP, p.text_primary, "远程服务器 MCP 服务");
+            if let Some((peer, svc)) = active_match {
+                let peer_name = peer_display_name(peer);
+                let tool_cnt = svc.tool_count.max(svc.tools.len());
+                let (h_st, h_lbl) = match peer.health {
+                    PeerHealth::Online => (Status::Ok, "服务器在线"),
+                    PeerHealth::Degraded => (Status::Warn, "连接降级"),
+                    PeerHealth::Unreachable => (Status::Error, "服务器离线"),
+                    _ => (Status::Idle, "状态未知"),
+                };
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(6.0)
+                    .children(|ui| {
+                        info_pill(ui, p, format!("远程 · {peer_name}"));
+                        status_pill(ui, p, h_st, h_lbl);
+                        if tool_cnt > 0 {
+                            subtle_pill(ui, p, format!("{tool_cnt} 个工具"));
+                        }
+                    });
+                if let Some(ep) = svc
+                    .endpoint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    mono_text(ui, p.text_primary, ep).w_fill().selectable();
+                }
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    format!(
+                        "由远程服务器「{peer_name}」（{}）提供。启用并勾选 AI 工具后，本机工具将经单跳转发调用该服务。",
+                        peer.inference_url
+                    ),
+                )
+                .w_fill();
+                if !svc.tools.is_empty() {
+                    self.render_mcp_tools_list(
+                        ui,
+                        p,
+                        &row.assignment.id,
+                        &svc.tools,
+                        props.reduce_motion,
+                    );
+                }
+            } else {
+                let desc = match peer_ref {
+                    Some(info) => format!(
+                        "远程服务器「{}」当前未提供服务 `{service_id}`（可能已在远端停用或删除），可点击下方按钮移除此失效条目。",
+                        peer_display_name(info)
+                    ),
+                    None => format!(
+                        "远程服务器「{peer_id}」已从列表移除，可点击下方按钮移除此失效条目。"
+                    ),
+                };
+                label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
+                ui.row().w_fill().justify_end().children(|ui| {
+                    if ui.button("移除旧条目").danger().clicked() {
+                        self.expanded_mcp_tools.remove(row.assignment.id.as_str());
+                        let _ = props.tx.send(Command::RemoveMatrixEntry {
+                            capability: row.capability,
+                            entry_id: row.assignment.id.clone(),
+                        });
+                        removed_close = true;
+                    }
+                });
+            }
+        });
+        removed_close
+    }
+
+    fn render_inspector_legacy_peer_card(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+        row: &MatrixRow,
+        peer_id: &str,
+    ) -> bool {
+        let p = &props.palette;
+        let mut removed_close = false;
+        tonal_section(ui, p).p(16.0).gap(8.0).children(|ui| {
+            label(ui, type_scale::GROUP, p.text_primary, "远程服务器工具转发");
+            label(
+                ui,
+                type_scale::SUB,
+                p.text_secondary,
+                format!("旧版整服务器分配条目（{peer_id}），可点击下方按钮移除。"),
+            )
+            .w_fill();
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui.button("移除旧条目").danger().clicked() {
+                    let _ = props.tx.send(Command::RemoveMatrixEntry {
+                        capability: row.capability,
+                        entry_id: row.assignment.id.clone(),
+                    });
+                    removed_close = true;
+                }
+            });
+        });
+        removed_close
+    }
 }
 
 fn render_inspector_targets_card(
@@ -703,38 +879,4 @@ fn render_inspector_load_mode_card(
             });
         label(ui, type_scale::SUB, p.text_secondary, hint);
     });
-}
-
-fn render_inspector_peer_mcp_card(
-    ui: &mut Ui<'_>,
-    props: &WorkbenchProps,
-    row: &MatrixRow,
-    peer_id: &str,
-) -> bool {
-    let p = &props.palette;
-    let peer = props.peers.iter().find(|item| item.id == peer_id);
-    let mut removed_close = false;
-    let desc = match peer {
-        Some(info) => format!(
-            "远程服务器地址：{}。启用并勾选 AI 工具后，本机工具可直接调用该远程服务器导出的 MCPs 能力。",
-            info.inference_url
-        ),
-        None => format!("远程服务器「{peer_id}」已从列表移除，可点击下方按钮移除此失效条目。"),
-    };
-    tonal_section(ui, p).p(16.0).gap(8.0).children(|ui| {
-        label(ui, type_scale::GROUP, p.text_primary, "远程服务器工具转发");
-        label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
-        if peer.is_none() {
-            ui.row().w_fill().justify_end().children(|ui| {
-                if ui.button("移除旧条目").danger().clicked() {
-                    let _ = props.tx.send(Command::RemoveMatrixEntry {
-                        capability: row.capability,
-                        entry_id: row.assignment.id.clone(),
-                    });
-                    removed_close = true;
-                }
-            });
-        }
-    });
-    removed_close
 }

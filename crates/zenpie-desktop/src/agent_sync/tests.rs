@@ -634,8 +634,8 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             {"id": "tool:tools-removed", "enabled": true, "targets": {"mode": "global"}},
             {"id": "github", "enabled": true, "targets": {"mode": "global"}},
             {"id": "context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}},
-            {"id": "peer:corp-gpu", "enabled": true, "targets": {"mode": "specific", "agents": ["pi"]}},
-            {"id": "peer:removed-node", "enabled": true, "targets": {"mode": "global"}}
+            {"id": "peer:corp-gpu/corp-search", "enabled": true, "targets": {"mode": "specific", "agents": ["pi"]}},
+            {"id": "peer:removed-node/old-svc", "enabled": true, "targets": {"mode": "global"}}
         ]
     });
     let servers = vec![
@@ -668,7 +668,21 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
             oauth: None,
         },
     ];
-    let peers = vec![("corp-gpu".to_string(), "Corp GPU".to_string())];
+    let peers = vec![zenpie_api::PeerInfo {
+        id: "corp-gpu".into(),
+        name: "Corp GPU".into(),
+        enabled: true,
+        health: zenpie_api::PeerHealth::Online,
+        mcp_tool_count: 1,
+        mcp_services: vec![zenpie_api::FederationMcpService {
+            id: "corp-search".into(),
+            label: "Corp Search".into(),
+            endpoint: Some("https://corp-search.internal/mcp".into()),
+            tool_count: 1,
+            tools: Vec::new(),
+        }],
+        ..zenpie_api::PeerInfo::default()
+    }];
     let reflected_tools = vec![
         ReflectedToolInfo {
             tool_id: "tool:tools-media-gen::generate_image".into(),
@@ -731,7 +745,7 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
     .expect("pi mcp description");
     assert_eq!(
         pi_desc,
-        "ZenPie MCP: generate_image, generate_video, web_search, GitHub, Corp GPU"
+        "ZenPie MCP: generate_image, generate_video, web_search, GitHub, Corp Search"
     );
     assert!(
         !pi_desc.contains("Context7") && !pi_desc.contains("fetch") && !pi_desc.contains("removed"),

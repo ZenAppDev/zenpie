@@ -35,27 +35,74 @@ fn rows_default_to_global_static_and_upsert_preserves_fields() {
 }
 
 #[test]
-fn peer_rows_default_hidden_and_keep_detached_assignments() {
+fn peer_rows_flatten_remote_mcp_services_and_keep_detached_service_assignments() {
+    use zenpie_api::{FederationMcpService, NetworkZone, PeerHealth};
+
     let s = json!({
         "assignments": [
-            {"id": "peer:corp-gpu", "targets": {"mode": "specific", "agents": ["claude"]}},
-            {"id": "peer:old-node", "enabled": true}
+            {"id": "peer:corp-gpu/context7", "targets": {"mode": "specific", "agents": ["claude"]}},
+            {"id": "peer:corp-gpu/old-svc", "label": "旧远程服务", "enabled": true},
+            {"id": "peer:legacy-only", "enabled": true}
         ]
     });
-    let peers = [
-        ("corp-gpu".to_string(), "公司机房".to_string()),
-        ("cloud-hk".to_string(), "香港云".to_string()),
+    let peers = vec![
+        PeerInfo {
+            id: "corp-gpu".into(),
+            name: "公司机房".into(),
+            zone: NetworkZone::Intranet,
+            inference_url: "http://10.0.0.8:3625".into(),
+            enabled: true,
+            health: PeerHealth::Online,
+            mcp_tool_count: 3,
+            mcp_services: vec![
+                FederationMcpService {
+                    id: "context7".into(),
+                    label: "Context7".into(),
+                    endpoint: Some("https://mcp.context7.com/mcp".into()),
+                    tool_count: 2,
+                    tools: Vec::new(),
+                },
+                FederationMcpService {
+                    id: "github".into(),
+                    label: "GitHub".into(),
+                    endpoint: Some("https://api.githubcopilot.com/mcp".into()),
+                    tool_count: 1,
+                    tools: Vec::new(),
+                },
+            ],
+            ..PeerInfo::default()
+        },
+        PeerInfo {
+            id: "cloud-hk".into(),
+            name: "香港云".into(),
+            zone: NetworkZone::External,
+            inference_url: "https://hk.example.com".into(),
+            enabled: true,
+            health: PeerHealth::Online,
+            mcp_tool_count: 0,
+            mcp_services: Vec::new(),
+            ..PeerInfo::default()
+        },
     ];
     let rows = rows_with_peers(Capability::Mcp, "mcp-hub", &s, &peers);
     let ids: Vec<&str> = rows.iter().map(|r| r.assignment.id.as_str()).collect();
-    assert_eq!(ids, ["peer:corp-gpu", "peer:cloud-hk", "peer:old-node"]);
-    assert_eq!(rows[0].assignment.label, "远程服务器 · 公司机房");
-    assert!(rows[0].assignment.enabled, "已分配的远程服务器沿用分配记录");
-    assert!(!rows[1].assignment.enabled, "未分配的远程服务器默认不可见");
+    assert_eq!(
+        ids,
+        [
+            "peer:corp-gpu/context7",
+            "peer:corp-gpu/github",
+            "peer:corp-gpu/old-svc",
+        ],
+        "远程服务器应按具体可用 MCP 服务拉平展示，不出现整服务器维度条目，也不出现无 MCP 的服务器"
+    );
+    assert_eq!(rows[0].assignment.label, "Context7");
+    assert!(rows[0].assignment.enabled, "已分配的远程 MCP 服务沿用分配记录");
+    assert_eq!(rows[1].assignment.label, "GitHub");
+    assert!(!rows[1].assignment.enabled, "未分配的远程 MCP 服务默认关闭");
     assert!(rows[2].assignment.label.contains("已移除"));
     assert!(
         rows_with_peers(Capability::Skills, "s", &s, &peers).is_empty(),
-        "技能库矩阵不含远程服务器"
+        "技能库矩阵不含远程服务器 MCP"
     );
 }
 

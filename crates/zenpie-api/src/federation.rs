@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
-use crate::{NetworkZone, default_true};
+use crate::{McpServerToolInfo, NetworkZone, default_true};
 
 // ------------------------------------------------------------------ 多实例对等联邦契约（06-multi-instance-federation.md）
 
@@ -55,6 +55,124 @@ pub struct FederationMcpTool {
     /// 输入 JSON Schema（可选）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_schema: Option<Value>,
+    /// 所属远端 MCP 服务 ID（外部服务为 `<server_id>`，工具插件为 `tool:<plugin_id>`；旧版服务端缺省为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_id: Option<String>,
+}
+
+/// 联邦自有 MCP 服务摘要（`GET /v1/federation/catalog` 与 `GET /api/v1/peers`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FederationMcpService {
+    /// 远端 MCP 服务 ID（外部服务为 `<server_id>`，扩展工具插件为 `tool:<plugin_id>`）。
+    pub id: String,
+    /// 服务展示名（如 `Context7`、`联网搜索与网页抓取`）。
+    #[serde(default)]
+    pub label: String,
+    /// 脱敏接口地址（不含凭据或查询参数；扩展工具插件或非 HTTP 服务为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// 该服务提供的可用工具数量。
+    #[serde(default)]
+    pub tool_count: usize,
+    /// 该服务暴露的工具/接口摘要列表（可选，供本地详情抽屉展示）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<McpServerToolInfo>,
+}
+
+/// 推断单条联邦 MCP 工具所属的远端服务 ID（优先读取显式 `service_id`，否则从 `id` 拆出 `<server_id>` / `tool:<plugin_id>`）。
+pub fn federation_tool_service_id(tool: &FederationMcpTool) -> String {
+    if let Some(sid) = tool
+        .service_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return sid.to_string();
+    }
+    let id = tool.id.trim();
+    if let Some((prefix, _)) = id.split_once("::") {
+        let p = prefix.trim();
+        if !p.is_empty() {
+            return p.to_string();
+        }
+    }
+    if !id.is_empty() {
+        return id.to_string();
+    }
+    tool.name.trim().to_string()
+}
+
+fn infer_service_label_from_tool(service_id: &str, tool: &FederationMcpTool) -> String {
+    let desc = tool.description.trim();
+    if let Some(rest) = desc.strip_prefix('[')
+        && let Some((bracketed, _)) = rest.split_once(']')
+    {
+        let label = bracketed.trim();
+        if !label.is_empty() {
+            return label.to_string();
+        }
+    }
+    service_id
+        .strip_prefix("tool:")
+        .map(|pid| pid.strip_prefix("tools-").unwrap_or(pid))
+        .unwrap_or(service_id)
+        .to_string()
+}
+
+fn strip_leading_label_prefix(desc: &str, label: &str) -> String {
+    let trimmed = desc.trim();
+    let prefix = format!("[{label}]");
+    trimmed
+        .strip_prefix(&prefix)
+        .map(str::trim)
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+/// 解析对端目录中的可用 MCP 服务列表（新版直接返回 `mcp_services`，旧版自动按 `mcp_tools` 归并推导）。
+pub fn resolved_federation_mcp_services(catalog: &FederationCatalog) -> Vec<FederationMcpService> {
+    if !catalog.mcp_services.is_empty() {
+        return catalog.mcp_services.clone();
+    }
+    let mut services: Vec<FederationMcpService> = Vec::new();
+    let mut index: BTreeMap<String, usize> = BTreeMap::new();
+    for tool in &catalog.mcp_tools {
+        let sid = federation_tool_service_id(tool);
+        if sid.is_empty() {
+            continue;
+        }
+        let tool_name = tool
+            .id
+            .split_once("::")
+            .map(|(_, t)| t.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| tool.name.trim());
+        let idx = if let Some(&i) = index.get(&sid) {
+            i
+        } else {
+            let i = services.len();
+            let label = infer_service_label_from_tool(&sid, tool);
+            services.push(FederationMcpService {
+                id: sid.clone(),
+                label,
+                endpoint: None,
+                tool_count: 0,
+                tools: Vec::new(),
+            });
+            index.insert(sid, i);
+            i
+        };
+        let svc = &mut services[idx];
+        svc.tool_count += 1;
+        if !tool_name.is_empty() {
+            svc.tools.push(McpServerToolInfo {
+                name: tool_name.to_string(),
+                title: None,
+                description: strip_leading_label_prefix(&tool.description, &svc.label),
+            });
+        }
+    }
+    services
 }
 
 /// `GET /v1/federation/catalog`：只导出本节点**自有能力**（`origin = local`），绝不转售其他 Peer。
@@ -82,6 +200,9 @@ pub struct FederationCatalog {
     /// 本节点自有 MCP 工具列表（含反射的 `web_search` / `fetch`）。
     #[serde(default)]
     pub mcp_tools: Vec<FederationMcpTool>,
+    /// 本节点自有可用 MCP 服务列表（按服务维度聚合，旧版服务端缺省为空）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_services: Vec<FederationMcpService>,
 }
 
 /// `GET /api/v1/peers` 的一项对等节点视图。
@@ -123,6 +244,9 @@ pub struct PeerInfo {
     /// 已镜像对方自有 MCP 工具数。
     #[serde(default)]
     pub mcp_tool_count: usize,
+    /// 已镜像对方自有可用 MCP 服务列表（旧版服务端缺省为空）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_services: Vec<FederationMcpService>,
     /// 对端最近目录修订号。
     #[serde(default)]
     pub revision: u64,

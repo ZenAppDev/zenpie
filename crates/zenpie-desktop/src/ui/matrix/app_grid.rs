@@ -7,15 +7,16 @@ use std::collections::BTreeSet;
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{McpServerInfo, ReflectedToolInfo};
+use zenpie_api::{McpServerInfo, PeerHealth, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode};
 
 use super::skill_meta::cached_skill_meta;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
-    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, assignment_is_unassigned,
-    friendly_tool_plugin_label, merge_tool_assignments, reflected_tool_plugin_id,
-    reflected_tool_summary, tool_plugin_id, unified_tool_assignment_id,
+    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, TOOL_PREFIX, assignment_is_unassigned,
+    find_peer_service, friendly_tool_plugin_label, merge_tool_assignments,
+    parse_peer_service_assignment_id, peer_display_name, reflected_tool_plugin_id,
+    reflected_tool_summary, strip_removed_peer_suffix, tool_plugin_id, unified_tool_assignment_id,
 };
 use crate::pages::Status;
 use crate::tokens::type_scale;
@@ -41,6 +42,7 @@ pub(super) struct DisplayGridRow {
     pub(super) is_unassigned: bool,
     pub(super) enabled: bool,
     pub(super) load_mode: LoadMode,
+    pub(super) is_detached_peer: bool,
 }
 
 fn matches_terms(query: &str, fields: &[&str]) -> bool {
@@ -213,31 +215,91 @@ pub(super) fn compute_display_rows(
                         is_unassigned: merged_unassigned,
                         enabled: merged.enabled,
                         load_mode: merged.load_mode,
+                        is_detached_peer: false,
                     });
-                } else if let Some(peer_id) = id.strip_prefix(PEER_PREFIX) {
-                    let detached = title.contains("（已移除）");
-                    let peer_info = props.peers.iter().find(|p| p.id == peer_id);
+                } else if let Some((peer_id, service_id)) = parse_peer_service_assignment_id(id) {
+                    let active_match = find_peer_service(&props.peers, peer_id, service_id);
+                    let peer_ref = props.peers.iter().find(|p| p.id == peer_id);
+                    let detached = active_match.is_none();
+                    let peer_name = peer_ref
+                        .map(peer_display_name)
+                        .unwrap_or(peer_id);
+                    let display_title = match active_match {
+                        Some((_, svc)) if !svc.label.trim().is_empty() => {
+                            svc.label.trim().to_string()
+                        }
+                        _ => {
+                            let cleaned = strip_removed_peer_suffix(&title);
+                            if cleaned.is_empty() {
+                                service_id.to_string()
+                            } else {
+                                cleaned.to_string()
+                            }
+                        }
+                    };
                     let (health_status, health_label, is_unhealthy) = if has_cell_err {
                         (Status::Error, "同步失败".into(), true)
                     } else if detached {
                         (Status::Error, "已移除".into(), true)
-                    } else if !row.assignment.enabled {
-                        (Status::Idle, "已停用".into(), false)
+                    } else if let Some((peer, svc)) = active_match {
+                        let tool_cnt = svc.tool_count.max(svc.tools.len());
+                        match peer.health {
+                            PeerHealth::Unreachable => (Status::Error, "服务器离线".into(), true),
+                            PeerHealth::Degraded => (Status::Warn, "连接降级".into(), true),
+                            PeerHealth::Online if !row.assignment.enabled => {
+                                (Status::Idle, "已停用".into(), false)
+                            }
+                            PeerHealth::Online if tool_cnt > 0 => {
+                                (Status::Ok, format!("{tool_cnt} 个工具"), false)
+                            }
+                            PeerHealth::Online => (Status::Ok, "正常".into(), false),
+                            _ => (Status::Idle, "未知".into(), false),
+                        }
                     } else {
-                        (Status::Ok, "已连接".into(), false)
+                        (Status::Error, "已移除".into(), true)
                     };
-                    let summary_line = match peer_info {
-                        Some(p) => p.inference_url.clone(),
-                        None if detached => format!("远程服务器 {peer_id} 已从列表移除"),
-                        None => format!("远程服务器工具转发（{peer_id}）"),
+                    let summary_line = match active_match {
+                        Some((peer, svc)) => {
+                            if let Some(ep) = svc
+                                .endpoint
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                ep.to_string()
+                            } else if service_id.starts_with(TOOL_PREFIX) {
+                                let tool_cnt = svc.tool_count.max(svc.tools.len());
+                                if tool_cnt > 0 {
+                                    format!(
+                                        "来自远程服务器「{peer_name}」的扩展工具 · {tool_cnt} 个接口"
+                                    )
+                                } else {
+                                    format!("来自远程服务器「{peer_name}」的扩展工具")
+                                }
+                            } else {
+                                format!(
+                                    "来自远程服务器「{peer_name}」（{}）",
+                                    peer.inference_url
+                                )
+                            }
+                        }
+                        None if peer_ref.is_none() => {
+                            format!("远程服务器「{peer_id}」已从列表移除")
+                        }
+                        None => format!("远程服务器「{peer_name}」当前未提供此 MCP 服务"),
+                    };
+                    let icon = if service_id.starts_with(TOOL_PREFIX) {
+                        IconName::Wrench
+                    } else {
+                        IconName::Server
                     };
                     out.push(DisplayGridRow {
                         row_id: row.assignment.id.clone(),
                         underlying_rows: vec![row.clone()],
-                        icon: IconName::Globe,
-                        title,
-                        source_chip: "远程服务器".to_string(),
-                        source_is_accent: false,
+                        icon,
+                        title: display_title,
+                        source_chip: format!("远程 · {peer_name}"),
+                        source_is_accent: !detached,
                         summary_line,
                         health_status,
                         health_label,
@@ -245,7 +307,10 @@ pub(super) fn compute_display_rows(
                         is_unassigned,
                         enabled: row.assignment.enabled,
                         load_mode: row.assignment.load_mode,
+                        is_detached_peer: detached,
                     });
+                } else if id.starts_with(PEER_PREFIX) {
+                    continue;
                 } else {
                     let srv = props.mcp_servers.iter().find(|s| s.id == id);
                     let (source_chip, source_is_accent) = mcp_server_chip(srv);
@@ -304,6 +369,7 @@ pub(super) fn compute_display_rows(
                         is_unassigned,
                         enabled: row.assignment.enabled,
                         load_mode: row.assignment.load_mode,
+                        is_detached_peer: false,
                     });
                 }
             }
@@ -340,6 +406,7 @@ pub(super) fn compute_display_rows(
                     is_unassigned,
                     enabled: row.assignment.enabled,
                     load_mode: row.assignment.load_mode,
+                    is_detached_peer: false,
                 });
             }
         }
@@ -357,7 +424,14 @@ impl MatrixWorkbenchState {
     ) {
         let p = &props.palette;
         let cap = props.capability;
-        let filter = self.active_filter(cap);
+        let filter = if cap == Capability::Mcp
+            && !props.workspace_is_local
+            && self.active_filter(cap) == MatrixFilter::Unassigned
+        {
+            MatrixFilter::All
+        } else {
+            self.active_filter(cap)
+        };
 
         let all_display_rows = precomputed_rows.unwrap_or_else(|| {
             let failed_row_ids: Vec<&str> = self

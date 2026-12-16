@@ -149,7 +149,13 @@ impl MatrixWorkbenchState {
         let mut next_tab: Option<MatrixPageTab> = None;
         let mut open_sources = false;
 
+        let remote_mcp = cap == Capability::Mcp && !props.workspace_is_local;
         let (refresh_tooltip, subtitle, market_tab_label) = match cap {
+            Capability::Mcp if remote_mcp => (
+                "刷新 MCP 市场目录",
+                "管理远程服务器上的 MCP 服务，或从 MCP 市场发现并一键接入",
+                "MCP市场",
+            ),
             Capability::Mcp => (
                 "刷新 MCP 市场目录",
                 "管理已添加的 MCP 服务与 AI 工具分配，或从 MCP 市场发现并一键接入",
@@ -399,6 +405,9 @@ impl MatrixWorkbenchState {
                 .children(|ui| {
                     match (cap, active_tab) {
                         (_, MatrixPageTab::Assigned) => {
+                            if remote_mcp && self.active_filter(cap) == MatrixFilter::Unassigned {
+                                self.set_active_filter(cap, MatrixFilter::All);
+                            }
                             let filter = self.active_filter(cap);
                             let unhealthy_total =
                                 assigned_rows.iter().filter(|r| r.is_unhealthy).count();
@@ -406,6 +415,9 @@ impl MatrixWorkbenchState {
                                 assigned_rows.iter().filter(|r| r.is_unassigned).count();
                             ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                                 for f in MatrixFilter::ALL {
+                                    if remote_mcp && f == MatrixFilter::Unassigned {
+                                        continue;
+                                    }
                                     let count = match f {
                                         MatrixFilter::All => assigned_rows.len(),
                                         MatrixFilter::Unhealthy => unhealthy_total,
