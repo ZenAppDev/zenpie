@@ -9,9 +9,9 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use zenpie_api::{
-    FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpTool, FederationModel,
-    ModelProviderOrigin, NetworkZone, PeerHealth, ProviderModelFetchStatus, ProviderModelLimit,
-    federation_headers,
+    FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpService, FederationMcpTool,
+    FederationModel, McpServerToolInfo, ModelProviderOrigin, NetworkZone, PeerHealth,
+    ProviderModelFetchStatus, ProviderModelLimit, federation_headers,
 };
 use zenpie_host::bus::{ErrorCode, PluginError};
 
@@ -527,6 +527,146 @@ fn reachable_via_translation(
             .any(|p| translatable.iter().any(|t| same_protocol(p, t)))
 }
 
+fn sanitize_federation_endpoint(raw: &str) -> Option<String> {
+    let mut parsed = reqwest::Url::parse(raw.trim()).ok()?;
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed.to_string())
+}
+
+fn strip_service_bracket_prefix(desc: &str, label: &str) -> String {
+    let trimmed = desc.trim();
+    let prefix = format!("[{label}]");
+    trimmed
+        .strip_prefix(&prefix)
+        .map(str::trim)
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+fn build_federation_mcp_catalog(
+    s: &Shared,
+    cfg: &zenpie_core::config::GatewayConfig,
+    entries: Vec<super::mcp::CatalogEntry>,
+) -> (Vec<FederationMcpTool>, Vec<FederationMcpService>) {
+    let mut server_meta: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    if let Some(mcp_pid) = crate::gateway::mcp_servers::find_mcp_plugin_id_readonly(s, cfg) {
+        let settings = cfg.settings(&mcp_pid, crate::gateway::mcp_servers::MODULE);
+        for item in settings
+            .get("servers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            else {
+                continue;
+            };
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or(id)
+                .to_string();
+            let endpoint = item
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(sanitize_federation_endpoint);
+            server_meta.insert(id.to_string(), (label, endpoint));
+        }
+    }
+
+    let plugin_labels: BTreeMap<String, String> = s
+        .plugin_infos()
+        .into_iter()
+        .map(|p| {
+            let lbl = if p.name.trim().is_empty() {
+                p.id.clone()
+            } else {
+                p.name.trim().to_string()
+            };
+            (p.id, lbl)
+        })
+        .collect();
+
+    let mut local_tools: Vec<FederationMcpTool> = Vec::new();
+    let mut services: Vec<FederationMcpService> = Vec::new();
+    let mut svc_index: BTreeMap<String, usize> = BTreeMap::new();
+
+    for e in entries
+        .into_iter()
+        .filter(|e| !e.placeholder && e.peer.is_none())
+    {
+        let (service_id, service_label, service_endpoint, raw_tool_name) =
+            if let Some((plugin_id, tool_name)) = &e.plugin_tool {
+                let sid = format!("tool:{plugin_id}");
+                let lbl = plugin_labels
+                    .get(plugin_id)
+                    .cloned()
+                    .unwrap_or_else(|| plugin_id.clone());
+                (sid, lbl, None, tool_name.clone())
+            } else if let Some((srv_id, tool_name)) = e.id.split_once("::") {
+                let (lbl, ep) = match server_meta.get(srv_id) {
+                    Some((l, ep)) => (l.clone(), ep.clone()),
+                    None => {
+                        let inferred = e
+                            .description
+                            .trim()
+                            .strip_prefix('[')
+                            .and_then(|r| r.split_once(']').map(|(b, _)| b.trim()))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(srv_id)
+                            .to_string();
+                        (inferred, None)
+                    }
+                };
+                (srv_id.to_string(), lbl, ep, tool_name.to_string())
+            } else {
+                (e.id.clone(), e.name.clone(), None, e.name.clone())
+            };
+
+        let idx = if let Some(&i) = svc_index.get(&service_id) {
+            i
+        } else {
+            let i = services.len();
+            services.push(FederationMcpService {
+                id: service_id.clone(),
+                label: service_label.clone(),
+                endpoint: service_endpoint,
+                tool_count: 0,
+                tools: Vec::new(),
+            });
+            svc_index.insert(service_id.clone(), i);
+            i
+        };
+        let svc = &mut services[idx];
+        svc.tool_count += 1;
+        svc.tools.push(McpServerToolInfo {
+            name: raw_tool_name,
+            title: e.title,
+            description: strip_service_bracket_prefix(&e.description, &svc.label),
+        });
+
+        local_tools.push(FederationMcpTool {
+            id: e.id,
+            name: e.name,
+            description: e.description,
+            suggested_load_mode: e.load_mode,
+            input_schema: e.schema,
+            service_id: Some(service_id),
+        });
+    }
+
+    (local_tools, services)
+}
+
 /// `GET /v1/federation/catalog`：只导出本节点自有模型与自有 MCP 工具（`origin = local`），绝不二次转售其他 Peer。
 pub(super) async fn federation_catalog(
     State(s): State<Arc<Shared>>,
@@ -555,21 +695,11 @@ pub(super) async fn federation_catalog(
         })
         .collect();
 
-    // 只导出自有工具：不向 mcp 插件下发任何 Peer（非传递单跳，），并防御性丢弃带 peer 标记的条目
-    let local_tools =
-        match local_mcp_catalog(&s, Some(&caller), effective_agent, false, json!([])).await {
-            Ok(entries) => entries
-                .into_iter()
-                .filter(|e| !e.placeholder && e.peer.is_none())
-                .map(|e| FederationMcpTool {
-                    id: e.id,
-                    name: e.name,
-                    description: e.description,
-                    suggested_load_mode: e.load_mode,
-                    input_schema: e.schema,
-                })
-                .collect(),
-            Err(_) => Vec::new(),
+    // 只导出自有工具：不向 mcp 插件下发任何 Peer（非传递单跳），并展开全部已启用服务以按服务维度聚合
+    let (local_tools, local_services) =
+        match local_mcp_catalog(&s, Some(&caller), effective_agent, true, json!([])).await {
+            Ok(entries) => build_federation_mcp_catalog(&s, &cfg, entries),
+            Err(_) => (Vec::new(), Vec::new()),
         };
 
     let cat = FederationCatalog {
@@ -582,6 +712,7 @@ pub(super) async fn federation_catalog(
         capabilities: vec!["inference".into(), "mcp".into(), "catalog".into()],
         models: local_models,
         mcp_tools: local_tools,
+        mcp_services: local_services,
     };
     attach_request_id(Json(cat).into_response(), &fed.request_id)
 }

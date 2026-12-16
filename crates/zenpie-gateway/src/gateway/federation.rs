@@ -260,6 +260,11 @@ fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
         .catalog
         .as_ref()
         .map_or_else(Vec::new, |c| c.models.clone());
+    let mcp_services = rt
+        .catalog
+        .as_ref()
+        .map(zenpie_api::resolved_federation_mcp_services)
+        .unwrap_or_default();
     PeerInfo {
         id: rec.id.clone(),
         name: if rec.name.is_empty() {
@@ -283,6 +288,7 @@ fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
         model_count: models.len(),
         models,
         mcp_tool_count: rt.catalog.as_ref().map_or(0, |c| c.mcp_tools.len()),
+        mcp_services,
         revision: rt.catalog.as_ref().map_or(0, |c| c.revision),
         proxy: rec.proxy.clone(),
         allow_insecure_http: rec.allow_insecure_http,
@@ -624,9 +630,7 @@ impl Shared {
                         "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
                     ));
                 }
-                let catalog_changed = next.catalog.as_ref().map(|c| c.revision)
-                    != Some(catalog.revision)
-                    || next.catalog.is_none();
+                let catalog_changed = next.catalog.as_ref() != Some(&catalog);
                 next.instance_id = Some(catalog.instance_id.clone());
                 next.health = PeerHealth::Online;
                 next.latency_ms = Some(latency);
@@ -829,7 +833,15 @@ mod tests {
                         upstream_summary: Some("2/3 Key 正常".into()),
                     },
                 ],
-                mcp_tools: Vec::new(),
+                mcp_tools: vec![zenpie_api::FederationMcpTool {
+                    id: "context7::resolve-library-id".into(),
+                    name: "context7__resolve-library-id".into(),
+                    description: "[Context7] Resolve library docs".into(),
+                    suggested_load_mode: zenpie_decl::LoadMode::Static,
+                    input_schema: None,
+                    service_id: Some("context7".into()),
+                }],
+                mcp_services: Vec::new(),
             }),
         };
 
@@ -839,5 +851,12 @@ mod tests {
         assert_eq!(info.models[0].id, "gpt-5");
         assert_eq!(info.models[1].id, "claude-sonnet-4");
         assert_eq!(info.models[1].health, "degraded");
+        assert_eq!(info.mcp_tool_count, 1);
+        assert_eq!(info.mcp_services.len(), 1);
+        assert_eq!(info.mcp_services[0].id, "context7");
+        assert_eq!(info.mcp_services[0].label, "Context7");
+        assert_eq!(info.mcp_services[0].tool_count, 1);
+        assert_eq!(info.mcp_services[0].tools.len(), 1);
+        assert_eq!(info.mcp_services[0].tools[0].name, "resolve-library-id");
     }
 }

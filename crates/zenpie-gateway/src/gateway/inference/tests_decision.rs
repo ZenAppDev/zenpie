@@ -306,6 +306,7 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
                         },
                     ],
                     mcp_tools: Vec::new(),
+                    mcp_services: Vec::new(),
                 })
             }),
         )

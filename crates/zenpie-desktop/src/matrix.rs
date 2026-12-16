@@ -17,10 +17,11 @@ pub mod tool_groups;
 pub(crate) use tool_groups::mcp_rows_with_servers;
 pub use tool_groups::{
     ActiveMcpCapability, DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
-    active_mcp_capabilities, build_tool_groups_normalize_call, friendly_tool_plugin_label,
-    merge_tool_assignments, parse_tool_groups_normalize_response, reflected_tool_plugin_id,
-    reflected_tool_summary, strip_detached_plugin_suffix, tool_plugin_id,
-    unified_tool_assignment_id,
+    active_mcp_capabilities, build_tool_groups_normalize_call, find_peer_service,
+    friendly_tool_plugin_label, merge_tool_assignments, parse_peer_service_assignment_id,
+    parse_tool_groups_normalize_response, peer_display_name, peer_service_assignment_id,
+    reflected_tool_plugin_id, reflected_tool_summary, strip_detached_plugin_suffix,
+    strip_removed_peer_suffix, tool_plugin_id, unified_tool_assignment_id,
 };
 
 use std::collections::BTreeSet;
@@ -30,7 +31,7 @@ use crate::client::AdminClient;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_agent::LocalHost;
-use zenpie_api::{ReflectedToolInfo, RemoteSkillsResponse};
+use zenpie_api::{PeerInfo, ReflectedToolInfo, RemoteSkillsResponse};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
 /// 设置模块名。
@@ -296,14 +297,14 @@ pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec
     rows_with_peers_and_tools(capability, plugin_id, settings, &[], &[])
 }
 
-/// 同 [`rows_of`]，MCP 再附加已关联远程服务器各一行（`peer:<peer_id>`，展示名 `远程服务器 · <名称>`）。
+/// 同 [`rows_of`]，MCP 再将已启用远程服务器具体可用的 MCP 服务拉平为独立行（`peer:<peer_id>/<service_id>`）。
 ///
-/// `peers` 为 `(peer_id, 展示名)`；已有分配记录但服务器已移除的 `peer:*` 行也保留，便于用户查看并清理。
+/// 未提供任何 MCP 服务的远程服务器不出现在列表中；已有独立分配记录但远端已下线/移除的服务行保留，便于用户查看并清理。
 pub fn rows_with_peers(
     capability: Capability,
     plugin_id: &str,
     settings: &Value,
-    peers: &[(String, String)],
+    peers: &[PeerInfo],
 ) -> Vec<MatrixRow> {
     rows_with_peers_and_tools(capability, plugin_id, settings, peers, &[])
 }
@@ -316,7 +317,7 @@ pub fn rows_with_peers_and_tools(
     capability: Capability,
     plugin_id: &str,
     settings: &Value,
-    peers: &[(String, String)],
+    peers: &[PeerInfo],
     reflected_tools: &[ReflectedToolInfo],
 ) -> Vec<MatrixRow> {
     let (list, label_key) = match capability {
@@ -427,19 +428,79 @@ pub fn rows_with_peers_and_tools(
             });
         }
 
-        let mut peer_ids: Vec<(String, String)> = peers
-            .iter()
-            .map(|(id, name)| (format!("{PEER_PREFIX}{id}"), format!("远程服务器 · {name}")))
-            .collect();
-        for a in &assigned {
-            if let Some(id) = a.id.strip_prefix(PEER_PREFIX)
-                && !peer_ids.iter().any(|(pid, _)| pid == &a.id)
-            {
-                peer_ids.push((
-                    a.id.clone(),
-                    format!("远程服务器 · {id}{REMOVED_PEER_SUFFIX}"),
-                ));
+        let mut peer_service_rows: Vec<MatrixRow> = Vec::new();
+        let mut seen_peer_service_ids: BTreeSet<String> = BTreeSet::new();
+        for peer in peers.iter().filter(|p| p.enabled) {
+            let legacy_peer_id = format!("{PEER_PREFIX}{}", peer.id);
+            let legacy_assignment = assigned
+                .iter()
+                .find(|a| a.id == legacy_peer_id && a.enabled);
+            for svc in &peer.mcp_services {
+                let sid = svc.id.trim();
+                if sid.is_empty() {
+                    continue;
+                }
+                let row_id = peer_service_assignment_id(&peer.id, sid);
+                if !seen_peer_service_ids.insert(row_id.clone()) {
+                    continue;
+                }
+                let svc_label = if svc.label.trim().is_empty() {
+                    sid
+                } else {
+                    svc.label.trim()
+                };
+                let assignment = match assigned.iter().find(|a| a.id == row_id) {
+                    Some(a) => {
+                        let cleaned = strip_removed_peer_suffix(&a.label);
+                        Assignment {
+                            label: if cleaned.is_empty() {
+                                svc_label.to_string()
+                            } else {
+                                cleaned.to_string()
+                            },
+                            ..a.clone()
+                        }
+                    }
+                    None => match legacy_assignment {
+                        Some(legacy) => Assignment {
+                            id: row_id,
+                            label: svc_label.to_string(),
+                            enabled: legacy.enabled,
+                            targets: legacy.targets.clone(),
+                            load_mode: legacy.load_mode,
+                        },
+                        None => unassigned(&row_id, svc_label),
+                    },
+                };
+                peer_service_rows.push(MatrixRow {
+                    capability,
+                    plugin_id: plugin_id.to_string(),
+                    assignment,
+                });
             }
+        }
+        // 保留已有独立分配记录但远端已下线/移除的具体远程 MCP 服务行，方便用户在详情中清理。
+        for a in &assigned {
+            let Some((_, service_id)) = parse_peer_service_assignment_id(&a.id) else {
+                continue;
+            };
+            if !seen_peer_service_ids.insert(a.id.clone()) {
+                continue;
+            }
+            let base_label = strip_removed_peer_suffix(&a.label);
+            let base = if base_label.is_empty() {
+                service_id
+            } else {
+                base_label
+            };
+            peer_service_rows.push(MatrixRow {
+                capability,
+                plugin_id: plugin_id.to_string(),
+                assignment: Assignment {
+                    label: format!("{base}{REMOVED_PEER_SUFFIX}"),
+                    ..a.clone()
+                },
+            });
         }
 
         let mut rows: Vec<MatrixRow> = entries
@@ -458,18 +519,7 @@ pub fn rows_with_peers_and_tools(
             })
             .collect();
         rows.extend(unified_tool_rows);
-        rows.extend(peer_ids.into_iter().map(|(id, label)| MatrixRow {
-            capability,
-            plugin_id: plugin_id.to_string(),
-            assignment: match assigned.iter().find(|a| a.id == id) {
-                Some(a) if a.label.is_empty() => Assignment {
-                    label: label.clone(),
-                    ..a.clone()
-                },
-                Some(a) => a.clone(),
-                None => unassigned(&id, &label),
-            },
-        }));
+        rows.extend(peer_service_rows);
         return rows;
     }
     entries
@@ -556,6 +606,8 @@ pub fn upsert_with_tools(
     let mut clean_assignment = assignment.clone();
     if tool_plugin_id(&clean_assignment.id).is_some() {
         clean_assignment.label = strip_detached_plugin_suffix(&clean_assignment.label).to_string();
+    } else if clean_assignment.id.starts_with(PEER_PREFIX) {
+        clean_assignment.label = strip_removed_peer_suffix(&clean_assignment.label).to_string();
     }
     let server_ids: BTreeSet<String> = settings
         .get("servers")
@@ -674,22 +726,9 @@ impl Matrix {
         }
     }
 
-    /// 服务已关联的远程服务器 `(peer_id, 展示名)`（读取失败时视为空，矩阵其余部分照常可用）。
-    async fn peers(&self) -> Vec<(String, String)> {
-        self.admin
-            .peers()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| {
-                let name = if p.name.is_empty() {
-                    p.id.clone()
-                } else {
-                    p.name
-                };
-                (p.id, name)
-            })
-            .collect()
+    /// 服务已关联的远程服务器列表（含镜像的可用 MCP 服务；读取失败时视为空，矩阵其余部分照常可用）。
+    async fn peers(&self) -> Vec<PeerInfo> {
+        self.admin.peers().await.unwrap_or_default()
     }
 
     /// 网关当前活跃 `Slot::Tools` 插件动态反射出的工具列表（读取失败时视为空）。

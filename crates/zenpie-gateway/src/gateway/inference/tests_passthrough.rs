@@ -301,6 +301,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                         },
                     ],
                     mcp_tools: Vec::new(),
+                    mcp_services: Vec::new(),
                 })
             }),
         )

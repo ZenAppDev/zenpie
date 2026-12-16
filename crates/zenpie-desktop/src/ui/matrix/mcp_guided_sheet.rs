@@ -200,11 +200,15 @@ impl McpDirectoryState {
                         }
                     }
 
-                    let active_cols: Vec<_> = props
-                        .agent_columns
-                        .iter()
-                        .filter(|c| !c.stale_uninstalled)
-                        .collect();
+                    let active_cols: Vec<_> = if props.workspace_is_local {
+                        props
+                            .agent_columns
+                            .iter()
+                            .filter(|c| !c.stale_uninstalled)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     if !active_cols.is_empty() {
                         hairline_h(ui, p);
                         label(

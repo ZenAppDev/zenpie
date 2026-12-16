@@ -10,12 +10,13 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 use zenpie_agent::LocalHost;
-use zenpie_api::{McpServerInfo, PluginInfo, PluginState, ReflectedToolInfo};
+use zenpie_api::{McpServerInfo, PeerInfo, PluginInfo, PluginState, ReflectedToolInfo};
 use zenpie_decl::assignments_of;
 
 use crate::client::AdminClient;
 use crate::matrix::{
-    PEER_PREFIX, is_agent_enabled_on_assignment, reflected_tool_plugin_id, tool_plugin_id,
+    PEER_PREFIX, find_peer_service, is_agent_enabled_on_assignment,
+    parse_peer_service_assignment_id, reflected_tool_plugin_id, tool_plugin_id,
 };
 
 /// Maximum character length of `gateway.mcp_description` (matching `agent-pi`'s 250-char budget).
@@ -99,7 +100,7 @@ pub(crate) fn build_agent_mcp_description(
     mcp_hub_id: &str,
     mcp_settings: &Value,
     mcp_servers: &[McpServerInfo],
-    peers: &[(String, String)],
+    peers: &[PeerInfo],
     reflected_tools: &[ReflectedToolInfo],
 ) -> Option<String> {
     let rows = crate::matrix::mcp_rows_with_servers(
@@ -156,19 +157,21 @@ pub(crate) fn build_agent_mcp_description(
                     tool_items.push(raw_name.to_string());
                 }
             }
-        } else if let Some(peer_id) = id.strip_prefix(PEER_PREFIX) {
+        } else if let Some((peer_id, service_id)) = parse_peer_service_assignment_id(&id) {
             if !is_agent_enabled_on_assignment(&row.assignment, agent_id) {
                 continue;
             }
-            let Some((_, peer_name)) = peers.iter().find(|(pid, _)| pid == peer_id) else {
+            let Some((_, svc)) = find_peer_service(peers, peer_id, service_id) else {
                 continue;
             };
-            let label = if !peer_name.trim().is_empty() {
-                peer_name.trim()
+            let label = if !svc.label.trim().is_empty() {
+                svc.label.trim()
             } else {
-                peer_id
+                service_id
             };
             peer_items.push(label.to_string());
+        } else if id.starts_with(PEER_PREFIX) {
+            continue;
         } else {
             if !is_agent_enabled_on_assignment(&row.assignment, agent_id) {
                 continue;
@@ -232,18 +235,7 @@ pub(super) async fn load_agent_mcp_description(
     );
     let mcp_settings = settings_res.unwrap_or(Value::Null);
     let mcp_servers = servers_res.unwrap_or_default();
-    let peers: Vec<(String, String)> = peers_res
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| {
-            let name = if p.name.trim().is_empty() {
-                p.id.clone()
-            } else {
-                p.name
-            };
-            (p.id, name)
-        })
-        .collect();
+    let peers = peers_res.unwrap_or_default();
     let reflected_tools = tools_res.map(|r| r.tools).unwrap_or_default();
 
     build_agent_mcp_description(

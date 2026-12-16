@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zenpie_api::{McpServerInfo, ReflectedToolInfo};
+use zenpie_api::{FederationMcpService, McpServerInfo, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
 use super::{
@@ -28,6 +28,52 @@ pub const DETACHED_PLUGIN_SUFFIX: &str = "（插件未启用）";
 
 /// 远程服务器已移除时的展示状态后缀。
 pub const REMOVED_PEER_SUFFIX: &str = "（已移除）";
+
+/// 剥离末尾可能残留的「（已移除）」临时后缀。
+pub fn strip_removed_peer_suffix(label: &str) -> &str {
+    let mut s = label.trim();
+    while let Some(stripped) = s.strip_suffix(REMOVED_PEER_SUFFIX) {
+        s = stripped.trim();
+    }
+    s
+}
+
+/// 解析拉平后的远程服务器 MCP 服务分配 ID（`peer:<peer_id>/<service_id>`）。
+///
+/// 旧版整服务器维度 ID（`peer:<peer_id>`，不含 `/`）返回 `None`。
+pub fn parse_peer_service_assignment_id(id: &str) -> Option<(&str, &str)> {
+    let rest = id.trim().strip_prefix(PEER_PREFIX)?;
+    let (peer_id, service_id) = rest.split_once('/')?;
+    let peer_id = peer_id.trim();
+    let service_id = service_id.trim();
+    (!peer_id.is_empty() && !service_id.is_empty()).then_some((peer_id, service_id))
+}
+
+/// 生成远程服务器具体 MCP 服务在本地矩阵中的规范分配 ID（`peer:<peer_id>/<service_id>`）。
+pub fn peer_service_assignment_id(peer_id: &str, service_id: &str) -> String {
+    format!("{PEER_PREFIX}{}/{}", peer_id.trim(), service_id.trim())
+}
+
+/// 返回远程服务器的可读名称（缺省回退 `peer.id`）。
+pub fn peer_display_name(peer: &PeerInfo) -> &str {
+    let trimmed = peer.name.trim();
+    if trimmed.is_empty() {
+        peer.id.as_str()
+    } else {
+        trimmed
+    }
+}
+
+/// 在已连接的远程服务器列表中查找具体的可用 MCP 服务。
+pub fn find_peer_service<'a>(
+    peers: &'a [PeerInfo],
+    peer_id: &str,
+    service_id: &str,
+) -> Option<(&'a PeerInfo, &'a FederationMcpService)> {
+    let peer = peers.iter().find(|p| p.id == peer_id && p.enabled)?;
+    let svc = peer.mcp_services.iter().find(|s| s.id == service_id)?;
+    Some((peer, svc))
+}
 
 /// 主窗口 MCP 矩阵与系统托盘小窗共用的单一已启用 MCP 能力摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,13 +397,13 @@ pub fn merge_tool_assignments(
     }
 }
 
-/// Merge base MCP rows (peers + reflected extended tool plugins) with configured external MCP
+/// Merge base MCP rows (flattened peer MCP services + reflected extended tool plugins) with configured external MCP
 /// servers, preserving any explicit assignment overrides from `mcp_settings`.
 pub(crate) fn mcp_rows_with_servers(
     mcp_hub_id: &str,
     mcp_settings: &Value,
     mcp_servers: &[McpServerInfo],
-    peers: &[(String, String)],
+    peers: &[PeerInfo],
     reflected_tools: &[ReflectedToolInfo],
 ) -> Vec<MatrixRow> {
     let mut rows = rows_with_peers_and_tools(
@@ -403,7 +449,7 @@ pub fn active_mcp_capabilities(
     mcp_hub_id: &str,
     mcp_settings: &Value,
     mcp_servers: &[McpServerInfo],
-    peers: &[(String, String)],
+    peers: &[PeerInfo],
     reflected_tools: &[ReflectedToolInfo],
     known_agents: &[String],
 ) -> Vec<ActiveMcpCapability> {
@@ -453,22 +499,33 @@ pub fn active_mcp_capabilities(
                 detail,
                 is_tool_plugin: true,
             });
-        } else if let Some(peer_id) = id.strip_prefix(PEER_PREFIX) {
-            if !peers.iter().any(|(pid, _)| pid == peer_id) {
+        } else if let Some((peer_id, service_id)) = parse_peer_service_assignment_id(&id) {
+            let Some((peer, svc)) = find_peer_service(peers, peer_id, service_id) else {
                 continue;
-            }
-            let label = if row.assignment.label.trim().is_empty() {
-                format!("远程服务器 · {peer_id}")
-            } else {
-                row.assignment.label.trim().to_string()
             };
-            let detail = format!("远程服务器（{peer_id}）");
+            let cleaned = strip_removed_peer_suffix(&row.assignment.label);
+            let label = if !svc.label.trim().is_empty() {
+                svc.label.trim().to_string()
+            } else if !cleaned.is_empty() {
+                cleaned.to_string()
+            } else {
+                service_id.to_string()
+            };
+            let detail = svc
+                .endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("远程服务器 · {}", peer_display_name(peer)));
             out.push(ActiveMcpCapability {
                 id,
                 label,
                 detail,
                 is_tool_plugin: false,
             });
+        } else if id.starts_with(PEER_PREFIX) {
+            continue;
         } else {
             let srv = mcp_servers.iter().find(|s| s.id == id);
             let label = if !row.assignment.label.trim().is_empty() {

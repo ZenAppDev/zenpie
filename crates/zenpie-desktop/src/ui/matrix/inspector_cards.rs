@@ -327,7 +327,7 @@ impl MatrixWorkbenchState {
         }
     }
 
-    fn render_mcp_tools_list(
+    pub(super) fn render_mcp_tools_list(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
@@ -465,7 +465,9 @@ impl MatrixWorkbenchState {
                     ui,
                     type_scale::CAPTION,
                     p.text_secondary,
-                    if tools.len() > 1 {
+                    if !props.workspace_is_local {
+                        "开启本条目后，以上能力将通过当前远程服务器对外提供。服务商密钥、接口地址与允许访问的域名可在「配置插件与密钥…」中统一设置。"
+                    } else if tools.len() > 1 {
                         "开启本条目并勾选 AI 工具后，以上能力会一并提供给对应工具，无需分别开关。服务商密钥、接口地址与允许访问的域名可在「配置插件与密钥…」中统一设置。"
                     } else {
                         "服务商密钥、自定义接口地址与允许访问的域名可在上方「配置插件与密钥…」中统一设置。"
@@ -645,7 +647,11 @@ impl MatrixWorkbenchState {
                             "该 MCP 服务当前未暴露任何工具接口。",
                         );
                     } else if let Some(n) = res.tool_count {
-                        let hint = if !is_assigned_and_enabled {
+                        let hint = if !props.workspace_is_local && !row.assignment.enabled {
+                            format!(
+                                "已探测到 {n} 个工具；启用该服务后点击「测试连接」即可查看完整接口列表。"
+                            )
+                        } else if props.workspace_is_local && !is_assigned_and_enabled {
                             format!(
                                 "已探测到 {n} 个工具；启用并分配给任意 AI 工具（或切换为「全部工具」）后点击「测试连接」即可查看完整接口列表。"
                             )

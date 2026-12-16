@@ -9,9 +9,9 @@ use crate::client::AdminClient;
 use serde::Deserialize;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    InFlightRequest, McpServerInfo, ModelPolicyDto, PluginInfo, PluginState, ProviderQuotaResponse,
-    ProviderQuotaStatus, ReflectedToolInfo, RequestPhase, RequestTrace, RouterConfigDto,
-    Status as GatewayStatus,
+    InFlightRequest, McpServerInfo, ModelPolicyDto, PeerInfo, PluginInfo, PluginState,
+    ProviderQuotaResponse, ProviderQuotaStatus, ReflectedToolInfo, RequestPhase, RequestTrace,
+    RouterConfigDto, Status as GatewayStatus,
 };
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
@@ -453,7 +453,7 @@ pub(super) fn build_mcp_items(
     mcp_hub_id: &str,
     mcp_settings: &serde_json::Value,
     servers: &[McpServerInfo],
-    peers: &[(String, String)],
+    peers: &[PeerInfo],
     reflected_tools: &[ReflectedToolInfo],
     known_agents: &[String],
     gateway_addr: &str,
@@ -911,18 +911,7 @@ pub(super) async fn pull_live_snapshot(
                 .unwrap_or(serde_json::Value::Null);
             let servers = servers_res.unwrap_or_default();
             let reflected_tools = tools_res.map(|r| r.tools).unwrap_or_default();
-            let peers: Vec<(String, String)> = peers_res
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| {
-                    let name = if p.name.is_empty() {
-                        p.id.clone()
-                    } else {
-                        p.name
-                    };
-                    (p.id, name)
-                })
-                .collect();
+            let peers = peers_res.unwrap_or_default();
             build_mcp_items(
                 &hub_id,
                 &mcp_settings,

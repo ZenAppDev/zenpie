@@ -3,7 +3,7 @@
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_decl::LoadMode;
+use zenpie_decl::{LoadMode, Targets};
 
 use super::app_grid::{
     AGENT_COL_W, DisplayGridRow, TABLE_LOAD_MODE_COL_W, TABLE_ROW_PX, TABLE_SWITCH_COL_W,
@@ -11,8 +11,8 @@ use super::app_grid::{
 use super::skill_meta::load_mode_short_label;
 use super::{AgentColumnSpec, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
-    Capability, MatrixFilter, MatrixRow, PEER_PREFIX, apply_column_bulk_toggle,
-    is_agent_enabled_on_assignment, toggle_agent_on_assignment,
+    Capability, MatrixFilter, MatrixRow, apply_column_bulk_toggle, is_agent_enabled_on_assignment,
+    toggle_agent_on_assignment,
 };
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -40,6 +40,7 @@ impl MatrixWorkbenchState {
     ) {
         let mut next_hovered_col: Option<String> = None;
         let mut toggled_bulk_col: Option<String> = None;
+        let remote_mcp_table = props.capability == Capability::Mcp && !props.workspace_is_local;
         let first_col_title = match props.capability {
             Capability::Mcp => "服务名称与接口地址",
             Capability::Skills => "技能名称与来源路径",
@@ -49,13 +50,15 @@ impl MatrixWorkbenchState {
             .pt(4.0)
             .gap(12.0)
             .children(|ui| {
-                self.render_bulk_action_bar(
-                    ui,
-                    p,
-                    &props.agent_columns,
-                    filtered_rows,
-                    effects,
-                );
+                if !remote_mcp_table {
+                    self.render_bulk_action_bar(
+                        ui,
+                        p,
+                        &props.agent_columns,
+                        filtered_rows,
+                        effects,
+                    );
+                }
 
                 // Unified rounded bordered table card (header + rows inside one clean frame).
                 // Note: never call `.overflow_hidden()` on an auto-height column in CPUI, or CPUI
@@ -84,24 +87,39 @@ impl MatrixWorkbenchState {
                                         .font_weight(weight(500));
                                 });
 
-                                self.render_agent_column_headers(
-                                    ui,
-                                    p,
-                                    &props.agent_columns,
-                                    filtered_rows,
-                                    &mut next_hovered_col,
-                                    &mut toggled_bulk_col,
-                                );
+                                if !remote_mcp_table {
+                                    self.render_agent_column_headers(
+                                        ui,
+                                        p,
+                                        &props.agent_columns,
+                                        filtered_rows,
+                                        &mut next_hovered_col,
+                                        &mut toggled_bulk_col,
+                                    );
 
-                                ui.row()
-                                    .w(TABLE_LOAD_MODE_COL_W)
-                                    .items_center()
-                                    .justify_center()
-                                    .children(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, "加载方式")
+                                    #[cfg(test)]
+                                    {
+                                        self.test_probes.load_mode_col_rendered = true;
+                                    }
+                                    ui.row()
+                                        .w(TABLE_LOAD_MODE_COL_W)
+                                        .items_center()
+                                        .justify_center()
+                                        .children(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                "加载方式",
+                                            )
                                             .font_weight(weight(500));
-                                    });
+                                        });
+                                }
 
+                                #[cfg(test)]
+                                {
+                                    self.test_probes.switch_col_rendered = true;
+                                }
                                 ui.row()
                                     .w(TABLE_SWITCH_COL_W)
                                     .items_center()
@@ -144,6 +162,7 @@ impl MatrixWorkbenchState {
                                         p,
                                         dr,
                                         &props.agent_columns,
+                                        remote_mcp_table,
                                         is_last.then_some(inner_r),
                                         effects,
                                     ) {
@@ -373,20 +392,24 @@ impl MatrixWorkbenchState {
         }
     }
 
-    /// 渲染统一圆角表格内的单条数据行（左信息区 + 中间工具勾选列 + 「加载方式」列 + 「启用开关」列）。
+    /// 渲染统一圆角表格内的单条数据行（左信息区 + 可选中间工具勾选列与「加载方式」列 + 「启用开关」列）。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Table row renderer forwards layout flags, columns, and deferred side effects"
+    )]
     fn render_unified_table_row(
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
         dr: &DisplayGridRow,
         columns: &[AgentColumnSpec],
+        remote_mcp_table: bool,
         bottom_radius: Option<f32>,
         effects: &mut Vec<MatrixSideEffect>,
     ) -> Option<String> {
         let is_inspected = self.inspected_entry_id.as_deref() == Some(dr.row_id.as_str());
         let row_hover_bg = state_layer_hover(p, is_inspected);
-        let row_detached_peer =
-            dr.row_id.starts_with(PEER_PREFIX) && dr.title.contains("（已移除）");
+        let row_detached_peer = dr.is_detached_peer;
         let mut inspect_clicked = false;
 
         ui.row()
@@ -445,17 +468,19 @@ impl MatrixWorkbenchState {
                     inspect_clicked = true;
                 }
 
-                // Middle Agent columns
-                self.render_agent_cells(ui, p, dr, columns, row_detached_peer, effects);
+                if !remote_mcp_table {
+                    // Middle Agent columns
+                    self.render_agent_cells(ui, p, dr, columns, row_detached_peer, effects);
 
-                // 「加载方式」column (centered)
-                ui.row()
-                    .w(TABLE_LOAD_MODE_COL_W)
-                    .items_center()
-                    .justify_center()
-                    .children(|ui| {
-                        self.render_load_mode_control(ui, p, dr, effects);
-                    });
+                    // 「加载方式」column (centered)
+                    ui.row()
+                        .w(TABLE_LOAD_MODE_COL_W)
+                        .items_center()
+                        .justify_center()
+                        .children(|ui| {
+                            self.render_load_mode_control(ui, p, dr, effects);
+                        });
+                }
 
                 // 「启用开关」column (centered)
                 ui.row()
@@ -463,7 +488,7 @@ impl MatrixWorkbenchState {
                     .items_center()
                     .justify_center()
                     .children(|ui| {
-                        self.render_enable_switch_control(ui, dr, effects);
+                        self.render_enable_switch_control(ui, dr, remote_mcp_table, effects);
                     });
             });
 
@@ -666,6 +691,7 @@ impl MatrixWorkbenchState {
         &self,
         ui: &mut Ui<'_>,
         dr: &DisplayGridRow,
+        remote_mcp_table: bool,
         effects: &mut Vec<MatrixSideEffect>,
     ) {
         let mut enabled_val = dr.enabled;
@@ -676,6 +702,9 @@ impl MatrixWorkbenchState {
                 .cloned()
                 .map(|mut r| {
                     r.assignment.enabled = enabled_val;
+                    if remote_mcp_table && enabled_val {
+                        r.assignment.targets = Targets::Global;
+                    }
                     r
                 })
                 .collect();

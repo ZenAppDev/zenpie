@@ -21,6 +21,8 @@ mod paste_skill_steps;
 mod shell_entry;
 mod skill_meta;
 pub(crate) use skill_meta::{refresh_remote_skill_meta_cache, refresh_skill_meta_cache};
+#[cfg(test)]
+mod remote_mcp_tests;
 mod skills_directory;
 mod skills_repo_sheet;
 #[cfg(test)]
@@ -42,7 +44,7 @@ use super::components::{c, label, padded_page};
 use crate::matrix::catalog::{McpCuratedCatalogMeta, SkillsCuratedCatalogMeta};
 use crate::matrix::{Capability, MatrixFilter, MatrixRow};
 use crate::pages::Status;
-use crate::session::{Command, WorkspaceTarget};
+use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 
 /// 页内顶部主切换页签。
@@ -188,6 +190,10 @@ pub(super) struct MatrixAlignmentProbes {
     pub(super) cell_centers: BTreeMap<(String, String), f32>,
     pub(super) row_ids_rendered: Vec<String>,
     pub(super) mcp_table_card_height: f32,
+    pub(super) load_mode_col_rendered: bool,
+    pub(super) switch_col_rendered: bool,
+    pub(super) inspector_targets_card_rendered: bool,
+    pub(super) inspector_load_mode_card_rendered: bool,
     pub(super) mcp_dir_categories_rendered: Vec<String>,
     pub(super) mcp_sources_drawer_rendered: bool,
     pub(super) mcp_sources_count_rendered: usize,
@@ -396,12 +402,17 @@ impl MatrixWorkbenchState {
         props: &WorkbenchProps,
         prefill: Option<String>,
     ) {
-        let agents: Vec<String> = props
-            .agent_columns
-            .iter()
-            .filter(|c| !c.stale_uninstalled)
-            .map(|c| c.id.clone())
-            .collect();
+        let agents: Vec<String> =
+            if props.capability == Capability::Mcp && !props.workspace_is_local {
+                Vec::new()
+            } else {
+                props
+                    .agent_columns
+                    .iter()
+                    .filter(|c| !c.stale_uninstalled)
+                    .map(|c| c.id.clone())
+                    .collect()
+            };
         self.paste_sheet = Some(paste_import::PasteImportState::new(
             props.capability,
             props.plugin_id.clone(),
@@ -537,11 +548,6 @@ impl MatrixWorkbenchState {
                                     label(ui, type_scale::SUB, p.on_primary_container, banner_text)
                                         .w_fill();
                                 });
-                            if ui.button("切回本机").outline().clicked() {
-                                let _ = props
-                                    .tx
-                                    .send(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
-                            }
                         });
                 }
 

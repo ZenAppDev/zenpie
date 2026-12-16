@@ -18,12 +18,14 @@ use zenpie_host::Slot;
 use zenpie_host::bus::PluginError;
 
 mod oauth_retry;
+mod peer_services;
 mod progressive;
 mod telemetry;
 #[cfg(test)]
 mod tests;
 
 use oauth_retry::{invoke_mcp_bus_with_oauth_retry, server_id_from_tool_id};
+use peer_services::{PeerToolIndex, peer_ctx};
 
 #[cfg(test)]
 pub(super) use progressive::matches_find_tools_query;
@@ -221,51 +223,6 @@ pub(super) async fn local_mcp_catalog(
     Ok(out)
 }
 
-/// Peer 工具下发表：`(peer_id, 对端工具名) → 对端 Schema`，用于校验插件回传的 Peer 条目与补全动态条目 Schema。
-type PeerToolIndex = BTreeMap<(String, String), Option<Value>>;
-
-/// 组装 `ctx.peers`：只含已启用、在线（非 Unreachable）、且调用方安全域允许的对等节点的自有工具。
-fn peer_ctx(s: &Shared, caller: &Caller) -> (Value, PeerToolIndex) {
-    let cfg = s.config();
-    let catalogs = s.peers.catalogs();
-    let mut list = Vec::new();
-    let mut index = PeerToolIndex::new();
-    for peer in cfg.peers.iter().filter(|p| p.enabled) {
-        let pzone = NetworkZone::parse_lossy(&peer.zone);
-        if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
-            continue;
-        }
-        let Some((health, cat)) = catalogs.get(&peer.id) else {
-            continue;
-        };
-        // 单节点离线隔离：不可达节点的工具整体不下发，不阻塞其他节点
-        if *health == PeerHealth::Unreachable || cat.mcp_tools.is_empty() {
-            continue;
-        }
-        let tools: Vec<Value> = cat
-            .mcp_tools
-            .iter()
-            .map(|t| {
-                index.insert((peer.id.clone(), t.name.clone()), t.input_schema.clone());
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "suggested_load_mode": t.suggested_load_mode,
-                    "input_schema": t.input_schema,
-                })
-            })
-            .collect();
-        list.push(json!({
-            "id": peer.id,
-            "name": if peer.name.is_empty() { &peer.id } else { &peer.name },
-            "zone": pzone.as_str(),
-            "env": peer.env,
-            "tools": tools,
-        }));
-    }
-    (Value::Array(list), index)
-}
-
 /// 聚合目录：本机自有工具 +（允许单跳联邦时）经 `mcp` 插件三维矩阵放行的对等节点工具（06-multi-instance-federation.md）。
 ///
 /// 宿主只负责下发与转发：哪些 Peer 工具对哪个 Agent 可见、静态还是动态、叫什么名字都由插件决定；
@@ -294,7 +251,8 @@ async fn catalog(
         .filter_map(|mut e| match e.peer.clone() {
             None => local_ok.then_some(e),
             Some(key) => match index.get(&key) {
-                Some(schema) => {
+                Some((real_peer_id, schema)) => {
+                    e.peer = Some((real_peer_id.clone(), key.1));
                     if e.schema.is_none() {
                         e.schema = schema.clone().or_else(|| Some(json!({"type": "object"})));
                     }

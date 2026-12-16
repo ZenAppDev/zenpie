@@ -7,7 +7,6 @@ use super::ShellView;
 use super::components::{
     c, c_alpha, label, padded_page, page_header_bar, scroll_column, tonal_section,
 };
-use crate::session::{Command, WorkspaceTarget};
 use crate::shell::{PageId, SettingsSection, title_for};
 use crate::tokens::{size, type_scale};
 
@@ -33,7 +32,6 @@ impl ShellView {
                         .is_some_and(|l| !l.active_workspace.is_local());
                     if is_remote {
                         let p = *self.palette();
-                        let mut switch_local = false;
                         ui.column().fill().children(|ui| {
                             ui.row()
                                 .w_fill()
@@ -45,7 +43,6 @@ impl ShellView {
                                 .bg(c(p.warn_soft))
                                 .border(1.0, c_alpha(p.warn, 0.28))
                                 .items_center()
-                                .justify_between()
                                 .gap(10.0)
                                 .children(|ui| {
                                     ui.row().w_fill().items_center().gap(7.0).children(|ui| {
@@ -59,9 +56,6 @@ impl ShellView {
                                             "当前正在管理远程服务器的同步策略；为保护本机 AI 工具配置不被误改，本机一键写入/预览已锁定，如需写入本机工具请先切回本机。",
                                         );
                                     });
-                                    if ui.button("切回本机").outline().clicked() {
-                                        switch_local = true;
-                                    }
                                 });
                             ui.column().fill().children(|ui| {
                                 if is_defaults {
@@ -71,11 +65,6 @@ impl ShellView {
                                 }
                             });
                         });
-                        if switch_local && let Some(live) = &self.live {
-                            let _ = live
-                                .tx
-                                .send(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
-                        }
                     } else if is_defaults {
                         self.live_agent_defaults(ui);
                     } else {

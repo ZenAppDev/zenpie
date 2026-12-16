@@ -165,18 +165,18 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             targets: Targets::Global,
             load_mode: LoadMode::Static,
         },
-        // Active federated peer -> appears
+        // Active flattened federated MCP service -> appears
         Assignment {
-            id: "peer:gpu-box".into(),
-            label: "远程服务器 · GPU 节点".into(),
+            id: "peer:gpu-box/remote-docs".into(),
+            label: "Remote Docs".into(),
             enabled: true,
             targets: Targets::Global,
             load_mode: LoadMode::Static,
         },
-        // Removed peer (not in peers list) -> must NOT appear
+        // Removed peer service (not in peers list) -> must NOT appear
         Assignment {
-            id: "peer:removed-box".into(),
-            label: "远程服务器 · 已删".into(),
+            id: "peer:removed-box/old-svc".into(),
+            label: "已删远端服务".into(),
             enabled: true,
             targets: Targets::Global,
             load_mode: LoadMode::Static,
@@ -191,7 +191,21 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
         ],
         "assignments": serde_json::to_value(&assignments).expect("serialize assignments")
     });
-    let peers = vec![("gpu-box".to_string(), "GPU 节点".to_string())];
+    let peers = vec![zenpie_api::PeerInfo {
+        id: "gpu-box".into(),
+        name: "GPU 节点".into(),
+        enabled: true,
+        health: zenpie_api::PeerHealth::Online,
+        mcp_tool_count: 2,
+        mcp_services: vec![zenpie_api::FederationMcpService {
+            id: "remote-docs".into(),
+            label: "Remote Docs".into(),
+            endpoint: Some("https://docs.remote.example/mcp".into()),
+            tool_count: 2,
+            tools: Vec::new(),
+        }],
+        ..zenpie_api::PeerInfo::default()
+    }];
     let known_agents = vec!["claude".to_string(), "codex".to_string()];
 
     let items = build_mcp_items(
@@ -212,7 +226,7 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             "context7",
             "tool:tools-web-search",
             "tool:tools-media-gen",
-            "peer:gpu-box",
+            "peer:gpu-box/remote-docs",
         ],
         "items = {items:?}"
     );
@@ -221,6 +235,7 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
     assert_eq!(items[2].url, "http://127.0.0.1:3625/mcp");
     assert_eq!(items[3].label, "生图与生视频工具");
     assert_eq!(items[3].display_tag(), "扩展工具");
+    assert_eq!(items[4].label, "Remote Docs");
     assert_eq!(items[4].display_tag(), "远程服务");
     assert_eq!(items[0].display_tag(), "github");
 }
