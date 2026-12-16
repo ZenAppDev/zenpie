@@ -110,6 +110,7 @@ impl ShellView {
             remote_catalog: None,
             catalog_syncing: false,
             batch_updating_plugins: false,
+            updating_plugins: BTreeSet::new(),
             storage: None,
             sync: None,
             generated_sync_key: None,
@@ -352,6 +353,19 @@ impl ShellView {
     /// 模拟后台返回常规插件批量更新进行中或已结束状态（驱动真实 `apply_session_update` 路径）。
     pub fn deliver_safe_plugin_updates_running(&mut self, running: bool) {
         self.apply_session_update(Update::SafePluginUpdatesRunning(running));
+    }
+
+    /// 模拟后台返回单个插件更新进行中或已结束状态（驱动真实 `apply_session_update` 路径）。
+    pub fn deliver_plugin_updating(&mut self, plugin_id: impl Into<String>, updating: bool) {
+        self.apply_session_update(Update::PluginUpdating {
+            plugin_id: plugin_id.into(),
+            updating,
+        });
+    }
+
+    /// 模拟后台返回更新权限确认弹窗（驱动真实 `apply_session_update` 路径）。
+    pub fn deliver_approval_dialog(&mut self, dialog: ApprovalDialogModel) {
+        self.apply_session_update(Update::Approval(dialog));
     }
 
     /// 模拟后台返回安装预览失败结果（驱动真实 `apply_session_update` 路径）。

@@ -139,6 +139,7 @@ pub(super) struct InspectorSyncInput {
     pub(super) running_action_id: Option<String>,
     pub(super) latest_action_result: Option<(String, Value)>,
     pub(super) can_report_source_unavailable: bool,
+    pub(super) updating: bool,
 }
 
 pub(super) struct PluginInspectorState {
@@ -158,6 +159,7 @@ pub(super) struct PluginInspectorState {
     pub(super) latest_action_result: Option<(String, Value)>,
     pub(super) dismissed_action_result: Option<(String, Value)>,
     pub(super) can_report_source_unavailable: bool,
+    pub(super) updating: bool,
     pub(super) raw_settings: Value,
     pub(super) schema_signature: Option<String>,
     pub(super) schema_populated_for_loaded: bool,
@@ -216,6 +218,7 @@ impl PluginInspectorState {
             latest_action_result: None,
             dismissed_action_result: None,
             can_report_source_unavailable: false,
+            updating: false,
             raw_settings: Value::Object(Map::new()),
             schema_signature: None,
             schema_populated_for_loaded: false,
@@ -268,6 +271,7 @@ impl PluginInspectorState {
         self.running_action_id = input.running_action_id;
         self.latest_action_result = input.latest_action_result;
         self.can_report_source_unavailable = input.can_report_source_unavailable;
+        self.updating = input.updating;
 
         if result_updated {
             self.dismissed_action_result = None;

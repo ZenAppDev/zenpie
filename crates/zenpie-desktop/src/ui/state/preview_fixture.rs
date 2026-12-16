@@ -422,6 +422,7 @@ impl ShellView {
             remote_catalog: Some(remote_catalog),
             catalog_syncing: false,
             batch_updating_plugins: false,
+            updating_plugins: BTreeSet::new(),
             storage: Some(StorageStats {
                 home_dir: s("~/.zenpie"),
                 source_bytes: 3_420_000,

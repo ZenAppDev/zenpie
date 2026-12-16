@@ -342,6 +342,11 @@ impl LiveMatrix {
         self.workspace_servers.iter().find(|s| s.id == id)
     }
 
+    /// 判断指定插件当前是否正处于单个更新或常规批量更新中（用于将更新按钮置为 loading 并防重入）。
+    pub(in crate::ui) fn is_plugin_updating(&self, plugin_id: &str) -> bool {
+        self.batch_updating_plugins || self.updating_plugins.contains(plugin_id)
+    }
+
     /// Look up cached `PluginUiDescribe` for any active gateway/local plugin (e.g. `mcp-hub`,
     /// `skills-hub`, `router-core`).
     pub(in crate::ui) fn plugin_describe(&self, plugin_id: &str) -> Option<&PluginUiDescribe> {

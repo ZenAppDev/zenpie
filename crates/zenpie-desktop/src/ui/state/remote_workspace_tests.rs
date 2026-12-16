@@ -1,13 +1,46 @@
 //! 远程工作区切换、本地专属页面拦截与侧栏折叠行为单测。
 
 use cpui::{Context, Offscreen, Theme};
+use zenpie_api::{NetworkZone, Status as GatewayStatus};
 use zenpie_decl::PageLayout;
 
 use super::{LiveMatrix, PaletteAction};
-use crate::session::{Update, WorkspaceTarget};
-use crate::shell::{CapabilityPlugin, NavGroupId, PageId, SettingsSection};
+use crate::session::{LiveOverview, Update, WorkspaceTarget};
+use crate::shell::{CapabilityPlugin, NavGroupId, NavNode, PageId, SettingsSection};
 use crate::tokens::ThemeMode;
 use crate::ui::ShellView;
+
+fn sample_overview(mcp_enabled: bool, skills_enabled: bool) -> LiveOverview {
+    LiveOverview {
+        status: GatewayStatus {
+            version: "0.1.0".into(),
+            instance_id: "inst_remote".into(),
+            zone: NetworkZone::Intranet,
+            federation_protocol_version: 1,
+            inference_addr: "10.0.0.2:3625".into(),
+            admin_addr: "10.0.0.2:3626".into(),
+            uptime_secs: 60,
+            safe_mode: false,
+            revision: 1,
+            mcp_enabled,
+            skills_enabled,
+            web_search_mode: zenpie_api::WebSearchMode::Off,
+            active_requests: 0,
+            idle_secs: 0,
+        },
+        agent_count: 0,
+        pool_count: 0,
+        key_count: 0,
+        healthy_keys: 0,
+    }
+}
+
+fn nav_contains_page(shell: &ShellView, target: &PageId) -> bool {
+    shell.nav.nodes.iter().any(|node| match node {
+        NavNode::Item(item) => &item.page == target,
+        NavNode::Group(group) => group.children.iter().any(|child| &child.page == target),
+    })
+}
 
 #[core::prelude::v1::test]
 fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
@@ -39,7 +72,8 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     shell.rebuild_nav();
     assert_eq!(shell.current_page(), PageId::Providers);
 
-    // 1. Switching from Local -> Remote A always lands on Overview and collapses Settings.
+    // 1. Switching from Local -> Remote A always lands on Overview, collapses Settings,
+    //    and clears local capability flags so local plugins never bleed into remote nav.
     shell.expanded_groups.insert(NavGroupId::Settings);
     shell.apply_session_update(Update::WorkspaceState {
         active: WorkspaceTarget::Remote("srv-a".into()),
@@ -51,6 +85,40 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
         !shell.expanded_groups.contains(&NavGroupId::Settings),
         "switching to remote must collapse Settings group by default"
     );
+    assert!(
+        !nav_contains_page(&shell, &PageId::Skills),
+        "switching to remote must clear local Skills menu before remote overview arrives"
+    );
+    assert!(
+        !nav_contains_page(&shell, &PageId::Mcp),
+        "switching to remote must clear local MCP menu before remote overview arrives"
+    );
+
+    // 1b. Remote server without skills plugin hides Skills in sidebar & palette and blocks navigation,
+    //     while showing MCPs when remote has mcp_enabled = true.
+    shell.apply_session_update(Update::Overview(sample_overview(true, false)));
+    assert!(nav_contains_page(&shell, &PageId::Mcp));
+    assert!(
+        !nav_contains_page(&shell, &PageId::Skills),
+        "remote server without skills plugin must hide Skills from sidebar"
+    );
+    shell.goto(PageId::Skills);
+    assert_eq!(
+        shell.current_page(),
+        PageId::Overview,
+        "remote server without skills plugin must reject navigating to Skills"
+    );
+    assert!(
+        !shell
+            .command_palette_items()
+            .iter()
+            .any(|item| matches!(&item.action, PaletteAction::Goto(PageId::Skills))),
+        "remote server without skills plugin must omit Skills from command palette"
+    );
+
+    // 1c. Once remote server reports skills_enabled = true, Skills becomes reachable.
+    shell.apply_session_update(Update::Overview(sample_overview(true, true)));
+    assert!(nav_contains_page(&shell, &PageId::Skills));
 
     // 2. Navigating to remote-compatible pages works, and periodic WorkspaceState refresh
     //    for the same remote target keeps the current page.

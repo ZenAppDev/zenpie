@@ -443,10 +443,16 @@ impl ShellView {
             resolved_desc.to_string()
         };
 
+        let is_updating = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.is_plugin_updating(&row.id));
         let hover_bg = state_layer_hover(&p, selected);
         let selected_bg = c_alpha(p.primary_container, if p.is_dark() { 0.55 } else { 0.62 });
         let mut action = None;
-        let mut switch_interacted = false;
+        let mut control_interacted = false;
+        let mut update_btn_rect: Option<Rect> = None;
+        let mut update_loading_rect: Option<Rect> = None;
         let mut status_rect: Option<Rect> = None;
         let mut switch_rect: Option<Rect> = None;
 
@@ -548,7 +554,26 @@ impl ShellView {
                         }
 
                         if let Some(latest) = &avail_ver {
-                            if ui.button(format!("更新 v{latest}")).primary().clicked() {
+                            let btn_label = if is_updating {
+                                "更新中…".to_string()
+                            } else {
+                                format!("更新 v{latest}")
+                            };
+                            let (clicked, wrap_resp) =
+                                ui.row().items_center().children_with_response(|ui| {
+                                    ui.button(btn_label)
+                                        .primary()
+                                        .loading(is_updating)
+                                        .clicked()
+                                });
+                            update_btn_rect = Some(wrap_resp.rect());
+                            if is_updating {
+                                update_loading_rect = Some(wrap_resp.rect());
+                            }
+                            if wrap_resp.clicked() {
+                                control_interacted = true;
+                            }
+                            if clicked {
                                 action = Some(InstalledRowAction::PreviewUpdate {
                                     id: row.id.clone(),
                                     host,
@@ -620,7 +645,7 @@ impl ShellView {
                                 let mut enabled = row.enabled;
                                 if ui
                                     .switch(&mut enabled, "")
-                                    .disabled(is_pending || is_broken)
+                                    .disabled(is_pending || is_broken || is_updating)
                                     .changed()
                                 {
                                     action = Some(InstalledRowAction::ToggleEnabled {
@@ -633,13 +658,13 @@ impl ShellView {
                             });
                         switch_rect = Some(switch_resp.rect());
                         if switch_resp.clicked() {
-                            switch_interacted = true;
+                            control_interacted = true;
                         }
                     });
                 })
         });
         pointer_on_hover(ui, &row_resp);
-        if action.is_none() && !switch_interacted && row_resp.clicked() {
+        if action.is_none() && !control_interacted && row_resp.clicked() {
             action = Some(InstalledRowAction::Inspect { id: row.id.clone() });
         }
         record_debug_bounds(
@@ -647,6 +672,16 @@ impl ShellView {
             format!("installed-plugin-row-{}", row.id),
             row_resp.rect(),
         );
+        if let Some(rect) = update_btn_rect {
+            record_debug_bounds(self, format!("installed-plugin-update-{}", row.id), rect);
+        }
+        if let Some(rect) = update_loading_rect {
+            record_debug_bounds(
+                self,
+                format!("installed-plugin-update-loading-{}", row.id),
+                rect,
+            );
+        }
         if let Some(rect) = status_rect {
             record_debug_bounds(self, format!("installed-plugin-status-{}", row.id), rect);
         }
@@ -668,13 +703,7 @@ impl ShellView {
                 }
             }
             InstalledRowAction::PreviewUpdate { id, host } => {
-                if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::PreviewUpdate {
-                        id: id.clone(),
-                        host,
-                    });
-                    live.message = Some(format!("正在准备更新 {id}…"));
-                }
+                self.start_plugin_update(id, host);
             }
             InstalledRowAction::SwitchRegistrySource { id, host } => {
                 if let Some(live) = &mut self.live {

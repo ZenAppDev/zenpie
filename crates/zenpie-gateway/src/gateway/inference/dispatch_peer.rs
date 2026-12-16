@@ -569,6 +569,7 @@ pub(super) async fn dispatch_peer_candidate(
             if (status == StatusCode::TOO_MANY_REQUESTS
                 || status == StatusCode::UNAUTHORIZED
                 || status == StatusCode::FORBIDDEN
+                || status == StatusCode::NOT_FOUND
                 || status.is_server_error())
                 && has_next
             {

@@ -69,6 +69,7 @@ impl ShellView {
                 live.remote_catalog.as_ref(),
                 live.catalog_syncing,
             );
+            let updating = live.is_plugin_updating(&plugin_id);
             let tx = live.tx.clone();
 
             with_plugins_ui_mut(self, |st| {
@@ -99,6 +100,7 @@ impl ShellView {
                     running_action_id,
                     latest_action_result,
                     can_report_source_unavailable,
+                    updating,
                 });
                 Some(insp)
             })
@@ -213,6 +215,9 @@ impl ShellView {
                     host,
                     loading_message: Some(loading_msg),
                 });
+            }
+            Some(InspectorHostAction::PreviewUpdate { id, host }) => {
+                self.start_plugin_update(id, host);
             }
             Some(InspectorHostAction::RequestRemove(model)) => {
                 if let Some(live) = &mut self.live {

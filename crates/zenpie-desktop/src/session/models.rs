@@ -6,8 +6,8 @@ use std::path::Path;
 use crate::client::AdminClient;
 use zenpie_agent::LocalHost;
 use zenpie_api::{
-    InferenceModelItem, KeySummary, ModelPolicyDto, ModelProviderOrigin, ProviderModelFetchStatus,
-    ProviderModelLimit, ProviderModelsResponse, normalize_effort_list,
+    InferenceModelItem, KeySummary, ModelPolicyDto, ModelProviderOrigin, PeerHealth, PeerInfo,
+    ProviderModelFetchStatus, ProviderModelLimit, ProviderModelsResponse, normalize_effort_list,
 };
 
 use crate::agent_sync::AgentKeyStore;
@@ -352,14 +352,136 @@ pub(super) struct DetailedModelsQuery<'a> {
     pub(super) data_dir: &'a Path,
     pub(super) inference_url: &'a str,
     pub(super) api_keys: &'a [KeySummary],
+    pub(super) peers: &'a [PeerInfo],
     pub(super) provider_models: &'a ProviderModelsResponse,
     pub(super) router_settings: &'a serde_json::Value,
     pub(super) model_policy: &'a ModelPolicyDto,
     pub(super) router_active: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CachedModelsSecret {
+    /// 未命中 `per_agent_max_context_tokens` 的无限制密钥，可直接拉取完整 `/v1/models`。
+    Uncapped(String),
+    /// 仅命中带按 Agent 上下文上限的无限制密钥：本地模型走合成（保留全局窗口上限），
+    /// 同时复用该密钥从 `/v1/models` 补充远程服务器（`peer:*`）模型目录。
+    PeerOnlyFallback(String),
+}
+
+fn select_cached_models_secret(
+    candidate_agents: &[String],
+    all_keys: &BTreeMap<String, (String, String)>,
+    keys_snapshot: &[KeySummary],
+    per_agent_caps: &BTreeMap<String, u64>,
+) -> Option<CachedModelsSecret> {
+    let is_unrestricted = |key_id: &str| {
+        keys_snapshot.iter().any(|k| {
+            k.id == key_id
+                && k.allowed_zones.is_empty()
+                && k.allowed_envs.is_empty()
+                && k.profile.is_none()
+        })
+    };
+
+    // 1) 优先按活跃 Agent 顺序找未配置按 Agent 上下文上限的无限制密钥。
+    for agent_id in candidate_agents {
+        if per_agent_caps.contains_key(agent_id) {
+            continue;
+        }
+        if let Some((key_id, secret)) = all_keys.get(agent_id)
+            && is_unrestricted(key_id)
+        {
+            return Some(CachedModelsSecret::Uncapped(secret.clone()));
+        }
+    }
+
+    // 2) 再检查本地缓存里的其余无限制密钥（例如已停用 Agent 插件留下的有效无限制密钥），
+    //    避免停用某 Agent 后退回不含远程服务器模型的本地合成。
+    for (agent_id, (key_id, secret)) in all_keys {
+        if per_agent_caps.contains_key(agent_id) {
+            continue;
+        }
+        if is_unrestricted(key_id) {
+            return Some(CachedModelsSecret::Uncapped(secret.clone()));
+        }
+    }
+
+    // 3) 若所有可用无限制密钥都配置了按 Agent 上下文上限，仍保留一把密钥用于从 `/v1/models`
+    //    补充远程服务器 `peer:*` 模型（本地模型继续由合成器按全局策略生成）。
+    for agent_id in candidate_agents {
+        if let Some((key_id, secret)) = all_keys.get(agent_id)
+            && is_unrestricted(key_id)
+        {
+            return Some(CachedModelsSecret::PeerOnlyFallback(secret.clone()));
+        }
+    }
+    for (key_id, secret) in all_keys.values() {
+        if is_unrestricted(key_id) {
+            return Some(CachedModelsSecret::PeerOnlyFallback(secret.clone()));
+        }
+    }
+    None
+}
+
+/// 将 `GET /api/v1/peers` 已携带的远程服务器模型补充进 `detailed_models`（按 `id` 去重）。
+pub(super) fn append_peer_models_from_info(out: &mut Vec<InferenceModelItem>, peers: &[PeerInfo]) {
+    let mut seen: BTreeSet<String> = out.iter().map(|m| m.id.clone()).collect();
+    for peer in peers {
+        if !peer.enabled || peer.health == PeerHealth::Unreachable || peer.models.is_empty() {
+            continue;
+        }
+        let prefix = format!("{}/", peer.id);
+        let owner = format!("peer:{}", peer.id);
+        for m in &peer.models {
+            let raw = m.id.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let qualified = if raw.starts_with(&prefix) {
+                raw.to_string()
+            } else {
+                format!("{}/{raw}", peer.id)
+            };
+            if !seen.insert(qualified.clone()) {
+                continue;
+            }
+            out.push(InferenceModelItem {
+                id: qualified,
+                owned_by: owner.clone(),
+                zone: Some(peer.zone.as_str().to_string()),
+                env: peer.env.clone(),
+                translated: false,
+                protocols: m.protocols.clone(),
+                providers: Vec::new(),
+                reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
+                limit: None,
+            });
+        }
+    }
+}
+
+fn merge_peer_models_from_inference(
+    out: &mut Vec<InferenceModelItem>,
+    inference_items: Vec<InferenceModelItem>,
+) {
+    let mut seen: BTreeSet<String> = out.iter().map(|m| m.id.clone()).collect();
+    for mut item in inference_items {
+        if !item.owned_by.starts_with("peer:") {
+            continue;
+        }
+        if !seen.insert(item.id.clone()) {
+            continue;
+        }
+        item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
+        out.push(item);
+    }
+}
+
 /// 在本机工作区优先复用已缓存的无限制 AI 调用密钥读取 `/v1/models`，否则或远程工作区下走本地合成。
 pub(super) async fn fetch_detailed_models(q: DetailedModelsQuery<'_>) -> Vec<InferenceModelItem> {
+    let mut peer_fallback_secret: Option<String> = None;
+
     if let Some(host) = q.local_host {
         let mut candidate_agents = vec!["desktop".to_string()];
         for id in host.agent_ids() {
@@ -372,67 +494,210 @@ pub(super) async fn fetch_detailed_models(q: DetailedModelsQuery<'_>) -> Vec<Inf
         let per_agent_caps = q.model_policy.per_agent_max_context_tokens.clone();
         let cached_secret = tokio::task::spawn_blocking(move || {
             let all_keys = store.load_all().ok()?;
-            for agent_id in candidate_agents {
-                if per_agent_caps.contains_key(&agent_id) {
-                    continue;
-                }
-                if let Some((key_id, secret)) = all_keys.get(&agent_id)
-                    && keys_snapshot.iter().any(|k| {
-                        k.id == *key_id
-                            && k.allowed_zones.is_empty()
-                            && k.allowed_envs.is_empty()
-                            && k.profile.is_none()
-                    })
-                {
-                    return Some(secret.clone());
-                }
-            }
-            None
+            select_cached_models_secret(
+                &candidate_agents,
+                &all_keys,
+                &keys_snapshot,
+                &per_agent_caps,
+            )
         })
         .await
         .ok()
         .flatten();
 
-        if let Some(secret) = cached_secret
-            && let Ok(mut items) = q
-                .admin
-                .inference_models_detailed(q.inference_url, &secret)
-                .await
-        {
-            for item in &mut items {
-                item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
-                if let Some(lim) = &mut item.limit {
-                    let (context, output) = crate::agent_sync::cap_model_limits(
-                        Some(q.model_policy),
-                        None,
-                        lim.context,
-                        lim.output,
-                    );
-                    lim.context = context;
-                    lim.output = output;
+        match cached_secret {
+            Some(CachedModelsSecret::Uncapped(secret)) => {
+                if let Ok(mut items) = q
+                    .admin
+                    .inference_models_detailed(q.inference_url, &secret)
+                    .await
+                {
+                    for item in &mut items {
+                        item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
+                        if let Some(lim) = &mut item.limit {
+                            let (context, output) = crate::agent_sync::cap_model_limits(
+                                Some(q.model_policy),
+                                None,
+                                lim.context,
+                                lim.output,
+                            );
+                            lim.context = context;
+                            lim.output = output;
+                        }
+                    }
+                    append_peer_models_from_info(&mut items, q.peers);
+                    return items;
                 }
             }
-            return items;
+            Some(CachedModelsSecret::PeerOnlyFallback(secret)) => {
+                peer_fallback_secret = Some(secret);
+            }
+            None => {}
         }
     }
 
-    synthesize_detailed_models_for_router(
+    let mut out = synthesize_detailed_models_for_router(
         q.provider_models,
         q.router_settings,
         q.model_policy,
         q.router_active,
-    )
+    );
+    if let Some(secret) = peer_fallback_secret
+        && let Ok(items) = q
+            .admin
+            .inference_models_detailed(q.inference_url, &secret)
+            .await
+    {
+        merge_peer_models_from_inference(&mut out, items);
+    }
+    append_peer_models_from_info(&mut out, q.peers);
+    out
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use serde_json::json;
     use zenpie_api::{
-        ModelPolicyDto, ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry,
+        FederationModel, InferenceModelItem, KeySummary, ModelPolicyDto, NetworkZone, PeerHealth,
+        PeerInfo, ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry,
         ProviderModelsResponse,
     };
 
-    use super::synthesize_detailed_models_for_router;
+    use super::{
+        CachedModelsSecret, append_peer_models_from_info, merge_peer_models_from_inference,
+        select_cached_models_secret, synthesize_detailed_models_for_router,
+    };
+
+    fn unrestricted_key(id: &str) -> KeySummary {
+        KeySummary {
+            id: id.into(),
+            label: id.into(),
+            agent: None,
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn select_cached_models_secret_uses_inactive_uncapped_key_and_falls_back_to_capped_key_for_peers()
+     {
+        let candidates = vec!["desktop".to_string(), "pi".to_string()];
+        let keys_snapshot = vec![unrestricted_key("k_pi"), unrestricted_key("k_zed")];
+        let mut per_agent_caps = BTreeMap::new();
+        per_agent_caps.insert("pi".to_string(), 512_000);
+
+        // 活跃 Agent (pi) 配置了单 Agent 上下文上限，但缓存里仍有已停用 Agent (zed) 的无限制密钥：
+        // 应选中 zed 的无限制密钥，避免退回无远程服务器模型的本地合成。
+        let mut all_keys = BTreeMap::new();
+        all_keys.insert("pi".to_string(), ("k_pi".to_string(), "sec_pi".to_string()));
+        all_keys.insert(
+            "zed".to_string(),
+            ("k_zed".to_string(), "sec_zed".to_string()),
+        );
+        assert_eq!(
+            select_cached_models_secret(&candidates, &all_keys, &keys_snapshot, &per_agent_caps),
+            Some(CachedModelsSecret::Uncapped("sec_zed".to_string()))
+        );
+
+        // 仅剩带 per_agent 上限的 pi 密钥时：返回 PeerOnlyFallback，
+        // 让本地模型继续走合成（保留全局窗口上限），同时补齐 `/v1/models` 中的远程服务器模型。
+        all_keys.remove("zed");
+        assert_eq!(
+            select_cached_models_secret(&candidates, &all_keys, &keys_snapshot, &per_agent_caps),
+            Some(CachedModelsSecret::PeerOnlyFallback("sec_pi".to_string()))
+        );
+
+        // 受安全域限制的密钥绝不被选中。
+        let restricted_keys = vec![KeySummary {
+            allowed_zones: vec![NetworkZone::Local],
+            ..unrestricted_key("k_pi")
+        }];
+        assert_eq!(
+            select_cached_models_secret(&candidates, &all_keys, &restricted_keys, &per_agent_caps),
+            None
+        );
+    }
+
+    #[test]
+    fn merge_peer_models_and_append_from_peer_info_keep_local_models_and_dedupe_peers() {
+        let mut out = vec![InferenceModelItem {
+            id: "gpt-6.3-astra".into(),
+            owned_by: "ZenMux".into(),
+            ..InferenceModelItem::default()
+        }];
+        merge_peer_models_from_inference(
+            &mut out,
+            vec![
+                InferenceModelItem {
+                    id: "local-should-not-override".into(),
+                    owned_by: "ZenMux".into(),
+                    ..InferenceModelItem::default()
+                },
+                InferenceModelItem {
+                    id: "vm-us-0-5/gpt-6.3-astra".into(),
+                    owned_by: "peer:vm-us-0-5".into(),
+                    protocols: vec!["openai_responses".into()],
+                    ..InferenceModelItem::default()
+                },
+            ],
+        );
+        assert_eq!(
+            out.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["gpt-6.3-astra", "vm-us-0-5/gpt-6.3-astra"]
+        );
+
+        let peers = vec![
+            PeerInfo {
+                id: "vm-us-0-5".into(),
+                name: "vm-us-0-5".into(),
+                zone: NetworkZone::External,
+                enabled: true,
+                health: PeerHealth::Online,
+                models: vec![
+                    FederationModel {
+                        id: "gpt-6.3-astra".into(),
+                        protocols: vec!["openai_responses".into()],
+                        health: "healthy".into(),
+                        upstream_summary: None,
+                    },
+                    FederationModel {
+                        id: "openai/gpt-6.3-astra".into(),
+                        protocols: vec!["openai_chat".into()],
+                        health: "healthy".into(),
+                        upstream_summary: None,
+                    },
+                ],
+                ..PeerInfo::default()
+            },
+            PeerInfo {
+                id: "offline-peer".into(),
+                name: "offline-peer".into(),
+                zone: NetworkZone::External,
+                enabled: true,
+                health: PeerHealth::Unreachable,
+                models: vec![FederationModel {
+                    id: "hidden-model".into(),
+                    protocols: vec!["openai_chat".into()],
+                    health: "healthy".into(),
+                    upstream_summary: None,
+                }],
+                ..PeerInfo::default()
+            },
+        ];
+        append_peer_models_from_info(&mut out, &peers);
+        assert_eq!(
+            out.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "gpt-6.3-astra",
+                "vm-us-0-5/gpt-6.3-astra",
+                "vm-us-0-5/openai/gpt-6.3-astra"
+            ]
+        );
+    }
 
     #[test]
     fn inactive_router_synthesis_emits_only_provider_qualified_models_without_bare_routes() {

@@ -35,7 +35,7 @@ use super::state::format_synced_ago;
 use super::svg_icon::render_plugin_icon;
 use crate::pages::Status;
 use crate::plugins::{
-    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, RemoteCatalogSnapshot,
+    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
     resolve_installed_description,
 };
 use crate::session::Command;
@@ -225,6 +225,27 @@ enum Row1Action {
 }
 
 impl ShellView {
+    /// 发起单个插件更新（防重入 + 立即将对应插件按钮置为 loading 状态）。
+    pub(super) fn start_plugin_update(&mut self, id: String, host: PluginHost) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        if live.is_plugin_updating(&id) {
+            return;
+        }
+        if live
+            .tx
+            .send(Command::PreviewUpdate {
+                id: id.clone(),
+                host,
+            })
+            .is_ok()
+        {
+            live.updating_plugins.insert(id.clone());
+        }
+        live.message = Some(format!("正在准备更新 {id}…"));
+    }
+
     /// 打开指定已安装插件的 `520px` 右侧滑出详情抽屉，并统一触发声明式界面与密钥池刷新；
     /// 若该插件为活跃的 `provider` 或 `tools` 槽位插件，同时触发节流的模型目录 SWR 保鲜检查。
     pub fn open_plugin_inspector(&mut self, plugin_id: String) {

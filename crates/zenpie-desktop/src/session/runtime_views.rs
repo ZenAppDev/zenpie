@@ -8,7 +8,8 @@ use zenpie_agent::LocalHost;
 use zenpie_api::{ModelPolicyDto, PluginState, ProviderDescriptorInfo, ProviderModelsResponse};
 
 use super::models::{
-    DetailedModelsQuery, fetch_detailed_models, synthesize_detailed_models_for_router,
+    DetailedModelsQuery, append_peer_models_from_info, fetch_detailed_models,
+    synthesize_detailed_models_for_router,
 };
 use super::views::{active_mcp_plugin_id, fetch_plugin_ui};
 use super::{LiveOverview, Update};
@@ -97,14 +98,21 @@ pub(super) async fn push_traces(
     let _ = tx.send(Update::Traces(federated_traces(admin, nodes).await));
 }
 
-fn build_live_overview(
+fn has_active_gateway_skills_plugin(plugins: &[zenpie_api::PluginInfo]) -> bool {
+    plugins.iter().any(|p| {
+        matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "skills")
+    })
+}
+
+pub(super) fn build_live_overview(
     mut status: super::GatewayStatus,
     local_host: Option<&LocalHost>,
+    active_gateway_skills: bool,
     pools: &[zenpie_api::PoolStatus],
 ) -> LiveOverview {
     status.skills_enabled = match local_host {
         Some(h) => h.active_skills_plugin().is_some(),
-        None => true,
+        None => status.skills_enabled || active_gateway_skills,
     };
     let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
     let healthy_keys: usize = pools
@@ -196,13 +204,17 @@ pub(super) async fn push_runtime_views(
     let peers = peers_res.unwrap_or_default();
     let logs = logs_res.unwrap_or_default();
     let plugins = plugins_res.unwrap_or_default();
+    let active_gateway_skills = has_active_gateway_skills_plugin(&plugins);
     let mut inference_url: Option<String> = None;
     if let Ok(status) = status_res {
         inference_url = Some(crate::federation::normalize_http_url(
             &status.inference_addr,
         ));
         let _ = tx.send(Update::Overview(build_live_overview(
-            status, local_host, &pools,
+            status,
+            local_host,
+            active_gateway_skills,
+            &pools,
         )));
     }
     let _ = tx.send(Update::KeyPools(pools));
@@ -356,7 +368,7 @@ pub(super) async fn push_runtime_views(
     {
         let _ = tx.send(Update::ProviderStdSettings(std_settings));
     }
-    let _ = tx.send(Update::Peers(peers));
+    let _ = tx.send(Update::Peers(peers.clone()));
     let api_keys = match api_keys_res {
         Ok(mut keys) => {
             if local_host.is_some() {
@@ -395,6 +407,7 @@ pub(super) async fn push_runtime_views(
             data_dir,
             inference_url: inf_url,
             api_keys: &api_keys,
+            peers: &peers,
             provider_models: &provider_models,
             router_settings: &router_settings,
             model_policy: &model_policy,
@@ -402,12 +415,14 @@ pub(super) async fn push_runtime_views(
         })
         .await
     } else {
-        synthesize_detailed_models_for_router(
+        let mut out = synthesize_detailed_models_for_router(
             &provider_models,
             &router_settings,
             &model_policy,
             router_active,
-        )
+        );
+        append_peer_models_from_info(&mut out, &peers);
+        out
     };
     let _ = tx.send(Update::DetailedModels(detailed_models));
     if let Ok(net_cfg) = net_res {
@@ -516,6 +531,7 @@ pub(super) async fn push_monitor_views(
         pools,
         logs,
         status,
+        remote_plugins,
         pipeline,
         traces,
         inflight_res,
@@ -526,6 +542,13 @@ pub(super) async fn push_monitor_views(
         admin.keypools(),
         admin.logs(),
         admin.status(),
+        async {
+            if local_host.is_none() {
+                admin.plugins().await.ok()
+            } else {
+                None
+            }
+        },
         admin.pipeline(),
         federated_traces(admin, nodes),
         admin.inflight_requests(),
@@ -533,10 +556,16 @@ pub(super) async fn push_monitor_views(
         admin.usage_summary("today"),
         admin.usage_flow_metrics(90),
     );
+    let active_gateway_skills = remote_plugins
+        .as_deref()
+        .is_some_and(has_active_gateway_skills_plugin);
     if let Ok(pools) = pools {
         if let Ok(status) = status {
             let _ = tx.send(Update::Overview(build_live_overview(
-                status, local_host, &pools,
+                status,
+                local_host,
+                active_gateway_skills,
+                &pools,
             )));
         }
         let _ = tx.send(Update::KeyPools(pools));
@@ -613,4 +642,46 @@ pub(super) fn spawn_external_skills_scan(
         }
         let _ = tx.send(Update::ExternalSkillsLoading(false));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use zenpie_api::{NetworkZone, Status as GatewayStatus, WebSearchMode};
+
+    use super::build_live_overview;
+
+    #[test]
+    fn build_live_overview_remote_skills_follows_remote_server_state() {
+        let base_status = |skills_enabled: bool| GatewayStatus {
+            version: "0.1.0".into(),
+            instance_id: "inst_remote".into(),
+            zone: NetworkZone::Intranet,
+            federation_protocol_version: 1,
+            inference_addr: "10.0.0.2:3625".into(),
+            admin_addr: "10.0.0.2:3626".into(),
+            uptime_secs: 10,
+            safe_mode: false,
+            revision: 1,
+            mcp_enabled: false,
+            skills_enabled,
+            web_search_mode: WebSearchMode::Off,
+            active_requests: 0,
+            idle_secs: 0,
+        };
+
+        // Remote server with no skills plugin and status.skills_enabled == false must keep it false.
+        let ov_disabled = build_live_overview(base_status(false), None, false, &[]);
+        assert!(
+            !ov_disabled.status.skills_enabled,
+            "remote server without skills plugin must not force skills_enabled = true"
+        );
+
+        // Remote server with an active gateway skills plugin enables Skills.
+        let ov_plugin = build_live_overview(base_status(false), None, true, &[]);
+        assert!(ov_plugin.status.skills_enabled);
+
+        // Remote server explicitly advertising skills_enabled = true keeps it enabled.
+        let ov_status = build_live_overview(base_status(true), None, false, &[]);
+        assert!(ov_status.status.skills_enabled);
+    }
 }

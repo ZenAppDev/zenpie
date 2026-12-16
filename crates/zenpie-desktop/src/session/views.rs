@@ -91,21 +91,20 @@ pub(super) async fn snapshot(
         }
         id
     } else {
-        let remote_skills = admin.remote_skills().await.ok();
-        if let Some(ref resp) = remote_skills {
-            crate::ui::matrix::refresh_remote_skill_meta_cache(resp);
-        }
-        if let Some(active) = gw_plugins
+        let active = gw_plugins
             .iter()
             .find(|p| {
                 matches!(p.state, PluginState::Active { .. })
                     && p.slots.iter().any(|s| s.slot == "skills")
             })
-            .map(|p| p.id.clone())
-        {
-            Some(active)
-        } else if remote_skills.is_some() {
-            Some("skills".to_string())
+            .map(|p| p.id.clone());
+        let remote_skills_enabled =
+            active.is_some() || admin.status().await.is_ok_and(|st| st.skills_enabled);
+        if remote_skills_enabled {
+            if let Ok(ref resp) = admin.remote_skills().await {
+                crate::ui::matrix::refresh_remote_skill_meta_cache(resp);
+            }
+            Some(active.unwrap_or_else(|| "skills".to_string()))
         } else {
             None
         }

@@ -174,6 +174,22 @@ pub(in crate::session) async fn wait_startup_retry_backoff_with_opener(
                     let _ = tx.send(Update::SafePluginUpdatesRunning(false));
                     let _ = tx.send(Update::Error("本地服务暂未就绪，请稍后重试".into()));
                 }
+                Some(Command::PreviewUpdate { id, .. }) => {
+                    let _ = tx.send(Update::PluginUpdating {
+                        plugin_id: id,
+                        updating: false,
+                    });
+                    let _ = tx.send(Update::Error("本地服务暂未就绪，请稍后重试".into()));
+                }
+                Some(Command::ConfirmApply { dialog, .. }) => {
+                    if dialog.from_version.is_some() {
+                        let _ = tx.send(Update::PluginUpdating {
+                            plugin_id: dialog.plugin_id,
+                            updating: false,
+                        });
+                    }
+                    let _ = tx.send(Update::Error("本地服务暂未就绪，请稍后重试".into()));
+                }
                 Some(_) => {}
             }
         }

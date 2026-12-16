@@ -385,6 +385,7 @@ impl ShellView {
                 || l.pending_remove.is_some()
                 || l.agent_preview.is_some()
                 || l.batch_updating_plugins
+                || !l.updating_plugins.is_empty()
                 || l.catalog_syncing
                 || l.remote_connect_busy
         })

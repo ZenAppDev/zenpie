@@ -531,9 +531,11 @@ pub(super) async fn dispatch_provider_candidate(
 
         break (out, status, upstream, upstream_headers_wire);
     };
-    // 429 / 5xx / 凭证失效（401、403）都是「这个候选现在不可用」，换下一个候选；
-    // 其余 4xx 是请求本身的问题，原样返回给客户端
-    if (status == 429 || status == 401 || status == 403 || status >= 500) && has_next {
+    // 429 / 5xx / 凭证失效（401、403）/ 上游模型不可用（404）都是「这个候选现在不可用」，换下一个候选；
+    // 其余 4xx（如 400 参数错误）是请求本身的问题，原样返回给客户端
+    if (status == 429 || status == 401 || status == 403 || status == 404 || status >= 500)
+        && has_next
+    {
         *had_target_failure = true;
         *had_affinity_breaking_failure = true;
         if is_private_local {

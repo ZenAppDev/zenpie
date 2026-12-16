@@ -71,6 +71,7 @@ impl LiveMatrix {
             remote_catalog: None,
             catalog_syncing: false,
             batch_updating_plugins: false,
+            updating_plugins: BTreeSet::new(),
             storage: None,
             sync: None,
             generated_sync_key: None,
@@ -1016,4 +1017,70 @@ fn instance_connection_state_stays_consistent_and_isolated_from_action_errors() 
     assert_eq!(l.active_connection(), InstanceConnectionState::Disconnected);
     assert_eq!(l.workspace_servers[0].online, Some(false));
     assert_eq!(l.local_connection, InstanceConnectionState::Stopped);
+}
+
+#[core::prelude::v1::test]
+fn plugin_updating_tracks_busy_state_and_clears_on_workspace_switch() {
+    use crate::session::WorkspaceTarget;
+    use crate::tokens::ThemeMode;
+
+    let mut shell = ShellView::new(PageId::Plugins, ThemeMode::Light, false);
+    let (live, _rx) = LiveMatrix::new_for_test();
+    shell.live = Some(live);
+
+    assert!(!shell.is_ui_busy());
+    assert!(
+        !shell
+            .live
+            .as_ref()
+            .expect("live")
+            .is_plugin_updating("provider-zenmux")
+    );
+
+    shell.apply_session_update(Update::PluginUpdating {
+        plugin_id: "provider-zenmux".into(),
+        updating: true,
+    });
+    assert!(shell.is_ui_busy());
+    let live = shell.live.as_ref().expect("live");
+    assert!(live.is_plugin_updating("provider-zenmux"));
+    assert!(!live.is_plugin_updating("mcp-hub"));
+
+    shell.apply_session_update(Update::SafePluginUpdatesRunning(true));
+    assert!(
+        shell
+            .live
+            .as_ref()
+            .expect("live")
+            .is_plugin_updating("mcp-hub")
+    );
+    shell.apply_session_update(Update::SafePluginUpdatesRunning(false));
+    assert!(
+        !shell
+            .live
+            .as_ref()
+            .expect("live")
+            .is_plugin_updating("mcp-hub")
+    );
+    assert!(
+        shell
+            .live
+            .as_ref()
+            .expect("live")
+            .is_plugin_updating("provider-zenmux")
+    );
+
+    shell.apply_session_update(Update::WorkspaceState {
+        active: WorkspaceTarget::Remote("srv-2".into()),
+        local_inference_url: "http://127.0.0.1:3625".into(),
+        servers: Vec::new(),
+    });
+    assert!(
+        !shell
+            .live
+            .as_ref()
+            .expect("live")
+            .is_plugin_updating("provider-zenmux")
+    );
+    assert!(!shell.is_ui_busy());
 }

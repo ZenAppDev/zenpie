@@ -41,11 +41,19 @@ pub(super) enum InspectorHostAction {
         source: Option<String>,
         host: PluginHost,
     },
+    PreviewUpdate {
+        id: String,
+        host: PluginHost,
+    },
     RequestRemove(RemoveConfirmModel),
 }
 
 impl PluginInspectorState {
-    fn render_update_banner(&mut self, ui: &mut Ui<'_>) -> Option<InspectorHostAction> {
+    fn render_update_banner(
+        &mut self,
+        shell: &ShellView,
+        ui: &mut Ui<'_>,
+    ) -> Option<InspectorHostAction> {
         let p = self.palette;
         let mut host_action = None;
         let mut next_notice: Option<String> = None;
@@ -53,6 +61,12 @@ impl PluginInspectorState {
         match self.row.update.as_ref() {
             Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) if !self.row.pinned => {
                 let host = self.row.host;
+                let is_updating = self.updating;
+                let btn_label = if is_updating {
+                    "更新中…".to_string()
+                } else {
+                    format!("更新 v{latest}")
+                };
                 tonal_section(ui, &p)
                     .p(12.0)
                     .flex_row()
@@ -70,13 +84,26 @@ impl PluginInspectorState {
                             )
                             .w_fill();
                         });
-                        if ui.button(format!("更新 v{latest}")).primary().clicked() {
-                            let id_upd = self.row.id.clone();
-                            let _ = self.tx.send(Command::PreviewUpdate {
-                                id: id_upd.clone(),
-                                host,
+                        let (clicked, upd_resp) =
+                            ui.row().items_center().children_with_response(|ui| {
+                                ui.button(btn_label)
+                                    .primary()
+                                    .loading(is_updating)
+                                    .clicked()
                             });
+                        record_debug_bounds(shell, "inspector-update-plugin", upd_resp.rect());
+                        if is_updating {
+                            record_debug_bounds(
+                                shell,
+                                "inspector-update-plugin-loading",
+                                upd_resp.rect(),
+                            );
+                        }
+                        if clicked {
+                            let id_upd = self.row.id.clone();
                             next_notice = Some(format!("正在准备更新 {id_upd}…"));
+                            host_action =
+                                Some(InspectorHostAction::PreviewUpdate { id: id_upd, host });
                         }
                     });
             }
@@ -634,7 +661,7 @@ impl PluginInspectorState {
                                             });
                                     }
                                 }
-                                if let Some(act) = self.render_update_banner(ui) {
+                                if let Some(act) = self.render_update_banner(shell, ui) {
                                     host_action = Some(act);
                                 }
 
@@ -877,7 +904,9 @@ impl PluginInspectorState {
                 .children(|ui| {
                     ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                         let host = self.row.host;
-                        if self.row.active && ui.button("重新加载").ghost().clicked() {
+                        if self.row.active
+                            && ui.button("重新加载").ghost().disabled(self.updating).clicked()
+                        {
                             let _ = self.tx.send(Command::ReloadPlugin {
                                 id: self.row.id.clone(),
                                 host,
@@ -889,14 +918,20 @@ impl PluginInspectorState {
                         } else {
                             "锁定版本"
                         };
-                        if ui.button(pin_lbl).ghost().clicked() {
+                        if ui.button(pin_lbl).ghost().disabled(self.updating).clicked() {
                             let _ = self.tx.send(Command::SetPluginPinned {
                                 id: self.row.id.clone(),
                                 host,
                                 pinned: !self.row.pinned,
                             });
                         }
-                        if self.row.can_rollback && ui.button("恢复旧版本").ghost().clicked() {
+                        if self.row.can_rollback
+                            && ui
+                                .button("恢复旧版本")
+                                .ghost()
+                                .disabled(self.updating)
+                                .clicked()
+                        {
                             let _ = self.tx.send(Command::Rollback {
                                 id: self.row.id.clone(),
                                 host,
@@ -904,7 +939,13 @@ impl PluginInspectorState {
                         }
                     });
 
-                    if ui.button("卸载插件").danger().ghost().clicked() {
+                    if ui
+                        .button("卸载插件")
+                        .danger()
+                        .ghost()
+                        .disabled(self.updating)
+                        .clicked()
+                    {
                         host_action =
                             Some(InspectorHostAction::RequestRemove(RemoveConfirmModel {
                                 id: self.row.id.clone(),
