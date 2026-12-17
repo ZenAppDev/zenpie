@@ -631,6 +631,21 @@ pub(super) fn router_config_to_legacy_settings(
     val
 }
 
+pub(in crate::ui) fn effective_router_settings_value(
+    router_config: &RouterConfigDto,
+    router_settings: &Value,
+) -> Value {
+    if !router_config.routes.is_empty()
+        || !router_config.aliases.is_empty()
+        || router_config.default_route.is_some()
+        || !router_config.disabled_direct_models.is_empty()
+    {
+        router_config_to_legacy_settings(router_settings, router_config)
+    } else {
+        router_settings.clone()
+    }
+}
+
 pub(super) fn effective_router_config(
     router_config: &RouterConfigDto,
     router_settings: &Value,

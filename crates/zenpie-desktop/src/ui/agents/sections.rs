@@ -23,7 +23,7 @@ use crate::ui::models::route_catalog::{
     format_context_input_value, matches_context_preset, parse_context_tokens_input,
 };
 use crate::ui::state::LiveMatrix;
-use crate::ui::svg_icon::render_plugin_icon;
+use crate::ui::svg_icon::plugin_icon_badge;
 
 /// Derive a representative global default policy summary and whether tools currently diverge.
 fn derive_global_policy_defaults(
@@ -508,12 +508,13 @@ pub(super) fn render_agent_rail_item(
 
     ui.key(("agent-rail-item", row.plugin_id.as_str()), |ui| {
         let (_, resp) = ui
-            .column()
+            .row()
             .w_fill()
-            .min_h(52.0)
-            .px(11.0)
-            .py(7.0)
-            .gap(2.0)
+            .min_h(54.0)
+            .px(10.0)
+            .py(8.0)
+            .gap(10.0)
+            .items_center()
             .rounded(10.0)
             .overflow_hidden()
             .when(selected, |r| r.bg(c(p.primary_container())))
@@ -529,33 +530,27 @@ pub(super) fn render_agent_rail_item(
                 } else {
                     p.text_secondary
                 };
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .min_w(0.0)
-                            .items_center()
-                            .gap(8.0)
-                            .children(|ui| {
-                                render_plugin_icon(
-                                    ui,
-                                    live.plugin_icon_svg(&row.plugin_id),
-                                    IconName::Terminal,
-                                    16.0,
-                                    item_fg,
-                                );
-                                label(ui, type_scale::BODY, item_fg, &display)
-                                    .w_fill()
-                                    .font_weight(weight(if selected { 600 } else { 500 }))
-                                    .truncate();
-                            });
-                        dot(ui, p, status_dot);
-                    });
-                ui.row().w_fill().pl(24.0).children(|ui| {
+                plugin_icon_badge(
+                    ui,
+                    p,
+                    live.plugin_icon_svg(&row.plugin_id),
+                    IconName::Terminal,
+                    38.0,
+                    21.0,
+                );
+                ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .children(|ui| {
+                            label(ui, type_scale::BODY, item_fg, &display)
+                                .w_fill()
+                                .font_weight(weight(if selected { 600 } else { 500 }))
+                                .truncate();
+                            dot(ui, p, status_dot);
+                        });
                     label(ui, type_scale::CAPTION, sub_fg, subtitle)
                         .w_fill()
                         .truncate();

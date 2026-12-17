@@ -114,6 +114,19 @@ impl ShellView {
             AgentUiAction::ApplyPolicy { plugin_id, policy } => {
                 self.apply_agent_policy(&plugin_id, policy);
             }
+            AgentUiAction::ApplyModelChoice {
+                plugin_id,
+                policy,
+                model_policy,
+            } => {
+                self.apply_agent_policy(&plugin_id, policy);
+                if let Some(next_mp) = model_policy
+                    && let Some(live) = &mut self.live
+                {
+                    live.model_policy = next_mp.clone();
+                    let _ = live.tx.send(Command::SaveModelPolicy(next_mp));
+                }
+            }
             AgentUiAction::SaveMatrixRows(batch) => {
                 if batch.is_empty() {
                     return;
