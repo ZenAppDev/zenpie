@@ -111,12 +111,46 @@ pub const LAYERS: &[Layer] = &[
         role: "插件声明式界面与桌面页面离线预览工具（不发布）",
         allows: &["zenpie-decl", "zenpie-host", "zenpie-desktop"],
     },
-    // 桌面端库：只能经管理 API 契约（zenpie-api + 内置 client）与网关通信；内嵌 zenpie-agent 见 ADR-0020；
-    // 不得依赖 zenpie-core / zenpie-gateway / zenpie-host / zenpie-plugin（「两个仓库怎么分工」一节的红线）。
+    Layer {
+        name: "desktop-model",
+        role: "桌面端数据与状态模型",
+        allows: &["zenpie-agent", "zenpie-api", "zenpie-decl", "zenpie-x"],
+    },
+    Layer {
+        name: "desktop-widgets",
+        role: "桌面端 CPUI 组件与视图辅助",
+        allows: &[
+            "desktop-model",
+            "zenpie-agent",
+            "zenpie-api",
+            "zenpie-decl",
+            "zenpie-x",
+        ],
+    },
+    Layer {
+        name: "desktop-pages",
+        role: "桌面端 CPUI 页面与外壳视图",
+        allows: &[
+            "desktop-model",
+            "desktop-widgets",
+            "zenpie-agent",
+            "zenpie-api",
+            "zenpie-decl",
+            "zenpie-x",
+        ],
+    },
     Layer {
         name: "zenpie-desktop",
         role: "cpui 桌面端外壳库",
-        allows: &["zenpie-agent", "zenpie-api", "zenpie-decl", "zenpie-x"],
+        allows: &[
+            "desktop-model",
+            "desktop-pages",
+            "desktop-widgets",
+            "zenpie-agent",
+            "zenpie-api",
+            "zenpie-decl",
+            "zenpie-x",
+        ],
     },
     // 统一单二进制入口：组合 CLI/网关与可选 GUI（`gui` feature），
     // 核心隔离红线继续由 `zenpie-gateway` 与 `zenpie-desktop` 的严格分层保证。

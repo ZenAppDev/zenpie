@@ -11,6 +11,9 @@ members = [
   "crates/zenpie-gateway",
   "crates/zenpie-agent",
   "crates/zenpie-desktop",
+  "crates/desktop-model",
+  "crates/desktop-widgets",
+  "crates/desktop-pages",
   "crates/zenpie",
   "tools/zenpie-preview",
   "tests/deps",
@@ -40,6 +43,9 @@ zenpie-core = { version = "0.1.3", path = "crates/zenpie-core" }
 zenpie-gateway = { version = "0.1.3", path = "crates/zenpie-gateway" }
 zenpie-agent = { version = "0.1.3", path = "crates/zenpie-agent" }
 zenpie-desktop = { version = "0.1.3", path = "crates/zenpie-desktop" }
+desktop-model = { version = "0.1.3", path = "crates/desktop-model" }
+desktop-widgets = { version = "0.1.3", path = "crates/desktop-widgets" }
+desktop-pages = { version = "0.1.3", path = "crates/desktop-pages" }
 
 # 异步与 HTTP（全部纯 Rust，零 C 约束见 ADR-0021）
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util"] }

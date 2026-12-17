@@ -1,0 +1,739 @@
+
+
+
+
+mod discovery_sync;
+pub mod manager;
+mod sse;
+mod usage;
+
+pub use manager::{InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode, NodeTrace};
+pub use sse::EventStream;
+
+use std::time::Duration;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use thiserror::Error;
+use zenpie_api::{
+    ADMIN_HEADER, AddMcpServerRequest, AddPoolKeyRequest, ApiError, ConfirmRequest,
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse,
+    McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
+    McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo, McpServerTestResult,
+    ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, NetworkTestResultDto, NewKeyRequest,
+    NewKeyResponse, PluginInfo, PluginUiDescribe, PoolStatus, ProviderAuthorizeRequest,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderFinishRequest, ProviderModelsResponse,
+    ProviderQuotaResponse, ReflectedToolsResponse, RefreshProviderModelsRequest, RequestTrace,
+    RouterConfigDto, Status, UpdateMcpServerRequest, UpdatePoolKeyRequest,
+    UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
+};
+pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
+
+
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ClientError {
+    
+    #[error("请求失败：{0}")]
+    Http(String),
+    
+    #[error("[{status}] {code}: {message}")]
+    Api {
+        
+        status: u16,
+        
+        code: String,
+        
+        message: String,
+    },
+    
+    #[error("响应格式错误：{0}")]
+    Decode(String),
+}
+
+fn json_body<B: Serialize + ?Sized>(
+    req: reqwest::RequestBuilder,
+    body: &B,
+) -> Result<reqwest::RequestBuilder, ClientError> {
+    let bytes = serde_json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
+    Ok(req.header("content-type", "application/json").body(bytes))
+}
+
+
+pub fn encode_query(raw: &str) -> String {
+    zenpie_x::percent_encode(raw)
+}
+
+pub fn http_err(e: &reqwest::Error) -> ClientError {
+    ClientError::Http(e.to_string())
+}
+
+pub fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError> {
+    let tls = zenpie_x::tls::client_config(true, &[], false)
+        .map_err(|e| ClientError::Http(e.to_string()))?;
+    let mut b = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5));
+    if let Some(t) = timeout {
+        b = b.timeout(t);
+    }
+    b.build().map_err(|e| http_err(&e))
+}
+
+
+#[derive(Debug, Clone)]
+pub struct AdminClient {
+    pub base: String,
+    pub admin_key: String,
+    pub http: reqwest::Client,
+}
+
+impl AdminClient {
+    
+    pub fn new(base: impl Into<String>, admin_key: impl Into<String>) -> Result<Self, ClientError> {
+        let mut base = base.into();
+        let trimmed_len = base.trim_end_matches('/').len();
+        base.truncate(trimmed_len);
+        Ok(Self {
+            base,
+            admin_key: admin_key.into(),
+            http: build_http(None)?,
+        })
+    }
+
+    
+    
+    pub fn with_shared_http(&self, base: impl Into<String>, admin_key: impl Into<String>) -> Self {
+        let mut base = base.into();
+        let trimmed_len = base.trim_end_matches('/').len();
+        base.truncate(trimmed_len);
+        Self {
+            base,
+            admin_key: admin_key.into(),
+            http: self.http.clone(),
+        }
+    }
+
+    
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> Result<T, ClientError> {
+        let resp = req
+            .header(ADMIN_HEADER, &self.admin_key)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .map_err(|e| http_err(&e))?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
+        if status >= 400 {
+            let e: ApiError = serde_json::from_slice(&bytes).unwrap_or(ApiError {
+                code: "http_error".into(),
+                message: String::from_utf8_lossy(&bytes).into_owned(),
+            });
+            return Err(ClientError::Api {
+                status,
+                code: e.code,
+                message: e.message,
+            });
+        }
+        serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    
+    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        self.send(self.http.get(format!("{}{path}", self.base)))
+            .await
+    }
+
+    
+    pub async fn post<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ClientError> {
+        self.send(json_body(
+            self.http.post(format!("{}{path}", self.base)),
+            body,
+        )?)
+        .await
+    }
+
+    
+    pub async fn put<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ClientError> {
+        self.send(json_body(
+            self.http.put(format!("{}{path}", self.base)),
+            body,
+        )?)
+        .await
+    }
+
+    
+    pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        self.send(self.http.delete(format!("{}{path}", self.base)))
+            .await
+    }
+
+    
+    pub async fn healthz(&self) -> Result<bool, ClientError> {
+        let resp = self
+            .http
+            .get(format!("{}{}", self.base, paths::HEALTHZ))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| http_err(&e))?;
+        Ok(resp.status().is_success())
+    }
+
+    
+    pub async fn mcp_registry_search(
+        &self,
+        request: &zenpie_api::mcp_registry::Search,
+    ) -> Result<zenpie_api::mcp_registry::SearchPage, ClientError> {
+        self.post(paths::MCP_REGISTRY_SEARCH, request).await
+    }
+
+    
+    pub async fn mcp_registry_preview(
+        &self,
+        request: &zenpie_api::mcp_registry::PreviewRequest,
+    ) -> Result<zenpie_api::mcp_registry::Preview, ClientError> {
+        self.post(paths::MCP_REGISTRY_PREVIEW, request).await
+    }
+
+    
+    pub async fn mcp_registry_confirm(
+        &self,
+        request: &zenpie_api::mcp_registry::Confirm,
+    ) -> Result<zenpie_api::mcp_registry::Added, ClientError> {
+        self.post(paths::MCP_REGISTRY_CONFIRM, request).await
+    }
+
+    
+    pub async fn status(&self) -> Result<Status, ClientError> {
+        self.get(paths::STATUS).await
+    }
+
+    
+    pub async fn plugins(&self) -> Result<Vec<PluginInfo>, ClientError> {
+        self.get(paths::PLUGINS).await
+    }
+
+    
+    pub async fn confirm(&self, id: &str, sha256: &str) -> Result<Value, ClientError> {
+        self.post(
+            &paths::plugin(id, "confirm"),
+            &ConfirmRequest {
+                expected_sha256: sha256.into(),
+            },
+        )
+        .await
+    }
+
+    
+    pub async fn enable(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "enable"), &json!({})).await
+    }
+
+    
+    pub async fn disable(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "disable"), &json!({})).await
+    }
+
+    
+    pub async fn reload_plugin(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "reload"), &json!({})).await
+    }
+
+    
+    
+    pub async fn plugin_ui_call(
+        &self,
+        id: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::plugin_ui(id, method), args).await
+    }
+
+    
+    pub async fn plugin_ui_describe(
+        &self,
+        id: &str,
+        module: &str,
+    ) -> Result<PluginUiDescribe, ClientError> {
+        let raw = self
+            .plugin_ui_call(id, "describe", &json!({ "module": module }))
+            .await?;
+        serde_json::from_value(raw).map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    
+    pub async fn plugin_ui_render_view(
+        &self,
+        id: &str,
+        module: &str,
+        query: &Value,
+    ) -> Result<Value, ClientError> {
+        self.plugin_ui_call(
+            id,
+            "render-view",
+            &json!({ "module": module, "query": query }),
+        )
+        .await
+    }
+
+    
+    pub async fn plugin_ui_invoke_action(
+        &self,
+        id: &str,
+        module: &str,
+        call: &Value,
+    ) -> Result<Value, ClientError> {
+        self.plugin_ui_call(
+            id,
+            "invoke-action",
+            &json!({ "module": module, "call": call }),
+        )
+        .await
+    }
+
+    
+    pub async fn settings(&self, id: &str, module: &str) -> Result<Value, ClientError> {
+        self.get(&paths::settings(id, module)).await
+    }
+
+    
+    pub async fn put_settings(
+        &self,
+        id: &str,
+        module: &str,
+        value: &Value,
+    ) -> Result<Value, ClientError> {
+        self.put(&paths::settings(id, module), value).await
+    }
+
+    
+    pub async fn granted_hosts(&self, id: &str) -> Result<Vec<String>, ClientError> {
+        self.get(&paths::plugin(id, "granted-hosts")).await
+    }
+
+    
+    pub async fn put_granted_hosts(
+        &self,
+        id: &str,
+        hosts: &[String],
+    ) -> Result<Value, ClientError> {
+        self.put(
+            &paths::plugin(id, "granted-hosts"),
+            &json!({"hosts": hosts}),
+        )
+        .await
+    }
+
+    
+    pub async fn add_api_key(&self, req: &NewKeyRequest) -> Result<NewKeyResponse, ClientError> {
+        self.post(paths::API_KEYS, req).await
+    }
+
+    
+    pub async fn api_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
+        self.get(paths::API_KEYS).await
+    }
+
+    
+    pub async fn remove_api_key(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&format!("{}/{id}", paths::API_KEYS)).await
+    }
+
+    
+    pub async fn inference_models_detailed(
+        &self,
+        inference_base: &str,
+        api_key: &str,
+    ) -> Result<Vec<InferenceModelItem>, ClientError> {
+        let base = inference_base.trim_end_matches('/');
+        let resp = self
+            .http
+            .get(format!("{base}/v1/models"))
+            .header("authorization", format!("Bearer {api_key}"))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| http_err(&e))?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
+        if status >= 400 {
+            let e: ApiError = serde_json::from_slice(&bytes).unwrap_or(ApiError {
+                code: "http_error".into(),
+                message: String::from_utf8_lossy(&bytes).into_owned(),
+            });
+            return Err(ClientError::Api {
+                status,
+                code: e.code,
+                message: e.message,
+            });
+        }
+        let mut payload: Value =
+            serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))?;
+        let items = match payload.as_object_mut().and_then(|m| m.remove("data")) {
+            Some(Value::Array(arr)) => arr,
+            _ => Vec::new(),
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let Ok(mut parsed) = serde_json::from_value::<InferenceModelItem>(item) else {
+                continue;
+            };
+            let trimmed = parsed.id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.len() != parsed.id.len() {
+                parsed.id = trimmed.to_string();
+            }
+            if seen.insert(parsed.id.clone()) {
+                out.push(parsed);
+            }
+        }
+        Ok(out)
+    }
+
+    
+    pub async fn admin_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
+        self.get(paths::ADMIN_KEYS).await
+    }
+
+    
+    pub async fn add_admin_key(&self, label: &str) -> Result<NewKeyResponse, ClientError> {
+        self.post(
+            paths::ADMIN_KEYS,
+            &NewKeyRequest {
+                label: label.into(),
+                ..NewKeyRequest::default()
+            },
+        )
+        .await
+    }
+
+    
+    pub async fn remove_admin_key(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&format!("{}/{id}", paths::ADMIN_KEYS)).await
+    }
+
+    
+    pub async fn keypools(&self) -> Result<Vec<PoolStatus>, ClientError> {
+        self.get(paths::KEYPOOLS).await
+    }
+
+    
+    pub async fn providers(&self) -> Result<Vec<ProviderDescriptorInfo>, ClientError> {
+        self.get(paths::PROVIDERS).await
+    }
+
+    
+    
+    pub async fn provider_capabilities(&self) -> Result<Vec<ProviderCapabilityInfo>, ClientError> {
+        self.get(paths::PROVIDERS).await
+    }
+
+    
+    pub async fn router_config(&self) -> Result<RouterConfigDto, ClientError> {
+        self.get(paths::ROUTER).await
+    }
+
+    
+    pub async fn put_router_config(&self, cfg: &RouterConfigDto) -> Result<Value, ClientError> {
+        self.put(paths::ROUTER, cfg).await
+    }
+
+    
+    pub async fn web_search_policy(&self) -> Result<WebSearchPolicyDto, ClientError> {
+        self.get(paths::WEB_SEARCH_POLICY).await
+    }
+
+    
+    pub async fn put_web_search_policy(
+        &self,
+        policy: &WebSearchPolicyDto,
+    ) -> Result<WebSearchPolicyDto, ClientError> {
+        self.put(paths::WEB_SEARCH_POLICY, policy).await
+    }
+
+    
+    pub async fn provider_quotas(&self) -> Result<ProviderQuotaResponse, ClientError> {
+        self.get(paths::PROVIDERS_QUOTA).await
+    }
+
+    
+    pub async fn provider_quotas_configured(&self) -> Result<ProviderQuotaResponse, ClientError> {
+        self.provider_quotas_configured_with_force(false).await
+    }
+
+    
+    pub async fn provider_quotas_configured_with_force(
+        &self,
+        force: bool,
+    ) -> Result<ProviderQuotaResponse, ClientError> {
+        let path = if force {
+            format!("{}?configured_only=true&force=true", paths::PROVIDERS_QUOTA)
+        } else {
+            format!("{}?configured_only=true", paths::PROVIDERS_QUOTA)
+        };
+        self.get(&path).await
+    }
+
+    
+    pub async fn provider_models(&self) -> Result<ProviderModelsResponse, ClientError> {
+        self.get(paths::PROVIDERS_MODELS).await
+    }
+
+    
+    pub async fn refresh_provider_models(
+        &self,
+        req: &RefreshProviderModelsRequest,
+    ) -> Result<ProviderModelsResponse, ClientError> {
+        self.post(paths::PROVIDERS_MODELS_REFRESH, req).await
+    }
+
+    
+    
+    
+    pub async fn ensure_provider_models_fresh(
+        &self,
+        req: &RefreshProviderModelsRequest,
+    ) -> Result<ProviderModelsResponse, ClientError> {
+        let path = format!("{}?force=false", paths::PROVIDERS_MODELS_REFRESH);
+        self.post(&path, req).await
+    }
+
+    
+    pub async fn put_provider_models_selection(
+        &self,
+        req: &UpdateProviderModelsSelectionRequest,
+    ) -> Result<ProviderModelsResponse, ClientError> {
+        self.put(paths::PROVIDERS_MODELS_SELECTION, req).await
+    }
+
+    
+    pub async fn model_policy(&self) -> Result<ModelPolicyDto, ClientError> {
+        self.get(paths::MODELS_POLICY).await
+    }
+
+    
+    pub async fn put_model_policy(
+        &self,
+        policy: &ModelPolicyDto,
+    ) -> Result<ModelPolicyDto, ClientError> {
+        self.put(paths::MODELS_POLICY, policy).await
+    }
+
+    
+    pub async fn network_config(&self) -> Result<NetworkConfigDto, ClientError> {
+        self.get(paths::NETWORK).await
+    }
+
+    
+    pub async fn put_network_config(
+        &self,
+        cfg: &NetworkConfigDto,
+    ) -> Result<NetworkConfigDto, ClientError> {
+        self.put(paths::NETWORK, cfg).await
+    }
+
+    
+    pub async fn test_network_proxy(
+        &self,
+        req: &NetworkTestRequest,
+    ) -> Result<NetworkTestResultDto, ClientError> {
+        self.post(paths::NETWORK_TEST, req).await
+    }
+
+    
+    pub async fn set_provider_protocol(
+        &self,
+        req: &zenpie_api::UpdateProviderProtocolRequest,
+    ) -> Result<Value, ClientError> {
+        self.put(paths::PROVIDER_PROTOCOL, req).await
+    }
+
+    
+    pub async fn provider_authorize(
+        &self,
+        plugin: &str,
+        provider: &str,
+        req: &ProviderAuthorizeRequest,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::provider_authorize(plugin, provider), req)
+            .await
+    }
+
+    
+    pub async fn provider_finish(
+        &self,
+        plugin: &str,
+        provider: &str,
+        req: &ProviderFinishRequest,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::provider_finish(plugin, provider), req)
+            .await
+    }
+
+    
+    pub async fn add_pool_key(
+        &self,
+        plugin: &str,
+        pool: &str,
+        req: &AddPoolKeyRequest,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::pool_keys(plugin, pool), req).await
+    }
+
+    
+    pub async fn update_pool_key(
+        &self,
+        plugin: &str,
+        pool: &str,
+        key_id: u64,
+        req: &UpdatePoolKeyRequest,
+    ) -> Result<Value, ClientError> {
+        self.put(&paths::pool_key(plugin, pool, key_id), req).await
+    }
+
+    
+    pub async fn remove_pool_key(
+        &self,
+        plugin: &str,
+        pool: &str,
+        key_id: u64,
+    ) -> Result<Value, ClientError> {
+        self.delete(&paths::pool_key(plugin, pool, key_id)).await
+    }
+
+    
+    pub async fn mcp_servers(&self) -> Result<Vec<McpServerInfo>, ClientError> {
+        self.get(paths::MCP_SERVERS).await
+    }
+
+    
+    pub async fn mcp_tools(&self) -> Result<ReflectedToolsResponse, ClientError> {
+        self.get(paths::MCP_TOOLS).await
+    }
+
+    
+    pub async fn add_mcp_server(
+        &self,
+        req: &AddMcpServerRequest,
+    ) -> Result<McpServerInfo, ClientError> {
+        self.post(paths::MCP_SERVERS, req).await
+    }
+
+    
+    pub async fn update_mcp_server(
+        &self,
+        id: &str,
+        req: &UpdateMcpServerRequest,
+    ) -> Result<McpServerInfo, ClientError> {
+        self.put(&paths::mcp_server(id), req).await
+    }
+
+    
+    pub async fn delete_mcp_server(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&paths::mcp_server(id)).await
+    }
+
+    
+    pub async fn test_mcp_server(&self, id: &str) -> Result<McpServerTestResult, ClientError> {
+        self.post(&paths::mcp_server_test(id), &json!({})).await
+    }
+
+    
+    pub async fn mcp_oauth_authorize(
+        &self,
+        id: &str,
+        req: &McpOAuthAuthorizeRequest,
+    ) -> Result<McpOAuthAuthorizeResponse, ClientError> {
+        self.post(&paths::mcp_server_oauth_authorize(id), req).await
+    }
+
+    
+    pub async fn mcp_oauth_finish(
+        &self,
+        id: &str,
+        req: &McpOAuthFinishRequest,
+    ) -> Result<McpOAuthFinishResponse, ClientError> {
+        self.post(&paths::mcp_server_oauth_finish(id), req).await
+    }
+
+    
+    pub async fn mcp_oauth_logout(&self, id: &str) -> Result<McpOAuthLogoutResponse, ClientError> {
+        self.post(&paths::mcp_server_oauth_logout(id), &json!({}))
+            .await
+    }
+
+    
+    pub async fn set_pool_strategy(
+        &self,
+        plugin: &str,
+        pool: &str,
+        strategy: &str,
+    ) -> Result<Value, ClientError> {
+        self.put(
+            &paths::pool_strategy(plugin, pool),
+            &json!({"strategy": strategy}),
+        )
+        .await
+    }
+
+    
+    pub async fn remove_plugin(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&paths::plugin_root(id)).await
+    }
+
+    
+    pub async fn logs(&self) -> Result<Vec<LogEntry>, ClientError> {
+        self.get(paths::LOGS).await
+    }
+
+    
+    pub async fn log_files(&self) -> Result<Vec<LogFileInfo>, ClientError> {
+        self.get(paths::LOGS_FILES).await
+    }
+
+    
+    pub async fn log_tail(&self, file: &str, lines: usize) -> Result<LogTailResponse, ClientError> {
+        let path = format!(
+            "{}?file={}&lines={lines}",
+            paths::LOGS_TAIL,
+            encode_query(file)
+        );
+        self.get(&path).await
+    }
+
+    
+    pub async fn requests(
+        &self,
+        request_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<RequestTrace>, ClientError> {
+        let mut path = format!("{}?limit={limit}", paths::REQUESTS);
+        if let Some(id) = request_id {
+            path.push_str("&request_id=");
+            path.push_str(&encode_query(id));
+        }
+        self.get(&path).await
+    }
+}

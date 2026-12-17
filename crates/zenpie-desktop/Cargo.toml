@@ -1,6 +1,6 @@
 [package]
 name = "zenpie-desktop"
-description = "ZenPie Desktop 外壳库（CPUI 纯 Rust UI、系统托盘编排、daemonctl 与自安装，纯安全 Rust）"
+description = "ZenPie Desktop shell crate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,25 +11,20 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
-# 分层约束（docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节、tests/deps/src/layers.rs）：zenpie-desktop UI 库只能经由管理 API 契约（zenpie-api / 内置 client 模块）
-# 与网关通信，不得依赖 zenpie-core / zenpie-gateway / zenpie-plugin / zenpie-host。
-# 这条红线由 tests/deps/src/layers.rs 的分层规则强制。
-
 [dependencies]
-# D5：桌面端内嵌本地加载器（skills / agent.* 插件在这里跑）
+desktop-model = { workspace = true }
+desktop-pages = { workspace = true }
+desktop-widgets = { workspace = true }
+cpui = { workspace = true }
+cpui-icons = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 zenpie-agent = { workspace = true }
 zenpie-api = { workspace = true }
 zenpie-decl = { workspace = true }
 zenpie-x = { workspace = true }
-reqwest.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
-tokio.workspace = true
-tracing.workspace = true
-# 纯 Rust 零 C 即时模式 UI 与内置图标集
-cpui = { workspace = true }
-cpui-icons = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true

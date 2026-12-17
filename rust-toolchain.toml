@@ -1,10 +1,5 @@
-# 工具链：按日期锁定 nightly 版本，避免每日上游更新导致 CI 与 Docker 缓存全量失效；
-# 升级时同步更新 .github/workflows/ci.yml 与 Dockerfile 中的 RUST_TOOLCHAIN。
-# 零 C 构建的结论见 docs/adr/0021-Use-CPUI-with-zero-C-guard.md，
-# 验证命令见该 ADR 的附录。
 [toolchain]
-channel = "nightly-2026-12-17"
+channel = "stable"
 components = ["rustfmt", "clippy"]
-# e2e 测试会把 tests/e2e/fixtures/guest/ 现场编译成 Core Wasm 插件
 targets = ["wasm32-unknown-unknown"]
 profile = "minimal"

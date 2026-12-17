@@ -5,7 +5,7 @@
 
 FROM rust:1-slim-bookworm AS builder
 
-ARG RUST_TOOLCHAIN=nightly-2026-12-17
+ARG RUST_TOOLCHAIN=stable
 ARG CARGO_PROFILE=dist
 ARG TARGETARCH
 WORKDIR /src

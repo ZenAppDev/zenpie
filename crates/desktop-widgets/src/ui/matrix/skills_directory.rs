@@ -1,0 +1,583 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_agent::skills_discovery as skills;
+use super::mcp_directory::{directory_card, directory_grid_metrics};
+use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
+use crate::hub::{Request, Response};
+use crate::matrix::Capability;
+use crate::matrix::catalog::{
+    SkillCatalogEntry, SkillDirectoryCard, default_curated_skill_hits, enrich_skill_hit,
+    filter_and_group_skills,
+};
+use crate::matrix::paste::looks_like_paste_shortcut;
+use crate::pages::Status;
+use crate::tokens::type_scale;
+use crate::ui::components::{
+    empty_state_card, info_pill, label, pointer_on_hover, scroll_column, status_pill, subtle_pill,
+};
+use crate::ui::hub_drawer::{HubStream, open_external_url};
+use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
+
+pub struct RepoSelectionModalState {
+    pub repository: String,
+    pub items: Vec<(String, String, bool)>,
+    pub checked: BTreeSet<String>,
+    pub repo_discovered: Option<Arc<skills::RepositorySkills>>,
+    pub reviews: BTreeMap<String, Arc<skills::Review>>,
+    pub previewing_id: Option<String>,
+    pub active_file: String,
+    pub selected_agents: BTreeSet<String>,
+    pub busy: bool,
+    pub installing: bool,
+    pub error: Option<String>,
+}
+
+pub enum SkillsHubOp {
+    Search { query_is_empty: bool },
+    Discover { installed: BTreeSet<String> },
+    Review { item_key: String },
+}
+
+#[derive(Default)]
+pub struct SkillsDirectoryState {
+    pub initialized: bool,
+    pub query: String,
+    pub topic_code: String,
+    pub debounce_deadline: Option<Instant>,
+    pub raw_hits: Vec<skills::SearchHit>,
+    pub fetched_at: Option<u64>,
+    pub offline: bool,
+    pub loading: bool,
+    pub modal: Option<RepoSelectionModalState>,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+    pub active_stream: Option<(SkillsHubOp, HubStream)>,
+    pub batch_install_rx: Option<mpsc::Receiver<(usize, Option<String>)>>,
+}
+
+impl SkillsDirectoryState {
+    pub fn installed_skill_ids(props: &WorkbenchProps) -> BTreeSet<String> {
+        props.rows.iter().map(|r| r.assignment.id.clone()).collect()
+    }
+
+    pub fn start_search(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps, force: bool) {
+        self.debounce_deadline = None;
+        let query = self.query.trim().to_string();
+        let query_is_empty = query.is_empty();
+        self.loading = true;
+        self.error = None;
+        match HubStream::send(
+            &props.tx,
+            ui.waker(),
+            Request::SkillsSearch { query, force },
+        ) {
+            Ok(stream) => {
+                self.active_stream = Some((SkillsHubOp::Search { query_is_empty }, stream));
+            }
+            Err(err) => {
+                self.loading = false;
+                if query_is_empty && self.raw_hits.is_empty() {
+                    self.raw_hits = default_curated_skill_hits(&props.skills_curated_meta);
+                }
+                self.error = Some(err);
+            }
+        }
+    }
+
+    pub fn poll_async(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
+        if self.raw_hits.is_empty()
+            && self.query.trim().is_empty()
+            && !props.skills_curated_meta.entries.is_empty()
+        {
+            self.raw_hits = default_curated_skill_hits(&props.skills_curated_meta);
+        }
+        if !self.initialized {
+            self.initialized = true;
+            self.start_search(ui, props, false);
+        }
+
+        if let Some(deadline) = self.debounce_deadline {
+            let now = Instant::now();
+            if now >= deadline {
+                self.start_search(ui, props, false);
+            } else {
+                ui.request_repaint_after(deadline.saturating_duration_since(now));
+            }
+        }
+
+        if let Some(rx) = &self.batch_install_rx {
+            match rx.try_recv() {
+                Ok((added_count, last_err)) => {
+                    self.batch_install_rx = None;
+                    if let Some(m) = &mut self.modal {
+                        m.installing = false;
+                    }
+                    if added_count > 0 {
+                        self.modal = None;
+                        self.notice = Some(format!("已成功添加 {added_count} 个技能至技能库"));
+                    } else if let Some(err) = last_err
+                        && let Some(m) = &mut self.modal
+                    {
+                        m.error = Some(err);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.batch_install_rx = None;
+                    if let Some(m) = &mut self.modal {
+                        m.installing = false;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        let Some((op, stream)) = self.active_stream.take() else {
+            return;
+        };
+        let (events, disconnected) = stream.drain();
+        let mut finished = false;
+        let mut auto_review: Option<(Arc<skills::RepositorySkills>, String)> = None;
+
+        for (done, res) in events {
+            if done {
+                finished = true;
+            }
+            match &op {
+                SkillsHubOp::Search { query_is_empty } => {
+                    self.loading = !done;
+                    match res {
+                        Ok(Response::SkillsPage(Some(page))) => {
+                            self.raw_hits = if *query_is_empty && page.data.is_empty() {
+                                default_curated_skill_hits(&props.skills_curated_meta)
+                            } else {
+                                page.data
+                            };
+                            self.fetched_at = (page.fetched_at > 0).then_some(page.fetched_at);
+                            self.offline = page.offline;
+                        }
+                        Ok(Response::SkillsPage(None)) if done => {
+                            if *query_is_empty {
+                                self.raw_hits =
+                                    default_curated_skill_hits(&props.skills_curated_meta);
+                            } else {
+                                self.raw_hits.clear();
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            if *query_is_empty && self.raw_hits.is_empty() {
+                                self.raw_hits =
+                                    default_curated_skill_hits(&props.skills_curated_meta);
+                            }
+                            self.error = Some(err);
+                        }
+                    }
+                }
+                SkillsHubOp::Discover { installed } => {
+                    if let Some(modal) = &mut self.modal {
+                        if done {
+                            modal.busy = false;
+                        }
+                        match res {
+                            Ok(Response::SkillsReview(rev)) => {
+                                let key = rev
+                                    .subpath()
+                                    .rsplit('/')
+                                    .next()
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| rev.name())
+                                    .to_string();
+                                if modal.items.is_empty() {
+                                    let is_inst = installed.contains(rev.name());
+                                    modal.items.push((
+                                        key.clone(),
+                                        rev.name().to_string(),
+                                        is_inst,
+                                    ));
+                                    if !is_inst {
+                                        modal.checked.insert(key.clone());
+                                    }
+                                }
+                                modal.previewing_id = Some(key.clone());
+                                modal.reviews.insert(key, rev);
+                            }
+                            Ok(Response::SkillsCandidates(repo_arc)) => {
+                                if modal.items.is_empty() {
+                                    for cand in repo_arc.candidates() {
+                                        let tail = cand
+                                            .rsplit('/')
+                                            .next()
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or("root");
+                                        let is_inst = installed.contains(tail);
+                                        let display = if cand.is_empty() {
+                                            "仓库根目录技能".to_string()
+                                        } else {
+                                            cand.clone()
+                                        };
+                                        modal.items.push((cand.clone(), display, is_inst));
+                                        if !is_inst {
+                                            modal.checked.insert(cand.clone());
+                                        }
+                                    }
+                                }
+                                let auto_preview = modal
+                                    .previewing_id
+                                    .clone()
+                                    .or_else(|| modal.items.first().map(|(id, _, _)| id.clone()));
+                                modal.repo_discovered = Some(repo_arc.clone());
+                                if let Some(target_id) = auto_preview {
+                                    auto_review = Some((repo_arc, target_id));
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(err) => modal.error = Some(err),
+                        }
+                    }
+                }
+                SkillsHubOp::Review { item_key } => {
+                    if let Some(modal) = &mut self.modal {
+                        if done {
+                            modal.busy = false;
+                        }
+                        match res {
+                            Ok(Response::SkillsReview(rev)) => {
+                                modal.reviews.insert(item_key.clone(), rev);
+                            }
+                            Ok(_) => {}
+                            Err(err) => modal.error = Some(err),
+                        }
+                    }
+                }
+            }
+        }
+
+        if !finished && !disconnected {
+            self.active_stream = Some((op, stream));
+        } else if disconnected && !finished {
+            self.loading = false;
+            if let Some(modal) = &mut self.modal {
+                modal.busy = false;
+            }
+        }
+
+        if let Some((repo, target_id)) = auto_review {
+            self.load_candidate_review(ui, props, repo, target_id);
+        }
+    }
+
+    pub fn open_single_skill_review(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+        entry: &SkillCatalogEntry,
+    ) {
+        let mut checked = BTreeSet::new();
+        checked.insert(entry.skill_id.clone());
+        self.modal = Some(RepoSelectionModalState {
+            repository: entry.repository.clone(),
+            items: vec![(entry.skill_id.clone(), entry.name.clone(), entry.installed)],
+            checked,
+            repo_discovered: None,
+            reviews: BTreeMap::new(),
+            previewing_id: Some(entry.skill_id.clone()),
+            active_file: "SKILL.md".into(),
+            selected_agents: BTreeSet::new(),
+            busy: true,
+            installing: false,
+            error: None,
+        });
+        self.discover_into_modal(
+            ui,
+            props,
+            entry.repository.clone(),
+            Some(entry.skill_id.clone()),
+        );
+    }
+
+    pub fn open_repo_group_sheet(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+        repository: &str,
+        skills_list: &[SkillCatalogEntry],
+    ) {
+        let mut checked = BTreeSet::new();
+        let mut items = Vec::with_capacity(skills_list.len());
+        for sk in skills_list {
+            if !sk.installed {
+                checked.insert(sk.skill_id.clone());
+            }
+            items.push((sk.skill_id.clone(), sk.name.clone(), sk.installed));
+        }
+        let first_preview = skills_list.first().map(|s| s.skill_id.clone());
+        self.modal = Some(RepoSelectionModalState {
+            repository: repository.to_string(),
+            items,
+            checked,
+            repo_discovered: None,
+            reviews: BTreeMap::new(),
+            previewing_id: first_preview,
+            active_file: "SKILL.md".into(),
+            selected_agents: BTreeSet::new(),
+            busy: true,
+            installing: false,
+            error: None,
+        });
+        self.discover_into_modal(ui, props, repository.to_string(), None);
+    }
+}
+
+impl MatrixWorkbenchState {
+    pub fn render_skills_directory_tab(
+        &mut self,
+        ui: &mut Ui<'_>,
+        props: &WorkbenchProps,
+        _effects: &mut Vec<MatrixSideEffect>,
+    ) {
+        self.skills_directory.poll_async(ui, props);
+
+        let p = props.palette;
+        let query_val = self.skills_directory.query.trim().to_string();
+        let repo_shortcut =
+            props.plugin_ui.is_some() && looks_like_paste_shortcut(&query_val, Capability::Skills);
+
+        let mut open_single: Option<SkillCatalogEntry> = None;
+        let mut open_repo_group: Option<(String, Vec<SkillCatalogEntry>)> = None;
+        let mut jump_manage_id: Option<String> = None;
+
+        
+        let (cols, card_w) = directory_grid_metrics(ui);
+
+        let installed = SkillsDirectoryState::installed_skill_ids(props);
+        let enriched: Vec<SkillCatalogEntry> = self
+            .skills_directory
+            .raw_hits
+            .iter()
+            .map(|h| enrich_skill_hit(&props.skills_curated_meta, h, None, None, &installed))
+            .collect();
+        let local_q = if !repo_shortcut
+            && (query_val.chars().count() == 1
+                || (self.skills_directory.loading && !query_val.is_empty()))
+        {
+            query_val
+        } else {
+            String::new()
+        };
+        let topic_code = if self.skills_directory.topic_code.is_empty() {
+            "all"
+        } else {
+            self.skills_directory.topic_code.as_str()
+        };
+        let grouped_cards = filter_and_group_skills(&enriched, topic_code, &local_q);
+
+        #[cfg(test)]
+        {
+            self.test_probes.skills_dir_card_count = grouped_cards.len();
+        }
+
+        scroll_column(ui)
+            .pt(4.0)
+            .gap(14.0)
+            .children(|ui| {
+                if let Some(msg) = &self.skills_directory.notice {
+                    ui.row().children(|ui| status_pill(ui, &p, Status::Ok, msg));
+                }
+                if let Some(err) = &self.skills_directory.error {
+                    ui.row()
+                        .children(|ui| status_pill(ui, &p, Status::Error, err));
+                }
+
+                if self.skills_directory.loading && self.skills_directory.raw_hits.is_empty() {
+                    mount_gated_skeleton_cards(ui, &p, 6, card_w, true, true);
+                } else if grouped_cards.is_empty() {
+                    empty_state_card(
+                        ui,
+                        &p,
+                        IconName::FileText,
+                        "未找到匹配的技能",
+                        "可切换上方主题筛选或输入其他关键词，也可以点击「手动添加」直接填入 owner/repo 或 GitHub 仓库地址。",
+                        |_| {},
+                    );
+                } else {
+                    let hover_shadow = card_hover_shadow(&p);
+                    ui.grid_cols(cols as u32)
+                        .w_fill()
+                        .gap(crate::tokens::size::GRID_GAP)
+                        .items_stretch()
+                        .children(|ui| {
+                            for (idx, card) in grouped_cards.iter().enumerate() {
+                                ui.key(("skills-dir-card", idx), |ui| match card {
+                                    SkillDirectoryCard::Single(entry) => {
+                                        let gh_href =
+                                            format!("https://github.com/{}", entry.repository);
+                                        directory_card(ui, &p, hover_shadow, |ui| {
+                                            ui.column().w_fill().gap(8.0).children(|ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::GROUP,
+                                                    p.text_primary,
+                                                    &entry.name,
+                                                )
+                                                .w_fill()
+                                                .truncate();
+                                                ui.row()
+                                                    .w_fill()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(6.0)
+                                                    .children(|ui| {
+                                                        if entry.is_curated {
+                                                            info_pill(ui, &p, "官方精选");
+                                                        }
+                                                        subtle_pill(ui, &p, &entry.topic_label);
+                                                        let (_, lk_resp) = ui
+                                                            .row()
+                                                            .children_with_response(|ui| {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::CAPTION,
+                                                                    p.text_tertiary,
+                                                                    format!("{} ↗", entry.repository),
+                                                                );
+                                                            });
+                                                        pointer_on_hover(ui, &lk_resp);
+                                                        if lk_resp.clicked() {
+                                                            open_external_url(&gh_href);
+                                                        }
+                                                    });
+                                                label(
+                                                    ui,
+                                                    type_scale::SUB,
+                                                    p.text_secondary,
+                                                    &entry.summary_zh,
+                                                )
+                                                .w_fill();
+                                            });
+                                            ui.row().w_fill().justify_end().children(|ui| {
+                                                if entry.installed {
+                                                    if ui
+                                                        .button("已添加 · 管理")
+                                                        .outline()
+                                                        .clicked()
+                                                    {
+                                                        jump_manage_id = Some(entry.skill_id.clone());
+                                                    }
+                                                } else if ui
+                                                    .button("审阅并添加…")
+                                                    .primary()
+                                                    .clicked()
+                                                {
+                                                    open_single = Some(entry.clone());
+                                                }
+                                            });
+                                        });
+                                }
+                                SkillDirectoryCard::RepoGroup { repository, skills } => {
+                                    let count = skills.len();
+                                    let installed_cnt =
+                                        skills.iter().filter(|s| s.installed).count();
+                                    let gh_href = format!("https://github.com/{repository}");
+                                    directory_card(ui, &p, hover_shadow, |ui| {
+                                            ui.column().w_fill().gap(8.0).children(|ui| {
+                                                ui.row()
+                                                    .w_fill()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(8.0)
+                                                    .children(|ui| {
+                                                        let (_, lk_resp) = ui
+                                                            .row()
+                                                            .w_fill()
+                                                            .min_w(0.0)
+                                                            .children_with_response(|ui| {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::GROUP,
+                                                                    p.text_primary,
+                                                                    format!("{repository} ↗"),
+                                                                )
+                                                                .w_fill()
+                                                                .truncate();
+                                                            });
+                                                        pointer_on_hover(ui, &lk_resp);
+                                                        if lk_resp.clicked() {
+                                                            open_external_url(&gh_href);
+                                                        }
+                                                        info_pill(ui, &p, format!("{count} 个技能"));
+                                                    });
+
+                                                ui.row()
+                                                    .w_fill()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(6.0)
+                                                    .children(|ui| {
+                                                        subtle_pill(ui, &p, "多技能聚合仓库");
+                                                        if installed_cnt > 0 {
+                                                            status_pill(
+                                                                ui,
+                                                                &p,
+                                                                Status::Ok,
+                                                                format!("已添加 {installed_cnt}/{count}"),
+                                                            );
+                                                        }
+                                                    });
+
+                                                ui.column().w_fill().gap(3.0).children(|ui| {
+                                                    for sk in skills.iter().take(3) {
+                                                        label(
+                                                            ui,
+                                                            type_scale::SUB,
+                                                            p.text_secondary,
+                                                            format!("· {} — {}", sk.name, sk.summary_zh),
+                                                        )
+                                                        .w_fill()
+                                                        .line_clamp(2);
+                                                    }
+                                                    if count > 3 {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            p.text_tertiary,
+                                                            format!("还有 {} 个同仓库技能…", count - 3),
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                            ui.row().w_fill().justify_end().children(|ui| {
+                                                if ui
+                                                    .button(format!("选择技能 ({count})…"))
+                                                    .primary()
+                                                    .clicked()
+                                                {
+                                                    open_repo_group = Some((
+                                                        repository.clone(),
+                                                        skills.clone(),
+                                                    ));
+                                                }
+                                            });
+                                        });
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+
+        if let Some(entry) = open_single {
+            self.skills_directory
+                .open_single_skill_review(ui, props, &entry);
+        } else if let Some((repo, list)) = open_repo_group {
+            self.skills_directory
+                .open_repo_group_sheet(ui, props, &repo, &list);
+        }
+
+        if let Some(skill_id) = jump_manage_id {
+            self.jump_to_assigned_entry(ui, Capability::Skills, skill_id);
+        }
+    }
+}

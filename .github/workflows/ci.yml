@@ -40,8 +40,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # 与 rust-toolchain.toml、Dockerfile 保持一致；按日期锁定 nightly，避免每日浮动导致全平台缓存失效
-  RUST_TOOLCHAIN: nightly-2026-12-17
+  RUST_TOOLCHAIN: stable
   # docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：无头 zenpie 官方多架构 Docker 镜像（GHCR 仓库名必须小写）
   IMAGE: ghcr.io/zenappdev/zenpie
 
