@@ -1,5 +1,6 @@
 mod config_routes;
 mod keys;
+pub(crate) mod provider_oauth;
 mod providers;
 mod quota_cache;
 #[cfg(test)]
@@ -41,6 +42,9 @@ use self::keys::{
     add_admin_key, add_api_key, add_pool_key, authorize, finish, keypools, list_admin_keys,
     list_api_keys, remove_admin_key, remove_api_key, remove_pool_key, set_strategy,
     update_pool_key,
+};
+pub(crate) use self::provider_oauth::{
+    ProviderOAuthCoordinator, background_keepalive_loop as background_oauth_keepalive_loop,
 };
 use self::providers::{list_providers, providers_quota, put_provider_protocol};
 pub(crate) use self::providers::{parse_provider_descriptors, redact_quota_message};

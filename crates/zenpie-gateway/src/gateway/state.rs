@@ -280,6 +280,7 @@ pub struct Shared {
     pub(crate) mcp_oauth_flows: Mutex<super::mcp_servers::PendingMcpOAuthFlows>,
     pub(crate) mcp_oauth_refresh_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
+    pub(crate) provider_oauth: Arc<super::admin::ProviderOAuthCoordinator>,
     pub(crate) media: Arc<super::media::MediaStore>,
     pub(crate) keypool_health_dirty: Arc<tokio::sync::Notify>,
     pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
@@ -452,6 +453,7 @@ impl Shared {
             provider_models: Arc::new(super::provider_models::ProviderModelsStore::open(
                 &dirs.cache,
             )),
+            provider_oauth: Arc::new(super::admin::ProviderOAuthCoordinator::open(&dirs.state)),
             media: Arc::new(super::media::MediaStore::open(&dirs.cache)),
             dirs,
             instance_id,
@@ -641,6 +643,27 @@ impl Shared {
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit("config.changed", json!({ "what": what }));
         Ok(out)
+    }
+
+    pub(crate) fn try_mutate_config<T>(
+        &self,
+        what: &str,
+        f: impl FnOnce(&mut GatewayConfig) -> Result<Option<T>, GatewayError>,
+    ) -> Result<Option<T>, GatewayError> {
+        let out = {
+            let _guard = lock(&self.config_write_lock);
+            let mut next = (**self.config.load()).clone();
+            let Some(out) = f(&mut next)? else {
+                return Ok(None);
+            };
+            next.save(&self.dirs.data.join("gateway.json"))
+                .map_err(|e| GatewayError::Config(e.to_string()))?;
+            self.config.store(Arc::new(next));
+            out
+        };
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.emit("config.changed", json!({ "what": what }));
+        Ok(Some(out))
     }
 
     pub(crate) fn config(&self) -> Arc<GatewayConfig> {
