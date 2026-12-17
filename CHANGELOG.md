@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-17
+
 ### Added
 
 - 新增声明式启动包装契约、`shell_wrapper` 权限与 `zenpie agent run` / `zenpie agent env` 命令行入口：支持受管 Shell 启动区块、环境变量与模型参数注入、SHA-256 漂移检测，并在配置缺失或条目移除时透明回退原生二进制。
@@ -379,7 +381,7 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5...HEAD
 [0.1.3]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
@@ -394,3 +396,4 @@
 [0.0.2]: https://github.com/ZenAppDev/zenpie/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.0.1
 [0.1.4]: https://github.com/ZenAppDev/zenpie/compare/v0.1.3...v0.1.4
+[0.1.5]: https://github.com/ZenAppDev/zenpie/compare/v0.1.4...v0.1.5
