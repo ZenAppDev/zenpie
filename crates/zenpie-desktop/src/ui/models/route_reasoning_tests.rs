@@ -291,6 +291,38 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
 
     let auto_labels = collect_labels(&mut shell);
     assert!(
+        auto_labels.iter().any(|l| l == "自定义路由（2）"),
+        "expected 自定义路由（2） rail heading, got {auto_labels:?}"
+    );
+    assert!(
+        auto_labels.iter().any(|l| l == "默认路由"),
+        "expected 默认路由 rail footer heading, got {auto_labels:?}"
+    );
+    assert!(
+        auto_labels.iter().any(|l| l == "删除路由"),
+        "expected 删除路由 detail action, got {auto_labels:?}"
+    );
+    assert!(
+        auto_labels.iter().any(|l| l == "3/3"),
+        "expected direct models rail badge 3/3 when all 3 models are enabled, got {auto_labels:?}"
+    );
+    assert!(
+        !auto_labels.iter().any(|l| l.contains("线路")),
+        "routing page must replace all 线路 copy with 路由, got {auto_labels:?}"
+    );
+    let direct_pos = auto_labels
+        .iter()
+        .position(|l| l == "直连模型")
+        .expect("expected 直连模型 rail entry");
+    let custom_heading_pos = auto_labels
+        .iter()
+        .position(|l| l == "自定义路由（2）")
+        .expect("expected 自定义路由（2） rail heading");
+    assert!(
+        direct_pos < custom_heading_pos,
+        "直连模型 rail entry (idx {direct_pos}) must appear above 自定义路由 heading (idx {custom_heading_pos})"
+    );
+    assert!(
         auto_labels.iter().any(|l| l == "顺序"),
         "expected concise strategy label 顺序, got {auto_labels:?}"
     );
@@ -534,6 +566,20 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         let mut ctx = Context::new(Theme::light());
         ctx.frame(&mut off, &mut shell);
 
+        // Verify left-rail `直连模型` sits above `自定义路由（2）` visually and shows `2/3` after disabling 1 model.
+        let direct_rail_bounds =
+            find_node_bounds(&ctx, "直连模型").expect("expected 直连模型 rail entry");
+        let custom_heading_bounds = find_node_bounds(&ctx, "自定义路由（2）")
+            .expect("expected 自定义路由（2） rail heading");
+        assert!(
+            direct_rail_bounds.3 <= custom_heading_bounds.1,
+            "直连模型 ({direct_rail_bounds:?}) must be rendered above 自定义路由（2） ({custom_heading_bounds:?})"
+        );
+        assert!(
+            find_node_bounds(&ctx, "2/3").is_some(),
+            "expected direct models rail badge to show 2/3 when 1 of 3 direct models is disabled"
+        );
+
         // Search input is to the left of `勾选建组` button.
         let search_bounds = ctx
             .accessibility()
@@ -753,8 +799,12 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "direct model detail must render ← 返回 button, got {direct_detail_labels:?}"
     );
     assert!(
-        direct_detail_labels.iter().any(|l| l == "复制线路"),
-        "direct model detail must render 复制线路 button, got {direct_detail_labels:?}"
+        direct_detail_labels.iter().any(|l| l == "复制路由"),
+        "direct model detail must render 复制路由 button, got {direct_detail_labels:?}"
+    );
+    assert!(
+        !direct_detail_labels.iter().any(|l| l.contains("线路")),
+        "direct model detail must not contain 线路 copy, got {direct_detail_labels:?}"
     );
     assert!(
         !direct_detail_labels.iter().any(|l| l == "转为自定义线路"),
@@ -762,7 +812,7 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
     );
     assert!(
         !direct_detail_labels.iter().any(|l| l == "复制为自定义线路"),
-        "direct model detail must use concise 复制线路 label"
+        "direct model detail must use concise 复制路由 label"
     );
     assert_eq!(
         direct_detail_labels

@@ -1,4 +1,4 @@
-//! Tab 1 (`路由线路`) Master-Detail 2-pane workspace inside `PageId::Routing` (`路由与转发`):
+//! Tab 1 (`自定义路由`) Master-Detail 2-pane workspace inside `PageId::Routing` (`路由与转发`):
 //! - Left `260px` master rail (`ROUTE_RAIL_W`): search + `+ 新建`, custom backup routes,
 //!   optional unassociated aliases entry, folded auto-synced models, and default route footer
 //! - Right single-mode detail canvas (`route_detail.rs`): borderless property rows + unified
@@ -31,7 +31,7 @@ use crate::ui::components::{c, empty_state_card, scroll_column};
 use crate::ui::key_sheet::PendingHubCall;
 use crate::ui::state::LiveMatrix;
 
-/// Fixed width of the `路由线路` left master rail (aligned with `PROVIDER_RAIL_W`).
+/// Fixed width of the `自定义路由` left master rail (aligned with `PROVIDER_RAIL_W`).
 pub(super) const ROUTE_RAIL_W: f32 = 260.0;
 
 #[derive(Clone, PartialEq)]
@@ -83,7 +83,7 @@ pub(super) enum ResolvedRouteSelection {
     Empty,
 }
 
-/// Persistent immediate-mode state for Tab 1 (`路由线路`).
+/// Persistent immediate-mode state for Tab 1 (`自定义路由`).
 #[derive(Debug, Default)]
 pub(super) struct RouteEditorState {
     // Master rail selection & search
@@ -462,6 +462,13 @@ impl RouteEditorState {
             standalone_alias_count > 0,
         );
 
+        let direct_model_total_count = snap.direct_models.len();
+        let direct_model_enabled_count = snap
+            .direct_models
+            .iter()
+            .filter(|m| !snap.router_cfg.is_direct_model_disabled(&m.id))
+            .count();
+
         let mut set_default: Option<Option<String>> = None;
         let mut toggle_direct_enabled: Option<(String, bool)> = None;
         let mut copy_direct_to_custom: Option<DirectModelEntry> = None;
@@ -483,7 +490,8 @@ impl RouteEditorState {
                     RouteRailParams {
                         snap,
                         custom_routes: &custom_routes,
-                        direct_model_count: snap.direct_models.len(),
+                        direct_model_enabled_count,
+                        direct_model_total_count,
                         standalone_alias_count,
                         resolved: &resolved,
                         read_only,
@@ -582,12 +590,12 @@ impl RouteEditorState {
                                             ui,
                                             p,
                                             IconName::Replace,
-                                            "尚未创建自定义线路",
+                                            "尚未创建自定义路由",
                                             "将多个供应商的模型按顺序编排，当节点限流或超时时自动无感切换至下一供应商。",
                                             |ui| {
                                                 if !read_only
                                                     && ui
-                                                        .button("+ 新建路由线路")
+                                                        .button("+ 新建路由")
                                                         .primary()
                                                         .clicked()
                                                 {

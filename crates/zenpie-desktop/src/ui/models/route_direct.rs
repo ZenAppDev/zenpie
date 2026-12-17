@@ -5,7 +5,7 @@
 //!   with instant enable/disable switches (or batch checkboxes in `勾选建组` mode) and copy buttons
 //! - Read-only direct-model detail view aligned with custom route detail (`route_detail.rs`),
 //!   featuring the header enable/disable switch, 5 borderless read-only property rows,
-//!   read-only `节点顺序` container, and `复制线路`.
+//!   read-only `节点顺序` container, and `复制路由`.
 
 use std::time::Instant;
 
@@ -96,7 +96,7 @@ impl RouteEditorState {
                 ui,
                 type_scale::CAPTION,
                 p.text_secondary,
-                "直接暴露已启用供应商与远程服务器的模型及线路。",
+                "直接暴露已启用供应商与远程服务器的模型及路由。",
             );
         });
 
@@ -469,7 +469,7 @@ impl RouteEditorState {
                                 Some(direct.id.clone())
                             });
                         }
-                        if ui.button("复制线路").primary().clicked() {
+                        if ui.button("复制路由").primary().clicked() {
                             outcome.copy_to_custom = Some(direct.clone());
                         }
                     });
