@@ -550,15 +550,78 @@ impl LocalSettings {
         zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
 
         if let Ok(rel_path) = removed.rel_path() {
-            let mut target = root;
-            for part in rel_path.split('/') {
-                target.push(part);
-            }
-            if target.exists() {
-                let _ = zenpie_x::remove_dir_all_resilient(&target);
-            }
+            let _ = remove_managed_skill_dir(&root, &rel_path);
         }
         Ok(true)
+    }
+
+    /// 安全删除受管技能（同时覆盖 `skills-lock.json` 远程锁定技能与 `<data>/skills/local/<id>` 本地受管技能）。
+    pub(crate) fn delete_skill(
+        &self,
+        id: &str,
+        rel_path_hint: Option<&str>,
+    ) -> Result<bool, HostError> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        if !portable_part(trimmed) {
+            return Err(err(format!("技能标识 `{id}` 不合法")));
+        }
+        let root = self.skills_root();
+        if !root.exists() {
+            return Ok(false);
+        }
+        ensure_directory(&root)?;
+        let install_lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(".install.lock"))
+            .map_err(err)?;
+        install_lock.lock().map_err(err)?;
+
+        let mut deleted = false;
+        let mut library = self.library()?;
+        if let Some(matched_key) = library
+            .skills
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(trimmed))
+            .cloned()
+            && let Some(removed) = library.skills.remove(&matched_key)
+        {
+            let bytes = serde_json::to_vec_pretty(&library).map_err(err)?;
+            zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
+            if let Ok(rel_path) = removed.rel_path() {
+                let _ = remove_managed_skill_dir(&root, &rel_path)?;
+            }
+            deleted = true;
+        }
+
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(hint) = rel_path_hint {
+            let stripped = hint
+                .trim()
+                .trim_start_matches("./")
+                .trim_start_matches("skills/");
+            if let Ok(norm) = normalize_skill_rel_path(stripped)
+                && norm != LOCAL_SKILLS_SUBDIR
+            {
+                candidates.push(norm);
+            }
+        }
+        if let Ok(local_rel) = normalize_skill_rel_path(&format!("{LOCAL_SKILLS_SUBDIR}/{trimmed}"))
+            && !candidates.contains(&local_rel)
+        {
+            candidates.push(local_rel);
+        }
+        for rel in candidates {
+            if remove_managed_skill_dir(&root, &rel)? {
+                deleted = true;
+            }
+        }
+        Ok(deleted)
     }
 
     pub(crate) fn read_skill_markdown(
@@ -704,6 +767,42 @@ fn ensure_directory(path: &Path) -> Result<(), HostError> {
         return Err(err("受管技能目录包含符号链接或特殊文件"));
     }
     Ok(())
+}
+
+fn remove_managed_skill_dir(root: &Path, rel_path: &str) -> Result<bool, HostError> {
+    let norm = normalize_skill_rel_path(rel_path)?;
+    if norm == LOCAL_SKILLS_SUBDIR {
+        return Err(err("拒绝删除本地技能根目录"));
+    }
+    ensure_directory(root)?;
+    let mut target = root.to_owned();
+    let mut parts = norm.split('/').peekable();
+    while let Some(part) = parts.next() {
+        target.push(part);
+        if parts.peek().is_some() {
+            match fs::symlink_metadata(&target) {
+                Ok(meta) if meta.file_type().is_dir() => {}
+                Ok(_) => return Err(err("受管技能目录包含符号链接或特殊文件")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(err(e)),
+            }
+        }
+    }
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(err(e)),
+    };
+    if meta.file_type().is_symlink() {
+        fs::remove_dir(&target)
+            .or_else(|_| fs::remove_file(&target))
+            .map_err(err)?;
+    } else if meta.file_type().is_dir() {
+        zenpie_x::remove_dir_all_resilient(&target).map_err(err)?;
+    } else {
+        fs::remove_file(&target).map_err(err)?;
+    }
+    Ok(true)
 }
 
 fn read_verified(root: &Path, source: &Metadata) -> Result<BTreeMap<String, String>, HostError> {

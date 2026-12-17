@@ -1,5 +1,7 @@
 //! 技能库「未纳入ZenPie的技能」发现与一键纳管卡片区块。
 
+use std::path::PathBuf;
+
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_agent::{
@@ -36,6 +38,14 @@ fn build_adopt_request(
         targets: Targets::Global,
         load_mode: LoadMode::Dynamic,
     }
+}
+
+fn external_skill_delete_paths(skill: &ExternalSkill) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = skill.origins.iter().map(|o| o.path.clone()).collect();
+    if paths.is_empty() {
+        paths.push(skill.primary_path.clone());
+    }
+    paths
 }
 
 impl MatrixWorkbenchState {
@@ -95,6 +105,9 @@ impl MatrixWorkbenchState {
                         pointer_on_hover(ui, &header_resp);
                         if header_resp.clicked() {
                             self.external_skills_collapsed = !self.external_skills_collapsed;
+                            if self.external_skills_collapsed {
+                                self.pending_delete_external_skill = None;
+                            }
                         }
 
                         if ui
@@ -282,80 +295,120 @@ impl MatrixWorkbenchState {
                                         });
 
                                         // Right action buttons
+                                        let confirm_key = skill.primary_path.display().to_string();
+                                        let confirming_delete = self
+                                            .pending_delete_external_skill
+                                            .as_deref()
+                                            == Some(confirm_key.as_str());
                                         ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                                             match &skill.status {
                                                 ExternalSkillStatus::Unmanaged => {
-                                                    if skill.already_in_library {
-                                                        if ui
-                                                            .button("改名挪入")
-                                                            .primary()
-                                                            .clicked()
-                                                        {
-                                                            let req = build_adopt_request(
-                                                                skill,
-                                                                AdoptMode::MoveIntoManaged,
-                                                                AdoptConflictPolicy::Rename,
-                                                            );
-                                                            let _ = props.tx.send(
-                                                                Command::AdoptExternalSkill(req),
-                                                            );
+                                                    if confirming_delete {
+                                                        if ui.button("取消").ghost().clicked() {
+                                                            self.pending_delete_external_skill =
+                                                                None;
                                                         }
-                                                        if ui
-                                                            .button("覆盖本地")
-                                                            .outline()
-                                                            .clicked()
+                                                        if ui.button("确认删除").danger().clicked()
                                                         {
-                                                            let req = build_adopt_request(
-                                                                skill,
-                                                                AdoptMode::MoveIntoManaged,
-                                                                AdoptConflictPolicy::OverwriteLocal,
-                                                            );
+                                                            self.pending_delete_external_skill =
+                                                                None;
                                                             let _ = props.tx.send(
-                                                                Command::AdoptExternalSkill(req),
-                                                            );
-                                                        }
-                                                        if ui
-                                                            .button("改名复制")
-                                                            .ghost()
-                                                            .clicked()
-                                                        {
-                                                            let req = build_adopt_request(
-                                                                skill,
-                                                                AdoptMode::CopyOnly,
-                                                                AdoptConflictPolicy::Rename,
-                                                            );
-                                                            let _ = props.tx.send(
-                                                                Command::AdoptExternalSkill(req),
+                                                                Command::DeleteExternalSkill {
+                                                                    name: skill.name.clone(),
+                                                                    paths:
+                                                                        external_skill_delete_paths(
+                                                                            skill,
+                                                                        ),
+                                                                },
                                                             );
                                                         }
                                                     } else {
-                                                        if ui
-                                                            .button("挪入共管（推荐）")
-                                                            .primary()
-                                                            .clicked()
-                                                        {
-                                                            let req = build_adopt_request(
-                                                                skill,
-                                                                AdoptMode::MoveIntoManaged,
-                                                                AdoptConflictPolicy::Reject,
-                                                            );
-                                                            let _ = props.tx.send(
-                                                                Command::AdoptExternalSkill(req),
-                                                            );
+                                                        if skill.already_in_library {
+                                                            if ui
+                                                                .button("改名挪入")
+                                                                .primary()
+                                                                .clicked()
+                                                            {
+                                                                let req = build_adopt_request(
+                                                                    skill,
+                                                                    AdoptMode::MoveIntoManaged,
+                                                                    AdoptConflictPolicy::Rename,
+                                                                );
+                                                                let _ = props.tx.send(
+                                                                    Command::AdoptExternalSkill(
+                                                                        req,
+                                                                    ),
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .button("覆盖本地")
+                                                                .outline()
+                                                                .clicked()
+                                                            {
+                                                                let req = build_adopt_request(
+                                                                    skill,
+                                                                    AdoptMode::MoveIntoManaged,
+                                                                    AdoptConflictPolicy::OverwriteLocal,
+                                                                );
+                                                                let _ = props.tx.send(
+                                                                    Command::AdoptExternalSkill(
+                                                                        req,
+                                                                    ),
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .button("改名复制")
+                                                                .ghost()
+                                                                .clicked()
+                                                            {
+                                                                let req = build_adopt_request(
+                                                                    skill,
+                                                                    AdoptMode::CopyOnly,
+                                                                    AdoptConflictPolicy::Rename,
+                                                                );
+                                                                let _ = props.tx.send(
+                                                                    Command::AdoptExternalSkill(
+                                                                        req,
+                                                                    ),
+                                                                );
+                                                            }
+                                                        } else {
+                                                            if ui
+                                                                .button("挪入共管（推荐）")
+                                                                .primary()
+                                                                .clicked()
+                                                            {
+                                                                let req = build_adopt_request(
+                                                                    skill,
+                                                                    AdoptMode::MoveIntoManaged,
+                                                                    AdoptConflictPolicy::Reject,
+                                                                );
+                                                                let _ = props.tx.send(
+                                                                    Command::AdoptExternalSkill(
+                                                                        req,
+                                                                    ),
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .button("仅复制")
+                                                                .outline()
+                                                                .clicked()
+                                                            {
+                                                                let req = build_adopt_request(
+                                                                    skill,
+                                                                    AdoptMode::CopyOnly,
+                                                                    AdoptConflictPolicy::Reject,
+                                                                );
+                                                                let _ = props.tx.send(
+                                                                    Command::AdoptExternalSkill(
+                                                                        req,
+                                                                    ),
+                                                                );
+                                                            }
                                                         }
-                                                        if ui
-                                                            .button("仅复制")
-                                                            .outline()
-                                                            .clicked()
-                                                        {
-                                                            let req = build_adopt_request(
-                                                                skill,
-                                                                AdoptMode::CopyOnly,
-                                                                AdoptConflictPolicy::Reject,
-                                                            );
-                                                            let _ = props.tx.send(
-                                                                Command::AdoptExternalSkill(req),
-                                                            );
+                                                        if ui.button("删除").danger().clicked() {
+                                                            self.pending_delete_external_skill =
+                                                                Some(confirm_key.clone());
                                                         }
                                                     }
                                                 }
@@ -398,13 +451,28 @@ impl MatrixWorkbenchState {
                                                                 ),
                                                             );
                                                         }
-                                                    } else {
-                                                        label(
-                                                            ui,
-                                                            type_scale::CAPTION,
-                                                            p.text_tertiary,
-                                                            "不可直接纳管",
-                                                        );
+                                                    } else if confirming_delete {
+                                                        if ui.button("取消").ghost().clicked() {
+                                                            self.pending_delete_external_skill =
+                                                                None;
+                                                        }
+                                                        if ui.button("确认删除").danger().clicked()
+                                                        {
+                                                            self.pending_delete_external_skill =
+                                                                None;
+                                                            let _ = props.tx.send(
+                                                                Command::DeleteExternalSkill {
+                                                                    name: skill.name.clone(),
+                                                                    paths:
+                                                                        external_skill_delete_paths(
+                                                                            skill,
+                                                                        ),
+                                                                },
+                                                            );
+                                                        }
+                                                    } else if ui.button("删除").danger().clicked() {
+                                                        self.pending_delete_external_skill =
+                                                            Some(confirm_key.clone());
                                                     }
                                                 }
                                             }

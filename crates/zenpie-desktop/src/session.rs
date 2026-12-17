@@ -554,6 +554,10 @@ pub(crate) enum Command {
     AdoptExternalSkill(AdoptExternalSkillRequest),
     RemoveBrokenExternalLink(PathBuf),
     RemoveInvalidLocalSkill(PathBuf),
+    DeleteExternalSkill {
+        name: String,
+        paths: Vec<PathBuf>,
+    },
     RefreshCliInstall,
     InstallCli,
     UninstallCli,
