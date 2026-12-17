@@ -1,11 +1,11 @@
 //! Dedicated `直连模型` workspace page inside `PageId::Routing`:
-//! - Top header + `本地实例` / `远程实例` tab switcher with right-aligned live search bar
-//! - Grouped non-aggregated model lists exposing every enabled provider model
+//! - Top header + left-aligned live search bar + right-aligned `勾选建组` / `创建路线` & `取消` controls
+//! - Unified grouped non-aggregated model list exposing every enabled provider model
 //!   (`{provider_id}/{model_id}`) and remote server model/route (`{peer_id}/{remote_model_id}`)
-//!   with instant enable/disable switches and copy buttons
+//!   with instant enable/disable switches (or batch checkboxes in `勾选建组` mode) and copy buttons
 //! - Read-only direct-model detail view aligned with custom route detail (`route_detail.rs`),
 //!   featuring the header enable/disable switch, 5 borderless read-only property rows,
-//!   read-only `节点顺序` container, and `复制为自定义线路`.
+//!   read-only `节点顺序` container, and `复制线路`.
 
 use std::time::Instant;
 
@@ -22,22 +22,16 @@ use super::route_reasoning::{
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, empty_state_card, hairline_h, info_pill, label, mono_text, pointer_on_hover,
-    segmented_control, state_layer_hover, subtle_pill, weight,
+    state_layer_hover, subtle_pill, weight,
 };
 use crate::ui::key_sheet::format_context_tokens;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum DirectModelTab {
-    #[default]
-    Providers,
-    Servers,
-}
 
 #[derive(Default)]
 pub(super) struct DirectModelsOutcome {
     pub(super) toggle_enabled: Option<(String, bool)>,
     pub(super) set_default: Option<Option<String>>,
     pub(super) copy_to_custom: Option<DirectModelEntry>,
+    pub(super) create_route_from_selected: Option<Vec<DirectModelEntry>>,
     pub(super) copied_id: Option<String>,
 }
 
@@ -67,28 +61,19 @@ impl RouteEditorState {
     ) -> DirectModelsOutcome {
         let mut outcome = DirectModelsOutcome::default();
         let hover_bg = state_layer_hover(p, false);
-        let provider_count = snap
-            .direct_models
-            .iter()
-            .filter(|m| m.source == DirectModelSource::Provider)
-            .count();
-        let server_count = snap
-            .direct_models
-            .iter()
-            .filter(|m| m.source == DirectModelSource::Server)
-            .count();
-        let wanted_source = match self.direct_tab {
-            DirectModelTab::Providers => DirectModelSource::Provider,
-            DirectModelTab::Servers => DirectModelSource::Server,
-        };
+        self.direct_selected_ids
+            .retain(|id| snap.direct_models.iter().any(|m| m.id == *id));
+        if read_only || snap.direct_models.is_empty() {
+            self.direct_select_mode = false;
+            self.direct_selected_ids.clear();
+        }
+        let selected_count = self.direct_selected_ids.len();
+
         let q = self.direct_search_query.trim().to_ascii_lowercase();
         let filtered: Vec<&DirectModelEntry> = snap
             .direct_models
             .iter()
             .filter(|m| {
-                if m.source != wanted_source {
-                    return false;
-                }
                 if q.is_empty() {
                     return true;
                 }
@@ -115,16 +100,10 @@ impl RouteEditorState {
             );
         });
 
-        // 2. Source Tab Switcher (`本地实例` / `远程实例`) + right-aligned search bar
-        let tab_labels = [
-            format!("本地实例（{provider_count}）"),
-            format!("远程实例（{server_count}）"),
-        ];
-        let tab_refs = [tab_labels[0].as_str(), tab_labels[1].as_str()];
-        let active_tab_idx = match self.direct_tab {
-            DirectModelTab::Providers => 0,
-            DirectModelTab::Servers => 1,
-        };
+        // 2. Left-aligned search bar + right-aligned `勾选建组` / (`取消` + `创建路线`) actions
+        let mut enter_select_mode = false;
+        let mut cancel_select_mode = false;
+        let mut create_route_clicked = false;
         ui.row()
             .w_fill()
             .items_center()
@@ -132,24 +111,61 @@ impl RouteEditorState {
             .flex_wrap()
             .gap(10.0)
             .children(|ui| {
-                if let Some(next_idx) = segmented_control(ui, p, &tab_refs, active_tab_idx) {
-                    self.direct_tab = if next_idx == 1 {
-                        DirectModelTab::Servers
-                    } else {
-                        DirectModelTab::Providers
-                    };
-                }
-                ui.row().w(240.0).children(|ui| {
+                ui.row().w(260.0).children(|ui| {
                     ui.text_input(&mut self.direct_search_query)
-                        .placeholder(match self.direct_tab {
-                            DirectModelTab::Providers => "搜索本地实例或模型 ID…",
-                            DirectModelTab::Servers => "搜索远程实例或模型 ID…",
-                        })
+                        .placeholder("搜索供应商、服务器或模型 ID…")
                         .icon(IconName::Search)
                         .clearable()
                         .w_fill();
                 });
+
+                if !read_only {
+                    ui.row().items_center().gap(6.0).children(|ui| {
+                        if self.direct_select_mode {
+                            if selected_count > 0 {
+                                subtle_pill(ui, p, format!("已选 {selected_count}"));
+                            }
+                            if ui.button("取消").ghost().clicked() {
+                                cancel_select_mode = true;
+                            }
+                            if ui
+                                .button("创建路线")
+                                .primary()
+                                .disabled(selected_count == 0)
+                                .clicked()
+                            {
+                                create_route_clicked = true;
+                            }
+                        } else if ui
+                            .button("勾选建组")
+                            .outline()
+                            .disabled(snap.direct_models.is_empty())
+                            .clicked()
+                        {
+                            enter_select_mode = true;
+                        }
+                    });
+                }
             });
+
+        if enter_select_mode {
+            self.direct_select_mode = true;
+            self.direct_selected_ids.clear();
+        } else if cancel_select_mode {
+            self.direct_select_mode = false;
+            self.direct_selected_ids.clear();
+        } else if create_route_clicked {
+            let selected_entries: Vec<DirectModelEntry> = self
+                .direct_selected_ids
+                .iter()
+                .filter_map(|id| snap.direct_models.iter().find(|m| m.id == *id).cloned())
+                .collect();
+            if !selected_entries.is_empty() {
+                outcome.create_route_from_selected = Some(selected_entries);
+                self.direct_select_mode = false;
+                self.direct_selected_ids.clear();
+            }
+        }
 
         hairline_h(ui, p);
 
@@ -157,33 +173,29 @@ impl RouteEditorState {
             let (empty_title, empty_desc) = if !q.is_empty() {
                 (
                     "无匹配直连模型",
-                    "请尝试调整搜索关键词，或切换到另一个分类查看。",
+                    "请尝试调整搜索关键词，或清空搜索框查看全部直连模型。",
                 )
             } else {
-                match self.direct_tab {
-                    DirectModelTab::Providers => (
-                        "暂无已启用的供应商直连模型",
-                        "在「模型供应商」中配置密钥并启用模型后，将直接以「供应商/模型」形式展示在此处。",
-                    ),
-                    DirectModelTab::Servers => (
-                        "暂无远程服务器直连模型",
-                        "在「模型供应商」中接入并启用远程服务器后，其暴露的模型与线路将以「服务器/模型」形式展示在此处。",
-                    ),
-                }
+                (
+                    "暂无直连模型",
+                    "在「模型供应商」中配置密钥并启用模型，或接入远程服务器后，将直接以「供应商/模型」或「服务器/模型」形式展示在此处。",
+                )
             };
             empty_state_card(ui, p, IconName::Layers, empty_title, empty_desc, |_| {});
             return outcome;
         }
 
         // 3. Group rows by provider / remote server while preserving source order
-        let mut groups: Vec<(&str, &str, Vec<&DirectModelEntry>)> = Vec::new();
+        let mut groups: Vec<(DirectModelSource, &str, &str, Vec<&DirectModelEntry>)> = Vec::new();
         for item in filtered {
             if let Some(last) = groups.last_mut()
-                && last.0 == item.group_id
+                && last.0 == item.source
+                && last.1 == item.group_id
             {
-                last.2.push(item);
+                last.3.push(item);
             } else {
                 groups.push((
+                    item.source,
                     item.group_id.as_str(),
                     item.group_label.as_str(),
                     vec![item],
@@ -192,9 +204,15 @@ impl RouteEditorState {
         }
 
         let mut open_detail_id: Option<String> = None;
+        let mut toggled_select_id: Option<String> = None;
+        let select_mode = !read_only && self.direct_select_mode;
 
-        for (group_id, group_label, items) in groups {
-            ui.key(group_id, |ui| {
+        for (source, group_id, group_label, items) in groups {
+            let group_key = match source {
+                DirectModelSource::Provider => format!("provider::{group_id}"),
+                DirectModelSource::Server => format!("server::{group_id}"),
+            };
+            ui.key(&group_key, |ui| {
                 ui.column().w_fill().gap(8.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -230,6 +248,8 @@ impl RouteEditorState {
                                     self.copied_route.as_ref().is_some_and(|(n, until)| {
                                         n == &item.id && Instant::now() < *until
                                     });
+                                let is_checked =
+                                    self.direct_selected_ids.iter().any(|id| id == &item.id);
                                 ui.key(&item.id, |ui| {
                                     let mut row_action_taken = false;
                                     let (_, resp) = ui
@@ -250,21 +270,33 @@ impl RouteEditorState {
                                                 .gap(8.0)
                                                 .children(|ui| {
                                                     if !read_only {
-                                                        let mut next_enabled = enabled;
-                                                        if ui
-                                                            .switch(&mut next_enabled, "")
-                                                            .changed()
-                                                        {
-                                                            row_action_taken = true;
-                                                            outcome.toggle_enabled = Some((
-                                                                item.id.clone(),
-                                                                next_enabled,
-                                                            ));
+                                                        if select_mode {
+                                                            let mut next_checked = is_checked;
+                                                            if ui
+                                                                .checkbox(&mut next_checked, "")
+                                                                .changed()
+                                                            {
+                                                                row_action_taken = true;
+                                                                toggled_select_id =
+                                                                    Some(item.id.clone());
+                                                            }
+                                                        } else {
+                                                            let mut next_enabled = enabled;
+                                                            if ui
+                                                                .switch(&mut next_enabled, "")
+                                                                .changed()
+                                                            {
+                                                                row_action_taken = true;
+                                                                outcome.toggle_enabled = Some((
+                                                                    item.id.clone(),
+                                                                    next_enabled,
+                                                                ));
+                                                            }
                                                         }
                                                     }
                                                     mono_text(
                                                         ui,
-                                                        if enabled {
+                                                        if enabled || select_mode {
                                                             p.text_primary
                                                         } else {
                                                             p.text_tertiary
@@ -317,15 +349,21 @@ impl RouteEditorState {
                                                             ),
                                                         );
                                                     }
-                                                    ui.icon(IconName::ChevronRight)
-                                                        .size(13.0)
-                                                        .text_color(c(p.text_tertiary));
+                                                    if !select_mode {
+                                                        ui.icon(IconName::ChevronRight)
+                                                            .size(13.0)
+                                                            .text_color(c(p.text_tertiary));
+                                                    }
                                                 },
                                             );
                                         });
                                     pointer_on_hover(ui, &resp);
                                     if !row_action_taken && resp.clicked() {
-                                        open_detail_id = Some(item.id.clone());
+                                        if select_mode {
+                                            toggled_select_id = Some(item.id.clone());
+                                        } else {
+                                            open_detail_id = Some(item.id.clone());
+                                        }
                                     }
                                 });
                             }
@@ -334,6 +372,13 @@ impl RouteEditorState {
             });
         }
 
+        if let Some(id) = toggled_select_id {
+            if self.direct_selected_ids.iter().any(|x| x == &id) {
+                self.direct_selected_ids.retain(|x| x != &id);
+            } else {
+                self.direct_selected_ids.push(id);
+            }
+        }
         if let Some(id) = open_detail_id {
             self.selected_direct_model = Some(id);
         }

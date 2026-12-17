@@ -429,7 +429,8 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         other => panic!("unexpected command: {other:?}"),
     }
 
-    // 1. Direct models page exposes non-aggregated prefixed provider & remote-server models in tabs.
+    // 1. Direct models page exposes all non-aggregated prefixed provider & remote-server models
+    //    in a single unified list (no 本地实例 / 远程实例 tab split), with left search + right `勾选建组`.
     assert!(
         snap.direct_models.iter().any(|d| d.id == "openai/gpt-5"
             && d.source == super::route_catalog::DirectModelSource::Provider),
@@ -453,58 +454,276 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
 
     shell.models_ui.route_editor.selected_item = Some("direct".into());
     shell.models_ui.route_editor.selected_direct_model = None;
-    shell.models_ui.route_editor.direct_tab = super::route_direct::DirectModelTab::Providers;
-    let direct_provider_labels = collect_labels(&mut shell);
+    let direct_labels = collect_labels(&mut shell);
     assert!(
-        direct_provider_labels.iter().any(|l| l == "直连模型"),
-        "expected 直连模型 rail & page title, got {direct_provider_labels:?}"
+        direct_labels.iter().any(|l| l == "直连模型"),
+        "expected 直连模型 rail & page title, got {direct_labels:?}"
     );
     assert!(
-        !direct_provider_labels
+        !direct_labels.iter().any(|l| l.contains("自动同步模型")),
+        "legacy 自动同步模型 label must be removed, got {direct_labels:?}"
+    );
+    assert!(
+        !direct_labels
             .iter()
-            .any(|l| l.contains("自动同步模型")),
-        "legacy 自动同步模型 label must be removed, got {direct_provider_labels:?}"
+            .any(|l| l.contains("本地实例") || l.contains("远程实例")),
+        "本地实例 / 远程实例 tabs must be removed, got {direct_labels:?}"
     );
     assert!(
-        direct_provider_labels.iter().any(|l| l == "本地实例（2）"),
-        "expected 本地实例 tab count, got {direct_provider_labels:?}"
+        direct_labels.iter().any(|l| l == "openai/gpt-5"),
+        "expected prefixed provider direct model in unified list, got {direct_labels:?}"
     );
     assert!(
-        direct_provider_labels.iter().any(|l| l == "远程实例（1）"),
-        "expected 远程实例 tab count, got {direct_provider_labels:?}"
+        direct_labels.iter().any(|l| l == "openai-cn/gpt-5"),
+        "expected second regional provider direct model in unified list, got {direct_labels:?}"
     );
     assert!(
-        direct_provider_labels.iter().any(|l| l == "openai/gpt-5"),
-        "expected prefixed provider direct model on 本地实例 tab, got {direct_provider_labels:?}"
+        direct_labels.iter().any(|l| l == "cloud-hk/o3-remote"),
+        "expected prefixed server direct model in unified list, got {direct_labels:?}"
     );
     assert!(
-        direct_provider_labels
-            .iter()
-            .any(|l| l == "openai-cn/gpt-5"),
-        "expected second regional provider direct model on 本地实例 tab, got {direct_provider_labels:?}"
+        direct_labels.iter().any(|l| l == "勾选建组"),
+        "expected 勾选建组 button in direct models toolbar, got {direct_labels:?}"
     );
     assert!(
-        !direct_provider_labels
-            .iter()
-            .any(|l| l == "复制为自定义线路"),
-        "direct model list rows must not show 复制为自定义线路 button, got {direct_provider_labels:?}"
+        !direct_labels.iter().any(|l| l == "复制为自定义线路"),
+        "direct model list rows must not show 复制为自定义线路 button, got {direct_labels:?}"
     );
     assert!(
-        !direct_provider_labels
-            .iter()
-            .any(|l| l.contains("不进行同名聚合")),
-        "direct model subtitle must omit 不进行同名聚合, got {direct_provider_labels:?}"
+        !direct_labels.iter().any(|l| l.contains("不进行同名聚合")),
+        "direct model subtitle must omit 不进行同名聚合, got {direct_labels:?}"
     );
 
-    // Switch to 服务器 tab -> shows prefixed remote server model/route.
-    shell.models_ui.route_editor.direct_tab = super::route_direct::DirectModelTab::Servers;
-    let direct_server_labels = collect_labels(&mut shell);
-    assert!(
-        direct_server_labels
+    // 1b. Interactive `勾选建组` flow:
+    //     - Toolbar search is on the left, `勾选建组` is on the right
+    //     - Entering select mode hides switches, shows checkboxes, replaces `勾选建组` with `取消` and disabled `创建路线`
+    //     - Checking multiple models enables `创建路线` and opens new-route composer prefilled from first model
+    {
+        let click_point =
+            |ctx: &mut Context, off: &mut Offscreen, app: &mut ShellView, x: f32, y: f32| {
+                ctx.input.pointer = Some((x, y));
+                ctx.input.pressed = true;
+                ctx.input.down = true;
+                ctx.frame(off, app);
+                ctx.input.pressed = false;
+                ctx.input.released = true;
+                ctx.input.down = false;
+                ctx.frame(off, app);
+                ctx.input.released = false;
+                ctx.frame(off, app);
+            };
+        let find_node_bounds = |ctx: &Context, exact: &str| -> Option<(f32, f32, f32, f32)> {
+            ctx.accessibility().nodes.iter().find_map(|(_, n)| {
+                if n.label() == Some(exact) || n.value() == Some(exact) {
+                    n.bounds()
+                        .map(|b| (b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32))
+                } else {
+                    None
+                }
+            })
+        };
+
+        // Mark `cloud-hk/o3-remote` disabled in router_config to verify composer still enables every selected node.
+        if let Some(live) = shell.live.as_mut() {
+            live.router_config
+                .disabled_direct_models
+                .insert("cloud-hk/o3-remote".into());
+        }
+
+        let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("cpui offscreen");
+        let mut ctx = Context::new(Theme::light());
+        ctx.frame(&mut off, &mut shell);
+
+        // Search input is to the left of `勾选建组` button.
+        let search_bounds = ctx
+            .accessibility()
+            .nodes
             .iter()
-            .any(|l| l == "cloud-hk/o3-remote"),
-        "expected prefixed server direct model on 服务器 tab, got {direct_server_labels:?}"
-    );
+            .find_map(|(_, n)| {
+                if n.role() == cpui::accesskit::Role::TextInput {
+                    n.bounds().map(|b| (b.x0 as f32, b.x1 as f32))
+                } else {
+                    None
+                }
+            })
+            .expect("expected direct search input");
+        let group_btn_bounds =
+            find_node_bounds(&ctx, "勾选建组").expect("expected 勾选建组 button");
+        assert!(
+            search_bounds.1 < group_btn_bounds.0,
+            "search input ({search_bounds:?}) must sit to the left of 勾选建组 ({group_btn_bounds:?})"
+        );
+        let switch_count_before = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == cpui::accesskit::Role::Switch)
+            .count();
+        let checkbox_count_before = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == cpui::accesskit::Role::CheckBox)
+            .count();
+        assert_eq!(switch_count_before, 3, "expected 3 model switches");
+        assert_eq!(
+            checkbox_count_before, 0,
+            "expected 0 checkboxes before select mode"
+        );
+
+        // Click `勾选建组`.
+        click_point(
+            &mut ctx,
+            &mut off,
+            &mut shell,
+            (group_btn_bounds.0 + group_btn_bounds.2) * 0.5,
+            (group_btn_bounds.1 + group_btn_bounds.3) * 0.5,
+        );
+        assert!(shell.models_ui.route_editor.direct_select_mode);
+
+        let switch_count_select = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == cpui::accesskit::Role::Switch)
+            .count();
+        let checkbox_count_select = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == cpui::accesskit::Role::CheckBox)
+            .count();
+        assert_eq!(
+            switch_count_select, 0,
+            "all model switches must be hidden in select mode"
+        );
+        assert_eq!(
+            checkbox_count_select, 3,
+            "every model row must show a checkbox in select mode"
+        );
+        let create_btn_disabled = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("创建路线"))
+            .map(|(_, n)| n.is_disabled())
+            .expect("expected 创建路线 button");
+        assert!(
+            create_btn_disabled,
+            "创建路线 must be disabled when 0 models are checked"
+        );
+        assert!(
+            find_node_bounds(&ctx, "取消").is_some(),
+            "expected 取消 button in select mode"
+        );
+        assert!(
+            find_node_bounds(&ctx, "已停用").is_none(),
+            "select mode must not show 已停用 tag on disabled direct models"
+        );
+
+        // Clicking `取消` exits select mode and restores switches.
+        let cancel_bounds = find_node_bounds(&ctx, "取消").expect("取消 button");
+        click_point(
+            &mut ctx,
+            &mut off,
+            &mut shell,
+            (cancel_bounds.0 + cancel_bounds.2) * 0.5,
+            (cancel_bounds.1 + cancel_bounds.3) * 0.5,
+        );
+        assert!(!shell.models_ui.route_editor.direct_select_mode);
+        assert!(find_node_bounds(&ctx, "勾选建组").is_some());
+
+        // Re-enter select mode, check `openai/gpt-5` and `cloud-hk/o3-remote`, then click `创建路线`.
+        let group_btn_bounds =
+            find_node_bounds(&ctx, "勾选建组").expect("expected 勾选建组 button");
+        click_point(
+            &mut ctx,
+            &mut off,
+            &mut shell,
+            (group_btn_bounds.0 + group_btn_bounds.2) * 0.5,
+            (group_btn_bounds.1 + group_btn_bounds.3) * 0.5,
+        );
+        let first_row = find_node_bounds(&ctx, "openai/gpt-5").expect("openai/gpt-5 row");
+        click_point(
+            &mut ctx,
+            &mut off,
+            &mut shell,
+            (first_row.0 + first_row.2) * 0.5,
+            (first_row.1 + first_row.3) * 0.5,
+        );
+        let second_row =
+            find_node_bounds(&ctx, "cloud-hk/o3-remote").expect("cloud-hk/o3-remote row");
+        click_point(
+            &mut ctx,
+            &mut off,
+            &mut shell,
+            (second_row.0 + second_row.2) * 0.5,
+            (second_row.1 + second_row.3) * 0.5,
+        );
+        assert_eq!(
+            shell.models_ui.route_editor.direct_selected_ids,
+            vec!["openai/gpt-5", "cloud-hk/o3-remote"]
+        );
+        let create_btn_disabled = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("创建路线"))
+            .map(|(_, n)| n.is_disabled())
+            .expect("expected 创建路线 button");
+        assert!(
+            !create_btn_disabled,
+            "创建路线 must become enabled once >0 models are checked"
+        );
+
+        let create_bounds = find_node_bounds(&ctx, "创建路线").expect("创建路线 button");
+        click_point(
+            &mut ctx,
+            &mut off,
+            &mut shell,
+            (create_bounds.0 + create_bounds.2) * 0.5,
+            (create_bounds.1 + create_bounds.3) * 0.5,
+        );
+
+        // Verify composer opened with first model's ID & display name, auto reasoning & context,
+        // `failover` (顺序) strategy, and both checked candidates enabled.
+        let ed = &shell.models_ui.route_editor;
+        assert!(
+            ed.composer_open,
+            "clicking 创建路线 must open new-route composer"
+        );
+        assert!(
+            !ed.direct_select_mode,
+            "select mode must reset after creating route"
+        );
+        assert!(ed.direct_selected_ids.is_empty());
+        assert_eq!(ed.composer_name_input, "gpt-5");
+        assert_eq!(ed.composer_display_name_input, "GPT-5");
+        assert!(!ed.composer_custom_efforts_enabled);
+        assert!(ed.composer_reasoning_efforts.is_empty());
+        assert_eq!(ed.composer_max_context_tokens, None);
+        assert!(ed.composer_context_input.is_empty());
+        assert_eq!(ed.composer_strategy, "failover");
+        assert_eq!(ed.composer_candidates.len(), 2);
+        assert_eq!(
+            ed.composer_candidates[0].provider.as_deref(),
+            Some("openai")
+        );
+        assert_eq!(ed.composer_candidates[0].model, "gpt-5");
+        assert!(ed.composer_candidates[0].enabled);
+        assert_eq!(
+            ed.composer_candidates[1].peer_id.as_deref(),
+            Some("cloud-hk")
+        );
+        assert_eq!(ed.composer_candidates[1].model, "o3-remote");
+        assert!(ed.composer_candidates[1].enabled);
+
+        // Clean up composer & router_config state for subsequent detail-view assertions.
+        shell.models_ui.route_editor.reset_composer_state();
+        if let Some(live) = shell.live.as_mut() {
+            live.router_config.disabled_direct_models.clear();
+        }
+    }
 
     // 2. Read-only direct model detail aligns with custom route detail (same 5 property rows + 节点顺序).
     shell.models_ui.route_editor.selected_direct_model = Some("openai/gpt-5".into());
