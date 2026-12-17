@@ -1020,6 +1020,6 @@ pub fn build_agent_model_details(
 }
 
 pub use super::efforts::{
-    highest_supported_effort, reconcile_effort_for_model, resolve_effective_agent_effort,
-    resolve_sync_reasoning_effort,
+    DEFAULT_REASONING_EFFORT, default_supported_effort, highest_supported_effort,
+    reconcile_effort_for_model, resolve_effective_agent_effort, resolve_sync_reasoning_effort,
 };

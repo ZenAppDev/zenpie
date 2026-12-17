@@ -337,15 +337,9 @@ impl ShellView {
                     }
                 }
             }
-            AgentUiAction::CopyLaunchCommand {
-                plugin_id,
-                effective_model,
-            } => {
+            AgentUiAction::CopyLaunchCommand { plugin_id } => {
                 if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::CopyAgentLaunchCmd {
-                        plugin_id,
-                        effective_model,
-                    });
+                    let _ = live.tx.send(Command::CopyAgentLaunchCmd { plugin_id });
                 }
             }
             AgentUiAction::ClosePreview => {

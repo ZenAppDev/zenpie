@@ -501,7 +501,6 @@ pub enum Command {
     /// 组装指定 Agent 的就绪启动命令（含实时网关地址、专属密钥、参数与生效模型）并回传给 UI 写入剪贴板。
     CopyAgentLaunchCmd {
         plugin_id: String,
-        effective_model: Option<String>,
     },
     RedetectAgents,
     SetAutostart(bool),

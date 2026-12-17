@@ -701,10 +701,7 @@ pub async fn dispatch_ops_command(
                 }
             }
         }
-        Command::CopyAgentLaunchCmd {
-            plugin_id,
-            effective_model,
-        } => {
+        Command::CopyAgentLaunchCmd { plugin_id } => {
             if reject_if_remote_for_local_files(rt, tx) {
                 return CommandFlow::Continue;
             }
@@ -713,39 +710,32 @@ pub async fn dispatch_ops_command(
                 let _ = tx.send(Update::Error("该工具未声明终端启动命令配置".into()));
                 return CommandFlow::Continue;
             };
+            if let Err(e) = spec.validate() {
+                let _ = tx.send(Update::Error(format!("启动配置无效：{e}")));
+                return CommandFlow::Continue;
+            }
             let agent_id = crate::agent_labels::canonical_agent_key(&plugin_id);
             let display_name =
                 crate::agent_labels::resolve_agent_label_with_fallback(&plugin_id, &plugin_id);
             let wrapper = rt.host.inspect_shell_wrapper_status(&plugin_id, &agent_id);
-            let binary = crate::agent_labels::binary_for(&plugin_id)
-                .or_else(|| wrapper.probe_binaries.first().cloned())
-                .unwrap_or_else(|| agent_id.clone());
-            let key_id = crate::agent_sync::effective_agent_key_id(&plugin_id, &agent_id);
-            let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
-            let api_key = match store.get(&key_id) {
-                Ok(Some((_, secret))) if !secret.trim().is_empty() => secret,
-                _ => {
-                    match crate::agent_sync::ensure_agent_api_key(&rt.local_admin, &store, &key_id)
-                        .await
-                    {
-                        Ok(secret) => secret,
-                        Err(e) => {
-                            let _ = tx.send(Update::Error(format!("获取专属密钥失败：{e}")));
-                            return CommandFlow::Continue;
-                        }
-                    }
-                }
-            };
-            let user_home = zenpie_x::dirs::home_dir();
+            if !wrapper.launcher_active {
+                let _ = tx.send(Update::Error(
+                    "终端自动启动尚未同步生效，请先点击「预览变更」并确认写入后再复制启动命令"
+                        .into(),
+                ));
+                return CommandFlow::Continue;
+            }
+            let cli_info = crate::cli_install::inspect(&rt.dirs);
+            let zenpie_in_path = cli_info.status == crate::cli_install::CliInstallStatus::Installed
+                && cli_info.dir_in_path;
+            let zenpie_exe = cli_info
+                .executable_path
+                .or_else(|| std::env::current_exe().ok());
             match crate::agent_sync::build_manual_launch_command(
                 crate::agent_sync::ManualLaunchCommandInput {
-                    spec: &spec,
-                    binary: &binary,
-                    gateway_url: &rt.local_inference_url,
-                    api_key: &api_key,
-                    fallback_model: effective_model.as_deref(),
-                    user_home: user_home.as_deref(),
-                    data_dir: &rt.data_dir,
+                    agent_id: &agent_id,
+                    zenpie_exe: zenpie_exe.as_deref(),
+                    zenpie_in_path,
                     is_windows: cfg!(windows),
                 },
             ) {

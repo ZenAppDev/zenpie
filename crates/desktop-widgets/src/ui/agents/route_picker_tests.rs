@@ -418,17 +418,19 @@ pub fn switching_models_reconciles_thinking_effort_adaptively_and_clears_non_rea
     );
     assert!(pol1.sync_models);
     assert_eq!(pol1.default_model.as_deref(), Some("claude-sonnet-4-6"));
-    assert_eq!(pol1.reasoning_effort.as_deref(), Some("max"));
+    assert_eq!(pol1.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(
         mp1.per_agent_reasoning_effort
             .get("opencode")
             .map(String::as_str),
-        Some("max")
+        Some("high")
     );
 
+    let mut pol1_max = pol1.clone();
+    pol1_max.reasoning_effort = Some("max".into());
     let (pol2, mp2) = apply_agent_model_choice(
         "agent-opencode",
-        &pol1,
+        &pol1_max,
         &mp1,
         None,
         &entries,
@@ -486,12 +488,12 @@ pub fn switching_models_reconciles_thinking_effort_adaptively_and_clears_non_rea
     );
     assert!(pol5.sync_models);
     assert_eq!(pol5.default_model, None);
-    assert_eq!(pol5.reasoning_effort.as_deref(), Some("xhigh"));
+    assert_eq!(pol5.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(
         mp5.per_agent_reasoning_effort
             .get("opencode")
             .map(String::as_str),
-        Some("xhigh")
+        Some("high")
     );
 
     let (pol_keep, mp_keep) = apply_agent_model_choice(
@@ -518,13 +520,13 @@ pub fn switching_models_reconciles_thinking_effort_adaptively_and_clears_non_rea
         pol_resumed.default_model.as_deref(),
         Some("claude-sonnet-4-6")
     );
-    assert_eq!(pol_resumed.reasoning_effort.as_deref(), Some("max"));
+    assert_eq!(pol_resumed.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(
         mp_resumed
             .per_agent_reasoning_effort
             .get("opencode")
             .map(String::as_str),
-        Some("max")
+        Some("high")
     );
 
     let (pol_follow, _) = apply_agent_model_choice(

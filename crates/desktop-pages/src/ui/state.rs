@@ -813,7 +813,7 @@ impl ShellView {
             } => {
                 self.pending_clipboard = Some((
                     command,
-                    format!("已复制 {display_name} 启动命令（含当前密钥，请勿外泄）"),
+                    format!("已复制 {display_name} 启动命令（无明文密钥，可直接在任意终端运行）"),
                 ));
             }
             Update::ExternalSkills(skills) => {

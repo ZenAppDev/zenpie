@@ -2,6 +2,8 @@ use zenpie_api::ModelPolicyDto;
 
 use super::{AgentModelDetail, AgentSyncPolicy};
 
+pub const DEFAULT_REASONING_EFFORT: &str = "high";
+
 pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
     const RANKED: [&str; 6] = ["max", "xhigh", "high", "medium", "low", "minimal"];
     for target in RANKED {
@@ -18,6 +20,14 @@ pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
             && !e.eq_ignore_ascii_case("none")
             && !e.eq_ignore_ascii_case("default")
     })
+}
+
+pub fn default_supported_effort(efforts: &[String]) -> Option<String> {
+    if efforts.is_empty() {
+        return None;
+    }
+    clamp_effort_nearest(DEFAULT_REASONING_EFFORT, efforts)
+        .or_else(|| highest_supported_effort(efforts).map(ToString::to_string))
 }
 
 fn clamp_effort_nearest(desired: &str, efforts: &[String]) -> Option<String> {
@@ -45,7 +55,7 @@ pub fn resolve_effective_agent_effort(
             return Some(clamped);
         }
     }
-    highest_supported_effort(efforts).map(ToString::to_string)
+    default_supported_effort(efforts)
 }
 
 pub fn resolve_sync_reasoning_effort(
