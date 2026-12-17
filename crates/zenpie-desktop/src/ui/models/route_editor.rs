@@ -5,7 +5,7 @@
 //!   instant-response candidate chain (context window pills instead of protocols), plus new-route
 //!   composer (`route_composer.rs`) and standalone alias table (`route_aliases.rs`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
@@ -42,6 +42,13 @@ pub(super) struct RouteEditorSnapshot {
     pub(super) catalog: RouteCatalog,
     pub(super) direct_models: Vec<DirectModelEntry>,
     pub(super) router_schema: RouterUiSchema,
+    pub(super) plugin_icons: BTreeMap<String, String>,
+}
+
+impl RouteEditorSnapshot {
+    pub(super) fn plugin_icon_svg(&self, plugin_id: &str) -> Option<&str> {
+        self.plugin_icons.get(plugin_id).map(String::as_str)
+    }
 }
 
 /// Target of an in-flight `router-core` `ui-decl#invoke-action` validation call.
@@ -158,6 +165,24 @@ impl RouteEditorState {
             .and_then(|pid| live.plugin_describe(pid));
         let direct_models = build_direct_models(&catalog);
         let router_schema = RouterUiSchema::from_describe(active_plugin_id, describe);
+        let mut plugin_icons = BTreeMap::new();
+        for cap in caps {
+            if !plugin_icons.contains_key(&cap.plugin_id)
+                && let Some(svg) = live.plugin_icon_svg(&cap.plugin_id)
+            {
+                plugin_icons.insert(cap.plugin_id.clone(), svg.to_string());
+            }
+        }
+        for route in &router_cfg.routes {
+            for cand in &route.candidates {
+                if let Some(pid) = cand.plugin.as_deref()
+                    && !plugin_icons.contains_key(pid)
+                    && let Some(svg) = live.plugin_icon_svg(pid)
+                {
+                    plugin_icons.insert(pid.to_string(), svg.to_string());
+                }
+            }
+        }
         RouteEditorSnapshot {
             router_cfg: router_cfg.clone(),
             legacy_base,
@@ -165,6 +190,7 @@ impl RouteEditorState {
             catalog,
             direct_models,
             router_schema,
+            plugin_icons,
         }
     }
 

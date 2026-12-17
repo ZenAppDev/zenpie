@@ -380,8 +380,14 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
         .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
         .collect();
     assert!(
-        texts.iter().any(|t| t == "gpt-5 ▾"),
+        texts.iter().any(|t| t == "gpt-5"),
         "remote peer candidate in single-mode detail must expose selectable model button, got {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "远程服务器：香港服务器 ▾" || t == "远程服务器：香港服务器"),
+        "collapsed candidate origin trigger must use icon instead of verbose text, got {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == "1M"),
@@ -401,6 +407,60 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
             .any(|t| t.contains("OpenAI Chat") || t.contains("Anthropic Messages")),
         "candidate list must not display model protocol pills, got {texts:?}"
     );
+
+    // Opening provider/server picker lists and matches the active remote server; long model ID
+    // trigger stays capped within `CANDIDATE_MODEL_TRIGGER_MAX_W`.
+    assert!(super::route_candidates::candidate_matches_peer(
+        &snap.router_cfg.routes[0].candidates[0],
+        "cloud-hk"
+    ));
+    assert!(!super::route_candidates::candidate_matches_peer(
+        &snap.router_cfg.routes[0].candidates[0],
+        "home-nas"
+    ));
+    assert!(!super::route_candidates::candidate_matches_provider(
+        &snap.router_cfg.routes[0].candidates[0],
+        "provider-std",
+        "openai"
+    ));
+
+    let long_model = "accounts/fireworks/models/deepseek-r1-0528-distill-qwen-32b-very-long-name";
+    if let Some(live) = shell.live.as_mut() {
+        live.router_config.routes[0].candidates[0].model = long_model.into();
+    }
+    shell.models_ui.route_editor.detail_open_model_picker = None;
+    shell.models_ui.route_editor.detail_open_provider_picker = Some(0);
+    ctx.frame(&mut off, &mut shell);
+    let picker_texts: Vec<String> = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
+        .collect();
+    assert!(
+        picker_texts.iter().any(|t| t == "远程服务器：香港服务器"),
+        "expanded provider/server picker must render the active peer option, got {picker_texts:?}"
+    );
+    let model_text_w = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .find_map(|(_, n)| {
+            if n.label().or_else(|| n.value()) == Some(long_model) {
+                n.bounds().map(|b| (b.x1 - b.x0) as f32)
+            } else {
+                None
+            }
+        })
+        .expect("expected long model dropdown trigger text bounds");
+    assert!(
+        model_text_w <= super::route_candidates::CANDIDATE_MODEL_TRIGGER_MAX_W,
+        "model dropdown trigger text width ({model_text_w}) must be capped within {}px",
+        super::route_candidates::CANDIDATE_MODEL_TRIGGER_MAX_W
+    );
+    if let Some(live) = shell.live.as_mut() {
+        live.router_config.routes[0].candidates[0].model = "gpt-5".into();
+    }
 
     // Committing an instant update strips pinned static protocols from peer candidates so
     // router-core keeps them in primary order and gateway resolves protocols dynamically.

@@ -15,10 +15,14 @@ use super::route_catalog::{
 use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, info_pill, label, mono_chip, mono_text, pointer_on_hover,
-    state_layer_hover, subtle_pill, weight,
+    bounded_scroll_box, c, c_alpha, hairline_h, info_pill, label, mono_chip, mono_text,
+    pointer_on_hover, state_layer_hover, subtle_pill, weight,
 };
 use crate::ui::key_sheet::format_context_tokens;
+use crate::ui::svg_icon::render_plugin_icon;
+
+/// Maximum width of the inline model ID dropdown trigger inside a candidate row.
+pub(super) const CANDIDATE_MODEL_TRIGGER_MAX_W: f32 = 240.0;
 
 pub(super) fn strategy_micro_hint(strategy: &str) -> &'static str {
     match strategy {
@@ -79,16 +83,133 @@ fn candidate_provider_models<'a>(
     }
 }
 
+fn candidate_plugin_icon_svg<'a>(
+    snap: &'a RouteEditorSnapshot,
+    cand: &RouterCandidateDto,
+) -> Option<&'a str> {
+    if let Some(pid) = cand.plugin.as_deref()
+        && let Some(svg) = snap.plugin_icon_svg(pid)
+    {
+        return Some(svg);
+    }
+    let provider = cand.provider.as_deref()?;
+    snap.catalog
+        .providers
+        .iter()
+        .find(|opt| opt.provider_id == provider)
+        .and_then(|opt| snap.plugin_icon_svg(&opt.plugin_id))
+}
+
+fn render_candidate_origin_icon(
+    ui: &mut Ui<'_>,
+    snap: &RouteEditorSnapshot,
+    cand: &RouterCandidateDto,
+    is_peer: bool,
+    icon_size: f32,
+    color: u32,
+) {
+    if is_peer {
+        ui.icon(IconName::Server)
+            .size(icon_size)
+            .text_color(c(color));
+    } else {
+        render_plugin_icon(
+            ui,
+            candidate_plugin_icon_svg(snap, cand),
+            IconName::Cpu,
+            icon_size,
+            color,
+        );
+    }
+}
+
+struct PickerVisualStyle {
+    bg: cpui::Color,
+    border: cpui::Color,
+    hover: cpui::Color,
+    fg: u32,
+    meta_fg: u32,
+}
+
+fn picker_chip_style(p: &Palette, selected: bool) -> PickerVisualStyle {
+    let accent_border = c_alpha(p.accent, if p.is_dark() { 0.45 } else { 0.35 });
+    PickerVisualStyle {
+        bg: c(if selected {
+            p.primary_container
+        } else {
+            p.surface_container_high
+        }),
+        border: if selected {
+            accent_border
+        } else {
+            c_alpha(p.hairline, 0.7)
+        },
+        hover: state_layer_hover(p, selected),
+        fg: if selected {
+            p.on_primary_container
+        } else {
+            p.text_primary
+        },
+        meta_fg: if selected {
+            p.on_primary_container
+        } else {
+            p.text_tertiary
+        },
+    }
+}
+
+pub(super) fn candidate_matches_provider(
+    cand: &RouterCandidateDto,
+    plugin_id: &str,
+    provider_id: &str,
+) -> bool {
+    let cand_is_peer = cand.target.as_deref() == Some("peer")
+        || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+    !cand_is_peer
+        && Some(provider_id) == cand.provider.as_deref()
+        && cand.plugin.as_deref().is_none_or(|pid| pid == plugin_id)
+}
+
+pub(super) fn candidate_matches_peer(cand: &RouterCandidateDto, peer_id: &str) -> bool {
+    let cand_is_peer = cand.target.as_deref() == Some("peer")
+        || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+    cand_is_peer && Some(peer_id) == cand.peer_id.as_deref()
+}
+
+fn picker_trigger_style(p: &Palette, open: bool) -> PickerVisualStyle {
+    let accent_border = c_alpha(p.accent, if p.is_dark() { 0.45 } else { 0.35 });
+    PickerVisualStyle {
+        bg: c(if open {
+            p.primary_container
+        } else {
+            p.surface_container_low
+        }),
+        border: if open { accent_border } else { c(p.hairline) },
+        hover: state_layer_hover(p, open),
+        fg: if open {
+            p.on_primary_container
+        } else {
+            p.text_primary
+        },
+        meta_fg: if open {
+            p.on_primary_container
+        } else {
+            p.text_tertiary
+        },
+    }
+}
+
 pub(super) fn render_inline_provider_picker(
     ui: &mut Ui<'_>,
     p: &Palette,
     snap: &RouteEditorSnapshot,
     cand: &RouterCandidateDto,
 ) -> Option<RouterCandidateDto> {
-    let hover_bg = state_layer_hover(p, false);
     let mut picked: Option<RouterCandidateDto> = None;
     ui.flow().w_fill().pt(2.0).gap(5.0).children(|ui| {
         for opt in &snap.catalog.providers {
+            let is_selected = candidate_matches_provider(cand, &opt.plugin_id, &opt.provider_id);
+            let st = picker_chip_style(p, is_selected);
             let (_, resp) = ui
                 .row()
                 .px(8.0)
@@ -96,17 +217,29 @@ pub(super) fn render_inline_provider_picker(
                 .gap(5.0)
                 .items_center()
                 .rounded(size::COMPACT_CONTROL_RADIUS)
-                .bg(c(p.surface_container_high))
-                .hover(|s| s.bg(hover_bg))
+                .bg(st.bg)
+                .border(1.0, st.border)
+                .hover(|s| s.bg(st.hover))
                 .children_with_response(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, &opt.name);
+                    render_plugin_icon(
+                        ui,
+                        snap.plugin_icon_svg(&opt.plugin_id),
+                        IconName::Cpu,
+                        14.0,
+                        st.fg,
+                    );
+                    label(ui, type_scale::SUB, st.fg, &opt.name)
+                        .font_weight(weight(if is_selected { 600 } else { 400 }));
                     if !opt.models.is_empty() {
                         label(
                             ui,
                             type_scale::CAPTION,
-                            p.text_tertiary,
+                            st.meta_fg,
                             format!("· {}", opt.models.len()),
                         );
+                    }
+                    if is_selected {
+                        ui.icon(IconName::Check).size(12.0).text_color(c(st.fg));
                     }
                 });
             pointer_on_hover(ui, &resp);
@@ -132,7 +265,9 @@ pub(super) fn render_inline_provider_picker(
             }
         }
         for peer in &snap.catalog.peers {
+            let is_selected = candidate_matches_peer(cand, &peer.id);
             let peer_lbl = format!("远程服务器：{}", peer.name);
+            let st = picker_chip_style(p, is_selected);
             let (_, resp) = ui
                 .row()
                 .px(8.0)
@@ -140,17 +275,23 @@ pub(super) fn render_inline_provider_picker(
                 .gap(5.0)
                 .items_center()
                 .rounded(size::COMPACT_CONTROL_RADIUS)
-                .bg(c(p.surface_container_high))
-                .hover(|s| s.bg(hover_bg))
+                .bg(st.bg)
+                .border(1.0, st.border)
+                .hover(|s| s.bg(st.hover))
                 .children_with_response(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, &peer_lbl);
+                    ui.icon(IconName::Server).size(14.0).text_color(c(st.fg));
+                    label(ui, type_scale::SUB, st.fg, &peer_lbl)
+                        .font_weight(weight(if is_selected { 600 } else { 400 }));
                     if peer.model_count > 0 {
                         label(
                             ui,
                             type_scale::CAPTION,
-                            p.text_tertiary,
+                            st.meta_fg,
                             format!("· {}", peer.model_count),
                         );
+                    }
+                    if is_selected {
+                        ui.icon(IconName::Check).size(12.0).text_color(c(st.fg));
                     }
                 });
             pointer_on_hover(ui, &resp);
@@ -178,9 +319,9 @@ fn render_inline_model_picker(
     ui: &mut Ui<'_>,
     p: &Palette,
     filter: &mut String,
+    current_model: &str,
     provider_models: &[RouteModelOption],
 ) -> Option<(String, Option<Vec<String>>)> {
-    let hover_bg = state_layer_hover(p, false);
     let mut picked: Option<(String, Option<Vec<String>>)> = None;
     ui.column().w_fill().pt(2.0).gap(6.0).children(|ui| {
         let filter_resp = ui
@@ -208,37 +349,44 @@ fn render_inline_model_picker(
                         .filter(|m| q.is_empty() || m.id.to_ascii_lowercase().contains(&q))
                         .take(60)
                     {
-                        let (_, resp) = ui
-                            .row()
-                            .px(8.0)
-                            .py(4.0)
-                            .gap(5.0)
-                            .items_center()
-                            .rounded(size::COMPACT_CONTROL_RADIUS)
-                            .bg(c(p.surface_container_high))
-                            .hover(|s| s.bg(hover_bg))
-                            .children_with_response(|ui| {
-                                mono_text(ui, p.text_primary, &m.id);
-                                if let Some(ctx) = m.context_window {
-                                    label(
-                                        ui,
-                                        type_scale::CAPTION,
-                                        p.text_tertiary,
-                                        format!("· {}", format_context_tokens(ctx)),
-                                    );
-                                }
-                                if !m.reasoning_efforts.is_empty() {
-                                    label(
-                                        ui,
-                                        type_scale::CAPTION,
-                                        p.text_tertiary,
-                                        format!(
-                                            "· {}",
-                                            format_efforts_compact(&m.reasoning_efforts)
-                                        ),
-                                    );
-                                }
-                            });
+                        let is_selected = m.id == current_model;
+                        let st = picker_chip_style(p, is_selected);
+                        let (_, resp) =
+                            ui.row()
+                                .px(8.0)
+                                .py(4.0)
+                                .gap(5.0)
+                                .items_center()
+                                .rounded(size::COMPACT_CONTROL_RADIUS)
+                                .bg(st.bg)
+                                .border(1.0, st.border)
+                                .hover(|s| s.bg(st.hover))
+                                .children_with_response(|ui| {
+                                    mono_text(ui, st.fg, &m.id)
+                                        .font_weight(weight(if is_selected { 600 } else { 400 }));
+                                    if let Some(ctx) = m.context_window {
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            st.meta_fg,
+                                            format!("· {}", format_context_tokens(ctx)),
+                                        );
+                                    }
+                                    if !m.reasoning_efforts.is_empty() {
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            st.meta_fg,
+                                            format!(
+                                                "· {}",
+                                                format_efforts_compact(&m.reasoning_efforts)
+                                            ),
+                                        );
+                                    }
+                                    if is_selected {
+                                        ui.icon(IconName::Check).size(12.0).text_color(c(st.fg));
+                                    }
+                                });
                         pointer_on_hover(ui, &resp);
                         if resp.clicked() {
                             picked = Some((m.id.clone(), Some(m.protocols.clone())));
@@ -356,20 +504,54 @@ pub(super) fn render_unified_candidate_list_with_pickers(
                                                 }
 
                                                 if read_only {
-                                                    label(
-                                                        ui,
-                                                        type_scale::BODY,
-                                                        p.text_primary,
-                                                        &provider_title,
-                                                    )
-                                                    .font_weight(weight(600));
+                                                    ui.row().items_center().gap(6.0).children(
+                                                        |ui| {
+                                                            render_candidate_origin_icon(
+                                                                ui,
+                                                                snap,
+                                                                cand,
+                                                                is_peer,
+                                                                15.0,
+                                                                p.text_primary,
+                                                            );
+                                                            label(
+                                                                ui,
+                                                                type_scale::BODY,
+                                                                p.text_primary,
+                                                                &provider_title,
+                                                            )
+                                                            .font_weight(weight(600));
+                                                        },
+                                                    );
                                                     mono_chip(ui, p, &cand.model);
                                                 } else {
-                                                    if ui
-                                                        .button(format!("{provider_title} ▾"))
-                                                        .outline()
-                                                        .clicked()
-                                                    {
+                                                    let prov_st = picker_trigger_style(p, prov_open);
+                                                    let (_, prov_resp) = ui
+                                                        .row()
+                                                        .h(28.0)
+                                                        .px(8.0)
+                                                        .gap(4.0)
+                                                        .items_center()
+                                                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                                                        .bg(prov_st.bg)
+                                                        .border(1.0, prov_st.border)
+                                                        .hover(|s| s.bg(prov_st.hover))
+                                                        .children_with_response(|ui| {
+                                                            render_candidate_origin_icon(
+                                                                ui, snap, cand, is_peer, 15.0,
+                                                                prov_st.fg,
+                                                            );
+                                                            ui.icon(if prov_open {
+                                                                IconName::ChevronUp
+                                                            } else {
+                                                                IconName::ChevronDown
+                                                            })
+                                                            .size(11.0)
+                                                            .text_color(c(prov_st.meta_fg));
+                                                        });
+                                                    pointer_on_hover(ui, &prov_resp);
+                                                    ui.tooltip(&prov_resp, &provider_title);
+                                                    if prov_resp.clicked() {
                                                         if *open_provider_picker == Some(idx) {
                                                             *open_provider_picker = None;
                                                         } else {
@@ -378,17 +560,71 @@ pub(super) fn render_unified_candidate_list_with_pickers(
                                                         }
                                                     }
 
-                                                    let model_btn_label =
-                                                        if cand.model.trim().is_empty() {
-                                                            "选择模型 ▾".to_string()
-                                                        } else {
-                                                            format!("{} ▾", cand.model)
-                                                        };
-                                                    if ui
-                                                        .button(&model_btn_label)
-                                                        .outline()
-                                                        .clicked()
-                                                    {
+                                                    let has_model = !cand.model.trim().is_empty();
+                                                    let model_text = if has_model {
+                                                        cand.model.as_str()
+                                                    } else {
+                                                        "选择模型"
+                                                    };
+                                                    let model_st =
+                                                        picker_trigger_style(p, model_open);
+                                                    let model_fg = if model_open || has_model {
+                                                        model_st.fg
+                                                    } else {
+                                                        p.text_tertiary
+                                                    };
+                                                    let (_, model_resp) = ui
+                                                        .row()
+                                                        .h(28.0)
+                                                        .max_w(CANDIDATE_MODEL_TRIGGER_MAX_W)
+                                                        .px(10.0)
+                                                        .gap(6.0)
+                                                        .items_center()
+                                                        .rounded(size::COMPACT_CONTROL_RADIUS)
+                                                        .bg(model_st.bg)
+                                                        .border(1.0, model_st.border)
+                                                        .hover(|s| s.bg(model_st.hover))
+                                                        .children_with_response(|ui| {
+                                                            ui.row()
+                                                                .min_w(0.0)
+                                                                .max_w(
+                                                                    CANDIDATE_MODEL_TRIGGER_MAX_W
+                                                                        - 38.0,
+                                                                )
+                                                                .overflow_hidden()
+                                                                .items_center()
+                                                                .children(|ui| {
+                                                                    if has_model {
+                                                                        mono_text(
+                                                                            ui, model_fg,
+                                                                            model_text,
+                                                                        )
+                                                                        .w_fill()
+                                                                        .truncate();
+                                                                    } else {
+                                                                        label(
+                                                                            ui,
+                                                                            type_scale::SUB,
+                                                                            model_fg,
+                                                                            model_text,
+                                                                        )
+                                                                        .w_fill()
+                                                                        .truncate();
+                                                                    }
+                                                                });
+                                                            ui.icon(if model_open {
+                                                                IconName::ChevronUp
+                                                            } else {
+                                                                IconName::ChevronDown
+                                                            })
+                                                            .size(11.0)
+                                                            .text_color(c(model_st.meta_fg));
+                                                        });
+                                                    pointer_on_hover(ui, &model_resp);
+                                                    if has_model {
+                                                        ui.tooltip(&model_resp, &cand.model);
+                                                    }
+                                                    if model_resp.clicked() {
                                                         if *open_model_picker == Some(idx) {
                                                             *open_model_picker = None;
                                                         } else {
@@ -471,6 +707,7 @@ pub(super) fn render_unified_candidate_list_with_pickers(
                                             ui,
                                             p,
                                             model_filter,
+                                            &cand.model,
                                             provider_models,
                                         )
                                 {
