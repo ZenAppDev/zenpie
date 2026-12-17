@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增声明式启动包装契约、`shell_wrapper` 权限与 `zenpie agent run` / `zenpie agent env` 命令行入口：支持受管 Shell 启动区块、环境变量与模型参数注入、SHA-256 漂移检测，并在配置缺失或条目移除时透明回退原生二进制。
+
+### Fixed
+
+- 修复 Windows 程序图标缺少 48×48 尺寸导致显示偏小的问题，重新生成包含 48×48 帧的 `.ico` 图标资源。
+
 ## [0.1.4] - 2026-12-17
 
 ### Added
