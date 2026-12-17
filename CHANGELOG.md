@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-17
+
 ### Added
 
 - 技能库补齐本机受管与未纳管技能的删除能力：详情抽屉现为所有本机及远程技能提供带二次确认的删除入口（同时清理托管目录、`skills-lock.json` 与技能分配记录，并自动触发 AI 工具技能重同步）；「未纳入ZenPie的技能」列表为未纳管技能及外部无效目录补充带二次确认的删除按钮，仅清理已知外部根目录下的未受管目录与软链，不触碰受管同步副本或根目录外目标。
@@ -339,7 +341,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...v0.1.0
 [0.0.9]: https://github.com/ZenAppDev/zenpie/compare/v0.0.8...v0.0.9
