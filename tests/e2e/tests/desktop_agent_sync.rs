@@ -1,13 +1,3 @@
-//! Layer C（`zenpie-desktop`，无头）：桌面端 `plan_agent_sync` 与真实 `zenpie`、`router-core`、`skills-hub`、
-//! `agent-opencode`、`agent-pi` 全链路验收。
-//!
-//! 覆盖：
-//! - 嵌套 `gateway.{base_url, api_key, models}` 契约（修复扁平字段导致 `缺少 gateway.base_url` 失败）；
-//! - 复用按 Agent 签发的网关 API Key（重复点击「预览 Diff」绝不刷出多余 Key；吊销后自动补签）；
-//! - 实时 `/v1/models` 聚合 + `router-core` `default_route` 置顶（`agent-pi` 自动选为 `defaultModel`）；
-//! - 自动读取 `<config>/AGENTS.md` 注入受管规则区块；
-//! - 静态技能按 `id`（而非展示名 `name`）落盘，动态技能不落盘；落盘后二次预览保持幂等。
-
 #![forbid(unsafe_code)]
 
 use std::path::Path;
@@ -25,7 +15,6 @@ use zenpie_e2e::daemon::{Daemon, DaemonOptions};
 use zenpie_e2e::official::install_official;
 use zenpie_host::wasm::FsLocalProbe;
 
-/// 记录宿主要写入的钥匙串条目，绝不碰真实系统钥匙串。
 #[derive(Debug, Default)]
 struct FakeKeychain(std::sync::Mutex<Vec<KeychainChange>>);
 
@@ -83,7 +72,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     let zh = zenpie_home.path();
     let uh = user_home.path();
 
-    // 安装真实官方插件（网关侧 router-core / provider-custom + 本机侧 skills-hub / agent-opencode / agent-pi / agent-zed）
     install_official(zh, "core/router-core");
     install_official(zh, "providers/custom");
     install_official(zh, "core/skills-hub");
@@ -91,7 +79,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     install_official(zh, "agents/pi");
     install_official(zh, "agents/zed");
 
-    // 写入全局受管规则 ~/.zenpie/config/AGENTS.md
     let config_dir = zh.join("config");
     std::fs::create_dir_all(&config_dir).expect("mkdir config");
     let global_rules = "# ZenPie Global Rules\n\n- Always verify with real tests.\n";
@@ -157,7 +144,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         activate_local_plugin(&host, id).await;
     }
 
-    // 含空格展示名的静态技能 + 动态技能：验证按 id 落盘且动态技能不落盘
     host.set_settings(
         "skills-hub",
         "default",
@@ -185,7 +171,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
 
     let store = AgentKeyStore::in_data_dir(&data_dir);
 
-    // 1. 首次预览 agent-opencode：完整生成 opencode.json / AGENTS.md / 静态技能
     let preview_1 = plan_agent_sync_with_store(
         &admin,
         &host,
@@ -208,7 +193,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     assert_eq!(oc_keys_after_1.len(), 1, "首次预览应签发 1 把 opencode Key");
     let first_key_id = oc_keys_after_1[0].id.clone();
 
-    // 2. 重复点击预览：必须复用同一把 Key，不产生多余 Key，且预览摘要完全一致
     let preview_2 = plan_agent_sync_with_store(
         &admin,
         &host,
@@ -229,7 +213,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         .collect();
     assert_eq!(oc_keys_after_2.len(), 1, "重复预览不得重复签发 Key");
 
-    // 3. 落盘并验证实际配置内容
     host.apply(&preview_1, &preview_1.digest)
         .expect("apply opencode");
 
@@ -284,7 +267,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     );
     assert!(!uh.join(".config/opencode/skills/dynamic-only").exists());
 
-    // 4. 落盘后再次预览：完全幂等
     let preview_3 = plan_agent_sync_with_store(
         &admin,
         &host,
@@ -297,7 +279,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     .expect("idempotent opencode preview");
     assert!(preview_3.is_empty(), "落盘后再次同步应完全幂等");
 
-    // 4b. 修改 AGENTS.md 后，若关闭 include_rules 则跳过规则文件；开启时精确生成受管块 Diff
     std::fs::write(
         config_dir.join("AGENTS.md"),
         "# ZenPie Global Rules v2\n\n- Updated rule.\n",
@@ -342,7 +323,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         .expect("apply updated rules");
     assert!(read_text(uh, ".config/opencode/AGENTS.md").contains("Updated rule."));
 
-    // 5. 同步 agent-pi：default_route 应置顶为 defaultModel，同时写入 models.json / mcp.json / AGENTS.md
     let pi_preview = plan_agent_sync_with_store(
         &admin,
         &host,
@@ -375,7 +355,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     );
     assert!(read_text(uh, ".pi/agent/AGENTS.md").contains("Updated rule."));
 
-    // 6. 吊销 opencode 的旧 Key 后再次预览：自动检测并补签 1 把新 Key
     let _: Value = admin
         .delete(&format!("/api/v1/api-keys/{first_key_id}"))
         .await
@@ -404,7 +383,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     assert_eq!(rotated_keys.len(), 1);
     assert_ne!(rotated_keys[0].id, first_key_id);
 
-    // 7. 验证「私有保留 / 合并共管 / 全权接管」三种接管模式与一键回滚还原私有配置
     let priv_cfg_path = uh.join(".config/opencode/opencode.json");
     let mut oc_with_private: Value =
         serde_json::from_str(&read_text(uh, ".config/opencode/opencode.json")).expect("oc json");
@@ -423,7 +401,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     std::fs::create_dir_all(priv_skill_file.parent().expect("parent")).expect("mkdir");
     std::fs::write(&priv_skill_file, "# Private Skill\n").expect("write priv skill");
 
-    // 7a. Private 模式拒绝覆盖私有配置
     let private_err = plan_agent_sync_with_store_policy(
         &admin,
         &host,
@@ -441,7 +418,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     .await;
     assert!(private_err.is_err(), "私有保留模式绝不应生成覆盖计划");
 
-    // 7b. Merge 模式保留私有 MCP、手写 AGENTS.md 与私有 Skill
     let merge_preview = plan_agent_sync_with_store_policy(
         &admin,
         &host,
@@ -471,7 +447,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     assert!(read_text(uh, ".config/opencode/AGENTS.md").contains("# User Private Rule"));
     assert!(priv_skill_file.is_file(), "合并共管模式必须保留私有 Skill");
 
-    // 7c. FullTakeover 模式：用 ZenPie 接管 MCP/AGENTS.md 并清理私有 Skill，且支持一键回滚完整恢复
     let takeover_preview = plan_agent_sync_with_store_policy(
         &admin,
         &host,
@@ -508,7 +483,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         "全权接管模式应清理私有 Skill 文件"
     );
 
-    // 一键回滚应字节级还原被接管前的私有 MCP、AGENTS.md 与私有 Skill
     host.rollback(&snap_id).expect("rollback takeover");
     let restored: Value = serde_json::from_str(&read_text(uh, ".config/opencode/opencode.json"))
         .expect("restored json");
@@ -519,8 +493,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         "# Private Skill\n"
     );
 
-    // 8. 按 Agent 独立配置默认模型：仅修改 agent-opencode 的默认模型为 claude-sonnet-4，
-    //    不改变网关全局 default_route（MiniMax-M4），也不影响 agent-pi 跟随网关默认。
     let custom_model_preview = plan_agent_sync_with_store_policy(
         &admin,
         &host,
@@ -576,7 +548,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         "未指定专属默认模型的 Agent 应继续跟随网关 default_route"
     );
 
-    // 9. Zed 未启用时返回清晰的中文未就绪提示；启用后全局 $CONFIG_DIR/zed/AGENTS.md 受管规则同步落盘。
     let zed_inactive_err = plan_agent_sync_with_store_policy(
         &admin,
         &host,
@@ -643,8 +614,6 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     );
 }
 
-/// 两仓接缝：真实 agent-zed wasm 生成的 `keychain` 操作 → decl 解析 → `LocalHost` 按本次
-/// `gateway.base_url` 收敛 → apply 交给钥匙串后端；没变不重写，解绑删除。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_zed_sync_hands_gateway_key_to_keychain_and_unsync_deletes_it() {
     let zenpie_home = tempfile::tempdir().expect("zenpie home");

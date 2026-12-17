@@ -1,8 +1,3 @@
-//! 官方插件夹具：从插件仓 `ZenAppDev/zenpie-plugins` 现场编译（docs/architecture/05-e2e-testing.md）。
-//!
-//! 插件仓路径取 `ZENPIE_PLUGINS_REPO`，缺省为主仓旁边的 `../zenpie-plugins`（CI 会检出到这里）。
-//! 编译时把 SDK 依赖 patch 到当前主仓源码，保证测的是「当前 SDK + 当前插件」的组合。
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -11,7 +6,6 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// 插件仓根目录。
 pub fn plugins_repo() -> PathBuf {
     std::env::var_os("ZENPIE_PLUGINS_REPO")
         .map(PathBuf::from)
@@ -19,7 +13,6 @@ pub fn plugins_repo() -> PathBuf {
 }
 
 fn patches() -> Vec<String> {
-    // Windows 上 std 的 canonicalize 返回 `\\?\D:\...`，cargo 不认这种 patch 路径；strip_verbatim_prefix 会还原成普通路径
     let root = std::fs::canonicalize(workspace_root())
         .map(|p| zenpie_x::strip_verbatim_prefix(&p))
         .unwrap_or_else(|_| workspace_root());
@@ -45,7 +38,6 @@ fn patches() -> Vec<String> {
     .collect()
 }
 
-/// 编译全部官方插件（一次），返回插件仓路径。
 pub fn build_official() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
@@ -76,7 +68,6 @@ pub fn build_official() -> &'static Path {
     })
 }
 
-/// 把某个官方插件（插件仓内相对路径，如 `core/router-core`）装进实例 `<home>/data/plugins/<id>/`，返回插件 id。
 pub fn install_official(home: &Path, rel: &str) -> String {
     let src = build_official().join(rel);
     let text = std::fs::read_to_string(src.join("plugin.toml")).expect("plugin.toml");

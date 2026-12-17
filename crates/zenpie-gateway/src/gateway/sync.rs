@@ -1,11 +1,3 @@
-//! 跨设备配置与四维 Profile 私有 Git 同步协调器及管理 API（11-cross-device-sync.md、ADR-0025（取代原 ADR-0007））。
-//!
-//! - 严格遵守单写者边界（11-cross-device-sync.md 的「规则」一节）：通过 `export_gateway_snapshot` / `import_gateway_snapshot`
-//!   与 `Shared`（唯一 `gateway.json` 写者）交换规范 JSON；
-//! - 严禁同步 `instance_id`、`trust-ledger.toml`、`master.key`、`admin_keys`、插件二进制或窗口像素坐标；
-//! - 冲突时严格暂停，绝不静默覆写；遇到远端修改不同文件导致 non-fast-forward 时自动无冲突合并；
-//! - 远端无头模式下自动原样保留仓库中已有的 `local/` 子树。
-
 mod http;
 mod local;
 mod plugin_transport;
@@ -124,9 +116,6 @@ fn save_git_token(s: &Shared, token: &str) -> Result<(), SyncError> {
     .map_err(|e| SyncError::Io(e.to_string()))
 }
 
-// ------------------------------------------------------------------ 完整同步协调流程（Status / Fetch / Pull / Push / Resolve）
-
-/// 组装本机全部受管文件（`gateway/*` + 可选 `local/*` + 可选 E2EE `secrets/secrets.enc.json`）。
 fn build_local_tree(
     s: &Shared,
     sync_cfg: &SyncConfig,
@@ -204,7 +193,6 @@ fn verify_and_open_remote_secrets(
     env.open_map(key).map_err(SyncError::from)
 }
 
-/// 读取当前同步状态（不发起网络请求、不派生外部子进程，首帧零阻塞）。
 pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
     let state = SyncState::load(&s.dirs.sync_state_path());
@@ -296,7 +284,6 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
     })
 }
 
-/// 更新 `config/sync.toml`、可选 `SyncKey` 与可选 GitHub 上传 Token。
 pub(crate) fn update_sync_config(
     s: &Shared,
     req: SyncConfigDto,
@@ -364,7 +351,6 @@ pub(crate) fn update_sync_config(
     }
 
     cfg.save(&s.dirs.sync_config_path())?;
-    // 切换仓库地址、分支或解绑清空仓库时，清理旧仓的基线哈希与残留冲突，避免跨仓误报三方冲突
     if prev_remote != cfg.remote_url || prev_branch != cfg.branch {
         let mut state = SyncState::load(&s.dirs.sync_state_path());
         state.last_synced_commit = None;
@@ -386,7 +372,6 @@ pub(crate) fn update_sync_config(
     })
 }
 
-/// 测试目标私有仓库与上传 Token 连通性。
 pub(crate) async fn sync_test(
     s: &Shared,
     req: SyncTestRequest,
@@ -424,7 +409,6 @@ pub(crate) async fn sync_test(
     .await
 }
 
-/// 只读拉取远端元数据并刷新三方哈希差异，绝不改写任何本地配置文件。
 pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
@@ -485,7 +469,6 @@ pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
     sync_status(s).await
 }
 
-/// 预览或应用无冲突的远端变更（`apply = false` 仅预览，`apply = true` 导入并更新基线）。
 pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullResult, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
@@ -523,7 +506,6 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     let remote_manifest = parse_remote_manifest(&remote_full);
     refresh_local_timestamps(&mut state, &local_files, now, Some(&backend.plugin_id));
 
-    // 在应用任何变更前优先校验 SyncKey 指纹与密文完整性（严格 fail-closed，11-cross-device-sync.md 的「规则」一节）
     let decrypted_secrets = if apply {
         verify_and_open_remote_secrets(&remote_full, &cfg, key.as_ref())?
     } else {
@@ -604,7 +586,6 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         applied_files.push("secrets/secrets.enc.json".into());
     }
 
-    // 更新基线哈希与文件时间戳：被采纳的 remote_ahead 与已收敛的 converged 推进到远端
     for path in plan.remote_ahead.iter().chain(plan.converged.iter()) {
         if let Some(bytes) = remote_scoped.get(path) {
             let h = sha256_hex(bytes);
@@ -647,7 +628,6 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     })
 }
 
-/// 规范导出并推送本地变更至远端仓库；遇非快进并发修改不同文件时自动无冲突合并，同文件冲突依策略裁决或暂停。
 pub(crate) async fn sync_push(
     s: &Arc<Shared>,
     message: Option<&str>,
@@ -658,7 +638,6 @@ pub(crate) async fn sync_push(
     sync_push_with_cfg(s, &cfg, key.as_ref(), message, false).await
 }
 
-/// 后台周期双向自动同步：未配置/锁定 `SyncKey` 时优雅跳过密文变更，保留远端加密信封并同步其余配置。
 pub(crate) async fn sync_auto_cycle(s: &Arc<Shared>) -> Result<SyncPushResult, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
@@ -741,7 +720,6 @@ async fn sync_push_with_cfg(
             });
         }
 
-        // 若远端在其他互不冲突的文件上领先，先安全合并导入本机，再合并进本次提交（11-cross-device-sync.md 的「冲突怎么处理」一节）
         let mut auto_merged = Vec::new();
         if !plan.remote_ahead.is_empty() {
             let decrypted = verify_and_open_remote_secrets(&remote_full, cfg, key)?;
@@ -773,7 +751,6 @@ async fn sync_push_with_cfg(
             auto_merged = plan.remote_ahead.clone();
         }
 
-        // 构造待写入仓库的完整合并视图：保留远端非本机管辖子树（例如无头模式保留 local/）
         let mut merged_files = remote_full.clone();
         for path in &plan.local_ahead {
             if let Some(bytes) = local_files.get(path) {
@@ -782,14 +759,12 @@ async fn sync_push_with_cfg(
                 merged_files.remove(path);
             }
         }
-        // 若远端为空仓或首次推送，确保所有当前 local_files 都包含在内
         if remote_commit.is_none() {
             for (k, v) in &local_files {
                 merged_files.insert(k.clone(), v.clone());
             }
         }
 
-        // 只有在有本机领先文件或首次初始化仓时才写 manifest 并提交推送
         if plan.local_ahead.is_empty() && remote_commit.is_some() {
             for (k, v) in &remote_scoped {
                 let h = sha256_hex(v);
@@ -888,7 +863,6 @@ async fn sync_push_with_cfg(
         .await
         {
             Ok(new_commit) => {
-                // 更新基线哈希与本地文件时间戳（只记录受管域）
                 let final_scoped = filter_remote_for_scope(&merged_files, include_local, cfg);
                 state.base_hashes = final_scoped
                     .iter()
@@ -918,7 +892,6 @@ async fn sync_push_with_cfg(
                 });
             }
             Err(SyncError::NonFastForward) => {
-                // 并发推送碰撞：自动循环重拉并重跑三方判定
                 continue;
             }
             Err(e) => return Err(e),
@@ -928,7 +901,6 @@ async fn sync_push_with_cfg(
     Err(SyncError::NonFastForward)
 }
 
-/// 逐项记录冲突裁决（`keep_local` / `accept_remote`），严禁盲目全覆盖。
 pub(crate) async fn sync_resolve(
     s: &Arc<Shared>,
     path: &str,
@@ -1027,8 +999,6 @@ async fn apply_remote_ahead_files(
     })
 }
 
-/// 后台事件驱动同步调度：未启用同步时挂起等待专用 `sync_wake`（零磁盘轮询、零定时器唤醒、不受高频 SSE 流量干扰）；
-/// 启用后按 `auto_fetch_interval_mins` 精确休眠并响应配置更新即时重算间隔。
 pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
     let stop = super::shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
@@ -1045,7 +1015,6 @@ pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
         });
 
         let Some(wait_dur) = active_interval else {
-            // 未开启同步：纯事件挂起，绝不定时读盘轮询
             tokio::select! {
                 () = &mut stop => return,
                 () = &mut notified => continue,

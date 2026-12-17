@@ -4,7 +4,6 @@ use super::*;
 
 #[tokio::test]
 async fn tap_upstream_served_model_captures_bytes_sse_and_json_array_zero_copy() {
-    // 1) Body::Bytes single JSON (Anthropic message.model & Gemini modelVersion)
     let (body, slot) = tap_upstream_served_model(
         Body::from_bytes(r#"{"message":{"model":"actual-upstream-a"}}"#),
         None,
@@ -28,7 +27,6 @@ async fn tap_upstream_served_model_captures_bytes_sse_and_json_array_zero_copy()
     );
     assert!(!body.collect().await.expect("collect").is_empty());
 
-    // 2) Body::Channel SSE stream forwards every chunk untouched and captures served_model
     let (tx, ch_body) = Body::channel(8);
     let (tapped, slot) = tap_upstream_served_model(ch_body, None);
     tx.send(Ok(Bytes::from_static(
@@ -50,7 +48,6 @@ async fn tap_upstream_served_model_captures_bytes_sse_and_json_array_zero_copy()
         Some("upstream-sse-v2")
     );
 
-    // 3) Body::Channel Gemini JSON-array stream captures modelVersion on first incomplete chunk
     let (tx, ch_body) = Body::channel(8);
     let (mut tapped, slot) = tap_upstream_served_model(ch_body, None);
     tx.send(Ok(Bytes::from_static(
@@ -69,7 +66,6 @@ async fn tap_upstream_served_model_captures_bytes_sse_and_json_array_zero_copy()
     );
     assert_eq!(slot.lock().expect("lock").as_deref(), Some("gm-stream-v3"));
     drop(tapped);
-    // Dropping receiver must close upstream tx promptly
     tokio::time::timeout(std::time::Duration::from_secs(1), tx.closed())
         .await
         .expect("tap must abort promptly when downstream drops");
@@ -102,7 +98,6 @@ async fn tap_upstream_served_model_handles_sse_keepalive_comment_and_field_prefi
         Some("upstream-keepalive-v3")
     );
 
-    // Also cover leading `id:` / `retry:` / `:` in sync byte extraction.
     for raw in [
         b": OPENROUTER PROCESSING\n\ndata: {\"model\":\"sync-comment-v1\"}\n\n".as_slice(),
         b"id: 42\ndata: {\"model\":\"sync-id-v2\"}\n\n".as_slice(),
@@ -150,7 +145,6 @@ async fn wrap_telemetry_body_client_disconnect_completes_499_immediately() {
     });
     assert_eq!(shared.inflight.active_count(), 1);
 
-    // Upstream never sends any bytes (simulating stuck Connecting before first chunk).
     let (upstream_tx, upstream_body) = Body::channel(8);
     let resp = PipelineResponse {
         status: axum::http::StatusCode::OK,
@@ -225,7 +219,6 @@ async fn wrap_telemetry_body_prefers_pre_translation_upstream_served_model() {
         output_tokens_est: None,
     });
 
-    // Post-translation non-stream body echoes requested-model, while pre-translation tap captured upstream-real-v9.
     let (upstream_body, slot) = tap_upstream_served_model(
         Body::from_bytes(r#"{"modelVersion":"upstream-real-v9","candidates":[]}"#),
         None,
@@ -382,11 +375,8 @@ async fn run_stream_disconnect_case(
         assert_eq!(&got[..], *chunk);
     }
 
-    // Optionally close upstream cleanly first, otherwise keep upstream open to simulate
-    // remote server delaying HTTP chunked EOF while client already closed the socket.
     let keep_tx = if close_upstream_before_drop {
         drop(upstream_tx);
-        // Yield so the background task can observe upstream EOF / channel close.
         tokio::task::yield_now().await;
         Body::channel(1).0
     } else {
@@ -411,7 +401,6 @@ async fn run_stream_disconnect_case(
 async fn client_disconnect_after_terminal_sse_frame_completes_200_across_protocols() {
     use crate::gateway::protocol::tests::test_telemetry_spec;
 
-    // 1) OpenAI Chat: client aborts right after finish_reason + usage + [DONE] (before EOF)
     for spec in [None, Some(test_telemetry_spec("openai_chat"))] {
         let ((ev_type, payload), phase_ev, upstream_tx) = run_stream_disconnect_case(
             "openai_chat",
@@ -442,7 +431,6 @@ async fn client_disconnect_after_terminal_sse_frame_completes_200_across_protoco
             .expect("upstream channel must still close promptly");
     }
 
-    // 2) Anthropic: client aborts right after message_delta(stop_reason) + message_stop
     for spec in [None, Some(test_telemetry_spec("anthropic"))] {
         let ((ev_type, payload), phase_ev, upstream_tx) = run_stream_disconnect_case(
             "anthropic",
@@ -468,7 +456,6 @@ async fn client_disconnect_after_terminal_sse_frame_completes_200_across_protoco
             .expect("upstream closed");
     }
 
-    // 3) OpenAI Responses: client aborts right after response.completed
     for spec in [None, Some(test_telemetry_spec("openai_responses"))] {
         let ((ev_type, payload), phase_ev, upstream_tx) = run_stream_disconnect_case(
             "openai_responses",
@@ -492,7 +479,6 @@ async fn client_disconnect_after_terminal_sse_frame_completes_200_across_protoco
             .expect("upstream closed");
     }
 
-    // 4) Gemini SSE: STOP completes 200 even if trailing ProtoJSON chunk has FINISH_REASON_UNSPECIFIED
     for spec in [None, Some(test_telemetry_spec("gemini"))] {
         let ((ev_type, payload), phase_ev, upstream_tx) = run_stream_disconnect_case(
             "gemini",
@@ -520,7 +506,6 @@ async fn client_disconnect_after_terminal_sse_frame_completes_200_across_protoco
 async fn mid_stream_disconnect_with_non_terminal_placeholders_remains_499_cancelled() {
     use crate::gateway::protocol::tests::test_telemetry_spec;
 
-    // OpenAI Responses mid-stream (`status: "in_progress"`) MUST still report 499 cancelled.
     for spec in [None, Some(test_telemetry_spec("openai_responses"))] {
         let ((ev_type, payload), phase_ev, _tx) = run_stream_disconnect_case(
             "openai_responses",
@@ -540,7 +525,6 @@ async fn mid_stream_disconnect_with_non_terminal_placeholders_remains_499_cancel
         assert_eq!(phase_ev["phase"], "cancelled", "{phase_ev}");
     }
 
-    // Gemini mid-stream (`finishReason: "FINISH_REASON_UNSPECIFIED"`) MUST still report 499 cancelled.
     for spec in [None, Some(test_telemetry_spec("gemini"))] {
         let ((ev_type, payload), phase_ev, _tx) = run_stream_disconnect_case(
             "gemini",
@@ -558,7 +542,6 @@ async fn mid_stream_disconnect_with_non_terminal_placeholders_remains_499_cancel
         assert_eq!(phase_ev["phase"], "cancelled", "{phase_ev}");
     }
 
-    // Anthropic mid-stream (`message_start` with null stop_reason + partial delta) MUST report 499.
     let ((ev_type, payload), phase_ev, _tx) = run_stream_disconnect_case(
         "anthropic",
         Some(test_telemetry_spec("anthropic")),
@@ -578,7 +561,6 @@ async fn mid_stream_disconnect_with_non_terminal_placeholders_remains_499_cancel
 
 #[tokio::test]
 async fn non_stream_json_channel_complete_vs_truncated_on_client_drop() {
-    // Complete JSON delivered over Body::Channel then client closes before EOF -> 200 completed.
     let ((ev_type, payload), phase_ev, _tx) = run_stream_disconnect_case(
         "openai_chat",
         None,
@@ -592,7 +574,6 @@ async fn non_stream_json_channel_complete_vs_truncated_on_client_drop() {
     assert_eq!(payload["status"], 200, "{payload}");
     assert_eq!(phase_ev["phase"], "completed", "{phase_ev}");
 
-    // Truncated JSON delivered over Body::Channel then client drops -> 499 cancelled.
     let ((ev_type, payload), phase_ev, _tx) = run_stream_disconnect_case(
         "openai_chat",
         None,

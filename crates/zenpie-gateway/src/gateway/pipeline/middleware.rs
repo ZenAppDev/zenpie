@@ -1,5 +1,3 @@
-//! 中间件洋葱拦截链 `on-request` / `on-response` 执行实现。
-
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -27,7 +25,6 @@ struct ModelOnlyEnvelope<'a> {
 }
 
 impl PipelineManager {
-    /// 正序执行 `on-request` 链（`M1 → M2 → … → Mk`）。
     pub(crate) async fn run_on_request(
         &self,
         s: &Shared,
@@ -151,7 +148,6 @@ impl PipelineManager {
                 .or_else(|| outcome.get("short_circuit"))
                 .filter(|v| !v.is_null());
 
-            // req 与 short-circuit 同时为 Some 时按出错策略处理（fail_closed 拦截、fail_open 旁路跳过），见 10-middleware-and-observer.md 的「请求处理链」一节
             if new_req_val.is_some() && sc_val.is_some() {
                 let msg = format!(
                     "中间件 {} on-request 冲突载荷：同时返回了 req 与 short-circuit",
@@ -168,7 +164,6 @@ impl PipelineManager {
                 continue;
             }
 
-            // 校验并写入 middleware_meta（单中间件上限 64 KiB）
             if let Some(meta) = outcome.get("meta").filter(|v| !v.is_null()) {
                 let meta_len = json_byte_len(meta);
                 if meta_len > MAX_META_BYTES {
@@ -190,7 +185,6 @@ impl PipelineManager {
                     .insert(binding.plugin_id.clone(), meta.clone());
             }
 
-            // 短路响应路径：跳过后续中间件与上游，仅对已通过的外层前缀执行 on-response（10-middleware-and-observer.md）
             if let Some(sc) = sc_val {
                 let sc_status = sc
                     .get("status")
@@ -260,7 +254,6 @@ impl PipelineManager {
                 };
             }
 
-            // 改写请求路径（req = Some）
             if let Some(nr) = new_req_val {
                 if let Some(new_url) = nr.get("url").and_then(Value::as_str)
                     && new_url != original_url
@@ -293,7 +286,6 @@ impl PipelineManager {
                             message: e,
                         };
                     }
-                    // 保留原始鉴权头与受保护联邦头，合并中间件输出的其他业务头
                     let mut merged = HeaderMap::new();
                     for (k, v) in &req.headers {
                         if is_sensitive_request_header(k.as_str(), &extra_auth_headers)
@@ -379,7 +371,6 @@ impl PipelineManager {
         OnRequestOutcome::Continue { req, ctx, passed }
     }
 
-    /// 逆序执行 `on-response` 链（`Mk → … → M2 → M1`），支持 `BodyHandle` 零拷贝透传与管道串联。
     pub(crate) async fn run_on_response(
         &self,
         mut resp: PipelineResponse,
@@ -444,7 +435,6 @@ impl PipelineManager {
                         return fail_closed_response(&mw.plugin_id, &msg);
                     }
                     tracing::warn!(plugin = %mw.plugin_id, error = %e, "fail_open 旁路跳过中间件 on-response");
-                    // 插件同步返回 Err 时，若未消费原句柄则尝试取回原流
                     resp.status = orig_status;
                     resp.headers = orig_headers;
                     resp.body = out
@@ -490,7 +480,6 @@ impl PipelineManager {
                 if mw.on_error == MiddlewareErrorPolicy::FailClosed {
                     return fail_closed_response(&mw.plugin_id, &e);
                 }
-                // fail_open 时忽略受保护头的伪造并恢复原响应
                 resp.status = orig_status;
                 resp.headers = orig_headers;
                 resp.body = out
@@ -513,7 +502,6 @@ impl PipelineManager {
                         next_headers.append(n, v);
                     }
                 }
-                // 保留宿主受保护响应头（如 x-zenpie-request-id）
                 for (k, v) in &orig_headers {
                     if is_protected_header(k.as_str()) {
                         next_headers.append(k.clone(), v.clone());
@@ -529,10 +517,8 @@ impl PipelineManager {
                 .and_then(|h| u32::try_from(h).ok())
                 .unwrap_or(input_handle);
             if out_handle == input_handle {
-                // 零拷贝直通：直接取回原流，立即释放本次 CallOutput 句柄表
                 resp.body = out.take_body(input_handle).unwrap_or_else(Body::empty);
             } else {
-                // 管道改写或新体替换：取出新流，并将 CallOutput 压入 hold 维持流式后台泵送直至流结束
                 resp.body = out.take_body(out_handle).unwrap_or_else(Body::empty);
                 resp.hold.push(out);
             }

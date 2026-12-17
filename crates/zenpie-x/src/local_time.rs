@@ -1,20 +1,9 @@
-//! 跨平台本机时区与本地日历时间原语（零 C 编译依赖、零 `unsafe`）。
-//!
-//! - **Windows**：通过无控制台窗口子进程读取注册表
-//!   `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation` 并以 `OnceLock` 缓存，
-//!   结合 `Bias` / `StandardBias` / `DaylightBias` 与 `StandardStart` / `DaylightStart`
-//!   `SYSTEMTIME` 规则做纯算术夏令时换算；
-//! - **Unix（macOS / Linux）**：纯安全 Rust RFC 8536 TZif v1/v2/v3 解析器读取 `/etc/localtime`
-//!   （`OnceLock` 缓存并二分查找 `utoff`），同时支持 `TZ` 环境变量覆盖；
-//! - 任何平台读取失败时安全回退为 UTC（偏移 `0`），绝不 panic 或阻塞。
-
 use std::sync::OnceLock;
 
 const SECS_PER_MIN: i64 = 60;
 const SECS_PER_HOUR: i64 = 3_600;
 const SECS_PER_DAY: i64 = 86_400;
 
-/// Howard Hinnant `days_from_civil`：将公历 `(year, month, day)` 换算为自 `1970-01-01` 起的整数天数。
 #[must_use]
 pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
@@ -26,7 +15,6 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe as i64 - 719_468
 }
 
-/// Howard Hinnant `civil_from_days`：将自 `1970-01-01` 起的整数天数换算为公历 `(year, month, day)`。
 #[must_use]
 pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -42,7 +30,6 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-/// 解析简短 `TZ` 环境变量固定偏移（`UTC` / `GMT` / `Z` / `±HH[:MM]` / `UTC±HH[:MM]`）。
 pub fn parse_tz_env_value(raw: &str) -> Option<i32> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -184,7 +171,6 @@ fn tzif_body_len(h: TzifHeader, time_bytes: usize, leap_bytes: usize) -> Option<
         .checked_add(h.isutcnt)
 }
 
-/// 纯安全 Rust RFC 8536 TZif v1/v2/v3/v4 解析器。
 #[cfg(any(unix, test))]
 fn parse_tzif(bytes: &[u8]) -> Option<TzifData> {
     let h1 = parse_tzif_header(bytes, 0)?;
@@ -370,10 +356,8 @@ fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-/// 返回某公历日在星期的编号（`0 = Sunday .. 6 = Saturday`，与 Win32 `wDayOfWeek` 一致）。
 #[cfg(any(windows, test))]
 fn weekday_sunday0(days_since_epoch: i64) -> u16 {
-    // 1970-01-01 为星期四（4）。
     ((days_since_epoch + 4).rem_euclid(7)) as u16
 }
 
@@ -403,7 +387,6 @@ fn resolve_win_transition_utc_secs(year: i64, rule: WinSystemTime, wall_bias_min
         + i64::from(rule.hour) * SECS_PER_HOUR
         + i64::from(rule.minute) * SECS_PER_MIN
         + i64::from(rule.second);
-    // Win32: UTC = Local + Bias
     local_secs + i64::from(wall_bias_mins) * SECS_PER_MIN
 }
 
@@ -484,7 +467,6 @@ fn tz_override_offset(unix_secs: i64) -> Option<i32> {
     parse_tzif(&bytes)?.offset_at(unix_secs)
 }
 
-/// 返回指定 Unix 秒时间戳对应的本机 UTC 偏移秒数（如东八区为 `+28800`）。
 #[must_use]
 pub fn local_utc_offset_secs(unix_secs: i64) -> i32 {
     if let Ok(tz) = std::env::var("TZ")
@@ -515,7 +497,6 @@ pub fn local_utc_offset_secs(unix_secs: i64) -> i32 {
     }
 }
 
-/// 将 Unix 秒转换为本地公历时间：`(year, month, day, hour, minute, second, offset_secs)`。
 #[must_use]
 pub fn civil_local_from_unix_secs(unix_secs: u64) -> (i64, u32, u32, u32, u32, u32, i32) {
     let unix_i64 = i64::try_from(unix_secs).unwrap_or(i64::MAX);
@@ -530,7 +511,6 @@ pub fn civil_local_from_unix_secs(unix_secs: u64) -> (i64, u32, u32, u32, u32, u
     (year, month, day, hour, minute, second, offset_secs)
 }
 
-/// 格式化带毫秒与本地时区偏移的 RFC 3339 时间戳：`YYYY-MM-DDTHH:MM:SS.mmm+HH:MM`。
 #[must_use]
 pub fn format_local_rfc3339_millis(unix_ms: u64) -> String {
     let secs = unix_ms / 1_000;
@@ -545,14 +525,12 @@ pub fn format_local_rfc3339_millis(unix_ms: u64) -> String {
     )
 }
 
-/// 返回本地日历日期 `YYYY-MM-DD`。
 #[must_use]
 pub fn local_ymd_string(unix_secs: u64) -> String {
     let (year, month, day, _, _, _, _) = civil_local_from_unix_secs(unix_secs);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// 返回 `unix_secs` 所在本地日历日 `00:00:00` 对应的 UTC Unix 秒时间戳。
 #[must_use]
 pub fn local_day_start_unix_secs(unix_secs: u64) -> u64 {
     let (year, month, day, _, _, _, offset_now) = civil_local_from_unix_secs(unix_secs);
@@ -582,43 +560,31 @@ mod tests {
 
     #[test]
     fn parses_synthetic_tzif_v2_and_resolves_transitions() {
-        // Minimal TZif v2:
-        // v1 header (44 bytes): 1 type, 0 transitions
-        // v1 body: 1 type (6 bytes: utoff=0)
-        // v2 header (44 bytes): 2 transitions, 2 types
-        // v2 body: 2 * 8B transitions (1000, 2000), 2 * 1B indices ([1, 0]),
-        //          2 * 6B types (utoff=28800, utoff=32400)
         let mut buf = Vec::new();
-        // v1 header
         buf.extend_from_slice(b"TZif2");
         buf.extend_from_slice(&[0u8; 15]);
-        buf.extend_from_slice(&0u32.to_be_bytes()); // isutcnt
-        buf.extend_from_slice(&0u32.to_be_bytes()); // isstdcnt
-        buf.extend_from_slice(&0u32.to_be_bytes()); // leapcnt
-        buf.extend_from_slice(&0u32.to_be_bytes()); // timecnt
-        buf.extend_from_slice(&1u32.to_be_bytes()); // typecnt
-        buf.extend_from_slice(&0u32.to_be_bytes()); // charcnt
-        // v1 body (1 type * 6 bytes)
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(&1u32.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes());
         buf.extend_from_slice(&0i32.to_be_bytes());
         buf.push(0);
         buf.push(0);
 
-        // v2 header
         buf.extend_from_slice(b"TZif2");
         buf.extend_from_slice(&[0u8; 15]);
-        buf.extend_from_slice(&0u32.to_be_bytes()); // isutcnt
-        buf.extend_from_slice(&0u32.to_be_bytes()); // isstdcnt
-        buf.extend_from_slice(&0u32.to_be_bytes()); // leapcnt
-        buf.extend_from_slice(&2u32.to_be_bytes()); // timecnt
-        buf.extend_from_slice(&2u32.to_be_bytes()); // typecnt
-        buf.extend_from_slice(&0u32.to_be_bytes()); // charcnt
-        // v2 transitions
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(&2u32.to_be_bytes());
+        buf.extend_from_slice(&2u32.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes());
         buf.extend_from_slice(&1_000i64.to_be_bytes());
         buf.extend_from_slice(&2_000i64.to_be_bytes());
-        // v2 indices
         buf.push(1);
         buf.push(0);
-        // v2 types: [0] = +08:00 (28800), [1] = +09:00 (32400)
         buf.extend_from_slice(&28_800i32.to_be_bytes());
         buf.push(0);
         buf.push(0);
@@ -648,9 +614,6 @@ HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\TimeZoneInformation
         let cn = parse_windows_tz_reg_output(china).expect("china tz");
         assert_eq!(cn.offset_secs_at(1_700_000_000), 28_800);
 
-        // US Pacific (Bias=480, DaylightBias=-60, DST starts 2nd Sun Mar 02:00, ends 1st Sun Nov 02:00)
-        // StandardStart: month=11(0x0b), dow=0, day=1, hour=2
-        // DaylightStart: month=3(0x03), dow=0, day=2, hour=2
         let pacific = r"
 HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\TimeZoneInformation
     Bias    REG_DWORD    0x1e0
@@ -661,10 +624,8 @@ HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\TimeZoneInformation
     StandardStart    REG_BINARY    00000b00000001000200000000000000
 ";
         let pt = parse_windows_tz_reg_output(pacific).expect("pacific tz");
-        // 2026-07-01T12:00:00Z is in PDT (-07:00 = -25200)
         let july = days_from_civil(2026, 7, 1) * SECS_PER_DAY + 12 * 3600;
         assert_eq!(pt.offset_secs_at(july), -25_200);
-        // 2026-01-15T12:00:00Z is in PST (-08:00 = -28800)
         let jan = days_from_civil(2026, 1, 15) * SECS_PER_DAY + 12 * 3600;
         assert_eq!(pt.offset_secs_at(jan), -28_800);
     }
@@ -685,7 +646,6 @@ HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\TimeZoneInformation
         assert!(rfc.contains(".123"));
         assert!(rfc.len() == 29);
 
-        // Multi-byte UTF-8 TZ values where byte index 3 falls inside a char must not panic.
         assert_eq!(parse_tz_env_value("éé+8"), None);
         assert_eq!(parse_tz_env_value("中+8"), None);
         assert_eq!(parse_tz_env_value("UTC+08:00"), Some(28_800));

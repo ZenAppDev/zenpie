@@ -5,7 +5,6 @@ use thiserror::Error;
 const BEGIN: &str = "<!-- zenpie:begin";
 const END: &str = "<!-- zenpie:end -->";
 
-/// 拒绝无法安全区分受管内容与手写内容的编辑。
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum BlockError {
     #[error("无效的受管区块所有者")]
@@ -71,7 +70,6 @@ fn locate(doc: &str, owner: &str) -> Result<Option<Range<usize>>, BlockError> {
     Ok(block)
 }
 
-/// 预览指定所有者的受管区块变更。`None` 移除该区块。保留区块外字节与文档换行风格。
 pub fn edit_managed_markdown(
     doc: &str,
     owner: &str,

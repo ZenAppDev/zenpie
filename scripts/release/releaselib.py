@@ -1,7 +1,3 @@
-"""发版脚本共用工具（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）：SemVer、CHANGELOG、三份版本文件改写与 git 封装。
-
-只用 Python 标准库（3.9+），三平台 Runner 与开发机都能直接跑。
-"""
 
 from __future__ import annotations
 
@@ -21,10 +17,8 @@ VERSION_FILES = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md")
 
 
 class ReleaseError(Exception):
-    """发版前置条件不满足（脚本以非零退出，消息直接展示在 CI 日志里）。"""
+    pass
 
-
-# ---------------------------------------------------------------- SemVer
 
 Version = Tuple[int, int, int]
 
@@ -37,7 +31,6 @@ def parse_version(text: str) -> Version:
 
 
 def parse_release_version(text: str) -> Tuple[Version, Optional[int]]:
-    """解析正式版本 `X.Y.Z` 或预发布版本 `X.Y.Z-rc.N`（N >= 1）。"""
     m = SEMVER_RE.match(text.strip())
     if not m:
         raise ReleaseError(f"版本号 {text!r} 不是合法的 MAJOR.MINOR.PATCH 或 MAJOR.MINOR.PATCH-rc.N")
@@ -64,7 +57,6 @@ def _normalize_tag(t: str) -> str:
 
 
 def stable_tag_versions(tags: Iterable[str]) -> List[Version]:
-    """从 `v1.2.3` 形式的标签里取稳定版本；预发布、构建元数据与其它标签一律忽略。"""
     out = []
     for raw in tags:
         t = _normalize_tag(raw)
@@ -74,13 +66,11 @@ def stable_tag_versions(tags: Iterable[str]) -> List[Version]:
 
 
 def is_release_tag(tag: str) -> bool:
-    """判断标签是否为受控的正式标签 `vX.Y.Z` 或预发布标签 `vX.Y.Z-rc.N`。"""
     t = _normalize_tag(tag)
     return t.startswith("v") and SEMVER_RE.match(t[1:]) is not None
 
 
 def rc_tag_numbers(tags: Iterable[str], base: Version) -> List[int]:
-    """提取所有匹配 `v{base}-rc.<N>` 的正整数序号（升序去重）。"""
     out = []
     for raw in tags:
         t = _normalize_tag(raw)
@@ -93,7 +83,6 @@ def rc_tag_numbers(tags: Iterable[str], base: Version) -> List[int]:
 
 
 def choose_rc_version(base: Version, tags: Iterable[str]) -> Tuple[int, Optional[int]]:
-    """为目标正式基线版本分配下一个空闲 `-rc.N`，返回 `(next_rc, prev_rc)`。"""
     existing = rc_tag_numbers(tags, base)
     if not existing:
         return 1, None
@@ -105,7 +94,6 @@ PATCH_CARRY_MAX = 9
 
 
 def choose_version(workspace: Version, occupied: Iterable[Version]) -> Version:
-    """选下一个版本号：空闲且不低于最高稳定标签就直接用；否则从 max(workspace, highest) 起递增 PATCH，满 9 进位 MINOR（0.4.9 → 0.5.0，MINOR 不自动进位至 1.0.0）。"""
     occ = set(occupied)
     highest = max(occ) if occ else None
     if workspace not in occ and (highest is None or workspace > highest):
@@ -119,13 +107,11 @@ def choose_version(workspace: Version, occupied: Iterable[Version]) -> Version:
     return cur
 
 
-# ---------------------------------------------------------------- CHANGELOG
 
 _HEADING = re.compile(r"^## \[([^\]]+)\]")
 
 
 def changelog_section(text: str, name: str) -> Optional[str]:
-    """`## [name]` 区段正文（不含标题行）；不存在返回 None。"""
     lines = text.splitlines()
     start = None
     for i, line in enumerate(lines):
@@ -148,7 +134,6 @@ _PLACEHOLDERS = {"-", "- none", "- n/a", "- tbd", "- todo", "无", "- 无", "tbd
 
 
 def has_real_entries(section: Optional[str]) -> bool:
-    """CHANGELOG 非空门禁（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）：剥离标题、HTML 注释、链接定义与 Full Changelog 行后必须还有真实条目。"""
     if not section:
         return False
     text = re.sub(r"<!--.*?-->", "", section, flags=re.S)
@@ -181,10 +166,6 @@ def promote_changelog(
     repo: str = REPO_URL,
     allow_empty: bool = False,
 ) -> str:
-    """把 `## [Unreleased]` 晋升为 `## [version] - date`（已手写目标区段时原样保留），并更新文末链接。
-
-    `allow_empty=True` 用于 `-rc.N` 预发布：目标区段没有真实条目时原样返回，不触发非空门禁。
-    """
     original = text
     has_target = changelog_section(text, version) is not None
     if not has_target:
@@ -206,7 +187,6 @@ def promote_changelog(
     unreleased, this = _link_defs(prev, version, repo)
     lines = [l for l in text.rstrip("\n").splitlines()]
     lines = [l for l in lines if not l.startswith("[Unreleased]: ") and not l.startswith(f"[{version}]: ")]
-    # 链接定义统一放在文末：Unreleased 在最前，新版本紧随其后
     first_def = next((i for i, l in enumerate(lines) if re.match(r"^\[[^\]]+\]:\s", l)), len(lines))
     while first_def > 0 and lines[first_def - 1].strip() == "":
         first_def -= 1
@@ -214,7 +194,6 @@ def promote_changelog(
     return "\n".join(head + ["", unreleased, this] + defs) + "\n"
 
 
-# ---------------------------------------------------------------- 版本文件改写
 
 def workspace_version(cargo_toml: str) -> str:
     section = re.search(r"^\[workspace\.package\]\s*$(.*?)(?=^\[)", cargo_toml, flags=re.M | re.S)
@@ -227,7 +206,6 @@ def workspace_version(cargo_toml: str) -> str:
 
 
 def rewrite_cargo_toml(text: str, new: str) -> str:
-    """改写 [workspace.package].version 与全部工作区内部 path 依赖版本，第三方依赖一律不动。"""
     old = workspace_version(text)
     out, section = [], ""
     for line in text.splitlines(keepends=True):
@@ -246,7 +224,6 @@ def rewrite_cargo_toml(text: str, new: str) -> str:
 
 
 def rewrite_cargo_lock(text: str, new: str, old: Optional[str] = None) -> str:
-    """改写全部没有 `source` 的工作区内部 crate 版本（第三方包不动）。"""
     _ = old
     blocks = re.split(r"(?m)^(?=\[\[package\]\]\s*$)", text)
     out = []
@@ -257,7 +234,6 @@ def rewrite_cargo_lock(text: str, new: str, old: Optional[str] = None) -> str:
     return "".join(out)
 
 
-# ---------------------------------------------------------------- git
 
 def git(args: Sequence[str], cwd: Optional[str] = None, check: bool = True, env: Optional[dict] = None) -> str:
     full_env = dict(os.environ)
@@ -282,7 +258,6 @@ def is_ancestor(a: str, b: str, cwd: Optional[str] = None) -> bool:
 
 
 def write_output(**kv: str) -> None:
-    """写 `$GITHUB_OUTPUT`（多行值用 heredoc 语法）；本地运行时打印。"""
     path = os.environ.get("GITHUB_OUTPUT")
     lines = []
     for k, v in kv.items():

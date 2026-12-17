@@ -1,10 +1,3 @@
-//! 单个 Wasm 实例与 `call_resumable` 驱动器（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
-//!
-//! - **fuel 只当分片计数器**：每次进入或恢复执行前设 [`CallOptions::fuel_slice`]，用尽时核对墙钟，
-//!   未超时就让出 tokio 线程再续（03-plugin-abi.md 的「加载器的七个阶段」一节）。
-//! - **挂起期间不执行任何插件代码**：异步操作完成后结果进收件箱，插件用 `take` 取回（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
-//! - **陷阱即作废**：驱动器返回错误时调用方必须丢弃整个实例，不再复用。
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,43 +17,31 @@ use super::imports::{AbiViolation, HostState, Op, PluginEnv, Suspend, encode_hea
 use super::mcp_stdio;
 use crate::bus::{ErrorCode, PluginError};
 
-/// 一次导出调用的执行参数。
 #[derive(Debug, Clone, Copy)]
 pub struct CallOptions {
-    /// 墙钟截止时间（提前返回之前适用，见03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
     pub deadline: Instant,
-    /// fuel 分片大小，默认 1 M。
     pub fuel_slice: u64,
-    /// 提前返回之后的「无进展超时」。
     pub stream_idle_timeout: Duration,
 }
 
-/// 导出调用失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CallError {
-    /// 墙钟超时（含 fuel 分片边界与挂起点判定）。
     #[error("插件调用超时")]
     Timeout,
-    /// 插件陷阱（`unreachable`、越界、栈溢出、panic）或 ABI 违规。
     #[error("插件陷阱：{0}")]
     Trap(String),
-    /// 实例池已满且等待超时。
     #[error("插件实例池已满")]
     Busy,
-    /// 插件没有这个导出。
     #[error("插件没有导出 `{0}`")]
     MissingExport(String),
-    /// 实例化失败。
     #[error("实例化失败：{0}")]
     Instantiate(String),
-    /// 调用方在返回前主动取消（如客户端断连）：丢弃半途实例但不计入插件陷阱。
     #[error("调用方已取消")]
     Cancelled,
 }
 
 impl CallError {
-    /// 折叠成交还给调用方的 `plugin-error`（03-plugin-abi.md 的「加载器的七个阶段」一节：超时类为 `timeout`，其余为 `internal`）。
     pub fn into_plugin_error(self) -> PluginError {
         let code = match self {
             CallError::Timeout => ErrorCode::Timeout,
@@ -72,17 +53,14 @@ impl CallError {
     }
 }
 
-/// 提前返回（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）或正常结束时交给调用方的返回载荷。
 pub(crate) type EarlyTx = oneshot::Sender<Result<Option<Vec<u8>>, CallError>>;
 
-/// 一个已实例化的插件实例。
 pub(crate) struct Instance {
     pub(crate) store: Store<HostState>,
     instance: wasmi::Instance,
     alloc: TypedFunc<(i32, i32), i32>,
     free: TypedFunc<(i32, i32, i32), ()>,
     memory: Memory,
-    /// 运行时自带函数（分配、释放）的 fuel 预算：它们不该跑很久，超了就是插件有问题。
     runtime_fuel: u64,
 }
 
@@ -114,7 +92,6 @@ impl Instance {
         store.limiter(|s| &mut s.limits);
         let inst_err = |e: wasmi::Error| CallError::Instantiate(e.to_string());
         store.set_fuel(runtime_fuel).map_err(inst_err)?;
-        // 无 start 段已在 Stage 4 校验过，实例化不会执行插件代码。
         let instance = linker
             .instantiate_and_start(&mut store, module)
             .map_err(inst_err)?;
@@ -138,7 +115,6 @@ impl Instance {
         })
     }
 
-    /// 当前线性内存字节数。
     pub(crate) fn memory_size(&self) -> usize {
         self.memory.data_size(&self.store)
     }
@@ -188,9 +164,6 @@ impl Instance {
         Ok(buf)
     }
 
-    /// 调用一个导出，驱动到结束。`early` 在提前返回（见03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）或结束时被消费。
-    ///
-    /// 返回 `Ok(None)` 表示返回值已经经 `early` 交付（无返回值或提前返回）。
     pub(crate) async fn call(
         &mut self,
         export: &str,
@@ -337,7 +310,6 @@ fn bodies_of(store: &Store<HostState>) -> Result<Arc<Mutex<BodyTable>>, CallErro
         .ok_or_else(|| CallError::Trap("缺少调用作用域".into()))
 }
 
-/// 异步完成一个挂起操作，返回交给插件的 i64。
 async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> {
     match op {
         Op::Sleep(d) => {
@@ -391,7 +363,6 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
                 let err = PluginError::invalid_input(format!("未知读句柄 {body}"));
                 return Ok(store.data_mut().put_err(&err));
             };
-            // 空块不能用 OK(0) 表达（原始字节约定要求 n >= 1），循环跳过空块避免递归 Box::pin。
             let mut chunk = loop {
                 match stream.next_chunk().await {
                     None => {

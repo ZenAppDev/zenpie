@@ -1,8 +1,3 @@
-//! Layer E（`ota-release`）：三平台单二进制纯 Rust OTA 原子替换、安全校验与崩溃熔断对账
-//! （docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节；用例 `E2E-OTA-002`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
-//!
-//! 全部使用进程内本地 `axum` Fake GitHub Releases 服务与临时目录，严禁触碰公网或宿主机真实配置。
-
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -67,9 +62,6 @@ fn test_ota_config(base_url: &str, family: AssetFamily, current_version: &str) -
     cfg
 }
 
-/// E2E-OTA-002：Fake Releases 驱动 `v0.1.0 -> v0.1.1` 单二进制下载、四重 SHA-256 校验、
-/// `daemonctl` 排空本地 `zenpie serve`、平台原子替换（Unix 新 inode / 跨进程排他锁幂等）与启动对账，
-/// 全程不触碰本机 Agent 配置。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
     let Some((triple, ext)) = target_spec(std::env::consts::OS, std::env::consts::ARCH) else {
@@ -82,7 +74,6 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
 
     let bin_v2 = b"#!/bin/sh\necho zenpie 0.1.1\n";
 
-    // 归档包含白名单单二进制 + 一个非白名单可执行文件（应被静默忽略）
     let archive_bytes = build_archive(
         is_zip,
         &[
@@ -121,7 +112,6 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
         Some(Reply::bytes(200, sidecar.clone()))
     });
 
-    // 独立临时目录：安装目录 + 实例目录 + 沙箱 Agent 配置
     let root = tempfile::tempdir().expect("root");
     let install_dir = root.path().join("bin");
     let instance_home = root.path().join("home");
@@ -135,11 +125,9 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
     let agent_cfg_sentinel = br#"{ "userOwned": true, "theme": "graphite" }"#;
     fs::write(&agent_cfg_path, agent_cfg_sentinel).expect("write agent cfg");
 
-    // 安装目录放入真实可运行的 zenpie 副本
     let installed_bin = install_dir.join(&bin_name);
     fs::copy(zenpie_bin(), &installed_bin).expect("copy zenpie");
 
-    // 1. 拉起由 daemonctl 托管的本机 zenpie serve
     let mut opts = DaemonOptions::new(&installed_bin);
     opts.home = Some(instance_home.clone());
     opts.inference_addr = "127.0.0.1:0".into();
@@ -155,7 +143,6 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
     let ctl = DaemonCtl::start(&opts).await.expect("start zenpie serve");
     assert!(ctl.is_running().await);
 
-    // 2. DesktopUpdater 检查更新、防重入、下载并四重校验暂存
     let cfg = test_ota_config(&base, AssetFamily::Zenpie, "0.1.0");
     let mut updater =
         DesktopUpdater::new(cfg.clone(), data_dir.clone(), installed_bin.clone()).expect("updater");
@@ -183,7 +170,6 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
         "非白名单文件绝不进入暂存"
     );
 
-    // 3. 替换前经 daemonctl 优雅排空本机 zenpie serve（释放进程句柄与 Windows 文件锁）
     ctl.stop().await.expect("drain zenpie serve");
     assert!(!DaemonCtl::probe(Some(&instance_home)).await);
 
@@ -193,7 +179,6 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
         fs::metadata(&installed_bin).expect("meta").ino()
     };
 
-    // 4. 执行真实平台原子替换（Unix 同时实跑生成的 /bin/sh 脱离脚本，验证新 inode mv -f 与自删）
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -219,10 +204,8 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
         );
     }
 
-    // 跨进程排他锁 + 幂等替换校验（Windows 走主路径，Unix 验证与脚本结果幂等兼容）
     apply_manifest_atomic(&prepared.manifest_path, false).expect("atomic apply");
     assert!(lock_path_for(&installed_bin).exists());
-    // 模拟兄弟替换器二次触发：目标已匹配 SHA-256，幂等跳过
     apply_manifest_atomic(&prepared.manifest_path, false).expect("idempotent sibling apply");
 
     assert_eq!(
@@ -230,7 +213,6 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
         hex_sha256(bin_v2)
     );
 
-    // 5. 新版本启动对账：reconcile_pending_update 返回 Applied("0.1.1") 并清扫暂存
     let stale_temp = root.path().join("tmp-stages");
     fs::create_dir_all(stale_temp.join("zenpie-update-999999-0.1.1")).expect("stale");
     assert_eq!(cleanup_stale_stages(&stale_temp), 1);
@@ -244,7 +226,6 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
         "对账成功后清理 manifest.json"
     );
 
-    // 6. 本地 Agent 配置零触碰
     assert_eq!(
         fs::read(&agent_cfg_path).expect("read agent cfg"),
         agent_cfg_sentinel,
@@ -252,10 +233,6 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
     );
 }
 
-/// E2E-OTA-002（负向与熔断）：校验 URL 篡改拦截、404/500 语义区分、摘要不匹配、
-/// 路径穿越、压缩炸弹拦截、CLI `zenpie update check --json` 及 3 次失败熔断。
-///
-/// 假 Release 用 `v99.0.0`：第 4 步调用的是真实 `zenpie` 二进制（当前版本取自工作区），版本必须严格高于它。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
     let Some((triple, ext)) = target_spec(std::env::consts::OS, std::env::consts::ARCH) else {
@@ -265,7 +242,6 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
     let asset_name = format!("zenpie-v99.0.0-{triple}.{ext}");
     let client = http_client().expect("http");
 
-    // 1. 404 → Ok(None)；500 → Err(Http)，绝不伪报最新
     let up_404 = Upstream::start().await;
     up_404.handler("GET", "/repos/ZenAppDev/zenpie/releases/latest", |_| {
         Some(Reply::json(404, &json!({"message": "Not Found"})))
@@ -283,7 +259,6 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
         Err(OtaError::Http(_))
     ));
 
-    // 2. URL 篡改拦截（外链 / query 注入）
     let up_bad_url = Upstream::start().await;
     let asset_c = asset_name.clone();
     up_bad_url.handler("GET", "/repos/ZenAppDev/zenpie/releases/latest", move |_| {
@@ -304,7 +279,6 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
         Err(OtaError::UntrustedUrl(_))
     ));
 
-    // 3. 归档摘要不匹配 & 压缩炸弹上限拦截
     let up_pkg = Upstream::start().await;
     let base = up_pkg.base_url();
     let dl_path = format!("/ZenAppDev/zenpie/releases/download/v99.0.0/{asset_name}");
@@ -350,7 +324,6 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
         Err(OtaError::ChecksumMismatch { .. })
     ));
 
-    // 换上正确归档摘要，验证压缩炸弹流式拦截
     let up_bomb = Upstream::start().await;
     let base_b = up_bomb.base_url();
     let dl_url_b = format!("{base_b}{dl_path}");
@@ -388,7 +361,6 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
         Err(OtaError::SizeLimitExceeded { .. })
     ));
 
-    // 4. `zenpie update check --json` CLI 冒烟验证（显式隔离 ZENPIE_HOME，避免读宿主机 ~/.zenpie/config/update-prefs.json）
     let cli_out = Command::new(zenpie_bin())
         .env("ZENPIE_HOME", root.path())
         .args([
@@ -411,7 +383,6 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
     assert_eq!(parsed["update_available"], true);
     assert_eq!(parsed["offer"]["version"], "99.0.0");
 
-    // 5. MAX_PENDING_ATTEMPTS = 3 熔断对账验证
     let mut cfg_ok = test_ota_config(&base_b, AssetFamily::Zenpie, "0.1.0");
     cfg_ok.max_binary_bytes = 64 * 1024;
     let stage_data = root.path().join("circuit-data");
@@ -433,14 +404,6 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
     assert!(!prepared.manifest_path.exists());
 }
 
-/// 真实 Windows 可执行文件单二进制 OTA 替换、重启、回滚与清理回归测试。
-///
-/// 覆盖生产环境中的 4 类 Windows 专属故障面：
-/// 1. 运行中的 `zenpie.exe serve` 经 `zenpie.exe update apply --yes` 排空停服（等待 PID 退出释放文件锁）→
-///    自拷贝脱离 helper 替换 → 携带 `relaunch_args` 自动重拉起新版本 → 首启清理旧 helper 与暂存（含空格与 Unicode 路径）；
-/// 2. 上次更新残留的 `.zenpie-previous` 仍被旧进程映射锁定时，自动退化唯一备份后缀不阻塞更新；
-/// 3. `ArmedReplacer::cancel()` 先终止旧 helper 再关管道，绝不提前误触发替换且立即清理 helper 副本；
-/// 4. 事务替换第 2 个目标失败时整组回滚第 1 个二进制，并写入 `last-apply-error.txt` 诊断文件。
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
@@ -473,7 +436,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
     let asset_name = format!("zenpie-v99.0.0-{triple}.{ext}");
 
     let orig_bytes = fs::read(zenpie_bin()).expect("read zenpie.exe");
-    // 在 PE 尾部附加无害标记字节：保持有效可执行 PE，同时产生全新的 SHA-256
     let mut v2_bytes = orig_bytes.clone();
     v2_bytes.extend_from_slice(b"\0ZENPIE_WINDOWS_OTA_V99_MARKER");
     let v2_sha = hex_sha256(&v2_bytes);
@@ -515,7 +477,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         Some(Reply::bytes(200, sidecar.clone()))
     });
 
-    // 路径同时含空格与 Unicode，验证 Windows 参数传递与自拷贝 helper 零路径转义问题
     let root = tempfile::tempdir().expect("root");
     let install_dir = root.path().join("bin with spaces 测试");
     let instance_home = root.path().join("home dir 测试");
@@ -526,7 +487,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
     let installed_bin = install_dir.join("zenpie.exe");
     fs::write(&installed_bin, &orig_bytes).expect("write v1 zenpie.exe");
 
-    // 1. 拉起真实运行中的 v1 `zenpie.exe serve`
     let mut opts = DaemonOptions::new(&installed_bin);
     opts.home = Some(instance_home.clone());
     opts.inference_addr = "127.0.0.1:0".into();
@@ -547,10 +507,8 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         bin: installed_bin.clone(),
         home: instance_home.clone(),
     };
-    // 释放 DaemonCtl 句柄（不杀进程），交由 `zenpie update apply --yes` 经 IPC 排空停服
     drop(ctl);
 
-    // 2. 执行真实 `zenpie.exe --home <home> update apply --yes`
     let apply_out = Command::new(&installed_bin)
         .args([
             "--home",
@@ -578,7 +536,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         String::from_utf8_lossy(&apply_out.stderr)
     );
 
-    // 3. 等待脱离 Windows helper 完成磁盘替换并自动重拉起新版 `zenpie.exe serve`
     let mut replaced = false;
     for _ in 0..75 {
         if sha256_file(&installed_bin).ok().as_deref() == Some(v2_sha.as_str()) {
@@ -605,7 +562,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         "Windows 脱离 helper 替换完成后必须携带 relaunch_args 自动重拉起 zenpie serve"
     );
 
-    // 4. 优雅停止重拉起的新版守护进程，再校验启动期清理与对账
     let stop_out = Command::new(&installed_bin)
         .args(["--home", &instance_home.to_string_lossy(), "stop"])
         .output()
@@ -643,7 +599,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         "成功应用后不应残留 last-apply-error.txt"
     );
 
-    // 5. 验证被旧进程锁定的 `.zenpie-previous` 退化唯一备份名，以及 ArmedReplacer::cancel()
     let prev_path = install_dir.join("zenpie.exe.zenpie-previous");
     fs::write(&prev_path, &orig_bytes).expect("write locked previous");
     let lock_home = root.path().join("lock-home");
@@ -666,7 +621,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
             .spawn()
             .expect("spawn process holding .zenpie-previous"),
     ));
-    // 等待子进程完成启动（确保 PE 映像句柄稳定映射）
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let mut v3_bytes = orig_bytes.clone();
@@ -696,7 +650,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
     )
     .expect("write manifest v3");
 
-    // 5a. 装弹一个后台 helper 后立即 cancel()：不得触发替换且立刻删除 helper 文件
     let armed =
         zenpie_x::ota::replace::arm_replacer(&data_dir, &manifest_v3_path, &installed_bin, false)
             .expect("arm background helper");
@@ -711,12 +664,10 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         "cancel() 绝不可在关闭管道时误触发旧 helper 替换"
     );
 
-    // 5b. 在 `.zenpie-previous` 被旧进程锁定的情况下执行替换，必须通过唯一后缀备份成功
     apply_manifest_atomic(&manifest_v3_path, false)
         .expect("锁定 .zenpie-previous 时必须自动退化唯一后缀备份并成功替换");
     assert_eq!(sha256_file(&installed_bin).expect("now v3"), v3_sha);
 
-    // 释放锁定旧进程后，cleanup_previous_binaries 必须清扫默认与带后缀的全部 `.zenpie-previous*`
     if let Some(mut c) = locked_child.0.take() {
         let _ = c.kill();
         let _ = c.wait();
@@ -733,7 +684,6 @@ async fn e2e_ota_windows_live_running_exe_swap_relaunch_and_cleanup() {
         "释放旧进程后应清理全部 .zenpie-previous* 备份，残留：{remaining_prev:?}"
     );
 
-    // 6. 验证脱离 helper 失败回滚时恢复第 1 个目标并落盘 last-apply-error.txt
     let rb_dir = root.path().join("rollback-bin");
     let rb_data = root.path().join("rollback-data");
     let rb_upd = rb_data.join("update");

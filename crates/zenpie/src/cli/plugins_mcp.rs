@@ -1,5 +1,3 @@
-//! 插件离线扫描、打包、安全模式与 `zenpie mcp` stdio JSON-RPC 桥接。
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -172,7 +170,6 @@ pub(super) fn safe_mode(state_dir: PathBuf, command: SafeModeCommand) -> ExitCod
     }
 }
 
-/// 从本地开发目录暂存并展示 Diff；给了 `--sha256` 且一致才落盘。
 pub(super) fn preview_dev_then_apply(
     home: Option<&PathBuf>,
     dir: &Path,
@@ -199,7 +196,6 @@ pub(super) fn preview_dev_then_apply(
     )
 }
 
-/// 暂存并展示 Diff；给了 `--sha256` 且与暂存一致才落盘（CLI 等价于原生确认框）。
 pub(super) fn preview_then_apply(
     home: Option<&PathBuf>,
     id: &str,
@@ -245,7 +241,6 @@ pub(super) fn pack(dir: &Path, output: Option<PathBuf>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// stdio MCP 桥接：逐行读入 JSON-RPC 2.0 请求，转发至运行中网关的 `http://<inference>/mcp`。
 pub(super) fn mcp_stdio(
     home: Option<&PathBuf>,
     profile: Option<String>,

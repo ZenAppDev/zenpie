@@ -1,5 +1,3 @@
-//! 管理面系统配置路由：日志、网络代理、模型策略、存储、路由、访问范围规则、协议与处理管线。
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,13 +23,11 @@ use zenpie_host::bus::CallContext;
 use super::{AdminError, AdminResult};
 use crate::gateway::{GatewayError, Shared, federation, lock, pipeline, protocol, provider_models};
 
-/// 最近的插件与网关日志（已打码，含重启 JSONL 回填，09-persistence-and-caching.md），供「用量与日志」页。
 pub(super) async fn logs(State(s): State<Arc<Shared>>) -> Json<Vec<zenpie_api::LogEntry>> {
     let entries: Vec<zenpie_api::LogEntry> = s.logs.recent().into_iter().rev().take(500).collect();
     Json(entries)
 }
 
-/// `GET /api/v1/logs/files`：列出 `~/.zenpie/logs/` 下的持久化诊断与审计日志文件。
 pub(super) async fn list_log_files(State(s): State<Arc<Shared>>) -> Json<Vec<LogFileInfo>> {
     let files = zenpie_x::logging::list_log_files(&s.dirs.logs)
         .into_iter()
@@ -52,7 +48,6 @@ pub(super) struct LogTailQuery {
     lines: Option<usize>,
 }
 
-/// `GET /api/v1/logs/tail?file=<name>&lines=<N>`：严格目录禁闭校验下读取单个日志文件尾部内容。
 pub(super) async fn tail_log_file(
     State(s): State<Arc<Shared>>,
     Query(q): Query<LogTailQuery>,
@@ -93,7 +88,6 @@ pub(super) async fn tail_log_file(
     }))
 }
 
-/// `POST /api/v1/logs/clear`：清空运行期日志缓冲并清理 `~/.zenpie/logs/` 下的日志文件（活动句柄原地截断归零）。
 pub(super) async fn clear_logs(
     State(s): State<Arc<Shared>>,
 ) -> AdminResult<zenpie_api::ClearLogsResult> {
@@ -235,7 +229,6 @@ fn network_config_from_dto(
     Ok(cfg)
 }
 
-/// `GET /api/v1/network`：读取 `~/.zenpie/config/network.toml` 及当前脱敏生效代理摘要。
 pub(super) async fn get_network(State(s): State<Arc<Shared>>) -> AdminResult<NetworkConfigDto> {
     let cfg = zenpie_x::proxy::load_network_config(&s.dirs)
         .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
@@ -246,7 +239,6 @@ pub(super) async fn get_network(State(s): State<Arc<Shared>>) -> AdminResult<Net
     )))
 }
 
-/// `PUT /api/v1/network`：原子保存 `~/.zenpie/config/network.toml` 并无锁热替换网关与插件出站 HTTP 客户端。
 pub(super) async fn put_network(
     State(s): State<Arc<Shared>>,
     Json(req): Json<NetworkConfigDto>,
@@ -260,7 +252,6 @@ pub(super) async fn put_network(
     )))
 }
 
-/// `POST /api/v1/network/test`：使用指定或当前代理配置探测目标 URL 连通性。
 pub(super) async fn test_network(
     State(s): State<Arc<Shared>>,
     req: Option<Json<NetworkTestRequest>>,
@@ -327,12 +318,10 @@ fn model_policy_to_dto(policy: &ModelPolicyConfig) -> ModelPolicyDto {
     }
 }
 
-/// `GET /api/v1/models/policy`：读取全局与按 Agent 的上下文上限及默认思考强度策略。
 pub(super) async fn get_model_policy(State(s): State<Arc<Shared>>) -> Json<ModelPolicyDto> {
     Json(model_policy_to_dto(&s.config().model_policy))
 }
 
-/// `PUT /api/v1/models/policy`：更新全局与按 Agent 的上下文上限及默认思考强度策略。
 pub(super) async fn put_model_policy(
     State(s): State<Arc<Shared>>,
     Json(req): Json<ModelPolicyDto>,
@@ -364,7 +353,6 @@ pub(super) async fn put_model_policy(
     Ok(Json(out))
 }
 
-/// `GET /api/v1/storage`：统计 `~/.zenpie/` 目录与各类空间占用（09-persistence-and-caching.md 的「目录分工」一节）。
 pub(super) async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_api::StorageStats> {
     let u = zenpie_x::storage_usage(&s.dirs);
     Json(zenpie_api::StorageStats {
@@ -376,7 +364,6 @@ pub(super) async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_a
     })
 }
 
-/// `POST /api/v1/storage/clear-cache`：仅清空 `cache/` 可重建文件，保留 `config/`、`data/`、`state/`（09-persistence-and-caching.md 的「目录分工」一节）。
 pub(super) async fn clear_cache(
     State(s): State<Arc<Shared>>,
 ) -> AdminResult<zenpie_api::ClearCacheResult> {
@@ -397,8 +384,6 @@ pub(super) struct RequestsQuery {
     limit: Option<usize>,
 }
 
-/// `GET /api/v1/requests?request_id=&limit=`：代理至活跃 `usage-recorder` 插件返回本节点请求追踪列表；
-/// 未启用插件时返回空列表（宿主零历史环形缓冲）。
 pub(super) async fn requests(
     State(s): State<Arc<Shared>>,
     Query(q): Query<RequestsQuery>,
@@ -407,7 +392,6 @@ pub(super) async fn requests(
     Json(pipeline::usage_plugin::usage_list_request_traces(&s, rid, q.limit.unwrap_or(100)).await)
 }
 
-/// `GET /api/v1/requests/inflight`：返回当前瞬态在途请求列表（供实时流转图与托盘冷启动水合）。
 pub(super) async fn requests_inflight(State(s): State<Arc<Shared>>) -> Json<Vec<InFlightRequest>> {
     Json(s.inflight.snapshot())
 }
@@ -440,12 +424,10 @@ pub(super) struct UsageFlowMetricsQuery {
     window_secs: Option<u64>,
 }
 
-/// `GET /api/v1/usage/status`：返回用量记录插件可用状态与能力清单。
 pub(super) async fn usage_status(State(s): State<Arc<Shared>>) -> Json<Value> {
     Json(pipeline::usage_plugin::usage_status(&s).await)
 }
 
-/// `GET /api/v1/usage/summary`：按时间范围与维度返回聚合用量、费用与缓存命中率。
 pub(super) async fn usage_summary(
     State(s): State<Arc<Shared>>,
     Query(q): Query<UsageSummaryQuery>,
@@ -462,7 +444,6 @@ pub(super) async fn usage_summary(
     )
 }
 
-/// `GET /api/v1/usage/traces`：分页筛选历史追踪列表。
 pub(super) async fn usage_list_traces(
     State(s): State<Arc<Shared>>,
     Query(q): Query<pipeline::usage_plugin::UsageTracesQuery>,
@@ -470,7 +451,6 @@ pub(super) async fn usage_list_traces(
     Json(pipeline::usage_plugin::usage_list_traces(&s, q).await)
 }
 
-/// `GET /api/v1/usage/traces/{id}`：获取单条请求的完整追踪与 8 分区 `context_breakdown`。
 pub(super) async fn usage_trace_detail(
     State(s): State<Arc<Shared>>,
     Path(id): Path<String>,
@@ -478,7 +458,6 @@ pub(super) async fn usage_trace_detail(
     Json(pipeline::usage_plugin::usage_trace_detail(&s, &id).await)
 }
 
-/// `GET /api/v1/usage/traces/{id}/preview`：按需拉取内存易失脱敏提示词预览片段。
 pub(super) async fn usage_trace_preview(
     State(s): State<Arc<Shared>>,
     Path(id): Path<String>,
@@ -496,7 +475,6 @@ pub(super) async fn usage_trace_preview(
     )
 }
 
-/// `GET /api/v1/usage/flow-metrics`：获取实时流转图所需的近期窗口流量指标。
 pub(super) async fn usage_flow_metrics(
     State(s): State<Arc<Shared>>,
     Query(q): Query<UsageFlowMetricsQuery>,
@@ -504,12 +482,10 @@ pub(super) async fn usage_flow_metrics(
     Json(pipeline::usage_plugin::usage_flow_metrics(&s, q.window_secs).await)
 }
 
-/// `POST /api/v1/usage/clear`：清空用量记录插件中存储的历史汇总与追踪记录。
 pub(super) async fn usage_clear(State(s): State<Arc<Shared>>) -> Json<Value> {
     Json(pipeline::usage_plugin::usage_clear(&s).await)
 }
 
-/// `GET /api/v1/router/status`：只读查询独占路由插件的动态决策延迟窗口、熔断状态与亲和统计。
 pub(crate) async fn router_status(State(s): State<Arc<Shared>>) -> Json<RouterStatus> {
     let Some(active) = s.bus.active(Slot::Router) else {
         return Json(RouterStatus::default());
@@ -674,7 +650,6 @@ pub(super) struct GrantsReq {
     hosts: Vec<String>,
 }
 
-/// 用户为插件授权额外主机（原生界面添加自建服务时调用）。主机名格式与清单白名单相同。
 pub(super) async fn put_grants(
     State(s): State<Arc<Shared>>,
     Path(id): Path<String>,
@@ -942,7 +917,6 @@ pub(super) async fn put_pipeline(
         .validate()
         .map_err(|msg| AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", msg))?;
 
-    // 校验引用的插件均已安装且声明了匹配的槽位（10-middleware-and-observer.md）
     {
         let plugins = lock(&s.plugins);
         for mw in &record.middlewares {

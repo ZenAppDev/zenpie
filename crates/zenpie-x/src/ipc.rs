@@ -1,11 +1,3 @@
-//! 本机 IPC 与单实例（docs/architecture/01-architecture.md 的「本地服务、桌面端与远程服务器」一节）。
-//!
-//! - Unix：`<runtime>/zenpie.sock`，权限 `0600`，所在目录 `0700`；
-//! - Windows：命名管道 `\\.\pipe\zenpie-<目录摘要>`，`FIRST_PIPE_INSTANCE` 抢占单实例、拒绝远程客户端。
-//!
-//! 协议：一次连接一个请求，请求与响应各为一行 UTF-8 JSON（以 `\n` 结尾）。
-//! 绑定成功即持有单实例：已有实例在监听时 [`IpcServer::bind`] 返回 `AddrInUse`。
-
 use std::future::Future;
 use std::io;
 use std::path::Path;
@@ -15,16 +7,12 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
-/// 单条消息上限：1 MiB。
 pub const MAX_MESSAGE: usize = 1 << 20;
 
-/// `v0.0.6` 及更早版本本地服务使用的历史 IPC 端点名（供升级排空兼容探测）。
 pub const LEGACY_RUNTIME_ENDPOINT_NAME: &str = "zenpied";
 
-/// Windows 命名管道返回 `ERROR_PIPE_BUSY (231)` 时的默认连接等待上限，防止对未服务/卡死管道无限自旋。
 pub const DEFAULT_PIPE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// IPC 端点。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     #[cfg(unix)]
@@ -34,17 +22,14 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// 某个运行期目录对应的默认 `zenpie` 端点（每个实例一个）。
     pub fn for_runtime(runtime: &Path) -> Self {
         Self::for_named(runtime, "zenpie")
     }
 
-    /// 某个运行期目录下 `v0.0.6` 及更早版本使用的历史 `zenpied` 端点（仅用于旧进程探测与升级排空）。
     pub fn for_legacy_runtime(runtime: &Path) -> Self {
         Self::for_named(runtime, LEGACY_RUNTIME_ENDPOINT_NAME)
     }
 
-    /// Unix 上若端点套接字文件存在但已无存活监听进程，顺手清理残留文件；Windows 命名管道无需操作。
     pub async fn cleanup_stale_socket(&self) {
         #[cfg(unix)]
         {
@@ -54,7 +39,6 @@ impl Endpoint {
         }
     }
 
-    /// 某个运行期目录下指定名称的命名端点（例如桌面端使用 `"zenpie-desktop"`）。
     pub fn for_named(runtime: &Path, name: &str) -> Self {
         let safe: String = name
             .chars()
@@ -83,7 +67,6 @@ impl Endpoint {
         }
     }
 
-    /// 展示用的地址。
     pub fn display(&self) -> String {
         #[cfg(unix)]
         {
@@ -142,7 +125,6 @@ fn is_transient_accept_error(err: &io::Error) -> bool {
     )
 }
 
-/// 已绑定的 IPC 服务端（持有单实例）。
 #[derive(Debug)]
 pub struct IpcServer {
     endpoint: Endpoint,
@@ -153,7 +135,6 @@ pub struct IpcServer {
 }
 
 impl IpcServer {
-    /// 绑定端点。已有存活实例时返回 `AddrInUse`；Unix 上残留的失效套接字文件会被清理。
     pub async fn bind(endpoint: &Endpoint) -> io::Result<Self> {
         #[cfg(unix)]
         {
@@ -202,12 +183,10 @@ impl IpcServer {
         }
     }
 
-    /// 端点。
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
 
-    /// 循环处理请求直到 `shutdown` 完成。每个连接独立任务，处理函数收到请求行、返回响应行。
     pub async fn serve<H, Fut>(
         self,
         handler: H,
@@ -255,9 +234,6 @@ impl IpcServer {
                     () = &mut shutdown => break,
                     connected = server.connect() => {
                         if let Err(_err) = connected {
-                            // Windows 命名管道上若客户端在 ConnectNamedPipe 完成前断开
-                            // （如探测超时或进程退出，触发 ERROR_NO_DATA=232 / ERROR_BROKEN_PIPE=109），
-                            // 绝不能终止整个 IPC 服务循环；复位或替换实例并保持单实例占用后继续监听。
                             if server.disconnect().is_err() {
                                 server = ServerOptions::new()
                                     .reject_remote_clients(true)
@@ -305,7 +281,6 @@ async fn call_inner(
         let client = loop {
             match ClientOptions::new().open(&endpoint.name) {
                 Ok(c) => break c,
-                // ERROR_PIPE_BUSY：服务端正在为上一个连接创建新实例
                 Err(e) if e.raw_os_error() == Some(231) => {
                     if started.elapsed() >= open_timeout {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "IPC 管道繁忙超时"));
@@ -321,12 +296,10 @@ async fn call_inner(
     }
 }
 
-/// 发送一个请求并等待响应。没有实例在监听时返回 `NotFound` / `ConnectionRefused`。
 pub async fn call(endpoint: &Endpoint, request: &[u8]) -> io::Result<Vec<u8>> {
     call_inner(endpoint, request, DEFAULT_PIPE_OPEN_TIMEOUT).await
 }
 
-/// 发送一个请求并在指定时限内等待响应；超时时返回 `io::ErrorKind::TimedOut`。
 pub async fn call_with_timeout(
     endpoint: &Endpoint,
     request: &[u8],
@@ -370,7 +343,6 @@ mod tests {
         assert!(call(&ep, b"a\nb").await.is_err(), "换行必须拒绝");
         let _ = tx.send(());
         task.await.expect("join").expect("serve");
-        // 关闭后端点可以重新绑定
         IpcServer::bind(&ep).await.expect("rebind");
     }
 
@@ -393,7 +365,6 @@ mod tests {
     async fn call_with_timeout_bounds_unserved_and_busy_endpoints() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ep = Endpoint::for_runtime(&tmp.path().join("run"));
-        // Bound but intentionally not serving yet (simulates daemon mid-startup or stalled).
         let _server = IpcServer::bind(&ep).await.expect("bind");
 
         let ep1 = ep.clone();
@@ -414,8 +385,6 @@ mod tests {
         let ep = Endpoint::for_runtime(&tmp.path().join("run"));
         let server = IpcServer::bind(&ep).await.expect("bind");
 
-        // Simulate a client probing and disconnecting before `serve()` begins accepting
-        // (on Windows this triggers ERROR_NO_DATA=232 on the first ConnectNamedPipe).
         #[cfg(windows)]
         {
             if let Ok(early_client) =
@@ -443,13 +412,11 @@ mod tests {
             },
         ));
 
-        // First real request after early disconnect must succeed.
         let resp1 = call_with_timeout(&ep, b"ping1", Duration::from_secs(2))
             .await
             .expect("server must survive pre-serve disconnect");
         assert_eq!(resp1, b"alive:ping1");
 
-        // Another client connects and immediately drops mid-serve without sending a line.
         #[cfg(windows)]
         {
             if let Ok(mid_client) =

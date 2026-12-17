@@ -452,7 +452,6 @@ async fn mcp_handshake_and_discovery_do_not_emit_inflight_noise_while_tool_call_
 
 #[test]
 fn extract_mcp_called_tool_name_filters_noise_and_strips_plugin_prefix() {
-    // Valid direct, prefixed, and unwrapped tool calls
     assert_eq!(
         extract_mcp_called_tool_name("tools/call", &json!({"name": "web_search"})).as_deref(),
         Some("web_search")
@@ -477,7 +476,6 @@ fn extract_mcp_called_tool_name_filters_noise_and_strips_plugin_prefix() {
         Some("fetch_page")
     );
 
-    // Non-tools/call MCP control methods must never register as tool calls
     for method in [
         "initialize",
         "ping",
@@ -498,7 +496,6 @@ fn extract_mcp_called_tool_name_filters_noise_and_strips_plugin_prefix() {
         );
     }
 
-    // Blank, placeholder, control, and meta-discovery targets rejected both directly & wrapped
     for noisy in [
         "",
         "   ",

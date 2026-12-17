@@ -1,13 +1,3 @@
-#!/usr/bin/env python3
-"""发布构建包装（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节；用 Python 以便三平台 Runner 共用）。
-
-- 索引预热：探测 `https://index.crates.io/config.json`，最多 5 次线性退避；
-- 构建：`cargo auditable build --profile <profile> --locked --target <triple> -p <pkg>...`（默认 `--profile dist`，`RUSTFLAGS=-Dwarnings` 由调用方注入）；
-- 错误分流：剥离 ANSI 后只对网络 / 下载瞬时错误重试（最多 5 次，退避 15s * attempt）；
-  任何编译、类型或 Clippy 错误第 1 次即非零退出。
-
-`--self-test` 回归错误分类与重试策略（用假命令，不触网、不编译）。
-"""
 
 from __future__ import annotations
 
@@ -50,7 +40,6 @@ MAX_ATTEMPTS = 5
 
 
 def classify(output: str) -> str:
-    """`compile` | `network` | `other`。编译错误优先：日志里同时出现两类时绝不重试。"""
     text = ANSI.sub("", output)
     if COMPILE_RE.search(text):
         return "compile"
@@ -64,7 +53,7 @@ def warm_index(fetch: Callable[[], None], sleep: Callable[[float], None]) -> boo
         try:
             fetch()
             return True
-        except Exception as e:  # noqa: BLE001 - 预热只是尽力而为
+        except Exception as e:
             print(f"index warm-up {attempt}/{MAX_ATTEMPTS} failed: {e}")
             sleep(5 * attempt)
     return False
@@ -104,7 +93,7 @@ def _real_runner(cmd: Sequence[str]) -> "tuple[int, str]":
 
 
 def _fetch_index() -> None:
-    with urllib.request.urlopen("https://index.crates.io/config.json", timeout=20) as r:  # noqa: S310
+    with urllib.request.urlopen("https://index.crates.io/config.json", timeout=20) as r:
         r.read()
 
 

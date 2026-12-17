@@ -826,6 +826,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "desktop-model"
+version = "0.1.4"
+dependencies = [
+ "cpui",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zenpie-agent",
+ "zenpie-api",
+ "zenpie-decl",
+ "zenpie-x",
+]
+
+[[package]]
+name = "desktop-pages"
+version = "0.1.4"
+dependencies = [
+ "cpui",
+ "cpui-icons",
+ "desktop-model",
+ "desktop-widgets",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zenpie-agent",
+ "zenpie-api",
+ "zenpie-decl",
+ "zenpie-x",
+]
+
+[[package]]
+name = "desktop-widgets"
+version = "0.1.4"
+dependencies = [
+ "cpui",
+ "cpui-icons",
+ "desktop-model",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zenpie-agent",
+ "zenpie-api",
+ "zenpie-decl",
+ "zenpie-x",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4350,11 +4404,12 @@ version = "0.1.4"
 dependencies = [
  "cpui",
  "cpui-icons",
- "reqwest",
+ "desktop-model",
+ "desktop-pages",
+ "desktop-widgets",
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "zenpie-agent",

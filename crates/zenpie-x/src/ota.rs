@@ -1,13 +1,3 @@
-//! 单二进制纯 Rust OTA 自更新核心（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-//!
-//! 统一单二进制 `zenpie`（macOS / Windows 含 GUI + CLI/网关；Linux 统一通过多架构 Docker 镜像交付）共用本模块：
-//! - 纯 Rust `reqwest` + `rustls-graviola` + `webpki-roots`（零 C 编译）；
-//! - 严格版本门禁优先于资产查找 + 下载 URL 绝对白名单；
-//! - 逐块空闲超时（30s）+ 有界通道背压写盘 + 四重流式 SHA-256 校验链；
-//! - `<data-dir>/update/` 持久化暂存（`manifest.json` 最后原子写入）；
-//! - `reconcile_pending_update` 启动对账与 `MAX_PENDING_ATTEMPTS = 3` 熔断防死循环；
-//! - Unix 单引号脱离脚本新 inode 替换 / Windows 自拷贝脱离 helper + 持久化排他锁。
-
 pub mod archive;
 pub mod auto;
 mod reconcile;
@@ -33,86 +23,50 @@ pub use auto::{
 pub use reconcile::{cleanup_previous_binaries, cleanup_stale_stages, reconcile_pending_update};
 pub use stage::download_and_stage;
 
-/// 默认 GitHub Releases API 基础地址。
 pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/ZenAppDev/zenpie";
-/// 默认 GitHub Release 下载基础地址。
 pub const DEFAULT_DOWNLOAD_BASE: &str = "https://github.com/ZenAppDev/zenpie";
-/// 辅助替换模式命令行标记。
 pub const APPLY_ARG: &str = "--zenpie-apply-update";
 
-/// 单归档体积硬上限（256 MiB，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-/// `.sha256` sidecar 体积硬上限（64 KiB，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
-/// 单个解压二进制体积硬上限（256 MiB，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
-/// 请求与下载逐块空闲超时（30s，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-/// 启动对账连续重装弹熔断上限（3 次，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub const MAX_PENDING_ATTEMPTS: u32 = 3;
 
-/// OTA 错误。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum OtaError {
-    /// 网络或 HTTP 状态错误（首行截断至 160 字符）。
     #[error("检查或下载更新失败：{0}")]
     Http(String),
-    /// 发布包缺失当前受支持平台的归档。
     #[error("发布版本 {tag} 缺少资产 {expected}")]
-    MissingAsset {
-        /// 标签。
-        tag: String,
-        /// 期望资产名。
-        expected: String,
-    },
-    /// 下载地址不在绝对白名单内。
+    MissingAsset { tag: String, expected: String },
     #[error("更新下载地址不合法：{0}")]
     UntrustedUrl(String),
-    /// 校验文件格式不合法。
     #[error("校验文件不合法：{0}")]
     InvalidChecksum(String),
-    /// SHA-256 校验失败。
     #[error("{what} SHA-256 不匹配：期望 {expected}，实际 {actual}")]
     ChecksumMismatch {
-        /// 校验对象。
         what: String,
-        /// 期望摘要。
         expected: String,
-        /// 实际摘要。
         actual: String,
     },
-    /// 归档或解压内容不安全（路径穿越、符号链接、缺失目标二进制等）。
     #[error("更新归档不安全：{0}")]
     UnsafeArchive(String),
-    /// 超过体积硬上限。
     #[error("{what}超过体积上限（{limit} 字节）")]
-    SizeLimitExceeded {
-        /// 对象。
-        what: String,
-        /// 上限。
-        limit: u64,
-    },
-    /// 暂存清单损坏。
+    SizeLimitExceeded { what: String, limit: u64 },
     #[error("暂存更新清单无效：{0}")]
     InvalidManifest(String),
-    /// 安装目录不可写（如只读 `.dmg` 或系统目录）。
     #[error("{0}")]
     TargetNotWritable(String),
-    /// 替换执行失败。
     #[error("更新替换失败：{0}")]
     Replace(String),
-    /// IO 失败。
     #[error("IO 失败：{0}")]
     Io(String),
 }
 
-/// SemVer 2.0 预发布标识符段（纯数字按数值比较，其余按 ASCII 字典序比较）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PreId {
-    /// 纯数字段（不含非法前导零）。
     Numeric(u64),
-    /// 字母数字或连字符段。
     AlphaNum(String),
 }
 
@@ -142,16 +96,11 @@ impl fmt::Display for PreId {
     }
 }
 
-/// SemVer 2.0 语义版本（`MAJOR.MINOR.PATCH` 及可选预发布段，兼容 `v` 前缀，见 docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」与「自更新怎么保证安全」两节）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SemVer {
-    /// 主版本。
     pub major: u64,
-    /// 次版本。
     pub minor: u64,
-    /// 补丁版本。
     pub patch: u64,
-    /// 预发布标识符列表；为空表示正式版本。
     pub prerelease: Vec<PreId>,
 }
 
@@ -166,7 +115,6 @@ fn parse_strict_u64(seg: &str) -> Option<u64> {
 }
 
 impl SemVer {
-    /// 解析 `X.Y.Z`、`X.Y.Z-rc.N` 等 SemVer 2.0 版本（兼容 `v` 前缀；拒绝构建元数据 `+...` 与非法前导零）。
     pub fn parse(raw: &str) -> Option<Self> {
         let s = raw.trim();
         let s = s.strip_prefix('v').unwrap_or(s);
@@ -208,12 +156,10 @@ impl SemVer {
         })
     }
 
-    /// 是否带有预发布后缀。
     pub fn is_prerelease(&self) -> bool {
         !self.prerelease.is_empty()
     }
 
-    /// 供 macOS `Info.plist` `CFBundleVersion` 使用的纯数字点分版本号（`-rc.N` 映射为 `X.Y.Z.N`）。
     pub fn macos_bundle_version(&self) -> String {
         if let [PreId::AlphaNum(tag), PreId::Numeric(n)] = self.prerelease.as_slice()
             && tag == "rc"
@@ -262,49 +208,39 @@ impl fmt::Display for SemVer {
     }
 }
 
-/// OTA 更新通道（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateChannel {
-    /// 稳定版通道（默认）：仅接收正式版本，绝不推送预发布版本。
     #[default]
     Stable,
-    /// 预发布通道：同时接收正式版本与预发布候选版（如 `-rc.N`），取最高可用版本。
     Prerelease,
 }
 
 impl UpdateChannel {
-    /// 是否允许接收预发布版本。
     pub const fn allows_prereleases(self) -> bool {
         matches!(self, Self::Prerelease)
     }
 }
 
-/// 发布产物家族（docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：全平台统一单一 `zenpie` 家族）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AssetFamily {
-    /// 统一单二进制 `zenpie`（macOS / Windows 含 GUI + CLI/网关）。
     Zenpie,
 }
 
 impl AssetFamily {
-    /// 归档名前缀。
     pub fn prefix(self) -> &'static str {
         match self {
             Self::Zenpie => "zenpie",
         }
     }
 
-    /// 精确文件名白名单（见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节；绝不提取归档内其他任意可执行文件）。
     pub fn expected_binaries(self, os: &str) -> Vec<String> {
         let ext = if os == "windows" { ".exe" } else { "" };
         vec![format!("zenpie{ext}")]
     }
 }
 
-/// 受支持的官方单二进制发布目标（macOS Apple Silicon 与 Windows x64/ARM64；
-/// Linux 仅通过多架构 Docker 镜像发布，单二进制 OTA 返回 `None` 静默跳过）。
 pub fn target_spec(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
     match (os, arch) {
         ("macos", "aarch64") => Some(("aarch64-apple-darwin", "tar.gz")),
@@ -314,33 +250,21 @@ pub fn target_spec(os: &str, arch: &str) -> Option<(&'static str, &'static str)>
     }
 }
 
-/// OTA 客户端配置。
 #[derive(Debug, Clone)]
 pub struct OtaConfig {
-    /// Releases API 基础地址（默认 GitHub 官方仓）。
     pub api_base: String,
-    /// Release 下载基础地址（URL 绝对白名单前缀）。
     pub download_base: String,
-    /// 当前运行版本（如 `0.1.0`）。
     pub current_version: String,
-    /// 产物家族。
     pub family: AssetFamily,
-    /// 操作系统标识（默认 `std::env::consts::OS`）。
     pub os: String,
-    /// CPU 架构标识（默认 `std::env::consts::ARCH`）。
     pub arch: String,
-    /// 更新通道（默认 `Stable`，无论 `0.x` 还是 `1.x` 均需显式开启才接收预发布版本）。
     pub channel: UpdateChannel,
-    /// 单归档体积硬上限（默认 256 MiB，测试可调小验炸弹拦截）。
     pub max_archive_bytes: u64,
-    /// 单解压二进制体积硬上限（默认 256 MiB，测试可调小验炸弹拦截）。
     pub max_binary_bytes: u64,
-    /// 仅本地测试用：允许 http 回环地址。
     pub allow_http_for_tests: bool,
 }
 
 impl OtaConfig {
-    /// 官方默认配置（默认稳定版通道 `UpdateChannel::Stable`）。
     pub fn official(family: AssetFamily, current_version: impl Into<String>) -> Self {
         Self {
             api_base: DEFAULT_API_BASE.into(),
@@ -356,15 +280,12 @@ impl OtaConfig {
         }
     }
 
-    /// 设置更新通道。
     pub fn with_channel(mut self, channel: UpdateChannel) -> Self {
         self.channel = channel;
         self
     }
 }
 
-/// 自动豁免开关（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）：
-/// `debug_assertions` 或 `ZENPIE_NO_UPDATE=1` 一律跳过自更新。
 pub fn is_update_disabled() -> bool {
     if cfg!(debug_assertions) {
         return true;
@@ -375,103 +296,66 @@ pub fn is_update_disabled() -> bool {
     )
 }
 
-/// 发现到的可用更新。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseOffer {
-    /// 目标版本（不含 `v`）。
     pub version: String,
-    /// GitHub Release Tag（`vX.Y.Z` 或 `vX.Y.Z-rc.N`）。
     pub tag: String,
-    /// 归档资产名。
     pub asset_name: String,
-    /// 已通过绝对白名单校验的下载地址。
     pub download_url: String,
-    /// 固定拼接的 `.sha256` sidecar 地址。
     pub checksum_url: String,
-    /// Release 页面地址（供用户查阅变更摘要）。
     pub notes_url: Option<String>,
-    /// Release 更新说明正文（来自 GitHub Release `body`，去空白后为空则为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
-    /// 是否 `.zip` 归档（Windows 为 true，Unix 为 false）。
     pub is_zip: bool,
-    /// 是否为预发布版本（GitHub 标记为 `prerelease` 或版本号含预发布段）。
     #[serde(default)]
     pub is_prerelease: bool,
 }
 
-/// 暂存清单中的单个目标二进制条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingBinary {
-    /// 二进制逻辑名（如 `zenpie` / `zenpie.exe`）。
     pub name: String,
-    /// `<data-dir>/update/` 内的 `.pending` 文件名。
     pub pending_file: String,
-    /// 最终替换的目标绝对路径。
     pub target_path: PathBuf,
-    /// 第 2 / 3 / 4 重校验共用的 64 位小写十六进制 SHA-256。
     pub sha256: String,
 }
 
-/// `<data-dir>/update/manifest.json`（最后原子写入作为提交标记，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingManifest {
-    /// 目标版本。
     pub version: String,
-    /// 产物家族。
     pub family: AssetFamily,
-    /// 待替换的目标二进制列表（单二进制 `zenpie` 为 1 项）。
     pub entries: Vec<PendingBinary>,
-    /// `relaunch = true` 时重新拉起的主程序路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relaunch_target: Option<PathBuf>,
-    /// `relaunch = true` 时传给主程序的命令行参数（如桌面端 `["--gui"]` 或服务端 `["serve", ...]`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relaunch_args: Vec<String>,
-    /// Release 更新说明正文（从 `ReleaseOffer` 透传，供已就绪态展示更新内容）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
-    /// Release 页面地址（从 `ReleaseOffer` 透传）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_url: Option<String>,
 }
 
-/// 下载并持久化暂存完成的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedUpdate {
-    /// 版本。
     pub version: String,
-    /// `<data-dir>/update/manifest.json` 路径。
     pub manifest_path: PathBuf,
-    /// 清单内容。
     pub manifest: PendingManifest,
 }
 
-/// 端到端 OTA 状态机（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UpdateState {
-    /// 初始空闲。
     #[default]
     Idle,
-    /// 正在查询最新版本。
     Checking,
-    /// 已是最新版本。
     UpToDate,
-    /// 发现新版本，待下载。
     Available(ReleaseOffer),
-    /// 正在流式下载与四重校验。
     Downloading {
-        /// 目标版本。
         version: String,
     },
-    /// 已暂存就绪并完成背景装弹，等待重启或退出。
     Ready(PreparedUpdate),
-    /// 检查或下载失败（简明首行错误）。
     Failed(String),
 }
 
 impl UpdateState {
-    /// 手动检查防重入（见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）：处于 `Downloading` 或 `Ready` 时不开启并发下载。
     pub fn is_busy_or_ready(&self) -> bool {
         matches!(
             self,
@@ -480,32 +364,24 @@ impl UpdateState {
     }
 }
 
-/// 启动崩溃对账结果（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingUpdate {
-    /// 目标版本已生效，已清理暂存，供 UI 弹出一次性「已更新到 vX.Y.Z」。
     Applied(String),
-    /// 暂存完好且未达熔断上限，已先递增 `attempts` 并重新装弹（`relaunch = true`），宿主应立即退出。
     Armed(String),
-    /// 无有效暂存、或已过时/损坏/达 3 次熔断上限（已清理，宿主正常启动）。
     None,
 }
 
-/// 纯 Rust HTTP 客户端类型别名（供桌面端与守护进程复用，无需各自声明 reqwest 依赖）。
 pub type HttpClient = reqwest::Client;
 
-/// 构建纯 Rust `rustls-graviola` HTTPS 客户端（零 C 编译，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节），遵循 `~/.zenpie/config/network.toml`。
 pub fn http_client() -> Result<HttpClient, OtaError> {
     http_client_with_extra_roots(&[])
 }
 
-/// 构建纯 Rust `rustls-graviola` HTTPS 客户端，并追加自定义/企业 CA PEM 根证书与默认实例网络代理配置。
 pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpClient, OtaError> {
     let net_cfg = crate::proxy::load_default_network_config();
     http_client_with_network_config(extra_roots_pem, &net_cfg)
 }
 
-/// 构建纯 Rust `rustls-graviola` HTTPS 客户端，并显式应用指定 [`crate::proxy::NetworkConfig`] 与企业 CA PEM 根证书。
 pub fn http_client_with_network_config(
     extra_roots_pem: &[PathBuf],
     network_cfg: &crate::proxy::NetworkConfig,
@@ -530,7 +406,6 @@ pub fn http_client_with_network_config(
         .map_err(|e| OtaError::Http(brief(&e.to_string())))
 }
 
-/// 截断错误到首行最多 160 字符（防止撑爆界面提示）。
 pub(crate) fn brief(msg: &str) -> String {
     let line = msg.lines().next().unwrap_or(msg).trim();
     if line.chars().count() <= 160 {
@@ -563,10 +438,6 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-/// 下载地址绝对白名单校验（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-///
-/// 强制 `url == "<download_base>/releases/download/<tag>/<expected_name>"`，
-/// 并拒绝 `?`、`#`、`\`、`%`、空路径段、`.`、`..`。
 pub fn validate_download_url(
     download_base: &str,
     tag: &str,
@@ -598,9 +469,7 @@ pub fn validate_download_url(
     Ok(())
 }
 
-/// OTA Release 检查默认 Fresh TTL：6 小时（docs/architecture/09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 6 * 3600;
-/// OTA 缓存结构版本（`2`：按更新通道 `Stable` / `Prerelease` 隔离缓存）。
 const OTA_CACHE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -745,10 +614,6 @@ fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
     }
 }
 
-/// 检查最新版本（只读 HTTPS，零遥测，见 docs/architecture/04-cicd-ota.md 的「发版规则」一节）。
-///
-/// - `UpdateChannel::Stable`：只查询 `/releases/latest`，绝不推送预发布版本；
-/// - `UpdateChannel::Prerelease`：查询 `/releases?per_page=20`，在正式版与预发布版中选择最高可用版本。
 pub async fn check_latest(
     client: &reqwest::Client,
     cfg: &OtaConfig,
@@ -791,7 +656,6 @@ pub async fn check_latest(
     }
 }
 
-/// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 按通道隔离 + 离线回落）的版本检查（docs/architecture/09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub async fn check_latest_cached(
     client: &reqwest::Client,
     cfg: &OtaConfig,

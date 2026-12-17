@@ -1,5 +1,3 @@
-//! `E2E-PROTO-005`..`007` 与官方 `protocol-bridge` 冒烟：联邦入口转换、独占槽位热切换排空、并发取消与句柄回收。
-
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -13,7 +11,6 @@ use crate::{
     start_four_protocol_upstream, wait_requests,
 };
 
-/// E2E-PROTO-005：多实例对等联邦单跳入口节点兜底转换 + 安全域防外泄门禁优先于转换。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
     let (up, _) = start_four_protocol_upstream().await;
@@ -36,7 +33,6 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
         ))
     });
 
-    // Peer Node B（内网节点，不装 protocol 插件，仅暴露 anthropic 模型 claude-remote）
     let home_b = tempfile::tempdir().expect("home_b");
     install_gateway_plugin(
         home_b.path(),
@@ -84,7 +80,6 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
         .expect("b router");
     let peer_b_key = issue_api_key(&admin_b, "from-entry").await;
 
-    // Entry Node A（本机节点，激活 protocol 插件）
     let home_a = tempfile::tempdir().expect("home_a");
     install_gateway_plugin(
         home_a.path(),
@@ -170,7 +165,6 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
         .expect("a router");
     let entry_key = issue_api_key(&admin_a, "entry-client").await;
 
-    // 1. OpenAI Chat 请求 peer-b/claude-remote：入口节点 A 兜底转成 Anthropic 单跳发给 Peer B 并转回 OpenAI Chat
     let resp = send_protocol_request(
         &daemon_a.inference_url(),
         &entry_key,
@@ -194,7 +188,6 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
     let st_after_ok = admin_a.protocol().await.expect("status a");
     assert_eq!(st_after_ok.translations_ok, 1);
 
-    // 2. API Key 安全域门禁优先于转换：受限密钥拦截跳向 peer-ext，绝不触发 protocol 插件转换
     let restricted_key = admin_a
         .add_api_key(&zenpie_api::NewKeyRequest {
             label: "intranet-only".into(),
@@ -221,7 +214,6 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
     );
     assert_eq!(st_after_blocked.translations_failed, 0);
 
-    // 3. 未限制安全域的密钥无需路线开关，peer-down 停用后可直接回退到 peer-ext 并完成跨协议转换
     let r_fallback = send_protocol_request(
         &daemon_a.inference_url(),
         &entry_key,
@@ -242,7 +234,6 @@ async fn e2e_proto_005_federated_peer_fallback_translation_and_zone_gate() {
     let _ = federation_headers::HOPS_REMAINING;
 }
 
-/// E2E-PROTO-006：独占槽位热切换在途流排空 + 停用回退。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
     let (up, _) = start_four_protocol_upstream().await;
@@ -298,7 +289,6 @@ async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
         .expect("router");
     let key = issue_api_key(&admin, "proto-006").await;
 
-    // 1. 发起长 SSE 流，并在收到首块后立即把独占 protocol 插件热切换为 e2e-protocol-v2
     let mut resp = send_protocol_request(
         &d.inference_url(),
         &key,
@@ -331,7 +321,6 @@ async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
     );
     switch_handle.expect("spawned switch").await.expect("join");
 
-    // 2. 切换后新请求命中 e2e-protocol-v2
     let st_v2 = admin.protocol().await.expect("status v2");
     assert_eq!(st_v2.active_plugin.as_deref(), Some("e2e-protocol-v2"));
     let r_v2 = send_protocol_request(
@@ -347,7 +336,6 @@ async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
     let body_v2 = r_v2.text().await.expect("v2 body");
     assert!(body_v2.contains("PART2_DONE"));
 
-    // 3. 停用全部 protocol 插件：/v1beta/models 立即收敛、/v1/models 去除 translated 标记且异协议请求回退为 404
     admin.disable("e2e-protocol-v2").await.expect("disable v2");
     let st_none = admin.protocol().await.expect("status none");
     assert!(st_none.active_plugin.is_none());
@@ -394,7 +382,6 @@ async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
     assert_eq!(r_404.status(), 404);
 }
 
-/// E2E-PROTO-007：高并发流式跨协议（20 路并发含 4 路中途取消）稳定性、指标与句柄归零验证。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_proto_007_concurrent_sse_streams_cancellation_and_handle_leak_check() {
     let (up, _) = start_four_protocol_upstream().await;
@@ -505,8 +492,6 @@ async fn e2e_proto_007_concurrent_sse_streams_cancellation_and_handle_leak_check
     }
 }
 
-/// 官方 `protocol-bridge` + `router-core` + `provider-custom` 联合实测冒烟：
-/// 当旁路 `zenpie-plugins` 仓已包含 `core/protocol-bridge/plugin.toml` 时执行，CI 若检出旧版 `zenpie-plugins@main` 则优雅跳过。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_proto_official_protocol_bridge_and_router_core_smoke() {
     let repo = zenpie_e2e::official::plugins_repo();
@@ -583,7 +568,6 @@ async fn e2e_proto_official_protocol_bridge_and_router_core_smoke() {
         .expect("router-core settings");
     let key = issue_api_key(&admin, "official-proto").await;
 
-    // 1. OpenAI Chat -> Anthropic（非流式 + 流式 SSE）
     let r1 = send_protocol_request(
         &d.inference_url(),
         &key,
@@ -617,7 +601,6 @@ async fn e2e_proto_official_protocol_bridge_and_router_core_smoke() {
     let b1s = r1s.text().await.expect("sse");
     assert!(b1s.contains("Hello ") && b1s.contains("from-anthropic!"));
 
-    // 2. OpenAI Responses -> Gemini（非流式 + 流式 SSE）
     let r2 = send_protocol_request(
         &d.inference_url(),
         &key,

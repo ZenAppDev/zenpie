@@ -1,5 +1,3 @@
-//! `E2E-PASS-005`：`supported_apis` 协议推导、`auto_discovered` 存量路由自愈、`GET /v1/models` 协议暴露与桌面端 `plan_agent_sync` 编程 Agent 零污染同步。
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -78,9 +76,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     activate(&admin, "e2e-provider").await;
     activate(&admin, "e2e-protocol").await;
 
-    // 预置两条存量路由：
-    // 1) 旧缓存遗留的 auto_discovered = true 嵌入路由 bge-m3，当时错误标为 protocols: ["openai"] -> 刷新后必须原地自愈为 ["embeddings"]；
-    // 2) 用户手建的 auto_discovered = false 无协议标签路由 my-custom-coder -> 刷新后绝不被篡改，且继续保留在编程 Agent 模型列表中。
     admin
         .put_router_config(&RouterConfigDto {
             routes: vec![
@@ -116,7 +111,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
         .await
         .expect("seed router config");
 
-    // 配置 e2e-provider 的供应商描述符（默认声明 protocols: ["openai"]）与包含对话 + 多能力 + 三类纯透传模型的目录
     admin
         .put_settings(
             "e2e-provider",
@@ -201,7 +195,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
         .await
         .expect("add zenmux key");
 
-    // ------------------------------------------------------------------ 1. 触发供应商模型刷新与增量/自愈路由同步
     let refreshed = admin
         .refresh_provider_models(&RefreshProviderModelsRequest {
             plugin_id: Some("e2e-provider".into()),
@@ -223,7 +216,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
             .unwrap_or_else(|| panic!("missing model {id} in provider_models: {entry:?}"))
     };
 
-    // 纯透传模型必须剔除兜底 "openai"/"openai_chat" 并清空 reasoning_efforts
     assert_eq!(pm_of("bge-m3").protocols, vec!["embeddings"]);
     assert!(pm_of("bge-m3").reasoning_efforts.is_empty());
     assert_eq!(pm_of("rerank-v3.5").protocols, vec!["rerank"]);
@@ -231,7 +223,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     assert_eq!(pm_of("jev-router-v1").protocols, vec!["systemone"]);
     assert!(pm_of("jev-router-v1").reasoning_efforts.is_empty());
 
-    // 对话与混合能力模型保留既有协议并补齐 supported_apis 推导协议
     let has_norm_proto = |id: &str, want: &str| -> bool {
         pm_of(id)
             .protocols
@@ -245,8 +236,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     assert!(has_norm_proto("omni-hybrid-v1", "openai_chat"));
     assert!(has_norm_proto("omni-hybrid-v1", "embeddings"));
 
-    // 核验历史遗留 auto_discovered == true 的 bge-m3 路由已被清理，
-    // 而 auto_discovered == false 的 my-custom-coder 原样未动。
     let router_after = admin
         .router_config()
         .await
@@ -265,7 +254,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     assert!(custom_route.candidates[0].protocols.is_empty());
     assert!(custom_route.candidates[0].protocol.is_none());
 
-    // 纯透传模型 zenmux/bge-m3 绝不得接受 /v1/chat/completions
     let probe_key = issue_api_key(&admin, "catalog-probe", None).await;
     let bge_chat = post_bearer_json(
         &format!("{inference_url}/v1/chat/completions"),
@@ -279,7 +267,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
         "纯透传直连模型 zenmux/bge-m3 绝不得再被当作聊天模型匹配"
     );
 
-    // ------------------------------------------------------------------ 2. GET /v1/models 完整列出自定义线路与带前缀直连模型并携带准确 protocols，且纯透传模型不标记 translated: true
     let v1_models = resp_json(
         http_client()
             .get(format!("{inference_url}/v1/models"))
@@ -336,7 +323,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
         "混合能力模型应同时暴露对话与透传协议: {hybrid_protos:?}"
     );
 
-    // ------------------------------------------------------------------ 3. 桌面端 plan_agent_sync 落盘仅含对话模型，零纯透传模型污染
     let data_dir = zh.join("data");
     install_local_agent_plugin(&data_dir, "agent-codex");
     let host = LocalHost::open(&data_dir, FsLocalProbe::new(uh).with_path_env(None))
@@ -413,8 +399,6 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
         );
     }
 
-    // 额外校验：当网关没有 provider_models 缓存（如仅通过手动路由或远端联邦节点暴露纯透传模型）时，
-    // plan_agent_sync 依赖实时 GET /v1/models 返回的 InferenceModelItem.protocols 同样能过滤纯透传模型。
     let zh2 = tempfile::tempdir().expect("zenpie home 2");
     let uh2 = tempfile::tempdir().expect("user home 2");
     install_gateway_plugin(zh2.path(), "e2e-router", Slot::Router, false);

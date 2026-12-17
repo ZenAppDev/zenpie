@@ -1,5 +1,3 @@
-//! 声明式响应遥测规格定义（由 `Slot::Protocol::capabilities()` 下发并按插件代际缓存在宿主内存）。
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -8,39 +6,28 @@ use serde_json::Value;
 
 use super::normalize_protocol;
 
-/// 针对单个 JSON 对象的声明式匹配规则（用于 TTFT 首字与推理可见性判定）。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct JsonMatchRule {
-    /// 根节点键值匹配：`[(pointer, allowed_values)]`（全部满足才继续）。
     #[serde(default)]
     pub(crate) when: Vec<(String, Vec<String>)>,
-    /// 逐层遍历数组路径（如 `["/choices"]` 或 `["/candidates", "/content/parts"]`）。
     #[serde(default)]
     pub(crate) each_at: Vec<String>,
-    /// 最内层元素上的键值匹配：`[(pointer, allowed_values)]`。
     #[serde(default)]
     pub(crate) item_when: Vec<(String, Vec<String>)>,
-    /// 任一指针为非空字符串则命中。
     #[serde(default)]
     pub(crate) any_non_empty_str: Vec<String>,
-    /// 任一指针存在且非 null 则命中。
     #[serde(default)]
     pub(crate) any_non_null: Vec<String>,
-    /// 任一指针为非空数组则命中。
     #[serde(default)]
     pub(crate) any_non_empty_array: Vec<String>,
-    /// 任一指针为布尔值 `true` 则命中。
     #[serde(default)]
     pub(crate) any_bool_true: Vec<String>,
-    /// 守卫条件：列出的所有指针都必须不为布尔值 `true` 才允许命中（例如排除 Gemini `thought: true`）。
     #[serde(default)]
     pub(crate) any_bool_not_true: Vec<String>,
-    /// 若前置 `when` / `item_when` 均已满足则直接命中。
     #[serde(default)]
     pub(crate) always: bool,
 }
 
-/// 声明式实时流式阶段判定规则（按 `tool_calling` > `thinking` > `answering` 优先级求值）。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct PhaseRulesSpec {
     #[serde(default)]
@@ -59,7 +46,6 @@ impl PhaseRulesSpec {
     }
 }
 
-/// 终止原因（`stop_reason` / `finish_reason`）提取规则。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct FinishReasonRule {
     #[serde(default)]
@@ -72,7 +58,6 @@ pub(crate) struct FinishReasonRule {
     pub(crate) only_if_unset: bool,
 }
 
-/// 错误消息提取规则。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ErrorMessageRule {
     #[serde(default)]
@@ -83,7 +68,6 @@ pub(crate) struct ErrorMessageRule {
     pub(crate) paths: Vec<String>,
 }
 
-/// 数值字段读取表达式：单 JSON 指针，或多指针求和（任一存在即求和）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum TokenExpr {
@@ -91,7 +75,6 @@ pub(crate) enum TokenExpr {
     Sum { sum: Vec<String> },
 }
 
-/// 多块流式累积模式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MergeMode {
@@ -101,7 +84,6 @@ pub(crate) enum MergeMode {
     Add,
 }
 
-/// 总输入 Token 归一化模式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum InputNormalization {
@@ -111,7 +93,6 @@ pub(crate) enum InputNormalization {
     AddCacheIfLtCacheSum,
 }
 
-/// 用量字段提取规则。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct UsageSpec {
     #[serde(default)]
@@ -136,7 +117,6 @@ pub(crate) struct UsageSpec {
     pub(crate) total_tokens_fallback: bool,
 }
 
-/// 响应内工具调用提取规则。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ToolCallRule {
     #[serde(default)]
@@ -171,7 +151,6 @@ fn default_function_kind() -> String {
     "function".to_string()
 }
 
-/// 原生 WebSearch 调用计数规则。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum WebSearchRule {
@@ -204,7 +183,6 @@ pub(crate) enum WebSearchRule {
     },
 }
 
-/// 入站请求可用工具计数规则。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ToolsOfferedSpec {
     #[serde(default)]
@@ -215,7 +193,6 @@ pub(crate) struct ToolsOfferedSpec {
     pub(crate) count_non_empty_object_fallback: bool,
 }
 
-/// 单协议完整声明式遥测规格。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct TelemetrySpec {
     #[serde(default)]
@@ -242,8 +219,6 @@ pub(crate) struct TelemetrySpec {
     pub(crate) tool_call_rules: Vec<ToolCallRule>,
     #[serde(default)]
     pub(crate) web_search_rules: Vec<WebSearchRule>,
-    /// 宿主加载 `TelemetrySpec` 时从声明式规则预编译的后 TTFT 信号键名（形如 `"\"usage\""`），
-    /// 用于流式 SSE 热路径快筛纯文本增量块，避免逐块全量 JSON DOM 解析。
     #[serde(skip)]
     pub(crate) post_ttft_signal_keys: Vec<String>,
 }
@@ -266,8 +241,6 @@ impl TelemetrySpec {
                 push_pointer_signal_key(&mut keys, p);
             }
         }
-        // Ensure explicit SSE terminal event markers never get bypassed by the post-TTFT
-        // fast-path skip even when a custom spec omits `"type"` from its signal keys.
         if !keys.iter().any(|k| k == "\"type\"") {
             for marker in [
                 "\"message_stop\"",
@@ -399,7 +372,6 @@ impl TelemetrySpec {
     }
 }
 
-/// 从 `protocol.capabilities()` JSON 中解析并归一化 `telemetry_specs` 映射表。
 pub(crate) fn parse_telemetry_specs(caps_val: &Value) -> BTreeMap<String, Arc<TelemetrySpec>> {
     let mut out = BTreeMap::new();
     let Some(obj) = caps_val.get("telemetry_specs").and_then(Value::as_object) else {
@@ -411,8 +383,6 @@ pub(crate) fn parse_telemetry_specs(caps_val: &Value) -> BTreeMap<String, Arc<Te
             continue;
         }
         if let Ok(mut parsed) = serde_json::from_value::<TelemetrySpec>(spec_val.clone()) {
-            // Normalize Gemini-style camelCase finishReason rules to also recognize snake_case
-            // ProtoJSON proxies without requiring a plugin rebuild.
             for rule in &mut parsed.finish_reason_rules {
                 if rule.paths.iter().any(|p| p == "/finishReason")
                     && !rule.paths.iter().any(|p| p == "/finish_reason")

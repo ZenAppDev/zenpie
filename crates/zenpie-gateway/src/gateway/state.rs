@@ -1,5 +1,3 @@
-//! 网关共享状态：配置、插件生命周期、KeyPool、事件。
-
 pub(crate) mod activity;
 mod plugins;
 mod router_settings;
@@ -40,9 +38,6 @@ pub(crate) struct CachedRouterSettings {
     value: Value,
 }
 
-/// 设置提供者：直接读网关配置；对当前活跃 `Slot::Router` 插件的 `"default"` 模块，
-/// 直接从一等 `cfg.router` 合成路由/别名/默认路由并与 `cfg.plugin_settings[id]["default"]` 中的插件私有键合并，
-/// 并按配置版本号 `revision` 缓存合成结果以避免每次推理请求重复序列化 `cfg.router`。
 pub(crate) struct ConfigSettings {
     pub(crate) config: Arc<ArcSwap<GatewayConfig>>,
     pub(crate) bus: Arc<SlotBus>,
@@ -89,7 +84,6 @@ impl SettingsProvider for ConfigSettings {
     }
 }
 
-/// 用户授权主机：直接读网关配置。
 pub(crate) struct ConfigGrants(pub(crate) Arc<ArcSwap<GatewayConfig>>);
 
 impl zenpie_host::wasm::HostGrants for ConfigGrants {
@@ -103,7 +97,6 @@ impl zenpie_host::wasm::HostGrants for ConfigGrants {
     }
 }
 
-/// `state/keypool-health.json` 文件结构（绝不含任何明文凭据，09-persistence-and-caching.md）。
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct KeypoolHealthFile {
     #[serde(default)]
@@ -114,25 +107,18 @@ struct KeypoolHealthFile {
     entries: Vec<PersistedKeyHealth>,
 }
 
-/// 网关里一个插件的记录。
 #[derive(Debug, Clone)]
 pub(crate) struct PluginRecord {
     pub(crate) candidate: Option<Candidate>,
-    /// Stage 0 解析合法但被拒绝加载（如 ABI 0.1 / 摘要失败）时的清单，仅供展示与升级检测，绝不进入 `gate`/`Loader`。
     pub(crate) rejected_manifest: Option<Manifest>,
-    /// 被拒绝插件的来源展示文案。
     pub(crate) rejected_source: Option<String>,
     pub(crate) dir: PathBuf,
     pub(crate) state: PluginState,
-    /// 插件目录内经安全校验的 `icon.svg` 内容（扫描时缓存，避免管理面频繁读盘）。
     pub(crate) icon_svg: Option<String>,
-    /// 是否在安装状态中锁定版本（扫描时缓存）。
     pub(crate) pinned: bool,
-    /// 是否存在可回退的旧版本快照（扫描时缓存）。
     pub(crate) can_rollback: bool,
 }
 
-/// 网关统一时钟源：生产模式下偏移恒为 0，仅在显式开启 `--dev-allow-private-network` 时可由本机 IPC 推进。
 #[derive(Debug, Default, Clone)]
 pub(crate) struct OffsetClock {
     offset_ms: Arc<AtomicU64>,
@@ -163,14 +149,12 @@ impl zenpie_core::Clock for OffsetClock {
 
 static ALLOCATOR_COLLECT_HOOK: RwLock<Option<fn()>> = RwLock::new(None);
 
-/// 注册进程级分配器空闲页回收钩子（由 `zenpie` 入口注册 `mi_collect(true)`；单测未注册时为空操作）。
 pub fn register_allocator_collect_hook(hook: fn()) {
     *ALLOCATOR_COLLECT_HOOK
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Some(hook);
 }
 
-/// 触发已注册的分配器空闲页回收钩子，把启动扫描 / 闲置回收 / `models.dev` 刷新释放的页归还给操作系统。
 pub(crate) fn collect_allocator_memory() {
     let hook = *ALLOCATOR_COLLECT_HOOK
         .read()
@@ -185,7 +169,6 @@ struct LazyPrivateState {
     transport: Option<Arc<ReqwestTransport>>,
 }
 
-/// 按需懒初始化的 RFC1918/ULA 插件内网传输层：无内网插件请求时零 `reqwest::Client` 分配。
 pub(crate) struct LazyPrivateTransport {
     allow_private_ip: bool,
     fallback: Arc<ReqwestTransport>,
@@ -211,7 +194,6 @@ impl LazyPrivateTransport {
     fn update_config(&self, net: zenpie_core::net::NetConfig) {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.net = net;
-        // 丢弃旧内网客户端缓存，待下次真正发起内网请求时再按新代理/根证书懒建。
         guard.transport = None;
     }
 
@@ -253,7 +235,6 @@ impl HttpTransport for LazyPrivateTransport {
     }
 }
 
-/// 网关共享状态。
 pub struct Shared {
     pub(crate) dirs: Dirs,
     pub(crate) instance_id: String,
@@ -263,29 +244,20 @@ pub struct Shared {
     pub(crate) network: RwLock<zenpie_x::proxy::NetworkConfig>,
     pub(crate) revision: Arc<AtomicU64>,
     pub(crate) events: broadcast::Sender<Event>,
-    /// 当前已连接的外部 HTTP SSE 客户端数量（由 `admin::events` RAII 守卫维护）。
     pub(crate) sse_clients: AtomicUsize,
-    /// 后台对等节点探活 / 云端同步 / 供应商模型刷新专用唤醒信号（不订阅 `events`，避免破坏无订阅者快路径与 Lagged 饥饿）。
     pub(crate) peer_wake: Notify,
     pub(crate) sync_wake: Notify,
     pub(crate) models_wake: Notify,
-    /// 实时监控（日志 / 追踪 / KeyPool 健康）SSE 合并节流：上次广播的相对毫秒戳。
     monitor_last_emit_ms: AtomicU64,
-    /// 实时监控节流窗口内是否已挂起尾随补发任务（保证突发日志尾段绝不漏推）。
     monitor_pending: AtomicBool,
     pub(crate) loader: Loader,
     pub(crate) bus: Arc<SlotBus>,
     pub(crate) keypools: Arc<HostKeyPools>,
     pub(crate) peers: Arc<super::federation::PeerManager>,
-    /// 瞬态在途请求阶段注册表（纯内存，实时广播 `request.phase` SSE；宿主零历史环形缓冲）。
     pub(crate) inflight: Arc<super::trace::InFlightRegistry>,
-    /// 网关业务活跃度追踪器（推理/MCP/媒体流/管理写操作计数与单调空闲计时）。
     pub(crate) activity: Arc<activity::GatewayActivity>,
-    /// 中间件洋葱拦截链与异步只读观察者执行管线（10-middleware-and-observer.md）。
     pub(crate) pipeline: super::pipeline::PipelineManager,
-    /// 独占 `protocol` 协议转换槽位协调器与动态协议端点路由表（12-protocol-translation.md）。
     pub(crate) protocol: super::protocol::ProtocolManager,
-    /// 供应商配额 60 秒服务端 TTL 缓存与 Single-Flight 去重器。
     pub(crate) quota_cache: super::admin::ProviderQuotaCache,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
@@ -298,36 +270,21 @@ pub struct Shared {
     pub(crate) inference_addr: Mutex<String>,
     pub(crate) admin_addr: Mutex<String>,
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
-    /// 索引与插件包下载用的出站客户端（与插件出站共用代理与根证书配置，支持热替换）。
     pub(crate) http: ArcSwap<reqwest::Client>,
-    /// Plugin Wasm `http-send` transport handle for live proxy hot-reloading.
     pub(crate) plugin_transport: Arc<ReqwestTransport>,
-    /// Plugin Wasm `http-send` private-network transport handle (RFC1918/ULA), lazily built on demand.
     pub(crate) plugin_private_transport: Arc<LazyPrivateTransport>,
-    /// Outbound HTTP policy (retained for rebuilding clients during live proxy hot-reload).
     pub(crate) http_policy: HttpPolicy,
-    /// Per-`(provider_id, model)` HTTP 400 effort-refusal clamp cache.
     pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
-    /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（09-persistence-and-caching.md 的「缓存怎么刷新」一节 / ）。
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
-    /// Bounded host-verified MCP Registry preview cache for TOCTOU-free confirm (max 64 entries).
     pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
-    /// RAM-only pending MCP OAuth 2.1 PKCE flows (max 32, 10m TTL, one-time claim).
     pub(crate) mcp_oauth_flows: Mutex<super::mcp_servers::PendingMcpOAuthFlows>,
-    /// Per-server single-flight mutexes serializing MCP OAuth refresh token rotations.
     pub(crate) mcp_oauth_refresh_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// 供应商模型目录 SWR 缓存与刷新去重器（30m TTL + 手动强刷）。
     pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
-    /// 临时签名媒体缓存（`<cache>/media/` 1h TTL / 256 MiB LRU）与零拷贝视频流代理表。
     pub(crate) media: Arc<super::media::MediaStore>,
-    /// KeyPool 健康态变更通知（驱动 1s 防抖落盘至 `state/keypool-health.json`）。
     pub(crate) keypool_health_dirty: Arc<tokio::sync::Notify>,
-    /// 已暂存、等待用户确认的安装 / 更新预览：`id → 暂存包`。
     pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
-    /// 开发模式：允许 `http://` 与本机回环上的订阅源（仅 `--dev-allow-private-network`）。
     pub(crate) dev_network: bool,
     pub(crate) allow_stdio_mcp: bool,
-    /// 网关统一时钟源（生产下偏移恒为 0）。
     pub(crate) clock: OffsetClock,
 }
 
@@ -343,7 +300,6 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 网关运行在本机还是远端无头（决定能否加载本地槽位插件等）。
 pub(crate) fn host_version() -> Version {
     env!("CARGO_PKG_VERSION")
         .parse()
@@ -376,8 +332,6 @@ fn build_outbound_clients_from_net(
     net: &zenpie_core::net::NetConfig,
     allow_private_ip: bool,
 ) -> Result<OutboundClients, GatewayError> {
-    // 宿主自发现与插件包下载需要跟随 GitHub Releases → CDN 的 302 重定向（URL 已经白名单校验且归档强制核验 SHA-256）；
-    // 路由遵循 `scopes.plugin_registry -> default_target`；插件出站 `transport` 仍严格保持 `max_redirects = 0`。
     let discovery_resolved = net.network.as_ref().and_then(|nc| {
         let target = nc.select_target(zenpie_x::proxy::ProxyScope::PluginRegistry);
         (!target.is_inherit()).then(|| nc.resolve_target(&target))
@@ -476,7 +430,6 @@ impl Shared {
         let protocol_max_instances = config.load().protocol.max_instances;
         let runtime_cfg = zenpie_host::wasm::RuntimeConfig {
             protocol_max_instances,
-            // provider.call 等上游回复的时间按单次推理请求的预算算
             provider_call_timeout: super::inference::REQUEST_BUDGET,
             ..zenpie_host::wasm::RuntimeConfig::default()
         };
@@ -547,7 +500,6 @@ impl Shared {
             clock: OffsetClock::default(),
         });
         shared.init_keypools()?;
-        // 将日志与请求追踪接入事件驱动实时 SSE 推送（250ms 合并防抖，无订阅者零开销）
         {
             let weak_log = Arc::downgrade(&shared);
             shared.logs.set_on_entry(Arc::new(move || {
@@ -571,7 +523,6 @@ impl Shared {
                 }
             }));
         }
-        // 将 KeyPool 健康回报桥接到观察者总线的 keypool.outcome 标准事件（10-middleware-and-observer.md）
         let weak = Arc::downgrade(&shared);
         shared
             .keypools
@@ -607,32 +558,26 @@ impl Shared {
         Ok(shared)
     }
 
-    /// 请求优雅停机（管理面 `/api/v1/shutdown`、IPC `stop`、信号处理共用）。
     pub fn request_shutdown(&self) {
         self.shutdown.send_replace(true);
     }
 
-    /// 本节点全局唯一不可变身份。
     pub fn instance_id(&self) -> &str {
         &self.instance_id
     }
 
-    /// 当前配置修订号。
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
     }
 
-    /// 网关当前 Unix 毫秒时间戳（与 `HostKeyPools` 共用同一时钟轴）。
     pub(crate) fn now_ms(&self) -> u64 {
         self.clock.now_unix_ms()
     }
 
-    /// 是否存在外部 SSE 客户端或测试事件订阅者（后台循环走专用 `Notify`，不占用 `events` 订阅计数）。
     pub(crate) fn has_event_subscribers(&self) -> bool {
         self.sse_clients.load(Ordering::Acquire) > 0 || self.events.receiver_count() > 0
     }
 
-    /// 广播一条事件（先路由后台专用 `Notify` 唤醒，无外部/测试订阅者时跳过 broadcast 分配与发送）。
     pub(crate) fn emit(&self, event: &str, data: Value) {
         self.dispatch_background_wakes(event, &data);
         if !self.has_event_subscribers() {
@@ -645,9 +590,6 @@ impl Shared {
         });
     }
 
-    /// 实时监控（日志、追踪、KeyPool 健康）事件驱动推送：
-    /// - 无任何 SSE 订阅者连接时直接返回，零分配、零定时任务；
-    /// - 有订阅者时首条立即广播 `monitor.updated`，250ms 窗口内的突发事件自动合并为一次尾随推送。
     pub(crate) fn notify_monitor(self: &Arc<Self>, kind: &'static str) {
         if !self.has_event_subscribers() {
             return;
@@ -682,7 +624,6 @@ impl Shared {
         }
     }
 
-    /// 修改配置：闭包里改，成功后落盘、原子切换快照、递增修订号并广播 `config.changed`。
     pub(crate) fn mutate_config<T>(
         &self,
         what: &str,
@@ -702,17 +643,14 @@ impl Shared {
         Ok(out)
     }
 
-    /// 读配置快照（`ArcSwap` 无锁 `O(1)` 引用计数快照，零整份配置深拷贝）。
     pub(crate) fn config(&self) -> Arc<GatewayConfig> {
         self.config.load_full()
     }
 
-    /// Snapshot of the outbound discovery/registry HTTP client (hot-swappable via `PUT /api/v1/network`).
     pub(crate) fn http_client(&self) -> Arc<reqwest::Client> {
         self.http.load_full()
     }
 
-    /// 读取当前内存中的单机代理配置快照。
     pub(crate) fn network_config(&self) -> zenpie_x::proxy::NetworkConfig {
         self.network
             .read()
@@ -720,7 +658,6 @@ impl Shared {
             .clone()
     }
 
-    /// 按出站作用域解析最终代理（`System` 且未配置独立覆写时回退兼容 `GatewayConfig.net.proxy` 兜底）。
     pub(crate) fn proxy_for_scope(
         &self,
         scope: zenpie_x::proxy::ProxyScope<'_>,
@@ -741,7 +678,6 @@ impl Shared {
         }
     }
 
-    /// 构造带超时预算与作用域代理覆写的宿主总线调用上下文。
     pub(crate) fn call_ctx_for_scope(
         &self,
         budget: Duration,
@@ -752,7 +688,6 @@ impl Shared {
             .with_proxy_override(self.proxy_for_scope(scope))
     }
 
-    /// 构造指向当前活跃 `Slot::Mcp` 插件的作用域代理调用上下文。
     pub(crate) fn mcp_call_ctx(&self, budget: Duration) -> zenpie_host::bus::CallContext {
         let active_mcp = self.bus.active(Slot::Mcp).map(|r| r.plugin_id);
         self.call_ctx_for_scope(
@@ -763,8 +698,6 @@ impl Shared {
         )
     }
 
-    /// Persist `network.toml` atomically and hot-swap `http` and plugin `ReqwestTransport`
-    /// without restarting the daemon.
     pub(crate) fn apply_network_config(
         &self,
         net_cfg: &zenpie_x::proxy::NetworkConfig,
@@ -795,7 +728,6 @@ impl Shared {
         Ok(normalized)
     }
 
-    /// Whether any installed plugin on disk declares `slot`.
     pub(crate) fn has_installed_slot(&self, slot: Slot) -> bool {
         lock(&self.plugins).values().any(|rec| {
             rec.candidate
@@ -804,7 +736,6 @@ impl Shared {
         })
     }
 
-    /// Whether an external `Slot::Mcp` plugin is currently active on the gateway.
     pub(crate) fn mcp_enabled(&self) -> bool {
         self.bus.active(Slot::Mcp).is_some()
             || lock(&self.plugins).values().any(|rec| {
@@ -816,7 +747,6 @@ impl Shared {
             })
     }
 
-    /// 启动期按配置初始化全部 KeyPool，并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（09-persistence-and-caching.md）。
     pub(crate) fn init_keypools(&self) -> Result<(), GatewayError> {
         let cfg = self.config();
         for (plugin, pools) in &cfg.keypools {
@@ -833,12 +763,10 @@ impl Shared {
         Ok(())
     }
 
-    /// 运行期按配置重建 KeyPool：保留其它 Key 的实时健康状态、清理已删池内存明文，并同步落盘健康态。
     pub(crate) fn rebuild_keypools(&self) -> Result<(), GatewayError> {
         self.rebuild_keypools_resetting(None)
     }
 
-    /// 运行期按配置重建 KeyPool，并可选清除某把已轮换凭据的陈旧 `invalid`/`cooldown` 健康态。
     pub(crate) fn rebuild_keypools_resetting(
         &self,
         reset_key: Option<(&str, &str, u64)>,
@@ -847,7 +775,6 @@ impl Shared {
         self.rebuild_keypools_resetting_many(single.as_deref().unwrap_or(&[]))
     }
 
-    /// 运行期按配置重建 KeyPool，并批量清除已轮换凭据的陈旧 `invalid`/`cooldown` 健康态。
     pub(crate) fn rebuild_keypools_resetting_many(
         &self,
         reset_keys: &[(String, String, u64)],
@@ -933,7 +860,6 @@ impl Shared {
         }
     }
 
-    /// 立即将当前 KeyPool 冷却与失效状态原子落盘至 `state/keypool-health.json`（绝不含明文）。
     pub fn flush_keypool_health(&self) {
         let now_ms = zenpie_x::now_unix_ms();
         let payload = KeypoolHealthFile {
@@ -946,7 +872,6 @@ impl Shared {
         }
     }
 
-    /// KeyPool 健康状态 1s 防抖后台落盘循环（09-persistence-and-caching.md）。
     pub(crate) async fn run_keypool_health_flusher(
         self: Arc<Self>,
         mut shutdown: watch::Receiver<bool>,
@@ -960,7 +885,6 @@ impl Shared {
                 self.flush_keypool_health();
                 break;
             }
-            // 1 秒防抖合并高频回报
             let stopped = tokio::select! {
                 _ = shutdown.wait_for(|stop| *stop) => true,
                 () = tokio::time::sleep(std::time::Duration::from_secs(1)) => false,
@@ -972,7 +896,6 @@ impl Shared {
         }
     }
 
-    /// 优雅停机前刷盘全部缓冲日志与运行态。
     pub(crate) fn flush_on_shutdown(&self) {
         self.flush_keypool_health();
         self.logs.flush();

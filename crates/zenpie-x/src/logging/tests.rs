@@ -51,7 +51,6 @@ fn daily_rotation_and_retention_keeps_seven_files_and_ignores_other_logs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let logs_dir = tmp.path().join("logs");
     fs::create_dir_all(&logs_dir).expect("mkdir");
-    // 其他前缀与 jsonl 审计日志绝不能被误删
     fs::write(logs_dir.join("zenpie-gui.1970-01-01.log"), b"gui\n").expect("gui log");
     fs::write(logs_dir.join("zenpie-1970-01-01.jsonl"), b"{}\n").expect("jsonl log");
 
@@ -287,7 +286,6 @@ fn clear_log_files_removes_closed_logs_and_truncates_active_handles_in_place() {
     let jsonl_path = logs_dir.join("zenpie-2026-12-10.jsonl");
     let keep_other = logs_dir.join("notes.txt");
 
-    // Hold open append handles just like live GUI and daemonctl processes do.
     let mut gui_writer = RollingWriter::open(&logs_dir, "zenpie-gui", 7, &today).expect("gui");
     gui_writer.write_entry(&today, b"gui-before-clear\n");
     gui_writer.flush();
@@ -324,11 +322,9 @@ fn clear_log_files_removes_closed_logs_and_truncates_active_handles_in_place() {
     assert_eq!(fs::read(&active_gui_path).expect("read gui").len(), 0);
     assert_eq!(fs::read(&boot_path).expect("read boot").len(), 0);
 
-    // Second clear on already-empty active files is a clean no-op.
     let second = clear_log_files(&logs_dir).expect("second clear");
     assert_eq!(second, ClearLogsSummary::default());
 
-    // Open handles remain usable after in-place truncation.
     gui_writer.write_entry(&today, b"gui-after-clear\n");
     gui_writer.flush();
     boot_handle
@@ -347,7 +343,6 @@ fn clear_log_files_removes_closed_logs_and_truncates_active_handles_in_place() {
         "boot-after-clear\n"
     );
 
-    // Missing directory succeeds with zero counts.
     let missing = clear_log_files(&tmp.path().join("nonexistent")).expect("missing ok");
     assert_eq!(missing, ClearLogsSummary::default());
 }

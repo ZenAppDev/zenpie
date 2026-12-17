@@ -1,7 +1,3 @@
-//! 本机受管技能库。锁文件的原子发布是安装提交点，技能正文与附件一律保存在 `<data>/skills/` 下，
-//! 通过规范化 POSIX 相对 `path` 交由活跃 `Slot::Skills` 插件经只读 `$ZENPIE_SKILLS/**` 懒读，
-//! 严禁将文件内容内联持久化进 `agent-settings.json`。
-
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -18,7 +14,6 @@ use zenpie_x::crypto::sha256_hex;
 use crate::HostError;
 use crate::skills_discovery::{MAX_BYTES, Metadata, Review, directory_digest, portable_part};
 
-/// POSIX relative subdirectory under `<data>/skills/` holding user-owned local/private skills.
 pub const LOCAL_SKILLS_SUBDIR: &str = "local";
 
 const LOCK: &str = "skills-lock.json";
@@ -28,7 +23,6 @@ const MODULE: &str = "default";
 struct Installed {
     plugin: String,
     initial_assignment: Assignment,
-    /// Normalized POSIX relative path under `<data>/skills/`.
     path: String,
     #[serde(flatten)]
     source: Metadata,
@@ -88,15 +82,10 @@ fn normalize_rel_path(raw: &str, max_depth: usize, label: &str) -> Result<String
     Ok(parts.join("/"))
 }
 
-/// Normalize and strictly validate a POSIX relative skill path under `<data>/skills/`
-/// (e.g. `"my-skill"` or `"local/my-skill"`). Rejects absolute paths, Windows drive prefixes,
-/// backslashes, traversal (`..` / `.`), and non-portable segments.
 pub fn normalize_skill_rel_path(raw: &str) -> Result<String, HostError> {
     normalize_rel_path(raw, 8, "技能路径")
 }
 
-/// Normalize and strictly validate a POSIX relative file path inside a skill directory
-/// (e.g. `"SKILL.md"` or `"scripts/run.sh"`).
 pub(crate) fn normalize_inner_rel_path(raw: &str) -> Result<String, HostError> {
     normalize_rel_path(raw, 16, "技能内部文件路径")
 }
@@ -206,8 +195,6 @@ impl LocalSettings {
         Ok(library)
     }
 
-    /// Return merged lightweight metadata settings for `plugin`/`module` (ZERO skill file contents
-    /// are read or inlined; `core/skills-hub` v1.1+ lazily reads files via `$ZENPIE_SKILLS/**`).
     pub(super) fn view(&self, plugin: &str, module: &str) -> Result<Value, HostError> {
         let value = self.memory.settings(plugin, module, None).map_err(err)?;
         if module != MODULE {
@@ -229,8 +216,6 @@ impl LocalSettings {
     }
 
     fn merge(&self, mut value: Value, library: Library, plugin: &str) -> Result<Value, HostError> {
-        // Normalize existing local/private skill entries in memory (attaching origin/path/source
-        // and stripping any inline `files` blobs).
         if let Some(arr) = value.get_mut("skills").and_then(Value::as_array_mut) {
             for entry in arr.iter_mut() {
                 let Some(id) = entry.get("id").and_then(Value::as_str).map(str::to_string) else {
@@ -255,7 +240,6 @@ impl LocalSettings {
             }
         }
 
-        // Merge locked remote/registry/git skills from `skills-lock.json`.
         for (id, installed) in library
             .skills
             .into_iter()
@@ -304,17 +288,6 @@ impl LocalSettings {
         Ok(value)
     }
 
-    /// Compact and sanitize `skills` plugin settings BEFORE persisting to `agent-settings.json`:
-    ///
-    /// 1. Strips all locked remote skills (single source of truth is `skills-lock.json` + disk).
-    /// 2. For any local/private skill carrying inline `"files"` blobs (e.g. from legacy bloated
-    ///    `agent-settings.json` or UI/API creation), writes those files safely to
-    ///    `<data>/skills/<rel_path>/` (defaulting to `local/<id>`) and strips `"files"` completely
-    ///    so `agent-settings.json` NEVER stores file contents.
-    /// 3. Ensures every remaining local skill metadata entry uses a validated POSIX relative `path`
-    ///    and explicit `origin: "local"` / `source: { "kind": "local" }`.
-    ///
-    /// Returns `Ok(true)` if `value` was modified (compacted/migrated).
     pub(super) fn compact_for_persistence(
         &self,
         plugin: &str,
@@ -345,11 +318,9 @@ impl LocalSettings {
             else {
                 continue;
             };
-            // Locked remote skills live solely in `skills-lock.json` + `<data>/skills/<rel_path>/`.
             if library.skills.get(&id).is_some_and(|s| s.plugin == plugin) {
                 continue;
             }
-            // Strip legacy remote entries whose files already live on disk under `<data>/skills/<id>/`.
             if skill.get("origin").and_then(Value::as_str) == Some("remote") {
                 continue;
             }
@@ -480,7 +451,6 @@ impl LocalSettings {
         let bytes = serde_json::to_vec_pretty(&library).map_err(err)?;
         let dest = root.join(id);
         match fs::symlink_metadata(&dest) {
-            // 若上次在发布锁文件前终止，只有与本次审阅完全一致的文件才可继续提交。
             Ok(_) if read_verified(&dest, &review.metadata).is_ok() => (),
             Ok(_) => return Err(err(format!("受管目录 {id} 已存在且与审阅内容不同"))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -555,7 +525,6 @@ impl LocalSettings {
         Ok(true)
     }
 
-    /// 安全删除受管技能（同时覆盖 `skills-lock.json` 远程锁定技能与 `<data>/skills/local/<id>` 本地受管技能）。
     pub(crate) fn delete_skill(
         &self,
         id: &str,
@@ -739,8 +708,6 @@ impl SettingsProvider for LocalSettings {
         if !is_skills {
             return self.memory.settings(plugin, module, scope);
         }
-        // 仅向外部 `Slot::Skills` Wasm 插件传递轻量元数据（不含内联 `files`），
-        // 技能正文与附件由插件通过只读 `$ZENPIE_SKILLS/**` 虚拟根按需懒读，避免触发 16 MiB ABI 上限。
         self.view(plugin, module)
             .map_err(|e| PluginError::internal(e.to_string()))
     }

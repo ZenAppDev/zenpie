@@ -1,12 +1,3 @@
-//! 联邦对等节点 MCP 工具按服务维度拆分下发与路由索引映射。
-//!
-//! - 将每台在线对等节点的自有工具按 `service_id`（外部服务 `<server_id>` 或工具插件 `tool:<plugin_id>`）
-//!   分组，以虚拟节点标识 `<peer_id>/<service_id>` 下发给 `Slot::Mcp` 插件，匹配本地拉平分配记录
-//!   `peer:<peer_id>/<service_id>`；
-//! - 若用户尚未为某个远端服务保存独立分配、但存在旧版已启用的整节点分配 `peer:<peer_id>`，
-//!   自动沿用旧版 `<peer_id>` 标识，平滑兼容历史配置；
-//! - `PeerToolIndex` 负责校验插件回传条目并将虚拟标识还原为真实 `peer_id`，防止越权转发。
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
@@ -20,7 +11,6 @@ use super::super::auth::Caller;
 use crate::gateway::Shared;
 use crate::gateway::mcp_servers::{MODULE as MCP_MODULE, find_mcp_plugin_id_readonly};
 
-/// Peer 工具下发表：`(下发给插件的 peer_id, 对端工具名) → (真实 peer_id, 对端 Schema)`。
 pub(super) type PeerToolIndex = BTreeMap<(String, String), (String, Option<Value>)>;
 
 fn active_mcp_assignments(s: &Shared) -> Vec<Assignment> {
@@ -73,7 +63,6 @@ pub(super) struct PeerServiceMeta<'a> {
     pub(super) env: Option<&'a str>,
 }
 
-/// 纯函数：将单个对等节点的目录按服务拆分并写入 `ctx.peers` 列表与校验索引。
 pub(super) fn push_peer_service_entries(
     meta: PeerServiceMeta<'_>,
     cat: &FederationCatalog,
@@ -164,7 +153,6 @@ pub(super) fn push_peer_service_entries(
     }
 }
 
-/// 组装 `ctx.peers`：只含已启用、在线（非 Unreachable）、且调用方安全域允许的对等节点的自有工具（按服务拉平）。
 pub(super) fn peer_ctx(s: &Shared, caller: &Caller) -> (Value, PeerToolIndex) {
     let cfg = s.config();
     let catalogs = s.peers.catalogs();
@@ -179,7 +167,6 @@ pub(super) fn peer_ctx(s: &Shared, caller: &Caller) -> (Value, PeerToolIndex) {
         let Some((health, cat)) = catalogs.get(&peer.id) else {
             continue;
         };
-        // 单节点离线隔离：不可达节点的工具整体不下发，不阻塞其他节点
         if *health == PeerHealth::Unreachable || cat.mcp_tools.is_empty() {
             continue;
         }

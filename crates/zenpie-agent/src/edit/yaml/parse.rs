@@ -1,19 +1,12 @@
-//! YAML 块映射行解析、注释拆分与流式映射解析。
-
 use std::collections::HashSet;
 
 use super::YamlEditError;
 
-/// 解析后的一行映射键信息。
 pub(super) struct MappingLine<'a> {
     pub key: String,
-    /// `key:` 之前到 `:`（含 `:`）的前缀片段（保留原始缩进与键写法）。
     pub key_prefix: &'a str,
-    /// `:` 之后到值开始前的水平空白。
     pub after_colon_ws: &'a str,
-    /// 去掉行尾注释与首尾空白后的行内值片段。
     pub inline_value: &'a str,
-    /// 行尾注释片段（包含 `#` 前的空白，或裸 `# note`），若无则为空串。
     pub trailing_comment: &'a str,
 }
 
@@ -110,7 +103,6 @@ pub(super) fn strip_inline_comment(line: &str) -> &str {
     val
 }
 
-/// 解析一条块映射行，返回解码后的键名、前缀、行内值与尾注释。
 pub(super) fn parse_mapping_line(
     line: &str,
     line_idx: usize,
@@ -250,7 +242,6 @@ fn parse_single_quoted_key(s: &str, line_idx: usize) -> Result<(String, usize), 
     )))
 }
 
-/// 将行内值与尾部 `# 注释` 拆分，尊重单/双引号内容。
 fn split_value_and_comment(remainder: &str) -> (&str, &str) {
     if remainder.is_empty() {
         return ("", "");
@@ -309,7 +300,6 @@ fn split_value_and_comment(remainder: &str) -> (&str, &str) {
     (trimmed, "")
 }
 
-/// 解析流式映射 `{ k1: v1, k2: v2 }` 为 `(解码键, 原始值片段)` 列表；拒绝未闭合引号/括号与重复键。
 pub(super) fn parse_flow_mapping(
     inline: &str,
     line_idx: usize,

@@ -1,8 +1,3 @@
-//! Layer A（`inproc`）：从磁盘到上线的完整生命周期——Stage 0–2 守门之后，由 `Loader` 走完 Stage 3–7。
-//!
-//! 用例 `E2E-LOADER-007`、`E2E-LOADER-010`、
-//! `E2E-LOADER-011` 以 tests/e2e/tests/ 源码为准，测试规则见 `docs/architecture/05-e2e-testing.md` 的「写测试的规则」一节。
-
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
@@ -76,8 +71,6 @@ fn boot_ready(world: &mut E2eWorld, ids: &[&str]) -> BootOutcome {
     boot
 }
 
-/// E2E-LOADER-010: 独占插件热重载——旁路构建新一代后原子切流，旧代在途请求零丢失跑完，
-/// 排空后旧代 `Module` 100% 释放；构建失败的新一代不切流，旧代继续服务。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     let mut world = E2eWorld::new("E2E-LOADER-010");
@@ -107,14 +100,12 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
         .expect("activate");
     assert!(gen1.instantiated, "eager 插件上线即实例化");
 
-    // Given：旧代上有一个慢请求在途
     let inflight = {
         let bus = Arc::clone(&bus);
         tokio::spawn(async move { search(&bus).await })
     };
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // When：换一个新包（assets 变化 → 新摘要）并热重载
     world.when_replace_plugin_preserving_data(spec.clone().asset("version.txt", "2"));
     let boot2 = world.when_boot_gate();
     let cand2 = candidate(&boot2, "mcp-hub");
@@ -127,7 +118,6 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     let (report, fresh) = tokio::join!(reload, new_request);
     let report = report.expect("reload");
 
-    // Then：新请求落到新代，旧代在途请求完整跑完
     assert_eq!(fresh.expect("新代服务")["upstream"], json!({"v": 2}));
     assert_eq!(
         inflight.await.expect("join").expect("旧代在途请求不丢")["upstream"],
@@ -146,7 +136,6 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     }
     assert!(!weak.is_alive(), "Wasm 旧代排空后必须 100% 释放");
 
-    // 构建失败（模块损坏）的新一代不切流
     world.when_replace_plugin_preserving_data(spec.clone().entry_bytes(b"\0asm-garbage".to_vec()));
     let boot3 = world.when_boot_gate();
     let err = loader
@@ -162,8 +151,6 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     assert!(search(&bus).await.is_ok(), "旧代继续服务");
 }
 
-/// E2E-LOADER-007（Stage 3）：`lazy` 插件上线只登记 Dormant 路由；并发首次命中 single-flight，
-/// 只编译、只实例化一次。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_loader_007_lazy_dormant_and_single_flight() {
     let mut world = E2eWorld::new("E2E-LOADER-007-lazy");
@@ -204,8 +191,6 @@ async fn e2e_loader_007_lazy_dormant_and_single_flight() {
     assert!(loader.loaded()[0].instantiated);
 }
 
-/// Stage 3 前置守门：扫描之后被篡改的包、`rust-dylib`（Track B 未落地）均拒绝上线；
-/// 多例槽位插件经 `Loader::plugin` 取用。
 #[tokio::test]
 async fn e2e_loader_preflight_rejects_tampering_and_unsupported_kinds() {
     let mut world = E2eWorld::new("E2E-LOADER-preflight");
@@ -225,7 +210,6 @@ async fn e2e_loader_preflight_rejects_tampering_and_unsupported_kinds() {
         .expect_err("Track B 未落地");
     assert_eq!(err.code(), "unsupported_kind");
 
-    // 多例插件
     loader
         .activate(&dir, &candidate(&boot, "observer-ledger"))
         .await
@@ -247,7 +231,6 @@ async fn e2e_loader_preflight_rejects_tampering_and_unsupported_kinds() {
     assert!(loader.loaded().is_empty());
     assert_eq!(loader.cached_modules(), 0);
 
-    // 篡改：Stage 1 之后改动 plugin.wasm
     let mut wasm = guest_wasm(GuestVariant::Gateway).to_vec();
     wasm.push(0);
     std::fs::write(dir.join("plugin.wasm"), wasm).expect("tamper");
@@ -258,8 +241,6 @@ async fn e2e_loader_preflight_rejects_tampering_and_unsupported_kinds() {
     assert!(matches!(err, LoadError::DigestMismatch { .. }), "{err}");
 }
 
-/// E2E-LOADER-011: 初始化崩溃残留探针 → 下次启动精确隔离该 `(id, sha256)`；
-/// 60 秒内 3 次非正常退出 → 全局安全模式，跳过全部插件直到显式清除。
 #[tokio::test]
 async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
     let mut world = E2eWorld::new("E2E-LOADER-011");
@@ -269,7 +250,6 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
     let state: PathBuf = world.state_dir().to_path_buf();
     let t0 = SystemTime::now();
 
-    // Given：上次运行在初始化 crashy 时进程死掉（探针留在磁盘）
     {
         let guard = CrashGuard::open(&state).expect("open");
         guard.startup(t0).expect("startup");
@@ -279,7 +259,6 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
         std::mem::forget(probe);
     }
 
-    // When：下次启动
     let guard = Arc::new(CrashGuard::open(&state).expect("open"));
     let report = guard.startup(t0 + Duration::from_secs(5)).expect("startup");
     assert_eq!(
@@ -297,8 +276,6 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
     )
     .with_crash_guard(Arc::clone(&guard));
 
-    // Then：沙箱 Wasm 插件不会导致宿主进程崩溃，Loader::preflight 会自动释放遗留隔离记录并自愈上线；
-    // steady 与 crashy 均正常上线且不残留探针
     assert!(guard.is_quarantined("crashy", &candidate(&boot, "crashy").sha256));
     loader
         .activate(&bad_dir, &candidate(&boot, "crashy"))
@@ -317,7 +294,6 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
         "成功初始化后不残留探针"
     );
 
-    // 连续两次非正常退出（加上上面那次，共 3 次 / 60 秒）→ 安全模式
     let mut last = None;
     for secs in [10, 20] {
         let g = CrashGuard::open(&state).expect("open");
@@ -338,7 +314,6 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
         .expect_err("安全模式");
     assert_eq!(err.code(), "safe_mode");
 
-    // 修复：清除安全模式后恢复加载
     assert!(guard.clear_safe_mode().expect("clear"));
     loader
         .activate(&good_dir, &candidate(&boot, "steady"))
@@ -350,8 +325,6 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
         .expect("清除安全模式后可加载");
 }
 
-/// 并发 Barrier 回归测试：`Loader::reload` 切流后，旧代在途请求排空期迟到的 `mem.*` 写回被围栏静默拦截，
-/// 既不污染新一代内存表，又保留持久化键（`state.json`）正常完成；`deactivate` 同步清空 `mem.*`。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn loader_reload_and_deactivate_fence_blocks_stale_old_gen_volatile_writes() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -428,7 +401,6 @@ async fn loader_reload_and_deactivate_fence_blocks_stale_old_gen_volatile_writes
         .write("fence-obs", "mem.old_before_reload", b"v1")
         .expect("seed old mem");
 
-    // 1. 启动旧代在途请求，确定性停在 http-send 挂起点
     let inflight = tokio::spawn(async move {
         gen1_plugin
             .call(
@@ -455,7 +427,6 @@ async fn loader_reload_and_deactivate_fence_blocks_stale_old_gen_volatile_writes
     });
     entered.notified().await;
 
-    // 2. 触发热重载到新一代，并立刻让新一代写入 mem.fresh = "gen2"
     world.when_replace_plugin_preserving_data(spec.clone().asset("gen.txt", "2"));
     let boot2 = world.when_boot_gate();
     let cand2 = candidate(&boot2, "fence-obs");
@@ -486,7 +457,6 @@ async fn loader_reload_and_deactivate_fence_blocks_stale_old_gen_volatile_writes
         .into_result()
         .expect("ok");
 
-    // 3. 放行旧代在途请求继续写回 mem.stale / mem.fresh / state.json
     release.notify_one();
     let _ = inflight.await.expect("join gen1");
 
@@ -506,7 +476,6 @@ async fn loader_reload_and_deactivate_fence_blocks_stale_old_gen_volatile_writes
         "持久化键仍正常落盘"
     );
 
-    // 4. 停用插件后清空全部 mem.*
     assert!(loader.deactivate("fence-obs").await);
     assert_eq!(
         storage

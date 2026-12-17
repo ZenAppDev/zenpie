@@ -53,7 +53,6 @@ async fn root_endpoints_return_200_json_and_dual_stack_loopback_works() {
     assert_eq!(adm_json["ok"], true);
     assert_eq!(adm_json["auth_header"], zenpie_api::ADMIN_HEADER);
 
-    // 若本机支持 IPv6 回环，确认 [::1] 同端口也可直接访问
     let v6_probe =
         tokio::net::TcpListener::bind(SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)))
             .await
@@ -99,7 +98,6 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
     })
     .expect("http client");
 
-    // 1. Fresh zero-plugin install reports MCP and Skills inactive and WebSearchMode::Auto.
     let status: Status = read_json(
         client
             .get(format!("{admin_base}{}", paths::STATUS))
@@ -113,7 +111,6 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
     assert!(!status.skills_enabled);
     assert_eq!(status.web_search_mode, WebSearchMode::Auto);
 
-    // 2. Pure-pluginized protocol slot reports `None` when no `Slot::Protocol` plugin is active.
     let proto: ProtocolStatus = read_json(
         client
             .get(format!("{admin_base}{}", paths::PROTOCOL))
@@ -126,8 +123,6 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
     assert_eq!(proto.active_plugin, None);
     assert!(proto.capabilities.is_none());
 
-    // 3. Router config roundtrips without writing orphaned `plugin_settings["router-core"]`, and
-    //    hitting a configured route without `router-core` active returns 503 `router_plugin_required`.
     let router_cfg = RouterConfigDto {
         routes: vec![RouterRouteDto {
             name: "claude-sonnet".into(),
@@ -201,7 +196,6 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
         "expected router slot guidance: {err_json}"
     );
 
-    // 4. Web search policy API roundtrips global and per-provider overrides and updates Status.
     let ws_put: WebSearchPolicyDto = read_json(
         with_json(
             client
@@ -236,7 +230,6 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
     .await;
     assert_eq!(status_after.web_search_mode, WebSearchMode::NativeOnly);
 
-    // 5. Without an active Slot::Mcp plugin, registry sources return empty and MCP mutations fail cleanly.
     let sources: Vec<reg_api::SourceDescriptor> = read_json(
         client
             .get(format!("{admin_base}{}", paths::MCP_REGISTRY_SOURCES))
@@ -303,8 +296,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
 
     let gw = start(opts).await.expect("start gw");
 
-    // Seed anthropic first (with 1M-context + 128k-context models), then sync its selection,
-    // then seed a second provider (copilot) with overlapping `claude-sonnet-4` and sync.
     let shared = Arc::clone(&gw.shared);
     shared.provider_models.record_result(
         provider_models::ProviderMeta {
@@ -350,9 +341,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     })
     .expect("http client");
 
-    // Activate mock Slot::Router exposing `cfg.router` routes for `/v1/models` BEFORE updating
-    // model selection (per ADR-0023, `model_visibility` only syncs into `cfg.router` when a
-    // `Slot::Router` plugin is active).
     struct ListModelsRouter(std::sync::Arc<crate::gateway::Shared>);
     impl zenpie_host::bus::SlotHandler for ListModelsRouter {
         fn invoke<'a>(
@@ -382,7 +370,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         )
         .expect("activate mock router");
 
-    // 1. Update selection to enable anthropic models & sync routes (All mode).
     let sel_all: ProviderModelsResponse = read_json(
         with_json(
             client
@@ -409,7 +396,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     assert_eq!(ant_entry.selection_mode, "all");
     assert_eq!(ant_entry.enabled_count, 2);
 
-    // Now add a second provider exposing identically named `claude-sonnet-4`.
     shared.provider_models.record_result(
         provider_models::ProviderMeta {
             plugin_id: "provider-copilot",
@@ -433,7 +419,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         1_700_000_000,
     );
 
-    // Create API key bound to `claude` and a global API key.
     let claude_key: NewKeyResponse = read_json(
         with_json(
             client
@@ -466,7 +451,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     )
     .await;
 
-    // 2. Configure global 512k cap and claude 200k cap + effort policy.
     let saved_policy: ModelPolicyDto = read_json(
         with_json(
             client
@@ -491,8 +475,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     .await;
     assert_eq!(saved_policy.global_max_context_tokens, Some(524_288));
 
-    // 3. Query /v1/models as global key: verify provider attribution, colliding provider-qualified ID,
-    //    and 512k cap on 1M model while 128k model is NOT inflated!
     let global_models: Value = read_json(
         client
             .get(format!("{inf_base}/v1/models"))
@@ -516,7 +498,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         sonnet["reasoning_efforts"],
         json!(["low", "medium", "high", "max"])
     );
-    // Smaller model MUST NOT be inflated and is exposed directly with `{provider_id}/{model_id}` prefix.
     let haiku = data
         .iter()
         .find(|m| m["id"] == "anthropic/claude-haiku-small")
@@ -526,7 +507,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         !data.iter().any(|m| m["id"] == "claude-haiku-small"),
         "direct provider models are exposed with provider prefix instead of bare aggregated names"
     );
-    // Both colliding providers are exposed unambiguously as `{provider_id}/{model_id}`!
     let anthropic_sonnet = data
         .iter()
         .find(|m| m["id"] == "anthropic/claude-sonnet-4")
@@ -542,7 +522,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     assert_eq!(copilot_sonnet["providers"][0]["label"], "GitHub Copilot");
     assert_eq!(copilot_sonnet["limit"]["context"], 200_000);
 
-    // Query /v1/models as claude key: per-agent 200k cap overrides 512k global cap!
     let claude_models: Value = read_json(
         client
             .get(format!("{inf_base}/v1/models"))
@@ -560,8 +539,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         .expect("anthropic/claude-sonnet-4");
     assert_eq!(claude_sonnet["limit"]["context"], 200_000);
 
-    // 4. Switch anthropic to Allowlist keeping ONLY claude-sonnet-4 -> claude-haiku-small disappears
-    //    from /v1/models and /v1/federation/catalog!
     let sel_allow: ProviderModelsResponse = read_json(
         with_json(
             client
@@ -623,7 +600,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         "disabled model must be filtered from /v1/federation/catalog"
     );
 
-    // 5. /api/v1/network hot-reloads shared.http and plugin_transport without restart!
     let http_before = shared.http_client();
     let plugin_before = shared.plugin_transport.client();
 
@@ -652,7 +628,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         &shared.plugin_transport.client()
     ));
 
-    // Local ephemeral HTTP server to verify POST /api/v1/network/test
     let ping_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ping");
@@ -685,7 +660,6 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     assert_eq!(test_net.mode, "direct");
     ping_srv.await.expect("ping srv");
 
-    // 6. /api/v1/logs/files & /api/v1/logs/tail + path-traversal 403 guard
     std::fs::write(
         dirs.logs.join("zenpie-runtime.2026-12-09.log"),
         "line-1\nline-2\nline-3\n",
@@ -773,7 +747,6 @@ async fn multi_proxy_network_api_provider_protocol_api_and_quarantine_recovery()
     })
     .expect("http client");
 
-    // 1. Multi-proxy table + scope routing via PUT/GET /api/v1/network
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock proxy");
@@ -847,7 +820,6 @@ async fn multi_proxy_network_api_provider_protocol_api_and_quarantine_recovery()
             .is_some_and(|p| !p.contains("pw") && p.contains("u:***"))
     );
 
-    // Verify Shared::proxy_for_scope precedence on live gateway state.
     let agent_direct = gw
         .shared
         .proxy_for_scope(zenpie_x::proxy::ProxyScope::Inference {
@@ -877,7 +849,6 @@ async fn multi_proxy_network_api_provider_protocol_api_and_quarantine_recovery()
         });
     assert_eq!(mcp_default.source, "profile:corp");
 
-    // 2. Single-row POST /api/v1/network/test targeting specific profile
     let row_test: NetworkTestResultDto = read_json(
         with_json(
             client
@@ -899,7 +870,6 @@ async fn multi_proxy_network_api_provider_protocol_api_and_quarantine_recovery()
     assert_eq!(row_test.source, "profile:corp");
     mock_proxy.await.expect("mock proxy done");
 
-    // 3. PUT /api/v1/providers/protocol sets, validates, and clears via "auto"
     let set_proto = with_json(
         client
             .put(format!("{admin_base}{}", paths::PROVIDER_PROTOCOL))
@@ -958,8 +928,6 @@ async fn multi_proxy_network_api_provider_protocol_api_and_quarantine_recovery()
         None
     );
 
-    // 4. #57 regressions: missing InstallState with matching trusted sha256 preserves source,
-    //    and set_enabled(true) / remove_plugin release CrashGuard quarantine.
     let plugin_dir = dirs.plugins().join("decl-heal");
     std::fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
     let manifest_toml = r#"
@@ -995,7 +963,6 @@ cardinality = "multi"
         });
     }
     gw.shared.save_ledger().expect("save ledger");
-    // No InstallState file on disk, yet refresh_plugins must reuse trusted_source (no SourceChanged!).
     gw.shared
         .mutate_config("test.enable_decl", |cfg| {
             cfg.active_plugins.push("decl-heal".into());
@@ -1016,7 +983,6 @@ cardinality = "multi"
         info.state
     );
 
-    // Manually poison CrashGuard for `decl-heal`, then verify set_enabled(true) & remove_plugin release it.
     let leaked = gw
         .shared
         .guard

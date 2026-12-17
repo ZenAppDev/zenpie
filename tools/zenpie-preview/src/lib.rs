@@ -1,10 +1,3 @@
-//! `zenpie-preview`：插件声明式界面离线预览与 Stage 0 清单校验库（docs/architecture/03-plugin-abi.md 的「加载器的七个阶段」一节、用例 `E2E-PLUGIN-002`）。
-//!
-//! 让插件作者无需启动完整桌面端或网关，就能：
-//! - 校验 `plugin.toml` 是否通过 Stage 0 静态检查；
-//! - 解析并验证插件导出的声明式界面 JSON（含 `decl_version = "1.x"` 未知节点向 `DeclNode::Unknown` 的前向兼容降级）；
-//! - 校验 `MAX_DEPTH` / `MAX_NODES` 边界并输出稳定的树形预览或 JSON 诊断报告。
-
 #![forbid(unsafe_code)]
 
 pub mod render;
@@ -24,72 +17,50 @@ use zenpie_decl::{
 };
 use zenpie_host::{HostPolicy, Manifest, ManifestError};
 
-/// `zenpie-preview` 离线校验与渲染错误。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PreviewError {
-    /// 读取清单或声明式界面文件失败。
     #[error("{context}：{source}")]
     Io {
-        /// 上下文说明（含路径）。
         context: String,
-        /// 底层 IO 错误。
         #[source]
         source: std::io::Error,
     },
-    /// `plugin.toml` 解析失败。
     #[error("解析 plugin.toml 失败（{path}）：{source}")]
     ManifestParse {
-        /// 清单文件路径。
         path: String,
-        /// 清单解析错误。
         #[source]
         source: ManifestError,
     },
-    /// Stage 0 清单校验失败。
     #[error("Stage 0 清单校验失败（{path}）：{source}")]
     ManifestValidate {
-        /// 清单文件路径。
         path: String,
-        /// 清单校验错误。
         #[source]
         source: ManifestError,
     },
-    /// 声明式界面 JSON 解析或序列化失败。
     #[error("{context}：{source}")]
     Json {
-        /// 上下文说明。
         context: String,
-        /// JSON 错误。
         #[source]
         source: serde_json::Error,
     },
-    /// 页面模板或节点树违反 `zenpie-decl` 边界。
     #[error("{context}：{source}")]
     Decl {
-        /// 上下文说明。
         context: String,
-        /// 声明式树校验错误。
         #[source]
         source: UiDeclError,
     },
-    /// `decl_version` 或节点总数超出预览器支持范围。
     #[error("{0}")]
     InvalidDocument(String),
 }
 
-/// `zenpie-preview` 统一返回结果。
 pub type Result<T, E = PreviewError> = std::result::Result<T, E>;
 
-/// 声明式界面文档（插件 `dump_decl` 或开发者离线编写的 `ui.json`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeclDocument {
-    /// `zenpie-decl` 协议版本（支持 `"1.0"` / `"1.x"` 前向兼容）。
     #[serde(default = "default_decl_version")]
     pub decl_version: String,
-    /// 页面标准模板。
     pub layout: PageLayout,
-    /// 顶层声明式节点树。
     #[serde(default)]
     pub nodes: Vec<DeclNode>,
 }
@@ -98,30 +69,19 @@ fn default_decl_version() -> String {
     zenpie_decl::DECL_VERSION.to_string()
 }
 
-/// 预览校验结果报告。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreviewReport {
-    /// 插件 ID。
     pub plugin_id: String,
-    /// 插件版本。
     pub plugin_version: String,
-    /// `plugin.toml` 声明的槽位列表。
     pub slots: Vec<String>,
-    /// 声明式文档版本号。
     pub decl_version: String,
-    /// 页面模板。
     pub layout: String,
-    /// 节点总数（递归统计）。
     pub total_nodes: usize,
-    /// 最大嵌套深度。
     pub max_depth: usize,
-    /// 安全降级为 `UnsupportedNodeBox`（`DeclNode::Unknown`）的未知节点数。
     pub unknown_nodes: usize,
-    /// 人类可读的树形预览文本。
     pub rendered_tree: String,
 }
 
-/// 离线校验插件目录与声明式界面文档并产出预览报告。
 pub fn preview_plugin_dir(plugin_dir: &Path, decl_path: Option<&Path>) -> Result<PreviewReport> {
     let manifest_path = plugin_dir.join("plugin.toml");
     let manifest_text =
@@ -206,7 +166,6 @@ pub fn preview_plugin_dir(plugin_dir: &Path, decl_path: Option<&Path>) -> Result
     })
 }
 
-/// 从 JSON 文件读取声明式界面文档。
 pub fn load_decl_document(path: &Path) -> Result<DeclDocument> {
     let raw = std::fs::read_to_string(path).map_err(|source| PreviewError::Io {
         context: format!("读取声明式界面文件失败：{}", path.display()),

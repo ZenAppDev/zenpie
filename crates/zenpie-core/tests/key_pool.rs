@@ -1,7 +1,3 @@
-//! `KeyPool` 行为验收（规则定义在 `zenpie-core::pool`，见 03-plugin-abi.md 的「槽位与跨插件调用」一节）。
-//!
-//! 全部用例都推进注入时钟，不 sleep，因此可以精确断言退避序列。
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,8 +17,6 @@ fn pool_with(strategy: Strategy, keys: Vec<KeySlot>, clock: &Arc<ManualClock>) -
     KeyPool::new(config, keys, clock.clone())
 }
 
-// ---------- 状态机 ----------
-
 #[test]
 fn starts_healthy() {
     let clock = Arc::new(ManualClock::new());
@@ -41,28 +35,24 @@ fn cooling_moves_key_out_of_rotation() {
     );
     pool.report(KeyId(1), Report::Cooling { retry_after: None });
 
-    // 优先级更高的 1 号在冷却，应顺延到 2 号。
     assert_eq!(pool.acquire().expect("应当取到 Key"), KeyId(2));
     assert_eq!(pool.snapshot()[0].health(), Health::Cooldown);
 }
 
 #[test]
 fn backoff_follows_the_documented_sequence() {
-    // 15s → 30s → 60s → 300s，超出后停在 300s。
     let clock = Arc::new(ManualClock::new());
     let pool = pool_with(Strategy::Failover, vec![key(1)], &clock);
 
     for expected in [15u64, 30, 60, 300, 300] {
         pool.report(KeyId(1), Report::Cooling { retry_after: None });
 
-        // 冷却未到期前不可用。
         clock.advance(Duration::from_secs(expected - 1));
         assert_eq!(
             pool.acquire().expect_err("应当失败"),
             AcquireError::Exhausted,
             "{expected}s 退避未到期时不应放行"
         );
-        // 到期后进入半开。
         clock.advance(Duration::from_secs(1));
         assert_eq!(pool.acquire().expect("应当取到 Key"), KeyId(1));
         assert_eq!(pool.snapshot()[0].health(), Health::HalfOpen);
@@ -93,11 +83,11 @@ fn half_open_failure_re_enters_cooldown_with_doubled_backoff() {
     let clock = Arc::new(ManualClock::new());
     let pool = pool_with(Strategy::Failover, vec![key(1)], &clock);
 
-    pool.report(KeyId(1), Report::Cooling { retry_after: None }); // 15s
+    pool.report(KeyId(1), Report::Cooling { retry_after: None });
     clock.advance(Duration::from_secs(15));
-    assert_eq!(pool.acquire().expect("应当取到 Key"), KeyId(1)); // 半开探活
+    assert_eq!(pool.acquire().expect("应当取到 Key"), KeyId(1));
 
-    pool.report(KeyId(1), Report::Cooling { retry_after: None }); // 应该 30s
+    pool.report(KeyId(1), Report::Cooling { retry_after: None });
     clock.advance(Duration::from_secs(29));
     assert_eq!(
         pool.acquire().expect_err("应当失败"),
@@ -117,7 +107,6 @@ fn half_open_success_restores_health() {
 
     pool.report(KeyId(1), Report::Success);
     assert_eq!(pool.snapshot()[0].health(), Health::Healthy);
-    // 成功后退避计数归零，下次失败重新从 15s 起算。
     pool.report(KeyId(1), Report::Cooling { retry_after: None });
     clock.advance(Duration::from_secs(15));
     assert_eq!(pool.acquire().expect("应当取到 Key"), KeyId(1));
@@ -130,7 +119,6 @@ fn invalid_credential_is_removed_permanently() {
     pool.report(KeyId(1), Report::InvalidCredential);
 
     assert_eq!(pool.snapshot()[0].health(), Health::Invalid);
-    // 即使时间推进很久，失效 Key 也不会回来。
     clock.advance(Duration::from_secs(86_400));
     for _ in 0..4 {
         assert_eq!(pool.acquire().expect("应当取到 Key"), KeyId(2));
@@ -172,8 +160,6 @@ fn empty_pool_reports_no_usable_key() {
     assert!(pool.is_empty());
 }
 
-// ---------- 三种策略 ----------
-
 #[test]
 fn failover_respects_priority_order() {
     let clock = Arc::new(ManualClock::new());
@@ -186,7 +172,6 @@ fn failover_respects_priority_order() {
         ],
         &clock,
     );
-    // 优先级 0 的 2 号永远先被选中。
     for _ in 0..3 {
         assert_eq!(pool.acquire().expect("应当取到 Key"), KeyId(2));
     }
@@ -242,8 +227,6 @@ fn random_skips_cooling_key() {
     }
 }
 
-// ---------- 序列化形态 ----------
-
 #[test]
 fn strategy_wire_names_are_stable() {
     for (strategy, expected) in [
@@ -271,7 +254,6 @@ fn late_success_does_not_clear_active_cooldown_or_invalid_until_reset() {
     let clock = Arc::new(ManualClock::new());
     let pool = pool_with(Strategy::Failover, vec![key(1), key(2)], &clock);
 
-    // 1 号进入 60s 冷却：在途迟到的 Success 绝不能抹掉冷却，仍须切到 2 号。
     pool.report(
         KeyId(1),
         Report::Cooling {
@@ -282,7 +264,6 @@ fn late_success_does_not_clear_active_cooldown_or_invalid_until_reset() {
     assert_eq!(pool.snapshot()[0].health(), Health::Cooldown);
     assert_eq!(pool.acquire().expect("应切换到下一 Key"), KeyId(2));
 
-    // 1 号标记为 Invalid 后，迟到的 Success 或 Cooling 都不能复活。
     pool.report(KeyId(1), Report::InvalidCredential);
     pool.report(KeyId(1), Report::Success);
     pool.report(KeyId(1), Report::Cooling { retry_after: None });
@@ -293,7 +274,6 @@ fn late_success_does_not_clear_active_cooldown_or_invalid_until_reset() {
         KeyId(2)
     );
 
-    // 管理员显式轮换凭据调用 reset_health 后，才恢复健康。
     pool.reset_health(KeyId(1));
     assert_eq!(pool.snapshot()[0].health(), Health::Healthy);
     assert_eq!(pool.acquire().expect("重置后优先用回 1 号"), KeyId(1));

@@ -1,5 +1,3 @@
-//! `E2E-FED-006`、`E2E-FED-008` 与联邦单跳 Gemini 流式转发：MCP 三维矩阵、跨节点 `request_id` 追踪与原生协议路径改写。
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -14,8 +12,6 @@ use crate::{
     setup_provider_and_route, start_node, wait_requests,
 };
 
-/// E2E-FED-006：联邦 MCP 三维矩阵（docs/architecture/06-multi-instance-federation.md 的「远程 MCP 工具」一节）——对等节点工具按 Agent 分配、动态渐进单跳调用、单节点离线隔离，
-/// 且非传递：对端 `/v1/federation/catalog` 只导出自有工具。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
     let up = Upstream::start().await;
@@ -83,7 +79,6 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
             .await
             .expect("add peer");
     }
-    // corp-gpu 只给 claude、静态常驻；cloud-hk 全局、动态渐进
     admin_a
         .put_settings(
             "mcp-hub",
@@ -109,7 +104,6 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
             .collect()
     };
 
-    // 1. claude：corp 工具静态直出；cloud 工具动态，只露检索入口
     let list = rpc(
         key_claude.clone(),
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
@@ -122,7 +116,6 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
         "动态工具不直出：{n:?}"
     );
     assert!(n.iter().any(|i: &String| i == "zenpie_find_tools"));
-    // 2. codex 看不到只分配给 claude 的 corp 工具；未授权调用与不存在不可区分
     let list = rpc(
         key_codex.clone(),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
@@ -135,7 +128,6 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
     )
     .await;
     assert_eq!(denied["error"]["message"], "未知工具 up__jira_lookup");
-    // 3. 动态检索命中后单跳调用 cloud 工具
     let found = rpc(
         key_claude.clone(),
         json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "zenpie_find_tools", "arguments": {"query": "github"}}}),
@@ -151,7 +143,6 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
         called.to_string().contains("remote-mcp:gh_search"),
         "{called}"
     );
-    // 4. 单节点离线隔离：corp 下线后只隔离它贡献的工具
     drop(node_corp);
     assert_eq!(
         admin_a.probe_peer("corp-gpu").await.expect("probe").health,
@@ -168,7 +159,6 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
         n.iter().any(|i: &String| i == "zenpie_find_tools"),
         "cloud 动态工具仍可用：{n:?}"
     );
-    // 5. 非传递：cloud 的联邦目录只有自有工具，不含它从别处拿到的任何工具
     let cloud_key = add_api_key(&node_cloud.admin_client(), "probe", vec![]).await;
     let cat = get_json(
         &format!("{}/v1/federation/catalog", node_cloud.inference_url()),
@@ -182,7 +172,6 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert_eq!(tools, ["up__gh_search"]);
-    // 6. 工具调用留下追踪记录
     let traces = wait_requests(&admin_a, None, 20, 1).await;
     assert!(
         traces.iter().any(|t| t.kind == "mcp"
@@ -193,8 +182,6 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
     );
 }
 
-/// E2E-FED-008：全链路追踪（docs/architecture/06-multi-instance-federation.md 的「转发规则与防环」一节）——入口节点与对端节点共用 X-Zenpie-Request-Id，
-/// 桌面端在全部受管节点上按 ID 串起完整调用链并展示每跳延迟。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_008_request_id_links_cross_node_traces() {
     let up = Upstream::start().await;
@@ -246,7 +233,6 @@ async fn e2e_fed_008_request_id_links_cross_node_traces() {
         ))
         .await
         .expect("peer");
-    // 逻辑别名：Agent 写死无前缀模型名，由 router-core 绑定到对端
     admin_local
         .put_settings(
             "router-core",
@@ -277,7 +263,6 @@ async fn e2e_fed_008_request_id_links_cross_node_traces() {
         "别名出现在模型列表：{models}"
     );
 
-    // 两端同一 request_id 各有一条记录；对端 via 含入口 instance_id
     let local_traces = wait_requests(&admin_local, Some("req_e2e_trace"), 5, 1).await;
     let remote_traces = wait_requests(&admin_remote, Some("req_e2e_trace"), 5, 1).await;
     assert_eq!(local_traces.len(), 1);
@@ -288,7 +273,6 @@ async fn e2e_fed_008_request_id_links_cross_node_traces() {
     assert_eq!(local_traces[0].hops[0].peer_id.as_deref(), Some("corp-gpu"));
     assert_eq!(remote_traces[0].hops[0].provider.as_deref(), Some("openai"));
 
-    // 桌面端联邦视图：在全部受管节点上按 ID 关联，拼出带每跳延迟的完整调用链
     let mut ws = FederationWorkspace::new();
     ws.register_local(
         "本机",
@@ -323,7 +307,6 @@ async fn e2e_fed_008_request_id_links_cross_node_traces() {
     );
 }
 
-/// 联邦单跳 Gemini 原生协议流式转发 + 路径模型改写（不污染 JSON 正文）+ 原生 `User-Agent` 跨节点透传。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_gemini_single_hop_streaming_and_user_agent() {
     let up = Upstream::start().await;
@@ -407,7 +390,6 @@ async fn e2e_fed_gemini_single_hop_streaming_and_user_agent() {
         .expect("add peer");
     assert_eq!(peer.health, PeerHealth::Online);
 
-    // 节点 A 的 /v1beta/models 自动聚合对端的 Gemini 模型
     let models_a = http_client()
         .get(format!("{}/v1beta/models", node_a.inference_url()))
         .header("x-goog-api-key", &key_a)
@@ -424,7 +406,6 @@ async fn e2e_fed_gemini_single_hop_streaming_and_user_agent() {
         "{models_json}"
     );
 
-    // 通过节点 A 流式调用 corp-gpu/gemini-b，验证路径改写与 User-Agent 跨跳保留
     let resp = http_client()
         .post(format!(
             "{}/v1beta/models/corp-gpu/gemini-b:streamGenerateContent?alt=sse",

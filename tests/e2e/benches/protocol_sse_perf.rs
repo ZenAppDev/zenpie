@@ -1,14 +1,3 @@
-//! `wasmi` 解释器下跨协议流式 SSE 转换性能基准（docs/architecture/05-e2e-testing.md 的「性能基准」一节）。
-//!
-//! ```text
-//! cargo bench -p zenpie-e2e --bench protocol_sse_perf
-//! ```
-//!
-//! 验证 ADR-0010 的重查门禁：
-//! 1. 1,000 事件 & 10,000 token（含 `text_delta` + `tool_use` `input_json_delta` + `message_delta`）
-//!    Anthropic SSE → OpenAI Chat Completions SSE 增量转换：测 TTFT、总耗时、吞吐与句柄回收；
-//! 2. 32 路并发流式 SSE 转换：验证 `Slot::Protocol` 默认 `max_instances = 32` 无排队死锁与零句柄泄漏。
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -142,19 +131,15 @@ fn main() {
     plugin.warm_up().expect("warm up");
 
     let summary = rt.block_on(async {
-        // Warmup
         let warm = build_anthropic_sse(20, 5);
         let _ = run_stream_once(&plugin, &warm).await;
 
-        // 1. 1,000 events (800 text + 200 tool delta)
         let chunks_1k = build_anthropic_sse(800, 200);
         let (ttft_1k, total_1k, bytes_1k) = run_stream_once(&plugin, &chunks_1k).await;
 
-        // 2. 10,000 events (9,000 text + 1,000 tool delta)
         let chunks_10k = build_anthropic_sse(9_000, 1_000);
         let (ttft_10k, total_10k, bytes_10k) = run_stream_once(&plugin, &chunks_10k).await;
 
-        // 3. 32 路并发流（每路 200 事件）
         let chunks_conc = Arc::new(build_anthropic_sse(180, 20));
         let t_conc = Instant::now();
         let mut handles = Vec::with_capacity(32);
@@ -173,7 +158,6 @@ fn main() {
         let conc_wall = t_conc.elapsed();
         conc_ttfts.sort_by(f64::total_cmp);
 
-        // 等待后台任务完全释放句柄
         tokio::time::sleep(Duration::from_millis(50)).await;
         let leaked = live_body_handles();
 

@@ -1,5 +1,3 @@
-//! 有界多轮 WebSearch 模拟主循环（宿主侧仅做调度与并发搜索执行，协议编解码全权委托 `Slot::Protocol`）。
-
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -367,8 +365,6 @@ async fn run_standin_searches(
     join_all(futs).await
 }
 
-/// Execute bounded multi-turn WebSearch emulation backed by `Slot::Tools` / `Slot::Mcp`
-/// (`web_search`) and protocol-specific codecs hosted in `Slot::Protocol` (`core/protocol-bridge`).
 pub(in crate::gateway::inference) async fn execute_emulated_web_search(
     params: EmulateParams,
 ) -> Result<PipelineResponse, EmulateDispatchError> {
@@ -436,7 +432,6 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
         });
     }
 
-    // Non-streaming multi-turn emulation
     let outcome = run_emulated_rounds(&params, body0, hold0, max_rounds, None)
         .await
         .unwrap_or_default();
@@ -488,9 +483,6 @@ impl Default for EmulatedLoopOutcome {
     }
 }
 
-/// Shared multi-turn standin web-search execution loop for both streaming (`stream_tx = Some`)
-/// and non-streaming (`stream_tx = None`) requests. Returns `None` if the streaming consumer
-/// dropped early.
 async fn run_emulated_rounds(
     params: &EmulateParams,
     body0: Body,

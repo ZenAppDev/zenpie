@@ -107,7 +107,6 @@ fn commit_prepared_upsert_and_delete_encrypt_rotate_check_freshness_and_clean_po
         "ctx7sk-initial-1111"
     );
 
-    // 并发过期快照必须拒绝写入（TOCTOU 防护）
     assert!(
         commit_prepared_upsert(
             &mut cfg,
@@ -125,7 +124,6 @@ fn commit_prepared_upsert_and_delete_encrypt_rotate_check_freshness_and_clean_po
         .is_err()
     );
 
-    // 密钥轮换与孤立池清理
     let settings1 = cfg.settings(plugin_id, MODULE);
     let rotate_plan = json!({
         "ok": true,
@@ -175,7 +173,6 @@ fn commit_prepared_upsert_and_delete_encrypt_rotate_check_freshness_and_clean_po
         "ctx7sk-bearer-3333"
     );
 
-    // 删除并清理孤立池
     let settings2 = cfg.settings(plugin_id, MODULE);
     let delete_plan = json!({
         "ok": true,
@@ -235,7 +232,6 @@ fn static_oauth_app_edit_without_retyping_secret_preserves_encrypted_pool() {
     let mut cfg = GatewayConfig::default();
     let plugin_id = "sample-mcp";
 
-    // 1. Add static OAuth App with client_secret
     let (slot1, meta1) = extract_oauth_secret_and_meta(Some(&zenpie_api::McpOAuthAppInput {
         enabled: true,
         client_id: Some("gh-cid".into()),
@@ -296,7 +292,6 @@ fn static_oauth_app_edit_without_retyping_secret_preserves_encrypted_pool() {
         "gh-secret-1"
     );
 
-    // 2. Edit label/scopes WITHOUT re-typing client_secret -> must keep existing encrypted secret
     let (slot2, meta2) = extract_oauth_secret_and_meta(Some(&zenpie_api::McpOAuthAppInput {
         enabled: true,
         client_id: Some("gh-cid".into()),
@@ -361,7 +356,6 @@ fn static_oauth_app_edit_without_retyping_secret_preserves_encrypted_pool() {
         "gh-secret-1"
     );
 
-    // 3. Rotate client_secret -> updates pool in-place and marks key rotated
     let (slot3, _) = extract_oauth_secret_and_meta(Some(&zenpie_api::McpOAuthAppInput {
         enabled: true,
         client_id: Some("gh-cid".into()),

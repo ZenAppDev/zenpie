@@ -1,6 +1,3 @@
-//! 技能安全审阅原语：校验 `Slot::Skills` 插件返回的搜索/仓库发现结果，并由宿主直连
-//! `raw.githubusercontent.com/{owner}/{repo}/{commit_sha}/{path}` 执行有界下载、静态安全审计与 YAML frontmatter 校验。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -20,34 +17,23 @@ pub(crate) const MAX_FILES: usize = 256;
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 技能黄页搜索条目。`skill_id` 指向仓库里的候选目录名。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchHit {
-    /// 技能名字。
     pub name: String,
-    /// GitHub `owner/repo`。
     #[serde(rename = "source", alias = "repository")]
     pub repository: String,
-    /// 技能标识。
     #[serde(alias = "skillId")]
     pub skill_id: String,
 }
 
-/// 技能黄页查询快照（由活跃 `Slot::Skills` 插件维护 SWR 缓存并返回）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchPage {
-    /// 搜索命中列表。
     pub data: Vec<SearchHit>,
-    /// 最近成功同步时间（Unix 秒）。
     pub fetched_at: u64,
-    /// 缓存已超过 Fresh TTL。
     pub stale: bool,
-    /// 刷新失败时回退至缓存。
     pub offline: bool,
-    /// 技能目录来源标识（由活跃 `Slot::Skills` 插件返回）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
-    /// 技能目录来源展示名（由活跃 `Slot::Skills` 插件返回）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_label: Option<String>,
 }
@@ -86,7 +72,6 @@ fn raw_github_url(owner: &str, repo: &str, sha: &str, path: &str) -> Url {
     url
 }
 
-/// 拒绝可在任一支持平台解释为路径穿越、设备名或 NTFS 数据流的名称。
 pub(super) fn portable_part(value: &str) -> bool {
     if value.is_empty()
         || value.len() > 255
@@ -128,7 +113,6 @@ fn hidden(c: char) -> bool {
         )
 }
 
-/// 将不可见控制字符以码点显示，便于审阅第三方指令。
 pub fn review_text(text: &str) -> String {
     use std::fmt::Write as _;
 
@@ -151,7 +135,6 @@ fn commit_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// 校验并解析 `Slot::Skills` 插件 `skills-search` 动作的返回载荷。
 pub(super) fn parse_plugin_search_page(value: Value) -> Result<Option<SearchPage>, HostError> {
     if value.is_null() {
         return Ok(None);
@@ -244,7 +227,6 @@ struct CandidateBlob {
     kind: String,
 }
 
-/// 已绑定提交的 GitHub 技能候选列表（由插件发现、宿主严格复核）。
 #[derive(Debug, Clone)]
 pub struct RepositorySkills {
     owner: String,
@@ -257,33 +239,27 @@ pub struct RepositorySkills {
 }
 
 impl RepositorySkills {
-    /// 公开来源仓库 URL（由已校验的 `owner/repo` 拼接，不信任插件传入的任意 URL）。
     pub fn repository(&self) -> String {
         format!("https://github.com/{}/{}", self.owner, self.repo)
     }
 
-    /// 审阅固定的提交 SHA。
     pub fn commit(&self) -> &str {
         &self.sha
     }
 
-    /// 各候选包含 `SKILL.md` 的子目录，空字符串表示仓库根目录。
     pub fn candidates(&self) -> &[String] {
         &self.candidates
     }
 
-    /// 发现来源标识（由活跃 `Slot::Skills` 插件声明）。
     pub fn source_id(&self) -> Option<&str> {
         self.source_id.as_deref()
     }
 
-    /// 发现来源展示名（由活跃 `Slot::Skills` 插件声明）。
     pub fn source_label(&self) -> Option<&str> {
         self.source_label.as_deref()
     }
 }
 
-/// 校验并解析 `Slot::Skills` 插件 `skills-discover` 动作的返回载荷。
 pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, HostError> {
     let payload: PluginDiscoverPayload =
         serde_json::from_value(value).map_err(|e| bad(format!("Skills 插件发现结果无效：{e}")))?;
@@ -347,7 +323,6 @@ pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, Ho
     })
 }
 
-/// 待确认文件与静态审阅结果。文件字节只能来自宿主按固定提交直连拉取。
 #[derive(Debug)]
 pub struct Review {
     pub(super) metadata: Metadata,
@@ -355,14 +330,10 @@ pub struct Review {
     findings: Vec<Finding>,
 }
 
-/// 一个可定位到文件或行的审阅发现。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
-    /// 相对文件路径。
     pub path: String,
-    /// 源文件行号。
     pub line: Option<usize>,
-    /// 匹配规则的描述。
     pub reason: &'static str,
 }
 
@@ -382,42 +353,34 @@ pub(super) struct Metadata {
 }
 
 impl Review {
-    /// 技能的标准名称。
     pub fn name(&self) -> &str {
         &self.metadata.name
     }
 
-    /// 公开来源仓库。
     pub fn repository(&self) -> &str {
         &self.metadata.repository
     }
 
-    /// 可移植的仓库子目录。
     pub fn subpath(&self) -> &str {
         &self.metadata.subpath
     }
 
-    /// 固定的 Git SHA。
     pub fn commit(&self) -> &str {
         &self.metadata.commit_sha
     }
 
-    /// 供原生审阅显示的目录摘要。
     pub fn sha256(&self) -> &str {
         &self.metadata.content_sha256
     }
 
-    /// 完整文件清单，按路径排序。
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)
     }
 
-    /// 静态规则发现。
     pub fn findings(&self) -> &[Finding] {
         &self.findings
     }
 
-    /// 审阅任意包含的文本文件。
     pub fn file(&self, path: &str) -> Option<&str> {
         self.files.get(path).map(String::as_str)
     }
@@ -515,14 +478,12 @@ pub(crate) fn audit(path: &str, file: &str, executable: bool, findings: &mut Vec
             flag("下载后通过管道执行");
         }
     }
-    // UI 保留所有文件，审阅发现总数有界。调用方在超限时拒绝导入，避免隐藏剩余告警。
 }
 
 pub(super) fn directory_digest(hashes: &BTreeMap<String, String>) -> String {
     sha256_hex(&serde_json::to_vec(hashes).expect("字符串映射可编码为 JSON"))
 }
 
-/// 读取有界 HTTP 响应正文，同时校验响应声明长度与实际传输字节数。
 async fn limited_body(mut response: Response, max: usize) -> Result<Vec<u8>, HostError> {
     let too_large = || bad(format!("响应超过 {max} 字节"));
     if response
@@ -780,7 +741,6 @@ mod tests {
         assert_eq!(page.fetched_at, 1700000000);
         assert!(page.offline);
 
-        // Discover rejects invalid commit SHA, invalid owner, and non-portable subpath.
         assert!(
             parse_plugin_discover(json!({
                 "owner": "example",

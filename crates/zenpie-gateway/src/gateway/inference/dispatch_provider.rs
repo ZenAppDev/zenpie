@@ -1,5 +1,3 @@
-//! 本节点 `provider.*` 候选的 Wasm 调用执行、WebSearch 模拟循环、HTTP 400 强度自适应重试与响应转换。
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,10 +26,6 @@ use crate::gateway::trace::InFlightGuard;
 
 const MAX_TRANSIENT_RETRIES: usize = 2;
 
-/// Detect whether an upstream HTTP 429 error body explicitly signals account quota / billing /
-/// balance exhaustion (as opposed to transient RPM/TPM rate limiting). Markers are dynamically
-/// supplied by `ProtocolCapabilities` & `ProviderDescriptor` (minimal `"insufficient_quota"`
-/// fallback when no markers are declared).
 pub(super) fn is_confirmed_quota_exhaustion(body: &[u8], markers: &[String]) -> bool {
     let Ok(text) = std::str::from_utf8(body) else {
         return false;
@@ -484,7 +478,6 @@ pub(super) async fn dispatch_provider_candidate(
             .map(std::mem::take)
             .unwrap_or_default();
 
-        // Transient 502/503/504 gateway glitches: retry cleanly without blacklisting the key.
         if matches!(status, 502..=504)
             && transient_retries < MAX_TRANSIENT_RETRIES
             && wire_body_for_retry.is_some()
@@ -495,8 +488,6 @@ pub(super) async fn dispatch_provider_candidate(
             continue;
         }
 
-        // HTTP 429: inspect body before touching KeyPool cooldown. Only confirmed quota/balance
-        // exhaustion cools the key; transient RPM/TPM 429 never locks out a healthy key.
         if status == 429 {
             let err_bytes = upstream.collect().await.unwrap_or_default();
             let retry_after = parse_retry_after_header(&upstream_headers_wire);
@@ -532,8 +523,6 @@ pub(super) async fn dispatch_provider_candidate(
 
         break (out, status, upstream, upstream_headers_wire);
     };
-    // 429 / 5xx / 凭证失效（401、403）/ 上游模型不可用（404）都是「这个候选现在不可用」，换下一个候选；
-    // 其余 4xx（如 400 参数错误）是请求本身的问题，原样返回给客户端
     if (status == 429 || status == 401 || status == 403 || status == 404 || status >= 500)
         && has_next
     {
@@ -566,7 +555,6 @@ pub(super) async fn dispatch_provider_candidate(
         .await;
         return CandidateStep::Next;
     }
-    // Tier 4: HTTP 400 effort-refusal clamp cache & single retry (delegated to Slot::Protocol).
     if !is_passthrough
         && status == 400
         && let Some(sent) = sent_effort.clone()

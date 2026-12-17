@@ -1,0 +1,452 @@
+use super::route_detail::short_strategy_label;
+use super::route_editor::{
+    ROUTE_RAIL_W, ResolvedRouteSelection, RouteEditorSnapshot, RouteEditorState,
+};
+use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::{
+    c, hairline_h, hairline_v, info_pill, label, mono_text, pointer_on_hover, scroll_column,
+    state_layer_hover, subtle_pill, weight,
+};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::time::{Duration, Instant};
+use zenpie_api::RouterRouteDto;
+
+pub const COPIED_BADGE_DURATION: Duration = Duration::from_millis(1500);
+
+std::thread_local! {
+    pub static LAST_ROUTE_COPY_BUTTONS: std::cell::RefCell<Vec<(String, cpui::Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    pub static LAST_CUSTOM_ROUTE_ROWS: std::cell::RefCell<Vec<(String, cpui::Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn route_copy_icon_button(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    name: &str,
+    selected: bool,
+    copied: bool,
+) -> bool {
+    let hover_bg = state_layer_hover(p, selected);
+    let icon_color = if copied {
+        p.ok
+    } else if selected {
+        p.on_primary_container
+    } else {
+        p.text_secondary
+    };
+    let tip = if copied {
+        format!("已复制 {name}")
+    } else {
+        format!("复制 {name}")
+    };
+    let (_, resp) = ui
+        .row()
+        .size(22.0, 22.0)
+        .rounded(size::COMPACT_CONTROL_RADIUS)
+        .hover(|s| s.bg(hover_bg))
+        .center()
+        .children_with_response(|ui| {
+            ui.icon(if copied {
+                IconName::Check
+            } else {
+                IconName::Copy
+            })
+            .size(12.5)
+            .text_color(c(icon_color));
+        });
+    #[cfg(any(test, feature = "test-probes"))]
+    LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().push((name.to_string(), resp.rect())));
+    ui.tooltip(&resp, &tip);
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
+
+pub struct RouteRailOutcome {
+    pub clicked_selection: Option<String>,
+    pub clicked_new: bool,
+    pub clear_default: bool,
+    pub copied_route: Option<String>,
+}
+
+pub struct RouteRailParams<'a> {
+    pub snap: &'a RouteEditorSnapshot,
+    pub custom_routes: &'a [&'a RouterRouteDto],
+    pub direct_model_enabled_count: usize,
+    pub direct_model_total_count: usize,
+    pub standalone_alias_count: usize,
+    pub resolved: &'a ResolvedRouteSelection,
+    pub read_only: bool,
+}
+
+impl RouteEditorState {
+    pub fn render_left_rail(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        params: RouteRailParams<'_>,
+    ) -> RouteRailOutcome {
+        let RouteRailParams {
+            snap,
+            custom_routes,
+            direct_model_enabled_count,
+            direct_model_total_count,
+            standalone_alias_count,
+            resolved,
+            read_only,
+        } = params;
+        let hover_bg = state_layer_hover(p, false);
+        let q = self.rail_search_query.trim().to_ascii_lowercase();
+        let searching = !q.is_empty();
+        let mut clicked_selection: Option<String> = None;
+        let mut clicked_new = false;
+        let mut clear_default = false;
+        let mut copied_route: Option<String> = None;
+        #[cfg(any(test, feature = "test-probes"))]
+        {
+            LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().clear());
+            LAST_CUSTOM_ROUTE_ROWS.with(|slot| slot.borrow_mut().clear());
+        }
+
+        let now = Instant::now();
+        if let Some((_, until)) = &self.copied_route {
+            if now >= *until {
+                self.copied_route = None;
+            } else {
+                ui.request_repaint_after(until.saturating_duration_since(now));
+            }
+        }
+
+        let filtered_custom: Vec<&RouterRouteDto> = custom_routes
+            .iter()
+            .copied()
+            .filter(|r| {
+                if q.is_empty() {
+                    return true;
+                }
+                let name_hit = r.name.to_ascii_lowercase().contains(&q);
+                let model_hit = r
+                    .candidates
+                    .iter()
+                    .any(|cand| cand.model.to_ascii_lowercase().contains(&q));
+                let alias_hit = snap
+                    .router_cfg
+                    .aliases
+                    .iter()
+                    .any(|(k, v)| v == &r.name && k.to_ascii_lowercase().contains(&q));
+                name_hit || model_hit || alias_hit
+            })
+            .collect();
+
+        ui.row().w(ROUTE_RAIL_W + 1.0).h_fill().children(|ui| {
+            ui.column()
+                .w(ROUTE_RAIL_W)
+                .h_fill()
+                .bg(c(p.surface_container))
+                .children(|ui| {
+
+                    ui.row()
+                        .w_fill()
+                        .p(10.0)
+                        .gap(6.0)
+                        .items_center()
+                        .children(|ui| {
+                            ui.row().w_fill().min_w(0.0).children(|ui| {
+                                ui.text_input(&mut self.rail_search_query)
+                                    .placeholder("搜索路由或模型…")
+                                    .icon(IconName::Search)
+                                    .clearable()
+                                    .w_fill();
+                            });
+                            if !read_only && ui.button("+ 新建").primary().clicked() {
+                                clicked_new = true;
+                            }
+                        });
+                    hairline_h(ui, p);
+
+
+                    scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
+                        let is_direct_sel = !self.composer_open
+                            && matches!(resolved, ResolvedRouteSelection::DirectModels);
+                        let (_, direct_resp) = ui
+                            .row()
+                            .w_fill()
+                            .px(10.0)
+                            .py(8.0)
+                            .gap(8.0)
+                            .items_center()
+                            .justify_between()
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .when(is_direct_sel, |d| d.bg(c(p.primary_container)))
+                            .when(!is_direct_sel, |d| d.hover(|h| h.bg(hover_bg)))
+                            .children_with_response(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    if is_direct_sel {
+                                        p.on_primary_container
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    "直连模型",
+                                )
+                                .font_weight(weight(500));
+                                subtle_pill(
+                                    ui,
+                                    p,
+                                    format!(
+                                        "{direct_model_enabled_count}/{direct_model_total_count}"
+                                    ),
+                                );
+                            });
+                        pointer_on_hover(ui, &direct_resp);
+                        if direct_resp.clicked() {
+                            clicked_selection = Some("direct".to_string());
+                        }
+
+                        ui.column()
+                            .w_fill()
+                            .py(4.0)
+                            .children(|ui| hairline_h(ui, p));
+
+                        ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                format!("自定义路由（{}）", filtered_custom.len()),
+                            )
+                            .font_weight(weight(600));
+                        });
+
+                        if filtered_custom.is_empty() {
+                            ui.row().w_fill().px(8.0).py(6.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::CAPTION,
+                                    p.text_tertiary,
+                                    if searching {
+                                        "无匹配自定义路由"
+                                    } else {
+                                        "暂无自定义路由"
+                                    },
+                                );
+                            });
+                        }
+
+                        for route in &filtered_custom {
+                            let is_sel = !self.composer_open
+                                && matches!(resolved, ResolvedRouteSelection::CustomRoute(n) if n == &route.name);
+                            let is_def = snap.router_cfg.default_route.as_deref()
+                                == Some(route.name.as_str());
+                            let alias_cnt = snap
+                                .router_cfg
+                                .aliases
+                                .values()
+                                .filter(|v| v.as_str() == route.name.as_str())
+                                .count();
+                            let raw_strat = snap.router_schema.strategy_label(&route.strategy);
+                            let strat = short_strategy_label(&route.strategy, &raw_strat);
+                            let sub_line = if alias_cnt > 0 {
+                                format!(
+                                    "{} 个节点 · {strat} · {alias_cnt} 别名",
+                                    route.candidates.len()
+                                )
+                            } else {
+                                format!("{} 个节点 · {strat}", route.candidates.len())
+                            };
+                            let title_fg = if is_sel {
+                                p.on_primary_container
+                            } else if !route.enabled {
+                                p.text_tertiary
+                            } else {
+                                p.text_primary
+                            };
+                            let sub_fg = if is_sel {
+                                p.on_primary_container
+                            } else if !route.enabled {
+                                p.text_tertiary
+                            } else {
+                                p.text_secondary
+                            };
+
+                            ui.key(&route.name, |ui| {
+                                let mut copy_clicked = false;
+                                let is_copied = self
+                                    .copied_route
+                                    .as_ref()
+                                    .is_some_and(|(n, _)| n == &route.name);
+                                let (_, resp) = ui
+                                    .row()
+                                    .w_fill()
+                                    .px(10.0)
+                                    .py(8.0)
+                                    .gap(6.0)
+                                    .items_center()
+                                    .justify_between()
+                                    .rounded(size::COMPACT_TRACK_RADIUS)
+                                    .when(is_sel, |d| d.bg(c(p.primary_container)))
+                                    .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
+                                    .children_with_response(|ui| {
+
+
+                                        ui.column()
+                                            .w_fill()
+                                            .min_w(0.0)
+                                            .gap(3.0)
+                                            .children(|ui| {
+                                                ui.row()
+                                                    .w_fill()
+                                                    .min_w(0.0)
+                                                    .items_center()
+                                                    .gap(6.0)
+                                                    .children(|ui| {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .min_w(0.0)
+                                                            .overflow_hidden()
+                                                            .children(|ui| {
+                                                                mono_text(
+                                                                    ui,
+                                                                    title_fg,
+                                                                    &route.name,
+                                                                )
+                                                                .font_weight(weight(if is_sel {
+                                                                    600
+                                                                } else {
+                                                                    500
+                                                                }))
+                                                                .truncate();
+                                                            });
+                                                        if is_def {
+                                                            info_pill(ui, p, "默认");
+                                                        }
+                                                        if !route.enabled {
+                                                            subtle_pill(ui, p, "已停用");
+                                                        }
+                                                    });
+                                                ui.row()
+                                                    .w_fill()
+                                                    .min_w(0.0)
+                                                    .overflow_hidden()
+                                                    .children(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            sub_fg,
+                                                            &sub_line,
+                                                        )
+                                                        .truncate();
+                                                    });
+                                            });
+                                        if route_copy_icon_button(
+                                            ui,
+                                            p,
+                                            &route.name,
+                                            is_sel,
+                                            is_copied,
+                                        ) {
+                                            copy_clicked = true;
+                                        }
+                                    });
+                                #[cfg(any(test, feature = "test-probes"))]
+                                LAST_CUSTOM_ROUTE_ROWS.with(|slot| {
+                                    slot.borrow_mut().push((route.name.clone(), resp.rect()));
+                                });
+                                pointer_on_hover(ui, &resp);
+                                if copy_clicked {
+                                    copied_route = Some(route.name.clone());
+                                } else if resp.clicked() {
+                                    clicked_selection = Some(format!("route::{}", route.name));
+                                }
+                            });
+                        }
+
+                        if standalone_alias_count > 0 {
+                            ui.column()
+                                .w_fill()
+                                .py(4.0)
+                                .children(|ui| hairline_h(ui, p));
+                            let is_sel = !self.composer_open
+                                && matches!(resolved, ResolvedRouteSelection::StandaloneAliases);
+                            let (_, resp) = ui
+                                .row()
+                                .w_fill()
+                                .px(10.0)
+                                .py(8.0)
+                                .gap(8.0)
+                                .items_center()
+                                .justify_between()
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .when(is_sel, |d| d.bg(c(p.primary_container)))
+                                .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
+                                .children_with_response(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        if is_sel {
+                                            p.on_primary_container
+                                        } else {
+                                            p.text_primary
+                                        },
+                                        "独立模型别名",
+                                    )
+                                    .font_weight(weight(500));
+                                    subtle_pill(ui, p, standalone_alias_count);
+                                });
+                            pointer_on_hover(ui, &resp);
+                            if resp.clicked() {
+                                clicked_selection = Some("aliases".to_string());
+                            }
+                        }
+                    });
+
+
+                    hairline_h(ui, p);
+                    ui.row()
+                        .w_fill()
+                        .px(12.0)
+                        .py(9.0)
+                        .items_center()
+                        .justify_between()
+                        .gap(6.0)
+                        .children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(1.0).children(|ui| {
+                                label(ui, type_scale::CAPTION, p.text_tertiary, "默认路由");
+                                match &snap.router_cfg.default_route {
+                                    Some(def) => {
+                                        mono_text(ui, p.accent_text(), def)
+                                            .font_weight(weight(600))
+                                            .truncate();
+                                    }
+                                    None => {
+                                        label(ui, type_scale::CAPTION, p.text_secondary, "未指定");
+                                    }
+                                }
+                            });
+                            if !read_only
+                                && snap.router_cfg.default_route.is_some()
+                                && ui.button("清除").ghost().clicked()
+                            {
+                                clear_default = true;
+                            }
+                        });
+                });
+            hairline_v(ui, p);
+        });
+
+        if let Some(ref name) = copied_route {
+            ui.copy_text(name);
+            self.copied_route = Some((name.clone(), Instant::now() + COPIED_BADGE_DURATION));
+            ui.request_repaint_after(COPIED_BADGE_DURATION);
+        }
+
+        RouteRailOutcome {
+            clicked_selection,
+            clicked_new,
+            clear_default,
+            copied_route,
+        }
+    }
+}

@@ -1,9 +1,3 @@
-//! 纯 Rust 零外部依赖的 `SKILL.md` YAML frontmatter 解析器。
-//!
-//! 专用于提取并校验 Agent Skills 规范中的 `name` 与 `description` 字段，
-//! 支持单/双引号标量、转义序列、行内与整行 `#` 注释、多行纯标量续行以及 `|` / `>` 块标量，
-//! 同时安全跳过其他未知顶层元数据键。
-
 use super::{bad, portable_part};
 use crate::HostError;
 
@@ -344,7 +338,6 @@ fn parse_frontmatter_yaml(yaml: &str) -> Result<Frontmatter, &'static str> {
     })
 }
 
-/// 宽松解析得到的外部 `SKILL.md` frontmatter 字段。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LenientFrontmatter {
     pub(crate) name: Option<String>,
@@ -377,11 +370,6 @@ fn extract_frontmatter_yaml(text: &str, trim_delimiter: bool) -> Result<Option<S
     Err(bad("SKILL.md frontmatter 过长或缺少结束标记"))
 }
 
-/// 宽松解析外部本地 `SKILL.md` 的 YAML frontmatter（供外部技能发现与纳管使用）。
-///
-/// - 若文档不以 `---` 开头，返回 `Ok(None)`（允许纯 Markdown 本地技能回退到目录名）；
-/// - 若以 `---` 开头但未闭合或 YAML 语法损坏，返回 `Err`；
-/// - 合法 frontmatter 中 `name` 与 `description` 均可选。
 pub(crate) fn parse_frontmatter_lenient(
     text: &str,
 ) -> Result<Option<LenientFrontmatter>, HostError> {

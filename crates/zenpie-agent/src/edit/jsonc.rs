@@ -40,7 +40,6 @@ fn property(object: &CstObject, key: &str) -> Result<Option<CstObjectProp>, Json
     Ok(first)
 }
 
-/// 设置或删除一个 JSONC 键。使用语法树保留目标值周围的注释和空白。
 pub fn edit_jsonc(
     text: &str,
     keys: &[String],

@@ -1,9 +1,3 @@
-//! 模型目录插件动态发现与批量能力富化桥接（动态发现声明 `capability == "model-catalog"` 的活跃 `Slot::Tools` 插件）。
-//!
-//! - 不硬编码任何具体插件 ID（严守 Core/Plugin 边界红线）；
-//! - 未安装或未激活目录插件时，零网络请求平滑降级为供应商原生上报字段；
-//! - 通过 `ui-decl#invoke-action` 调度 `model-catalog-info`、`model-catalog-refresh` 与 `model-catalog-enrich`。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -59,9 +53,6 @@ fn catalog_candidates(s: &Shared) -> Vec<String> {
     ids.into_iter().collect()
 }
 
-/// 动态扫描全部活跃 `Slot::Tools` 插件，找到声明 `capability == "model-catalog"` 的目录插件。
-///
-/// 优先经 `Loader::call_cached_metadata` 探测（零唤醒休眠 Wasm 实例），仅对测试期 mock `SlotBus` 回退直调。
 pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin> {
     let candidates = catalog_candidates(s);
     if candidates.is_empty() {
@@ -117,9 +108,6 @@ pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin>
     None
 }
 
-/// 若存在声明 `model-catalog` 能力的活跃插件，则委托其执行目录增量刷新（TTL / ETag 由插件内部控制）。
-///
-/// 返回本次是否实际更新了远端目录；未安装插件时直接返回 `false`，绝不发出任何网络请求。
 pub(super) async fn refresh_catalog_if_stale(
     s: &Shared,
     flight: &SingleFlight<bool>,
@@ -161,7 +149,6 @@ pub(super) async fn refresh_catalog_if_stale(
         .unwrap_or(false)
 }
 
-/// 一次待富化的供应商模型批量请求项。
 pub(super) struct EnrichRequest<'a> {
     pub(super) plugin_id: &'a str,
     pub(super) provider_id: &'a str,
@@ -271,10 +258,6 @@ fn apply_enriched_model(
     sanitize_item_schema(item, default_protocols);
 }
 
-/// 通过活跃 `model-catalog` 插件批量富化供应商模型列表（无插件时直接跳过）。
-///
-/// 返回插件是否上报了 `has_catalog_misses == true`（存在未精确命中目录索引的模型），
-/// 供网关在尚未刷新目录时触发一次受冷却保护的条件 ETag 检查。
 pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>]) -> bool {
     if requests.is_empty() || requests.iter().all(|r| r.models.is_empty()) {
         return false;

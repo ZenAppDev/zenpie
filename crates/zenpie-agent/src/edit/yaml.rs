@@ -1,11 +1,3 @@
-//! 纯 Rust 零外部依赖的 YAML 块映射保格式编辑器。
-//!
-//! 专用于 Agent 本地 YAML 配置文件：
-//! - 保留未改动行的注释、缩进、键顺序、UTF-8 BOM、LF/CRLF 与尾换行；
-//! - 兼容 JSON 形态的 YAML（YAML 1.2 超集）、文档分隔符 `---`/`...`、流式映射 `{...}` 与块级序列/标量；
-//! - 严禁重复键、Tab 缩进、多文档流与非映射父节点类型冲突；
-//! - 删除嵌套映射的最后一个子键时写回 `{}`，避免生成 `null` 破坏严格 Schema（如 `providers: {}`）。
-
 mod format;
 mod parse;
 
@@ -24,7 +16,6 @@ use self::parse::{
 };
 use super::{JsoncEditError, edit_jsonc};
 
-/// YAML 保格式编辑错误。
 #[derive(Debug, Error)]
 pub enum YamlEditError {
     #[error("无法解析 YAML 文档：{0}")]
@@ -37,14 +28,12 @@ pub enum YamlEditError {
     DuplicateKey(String),
 }
 
-/// 一个块映射条目在 `lines` 中的范围 `[start, end)`。
 struct EntrySpan {
     key: String,
     start: usize,
     end: usize,
 }
 
-/// 当前递归遍历所在映射块的范围与缩进上下文。
 struct MapScope {
     start: usize,
     end: usize,
@@ -53,8 +42,6 @@ struct MapScope {
     indent_step: usize,
 }
 
-/// 在内存中设置或删除一个 YAML 键。路径的每一段都是字面键名。
-/// `None` 表示删除；缺失的父映射只在写入新值时创建。
 pub fn edit_yaml(
     text: &str,
     keys: &[String],
@@ -72,7 +59,6 @@ pub fn edit_yaml(
     let had_trailing_newline = without_bom.ends_with('\n');
     let normalized = without_bom.replace("\r\n", "\n");
 
-    // YAML 1.2 是 JSON 的超集：若文档根本身为非空 JSON 对象，直接复用 JSONC CST 编辑以保原格式。
     if is_json_object_root(&normalized) {
         return edit_jsonc(text, keys, replacement).map_err(|err| match err {
             JsoncEditError::EmptyPath => YamlEditError::EmptyPath,
@@ -90,7 +76,6 @@ pub fn edit_yaml(
     };
 
     let (doc_start, mut doc_end) = locate_single_document(&lines)?;
-    // 兼容根级流式映射（如 `{}`、`{a: 1}`、`# header\n{}\n` 或跨行 `{\n  a: 1\n}`）
     if let Some(updated_end) =
         maybe_expand_root_flow_mapping(&mut lines, doc_start, doc_end, keys, replacement)?
     {
@@ -138,8 +123,6 @@ fn is_json_object_root(normalized: &str) -> bool {
         && serde_json::from_str::<Value>(trimmed).is_ok()
 }
 
-/// 若文档根本身为 YAML 流式映射（`{}` / `{a: 1}` / 跨行 `{...}`），展开为块映射以便就地编辑。
-/// 返回 `Ok(None)` 表示无需展开且本次删除为空操作（应保持原文不动）。
 fn maybe_expand_root_flow_mapping(
     lines: &mut Vec<String>,
     doc_start: usize,
@@ -220,7 +203,6 @@ fn maybe_expand_root_flow_mapping(
     Ok(Some(doc_end + new_len - old_len))
 }
 
-/// 定位单文档的起止行 `[start, end)`，跳过开头的 `---` 与结尾的 `...`，拒绝多文档流。
 fn locate_single_document(lines: &[String]) -> Result<(usize, usize), YamlEditError> {
     let mut start = 0;
     let mut saw_doc_start = false;
@@ -290,7 +272,6 @@ fn detect_indent_step(lines: &[String]) -> usize {
     2
 }
 
-/// 在给定映射作用域内编辑指定键路径；返回 `Ok(true)` 表示 `lines` 发生了修改。
 fn edit_mapping_range(
     lines: &mut Vec<String>,
     scope: &MapScope,
@@ -314,7 +295,6 @@ fn edit_mapping_range(
         return apply_leaf_edit(lines, scope, &entries, matched, target_key, replacement);
     }
 
-    // 中间父键：缺失时按需创建嵌套映射
     let Some(entry_idx) = matched else {
         if replacement.is_none() {
             return Ok(false);
@@ -330,12 +310,10 @@ fn edit_mapping_range(
     let parsed = parse_mapping_line(&lines[entry.start], entry.start)?;
     let inline = parsed.inline_value;
 
-    // 情况 1：父键使用单行流式映射（如 `providers: {}` 或 `modelRoles: { smol: fast }`）
     if inline.starts_with('{') {
         return edit_flow_parent(lines, entry, scope, rest_keys, replacement);
     }
 
-    // 情况 2：父键有非空行内值（标量 / 流式数组 / 块标量），除显式 null/~ 外均为类型冲突
     if !inline.is_empty() {
         if inline == "null" || inline == "~" {
             if replacement.is_none() {
@@ -361,7 +339,6 @@ fn edit_mapping_range(
         return Err(YamlEditError::Conflict(target_key.clone()));
     }
 
-    // 情况 3：父键行内为空，检查其后续子块
     let child_start = entry.start + 1;
     let child_end = entry.end;
     let Some((first_idx, first_indent)) = first_content_line(lines, child_start, child_end)? else {
@@ -490,7 +467,6 @@ fn apply_leaf_edit(
         (Some(idx), None) => {
             let entry = &entries[idx];
             lines.splice(entry.start..entry.end, std::iter::empty::<String>());
-            // 若删空了某个嵌套父映射，把父键写为 `parent: {}` 以保持 Schema 合法（避免变成 null）。
             if entries.len() == 1
                 && let Some(parent_idx) = scope.parent_line
             {
@@ -545,7 +521,6 @@ fn apply_leaf_edit(
     }
 }
 
-/// 扫描 `[range_start, range_end)` 内位于 `map_indent` 的全部块映射条目及其行区间，并拒绝同级重复键。
 fn scan_block_mapping(
     lines: &[String],
     range_start: usize,
@@ -599,7 +574,6 @@ fn scan_block_mapping(
     Ok(entries)
 }
 
-/// 计算起始于 `start` 的单个映射条目的结束行（不包含属于后续兄弟条目的尾随空行/同级注释）。
 fn find_entry_end(
     lines: &[String],
     start: usize,
@@ -675,7 +649,6 @@ fn find_entry_end(
         )));
     }
 
-    // 剥离尾部不属于本条目的空行和 `<= map_indent` 注释行
     let mut end = j;
     while end > start + 1 {
         let prev = &lines[end - 1];

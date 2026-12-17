@@ -1,19 +1,3 @@
-#!/usr/bin/env python3
-"""三平台归档打包（docs/architecture/04-cicd-ota.md 的「各平台发什么」一节）。
-
-    package.py --family zenpie --version 0.0.1 --target aarch64-apple-darwin \
-               --bin-dir target/aarch64-apple-darwin/dist --out dist
-
-产出 `zenpie-v<version>-<target>.<tar.gz|zip>` 与同名 `.sha256`（`<64 hex>  <filename>`）。
-归档内是一个 `zenpie-v<version>-<target>/` 目录：
-
-- 全平台统一单一产物家族 `zenpie`，仅包含 `zenpie[.exe]`、`README.md` 与 `LICENSE`；
-- macOS / Windows 发行版包含桌面 GUI 与 CLI/网关，Linux 统一通过多架构 Docker 镜像（`ghcr.io/zenappdev/zenpie`）发布。
-
-只用标准库（`tarfile` / `zipfile` / `hashlib`），Windows Runner 不依赖 7z / tar。
-桌面图标资产统一读取 `assets/brand/`（由 `assets/brand/build.py` 生成，默认 `graphite-light`）。
-`--self-test` 回归命名、内容白名单、可执行位、sidecar 格式与非法参数。
-"""
 
 from __future__ import annotations
 
@@ -45,26 +29,6 @@ VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 BRAND_ICON_SVG = os.path.join(ROOT, "assets", "brand", "svg", "icon", "zenpie-icon-graphite-light.svg")
 BRAND_ICON_PNG_DIR = os.path.join(ROOT, "assets", "brand", "png", "icon", "graphite")
 
-WINDOWS_DESKTOP_README_NOTE = """
-
----
-
-## Windows Installation
-
-Double-clicking `zenpie.exe` from Explorer (or running `zenpie.exe --gui`) automatically
-installs `zenpie.exe` into `%USERPROFILE%\\.zenpie\\bin\\` and creates **Desktop** and
-**Start Menu** (`ZenPie.lnk`, launching `zenpie.exe --gui`) shortcuts so future OTA
-updates run cleanly from a fixed user-writable location.
-
-Running `zenpie.exe` from a terminal defaults to CLI / headless gateway mode
-(`zenpie serve`, `zenpie status`, `zenpie --help`).
-
-To run GUI directly from an extracted folder without installing or creating shortcuts
-(portable mode), set the environment variable `ZENPIE_NO_INSTALL=1` before launching
-`zenpie.exe --gui`.
-"""
-
-
 class PackageError(Exception):
     pass
 
@@ -95,7 +59,6 @@ def archive_name(family: str, version: str, target: str) -> str:
 
 
 def collect(family: str, target: str, bin_dir: str) -> List[Tuple[str, bytes, int]]:
-    """归档条目：`(相对路径, 内容, 权限)`。"""
     exe = ".exe" if "windows" in target else ""
     files: List[Tuple[str, bytes, int]] = []
     for name in FAMILIES[family]:
@@ -104,12 +67,8 @@ def collect(family: str, target: str, bin_dir: str) -> List[Tuple[str, bytes, in
             raise PackageError(f"缺少二进制 {src}")
         with open(src, "rb") as f:
             files.append((name + exe, f.read(), 0o755))
-    for doc in ("README.md", "LICENSE"):
-        with open(os.path.join(ROOT, doc), "rb") as f:
-            data = f.read()
-        if doc == "README.md" and family == "zenpie" and "windows" in target:
-            data = data + WINDOWS_DESKTOP_README_NOTE.encode("utf-8")
-        files.append((doc, data, 0o644))
+    with open(os.path.join(ROOT, "LICENSE"), "rb") as f:
+        files.append(("LICENSE", f.read(), 0o644))
     return files
 
 
@@ -135,13 +94,11 @@ def package(family: str, version: str, target: str, bin_dir: str, out_dir: str) 
                 info.uname = info.gname = ""
                 t.addfile(info, io.BytesIO(data))
         with open(path, "wb") as f:
-            # mtime=0 + 无文件名：同输入同输出
             with gzip.GzipFile(filename="", mode="wb", fileobj=f, compresslevel=9, mtime=0) as g:
                 g.write(raw.getvalue())
     return path, write_sidecar(path)
 
 
-# ---------------------------------------------------------------- 图标（读取 assets/brand/ 单一事实源）
 
 def icon_svg() -> bytes:
     with open(BRAND_ICON_SVG, "rb") as f:
@@ -156,7 +113,6 @@ def icon_png(size: int = 1024) -> bytes:
         return f.read()
 
 
-# ---------------------------------------------------------------- 自测
 
 def _members(path: str) -> Dict[str, Tuple[bytes, int]]:
     out: Dict[str, Tuple[bytes, int]] = {}
@@ -193,16 +149,8 @@ def self_test() -> None:
                 members = _members(path)
                 top = os.path.basename(path)[: -len(ext) - 1]
                 exe = ".exe" if "windows" in target else ""
-                expect = {f"{top}/{b}{exe}" for b in binaries} | {f"{top}/README.md", f"{top}/LICENSE"}
+                expect = {f"{top}/{b}{exe}" for b in binaries} | {f"{top}/LICENSE"}
                 assert set(members) == expect, (set(members) ^ expect)
-                readme_text = members[f"{top}/README.md"][0].decode("utf-8")
-                if "windows" in target:
-                    assert WINDOWS_DESKTOP_README_NOTE in readme_text, "Windows zip README 缺少 Windows 安装附加说明"
-                    assert "%USERPROFILE%\\.zenpie\\bin\\" in readme_text, "Windows zip README 缺少安装目录说明"
-                    assert "ZENPIE_NO_INSTALL=1" in readme_text, "Windows zip README 缺少便携模式开关说明"
-                else:
-                    assert WINDOWS_DESKTOP_README_NOTE not in readme_text, "非 Windows 归档不应附加 Windows 安装说明"
-                    assert "## Windows Installation" not in readme_text, "非 Windows 归档不应附加 Windows 安装说明"
                 for name, (_, mode) in members.items():
                     assert ".." not in name and not name.startswith("/") and "\\" not in name, name
                     if name.endswith(tuple(f"/{b}{exe}" for b in binaries)):

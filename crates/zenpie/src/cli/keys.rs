@@ -1,8 +1,3 @@
-//! `zenpie key` 密钥管理与首次启动连接配对码生成。
-//!
-//! - 网关正在运行时经本机安全 IPC 操作，保证 `<data>/gateway.json` 唯一写入者；
-//! - 网关未运行时自动回退为离线读写 `<data>/gateway.json`（缺失 `master.key` 时自动以 `0600` 生成）。
-
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,49 +14,33 @@ use super::{IpcError, dirs, fail, print_json, try_ipc};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum KeyCommand {
-    /// 列出已签发的管理密钥与 AI 调用密钥。
     List {
-        /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
     },
-    /// 签发新的管理密钥或 AI 调用密钥（密钥明文仅本次显示）。
     Add {
-        /// 签发管理密钥（`zpa_...`，用于管理接口与桌面端连接远程服务器）。
         #[arg(long, conflicts_with = "api")]
         admin: bool,
-        /// 签发 AI 调用密钥（`zpk_...`，用于 AI 接口与 MCP 客户端；默认类型）。
         #[arg(long, conflicts_with = "admin")]
         api: bool,
-        /// 密钥备注名称（如设备名或 AI 工具名）。
         #[arg(long, default_value = "cli")]
         label: String,
-        /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
     },
-    /// 一键生成桌面端连接远程服务器配对码（同时签发管理密钥与 AI 调用密钥）。
     Pair {
-        /// 对外可访问的管理接口地址（如 `http://192.168.1.50:3626`；缺省自动探测）。
         #[arg(long)]
         url: Option<String>,
-        /// 密钥备注名称（如桌面设备名）。
         #[arg(long, default_value = "remote-desktop")]
         label: String,
-        /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
     },
-    /// 吊销指定 id 的管理密钥或 AI 调用密钥。
     Remove {
-        /// 密钥 id（如 `adm_...` 或 `key_...`）。
         id: String,
     },
-    /// 轮换指定 id 的密钥（保留原备注与范围设置，签发新密钥并吊销旧密钥）。
     Rotate {
-        /// 密钥 id（如 `adm_...` 或 `key_...`）。
         id: String,
-        /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
     },

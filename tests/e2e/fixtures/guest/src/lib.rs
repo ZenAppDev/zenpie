@@ -1,11 +1,3 @@
-//! E2E 夹具插件。
-//!
-//! 网关变体实现 provider / router / mcp-hub / middleware / observer 五个 world
-//! （`mcp-hub.call-tool` 演示 KeyPool + 受控 HTTP，即反射为 MCP 工具的联网搜索形态）；
-//! `local` 变体只实现 agent world（导入 `host-local-probe`，网关插件不允许）；
-//! `protocol` 变体实现 ABI `1.1` 的 `protocol-plugin`。
-//!
-//! `observer.on-event` 的 `event-type` 是一个「行为开关」，让测试能触发运行时的各条路径。
 
 use serde_json::{Value, json};
 use zenpie_plugin::{PluginError, result};
@@ -22,7 +14,6 @@ pub(crate) fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// 最小 Base64 编码（避免为夹具引入额外依赖）。
 #[cfg(all(target_arch = "wasm32", not(feature = "local")))]
 pub(crate) fn b64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -42,7 +33,6 @@ pub(crate) fn b64_encode(data: &[u8]) -> String {
     out
 }
 
-// ---------------------------------------------------------------- ui-decl（所有 world 共用）
 
 #[cfg(all(not(feature = "local"), not(feature = "protocol")))]
 zenpie_plugin::export!("ui-decl", "describe", describe);
@@ -95,12 +85,10 @@ mod local {
         result(Ok(json!([{"id": "codex"}])))
     }
 
-    /// 只读探测：`input.paths` 逐个读，`input.binary` 定位二进制。
     #[cfg(target_arch = "wasm32")]
     fn detect(args: Value) -> Option<Value> {
         let _ = str_of(&args, "agent-id");
         let mut files = serde_json::Map::new();
-        // detect 的 WIT 参数只有 agent-id；探测目标用约定路径
         for path in [
             "$HOME/.codex/config.toml",
             "$HOME/.codex/escape/secret.txt",
@@ -129,7 +117,6 @@ mod local {
         None
     }
 
-    /// 返回标准 `SyncPlan`：MCP 地址写进 TOML（或 `zenpie_desktop::agent_sync` 传入 `gateway` 时写出模型目录），规则写进 `AGENTS.md` 受管区块。
     fn plan_sync(args: Value) -> Option<Value> {
         let input = &args["input"];
         if let Some(gw) = input.get("gateway").filter(|v| v.is_object()) {

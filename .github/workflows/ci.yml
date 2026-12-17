@@ -5,7 +5,6 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - '**/*.md'
-      - 'docs/architecture/assets/**'
       - 'assets/brand/web/**'
       - 'assets/brand/svg/logo/**'
       - 'assets/brand/svg/symbol/**'
@@ -32,7 +31,6 @@ on:
 permissions:
   contents: read
 
-# 同一分支 / PR 的新推送取消旧常规检查，但绝不取消正在进行的发版或 PR RC 构建
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && 'rc' || 'ci' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
@@ -40,15 +38,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # 与 rust-toolchain.toml、Dockerfile 保持一致；按日期锁定 nightly，避免每日浮动导致全平台缓存失效
-  RUST_TOOLCHAIN: nightly-2026-12-17
-  # docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：无头 zenpie 官方多架构 Docker 镜像（GHCR 仓库名必须小写）
+  RUST_TOOLCHAIN: stable
   IMAGE: ghcr.io/zenappdev/zenpie
 
 jobs:
   fmt:
-    # 所有常规质量检查均在 PR 合并前（不含贴标签事件）或手动 workflow_dispatch（release_mode=none）门禁完成，
-    # main 推送、PR 贴 `release:rc` 标签或手动选择 release_mode 时直接进入发版构建与发布。
     if: &pr-checks ${{ (github.event_name == 'pull_request' && github.event.action != 'labeled') || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none') }}
     name: Format
     runs-on: ubuntu-latest
@@ -77,8 +71,6 @@ jobs:
 
   gateway-zero-c:
     if: *pr-checks
-    # ADR-0021（原 ADR-0012）：核心、宿主与网关库（zenpie-gateway / zenpie-host / zenpie-core，含 wasmi 与纯 Rust TLS）必须在无 C 编译器下构建成功；
-    # 仅 zenpie 可执行入口经白名单审计启用 mimalloc（libmimalloc-sys），其余 C 依赖由 deps 守门严禁。
     name: Core, Host & Gateway Build (no C compiler)
     runs-on: ubuntu-latest
     steps:
@@ -95,8 +87,6 @@ jobs:
 
   publishable:
     if: *pr-checks
-    # docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节：四个「独立发版」的 1.x 契约 crate 必须能干净打包。
-    # 一旦它们顺手 path 依赖了宿主实现，cargo package 会在 crates.io 索引里找不到包而失败。
     name: Contract Crates Package
     runs-on: ubuntu-latest
     steps:
@@ -105,13 +95,10 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
-      # zenpie-plugin 依赖 zenpie-abi / zenpie-decl：同一条命令一起打包，cargo 会用本地覆盖解析尚未发布的依赖
       - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
 
   test:
     if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none'
-    # 0.x 开发阶段 PR 门禁仅保留 1 分钟级轻校验；
-    # clippy + 全量单测/契约测试通过手动 workflow_dispatch 按需触发，E2E 与桌面冒烟需勾选 run_e2e=true。
     name: Lint & Unit Tests
     runs-on: ubuntu-latest
     steps:
@@ -122,8 +109,6 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux fonts for CPUI tests
-        # cpui 在 Linux 上通过纯 Rust x11rb 与运行时 dlopen（fontconfig / xkbcommon）工作，无需图形 -dev 头文件或 Vulkan；
-        # 仅安装基础字体包供桌面端文本排版与离线渲染单测使用（ADR-0021）。
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
@@ -153,7 +138,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          # e2e 夹具插件现场编译成 Core Wasm（tests/e2e/fixtures/guest）
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux fonts for CPUI tests
@@ -162,7 +146,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
       - name: Checkout official plugins (e2e fixtures)
-        # E2E-GATEWAY-002~005 现场编译官方插件
         uses: actions/checkout@v4
         with:
           repository: ZenAppDev/zenpie-plugins
@@ -174,7 +157,6 @@ jobs:
           ZENPIE_PLUGINS_REPO: ${{ github.workspace }}/.zenpie-plugins
         run: cargo test -p zenpie-e2e
       - name: Wasm proxy perf smoke (E2E-PERF-001, quick)
-        # 共享 Runner 抖动大，只做冒烟与归档；验收数据以参考硬件上的完整采样为准（docs/architecture/05-e2e-testing.md 的「性能基准」一节）
         if: runner.os == 'Linux'
         env:
           ZENPIE_BENCH_OUT: ${{ runner.temp }}/wasm-proxy-perf.json
@@ -198,7 +180,6 @@ jobs:
 
   desktop-smoke:
     if: *manual-e2e
-    # E2E-DESKTOP-001 图形轨道（0.x 开发阶段按需手动触发；仅 macOS / Windows 发布桌面 GUI，Linux 为纯无头发行版）。
     name: Desktop Smoke (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -305,7 +286,6 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
-      # RC 预发布与正式版统一采用 dist（全局 opt-level=3 + thin LTO + codegen-units=16，zenpie-desktop 单独 opt-level="s"）
       PROFILE: dist
     defaults:
       run:
@@ -342,7 +322,6 @@ jobs:
             shim_dir="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
             mkdir -p "$shim_dir"
             cat <<'EOF' > "$shim_dir/unzip"
-          #!/usr/bin/env bash
           set -euo pipefail
           exec python - "$@" <<'PY'
           import sys, zipfile
@@ -405,8 +384,6 @@ jobs:
   release-image:
     needs: release-plan
     if: needs.release-plan.outputs.release == 'true'
-    # docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：两种架构各在原生 Runner 上构建（不走 QEMU 模拟编译），
-    # 只按摘要推送、不挂任何标签；Release 创建成功后才由 release-image-tags 挂上 vX.Y.Z
     name: Release Image (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -437,7 +414,6 @@ jobs:
           build-args: |
             RUST_TOOLCHAIN=${{ env.RUST_TOOLCHAIN }}
             CARGO_PROFILE=dist
-          # 关闭默认 provenance attestation，避免多架构索引在 GHCR 中多出 unknown/unknown 条目
           provenance: false
           labels: |
             org.opencontainers.image.title=zenpie
@@ -507,7 +483,6 @@ jobs:
           fi
 
   release-image-tags:
-    # 独立成作业：挂标签失败时可单独「Re-run failed jobs」，不会重跑已成功的 gh release create
     needs: [release-plan, release-publish]
     name: Release Image Tags
     runs-on: ubuntu-latest
@@ -550,7 +525,6 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:$TAG"
 
   release-image-latest:
-    # 本次 Release 恰好是 GitHub 上的 Latest 时才把 :latest 指过来；预发布不动 :latest
     needs: [release-plan, release-image-tags]
     if: needs.release-plan.outputs.prerelease != 'true'
     permissions:

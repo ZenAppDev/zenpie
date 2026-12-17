@@ -1,5 +1,3 @@
-//! `SyncExecutor`：Plan-Only 预览、确认落盘、漂移保护与一键回滚（沙箱 `$HOME`，绝不触碰真实用户目录）。
-
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -83,12 +81,10 @@ fn preview_apply_and_byte_exact_rollback() {
     seed(h);
     let ex = executor(h);
     let preview = ex.preview(&plan(h), &caps()).expect("preview");
-    // 预览全程只读
     assert_eq!(read(h, ".codex/config.toml"), TOML);
     assert!(!h.join(".codex/skills").exists());
     assert_eq!(preview.changes.len(), 6, "{:#?}", preview.changes);
 
-    // 错误摘要不落盘
     assert!(matches!(
         ex.apply(&preview, &"0".repeat(64)),
         Err(SyncError::ConfirmMismatch)
@@ -106,7 +102,6 @@ fn preview_apply_and_byte_exact_rollback() {
     assert_eq!(read(h, ".codex/skills/pdf/scripts/run.sh"), "echo hi\n");
     assert!(h.join(".codex/skills/pdf").join(SKILL_MANIFEST).is_file());
 
-    // 同一计划再预览：已是目标状态，无需落盘（幂等）
     assert!(ex.preview(&plan(h), &caps()).expect("again").is_empty());
 
     assert_eq!(ex.snapshots(), vec![id.clone()]);
@@ -128,7 +123,6 @@ fn stale_files_and_manual_edits_pause_overwrite() {
     seed(h);
     let ex = executor(h);
 
-    // 预览之后用户改了文件：拒绝落盘
     let preview = ex.preview(&plan(h), &caps()).expect("preview");
     std::fs::write(h.join(".codex/AGENTS.md"), "改过了\n").expect("edit");
     assert!(matches!(
@@ -140,7 +134,6 @@ fn stale_files_and_manual_edits_pause_overwrite() {
     let preview = ex.preview(&plan(h), &caps()).expect("preview");
     let id = ex.apply(&preview, &preview.digest).expect("apply");
 
-    // 手改受管区块：下一次同步暂停覆盖
     let md = read(h, ".codex/AGENTS.md").replace("Use ZenPie MCP.", "我改的");
     std::fs::write(h.join(".codex/AGENTS.md"), &md).expect("drift");
     let mut changed = plan(h);
@@ -152,7 +145,6 @@ fn stale_files_and_manual_edits_pause_overwrite() {
         ex.preview(&changed, &caps()),
         Err(SyncError::Drift(p)) if p == "~/.codex/AGENTS.md"
     ));
-    // 回滚同样不覆盖手改
     assert!(matches!(ex.rollback(&id), Err(SyncError::Drift(_))));
     std::fs::write(
         h.join(".codex/AGENTS.md"),
@@ -160,7 +152,6 @@ fn stale_files_and_manual_edits_pause_overwrite() {
     )
     .expect("undo");
 
-    // 手改受管 Skill 文件：暂停覆盖
     std::fs::write(h.join(".codex/skills/pdf/SKILL.md"), "# mine\n").expect("drift");
     assert!(matches!(
         ex.preview(&plan(h), &caps()),
@@ -175,7 +166,6 @@ fn foreign_skill_dirs_and_whitelist_violations_are_refused() {
     seed(h);
     let ex = executor(h);
 
-    // 同名目录是用户自己的 Skill（没有受管清单）：绝不覆盖
     std::fs::create_dir_all(h.join(".codex/skills/pdf")).expect("mkdir");
     std::fs::write(h.join(".codex/skills/pdf/SKILL.md"), "# user\n").expect("user skill");
     assert!(matches!(
@@ -300,14 +290,12 @@ fn yaml_preview_apply_idempotent_and_unsync() {
     assert!(cfg_yml.starts_with(orig_cfg));
     assert!(cfg_yml.contains("default: zenpie/claude-sonnet-4"));
 
-    // 幂等再预览为空
     assert!(
         ex.preview(&sync, &agent_caps)
             .expect("idempotent")
             .is_empty()
     );
 
-    // 解绑仅移除 ZenPie 自有键，保留用户原有 smol 角色与注释
     let unsync = SyncPlan::new("agent-acme")
         .push(SyncOp::EditStructured {
             path: "~/.acme/agent/models.yml".into(),
@@ -330,7 +318,6 @@ fn yaml_preview_apply_idempotent_and_unsync() {
     assert_eq!(read(h, ".acme/agent/config.yml"), orig_cfg);
     assert_eq!(read(h, ".acme/agent/models.yml"), "providers: {}\n");
 
-    // 按后进先出顺序回滚快照可还原到首次同步前的原始状态
     ex.rollback(&up_snap).expect("rollback unsync");
     ex.rollback(&snap).expect("rollback sync");
     assert_eq!(read(h, ".acme/agent/config.yml"), orig_cfg);
@@ -376,7 +363,6 @@ fn yaml_parse_or_edit_errors_never_corrupt_original_files() {
         ex.preview(&plan, &caps),
         Err(SyncError::Edit { ref path, .. }) if path == "~/.acme/bad.yml"
     ));
-    // 任一编辑出错时，磁盘上的原始文件（包括同计划中先执行通过的文件）字节原样未动
     assert_eq!(read(h, ".acme/good.yml"), valid_orig);
     assert_eq!(read(h, ".acme/bad.yml"), broken_orig);
 }
@@ -394,7 +380,6 @@ fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_sk
     };
     let ex = executor(h);
 
-    // 1. 首次写入按需渐进加载路由技能 `zenpie-skills`（含多层 `.skills/<name>/...` 子目录）
     let mut initial_files = BTreeMap::new();
     initial_files.insert("SKILL.md".to_string(), "# ZenPie Dynamic Skills\n".into());
     initial_files.insert(
@@ -419,7 +404,6 @@ fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_sk
             .is_file()
     );
 
-    // 2. 部分切回常驻：仅移除 `.skills/codebase-maintenance/SKILL.md`，保留 `deep-research`
     let mut partial_files = BTreeMap::new();
     partial_files.insert("SKILL.md".to_string(), "# ZenPie Dynamic Skills\n".into());
     partial_files.insert(
@@ -443,7 +427,6 @@ fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_sk
             .is_file()
     );
 
-    // 3. 全部技能切回常驻：写入静态技能并移除 `zenpie-skills` -> 整个 `zenpie-skills` 及其嵌套空子目录必须彻底清除
     let mut static_files = BTreeMap::new();
     static_files.insert("SKILL.md".to_string(), "# deep-research\n".into());
     let switch_to_static = SyncPlan::new("agent-pi")
@@ -468,7 +451,6 @@ fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_sk
     );
     assert!(h.join(".pi/agent/skills").is_dir());
 
-    // 4. 一键回滚应能完整恢复被清理的 `zenpie-skills` 目录树与所有文件
     ex.rollback(&snap_switch).expect("rollback switch");
     assert!(!h.join(".pi/agent/skills/deep-research").exists());
     assert_eq!(
@@ -484,7 +466,6 @@ fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_sk
             .is_file()
     );
 
-    // 5. 若目录内存在用户额外放入的未跟踪文件，删除受管文件时必须保留用户文件且仍清理空子目录
     std::fs::write(
         h.join(".pi/agent/skills/zenpie-skills/user-note.txt"),
         "keep me\n",
@@ -508,8 +489,6 @@ fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_sk
     std::fs::remove_file(h.join(".pi/agent/skills/zenpie-skills/user-note.txt"))
         .expect("clean user note");
 
-    // 6. 模拟历史版本留下的空嵌套骨架（无 SKILL.md、无清单、仅有空 `.skills/<name>/`）：
-    //    重新切回按需模式同步时不得误报 SyncError::Drift
     std::fs::create_dir_all(h.join(".pi/agent/skills/zenpie-skills/.skills/legacy-one/nested"))
         .expect("seed empty skeleton");
     let p4 = ex
@@ -518,8 +497,6 @@ fn removing_progressive_router_prunes_nested_dirs_supports_rollback_and_empty_sk
     ex.apply(&p4, &p4.digest).expect("apply over skeleton");
     assert!(h.join(".pi/agent/skills/zenpie-skills/SKILL.md").is_file());
 
-    // 7. 全权接管清理私有技能文件（ManageOwnedFile content=None）也应回收其空目录，
-    //    而删除 Agent 根目录下的 AGENTS.md 绝不能删除 `~/.pi/agent` 本身
     std::fs::create_dir_all(h.join(".pi/agent/skills/old-priv/scripts")).expect("mkdir old-priv");
     std::fs::write(
         h.join(".pi/agent/skills/old-priv/scripts/run.sh"),
@@ -599,20 +576,17 @@ fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
     let home = tempfile::tempdir().expect("home");
     let settings = home.path().join(".config/zed/settings.json");
 
-    // 没接钥匙串后端：条目不进预览，也不算待落盘
     let plain = executor(home.path());
     let p = plain
         .preview(&zed_plan(URL, "zpk_1"), &caps())
         .expect("preview");
     assert!(p.keychain.is_empty());
 
-    // 不是 http(s) 地址：预览阶段就拒绝，和有没有后端无关
     let err = plain
         .preview(&zed_plan("zed:url=x", "zpk_1"), &caps())
         .expect_err("malformed service");
     assert!(matches!(err, SyncError::Denied(_)), "{err:?}");
 
-    // 后端写失败：整次落盘中止，文件不动
     let failing = executor(home.path()).with_keychain(Some(Arc::new(FakeKeychain {
         fail: true,
         ..FakeKeychain::default()
@@ -631,7 +605,6 @@ fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
     exec.reconcile_keychain(&mut p, &[], GW, false);
     assert_eq!(p.keychain.len(), 1);
 
-    // 不在本次网关地址之下的条目直接丢弃，文件照常同步
     let mut foreign = exec
         .preview(&zed_plan("https://github.com", "zpk_1"), &caps())
         .expect("preview");
@@ -639,7 +612,6 @@ fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
     assert!(foreign.keychain.is_empty());
     assert!(!foreign.changes.is_empty());
 
-    // 改了钥匙串内容但沿用旧摘要：拒绝
     let mut tampered = p.clone();
     tampered.keychain[0].value = Some("zpk_evil".into());
     assert!(matches!(
@@ -655,7 +627,6 @@ fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
     );
     assert!(read(home.path(), ".config/zed/settings.json").contains(URL));
 
-    // 写过的条目没变：再次同步无待落盘
     let records: Vec<KeychainRecord> = p
         .keychain
         .iter()
@@ -667,7 +638,6 @@ fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
     exec.reconcile_keychain(&mut again, &records, GW, false);
     assert!(again.is_empty(), "{again:?}");
 
-    // Key 重签：文件没变也要重写钥匙串
     let mut rotated = exec
         .preview(&zed_plan(URL, "zpk_2"), &caps())
         .expect("preview");
@@ -675,7 +645,6 @@ fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
     assert!(rotated.changes.is_empty());
     assert_eq!(rotated.keychain[0].value.as_deref(), Some("zpk_2"));
 
-    // 解绑：删除写过的条目
     let mut unsync = exec
         .preview(&SyncPlan::new("agent-zed"), &caps())
         .expect("preview");
@@ -692,7 +661,6 @@ fn keychain_ops_are_previewed_digested_applied_before_files_and_deduplicated() {
         None
     );
 
-    // 自动同步去掉钥匙串条目：摘要随之更新，落盘只写文件，不调用后端
     let calls = fake.calls.lock().expect("calls").len();
     let mut auto = exec
         .preview(&zed_plan("http://127.0.0.1:3625/v2", "zpk_3"), &caps())

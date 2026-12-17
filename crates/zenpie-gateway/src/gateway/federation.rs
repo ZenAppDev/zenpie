@@ -1,13 +1,3 @@
-//! 多实例对等联邦管理器（ 06-multi-instance-federation.md
-//!
-//! 核心职责：
-//! - 不可变节点身份 `instance_id` 持久化（`<data-dir>/instance.json`）；
-//! - 维护每个对等节点的独立纯 Rust `reqwest` 客户端（支持每节点独立代理与企业自签 CA）；
-//! - 维护 Peer 可达性健康状态机（`Online` / `Degraded` / `Unreachable`）与自有目录镜像；
-//! - 注册/探测时强制握手校验 `instance_id != self.instance_id`（拒绝自连 `federation_self_peer`），
-//!   同时允许双向互联（`A ↔ B` 天然无环，因为协议只导出自有能力且单跳止步）；
-//! - 提供管理面 `/api/v1/peers*` 路由与后台按需轻探活（无 Peer 时零开销）。
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,13 +18,11 @@ use zenpie_core::crypto::generate_secret;
 use super::admin::AdminError;
 use super::{GatewayError, Shared};
 
-/// 持久化在 `<data-dir>/instance.json` 的不可变节点身份。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct InstanceIdentity {
     instance_id: String,
 }
 
-/// 读取或首次生成不可变 `instance_id`（`inst_<20chars>`），并同步到 `gateway.json` 与 `instance.json`。
 pub(crate) fn load_or_create_instance_id(
     data_dir: &Path,
     cfg: &mut GatewayConfig,
@@ -64,7 +52,6 @@ pub(crate) fn load_or_create_instance_id(
     Ok(id)
 }
 
-/// 校验 Peer 别名合法性（小写字母、数字、`-` / `_`，且不能是保留字 `local`）。
 pub(crate) fn valid_peer_id(id: &str) -> bool {
     !id.is_empty()
         && id != "local"
@@ -74,7 +61,6 @@ pub(crate) fn valid_peer_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// 单个对等节点的运行态缓存。
 #[derive(Debug, Clone)]
 pub(crate) struct PeerRuntime {
     pub(crate) instance_id: Option<String>,
@@ -99,7 +85,6 @@ impl Default for PeerRuntime {
 }
 
 impl PeerRuntime {
-    /// 已停用节点对应的明确不可达运行态。
     fn disabled() -> Self {
         Self {
             health: PeerHealth::Unreachable,
@@ -108,7 +93,6 @@ impl PeerRuntime {
     }
 }
 
-/// 节点运行态集合（按 `peer_id` 索引），同时缓存每节点的长连接 `reqwest::Client`。
 #[derive(Debug, Default)]
 pub(crate) struct PeerManager {
     states: Mutex<BTreeMap<String, PeerRuntime>>,
@@ -124,23 +108,19 @@ impl PeerManager {
         self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 读取某个 Peer 的运行态快照。
     pub(crate) fn runtime(&self, id: &str) -> PeerRuntime {
         self.lock_states().get(id).cloned().unwrap_or_default()
     }
 
-    /// 写入运行态。
     pub(crate) fn set_runtime(&self, id: &str, rt: PeerRuntime) {
         self.lock_states().insert(id.to_string(), rt);
     }
 
-    /// 移除已解绑的 Peer 运行态及其 HTTP 连接池缓存。
     pub(crate) fn remove(&self, id: &str) {
         self.lock_states().remove(id);
         self.lock_clients().remove(id);
     }
 
-    /// 获取或按需构建指定 Peer 的缓存 `reqwest::Client`（复用 TLS 与 TCP 连接池）。
     pub(crate) fn get_or_build_client(
         &self,
         dirs: &zenpie_x::dirs::Dirs,
@@ -159,17 +139,14 @@ impl PeerManager {
         ))
     }
 
-    /// 失效单个 Peer 的缓存客户端（修改 Peer 代理/证书/地址时调用）。
     pub(crate) fn invalidate_client(&self, id: &str) {
         self.lock_clients().remove(id);
     }
 
-    /// 清空全部 Peer 客户端缓存（全局网络代理配置热更新时调用）。
     pub(crate) fn clear_http_clients(&self) {
         self.lock_clients().clear();
     }
 
-    /// 标记一次业务调用的结果（实时驱动健康态迁移）。
     pub(crate) fn record_outcome(
         &self,
         id: &str,
@@ -191,7 +168,6 @@ impl PeerManager {
         }
     }
 
-    /// 在持锁作用域内只读访问单个 Peer 的缓存目录，避免热路径整表克隆所有对等节点目录。
     pub(crate) fn with_peer_catalog<R>(
         &self,
         id: &str,
@@ -201,7 +177,6 @@ impl PeerManager {
         f(states.get(id).and_then(|rt| rt.catalog.as_ref()))
     }
 
-    /// 列出所有已知 Peer 的缓存目录。
     pub(crate) fn catalogs(&self) -> BTreeMap<String, (PeerHealth, FederationCatalog)> {
         self.lock_states()
             .iter()
@@ -228,12 +203,6 @@ fn is_loopback_peer_url(raw_url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// 为单个 Peer 构造独立纯 Rust `reqwest::Client`（支持独立代理与企业 CA，零 C 编译）。
-///
-/// 当 `peer.proxy` 为 `None` 或 `"inherit"` 时：
-/// - 若目标 `peer.inference_url` 为本机回环地址，则强制直连以防误走外部代理；
-/// - 否则遵循本机 `<config>/network.toml`（含系统代理与自定义代理），并在未配置自定义代理时回退旧版 `gateway.json` `net.proxy`。
-/// - 统一经 `plugin_http_client(..., true)` 挂载 `OutboundDns`，拦截 DNS 重绑定到 `169.254.0.0/16` 云元数据地址。
 pub(crate) fn build_peer_http(
     dirs: &zenpie_x::dirs::Dirs,
     global: &zenpie_core::config::NetSettings,
@@ -305,7 +274,6 @@ fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
     }
 }
 
-/// 探活并拉取对端 `GET /v1/federation/catalog`（不更新配置，仅返回探测结果）。
 async fn fetch_peer_catalog(
     self_instance_id: &str,
     client: &reqwest::Client,
@@ -352,7 +320,6 @@ async fn fetch_peer_catalog(
 }
 
 impl Shared {
-    /// 列出全部已关联的对等节点及其实时状态。
     pub fn list_peers(&self) -> Vec<PeerInfo> {
         let cfg = self.config();
         cfg.peers
@@ -364,7 +331,6 @@ impl Shared {
             .collect()
     }
 
-    /// 查找某个已启用的 Peer 记录并解密其推理 API Key。
     pub(crate) fn peer_record_and_key(
         &self,
         peer_id: &str,
@@ -382,7 +348,6 @@ impl Shared {
         Ok((rec, secret))
     }
 
-    /// 添加对等节点：校验地址与传输安全、握手防自连（`federation_self_peer`）、`enc:v1:` 加密保存推理 Key。
     pub async fn add_peer(&self, req: AddPeerRequest) -> Result<PeerInfo, GatewayError> {
         let id = req.id.trim().to_string();
         if !valid_peer_id(&id) {
@@ -426,7 +391,6 @@ impl Shared {
         };
         let client = build_peer_http(&self.dirs, &self.config().net, &record)?;
 
-        // 握手探测：若对端可达且返回自身 instance_id，直接拒绝 `federation_self_peer`（06-multi-instance-federation.md）
         let mut rt = if record.enabled {
             PeerRuntime::default()
         } else {
@@ -484,7 +448,6 @@ impl Shared {
         Ok(info)
     }
 
-    /// 修改对等节点配置。
     pub async fn update_peer(
         &self,
         id: &str,
@@ -546,7 +509,6 @@ impl Shared {
             (rec, plain_secret)
         };
 
-        // 启用态先握手探测，阻断自连（`federation_self_peer`）后再落盘配置，避免脏 URL 写入 `gateway.json`
         let mut probed_rt: Option<PeerRuntime> = None;
         if candidate_rec.enabled {
             let client = build_peer_http(&self.dirs, &self.config().net, &candidate_rec)?;
@@ -608,7 +570,6 @@ impl Shared {
         Ok(to_peer_info(&candidate_rec, &rt))
     }
 
-    /// 彻底解绑并移除一个对等节点。
     pub fn remove_peer(&self, id: &str) -> Result<(), GatewayError> {
         self.mutate_config("peer.removed", |cfg| {
             let before = cfg.peers.len();
@@ -624,7 +585,6 @@ impl Shared {
         Ok(())
     }
 
-    /// 立即探活指定对等节点并刷新其自有目录。
     pub async fn probe_peer(&self, id: &str) -> Result<PeerInfo, GatewayError> {
         let (rec, secret) = self.peer_record_and_key(id)?;
         if !rec.enabled {
@@ -679,7 +639,6 @@ impl Shared {
         Ok(to_peer_info(&rec, &next))
     }
 
-    /// 并发探活所有已启用的对等节点（启动期与后台轻量恢复循环调用；无 Peer 时零开销）。
     pub async fn probe_all_peers(&self) {
         let ids: Vec<String> = self
             .config()
@@ -692,8 +651,6 @@ impl Shared {
     }
 }
 
-/// 后台对等节点探活循环：无已启用 Peer 时纯事件挂起（零轮询、零网络请求），
-/// 存在已启用远程 Peer 时维持低频外部健康探测并通过专用 `peer_wake` 响应对等配置变更与云端同步导入。
 pub(crate) async fn peer_probe_loop(shared: Arc<Shared>) {
     let stop = super::shutdown_signal(Arc::clone(&shared));
     tokio::pin!(stop);
@@ -707,7 +664,6 @@ pub(crate) async fn peer_probe_loop(shared: Arc<Shared>) {
         let has_peers = shared.config().peers.iter().any(|p| p.enabled);
         if !has_peers {
             probe_now = true;
-            // 无对等节点：纯事件挂起，绝不定时空转轮询
             tokio::select! {
                 () = &mut stop => return,
                 () = &mut notified => continue,
@@ -733,8 +689,6 @@ pub(crate) async fn peer_probe_loop(shared: Arc<Shared>) {
         }
     }
 }
-
-// ------------------------------------------------------------------ 管理面 /api/v1/peers 路由
 
 type R<T> = Result<Json<T>, AdminError>;
 

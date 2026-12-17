@@ -1,5 +1,3 @@
-//! 插件模型目录归一化与 `Slot::Router` 自动发现路由增量同步/自愈。
-
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
@@ -35,7 +33,6 @@ pub(super) fn diff_model_ids(
     (added, removed)
 }
 
-/// 将 `provider.models` 返回的任意插件模型数组归一化为统一结构（兼容全部官方与社区插件）。
 pub(crate) fn normalize_provider_models(
     raw: &Value,
     default_protocols: &[String],
@@ -145,7 +142,6 @@ pub(crate) fn normalize_provider_models(
             {
                 (Vec::new(), None)
             } else {
-                // Tier 1: plugin-reported reasoning_efforts (obj["reasoning_efforts"] / obj["efforts"] / capabilities.reasoning_efforts)
                 let raw_efforts: Vec<String> = obj
                     .get("reasoning_efforts")
                     .or_else(|| obj.get("efforts"))
@@ -162,7 +158,6 @@ pub(crate) fn normalize_provider_models(
                     })
                     .unwrap_or_default();
                 let mut reasoning_efforts = normalize_effort_list(&raw_efforts);
-                // 通用降级：未安装目录插件且供应商未明确给出档位时，仅按 capabilities.reasoning 推导默认档位
                 if reasoning_efforts.is_empty() {
                     reasoning_efforts = fallback_reasoning_efforts(&protocols, &capabilities);
                 }
@@ -292,11 +287,6 @@ pub(crate) fn active_provider_plugins(s: &Shared) -> BTreeSet<String> {
         .collect()
 }
 
-/// 计算磁盘路由与模型缓存中应受保护的 provider 插件集合：
-/// `active_providers ∪ installed_enabled_providers ∪ cfg.active_plugins` 减去 `extra_removed`。
-///
-/// 保护处于 `PendingConfirmation` / `Failed` / `Quarantined` / 热更新自动回滚中
-/// 以及跨设备同步尚未安装的已启用插件，避免误删用户路由与模型缓存。
 pub(crate) fn protected_provider_plugins(
     s: &Shared,
     cfg: &GatewayConfig,
@@ -315,14 +305,11 @@ pub(crate) fn protected_provider_plugins(
     protected
 }
 
-/// 首次发现新供应商时最多预选的最新代推荐模型数（其余交由用户在模型页自主勾选，绝不默认全开）。
 const INITIAL_RECOMMENDED_CAP: usize = 8;
 
-/// 判断模型 ID 是否带有日期快照后缀（如 `-20250514`、`-2025-04-14`、`-preview-04-17`）。
 fn is_dated_snapshot_id(id: &str) -> bool {
     let lower = id.trim().to_ascii_lowercase();
     let bytes = lower.as_bytes();
-    // 末尾 `-20YYYYMMDD`（8 位数字）或 `-20YY-MM-DD`
     if bytes.len() >= 9
         && bytes[bytes.len() - 9] == b'-'
         && bytes[bytes.len() - 8..].starts_with(b"20")
@@ -369,7 +356,6 @@ fn is_model_recommended(item: &ProviderModelItem) -> bool {
         .unwrap_or(false)
 }
 
-/// 从新发现的供应商目录中挑选最新代推荐模型作为初始白名单；若无明确推荐标记则返回空集合交由用户自选。
 pub(crate) fn select_initial_latest_models(models: &[ProviderModelItem]) -> Vec<String> {
     let mut non_dated: Vec<String> = Vec::new();
     let mut dated: Vec<String> = Vec::new();
@@ -411,10 +397,6 @@ fn has_existing_routes_for_provider(
         .any(|c| cand_str(c, "plugin") == plugin_id && cand_str(c, "provider") == provider_id)
 }
 
-/// 针对所有首次发现模型列表的新供应商写入 `Allowlist` 策略（无论模型数量多少，绝不默认 `All` 全开）：
-/// - 优先预选标记为 `recommended == true`（且非过期日期快照）的最新代模型；
-/// - 若无明确推荐模型，则写入空 `Allowlist` 交由用户在模型页自主挑选；
-/// - 已有显式 `model_visibility` 规则或已有路由候选项的存量供应商不受影响。
 pub(crate) fn apply_initial_catalog_policy(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
@@ -494,11 +476,6 @@ fn routes_array_mut(settings: &mut Value) -> Option<&mut Vec<Value>> {
     settings.as_object_mut()?.get_mut("routes")?.as_array_mut()
 }
 
-/// Remove legacy `auto_discovered == true` route entries from `cfg.router` now that direct models
-/// are exposed directly with `{provider_id}/{model_id}` and `{peer_id}/{model}` prefixes without
-/// cross-provider bare-name aggregation. Migrates `default_route` to `{provider_id}/{model_id}`
-/// when it previously pointed at a single-candidate legacy auto-discovered route.
-/// Strictly leaves user-created routes (`auto_discovered == false` or absent) untouched.
 fn prune_legacy_auto_discovered_routes(router_settings: &mut Value) -> usize {
     let Some(obj) = router_settings.as_object_mut() else {
         return 0;
@@ -566,7 +543,6 @@ fn prune_legacy_auto_discovered_routes(router_settings: &mut Value) -> usize {
     removed
 }
 
-/// 当某个供应商 KeyPool 清空最后一把密钥时，立即清理仅由自动发现生成的该池路由候选（不触碰用户手建路由）。
 pub(crate) fn prune_unconfigured_pool_routes(
     cfg: &mut GatewayConfig,
     plugin_id: &str,
@@ -610,9 +586,6 @@ pub(crate) fn prune_unconfigured_pool_routes(
     removed
 }
 
-/// 清理指向已卸载或已停用 provider 插件的路由候选项：
-/// 保留 `protected_plugins`（活跃或已启用插件）与 `peer` 候选，删除候选清空的路由与指向该路由的冗余别名，
-/// 并在 `default_route` 失效时自动清空，避免卸载供应商后继续暴露或 502 失败。
 fn prune_inactive_plugin_routes_in_settings(
     router_settings: &mut Value,
     protected_plugins: &BTreeSet<String>,
@@ -698,7 +671,6 @@ fn prune_inactive_plugin_routes_in_settings(
     removed
 }
 
-/// 针对 `GatewayConfig::router` 执行失活/已卸载 provider 插件路由清理并返回清理条目数。
 pub(crate) fn prune_inactive_plugin_routes(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
@@ -767,7 +739,6 @@ pub(super) fn sync_routes_with_router_id(
     (Vec::new(), pruned, 0)
 }
 
-/// 基于当前本地模型目录缓存重新同步自动发现路由（例如更新 `provider_protocols` 偏好后立即生效）。
 pub(crate) fn sync_cached_routes(s: &Shared) -> Result<Vec<String>, GatewayError> {
     let active_plugins = active_provider_plugins(s);
     let cfg = s.config();

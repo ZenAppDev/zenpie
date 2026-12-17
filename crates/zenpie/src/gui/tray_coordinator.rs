@@ -1,7 +1,3 @@
-//! CPUI system tray coordinator: manages native OS tray icon events, background
-//! `TraySyncHandle`, floating CPUI `tray-popover` / `tray-menu` windows, anchor placement,
-//! blur-toggle debounce, and graceful quit orchestration.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -135,7 +131,6 @@ impl TrayCoordinator {
         }
     }
 
-    /// Load `DesktopPrefs` from memory cache unless `config/desktop.json` changed on disk.
     fn load_prefs_cached(&mut self) -> DesktopPrefs {
         let mtime = std::fs::metadata(self.dirs.config.join(DESKTOP_PREFS_FILE))
             .and_then(|m| m.modified())
@@ -205,8 +200,6 @@ impl TrayCoordinator {
         win_tray_anchor::hide_visible_popups();
     }
 
-    /// Close all open tray popups because the main window is opening/focusing, and stamp the
-    /// dismissal debounce so any trailing tray click never re-opens the popover over `Window::MAIN`.
     pub(super) fn dismiss_for_main(&mut self, app: &mut AppControl<'_>) {
         self.close_popups(app);
         self.dismiss_popover.store(false, Ordering::SeqCst);
@@ -460,9 +453,6 @@ impl TrayCoordinator {
         }
     }
 
-    /// Start graceful quit without blocking the UI thread: close tray popups, remove the native
-    /// tray icon, and release the single-instance lock immediately, then drain `zenpie-tray-sync`
-    /// and any local daemon on a background thread before waking the event loop to call `app.quit()`.
     pub(super) fn begin_quit(
         &mut self,
         scope: QuitScope,
@@ -493,9 +483,6 @@ impl TrayCoordinator {
                     );
 
                 if restarting_for_ota {
-                    // Cancel any tray-side `relaunch = false` background helper via `UiOnly`
-                    // while still draining any lingering local daemon before exiting into the
-                    // single armed `--relaunch` helper.
                     sync.shutdown_for_quit(QuitScope::UiOnly, Duration::from_secs(4));
                     let daemon_bin = zenpie_desktop::daemonctl::DaemonCtl::current_binary();
                     zenpie_desktop::updater::drain_local_daemon_blocking(

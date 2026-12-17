@@ -1,11 +1,3 @@
-//! Cross-platform System Tray state, popover anchor math, close-to-tray policy,
-//! native right-click menu model, and lightweight background live sync.
-//!
-//! This module stays 100% safe Rust inside the `#![forbid(unsafe_code)]` `zenpie-desktop`
-//! library crate. Platform-specific Win32 cursor/monitor/DPI and borderless popup
-//! FFI lives in `crates/zenpie/src/gui.rs` and registers via [`register_anchor_probe`]
-//! and [`register_popup_platform_hooks`].
-
 mod geometry;
 mod popup;
 mod snapshot;
@@ -48,50 +40,28 @@ pub use self::popup::{
 };
 pub use self::worker::{TraySyncHandle, spawn_tray_sync_worker_with_callbacks};
 
-/// Quick menu item ID: open/focus the main ZenPie window.
 pub const MENU_ID_OPEN: &str = "zenpie.tray.open";
-/// Quick menu item ID: local gateway status / pause-resume toggle.
 pub const MENU_ID_GATEWAY: &str = "zenpie.tray.gateway";
-/// Quick menu item ID: copy local inference endpoint URL.
 pub const MENU_ID_COPY_ADDR: &str = "zenpie.tray.copy_addr";
-/// Quick menu item ID: check for updates (or view available version).
 pub const MENU_ID_UPDATE: &str = "zenpie.tray.update";
-/// Quick menu item ID: quit desktop UI only while keeping `zenpie` running.
 pub const MENU_ID_QUIT_UI: &str = "zenpie.tray.quit_ui";
-/// Quick menu item ID: stop local `zenpie` and quit desktop UI completely.
 pub const MENU_ID_QUIT_ALL: &str = "zenpie.tray.quit_all";
 
-// ---------------------------------------------------------------- Close-to-tray decision
-
-/// Outcome of intercepting main-window close (`window.on_window_should_close`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseAction {
-    /// Hide the main window to the system tray and keep `zenpie` + SSE alive.
     HideToTray,
-    /// Allow the window to close and proceed with clean application shutdown.
     AllowClose,
 }
 
-/// Pure inputs determining whether closing the main window hides to tray or exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CloseDecisionInput {
-    /// Whether an active OS system tray is available on this platform (`true` on Windows/macOS).
     pub supports_tray: bool,
-    /// User's persisted `close_to_tray` preference (`DesktopPrefs.close_to_tray`).
     pub close_to_tray_pref: bool,
-    /// Whether the user explicitly clicked `退出 ZenPie` or triggered an app-wide Quit.
     pub explicit_quit: bool,
-    /// Whether `--demo` mode is active.
     pub demo_mode: bool,
-    /// Whether `--exit-after-ms` headless smoke/screenshot mode is active.
     pub has_exit_after: bool,
 }
 
-/// Pure decision function for main-window close interception.
-///
-/// Honors `PRODUCT.md`: Linux (without tray) always exits cleanly, `--demo` / `--exit-after-ms`
-/// always exit cleanly, explicit Quit always exits cleanly, and Windows/macOS hide to tray when
-/// `close_to_tray` is enabled.
 pub const fn decide_window_close(input: CloseDecisionInput) -> CloseAction {
     if input.explicit_quit
         || input.demo_mode
@@ -107,41 +77,24 @@ pub const fn decide_window_close(input: CloseDecisionInput) -> CloseAction {
 
 const TRAY_CLICK_REOPEN_SUPPRESSION: Duration = Duration::from_millis(500);
 
-/// Cache TTL (`60s`) for tray popover provider quota reads so repeatedly opening or switching to
-/// the `用量` tab serves cached quotas without hammering upstream providers.
 pub const TRAY_QUOTA_CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Decide whether the tray sync worker should query provider quotas now.
-///
-/// Explicit manual refreshes (`force = true`) always run; passive tab opens/switches only fetch
-/// when no quota snapshot has been fetched yet or the 60-second cache TTL has expired.
 pub fn should_refresh_tray_quotas(last_fetched_elapsed: Option<Duration>, force: bool) -> bool {
     force || last_fetched_elapsed.is_none_or(|elapsed| elapsed >= TRAY_QUOTA_CACHE_TTL)
 }
 
-/// Decide whether an OS reopen event should restore the main window.
-///
-/// macOS can emit `applicationShouldHandleReopen` while a status-item click is opening the tray
-/// popover. Suppress only that adjacent reopen event; a later Dock reopen still opens the main window.
 pub fn should_show_main_on_reopen(last_tray_click_elapsed: Option<Duration>) -> bool {
     last_tray_click_elapsed.is_none_or(|elapsed| elapsed >= TRAY_CLICK_REOPEN_SUPPRESSION)
 }
 
-// ---------------------------------------------------------------- Tray events, summary & menu
-
-/// Scope controlling whether local `zenpie` is kept running or stopped when exiting desktop UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitScope {
-    /// Exit desktop UI only and detach cleanly so `zenpie` keeps serving AI tools in background.
     UiOnly,
-    /// Stop local `zenpie` (whether desktop-spawned or attached) and then exit desktop UI.
     All,
-    /// Default window-close/OS-quit behavior: stop `zenpie` only if desktop spawned it, else detach.
     OwnedOnly,
 }
 
 impl QuitScope {
-    /// Pure helper deciding whether `zenpie` should be stopped given whether desktop spawned it.
     pub const fn should_stop_daemon(self, owned_daemon: bool) -> bool {
         match self {
             Self::UiOnly => false,
@@ -151,62 +104,32 @@ impl QuitScope {
     }
 }
 
-/// High-level events emitted by the system tray icon, quick menu, or mini popover.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrayEvent {
-    /// Open and focus the main ZenPie window (optionally targeting a page).
     OpenMainWindow(Option<PageId>),
-    /// Open and focus the main ZenPie window on `PageId::Agents` and expand the specified tool.
     OpenAgentInMainWindow(String),
-    /// Open and focus the main ZenPie window on `PageId::Requests` and open the trace detail drawer.
     OpenTraceInMainWindow(String),
-    /// Immediately update the per-agent context window cap (`None` = follow global policy).
-    SetAgentContextCap {
-        /// Canonical agent ID (e.g. `"claude"`, `"codex"`, `"opencode"`).
-        agent_id: String,
-        /// Token cap (`None` removes the per-agent override).
-        cap: Option<u64>,
-    },
-    /// Pause or resume the local `zenpie` service.
+    SetAgentContextCap { agent_id: String, cap: Option<u64> },
     ToggleGateway,
-    /// Directly check, download, verify, and apply/relaunch an available desktop update (or apply
-    /// safe ADR-0013 plugin updates when the desktop binary is already up to date).
     UpdateNow,
-    /// Emitted by the tray sync worker once an OTA `--relaunch` replacer is armed and local
-    /// `zenpie` has been drained, instructing the app coordinator to tear down cleanly and exit.
     QuitForUpdate,
-    /// Ensure provider quotas are populated using the 60-second cache (fetches only if empty/stale).
     EnsureQuotasCached,
-    /// Trigger an explicit manual provider quota refresh from the mini popover `用量` tab.
     RefreshQuotas,
-    /// Request an immediate lightweight snapshot refresh.
     RefreshNow,
-    /// Exit the desktop UI cleanly while leaving local `zenpie` running in the background.
     QuitUiOnly,
-    /// Stop the local `zenpie` service (spawned or attached) and exit ZenPie completely.
     QuitAll,
 }
 
-/// Compact runtime summary displayed in the tray tooltip, native menu, and mini popover header/footer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayStatusSummary {
-    /// Whether the local `zenpie` service is currently reachable and healthy.
     pub gateway_running: bool,
-    /// Inference listener address (e.g. `127.0.0.1:3625`).
     pub gateway_addr: String,
-    /// Number of detected/configured AI tools (`opencode`, `claude`, `codex`, `zed`, etc.).
     pub active_agents: usize,
-    /// Number of gateway requests recorded in the current day window.
     pub today_requests: u64,
-    /// Total input + output tokens recorded in the current day window.
     pub today_tokens: u64,
-    /// Average inference latency in milliseconds (if any inference requests occurred).
     pub avg_latency_ms: Option<u64>,
-    /// Authoritative `Status.mcp_enabled` flag.
     pub mcp_enabled: bool,
-    /// Authoritative `Status.skills_enabled` flag.
     pub skills_enabled: bool,
-    /// Available new desktop version without leading `v` (e.g. `"0.5.0"`), if an update was found.
     pub update_version: Option<String>,
 }
 
@@ -226,7 +149,6 @@ impl Default for TrayStatusSummary {
     }
 }
 
-/// Unified quick-switch decimal context window presets shared by tray popover and desktop AI Tools pages.
 pub const TRAY_CONTEXT_PRESETS: &[(&str, u64)] = &[
     ("128K", 128_000),
     ("200K", 200_000),
@@ -235,8 +157,6 @@ pub const TRAY_CONTEXT_PRESETS: &[(&str, u64)] = &[
     ("1M", 1_000_000),
 ];
 
-/// Match a stored context-cap token value against a preset value, accepting both canonical decimal
-/// values (`512_000`) and legacy binary power-of-two values (`524_288`) for backward compatibility.
 pub fn matches_context_cap_preset(current: Option<u64>, preset: Option<u64>) -> bool {
     match (current, preset) {
         (None, None) => true,
@@ -250,7 +170,6 @@ pub fn matches_context_cap_preset(current: Option<u64>, preset: Option<u64>) -> 
     }
 }
 
-/// Format context window token caps compactly (`512000` / `524288 -> 512K`, `200000 -> 200K`, `1000000` / `1048576 -> 1M`).
 pub fn format_tray_context_cap(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         if tokens.is_multiple_of(1_048_576) {
@@ -269,61 +188,38 @@ pub fn format_tray_context_cap(tokens: u64) -> String {
     }
 }
 
-/// Compact AI tool row rendered in the mini popover `AI 工具` tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayAgentItem {
-    /// Agent plugin ID (e.g. `"agent-claude"`).
     pub id: String,
-    /// Canonical agent key used by `ModelPolicyDto` (e.g. `"claude"`).
     pub agent_id: String,
-    /// Friendly display name (e.g. `"Claude Code"`).
     pub name: String,
-    /// Effective active model name (agent-specific override or gateway default route).
     pub active_model: String,
-    /// Short provider label (e.g. `"Anthropic"`, `"OpenAI"`, `"本地默认"`).
     pub provider_badge: String,
-    /// Whether this tool has already been synced with ZenPie.
     pub synced: bool,
-    /// Ownership mode label (`合并同步` / `完全接管` / `仅保留本地`).
     pub mode_label: String,
-    /// Explicit per-agent context cap override (`None` = follow global policy).
     pub context_cap: Option<u64>,
-    /// Global gateway context cap used when `context_cap` is `None`.
     pub global_context_cap: Option<u64>,
 }
 
-/// Compact provider quota progress row rendered in the mini popover `用量` tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayQuotaItem {
-    /// Owning provider plugin identifier (used for consistent cross-window hide/reorder keys).
     pub plugin_id: String,
-    /// Provider identifier.
     pub provider_id: String,
-    /// Human-readable provider / plan label.
     pub label: String,
-    /// Usage percentage (`0.0..=100.0`), when bounded by a quota window.
     pub used_pct: Option<f32>,
-    /// Compact remaining or balance label (e.g. `"剩余 68%"`, `"$14.20"`).
     pub remaining_text: String,
-    /// Optional reset or tier caption.
     pub reset_hint: Option<String>,
-    /// Whether the provider account is healthy.
     pub healthy: bool,
 }
 
-/// Compact MCP capability or server summary rendered in the mini popover `工具与技能` tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMcpItem {
-    /// Canonical matrix assignment ID (`github`, `tool:tools-web-search`, `peer:node-1`, etc.).
     pub id: String,
-    /// Plain everyday-Chinese display label.
     pub label: String,
-    /// Endpoint URL.
     pub url: String,
 }
 
 impl TrayMcpItem {
-    /// Jargon-free right-side tag shown beside the item label in the tray popover.
     pub fn display_tag(&self) -> &str {
         if self.id.starts_with(crate::matrix::TOOL_PREFIX) {
             "扩展工具"
@@ -335,78 +231,48 @@ impl TrayMcpItem {
     }
 }
 
-/// Compact live in-flight request row rendered at the top of the mini popover `请求记录` tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayInFlightItem {
-    /// Cross-node request trace ID.
     pub request_id: String,
-    /// Model or MCP tool target name.
     pub target: String,
-    /// Friendly AI tool display name.
     pub agent_label: String,
-    /// Current live execution phase.
     pub phase: zenpie_api::RequestPhase,
-    /// Concise everyday-Chinese phase label (`连接中` / `思考中` / `调用工具` / `回答中`).
     pub phase_label: String,
-    /// Active tool name while `phase == RequestPhase::ToolCalling`.
     pub active_tool: Option<String>,
-    /// Streaming output token estimate while `phase == RequestPhase::Answering`.
     pub output_tokens_est: Option<u64>,
 }
 
-/// Compact recent gateway request row rendered in the mini popover `请求记录` tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayRequestItem {
-    /// Cross-node request trace ID.
     pub request_id: String,
-    /// Compact `HH:MM:SS` timestamp label.
     pub time_label: String,
-    /// Model or MCP tool target name.
     pub target: String,
-    /// Friendly AI tool display name (e.g. `Claude Code`, `Pi`, `本地客户端`).
     pub agent_label: String,
-    /// Compact latency label (e.g. `412 ms`, `1.4 s`).
     pub latency_label: String,
-    /// HTTP status code returned to caller (`0` when unavailable).
     pub status: u16,
-    /// Whether this request failed or returned an error status.
     pub is_error: bool,
-    /// Compact token summary (e.g. `1.2K Token`), if reported.
     pub tokens_label: Option<String>,
-    /// Number of model tool calls triggered in this response.
     pub tool_call_count: u32,
 }
 
-/// Lifecycle phase of an in-place tray update (`check -> download -> apply -> relaunch`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TrayUpdatePhase {
-    /// No active update operation.
     #[default]
     Idle,
-    /// Checking for application and/or safe plugin updates.
     Checking,
-    /// Downloading and verifying a staged application OTA package.
     Downloading {
-        /// Target desktop version without leading `v`.
         version: String,
     },
-    /// Draining local `zenpie` and arming the atomic `--relaunch` replacer.
     Applying {
-        /// Target desktop version without leading `v`.
         version: String,
     },
-    /// Staged and verified update ready to apply & restart.
     Ready {
-        /// Target desktop version without leading `v`.
         version: String,
     },
-    /// Last check/download/apply attempt failed with a user-facing reason.
     Failed(String),
 }
 
 impl TrayUpdatePhase {
-    /// Returns `true` while a tray update check, download, or apply step is actively running
-    /// (used to guard against re-entrant clicks).
     pub fn is_busy(&self) -> bool {
         matches!(
             self,
@@ -415,42 +281,24 @@ impl TrayUpdatePhase {
     }
 }
 
-/// Full lightweight snapshot shared between the background sync worker, tray menu, and mini popover.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraySnapshot {
-    /// Core live status summary.
     pub summary: TrayStatusSummary,
-    /// Gateway uptime in seconds.
     pub uptime_secs: u64,
-    /// Gateway or desktop version string.
     pub version: String,
-    /// Whether running in `--demo` mode.
     pub demo_mode: bool,
-    /// Whether a gateway pause/resume transition is currently in progress.
     pub gateway_busy: bool,
-    /// Whether an update check/download/apply is currently running.
     pub checking_updates: bool,
-    /// Fine-grained phase of the tray update lifecycle.
     pub update_phase: TrayUpdatePhase,
-    /// Short transient status message (e.g. update check result or error).
     pub status_notice: Option<String>,
-    /// Detected AI tools with active model and provider badge.
     pub agents: Vec<TrayAgentItem>,
-    /// On-demand provider quota rows.
     pub quotas: Vec<TrayQuotaItem>,
-    /// Whether provider quotas are currently refreshing.
     pub quotas_loading: bool,
-    /// Configured remote MCP servers.
     pub mcp_servers: Vec<TrayMcpItem>,
-    /// Live in-flight gateway requests updated immediately from `request.phase` SSE events.
     pub in_flight: Vec<TrayInFlightItem>,
-    /// Latest gateway request traces (capped at 20, sliced from already-fetched traces).
     pub recent_requests: Vec<TrayRequestItem>,
-    /// Whether an active usage observer plugin is available for persistent usage & trace history.
     pub usage_available: bool,
-    /// Number of enabled/available skills.
     pub skills_count: usize,
-    /// Unix timestamp (seconds) of the last successful sync.
     pub last_synced_secs: Option<u64>,
 }
 
@@ -479,7 +327,6 @@ impl Default for TraySnapshot {
 }
 
 impl TraySnapshot {
-    /// Realistic demo snapshot for `--demo` previews and visual verification.
     pub fn demo() -> Self {
         Self {
             summary: TrayStatusSummary {
@@ -649,31 +496,22 @@ impl TraySnapshot {
     }
 }
 
-/// Pure-data native right-click tray menu entry (everyday Chinese copy, separator above Quit).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayMenuItem {
-    /// Clickable menu item with stable ID, everyday Chinese label, and enabled flag.
     Action {
-        /// Menu item ID (`MENU_ID_*`).
         id: &'static str,
-        /// User-facing label.
         label: String,
-        /// Whether the item can currently be activated.
         enabled: bool,
     },
-    /// Visual divider preventing accidental mis-clicks.
     Separator,
 }
 
-/// Pure model of the native right-click tray menu for deterministic unit testing and UI sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuModel {
-    /// Ordered entries from top to bottom.
     pub items: Vec<TrayMenuItem>,
 }
 
 impl TrayMenuModel {
-    /// Build the everyday Chinese frosted right-click quick menu from the latest tray summary.
     pub fn from_summary(
         summary: &TrayStatusSummary,
         gateway_busy: bool,
@@ -716,8 +554,6 @@ impl TrayMenuModel {
         }
     }
 
-    /// Build the CPUI right-click quick menu model directly from the live [`TraySnapshot`],
-    /// matching [`crate::tray_popover::TrayMenuView`] item for item with zero abstract labels.
     pub fn from_snapshot(snap: &TraySnapshot) -> Self {
         let update_busy = snap.update_phase.is_busy();
         Self {
@@ -762,12 +598,10 @@ pub(crate) fn strip_leading_v(ver: &str) -> &str {
     ver.trim().trim_start_matches('v')
 }
 
-/// Normalize gateway listen address into a copyable `http://...` URL.
 pub fn format_endpoint_url(addr: &str) -> String {
     crate::federation::normalize_http_url(addr)
 }
 
-/// Format the native tray menu label for the local gateway status / toggle item.
 pub fn tray_gateway_menu_label(summary: &TrayStatusSummary, gateway_busy: bool) -> String {
     if gateway_busy {
         if summary.gateway_running {
@@ -782,7 +616,6 @@ pub fn tray_gateway_menu_label(summary: &TrayStatusSummary, gateway_busy: bool) 
     }
 }
 
-/// Format the native tray menu label for the update check item.
 pub fn tray_update_menu_label(summary: &TrayStatusSummary, checking: bool) -> String {
     if checking {
         "正在检查更新…".into()
@@ -793,8 +626,6 @@ pub fn tray_update_menu_label(summary: &TrayStatusSummary, checking: bool) -> St
     }
 }
 
-/// Format the live everyday-Chinese label for the direct-update button in the right-click tray
-/// quick menu and mini popover Gateway tab.
 pub fn tray_update_phase_label(summary: &TrayStatusSummary, phase: &TrayUpdatePhase) -> String {
     match phase {
         TrayUpdatePhase::Checking => "正在检查更新…".into(),
@@ -818,7 +649,6 @@ pub fn tray_update_phase_label(summary: &TrayStatusSummary, phase: &TrayUpdatePh
     }
 }
 
-/// Format the concise right-side action hint shown on the mini popover Gateway update row.
 pub fn tray_update_action_hint(
     summary: &TrayStatusSummary,
     phase: &TrayUpdatePhase,
@@ -839,8 +669,6 @@ pub fn tray_update_action_hint(
     }
 }
 
-/// Format a concise tray notice summarizing safe ADR-0013 plugin updates executed when the
-/// desktop binary itself is already up to date.
 pub fn format_tray_plugin_update_notice(outcome: &BatchUpdateOutcome) -> String {
     let applied = outcome.applied.iter().filter(|r| r.applied).count();
     let review = outcome.needs_individual_review.len();
@@ -855,7 +683,6 @@ pub fn format_tray_plugin_update_notice(outcome: &BatchUpdateOutcome) -> String 
     }
 }
 
-/// Format concise multi-line tray icon hover tooltip text.
 pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
     let head = if summary.gateway_running {
         "ZenPie · 运行中".to_string()
@@ -885,13 +712,10 @@ pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
     }
 }
 
-/// Format token counts compactly (`842`, `12.4K`, `1.85M`, `1.2B`), delegating to the
-/// unified integer formatter in `ui::usage::format_token_count` for clean boundary carry.
 pub fn format_compact_tokens(tokens: u64) -> String {
     crate::ui::format_token_count(tokens)
 }
 
-/// Aggregate today's request count, total tokens, and average inference latency from traces.
 pub fn aggregate_today_usage(traces: &[RequestTrace], now_unix_ms: u64) -> (u64, u64, Option<u64>) {
     let day_start_ms =
         zenpie_x::local_time::local_day_start_unix_secs(now_unix_ms / 1_000).saturating_mul(1_000);
@@ -921,9 +745,6 @@ pub fn aggregate_today_usage(traces: &[RequestTrace], now_unix_ms: u64) -> (u64,
     (requests, tokens, avg_latency)
 }
 
-// ---------------------------------------------------------------- Shared live snapshot store
-
-/// Thread-safe handle to the live tray snapshot shared across tray menu, popover, and sync worker.
 #[derive(Clone)]
 pub struct TrayStore {
     inner: Arc<RwLock<TraySnapshot>>,
@@ -939,7 +760,6 @@ impl std::fmt::Debug for TrayStore {
 }
 
 impl TrayStore {
-    /// Create a store initialized with `initial`.
     pub fn new(initial: TraySnapshot) -> Self {
         Self {
             inner: Arc::new(RwLock::new(initial)),
@@ -947,12 +767,10 @@ impl TrayStore {
         }
     }
 
-    /// Monotonically increasing revision bumped on every mutation.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
     }
 
-    /// Inspect the shared snapshot under a read lock without cloning it.
     pub fn read<R>(&self, inspect: impl FnOnce(&TraySnapshot) -> R) -> R {
         match self.inner.read() {
             Ok(guard) => inspect(&guard),
@@ -960,12 +778,10 @@ impl TrayStore {
         }
     }
 
-    /// Clone a point-in-time snapshot without blocking writers.
     pub fn snapshot(&self) -> TraySnapshot {
         self.read(Clone::clone)
     }
 
-    /// Mutate the shared snapshot atomically and bump revision.
     pub fn update(&self, mutate: impl FnOnce(&mut TraySnapshot)) -> u64 {
         if let Ok(mut guard) = self.inner.write() {
             mutate(&mut guard);

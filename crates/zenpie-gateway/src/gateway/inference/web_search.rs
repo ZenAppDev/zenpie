@@ -1,8 +1,3 @@
-//! 混合 WebSearch 策略裁决、协议无关 MCP/Tools 搜索执行与 `Slot::Protocol` 有界模拟编排。
-//!
-//! 协议特定的入站声明探测、替身工具注入、供应商 quirk 改写、历史合成 ID 清洗、轮次解析与 SSE/JSON
-//! 客户端帧合成全部归属独占 `Slot::Protocol` 插件（`core/protocol-bridge`），宿主零硬编码协议或模型 quirk。
-
 mod execute;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,8 +19,6 @@ use super::contains_subslice;
 
 static SYNTH_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Zero-allocation fast pre-scan on raw inbound bytes driven by `ProtocolCapabilities::web_search_markers`
-/// (with a minimal protocol-agnostic fallback when no markers are declared).
 pub(super) fn body_mentions_web_search(raw: &[u8], markers: &[String]) -> bool {
     if !markers.is_empty() {
         return markers
@@ -35,7 +28,6 @@ pub(super) fn body_mentions_web_search(raw: &[u8], markers: &[String]) -> bool {
     contains_subslice(raw, b"web_search")
 }
 
-/// Zero-allocation fast pre-scan for ZenPie synthetic server-tool IDs in conversation history.
 pub(super) fn body_mentions_synthetic_search(raw: &[u8]) -> bool {
     contains_subslice(raw, b"srvtoolu_zp_") || contains_subslice(raw, b"ws_zp_")
 }
@@ -63,7 +55,6 @@ pub(super) fn parse_str_list(v: Option<&Value>) -> Vec<String> {
     out
 }
 
-/// Protocol-agnostic summary of inbound native WebSearch declarations (populated by `Slot::Protocol`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct InboundWebSearchInfo {
     pub(super) max_uses: Option<u64>,
@@ -113,8 +104,6 @@ impl ResolvedWebSearchAction {
     }
 }
 
-/// Resolve whether this candidate should execute WebSearch natively, emulate via reflected
-/// `web_search` tool (`Slot::Tools` / `Slot::Mcp`), or strip the unsupported search tool cleanly.
 pub(super) fn resolve_web_search_action(
     policy: WebSearchMode,
     target_protocol: &str,
@@ -170,10 +159,6 @@ pub(super) fn resolve_web_search_action(
     }
 }
 
-/// Invoke the reflected `web_search` tool (preferring an active `Slot::Tools` plugin exporting
-/// `web_search`, falling back to `Slot::Mcp::call-tool("web_search", ...)`).
-/// Returns the raw tool result JSON for `Slot::Protocol::ws-emit-searches` to parse and format
-/// without hardcoding Markdown/text scraping in the gateway.
 pub(in crate::gateway::inference) async fn run_mcp_web_search(
     shared: &Shared,
     agent: Option<&str>,

@@ -1,5 +1,3 @@
-//! 能力槽位总线的验收测试（03-plugin-abi.md 的「槽位与跨插件调用」一节）。
-
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,8 +9,6 @@ use zenpie_host::bus::{
     BoxFuture, BusError, CallContext, EntityError, ErrorCode, HandlerFactory, PluginError, SlotBus,
     SlotHandler,
 };
-
-// ---------- 测试辅助 ----------
 
 type CallFn = dyn Fn(CallContext, String, Vec<u8>) -> BoxFuture<'static, Result<Vec<u8>, BusError>>
     + Send
@@ -41,7 +37,6 @@ where
     })))
 }
 
-/// 返回 `tag:method:payload`，并统计被调用次数。
 fn echo(tag: &'static str, calls: Arc<AtomicUsize>) -> Arc<dyn SlotHandler> {
     handler(move |_ctx, method, payload| {
         calls.fetch_add(1, Ordering::SeqCst);
@@ -49,7 +44,6 @@ fn echo(tag: &'static str, calls: Arc<AtomicUsize>) -> Arc<dyn SlotHandler> {
     })
 }
 
-/// 收到调用后转发给 `next` 槽位，用来搭调用链。
 fn forward(bus: Arc<SlotBus>, next: Slot) -> Arc<dyn SlotHandler> {
     handler(move |ctx, method, payload| {
         let bus = Arc::clone(&bus);
@@ -64,8 +58,6 @@ fn counter() -> Arc<AtomicUsize> {
 fn text(result: Result<Vec<u8>, BusError>) -> String {
     String::from_utf8(result.expect("call should succeed")).expect("utf-8 payload")
 }
-
-// ---------- 白名单授权 ----------
 
 #[tokio::test]
 async fn host_can_invoke_active_exclusive_slot() {
@@ -90,7 +82,6 @@ async fn undeclared_slot_is_denied_before_reaching_target() {
     .expect("activate mcp");
     bus.activate(Slot::Skills, "skills-hub", echo("sk", sk_calls.clone()))
         .expect("activate skills");
-    // mcp-hub 没有登记 use_slots。
 
     let err = bus
         .invoke(&CallContext::host(), Slot::Mcp, "tool", b"q")
@@ -109,7 +100,6 @@ async fn undeclared_slot_is_denied_before_reaching_target() {
 
 #[tokio::test]
 async fn denial_does_not_leak_whether_target_slot_is_active() {
-    // 未授权的调用方拿到的永远是 capability-denied，而不是 no-active-plugin。
     let bus = Arc::new(SlotBus::new());
     bus.activate(
         Slot::Mcp,
@@ -149,8 +139,6 @@ async fn granted_slot_passes_and_revoke_takes_effect_immediately() {
         .expect_err("revoked");
     assert_eq!(err.code(), ErrorCode::CapabilityDenied);
 }
-
-// ---------- 槽位寻址 ----------
 
 #[tokio::test]
 async fn empty_exclusive_slot_reports_no_active_plugin() {
@@ -194,8 +182,6 @@ async fn raw_slot_names_are_parsed() {
     assert_eq!(err, BusError::UnknownSlot("Skills".to_string()));
     assert_eq!(err.code(), ErrorCode::InvalidInput);
 }
-
-// ---------- 防环与跳数 ----------
 
 #[tokio::test]
 async fn cycle_between_two_plugins_is_detected() {
@@ -273,7 +259,6 @@ async fn hop_limit_is_enforced() {
     bus.grant("router-core", &[Slot::Mcp]);
     bus.grant("mcp-hub", &[Slot::Skills]);
 
-    // 宿主 -> router（第 1 跳）-> mcp（第 2 跳）-> skills（第 3 跳，超限）
     let err = bus
         .invoke(&CallContext::host(), Slot::Router, "x", b"")
         .await
@@ -281,12 +266,9 @@ async fn hop_limit_is_enforced() {
     assert_eq!(err, BusError::MaxHopsExceeded { max: 2 });
     assert_eq!(err.code(), ErrorCode::InvalidInput);
 
-    // 只走两跳则成功。
     let out = bus.invoke(&CallContext::host(), Slot::Mcp, "x", b"").await;
     assert_eq!(text(out), "sk:x:");
 }
-
-// ---------- 超时预算 ----------
 
 #[tokio::test]
 async fn exhausted_budget_never_reaches_handler() {
@@ -375,7 +357,6 @@ async fn deadline_propagates_unchanged_across_hops() {
     let ctx = CallContext::host().with_budget(Duration::from_secs(1));
     let deadline = ctx.deadline();
     let remaining = text(bus.invoke(&ctx, Slot::Mcp, "search", b"").await);
-    // 上游消耗了 300ms，下游只剩 700ms：预算是逐跳透传的截止时间，不是每跳重新计时。
     assert_eq!(remaining, "700");
 
     let seen = seen.lock().await;
@@ -397,8 +378,6 @@ fn downstream_cannot_extend_budget() {
         .with_deadline(tight + Duration::from_secs(60));
     assert_eq!(ctx.deadline(), Some(tight));
 }
-
-// ---------- 原子切流与排空 ----------
 
 #[tokio::test]
 async fn switching_routes_new_calls_and_returns_retired_generation() {
@@ -496,22 +475,17 @@ async fn retired_generation_drains_inflight_calls_before_release() {
         .expect("activate b")
         .expect("retired");
     assert_eq!(retired.inflight(), 1);
-    // 新请求立刻落到新代。
     let out = bus
         .invoke(&CallContext::host(), Slot::Router, "chat", b"")
         .await;
     assert_eq!(text(out), "new:chat:");
-    // 旧代还有在途调用，排空等待超时。
     assert!(!retired.drain(Duration::from_millis(100)).await);
 
     release.notify_one();
-    // 在途调用在旧代上正常完成。
     assert_eq!(text(inflight.await.expect("join")), "old");
     assert!(retired.drain(Duration::from_millis(100)).await);
     assert_eq!(retired.inflight(), 0);
 }
-
-// ---------- 懒加载 ----------
 
 fn lazy_factory(instantiations: Arc<AtomicUsize>, fail_first: bool) -> HandlerFactory {
     Box::new(move || {
@@ -595,7 +569,6 @@ async fn lazy_instantiation_counts_against_budget() {
     let bus = SlotBus::new();
     bus.activate_lazy(Slot::Skills, "skills-hub", lazy_factory(counter(), false))
         .expect("activate lazy");
-    // 实例化要 50ms，预算只有 10ms。
     let ctx = CallContext::host().with_budget(Duration::from_millis(10));
     let err = bus
         .invoke(&ctx, Slot::Skills, "q", b"")
@@ -603,8 +576,6 @@ async fn lazy_instantiation_counts_against_budget() {
         .expect_err("timeout during cold start");
     assert_eq!(err, BusError::Timeout);
 }
-
-// ---------- 错误透传 ----------
 
 #[tokio::test]
 async fn plugin_errors_pass_through_intact() {
@@ -640,8 +611,6 @@ fn bus_errors_fold_into_plugin_errors_with_wit_codes() {
     assert_eq!(e.retry_after_ms, None);
 }
 
-// ---------- 多例实体 id ----------
-
 #[test]
 fn duplicate_entity_id_fails_for_later_plugin_only() {
     let bus = SlotBus::new();
@@ -657,12 +626,10 @@ fn duplicate_entity_id_fails_for_later_plugin_only() {
             owner: "provider-std".to_string(),
         })
     );
-    // 已有插件不受影响。
     assert_eq!(
         entities.owner(Slot::Provider, "openai").as_deref(),
         Some("provider-std")
     );
-    // 同名 id 在不同多例槽位互不冲突。
     entities
         .register(Slot::Agent, "openai", "agent-openai")
         .expect("different slot");
@@ -703,8 +670,6 @@ fn exclusive_slots_have_no_entity_ids() {
         Err(EntityError::NotMultiSlot(Slot::Router))
     );
 }
-
-// ---------- 契约防漂移 ----------
 
 #[test]
 fn error_codes_mirror_wit_source_of_truth() {
@@ -757,7 +722,6 @@ async fn exclusive_lease_blocks_retired_drain_until_dropped() {
         "持有租约时旧代不能排空"
     );
 
-    // 新租约立即命中新一代
     let lease_v2 = bus
         .acquire_exclusive(Slot::Protocol)
         .await
@@ -765,14 +729,11 @@ async fn exclusive_lease_blocks_retired_drain_until_dropped() {
     assert_eq!(lease_v2.plugin_id(), "protocol-v2");
     assert_eq!(lease_v2.generation(), 2);
 
-    // 释放旧代租约后立即排空
     drop(lease);
     assert!(retired.drain(Duration::from_secs(1)).await);
     assert_eq!(retired.inflight(), 0);
     drop(lease_v2);
 }
-
-// ---------- 多例槽位寻址（provider:<plugin_id>） ----------
 
 fn forward_raw(bus: Arc<SlotBus>, target: &'static str) -> Arc<dyn SlotHandler> {
     handler(move |ctx, method, payload| {
@@ -799,14 +760,12 @@ async fn multi_slot_addressing_enforces_grants_routing_and_cycles() {
     )
     .expect("activate provider-volcengine");
 
-    // 1. 裸多例槽位名仍然返回 MultiSlotNotRoutable
     let bare = bus
         .invoke_raw(&CallContext::host(), "provider", "call", b"{}")
         .await
         .expect_err("bare multi slot not routable");
     assert_eq!(bare, BusError::MultiSlotNotRoutable(Slot::Provider));
 
-    // 2. 未在 use_slots 声明 provider 的插件被拒绝（且在探测目标是否存在之前拦截）
     bus.activate_multi(
         Slot::Tools,
         "tools-untrusted",
@@ -825,7 +784,6 @@ async fn multi_slot_addressing_enforces_grants_routing_and_cycles() {
         }
     );
 
-    // 3. 授权 use_slots = [Slot::Provider] 的 tools 插件可定向调用指定 provider:<id>
     bus.grant("tools-media-gen", &[Slot::Provider]);
     bus.activate_multi(
         Slot::Tools,
@@ -864,7 +822,6 @@ async fn multi_slot_addressing_enforces_grants_routing_and_cycles() {
     assert_eq!(hits_std.load(Ordering::SeqCst), 1);
     assert_eq!(hits_volc.load(Ordering::SeqCst), 1);
 
-    // 4. 目标插件不存在时返回 PluginNotActive（映射到 unsupported）
     let missing = bus
         .invoke_raw(
             &CallContext::host(),
@@ -883,7 +840,6 @@ async fn multi_slot_addressing_enforces_grants_routing_and_cycles() {
     );
     assert_eq!(missing.code(), ErrorCode::Unsupported);
 
-    // 5. 防环检测对多例插件同样生效
     bus.activate_multi(
         Slot::Provider,
         "provider-loop",
@@ -911,7 +867,6 @@ async fn multi_slot_addressing_enforces_grants_routing_and_cycles() {
         .expect_err("self cycle");
     assert!(matches!(cycle, BusError::CycleDetected { .. }));
 
-    // 6. 独占槽位不允许冒号寻址，空 plugin_id 同样拒绝
     assert!(matches!(
         bus.invoke_raw(&CallContext::host(), "mcp:mcp-hub", "call-tool", b"{}")
             .await,
@@ -923,7 +878,6 @@ async fn multi_slot_addressing_enforces_grants_routing_and_cycles() {
         Err(BusError::UnknownSlot(_))
     ));
 
-    // 7. 停用后立即不可调用
     let retired = bus
         .deactivate_multi(Slot::Provider, "provider-std")
         .expect("deactivate")

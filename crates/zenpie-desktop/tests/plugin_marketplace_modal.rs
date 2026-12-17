@@ -1,6 +1,3 @@
-//! 无头 CPUI 交互集成测试：插件市场「查看并安装」即开骨架屏与重试/取消、
-//! 已安装插件整行点击打开抽屉、主标题刷新按钮、「管理插件源」520px 滑出抽屉及筛选栏右侧开关对齐。
-
 use cpui::{Context, Offscreen, Theme};
 use serde_json::Value;
 use zenpie_api::{
@@ -145,8 +142,6 @@ fn marketplace_install_opens_skeleton_modal_immediately_and_handles_ready_cancel
     h.draw();
     while tap.try_recv().is_some() {}
 
-    // 1. Clicking 查看并安装 immediately opens the modal in Loading skeleton state
-    //    before any backend response arrives, with description & top-right close button ready.
     h.click_bounds("marketplace-cta-tools-doctor");
 
     let req1 = h
@@ -193,7 +188,6 @@ fn marketplace_install_opens_skeleton_modal_immediately_and_handles_ready_cancel
     }
     assert_eq!(preview_count, 1, "must dispatch exactly one PreviewInstall");
 
-    // 2. Stale response with mismatched request_id must be ignored
     h.shell
         .deliver_install_preview_ready(req1 + 99, sample_approval_dialog("tools-doctor", "1.2.0"));
     h.draw();
@@ -204,8 +198,6 @@ fn marketplace_install_opens_skeleton_modal_immediately_and_handles_ready_cancel
         "mismatched request_id must not leave Loading state"
     );
 
-    // 3. Matching Ready response transitions skeleton -> Ready modal with description,
-    //    collapsed checksums, top-right close button, and 仅安装 / 安装并启用 buttons.
     h.shell
         .deliver_install_preview_ready(req1, sample_approval_dialog("tools-doctor", "1.2.0"));
     h.draw();
@@ -273,7 +265,6 @@ fn marketplace_install_opens_skeleton_modal_immediately_and_handles_ready_cancel
         Some("正在安装插件…")
     );
 
-    // 4. Close via top-right × while Loading closes modal immediately & late response stays ignored
     h.click_bounds("marketplace-cta-tools-doctor");
     let req2 = h
         .shell
@@ -299,7 +290,6 @@ fn marketplace_install_opens_skeleton_modal_immediately_and_handles_ready_cancel
         "late response for cancelled preview must not reopen modal"
     );
 
-    // 5. Failure transitions to Failed state inside modal, and Retry re-enters Loading
     while tap.try_recv().is_some() {}
     h.click_bounds("marketplace-cta-tools-doctor");
     let req3 = h
@@ -347,7 +337,6 @@ fn marketplace_install_opens_skeleton_modal_immediately_and_handles_ready_cancel
     }
     assert!(retried, "clicking retry must re-dispatch PreviewInstall");
 
-    // 6. Ready after retry -> clicking 安装并启用 closes modal with enable message
     h.shell
         .deliver_install_preview_ready(req4, sample_approval_dialog("tools-doctor", "1.2.0"));
     h.draw();
@@ -375,14 +364,12 @@ fn installed_plugin_row_click_opens_inspector_while_switch_click_does_not() {
     h.draw();
     while tap.try_recv().is_some() {}
 
-    // 1. Clicking the enable switch must NOT open the inspector drawer
     h.click_bounds("installed-plugin-switch-provider-glm");
     assert!(
         h.shell.inspected_plugin_id().is_none(),
         "clicking toggle switch must not open plugin inspector"
     );
 
-    // 2. Clicking the row itself opens the inspector drawer and requests LoadUi
     let row_rect = h
         .shell
         .plugin_debug_bounds("installed-plugin-row-provider-glm")
@@ -460,7 +447,6 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
     h.draw();
     while tap.try_recv().is_some() {}
 
-    // 1. Refresh icon sits immediately to the right of the main title 「插件管理」
     let title_rect = h
         .shell
         .plugin_debug_bounds("plugins-page-title")
@@ -486,7 +472,6 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
         "clicking header refresh icon must dispatch SyncCatalog"
     );
 
-    // 2. 「管理插件源」 text link sits to the right of the 已安装/插件市场 tabs
     let tabs_rect = h
         .shell
         .plugin_debug_bounds("plugins-section-tabs")
@@ -500,7 +485,6 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
         "管理插件源 link ({manage_rect:?}) must sit to the right of section tabs ({tabs_rect:?})"
     );
 
-    // 3. 「隐藏已安装」 switch sits at the right end of the category filter bar (row 2)
     let row2_rect = h
         .shell
         .plugin_debug_bounds("plugins-header-row2")
@@ -516,7 +500,6 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
         "隐藏已安装 ({hide_rect:?}) must align right inside category filter bar ({row2_rect:?})"
     );
 
-    // 4. Clicking 「管理插件源」 opens standard 520px in-page floating drawer (leaving TopBar visible)
     h.click_bounds("plugins-manage-sources-link");
     let drawer_rect = h
         .shell
@@ -568,7 +551,6 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
         "clicking drawer close button must dismiss sources drawer"
     );
 
-    // Clicking outside the sources drawer panel inside the workspace page also dismisses it
     h.click_bounds("plugins-manage-sources-link");
     let reopened = h
         .shell
@@ -585,7 +567,6 @@ fn plugins_header_refresh_manage_sources_drawer_and_row2_toggles_layout() {
         "clicking outside the sources drawer must dismiss it"
     );
 
-    // 5. On 已安装 tab, 「自动更新插件」 sits right-aligned inside the category filter bar (row 2)
     h.shell
         .open_plugins(PluginSection::Installed, PluginCategory::All);
     h.draw();
@@ -632,7 +613,6 @@ fn one_click_update_link_enters_loading_immediately_and_blocks_duplicate_clicks(
         "update link must start in idle clickable state"
     );
 
-    // First click dispatches ApplySafeUpdates once and switches to loading state immediately
     h.click_bounds("plugins-installed-update-banner-action");
     let mut apply_events = 0usize;
     while let Some(ev) = tap.try_recv() {
@@ -651,7 +631,6 @@ fn one_click_update_link_enters_loading_immediately_and_blocks_duplicate_clicks(
         "clicking update link must transition immediately into loading state"
     );
 
-    // Second click while loading must be ignored (no duplicate ApplySafeUpdates command)
     h.click_bounds("plugins-installed-update-banner-action");
     let mut duplicate_events = 0usize;
     while let Some(ev) = tap.try_recv() {
@@ -664,7 +643,6 @@ fn one_click_update_link_enters_loading_immediately_and_blocks_duplicate_clicks(
         "clicking while loading must not trigger duplicate ApplySafeUpdates"
     );
 
-    // Once backend finishes (e.g. high-risk update still remaining so banner stays visible), link recovers
     h.shell.deliver_safe_plugin_updates_running(false);
     h.draw();
     assert!(
@@ -736,8 +714,6 @@ fn plugin_update_buttons_enter_loading_across_installed_marketplace_and_inspecto
     h.draw();
     while tap.try_recv().is_some() {}
 
-    // 1. Installed row update button enters loading immediately, blocks duplicates,
-    //    and does not leak clicks into opening the inspector drawer.
     assert!(
         h.shell
             .plugin_debug_bounds("installed-plugin-update-provider-zenmux")
@@ -794,7 +770,6 @@ fn plugin_update_buttons_enter_loading_across_installed_marketplace_and_inspecto
         "finishing update must clear loading state on installed row button"
     );
 
-    // 2. Batch safe update also reflects loading state on individual update buttons.
     h.shell.deliver_safe_plugin_updates_running(true);
     h.draw();
     assert!(
@@ -811,7 +786,6 @@ fn plugin_update_buttons_enter_loading_across_installed_marketplace_and_inspecto
             .is_none()
     );
 
-    // 3. Marketplace card update button enters loading immediately and blocks duplicates.
     h.shell
         .open_plugins(PluginSection::Marketplace, PluginCategory::All);
     h.draw();
@@ -857,7 +831,6 @@ fn plugin_update_buttons_enter_loading_across_installed_marketplace_and_inspecto
             .is_none()
     );
 
-    // 4. Inspector drawer update button enters loading immediately and blocks duplicates.
     h.shell
         .open_plugins(PluginSection::Installed, PluginCategory::All);
     h.shell.open_plugin_inspector("provider-zenmux".into());
@@ -914,8 +887,6 @@ fn plugin_update_buttons_enter_loading_across_installed_marketplace_and_inspecto
     }
     assert_eq!(insp_dups, 0);
 
-    // 5. Confirming a high-risk update approval modal puts the plugin update button into loading
-    //    until backend clears updating state.
     let mut update_dialog = sample_approval_dialog("provider-zenmux", "1.1.0");
     update_dialog.from_version = Some("1.0.0".into());
     h.shell.deliver_plugin_updating("provider-zenmux", false);

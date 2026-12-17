@@ -1,6 +1,3 @@
-//! Mock OAuth 2.1 Authorization Server, Remote MCP Server, and bus-level `Slot::Mcp` plugin
-//! fixtures for end-to-end gateway OAuth tests.
-
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};

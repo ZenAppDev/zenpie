@@ -1,7 +1,3 @@
-//! E2E-DESKTOP-001 (headless track): Google Material 3 theme engine WCAG contrast,
-//! 2-level collapsible navigation hierarchy, strict MCP/Skills visibility omission,
-//! typography scaling, and standard page template invariants (zero GPU required).
-
 use zenpie_decl::{DeclNode, PageLayout, validate_layout, validate_tree};
 use zenpie_desktop::pages::{DeclRender, decl_render};
 use zenpie_desktop::shell::{
@@ -36,19 +32,16 @@ fn all_pages() -> Vec<PageId> {
     nav.items.into_iter().map(|i| i.page).collect()
 }
 
-/// 2-level collapsible Google navigation structure and strict omission of disabled MCP / Skills.
 #[test]
 fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     let nav = NavModel::build(&sample_capabilities());
 
-    // Top-level Overview
     let top: Vec<_> = nav
         .section(NavSection::Top)
         .map(|i| i.page.clone())
         .collect();
     assert_eq!(top, vec![PageId::Overview]);
 
-    // Work: collapsible Agents (Tools, Defaults) + collapsible Capabilities (Mcp, Skills, built-in GlobalRules)
     let work: Vec<_> = nav
         .section(NavSection::Work)
         .map(|i| i.page.clone())
@@ -79,7 +72,6 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         .expect("capabilities group present when mcp & skills enabled");
     assert_eq!(cap_group.children.len(), 3);
 
-    // Models & Gateway 2nd-level children cleanly split
     let mg = nav
         .group(NavGroupId::ModelsGateway)
         .expect("models & gateway group");
@@ -89,12 +81,10 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         vec![PageId::Providers, PageId::Routing, PageId::Gateway]
     );
 
-    // Insights 2nd-level children cleanly split
     let insights = nav.group(NavGroupId::Insights).expect("insights group");
     let insight_pages: Vec<_> = insights.children.iter().map(|c| c.page.clone()).collect();
     assert_eq!(insight_pages, vec![PageId::Usage, PageId::Requests]);
 
-    // Extend: Plugins with 2 sections and 7 category pills defined
     let extend: Vec<_> = nav
         .section(NavSection::Extend)
         .map(|i| i.page.clone())
@@ -103,7 +93,6 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     assert_eq!(PluginSection::ALL.len(), 2);
     assert_eq!(PluginCategory::ALL.len(), 7);
 
-    // Pinned Footer: Settings with all 7 2nd-level sub-pages (RemoteServers, Logs & Storage, ending with About)
     let settings = nav.group(NavGroupId::Settings).expect("settings group");
     let settings_pages: Vec<_> = settings.children.iter().map(|c| c.page.clone()).collect();
     assert_eq!(
@@ -119,7 +108,6 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         ]
     );
 
-    // STRICT OMISSION: disabled MCP / Skills are omitted while built-in GlobalRules stays visible
     let hidden_both = NavModel::build_with_visibility(&sample_capabilities(), false, false);
     let cap_hidden = hidden_both
         .group(NavGroupId::Capabilities)
@@ -139,7 +127,6 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
             .any(|i| matches!(i.page, PageId::Mcp | PageId::Skills))
     );
 
-    // STRICT OMISSION: MCP only (+ built-in GlobalRules)
     let mcp_only = NavModel::build_with_visibility(&sample_capabilities(), true, false);
     let cap_mcp = mcp_only
         .group(NavGroupId::Capabilities)
@@ -149,7 +136,6 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         vec![&PageId::Mcp, &PageId::GlobalRules]
     );
 
-    // STRICT OMISSION: Skills only (+ built-in GlobalRules)
     let skills_only = NavModel::build_with_visibility(&sample_capabilities(), false, true);
     let cap_skills = skills_only
         .group(NavGroupId::Capabilities)
@@ -163,7 +149,6 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         vec![&PageId::Skills, &PageId::GlobalRules]
     );
 
-    // Community exclusive capability plugins still appear dynamically under Capabilities
     let mut caps = sample_capabilities();
     caps.push(CapabilityPlugin {
         plugin_id: "translate-hub".into(),
@@ -182,7 +167,6 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     );
 }
 
-/// Every page maps cleanly to one of the 4 standard templates.
 #[test]
 fn e2e_desktop_001_every_page_uses_a_standard_template() {
     let caps = sample_capabilities();
@@ -199,7 +183,6 @@ fn e2e_desktop_001_every_page_uses_a_standard_template() {
     );
 }
 
-/// Declarative plugin nodes validate within thresholds and degrade per-node on unknown variants.
 #[test]
 fn e2e_desktop_001_decl_nodes_degrade_per_node() {
     let json = r#"[{"type":"key_value","label":"a","value":"b"},{"type":"hologram","depth":3}]"#;
@@ -213,7 +196,6 @@ fn e2e_desktop_001_decl_nodes_degrade_per_node() {
     assert!(matches!(decl_render(&nodes[0]), DeclRender::KeyValue(..)));
 }
 
-/// Window dimensions, Google Material 3 shell geometry, and breakpoints.
 #[test]
 fn e2e_desktop_001_window_breakpoints() {
     assert!(sidebar_collapsed(size::MIN_WINDOW.0));
@@ -238,20 +220,17 @@ fn e2e_desktop_001_window_breakpoints() {
     assert_eq!(size::FORM_MAX_W, 720.0);
 }
 
-/// Exhaustive WCAG contrast check across ALL 12 themes x 10 accents (plus 4 dark gradient variants = 160 palettes).
 #[test]
 fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
     assert_eq!(ThemePreset::ALL.len(), 14);
     assert_eq!(AccentPreset::ALL.len(), 10);
 
-    // Every theme key roundtrips through ThemePreset::parse
     for &preset in ThemePreset::ALL {
         assert_eq!(ThemePreset::parse(preset.as_key()), Some(preset));
         assert!(!preset.label().is_empty());
         assert!(!preset.subtitle().is_empty());
     }
 
-    // Verify paired light/dark polarity transitions
     assert_eq!(
         ThemePreset::WarmPaper.with_polarity(true),
         ThemePreset::EspressoDark
@@ -269,7 +248,6 @@ fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
         ThemePreset::NordicFrost
     );
 
-    // Verify backdrop & gradient metadata on all 14 curated themes
     for opaque in [
         ThemePreset::GraphiteLight,
         ThemePreset::GraphiteDark,
@@ -385,7 +363,6 @@ fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
             let p = Palette::for_preset(preset, accent);
             check_palette(&format!("{preset:?}/{accent:?}"), p);
             checked_palettes += 1;
-            // Also verify explicit dark polarity for all 4 dual-polarity gradient themes
             if preset.is_gradient() {
                 check_palette(
                     &format!("{preset:?}/{accent:?}/dark"),
@@ -401,7 +378,6 @@ fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
     );
 }
 
-/// Text scale clamping, zoom stepping, curated font schemes, and platform font resolution.
 #[test]
 fn e2e_desktop_001_typography_scale_and_fonts() {
     assert_eq!(TEXT_SCALE_STEPS, [0.90, 1.00, 1.10, 1.15, 1.25]);
@@ -422,8 +398,6 @@ fn e2e_desktop_001_typography_scale_and_fonts() {
         "JetBrains Mono"
     );
 
-    // Curated FontScheme invariants: 6 pairings (`SystemDefault` first + 2 OS built-ins + 3 open-source),
-    // mutually exclusive matching, backed by presets, with explicit `"系统默认"` first in pickers.
     assert_eq!(fonts::FontScheme::ALL.len(), 6);
     assert_eq!(fonts::FontScheme::ALL[0], fonts::FontScheme::SystemDefault);
     assert_eq!(fonts::FontScheme::SystemDefault.label(), "系统默认");
@@ -442,7 +416,6 @@ fn e2e_desktop_001_typography_scale_and_fonts() {
         assert!(!scheme.resolved_ui_font().is_empty());
         assert!(!scheme.resolved_mono_font().is_empty());
         assert!(scheme.matches(scheme.ui_font(), scheme.mono_font()));
-        // No two distinct schemes match the same pair
         for &other in fonts::FontScheme::ALL {
             if other != scheme {
                 assert!(
@@ -466,7 +439,6 @@ fn e2e_desktop_001_typography_scale_and_fonts() {
     }
 }
 
-/// Page keys remain stable for CLI, persistence, and screenshot scripts.
 #[test]
 fn e2e_desktop_001_page_keys_are_stable() {
     let keys: Vec<String> = all_pages().iter().map(PageId::as_key).collect();

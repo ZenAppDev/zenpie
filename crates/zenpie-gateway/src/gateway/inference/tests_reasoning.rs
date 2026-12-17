@@ -1,5 +1,3 @@
-//! `Slot::Protocol` 推理元信息探测、400 拒绝钳制委托、未配置候选拦截与对等节点转发头测试。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -98,7 +96,6 @@ async fn inspect_inbound_and_effort_refusal_delegate_to_protocol_plugin_and_degr
         &reasoning_markers,
     ));
 
-    // Without Slot::Protocol active, both control ops degrade gracefully to empty / None.
     let headers = axum::http::HeaderMap::new();
     let empty = inspect_inbound(
         &shared,
@@ -119,7 +116,6 @@ async fn inspect_inbound_and_effort_refusal_delegate_to_protocol_plugin_and_degr
         None
     );
 
-    // With Slot::Protocol active, host delegates inspection & refusal parsing cleanly.
     shared
         .bus
         .activate(
@@ -371,7 +367,6 @@ fn telemetry_phase_rules_and_any_bool_not_true_guard_distinguish_gemini_thoughts
         Instant::now(),
     );
 
-    // 1. thought: true with text must classify as Thinking, NEVER Answering
     tracker.feed_at(
         b"data: {\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"let me plan\"}]}}]}\n\n",
         100,
@@ -379,7 +374,6 @@ fn telemetry_phase_rules_and_any_bool_not_true_guard_distinguish_gemini_thoughts
     assert_eq!(tracker.current_phase, Some(RequestPhase::Thinking));
     assert_eq!(tracker.active_tool, None);
 
-    // 2. functionCall must transition to ToolCalling and capture active_tool
     tracker.feed_at(
         b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"Read\",\"args\":{}}}]}}]}\n\n",
         150,
@@ -387,7 +381,6 @@ fn telemetry_phase_rules_and_any_bool_not_true_guard_distinguish_gemini_thoughts
     assert_eq!(tracker.current_phase, Some(RequestPhase::ToolCalling));
     assert_eq!(tracker.active_tool.as_deref(), Some("Read"));
 
-    // 3. normal text (thought absent or false) transitions cleanly to Answering
     tracker.feed_at(
         b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Here is the answer.\"}]}}]}\n\n",
         200,

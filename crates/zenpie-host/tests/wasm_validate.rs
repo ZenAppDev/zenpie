@@ -1,5 +1,3 @@
-//! Stage 4 静态校验的负向用例（03-plugin-abi.md 的「加载器的七个阶段」一节）。用手写 WAT 精确构造每一种违规。
-
 use zenpie_host::Manifest;
 use zenpie_host::wasm::{LoadError, WasmRuntime};
 
@@ -36,7 +34,6 @@ cardinality = "{cardinality}"
 const ABI_OBSERVER: &str =
     r#"{"abi":"1.0","wit":"zenpie:plugin@1.0.0","worlds":["observer-plugin"],"sdk":"wat"}"#;
 
-/// 一个合法的 observer 插件骨架；`extra` 插进模块体，`section` 覆盖自定义段。
 fn module(extra: &str, section: Option<&str>) -> Vec<u8> {
     let section = section.map_or_else(
         || {
@@ -199,7 +196,6 @@ fn rejects_world_not_covering_manifest_slots_and_oversized_memory() {
             .code(),
         "abi_world_missing"
     );
-    // 默认上限 64 MiB = 1024 页，构造 2000 页初始内存
     let wat = format!(
         r#"(module
   (@custom "zenpie:abi" "{}")
@@ -228,8 +224,6 @@ fn rejects_simd_and_memory64_at_compile_time() {
 
 #[tokio::test]
 async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
-    // 构造一个被调用的内部大函数：若翻译按字节扣 fuel，小分片下首次进入会撞上
-    // wasmi（版本以根 Cargo.toml 为准）的 ResumableOutOfFuelError 非可恢复陷阱。
     let nops = "nop\n".repeat(400);
     let wat = format!(
         r#"(module
@@ -273,9 +267,6 @@ async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
     assert!(out.value.is_none());
 }
 
-// ---------- 预发布 0.1 已退役，不再支持（03-plugin-abi.md 的「ABI 版本」一节） ----------
-
-/// 0.1 SDK 产出的 observer：段、导入模块与导出名全部带 0.1 版本号。
 fn legacy_module(extra: &str) -> Vec<u8> {
     let wat = format!(
         r#"(module
@@ -296,7 +287,6 @@ fn legacy_0_1_plugins_are_rejected() {
     let rt = WasmRuntime::default();
     let imports = r#"(import "zenpie:plugin/host@0.1.0" "log" (func (param i32 i32) (result i64)))
   (import "zenpie:abi@0.1" "take" (func (param i32 i32)))"#;
-    // 0.1 段 + 0.1 清单：预发布代已退役，必须拒绝
     assert_eq!(
         rt.compile(
             &legacy_module(imports),
@@ -306,14 +296,12 @@ fn legacy_0_1_plugins_are_rejected() {
         .code(),
         "abi_incompatible"
     );
-    // 0.1 段 + 1.0 清单
     assert_eq!(
         rt.compile(&legacy_module(""), &manifest("observer"))
             .expect_err("必须被拒")
             .code(),
         "abi_incompatible"
     );
-    // 1.0 段 + 0.1 导入
     let old_import =
         r#"(import "zenpie:plugin/host@0.1.0" "log" (func (param i32 i32) (result i64)))"#;
     assert_eq!(
@@ -322,7 +310,6 @@ fn legacy_0_1_plugins_are_rejected() {
             .code(),
         "abi_import_unknown"
     );
-    // 段的 abi 与 wit 不匹配
     let skewed = r#"(@custom "zenpie:abi" "{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@0.1.0\",\"worlds\":[\"observer-plugin\"]}")"#;
     assert_eq!(
         check(&module("", Some(skewed)), "observer")
@@ -437,7 +424,6 @@ async fn mcp_stdio_import_requires_mcp_slot_capability_and_runtime_opt_in() {
     let rt = WasmRuntime::default();
     let mcp_funcs = &["discover-catalog", "load-tool-schema", "call-tool"];
 
-    // 1. 非 mcp 槽位（observer）即便尝试导入 mcp-stdio-call 也在 Stage 4 被拒绝
     let obs_bytes = wat_for(
         "1.0",
         "1.0.0",
@@ -454,7 +440,6 @@ async fn mcp_stdio_import_requires_mcp_slot_capability_and_runtime_opt_in() {
         "abi_import_unknown"
     );
 
-    // 2. mcp 槽位未声明 capabilities.mcp_stdio = true 时在 Stage 4 被拒绝
     let mcp_1_0_bytes = wat_for("1.0", "1.0.0", "mcp-hub-plugin", "mcp-hub", mcp_funcs);
     let mcp_without_cap = manifest("mcp");
     assert_eq!(
@@ -464,7 +449,6 @@ async fn mcp_stdio_import_requires_mcp_slot_capability_and_runtime_opt_in() {
         "abi_import_unknown"
     );
 
-    // 3. 声明 capabilities.mcp_stdio = true 后，ABI 1.0 与 ABI 1.1 均通过 Stage 4
     let mut mcp_1_0 = manifest("mcp");
     mcp_1_0.capabilities.mcp_stdio = true;
     rt.compile(&mcp_1_0_bytes, &mcp_1_0)
@@ -476,7 +460,6 @@ async fn mcp_stdio_import_requires_mcp_slot_capability_and_runtime_opt_in() {
     rt.compile(&mcp_1_1_bytes, &mcp_1_1)
         .expect("ABI 1.1 mcp with mcp_stdio compiles");
 
-    // 4. 运行期未开启 allow_stdio_mcp（如无头默认）时返回 Unsupported 而不启动子进程
     let req_json = r#"{"req":{"command":"echo","args":[],"env":{},"steps":[{"write":{"id":0},"expect_id":0}]}}"#;
     let call_wat = format!(
         r#"(module

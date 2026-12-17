@@ -143,12 +143,10 @@ fn package_cache_verifies_digest_and_evicts_lru() {
         Some(data_a.as_slice())
     );
 
-    // 破坏缓存字节 → 自动剔除并返回 None
     std::fs::write(package_file_path(&cache, &sha_a), b"tampered").expect("tamper");
     assert!(package_cache_get(&cache, &sha_a).is_none());
     assert!(!package_file_path(&cache, &sha_a).exists());
 
-    // 写满上限触发 LRU 淘汰
     package_cache_put(&cache, &sha_a, &data_a, 200).expect("put a2");
     package_cache_put(&cache, &sha_b, &data_b, 200).expect("put b");
     assert!(package_cache_get(&cache, &sha_b).is_some());
@@ -229,7 +227,6 @@ fn check_update_handles_0x_to_1_0_x_and_legacy_missing_install_state() {
     let host_ver = Version::new(0, 4, 5);
     let policy = HostPolicy::default();
 
-    // 1. Legacy installed 0.1.0 missing plugin-state/<id>.json whose repository matches official
     let legacy_zenmux = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
     assert_eq!(
         check_update(&legacy_zenmux, None, &indexes, host_ver, &policy),
@@ -242,7 +239,6 @@ fn check_update_handles_0x_to_1_0_x_and_legacy_missing_install_state() {
         }
     );
 
-    // 2. Repository normalization (trailing `/` or `.git`) still matches official
     let legacy_trailing = provider_manifest(
         "provider-glm",
         "0.1.0",
@@ -257,7 +253,6 @@ fn check_update_handles_0x_to_1_0_x_and_legacy_missing_install_state() {
         } if installed == "0.1.0" && latest == "1.0.1"
     ));
 
-    // 3. Explicit registry InstallState with 0.1.0 -> 1.0.2 and 1.0.0 -> 1.0.2
     let reg_state = InstallState {
         source_id: Some(OFFICIAL_SOURCE_ID.into()),
         repository: OFFICIAL_REPOSITORY.into(),
@@ -278,7 +273,6 @@ fn check_update_handles_0x_to_1_0_x_and_legacy_missing_install_state() {
         } if installed == "1.0.0" && latest == "1.0.2"
     ));
 
-    // 4. Legacy plugin already at latest 1.0.2 -> UpToDate
     let current_zenmux = provider_manifest("provider-zenmux", "1.0.2", OFFICIAL_REPOSITORY);
     assert_eq!(
         check_update(&current_zenmux, None, &indexes, host_ver, &policy),
@@ -288,7 +282,6 @@ fn check_update_handles_0x_to_1_0_x_and_legacy_missing_install_state() {
         }
     );
 
-    // 5. Retired legacy plugin missing plugin-state and no longer in official index -> LocalOnly
     let retired_mcp = provider_manifest("mcp-hub", "0.5.0", OFFICIAL_REPOSITORY);
     assert_eq!(
         check_update(&retired_mcp, None, &indexes, host_ver, &policy),
@@ -340,7 +333,6 @@ fn rejects_cross_repo_spoofing_and_preserves_explicit_local_installs() {
     let host_ver = Version::new(0, 4, 5);
     let policy = HostPolicy::default();
 
-    // 1. Legacy plugin from a third-party unsubscribed repo must NEVER match evil or official
     let foreign = provider_manifest(
         "provider-custom",
         "0.1.0",
@@ -354,7 +346,6 @@ fn rejects_cross_repo_spoofing_and_preserves_explicit_local_installs() {
     );
     assert!(resolve_installed_source_id(&foreign, None, &sources).is_err());
 
-    // 2. Legacy plugin with empty repository must NEVER match any source
     let mut empty_repo = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
     empty_repo.repository.clear();
     assert_eq!(
@@ -365,7 +356,6 @@ fn rejects_cross_repo_spoofing_and_preserves_explicit_local_installs() {
     );
     assert!(resolve_installed_source_id(&empty_repo, None, &sources).is_err());
 
-    // 3. Explicit dev_dir install stays LocalOnly even when plugin.toml points to official repo
     let dev_manifest = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
     let dev_state = InstallState {
         source_id: None,
@@ -385,7 +375,6 @@ fn rejects_cross_repo_spoofing_and_preserves_explicit_local_installs() {
     );
     assert!(resolve_installed_source_id(&dev_manifest, Some(&dev_state), &sources).is_err());
 
-    // 4. Legacy plugin matching official MUST bind to official (1.0.2), NEVER evil (9.9.9)
     assert_eq!(
         check_update(&dev_manifest, None, &indexes, host_ver, &policy),
         UpdateStatus::UpdateAvailable {
@@ -401,7 +390,6 @@ fn rejects_cross_repo_spoofing_and_preserves_explicit_local_installs() {
         OFFICIAL_SOURCE_ID
     );
 
-    // 5. Source-id reuse with a different repository must be rejected
     let swapped_state = InstallState {
         source_id: Some("evil".into()),
         repository: OFFICIAL_REPOSITORY.into(),
@@ -427,7 +415,6 @@ fn rejects_cross_repo_spoofing_and_preserves_explicit_local_installs() {
         Err(DiscoveryError::Mismatch(_))
     ));
 
-    // 6. Disabled subscribed source must NOT match legacy fallback
     let mut disabled_sources = Sources::default();
     disabled_sources.sources[0].enabled = false;
     assert!(resolve_installed_source_id(&dev_manifest, None, &disabled_sources).is_err());
@@ -461,7 +448,6 @@ fn update_summary_cache_invalidates_v1_and_tracks_pin_host_and_entries() {
         &policy,
     );
 
-    // Stale v0 cache on disk must NOT hit even if fingerprint matches
     let stale_v0 = UpdateSummaryCache {
         schema_version: 0,
         fingerprint: fp_legacy.clone(),
@@ -473,7 +459,6 @@ fn update_summary_cache_invalidates_v1_and_tracks_pin_host_and_entries() {
     stale_v0.save(&cache).expect("save v0");
     assert!(UpdateSummaryCache::load_matching(&cache, &fp_legacy).is_none());
 
-    // Current schema cache hits when all inputs match
     let fresh = UpdateSummaryCache {
         schema_version: UpdateSummaryCache::SCHEMA_VERSION,
         fingerprint: fp_legacy.clone(),
@@ -492,7 +477,6 @@ fn update_summary_cache_invalidates_v1_and_tracks_pin_host_and_entries() {
         Some(fresh)
     );
 
-    // Changing host version, pinned flag, or entry version (with revision still 0!) changes fingerprint
     let fp_host = UpdateSummaryCache::fingerprint_inputs(
         &[(&manifest, None)],
         &indexes,
@@ -570,11 +554,9 @@ cardinality = "multi"
         std::fs::write(dir.join("plugin.wasm"), b"\0asm\x01\0\0\0").expect("write wasm");
     };
 
-    // Legacy 0.1.0 installed without plugin-state/provider-zenmux.json
     write_pkg(&installed_dir, "0.1.0");
     assert!(InstallState::load(&data_dir, "provider-zenmux").is_none());
 
-    // Pack 1.0.2 and stage -> apply -> rollback
     write_pkg(&src_v2, "1.0.2");
     let (archive, pkg_sha) = package::pack(&src_v2).expect("pack v2");
     let mut entry = provider_entry("provider-zenmux", "1.0.2", OFFICIAL_REPOSITORY);
@@ -646,7 +628,6 @@ fn repo_release_matching_official_repo_detects_update_while_foreign_stays_local_
     let host_ver = Version::new(0, 4, 6);
     let policy = HostPolicy::default();
 
-    // 1. repo_release from the exact same official repository detects 0.1.0 -> 1.0.2
     let official_manifest = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
     let official_repo_state = InstallState {
         source_id: None,
@@ -680,7 +661,6 @@ fn repo_release_matching_official_repo_detects_update_while_foreign_stays_local_
         OFFICIAL_SOURCE_ID
     );
 
-    // 2. Foreign repo_release stays LocalOnly and refuses cross-repo resolution
     let foreign_manifest = provider_manifest(
         "provider-zenmux",
         "0.1.0",
@@ -707,7 +687,6 @@ fn repo_release_matching_official_repo_detects_update_while_foreign_stays_local_
             .is_err()
     );
 
-    // 3. dev_dir stays LocalOnly by default, but exposes matching registry source for opt-in rebind
     let dev_state = InstallState {
         origin_kind: "dev_dir".into(),
         ..official_repo_state
@@ -751,7 +730,6 @@ fn non_canonical_dir_upgrade_cleans_old_folder_preserves_data_and_replaces_hint(
     let plugins_dir = tmp.path().join("plugins");
     let data_dir = tmp.path().join("data");
     let src_v2 = tmp.path().join("src-v2");
-    // Installed in non-canonical `plugins/zenmux` instead of `plugins/provider-zenmux`
     let non_canonical = plugins_dir.join("zenmux");
     std::fs::create_dir_all(non_canonical.join("data")).expect("mkdir legacy");
     std::fs::write(non_canonical.join("data/state.json"), r#"{"ok":true}"#).expect("data");
@@ -783,14 +761,12 @@ cardinality = "multi"
         std::fs::write(dir.join("plugin.wasm"), b"\0asm\x01\0\0\0").expect("write wasm");
     };
 
-    // Legacy 0.1.0 with ABI 0.1 inside non-canonical folder name
     write_pkg(&non_canonical, "0.1.0", "0.1");
     let found = find_installed_plugins(&plugins_dir);
     assert_eq!(found.len(), 1);
     assert_eq!(found["provider-zenmux"].0, non_canonical);
     assert_eq!(found["provider-zenmux"].1.version, "0.1.0");
 
-    // Upgrade to canonical 1.0.2 (ABI 1.0)
     write_pkg(&src_v2, "1.0.2", "1.0");
     let (archive, pkg_sha) = package::pack(&src_v2).expect("pack v2");
     let mut entry = provider_entry("provider-zenmux", "1.0.2", OFFICIAL_REPOSITORY);
@@ -826,7 +802,6 @@ cardinality = "multi"
         r#"{"ok":true}"#
     );
 
-    // Verify explicit rebind helper works on dev_dir and rejects foreign repos
     let dev_state = InstallState {
         source_id: None,
         repository: OFFICIAL_REPOSITORY.into(),
@@ -851,7 +826,6 @@ cardinality = "multi"
     assert_eq!(rebound.source_id.as_deref(), Some(OFFICIAL_SOURCE_ID));
     assert!(rebound.pinned, "rebind must preserve pinned flag");
 
-    // Verify generic `replaces` resolution (without any hardcoded `protocol-hub` fallback)
     let mut bridge = provider_entry("protocol-bridge", "1.0.1", OFFICIAL_REPOSITORY);
     let mut indexes = BTreeMap::new();
     indexes.insert(
@@ -901,7 +875,6 @@ fn check_update_treats_cold_cache_enabled_source_as_up_to_date_and_disabled_as_u
     let host_ver = Version::new(0, 4, 5);
     let policy = HostPolicy::default();
 
-    // Enabled source with cold cache (no index JSON yet) -> UpToDate, NOT SourceUnavailable
     assert_eq!(
         check_update_with_enabled_sources(
             &manifest,
@@ -917,7 +890,6 @@ fn check_update_treats_cold_cache_enabled_source_as_up_to_date_and_disabled_as_u
         }
     );
 
-    // Missing or disabled source -> SourceUnavailable
     let disabled = BTreeSet::new();
     assert!(matches!(
         check_update_with_enabled_sources(

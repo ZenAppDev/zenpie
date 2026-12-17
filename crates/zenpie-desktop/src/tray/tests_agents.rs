@@ -55,7 +55,6 @@ async fn tray_worker_reloads_agents_enabled_and_synced_in_main_window_on_unidle(
     let changed = Arc::new(AtomicU64::new(0));
     let changed_c = Arc::clone(&changed);
 
-    // Start tray worker in idle mode before any agent plugins exist on disk.
     let mut worker = SyncWorker::new(
         store.clone(),
         dirs.clone(),
@@ -71,15 +70,12 @@ async fn tray_worker_reloads_agents_enabled_and_synced_in_main_window_on_unidle(
     assert!(worker.host.is_some(), "LocalHost must open cleanly");
     assert!(store.snapshot().agents.is_empty());
 
-    // Enter idle explicitly: `LocalHost` stays warm (never dropped to `None`).
     worker.handle_command(SyncCommand::SetIdle(true)).await;
     assert!(
         worker.host.is_some(),
         "SetIdle(true) must keep LocalHost warm instead of dropping it"
     );
 
-    // Simulate the main window's separate `LocalHost` installing, confirming, enabling, and
-    // syncing an agent tool (whose binary is not even in PATH, e.g. wrapper script).
     let pdir = dirs.plugins().join("agent-tray-unidle-cli");
     std::fs::create_dir_all(&pdir).expect("mkdir plugin");
     std::fs::write(
@@ -141,8 +137,6 @@ async fn tray_worker_reloads_agents_enabled_and_synced_in_main_window_on_unidle(
     )
     .expect("write sync policy");
 
-    // User clicks tray icon -> `SetIdle(false)` must detect disk stamp change, re-open LocalHost,
-    // and publish the newly enabled & synced agent without requiring manual `RefreshAll`.
     worker.handle_command(SyncCommand::SetIdle(false)).await;
     let snap = store.snapshot();
     assert_eq!(snap.agents.len(), 1, "agents = {:?}", snap.agents);
@@ -170,7 +164,6 @@ async fn traffic_and_inflight_agents_surface_in_tray_even_without_plugin_or_host
             status: 200,
             ..RequestTrace::default()
         },
-        // Forwarded hop must be ignored.
         RequestTrace {
             request_id: "req-hop".into(),
             via: vec!["peer-a".into()],
@@ -206,7 +199,6 @@ async fn traffic_and_inflight_agents_surface_in_tray_even_without_plugin_or_host
         ..ModelPolicyDto::default()
     };
 
-    // Even with `host = None` and zero installed `agent-*` plugins, active traffic agents appear!
     let items = build_agent_items_with_traffic(None, &dirs, None, Some(&policy), &traffic, true);
     assert_eq!(items.len(), 2, "items = {items:?}");
     let alpha = items
@@ -219,7 +211,6 @@ async fn traffic_and_inflight_agents_surface_in_tray_even_without_plugin_or_host
     assert_eq!(alpha.context_cap, Some(524_288));
     assert_eq!(alpha.global_context_cap, Some(512_000));
 
-    // Also verify empty LocalHost (no agent plugins installed) still synthesizes active traffic tools.
     let empty_host = open_local_host_refreshed(&dirs).await.expect("empty host");
     let items_with_empty_host = build_agent_items_with_traffic(
         Some(&empty_host),
@@ -231,7 +222,6 @@ async fn traffic_and_inflight_agents_surface_in_tray_even_without_plugin_or_host
     );
     assert_eq!(items_with_empty_host.len(), 2);
 
-    // Live `request.phase` SSE event immediately upserts an unseen active tool into `TrayStore`.
     let store = TrayStore::new(TraySnapshot::default());
     let changed = apply_inflight_phase_event(
         &store,
@@ -280,7 +270,6 @@ fn tray_context_cap_formatting_and_presets_match_desktop_ui() {
             ("1M", 1_000_000),
         ]
     );
-    // Both canonical decimal and legacy binary values highlight their matching decimal preset.
     for (legacy, canonical) in [
         (131_072, 128_000),
         (262_144, 256_000),

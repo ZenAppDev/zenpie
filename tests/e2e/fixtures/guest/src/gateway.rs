@@ -1,4 +1,3 @@
-//! 网关变体夹具（ABI `1.0`）：observer、mcp-hub.call-tool 与 middleware，并挂载 provider 与 router 子模块。
 
 use serde_json::Value;
 #[cfg(target_arch = "wasm32")]
@@ -29,7 +28,6 @@ pub(super) fn b64(s: &str) -> String {
     b64_encode(s.as_bytes())
 }
 
-/// 最小 Base64 解码（避免为夹具引入额外依赖）。
 #[cfg(target_arch = "wasm32")]
 fn b64_decode(s: &str) -> Vec<u8> {
     fn val(b: u8) -> Option<u8> {
@@ -80,7 +78,6 @@ pub(super) fn upsert_header(headers: &mut Vec<Value>, name: &str, value: &str) {
     headers.push(json!({"name": name, "value": b64(value)}));
 }
 
-// ------------------------------------------------------------ observer：行为开关 + 管线标准事件
 
 zenpie_plugin::export!("observer", "on-event", on_event);
 zenpie_plugin::export!("observer", "flush", flush);
@@ -223,7 +220,6 @@ fn on_event(args: Value) -> Option<Value> {
             }
         }
         "grow" => {
-            // 每轮 1 MiB，直到撞上宿主 ResourceLimiter 的线性内存上限
             let mut hoard: Vec<Vec<u8>> = Vec::new();
             loop {
                 hoard.push(vec![1u8; 1 << 20]);
@@ -271,7 +267,6 @@ fn on_event(args: Value) -> Option<Value> {
             }))
         }
         "handles" => {
-            // 故意不释放：验证调用作用域结束时宿主回收全部句柄
             let n = payload["n"].as_u64().unwrap_or(1);
             for _ in 0..n {
                 let _ = host::body_from_bytes(b"leak");
@@ -316,7 +311,6 @@ fn storage(p: &Value) -> Result<Value, PluginError> {
     }
 }
 
-/// 发请求并把响应体读成文本：`{"status": n, "body": "..."}`。
 #[cfg(target_arch = "wasm32")]
 fn http_text(req: &Value) -> Result<Value, PluginError> {
     let resp = host::http_send(req)?;
@@ -325,7 +319,6 @@ fn http_text(req: &Value) -> Result<Value, PluginError> {
     Ok(json!({"status": resp["status"], "body": String::from_utf8_lossy(&bytes)}))
 }
 
-/// 发请求并返回状态码、正文与宿主测量的 `elapsed-ms`。
 #[cfg(target_arch = "wasm32")]
 fn http_full(req: &Value) -> Result<Value, PluginError> {
     let resp = host::http_send(req)?;
@@ -338,7 +331,6 @@ fn http_full(req: &Value) -> Result<Value, PluginError> {
     }))
 }
 
-/// 先挂起在 `http-send`，恢复后再依次写入指定存储键（供重载排空写围栏测试）。
 #[cfg(target_arch = "wasm32")]
 fn http_then_storage(payload: &Value) -> Result<Value, PluginError> {
     let resp = host::http_send(&payload["req"])?;
@@ -354,9 +346,6 @@ fn http_then_storage(payload: &Value) -> Result<Value, PluginError> {
     Ok(json!({"status": resp["status"]}))
 }
 
-// ------------------------------------------------------------ mcp-hub.call-tool：KeyPool + 受控 HTTP
-//
-// 夹具把 `call-tool` 的 `args.endpoint` 当作搜索上游，演示 `web_search` 这类反射工具的宿主能力链路。
 
 zenpie_plugin::export!("mcp-hub", "call-tool", search);
 
@@ -407,7 +396,6 @@ fn search(_: Value) -> Option<Value> {
     None
 }
 
-// ------------------------------------------------------------ middleware：洋葱编排 / 短路 / 流式管道 / 故障隔离
 
 zenpie_plugin::export!("middleware", "on-request", mw_on_request);
 zenpie_plugin::export!("middleware", "on-response", mw_on_response);
@@ -510,7 +498,6 @@ fn mw_on_response(args: Value) -> Option<Value> {
     let resp = &args["resp"];
     match str_of(&cfg, "mode") {
         "passthrough" => {
-            // 零拷贝原样透传原响应体句柄，不触碰字节流
             result(Ok(resp.clone()))
         }
         "tag" => {
@@ -543,7 +530,6 @@ fn mw_on_response(args: Value) -> Option<Value> {
             let mut headers = resp["headers"].as_array().cloned().unwrap_or_default();
             upsert_header(&mut headers, "x-mw-redacted", "true");
             let status = resp["status"].as_u64().unwrap_or(200);
-            // 提前返回响应头 + 新管道读句柄，实现零缓冲流式改写
             host::early_return(&json!({
                 "ok": {
                     "status": status,
@@ -584,7 +570,6 @@ fn mw_on_response(_: Value) -> Option<Value> {
     None
 }
 
-// ------------------------------------------------------------ tools + sync-backend fixture
 
 zenpie_plugin::export!("tools", "discover-tools", tools_discover);
 zenpie_plugin::export!("tools", "load-tool-schema", tools_unsupported);

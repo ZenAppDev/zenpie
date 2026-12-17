@@ -1,5 +1,3 @@
-//! 管理面（`127.0.0.1:3626`）：`X-Zenpie-Admin-Key` 常量时间哈希鉴权。
-
 mod config_routes;
 mod keys;
 mod providers;
@@ -49,7 +47,6 @@ pub(crate) use self::providers::{parse_provider_descriptors, redact_quota_messag
 pub(crate) use self::quota_cache::{ProviderQuotaCache, background_quota_refresh_loop};
 use super::{GatewayError, Shared, discovery};
 
-/// 管理面错误响应。
 #[derive(Debug)]
 pub(crate) struct AdminError(StatusCode, String, String);
 
@@ -233,7 +230,6 @@ async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Ne
 }
 
 impl Shared {
-    /// 组装管理面与本机 IPC 共用的网关运行状态快照。
     pub(crate) fn status_snapshot(&self) -> Status {
         let cfg = self.config();
         Status {
@@ -279,7 +275,6 @@ async fn events(
         data: Value::Null,
     };
     let stop = s.shutdown.subscribe();
-    // 停机时结束事件流，否则长连接会让优雅停机一直等下去
     let stream = futures_util::stream::unfold(
         (Some(hello), rx, stop, client_guard),
         |(first, mut rx, mut stop, client_guard)| async move {
@@ -289,7 +284,6 @@ async fn events(
                     _ = stop.wait_for(|v| *v) => return None,
                     received = rx.recv() => match received {
                         Ok(ev) => ev,
-                        // 落后太多：告诉客户端整体刷新
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             zenpie_api::Event { event: "resync".into(), revision: 0, data: Value::Null }
                         }
@@ -335,7 +329,6 @@ async fn reload(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminRe
     Ok(Json(json!({"ok": true})))
 }
 
-/// 声明式界面调用：`describe` / `render-view` / `invoke-action`（桌面端渲染插件页面用）。
 async fn ui_call(
     State(s): State<Arc<Shared>>,
     Path((id, method)): Path<(String, String)>,

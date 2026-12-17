@@ -1,12 +1,3 @@
-//! 网关真实业务活跃度追踪（供空闲自动重启更新与健康诊断判断「网关是否真正在工作」）。
-//!
-//! - 推理面中间件（[`track_inference_activity`]）：覆盖全部推理接口、`/mcp`（含握手与工具调用）、
-//!   `/v1/media/*` 与零拷贝视频流 `/v1/videos/*/content`，并通过 [`TrackedStream`] 在整个流式响应体
-//!   存活期间维持活跃计数；跳过 `/healthz` 与 `/` 探针，避免健康检查干扰空闲计时。
-//! - 管理面中间件（[`track_admin_activity`]）：仅记录写操作（非 `GET`/`HEAD`/`OPTIONS` 且非 `/shutdown`），
-//!   桌面端与托盘只读轮询（`/status`、`/events`、`/requests/inflight`、`/usage/*`、`/providers/quotas`）
-//!   绝不重置空闲计时器。
-
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,14 +14,12 @@ use futures_util::Stream;
 use super::Shared;
 
 impl Shared {
-    /// 当前正在处理的活跃业务请求数（覆盖推理、MCP、媒体流、流式响应体与管理写操作）。
     pub fn active_requests(&self) -> u64 {
         self.activity
             .active_count()
             .max(self.inflight.active_count() as u64)
     }
 
-    /// 距离最近一次真实业务活动的连续空闲秒数（存在活跃请求时恒为 `0`）。
     pub fn idle_secs(&self) -> u64 {
         if self.active_requests() > 0 {
             0
@@ -39,18 +28,15 @@ impl Shared {
         }
     }
 
-    /// 判断网关当前是否无在途请求且已连续空闲至少 `grace`。
     pub fn is_idle_for(&self, grace: Duration) -> bool {
         self.active_requests() == 0 && self.activity.idle_duration() >= grace
     }
 
-    /// 订阅网关优雅停机信号（供无头 `zenpie serve` 后台协程感知停机退出）。
     pub fn subscribe_shutdown(&self) -> tokio::sync::watch::Receiver<bool> {
         self.shutdown.subscribe()
     }
 }
 
-/// 网关级纯内存活跃度追踪器（无锁原子计数 + 单调时钟）。
 #[derive(Debug)]
 pub(crate) struct GatewayActivity {
     origin: Instant,
@@ -77,13 +63,11 @@ impl GatewayActivity {
         u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// 登记一次瞬态活动并更新最近活跃时间戳（适用于非 HTTP 写动作或测试）。
     pub(crate) fn touch(&self) {
         self.last_activity_ms
             .store(self.now_elapsed_ms(), Ordering::Release);
     }
 
-    /// 进入一个活跃请求作用域，返回 RAII 守卫；离开或流式响应体 drop 时自动递减并刷新最近活跃时间。
     pub(crate) fn enter(self: &Arc<Self>) -> ActivityGuard {
         self.active.fetch_add(1, Ordering::AcqRel);
         self.touch();
@@ -92,12 +76,10 @@ impl GatewayActivity {
         }
     }
 
-    /// 当前活跃请求数。
     pub(crate) fn active_count(&self) -> u64 {
         self.active.load(Ordering::Acquire)
     }
 
-    /// 距离最近一次活跃的连续空闲时长（有活跃请求时恒为 `Duration::ZERO`）。
     pub(crate) fn idle_duration(&self) -> Duration {
         if self.active_count() > 0 {
             return Duration::ZERO;
@@ -107,7 +89,6 @@ impl GatewayActivity {
         Duration::from_millis(now.saturating_sub(last))
     }
 
-    /// 距离最近一次活跃的连续空闲秒数（有活跃请求时为 `0`）。
     pub(crate) fn idle_secs(&self) -> u64 {
         self.idle_duration().as_secs()
     }
@@ -121,7 +102,6 @@ impl GatewayActivity {
     }
 }
 
-/// 活跃请求 RAII 守卫：无论正常结束、报错还是客户端提前断流取消，均精确释放计数并刷新最近活跃时间。
 pub(crate) struct ActivityGuard {
     tracker: Arc<GatewayActivity>,
 }
@@ -151,7 +131,6 @@ impl Stream for TrackedStream {
     }
 }
 
-/// 推理面活跃度中间件：完整覆盖流式响应体生命周期，跳过 `/healthz` 与 `/` 探针。
 pub(crate) async fn track_inference_activity(
     State(shared): State<Arc<Shared>>,
     req: Request,
@@ -171,7 +150,6 @@ pub(crate) async fn track_inference_activity(
     })
 }
 
-/// 管理面写操作活跃度中间件：只读轮询（`GET`/`HEAD`/`OPTIONS`）与 `/shutdown` 不重置空闲计时。
 pub(crate) async fn track_admin_activity(
     State(shared): State<Arc<Shared>>,
     req: Request,
@@ -247,8 +225,6 @@ mod tests {
         })
         .expect("http client");
 
-        // Wait briefly so origin elapsed > 0, then verify read-only GET /status & /healthz
-        // never reset idle_secs once elapsed advances.
         tokio::time::sleep(Duration::from_millis(1200)).await;
         shared.activity.rewind_for_test(Duration::from_secs(120));
         let st1_bytes = client
@@ -289,7 +265,6 @@ mod tests {
             st2.idle_secs
         );
 
-        // Mutating admin POST resets idle_secs.
         let _ = client
             .post(format!("{admin_base}{}", paths::STORAGE_CLEAR_CACHE))
             .header(ADMIN_HEADER, "zpa_test_activity_admin")
@@ -309,7 +284,6 @@ mod tests {
         assert_eq!(st3.active_requests, 0);
         assert_eq!(st3.idle_secs, 0, "mutating POST must reset idle_secs to 0");
 
-        // Test TrackedStream middleware holds active_requests == 1 across an open streaming body.
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
         let stream_rx = std::sync::Mutex::new(Some(chunk_rx));
         let app = Router::new()
@@ -362,7 +336,6 @@ mod tests {
         assert_eq!(shared.idle_secs(), 0);
         assert!(!shared.is_idle_for(Duration::ZERO));
 
-        // Finish stream -> active_requests drops back to 0.
         drop(chunk_tx);
         while let Some(_next) = resp.chunk().await.expect("drain") {}
         tokio::time::sleep(Duration::from_millis(50)).await;

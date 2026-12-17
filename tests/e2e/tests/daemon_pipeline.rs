@@ -1,9 +1,3 @@
-//! Layer B（`daemon`）与 Layer A 混合补充：中间件洋葱拦截链与异步只读观察者执行管线全链路验收
-//! （`docs/architecture/10-middleware-and-observer.md` 的「请求处理链」一节、用例 `E2E-ECO-001`）。
-//!
-//! 全部使用仓内 Hermetic Wasm 夹具（`tests/e2e/fixtures/guest`）+ 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游：
-//! 零外网、零外部仓库依赖。
-
 #![forbid(unsafe_code)]
 
 use std::path::Path;
@@ -20,7 +14,6 @@ use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_ADMIN_KEY, http_client};
 use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_e2e::{GuestVariant, guest_wasm};
 
-/// 向 `home/data/plugins/<id>` 写入一个基于仓内 `GuestVariant::Gateway` 的 Hermetic Wasm 插件。
 fn install_guest_plugin(
     home: &Path,
     id: &str,
@@ -127,7 +120,6 @@ async fn post_chat(
     .expect("send")
 }
 
-/// E2E-MW-001：顺序确定性（M1→M2→M3 / M3→M2→M1）、`middleware_meta` 透传、动态重排与 `M2` 短路洋葱对称。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_mw_001_order_symmetry_meta_and_short_circuit() {
     let home = tempfile::tempdir().expect("home");
@@ -188,7 +180,6 @@ async fn e2e_mw_001_order_symmetry_meta_and_short_circuit() {
             .expect("mw settings");
     }
 
-    // 显式按 [mw-m1, mw-m2, mw-m3] 编排
     let bind = |id: &str| MiddlewareBinding {
         plugin_id: id.into(),
         ..MiddlewareBinding::default()
@@ -223,7 +214,6 @@ async fn e2e_mw_001_order_symmetry_meta_and_short_circuit() {
         "请求阶段必须严格按 M1→M2→M3 正序到达上游"
     );
 
-    // 调整顺序为 [mw-m3, mw-m1, mw-m2]，新请求即时生效
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![bind("mw-m3"), bind("mw-m1"), bind("mw-m2")],
@@ -245,7 +235,6 @@ async fn e2e_mw_001_order_symmetry_meta_and_short_circuit() {
     let body2: Value = serde_json::from_slice(&resp2.bytes().await.expect("bytes")).expect("json");
     assert_eq!(body2["seen_req_order"], "M3,M1,M2");
 
-    // 切回 [mw-m1, mw-m2, mw-m3] 并触发 M2 短路：跳过 M3 与上游，仅回溯 M1.on-response
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![bind("mw-m1"), bind("mw-m2"), bind("mw-m3")],
@@ -291,7 +280,6 @@ async fn e2e_mw_001_order_symmetry_meta_and_short_circuit() {
         "M2 应看到 M1 写入的 middleware_meta"
     );
 
-    // 验证 /mcp 入口与 surfaces 过滤：将 mw-m2 设为仅订阅 Inference，则 /mcp 请求自动跳过 M2，仅执行 M1 与 M3
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![
@@ -340,7 +328,6 @@ async fn e2e_mw_001_order_symmetry_meta_and_short_circuit() {
     assert!(daemon.stop());
 }
 
-/// E2E-MW-002：透传中间件转发 1,000 SSE chunk 零内存增长 + 流式 pipe 提前返回脱敏与中途取消零句柄泄漏。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
     let home = tempfile::tempdir().expect("home");
@@ -374,7 +361,6 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
     );
 
     let upstream = Upstream::start().await;
-    // 1) 1,000 个 SSE chunk 的直通流
     let thousand_events: Vec<String> = (0..1000).map(|i| format!("chunk-{i:04}")).collect();
     let thousand_refs: Vec<&str> = thousand_events.iter().map(String::as_str).collect();
     upstream.once(
@@ -382,7 +368,6 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
         "/v1/chat/completions",
         Reply::sse(&thousand_refs, Duration::ZERO),
     );
-    // 2) 40 个带 15ms 间隔的 SSE chunk，含敏感词 SECRET_TOKEN（全流约 600ms，用来断言提前返回响应头 + 实时脱敏）
     let slow_events: Vec<String> = (0..40)
         .map(|i| format!("msg-{i} SECRET_TOKEN tail"))
         .collect();
@@ -392,7 +377,6 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
         "/v1/chat/completions",
         Reply::sse(&slow_refs, Duration::from_millis(15)),
     );
-    // 3) 200 个慢 chunk 用于测试客户端中途取消连接后句柄零泄漏
     let cancel_events: Vec<String> = (0..200)
         .map(|i| format!("cancel-{i} SECRET_TOKEN"))
         .collect();
@@ -422,7 +406,6 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
         .await
         .expect("redact settings");
 
-    // 阶段 1：仅启用透传中间件，完整接收 1,000 个 SSE chunk
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![MiddlewareBinding {
@@ -449,7 +432,6 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
         "1,000 chunk 直通流结束后 BodyHandle 必须归零"
     );
 
-    // 阶段 2：切换为流式 pipe 改写脱敏中间件，验证提前返回响应头且实时脱敏
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![MiddlewareBinding {
@@ -484,7 +466,6 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
     );
     assert_eq!(redacted_text.matches("[REDACTED]").count(), 40);
 
-    // 阶段 3：中途取消慢流连接，验证 BodyHandle 及时清理归零
     let mut resp3 = post_chat(&daemon.inference_url(), &api_key, "gpt-test", &[]).await;
     assert_eq!(resp3.status().as_u16(), 200);
     let first = resp3.chunk().await.expect("ok").expect("first chunk");
@@ -492,9 +473,8 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
         String::from_utf8_lossy(&first).contains("[REDACTED]"),
         "首批到达块即已完成脱敏"
     );
-    drop(resp3); // 模拟客户端中途断开
+    drop(resp3);
 
-    // 等待服务端感知下游关闭并退出后台泵送任务
     let mut handles_zero = false;
     for _ in 0..40 {
         if admin.pipeline().await.expect("pipeline").live_body_handles == 0 {
@@ -508,7 +488,6 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
     assert!(daemon.stop());
 }
 
-/// E2E-MW-002 补充（进程内精确线性内存断言）：透传中间件转发 1,000 个 SSE chunk 期间 Wasm 线性内存零增长。
 #[tokio::test]
 async fn e2e_mw_002_passthrough_wasm_linear_memory_zero_growth() {
     use zenpie_host::bus::CallContext;
@@ -553,7 +532,6 @@ async fn e2e_mw_002_passthrough_wasm_linear_memory_zero_growth() {
     let plugin = rt.plugin(module, &manifest, services);
     plugin.warm_up().expect("warm up");
 
-    // 预热一次调用使实例进入稳定空闲池基线
     let warmup = plugin
         .call_with_bodies(
             &CallContext::host(),
@@ -574,7 +552,6 @@ async fn e2e_mw_002_passthrough_wasm_linear_memory_zero_growth() {
     let mem_before = plugin.idle_memory_bytes();
     assert!(mem_before > 0);
 
-    // 喂入 1,000 个 4 KiB SSE chunk（约 4 MiB）经透传句柄直接过链
     let (tx, body) = Body::channel(64);
     let feeder = tokio::spawn(async move {
         let chunk = bytes::Bytes::from(format!("data: {}\n\n", "A".repeat(4080)));
@@ -615,7 +592,6 @@ async fn e2e_mw_002_passthrough_wasm_linear_memory_zero_growth() {
     );
 }
 
-/// E2E-MW-003：`fail_open` vs `fail_closed`（Trap + 超时）、伪造联邦防环头与越界模型改写强拦截。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
     let home = tempfile::tempdir().expect("home");
@@ -673,7 +649,6 @@ async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
     let admin = daemon.admin_client();
     let _default_key = setup_basic_route(&admin, &upstream.base_url()).await;
 
-    // 签发一把仅允许 `allowed-model` 的受限 API Key
     let scoped_key = admin
         .add_api_key(&NewKeyRequest {
             label: "scoped".into(),
@@ -701,7 +676,6 @@ async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
             .expect("mw cfg");
     }
 
-    // 1) fail_open：Trap 与超时均旁路放行，上游正常收到请求且错误计数递增
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![
@@ -731,7 +705,6 @@ async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
         "mw-sleep 应记录超时错误数"
     );
 
-    // 2) fail_closed：Trap 立即返回 503 middleware_failed，绝不泄露未脱敏载荷到上游
     let seen_before = upstream.recorded().len();
     admin
         .put_pipeline(&PipelineConfig {
@@ -756,7 +729,6 @@ async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
         "fail_closed 中止后绝不可放行载荷到上游"
     );
 
-    // 3) 伪造联邦防环头 X-Zenpie-Via：宿主强制 403 scope_violation 拦截
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![MiddlewareBinding {
@@ -774,7 +746,6 @@ async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
     assert_eq!(b3["error"]["code"], "scope_violation");
     assert_eq!(upstream.recorded().len(), seen_before);
 
-    // 4) 中间件把模型改写为越界模型 forbidden-model：宿主出链强制 403 scope_violation 拦截
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![MiddlewareBinding {
@@ -795,7 +766,6 @@ async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
     assert!(daemon.stop());
 }
 
-/// E2E-OBS-001：慢观察者（500ms）不拖累主推理延迟、满队列 `drop_newest` 丢弃计数精确递增、强制凭据脱敏零泄露。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_obs_001_async_non_blocking_drop_and_redaction() {
     let home = tempfile::tempdir().expect("home");
@@ -870,7 +840,6 @@ async fn e2e_obs_001_async_non_blocking_drop_and_redaction() {
         .await
         .expect("put observer pipeline");
 
-    // 并发发出 10 个推理请求（共 20 条 started/completed 事件）；若阻塞在 500ms 慢观察者上将耗时 >= 10 秒
     let t0 = Instant::now();
     let mut futs = Vec::new();
     for _ in 0..10 {
@@ -901,7 +870,6 @@ async fn e2e_obs_001_async_non_blocking_drop_and_redaction() {
         "obs-slow 队列容量 2，涌入 20 条事件应触发 drop_newest 并递增 dropped_events"
     );
 
-    // 手动触发 obs-ledger flush，核验事件完整且零凭据泄露
     let flush_res = admin.flush_observer("obs-ledger").await.expect("flush");
     assert!(flush_res.flushed);
     assert!(flush_res.delivered_events >= 20);
@@ -928,7 +896,6 @@ async fn e2e_obs_001_async_non_blocking_drop_and_redaction() {
     assert!(daemon.stop());
 }
 
-/// E2E-OBS-002：故障观察者连续 Trap 触发熔断隔离不影响正常观察者与推理，热重载与 `zenpie stop` 自动排空并 `flush()` 零丢失。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
     let home = tempfile::tempdir().expect("home");
@@ -983,7 +950,6 @@ async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
         .await
         .expect("ledger settings");
 
-    // 将 flush_interval_secs 设为 300s，确保不会因为定时器自动触发 flush，只能由热重载和优雅停机触发
     admin
         .put_pipeline(&PipelineConfig {
             middlewares: vec![],
@@ -1005,7 +971,6 @@ async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
         .await
         .expect("put pipeline");
 
-    // 连续发 6 次请求，先触发 obs-broken 5 次 Trap 打开熔断器
     for _ in 0..6 {
         let r = post_chat(&daemon.inference_url(), &api_key, "gpt-test", &[]).await;
         assert_eq!(r.status().as_u16(), 200);
@@ -1031,7 +996,6 @@ async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
         "连续 5 次 Trap 后 obs-broken 必须进入熔断态 Open"
     );
 
-    // 熔断后再发 2 次请求：obs-broken 应跳过投递并递增 circuit_open_drops，而推理与 obs-ledger 完全正常
     for _ in 0..2 {
         let r = post_chat(&daemon.inference_url(), &api_key, "gpt-test", &[]).await;
         assert_eq!(r.status().as_u16(), 200);
@@ -1048,7 +1012,6 @@ async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
         broken.circuit_open_drops
     );
 
-    // 1) 热重载 obs-ledger：Stage 6 重载前必须自动排空队列并触发 observer.flush()
     let _: Value = admin
         .post("/api/v1/plugins/obs-ledger/reload", &json!({}))
         .await
@@ -1066,7 +1029,6 @@ async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
         "前 8 次请求事件应在热重载排空时完整落盘，实际 {flush_after_reload}"
     );
 
-    // 2) 再发 3 次请求后立即优雅停机（zenpie stop）：停机时排空队列并触发最后一次 flush()，总计 11 条零丢失
     for _ in 0..3 {
         let r = post_chat(&daemon.inference_url(), &api_key, "gpt-test", &[]).await;
         assert_eq!(r.status().as_u16(), 200);

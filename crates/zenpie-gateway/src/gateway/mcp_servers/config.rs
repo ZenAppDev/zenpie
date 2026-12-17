@@ -1,5 +1,3 @@
-//! 宿主侧 MCP 服务 KeyPool 密钥加密/轮换、`granted_hosts` 授权与并发新鲜度提交层。
-
 mod env;
 #[cfg(test)]
 mod tests;
@@ -83,7 +81,6 @@ fn extract_server_header_refs(record: &Value) -> Vec<HeaderRef> {
     out
 }
 
-/// 校验请求头明文密钥（HTTP header 合法性与长度），返回宿主密钥槽与零明文插件元数据。
 pub(crate) fn extract_header_secrets_and_meta(
     inputs: &[McpAuthHeaderInput],
 ) -> Result<(Vec<SecretSlot>, Vec<Value>), GatewayError> {
@@ -134,8 +131,6 @@ pub(crate) fn extract_header_secrets_and_meta(
     Ok((slots, meta))
 }
 
-/// Validates static OAuth App input and extracts any plaintext `client_secret` into a host-only
-/// `SecretSlot` while returning zero-secret JSON metadata for `mcp-server-prepare-upsert`.
 pub(super) fn extract_oauth_secret_and_meta(
     input: Option<&McpOAuthAppInput>,
 ) -> Result<(Option<SecretSlot>, Value), GatewayError> {
@@ -436,7 +431,6 @@ pub(crate) struct CommittedUpsert {
     pub(crate) rotated: Vec<(String, String, u64)>,
 }
 
-/// 在配置写锁内校验快照新鲜度、落盘 `settings`、写入/轮换 KeyPool 密钥并清理孤立池。
 pub(crate) fn commit_prepared_upsert(
     cfg: &mut GatewayConfig,
     input: &PreparedUpsertCommit<'_>,

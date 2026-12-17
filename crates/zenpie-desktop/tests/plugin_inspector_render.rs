@@ -1,6 +1,3 @@
-//! 无头 CPUI 视觉集成测试：双轴「已安装 / 插件市场」与 7 分类切换、
-//! 已弃用插件默认折叠、520px 滑出式插件详情抽屉重绘复用、滚动保持、40 行表格截断与长中文自动换行。
-
 use std::collections::BTreeMap;
 
 use cpui::{Context, Offscreen, Theme};
@@ -45,7 +42,6 @@ impl TestHarness {
     }
 
     fn scroll(&mut self, x: f32, y: f32, dy: f32) {
-        // CPUI `Input::scroll` is positive downwards (scrolling content up).
         self.ctx.input.pointer = Some((x, y));
         self.ctx.input.scroll = dy;
         self.ctx.frame(&mut self.target, &mut self.shell);
@@ -296,7 +292,6 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
         "status tag ({glm_status:?}) must sit at the trailing end of row ({glm_row:?}) next to switch ({glm_switch:?})"
     );
 
-    // Cycle all 7 categories on Installed
     for &cat in PluginCategory::ALL {
         h.shell.set_plugin_category(cat);
         h.draw();
@@ -326,7 +321,6 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
         }
     }
 
-    // Switch primary section: Installed -> Marketplace
     h.shell
         .open_plugins(PluginSection::Marketplace, PluginCategory::All);
     h.draw();
@@ -363,7 +357,6 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
             .is_some()
     );
 
-    // Unfold deprecated section and verify card renders
     h.click_bounds("marketplace-toggle-deprecated");
     assert!(
         h.shell
@@ -372,7 +365,6 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
         "clicking deprecated disclosure must unfold deprecated plugin cards"
     );
 
-    // Cycle all 7 categories on Marketplace and return to Installed
     for &cat in PluginCategory::ALL {
         h.shell.set_plugin_category(cat);
         h.draw();
@@ -444,7 +436,6 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
     ));
     assert!(h.shell.plugin_inspector_snapshot().expect("snapshot").busy);
 
-    // Parent ShellView re-renders must reuse the same inspector instance without duplicate LoadDetail
     h.draw();
     assert_eq!(
         h.shell.plugin_inspector_instance_id(),
@@ -486,7 +477,6 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
         "overflowing 520px inspector must scroll upward: before={y0}, after={y_scrolled}"
     );
 
-    // Scroll offset must persist across parent ShellView re-renders
     h.draw();
     let y_after_rerender = h
         .shell
@@ -498,7 +488,6 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
         "scroll offset must persist across parent ShellView re-renders"
     );
 
-    // Close button clears ShellView state and unmounts panel
     h.click_bounds("inspector-close");
     assert!(h.shell.inspected_plugin_id().is_none());
     assert!(h.shell.plugin_inspector_instance_id().is_none());
@@ -507,7 +496,6 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
         "drawer must unmount completely when closed"
     );
 
-    // Clicking outside the drawer panel inside the workspace page also dismisses it
     h.shell.open_plugin_inspector("router-core".into());
     h.draw();
     let reopened_panel = h
@@ -525,7 +513,6 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
     assert!(h.shell.plugin_inspector_instance_id().is_none());
     assert!(h.shell.plugin_debug_bounds("inspector-panel").is_none());
 
-    // Navigating to another page also clears the retained inspector state
     h.shell.open_plugin_inspector("router-core".into());
     h.draw();
     assert!(h.shell.plugin_inspector_instance_id().is_some());
@@ -638,7 +625,6 @@ fn visual_inspector_table_caps_at_40_rows_and_key_value_wraps_within_520px() {
         "45-row table must show remaining-row count hint"
     );
 
-    // Exact 40 rows omits the overflow hint
     h.shell
         .set_plugin_test_ui("router-core", Some(route_table_describe(40)), None, None);
     h.draw();
@@ -648,7 +634,6 @@ fn visual_inspector_table_caps_at_40_rows_and_key_value_wraps_within_520px() {
             .is_none()
     );
 
-    // Long Chinese KeyValue value wraps strictly inside the 520px panel right edge
     let kv_describe = PluginUiDescribe {
         nodes: vec![DeclNode::Section {
             title: "订阅额度说明".into(),

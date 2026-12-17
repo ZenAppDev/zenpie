@@ -1,14 +1,3 @@
-//! Zero-C cross-platform Shell wrapper primitives:
-//!
-//! - Shell profile discovery confined within `$HOME` / `%USERPROFILE%`;
-//! - Managed block editing (`# >>> zenpie <agent_id> >>>` / `# <<< zenpie <agent_id> <<<`) with
-//!   SHA-256 drift detection and byte-preserving removal;
-//! - Host-owned fixed shell function templates for POSIX (`zsh`/`bash`), `fish`, and PowerShell
-//!   (plugins NEVER supply shell code);
-//! - Self-excluding real binary resolution (`find_real_binary`) preventing wrapper recursion;
-//! - Cross-platform process execution (`exec_or_run`: Unix `exec` in-place replacement, Windows
-//!   child spawn with exit code forwarding).
-
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -24,21 +13,15 @@ const MARKER_END_PREFIX: &str = "# <<< zenpie ";
 const MARKER_END_SUFFIX: &str = " <<<";
 const SHA256_HEADER_PREFIX: &str = "# zenpie-sha256: ";
 
-/// Supported interactive shell families for host-managed wrapper installation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ShellKind {
-    /// Zsh (`$ZDOTDIR/.zshrc` or `~/.zshrc`).
     Zsh,
-    /// Bash (`~/.bashrc` / `~/.bash_profile`).
     Bash,
-    /// Fish (`$XDG_CONFIG_HOME/fish/config.fish` or `~/.config/fish/config.fish`).
     Fish,
-    /// Windows PowerShell 5.1 and PowerShell 7+ (`pwsh`) `$PROFILE`.
     PowerShell,
 }
 
 impl ShellKind {
-    /// Stable lowercase identifier.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Zsh => "zsh",
@@ -49,52 +32,36 @@ impl ShellKind {
     }
 }
 
-/// A discovered user shell profile file inside `$HOME` / `%USERPROFILE%`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellProfile {
-    /// Shell family for template selection.
     pub shell: ShellKind,
-    /// Absolute profile path confined within the user's home directory.
     pub path: PathBuf,
-    /// Whether the profile file already exists on disk.
     pub exists: bool,
 }
 
-/// Errors produced when rendering or editing managed shell wrapper blocks.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ShellBlockError {
-    /// Agent identifier is empty or contains unsafe characters.
     #[error("无效的 Agent 标识 `{0}`")]
     InvalidAgentId(String),
-    /// Binary name is empty, contains path separators, or has unsafe shell characters.
     #[error("无效的可执行文件名 `{0}`")]
     InvalidBinary(String),
-    /// ZenPie executable path is empty or contains NUL / control characters.
     #[error("无效的 ZenPie 可执行文件路径")]
     InvalidExecutablePath,
-    /// Managed block markers are malformed, unclosed, nested, or duplicated.
     #[error("Shell 配置文件中的受管标记损坏、重复或未闭合")]
     InvalidMarkers,
-    /// The managed block body was modified externally (SHA-256 mismatch).
     #[error("Shell 配置文件中的受管区块已被手动修改（SHA-256 漂移）")]
     Drift,
 }
 
-/// Inspection status of a specific agent's managed block inside a shell profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManagedBlockStatus {
-    /// No managed block for this agent exists in the file.
     Absent,
-    /// A valid, unmodified managed block exists with the recorded body digest.
     Present { sha256: String },
-    /// A block for this agent exists, but its body or digest line was manually modified.
     Drifted,
-    /// Markers in the document are malformed, nested, unclosed, or duplicated.
     Malformed,
 }
 
-/// Validate a logical `agent_id` suitable for shell markers and CLI arguments.
 pub fn is_valid_agent_id(agent_id: &str) -> bool {
     let bytes = agent_id.as_bytes();
     !bytes.is_empty()
@@ -105,7 +72,6 @@ pub fn is_valid_agent_id(agent_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// Validate a bare executable name suitable for a shell function name.
 pub fn is_valid_binary_name(binary: &str) -> bool {
     let bytes = binary.as_bytes();
     !bytes.is_empty()
@@ -142,8 +108,6 @@ fn path_within_home(home: &Path, candidate: &Path) -> bool {
     if !clean_cand.starts_with(&clean_home) {
         return false;
     }
-    // If both exist (or nearest existing ancestor exists), also confirm via canonicalize so
-    // symlinks cannot escape `$HOME`.
     if let Ok(canon_home) = fs::canonicalize(&clean_home) {
         let mut ancestor = clean_cand.as_path();
         while !ancestor.exists() {
@@ -170,7 +134,6 @@ fn shell_basename(shell_env: Option<&str>) -> Option<&str> {
     raw.rsplit(['/', '\\']).next().filter(|s| !s.is_empty())
 }
 
-/// Discover user shell profile paths confined within `home` using the current process environment.
 pub fn discover_shell_profiles(home: &Path) -> Vec<ShellProfile> {
     let zdotdir = std::env::var_os("ZDOTDIR")
         .filter(|v| !v.is_empty())
@@ -188,7 +151,6 @@ pub fn discover_shell_profiles(home: &Path) -> Vec<ShellProfile> {
     )
 }
 
-/// Deterministic shell profile discovery with explicit environment inputs (for cross-platform tests).
 pub fn discover_shell_profiles_with(
     home: &Path,
     zdotdir: Option<&Path>,
@@ -252,7 +214,6 @@ pub fn discover_shell_profiles_with(
                 );
             }
         } else {
-            // Neither exists yet: target both PowerShell 7+ and Windows PowerShell 5.1 profiles.
             push_profile(
                 &mut out,
                 &mut seen,
@@ -273,7 +234,6 @@ pub fn discover_shell_profiles_with(
 
     let active_shell = shell_basename(shell_env).map(str::to_ascii_lowercase);
 
-    // 1. Zsh (`$ZDOTDIR/.zshrc` if confined inside `$HOME`, otherwise `~/.zshrc`).
     let zsh_dir = zdotdir
         .filter(|d| path_within_home(&home, d))
         .map(Path::to_path_buf)
@@ -283,7 +243,6 @@ pub fn discover_shell_profiles_with(
         push_profile(&mut out, &mut seen, &home, ShellKind::Zsh, zshrc);
     }
 
-    // 2. Bash (`~/.bashrc` and `~/.bash_profile`).
     let bashrc = home.join(".bashrc");
     let bash_profile = home.join(".bash_profile");
     let bashrc_exists = bashrc.is_file();
@@ -308,7 +267,6 @@ pub fn discover_shell_profiles_with(
         }
     }
 
-    // 3. Fish (`$XDG_CONFIG_HOME/fish/config.fish` if inside `$HOME`, otherwise `~/.config/fish/config.fish`).
     let config_root = xdg_config_home
         .filter(|d| path_within_home(&home, d))
         .map(Path::to_path_buf)
@@ -319,7 +277,6 @@ pub fn discover_shell_profiles_with(
         push_profile(&mut out, &mut seen, &home, ShellKind::Fish, fish_config);
     }
 
-    // Fallback when `$HOME` has no shell profile files and `$SHELL` is unset/unrecognized.
     if out.is_empty() {
         if cfg!(target_os = "macos") {
             push_profile(
@@ -420,7 +377,6 @@ fn locate_block(doc: &str, agent_id: &str) -> Result<Option<LocatedBlock>, Shell
     Ok(found)
 }
 
-/// Inspect the managed block status for `agent_id` in `doc` without modifying text.
 pub fn inspect_managed_block(doc: &str, agent_id: &str) -> ManagedBlockStatus {
     if !is_valid_agent_id(agent_id) {
         return ManagedBlockStatus::Malformed;
@@ -435,10 +391,6 @@ pub fn inspect_managed_block(doc: &str, agent_id: &str) -> ManagedBlockStatus {
     }
 }
 
-/// Preview inserting, updating, or removing (`body = None`) a managed block for `agent_id`.
-///
-/// Preserves UTF-8 BOM, CRLF vs LF line endings, and all surrounding user bytes. Fails closed
-/// with [`ShellBlockError::Drift`] if an existing block was edited by the user.
 pub fn edit_managed_block(
     doc: &str,
     agent_id: &str,
@@ -453,7 +405,6 @@ pub fn edit_managed_block(
     let Some(body) = body else {
         if let Some(block) = existing {
             result.replace_range(block.range, "");
-            // If only whitespace/newlines remain (no user content), clean trailing empty lines.
             let has_bom = result.starts_with('\u{feff}');
             let without_bom = result.trim_start_matches('\u{feff}');
             if without_bom.bytes().all(|b| b == b'\n' || b == b'\r') {
@@ -552,10 +503,6 @@ fn powershell_single_quote(raw: &str) -> String {
     out
 }
 
-/// Render the host-owned fixed shell wrapper function body for `shell`.
-///
-/// Plugins never supply shell code: only validated `agent_id`, `binary`, and `zenpie_exe` are
-/// interpolated using shell-specific single-quote escaping.
 pub fn render_wrapper_body(
     shell: ShellKind,
     agent_id: &str,
@@ -688,7 +635,6 @@ pub fn render_wrapper_body(
     Ok(body)
 }
 
-/// Pure-text preview of installing or updating the managed wrapper block in a shell profile.
 pub fn preview_install_wrapper(
     doc: &str,
     shell: ShellKind,
@@ -700,17 +646,13 @@ pub fn preview_install_wrapper(
     edit_managed_block(doc, agent_id, Some(&body))
 }
 
-/// Pure-text preview of removing the managed wrapper block from a shell profile.
 pub fn preview_remove_wrapper(doc: &str, agent_id: &str) -> Result<String, ShellBlockError> {
     edit_managed_block(doc, agent_id, None)
 }
 
-/// Atomically persist a previewed shell profile edit to disk.
 pub fn apply_profile_edit(path: &Path, new_content: &str) -> io::Result<()> {
     crate::atomic_write(path, new_content.as_bytes())
 }
-
-// ------------------------------------------------------------------ Binary lookup & exec
 
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
@@ -793,12 +735,6 @@ fn candidate_files_in_dir(dir: &Path, bin: &str) -> Vec<PathBuf> {
     }
 }
 
-/// Find the real executable for `bin`, skipping `zenpie` itself to prevent recursion.
-///
-/// Search order:
-/// 1. Current `PATH` directories (in user order);
-/// 2. Explicit `probe_paths` (expanding `~/` and `$HOME/`);
-/// 3. Standard Unix user & system fallback directories (`zenpie_x::process`).
 pub fn find_real_binary(bin: &str, probe_paths: &[String]) -> Option<PathBuf> {
     let path_env = std::env::var_os("PATH");
     let home = crate::dirs::home_dir();
@@ -812,7 +748,6 @@ pub fn find_real_binary(bin: &str, probe_paths: &[String]) -> Option<PathBuf> {
     )
 }
 
-/// Deterministic real-binary lookup with injectable `PATH`, `HOME`, and current executable path.
 pub fn find_real_binary_with(
     bin: &str,
     probe_paths: &[String],
@@ -836,7 +771,6 @@ pub fn find_real_binary_with(
         true
     };
 
-    // 1. Search current PATH entries in order.
     if let Some(raw_path) = path_env {
         for dir in std::env::split_paths(raw_path) {
             if dir.as_os_str().is_empty() {
@@ -850,7 +784,6 @@ pub fn find_real_binary_with(
         }
     }
 
-    // 2. Search explicit probe_paths (either file paths or directories containing `bin`).
     for raw in probe_paths {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -868,7 +801,6 @@ pub fn find_real_binary_with(
         }
     }
 
-    // 3. Fallback to standard Unix user/system executable directories.
     #[cfg(unix)]
     {
         let mut fallback_dirs = Vec::new();
@@ -888,11 +820,6 @@ pub fn find_real_binary_with(
     None
 }
 
-/// Execute `bin_path` with `args` and `env_overrides`.
-///
-/// - On Unix: uses `CommandExt::exec` for zero-overhead in-place process replacement (never
-///   returns `Ok` on success).
-/// - On Windows: spawns child process inheriting console stdio and forwards its exit code.
 pub fn exec_or_run<S, K, V>(
     bin_path: &Path,
     args: &[S],

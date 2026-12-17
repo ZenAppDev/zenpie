@@ -1,10 +1,3 @@
-//! Host-side MCP OAuth 2.1 orchestration: CSPRNG PKCE + S256, bounded RAM-only flow table,
-//! per-server single-flight refresh serialization, `MasterKey` `enc:v1:` KeyPool commit/rotation,
-//! and `HttpPolicy` host-grant validation.
-//!
-//! All OAuth 2.1 protocol mechanics (discovery, RFC 9728/8414, RFC 7591 DCR, token exchange,
-//! refresh backoff) live inside the active `Slot::Mcp` plugin via `ui-decl#invoke-action`.
-
 mod refresh;
 #[cfg(test)]
 mod test_fixtures;
@@ -49,7 +42,6 @@ const MAX_PENDING_FLOWS: usize = 32;
 const PENDING_FLOW_TTL: Duration = Duration::from_secs(600);
 pub(super) const OAUTH_ACTION_BUDGET: Duration = Duration::from_secs(30);
 
-/// RAM-only pending MCP OAuth 2.1 PKCE session (never persisted to disk).
 pub(crate) struct PendingMcpOAuthFlow {
     plugin_id: String,
     server_id: String,
@@ -75,7 +67,6 @@ impl fmt::Debug for PendingMcpOAuthFlow {
     }
 }
 
-/// Bounded in-memory table of in-flight MCP OAuth PKCE flows (max 32 entries, 10m TTL).
 #[derive(Debug, Default)]
 pub(crate) struct PendingMcpOAuthFlows {
     entries: VecDeque<PendingMcpOAuthFlow>,
@@ -96,7 +87,6 @@ impl PendingMcpOAuthFlows {
         self.entries.push_back(flow);
     }
 
-    /// Atomically removes and returns the matching flow (one-time claim prevents callback races).
     pub(super) fn claim(
         &mut self,
         plugin_id: &str,
@@ -111,15 +101,12 @@ impl PendingMcpOAuthFlows {
         self.entries.remove(idx)
     }
 
-    /// Reinserts an unexpired flow only when token exchange stopped at `needs_host_grant`
-    /// before hitting the upstream token server.
     fn reinsert_unexpired(&mut self, flow: PendingMcpOAuthFlow, now: Instant) {
         if now.saturating_duration_since(flow.created_at) <= PENDING_FLOW_TTL {
             self.insert(flow);
         }
     }
 
-    /// Removes all pending login flows bound to `(plugin_id, server_id)`.
     pub(super) fn purge_server(&mut self, plugin_id: &str, server_id: &str) {
         self.entries
             .retain(|entry| !(entry.plugin_id == plugin_id && entry.server_id == server_id));
@@ -131,12 +118,10 @@ impl PendingMcpOAuthFlows {
     }
 }
 
-/// Purges all RAM-only pending OAuth flows for a specific MCP server.
 pub(super) fn purge_pending_oauth_flows(s: &Shared, plugin_id: &str, server_id: &str) {
     lock(&s.mcp_oauth_flows).purge_server(plugin_id, server_id);
 }
 
-/// Canonical URL normalization used to verify a server's URL did not change mid-flow/refresh.
 pub(super) fn normalize_server_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Ok(mut parsed) = Url::parse(trimmed) {
@@ -156,12 +141,10 @@ pub(super) fn routes() -> Router<Arc<Shared>> {
         .route("/api/v1/mcp/servers/{id}/oauth/logout", post(oauth_logout))
 }
 
-/// Unified gateway Unix timestamp in seconds (respects test `OffsetClock`).
 pub(crate) fn now_unix_secs(s: &Shared) -> u64 {
     s.now_ms() / 1000
 }
 
-/// Validates that `redirect_uri` is a plain-HTTP loopback URI with an explicit non-zero port.
 pub(super) fn validate_loopback_redirect_uri(raw: &str) -> Result<String, AdminError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 512 {
@@ -191,7 +174,6 @@ pub(super) fn validate_loopback_redirect_uri(raw: &str) -> Result<String, AdminE
     Ok(url.to_string())
 }
 
-/// Validates browser-launchable authorization endpoint (`http://` or `https://` only).
 pub(super) fn validate_authorization_url(raw: &str) -> Result<Url, AdminError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 4096 {
@@ -225,7 +207,6 @@ pub(super) fn validate_authorization_url(raw: &str) -> Result<Url, AdminError> {
     Ok(url)
 }
 
-/// Validates discovered external OAuth hosts against `HttpPolicy` before presenting to UI.
 pub(super) fn validate_host_grants(
     raw_hosts: &[String],
     dev_network: bool,
@@ -405,9 +386,9 @@ fn upsert_encrypted_oauth_pool_key(
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum OAuthPatchGuard<'a> {
-    /// Login commit: server must still exist and match the normalized URL authorized against.
-    ServerUrl { expected_url: &'a str },
-    /// Refresh/backoff/dead commit: server must keep URL, remain OAuth-enabled, and match pool.
+    ServerUrl {
+        expected_url: &'a str,
+    },
     ActiveSession {
         expected_url: &'a str,
         expected_pool: &'a str,

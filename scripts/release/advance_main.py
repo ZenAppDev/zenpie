@@ -1,17 +1,3 @@
-#!/usr/bin/env python3
-"""Stage 3 `advance-main`（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）：把版本提交无强推地写回 main。
-
-1. 快进优先：origin/main 是 built_sha 的祖先 → `git push <built_sha>:main`；
-2. 安全重放：main 在构建期间前进了 → 在最新 origin/main 上重做三份版本文件的改写：
-   - 只允许 Cargo.toml / Cargo.lock / CHANGELOG.md；版本提交若改了别的文件立即中止；
-   - 永不降级：main 已是更高版本时保留更高版本，只补入本次 CHANGELOG 区段与链接；
-   - 从 main 的 `## [Unreleased]` 剔除本次已晋升的条目，保留构建期间新落入的条目；
-   - 产物残留冲突标记即中止；non-fast-forward 竞态最多重试 3 次；
-3. 分支保护拒绝（ruleset / protected branch）不盲目重试：退化为推送 `release/sync-v<ver>` 并尝试开同步 PR
-   （Tag 与 Release 已指向不可变的 built_sha，不受影响）。
-
-全程绝不 `--force`。`--self-test` 在临时裸仓里回归快进、重放、越界中止与保护降级。
-"""
 
 from __future__ import annotations
 
@@ -25,7 +11,7 @@ import tempfile
 from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from releaselib import (  # noqa: E402
+from releaselib import (
     BUMP_SUBJECT_RE,
     REPO_URL,
     VERSION_FILES,
@@ -51,7 +37,6 @@ def _heading(text: str, version: str) -> Optional[str]:
 
 
 def merge_changelog(main_text: str, released_text: str, version: str, repo: str = REPO_URL) -> str:
-    """把已发布区段补进 main 的 CHANGELOG，并从 main 的 Unreleased 里剔除已晋升条目。"""
     heading = _heading(released_text, version)
     body = changelog_section(released_text, version)
     if heading is None or body is None:
@@ -62,12 +47,10 @@ def merge_changelog(main_text: str, released_text: str, version: str, repo: str 
         kept = [l for l in unreleased.splitlines() if not (l.strip() and l.strip() in released_lines)]
         kept_text = "\n".join(kept).strip("\n")
         block = "## [Unreleased]\n\n" + (kept_text + "\n\n" if kept_text else "") + heading + "\n\n" + body + "\n\n"
-        # 用 Unreleased 区段整体替换
         pattern = re.compile(r"^## \[Unreleased\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]:\s|\Z)", flags=re.M | re.S)
         if not pattern.search(main_text):
             raise ReleaseError("main 的 CHANGELOG.md 缺少 `## [Unreleased]` 区段")
         main_text = pattern.sub(lambda _m: block, main_text, count=1)
-    # 链接：补本次版本链接；Unreleased 对比基线只前进不后退
     for line in released_text.splitlines():
         if line.startswith(f"[{version}]: ") and line not in main_text:
             main_text = main_text.rstrip("\n") + "\n" + line + "\n"
@@ -83,7 +66,6 @@ def merge_changelog(main_text: str, released_text: str, version: str, repo: str 
 
 
 def replay(cwd: str, built_sha: str, base: str) -> str:
-    """在 base 上重做版本提交，返回新提交 sha。"""
     subject = git(["log", "-1", "--format=%s", built_sha], cwd=cwd)
     m = BUMP_SUBJECT_RE.match(subject)
     if not m:
@@ -105,7 +87,7 @@ def replay(cwd: str, built_sha: str, base: str) -> str:
             git(["show", f"{base}:Cargo.lock"], cwd=cwd) + "\n", version, fmt_version(main_version)
         )
     else:
-        new_toml, new_lock = None, None  # 永不降级
+        new_toml, new_lock = None, None
     new_changelog = merge_changelog(
         git(["show", f"{base}:CHANGELOG.md"], cwd=cwd) + "\n",
         git(["show", f"{built_sha}:CHANGELOG.md"], cwd=cwd) + "\n",
@@ -120,7 +102,7 @@ def replay(cwd: str, built_sha: str, base: str) -> str:
             f.write(text)
     git(["add", *VERSION_FILES], cwd=cwd)
     if not git(["diff", "--cached", "--name-only"], cwd=cwd):
-        return base  # main 已包含全部内容
+        return base
     git(
         ["-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
          "commit", "--quiet", "-m", subject],
@@ -176,10 +158,9 @@ def advance(cwd: str, built_sha: str, version: str, remote: str = "origin", bran
     raise ReleaseError(f"连续 3 次 non-fast-forward，放弃：{last}")
 
 
-# ---------------------------------------------------------------- 自测
 
 def self_test() -> None:
-    from release_plan import CHANGELOG_TMPL, make_fixture, plan, _write  # noqa: PLC0415
+    from release_plan import CHANGELOG_TMPL, make_fixture, plan, _write
 
     def case(name: str):
         print(f"  · {name}")

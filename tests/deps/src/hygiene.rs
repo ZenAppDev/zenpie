@@ -1,11 +1,5 @@
-//! Repository hygiene & file-size hard-gate rules (0 `mod.rs`, `<= 1100` LOC, 0 `allow(...)`).
-//!
-//! Pure functions over `(relative_path, file_bytes)` so every rule is unit-tested against
-//! synthetic inputs before running across `git ls-files` in `tests/workspace.rs`.
-
 use crate::Violation;
 
-/// Hard maximum line count for any tracked text file (excluding `Cargo.lock` and binary assets).
 pub const MAX_TRACKED_FILE_LINES: usize = 1100;
 
 const BINARY_EXTENSIONS: &[&str] = &[
@@ -13,7 +7,6 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "zip", "gz", "exe", "dll", "so", "dylib", "pdf",
 ];
 
-/// Returns `true` if `rel_path` is excluded from the text line-count ceiling.
 pub fn is_line_limit_excluded(rel_path: &str) -> bool {
     let normalized = rel_path.replace('\\', "/");
     let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
@@ -29,11 +22,6 @@ pub fn is_line_limit_excluded(rel_path: &str) -> bool {
     false
 }
 
-/// Check a single tracked file against the repository hygiene hard redlines:
-/// 1. `no-mod-rs`: 0 files named `mod.rs` anywhere in the repository.
-/// 2. `file-line-limit`: 0 tracked text files exceeding [`MAX_TRACKED_FILE_LINES`] (`1100`) lines.
-/// 3. `no-allow-attr`: 0 `.rs` files containing `#[allow(...)]`, `#![allow(...)]`, or
-///    `#[cfg_attr(..., allow(...))]` attributes.
 pub fn check_tracked_file(rel_path: &str, bytes: &[u8]) -> Vec<Violation> {
     let normalized = rel_path.replace('\\', "/");
     let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
@@ -78,8 +66,6 @@ pub fn check_tracked_file(rel_path: &str, bytes: &[u8]) -> Vec<Violation> {
     out
 }
 
-/// Blank out Rust comments, string literals, raw strings, and char literals while preserving `\n`
-/// so attribute scanning is immune to comments and test string literals while keeping line numbers.
 pub fn strip_rust_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -89,7 +75,6 @@ pub fn strip_rust_comments_and_strings(src: &str) -> String {
     while i < len {
         let b = bytes[i];
 
-        // Line comment `//...`
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             while i < len && bytes[i] != b'\n' {
                 out.push(b' ');
@@ -98,7 +83,6 @@ pub fn strip_rust_comments_and_strings(src: &str) -> String {
             continue;
         }
 
-        // Nested block comment `/* ... */`
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             let mut depth = 1usize;
             out.extend_from_slice(b"  ");
@@ -120,7 +104,6 @@ pub fn strip_rust_comments_and_strings(src: &str) -> String {
             continue;
         }
 
-        // Raw string `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`
         if let Some((prefix_len, hashes)) = detect_raw_string_start(bytes, i) {
             out.extend(std::iter::repeat_n(b' ', prefix_len));
             i += prefix_len;
@@ -136,7 +119,6 @@ pub fn strip_rust_comments_and_strings(src: &str) -> String {
             continue;
         }
 
-        // Normal string `"..."` (or `b"..."` / `c"..."`)
         if b == b'"' {
             out.push(b' ');
             i += 1;
@@ -157,7 +139,6 @@ pub fn strip_rust_comments_and_strings(src: &str) -> String {
             continue;
         }
 
-        // Char literal `'x'` / `'\''` (do not consume lifetimes like `'static` or `'a`)
         if b == b'\''
             && let Some(end) = detect_char_literal_end(bytes, i)
         {
@@ -220,7 +201,6 @@ fn detect_char_literal_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
         None
     } else if bytes[start + 1] != b'\'' && bytes[start + 1] != b'\n' {
-        // Multi-byte UTF-8 char literal or single ASCII char followed immediately by `'`
         let s = std::str::from_utf8(&bytes[start + 1..]).ok()?;
         let ch = s.chars().next()?;
         let close = start + 1 + ch.len_utf8();
@@ -234,7 +214,6 @@ fn detect_char_literal_end(bytes: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-/// Return 1-based line numbers of every Rust attribute (`#[...]` / `#![...]`) containing `allow(`.
 pub fn find_forbidden_allow_attr_lines(src: &str) -> Vec<usize> {
     let cleaned = strip_rust_comments_and_strings(src);
     let bytes = cleaned.as_bytes();

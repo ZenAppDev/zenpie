@@ -1,5 +1,3 @@
-//! 权限、哈希、策略与独占基数守门（`gate`）验收测试（03-plugin-abi.md 的「加载器的七个阶段」、「槽位与跨插件调用」与「插件包与清单」三节）。
-
 use std::collections::BTreeSet;
 
 use zenpie_host::{
@@ -54,8 +52,6 @@ fn trusted(candidates: &[&Candidate]) -> TrustLedger {
 }
 
 const HOST: Version = Version::new(0, 1, 0);
-
-// ---------- 信任账本 ----------
 
 #[test]
 fn first_install_waits_for_confirmation_then_becomes_ready() {
@@ -176,7 +172,6 @@ fn local_http_and_stdio_expansion_require_reconfirmation_and_legacy_delta_deseri
         })]
     );
 
-    // 兼容旧版未包含 allow_local_http/mcp_stdio 字段的持久化 JSON
     let legacy: CapabilityDelta = serde_json::from_str(
         r#"{"http_allow_hosts":[],"allow_private_network":false,"use_slots":[],"storage":false,"agent_paths":[],"probe_binaries":[]}"#,
     )
@@ -246,8 +241,6 @@ fn ledger_round_trips_through_toml() {
     assert_eq!(TrustLedger::from_toml(&text).expect("parse ledger"), ledger);
 }
 
-// ---------- 启用状态与独占冲突 ----------
-
 #[test]
 fn installed_but_inactive_plugins_are_not_trust_checked() {
     let c = candidate("skills-hub", "skills");
@@ -274,7 +267,6 @@ fn two_active_plugins_in_one_exclusive_slot_are_both_rejected() {
     });
     assert_eq!(report.outcome("router-core"), Some(&expected));
     assert_eq!(report.outcome("router-alt"), Some(&expected));
-    // 冲突只影响该槽位，其它插件照常进入 Stage 3。
     assert_eq!(report.outcome("provider-std"), Some(&GateOutcome::Ready));
     if let Some(GateOutcome::Rejected(rejection)) = report.outcome("router-core") {
         assert_eq!(rejection.code(), "exclusive_slot_conflict");
@@ -283,7 +275,6 @@ fn two_active_plugins_in_one_exclusive_slot_are_both_rejected() {
 
 #[test]
 fn conflict_is_reported_even_when_plugins_are_untrusted() {
-    // 冲突是配置层面的问题，先于信任比对报给用户。
     let report = gate(
         &[candidate("mcp-a", "mcp"), candidate("mcp-b", "mcp")],
         &active(&["mcp-a", "mcp-b"]),
@@ -300,7 +291,6 @@ fn conflict_is_reported_even_when_plugins_are_untrusted() {
 
 #[test]
 fn inactive_candidate_does_not_conflict() {
-    // 磁盘上允许装多个候选包，只要只启用一个。
     let a = candidate("router-core", "router");
     let b = candidate("router-alt", "router");
     let ledger = trusted(&[&a, &b]);
@@ -351,8 +341,6 @@ fn missing_active_plugins_are_reported() {
     );
     assert_eq!(report.missing_active, ["alpha", "ghost"]);
 }
-
-// ---------- 宿主版本 ----------
 
 #[test]
 fn min_host_version_is_enforced() {

@@ -93,7 +93,6 @@ async fn signed_media_endpoint_enforces_hmac_range_svg_csp_and_key_revocation() 
     let client =
         zenpie_core::net::http_client(&zenpie_core::net::NetConfig::default()).expect("client");
 
-    // 1. Rewrite tool result: <= 16B gets inline image + signed URL; > 16B gets signed URL only
     let small = b"PNGDATA123";
     let large = vec![0xABu8; 32];
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
@@ -147,7 +146,6 @@ async fn signed_media_endpoint_enforces_hmac_range_svg_csp_and_key_revocation() 
     let small_url = files[0]["url"].as_str().expect("url0");
     let svg_url = files[2]["url"].as_str().expect("url2");
 
-    // 2. Valid GET + Range + nosniff
     let resp = client
         .get(small_url)
         .header("range", "bytes=3-6")
@@ -160,7 +158,6 @@ async fn signed_media_endpoint_enforces_hmac_range_svg_csp_and_key_revocation() 
     let body = resp.bytes().await.expect("bytes");
     assert_eq!(&body[..], b"DATA");
 
-    // 3. SVG sets strict sandbox CSP
     let svg_resp = client.get(svg_url).send().await.expect("svg resp");
     assert_eq!(svg_resp.status(), reqwest::StatusCode::OK);
     assert_eq!(
@@ -169,12 +166,10 @@ async fn signed_media_endpoint_enforces_hmac_range_svg_csp_and_key_revocation() 
     );
     assert_eq!(svg_resp.headers()["x-content-type-options"], "nosniff");
 
-    // 4. Tampered signature -> 403
     let tampered = format!("{small_url}0");
     let bad_resp = client.get(&tampered).send().await.expect("bad resp");
     assert_eq!(bad_resp.status(), reqwest::StatusCode::FORBIDDEN);
 
-    // 5. Revoking caller API key immediately invalidates signed URL -> 403
     shared
         .mutate_config("api_keys.revoke_test", |cfg| {
             cfg.api_keys.clear();

@@ -1,18 +1,3 @@
-//! Stage 7：单插件初始化崩溃探针隔离与 3 次 / 60 秒全局安全模式（03-plugin-abi.md 的「加载器的七个阶段」一节）。
-//!
-//! 全部状态落在 `<state-dir>` 下的小文件里，原子写入（`zenpie_x::atomic_write`）：
-//!
-//! | 文件 | 含义 |
-//! | --- | --- |
-//! | `loading-probe-<id>.json` | 正在初始化的原生动态库插件（按插件分文件避免并发覆盖）；初始化成功即删除 |
-//! | `quarantine.json` | 被隔离的 `(plugin_id, sha256)`；同一插件换了新包（哈希变化）自动解除 |
-//! | `running.json` | 本次运行的启动时间；正常退出时删除。启动时仍在 → 上次非正常退出 |
-//! | `crash-history.json` | 最近的非正常退出时间戳 |
-//! | `safe-mode.json` | 全局安全模式；只能显式清除（`zenpie safe-mode clear`） |
-//!
-//! 探针只能发现「进程死掉」这一类故障：纯 Rust `wasmi` Wasm 陷阱、`catch_unwind` 捕获的 panic 都不会让进程退出，
-//! 它们在 Stage 4/5 就地转成错误，不写加载探针也不会触发隔离。
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -20,10 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// 触发安全模式的窗口。
 pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
-/// 窗口内的非正常退出次数阈值。
 pub const CRASH_THRESHOLD: usize = 3;
 
 const LEGACY_PROBE: &str = "loading-probe.json";
@@ -53,40 +36,26 @@ fn ms(t: SystemTime) -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// 正在初始化的插件（`loading-probe.json` 的内容）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeRecord {
-    /// 插件 id。
     pub plugin_id: String,
-    /// 版本。
     pub version: String,
-    /// 联合 SHA-256。
     pub sha256: String,
-    /// 写入时间（毫秒时间戳）。
     pub timestamp_ms: u64,
 }
 
-/// 一条隔离记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuarantineEntry {
-    /// 插件 id。
     pub plugin_id: String,
-    /// 被隔离的包摘要。
     pub sha256: String,
-    /// 版本。
     pub version: String,
-    /// 隔离时间（毫秒时间戳）。
     pub since_ms: u64,
 }
 
-/// 安全模式状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SafeModeState {
-    /// 进入时间（毫秒时间戳）。
     pub since_ms: u64,
-    /// 原因。
     pub reason: String,
-    /// 触发时窗口内的非正常退出时间戳。
     pub crashes_ms: Vec<u64>,
 }
 
@@ -101,18 +70,13 @@ struct Running {
     pid: u32,
 }
 
-/// 一次启动的自检结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartupReport {
-    /// 上次是否非正常退出。
     pub abnormal_exit: bool,
-    /// 因上次初始化崩溃而新隔离的插件。
     pub newly_quarantined: Option<QuarantineEntry>,
-    /// 当前是否处于安全模式（本次触发或此前未清除）。
     pub safe_mode: Option<SafeModeState>,
 }
 
-/// 崩溃探针与安全模式守卫。
 #[derive(Debug)]
 pub struct CrashGuard {
     dir: PathBuf,
@@ -133,7 +97,6 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
 }
 
 impl CrashGuard {
-    /// 打开（或创建）状态目录。
     pub fn open(state_dir: impl Into<PathBuf>) -> io::Result<Self> {
         let dir = state_dir.into();
         std::fs::create_dir_all(&dir)?;
@@ -144,16 +107,13 @@ impl CrashGuard {
         })
     }
 
-    /// 状态目录。
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// 进程启动时调用一次：结算上次的崩溃探针与非正常退出，必要时进入安全模式，并写入本次运行标记。
     pub fn startup(&self, now: SystemTime) -> io::Result<StartupReport> {
         let mut report = StartupReport::default();
 
-        // 清理旧版单文件 `loading-probe.json`（不将其计入隔离，避免升级前并发/Wasm 编译残留导致误隔离）。
         zenpie_x::remove_if_exists(&self.dir.join(LEGACY_PROBE))?;
 
         let mut probe_paths: Vec<PathBuf> = Vec::new();
@@ -217,13 +177,10 @@ impl CrashGuard {
         Ok(report)
     }
 
-    /// 正常退出时调用：清除运行标记。
     pub fn clean_shutdown(&self) -> io::Result<()> {
         zenpie_x::remove_if_exists(&self.dir.join(RUNNING))
     }
 
-    /// 开始初始化一个插件：写入并 `fsync` 探针。返回的守卫完成或析构时删除探针；
-    /// 进程若在此期间死掉，探针留在磁盘上，下次启动即隔离该插件。
     pub fn begin_loading(
         &self,
         plugin_id: &str,
@@ -241,7 +198,6 @@ impl CrashGuard {
         Ok(LoadingProbe { path: Some(path) })
     }
 
-    /// `(plugin_id, sha256)` 是否被隔离。
     pub fn is_quarantined(&self, plugin_id: &str, sha256: &str) -> bool {
         self.quarantine
             .lock()
@@ -250,7 +206,6 @@ impl CrashGuard {
             .any(|q| q.plugin_id == plugin_id && q.sha256 == sha256)
     }
 
-    /// 全部隔离记录。
     pub fn quarantined(&self) -> Vec<QuarantineEntry> {
         self.quarantine
             .lock()
@@ -258,7 +213,6 @@ impl CrashGuard {
             .clone()
     }
 
-    /// 解除某个插件的隔离，返回是否存在记录。
     pub fn release(&self, plugin_id: &str) -> io::Result<bool> {
         let mut q = self
             .quarantine
@@ -280,12 +234,10 @@ impl CrashGuard {
         write_json(&self.dir.join(QUARANTINE), &*q)
     }
 
-    /// 当前安全模式状态。
     pub fn safe_mode(&self) -> io::Result<Option<SafeModeState>> {
         read_json(&self.dir.join(SAFE_MODE))
     }
 
-    /// 退出安全模式并清空崩溃历史。返回此前是否处于安全模式。
     pub fn clear_safe_mode(&self) -> io::Result<bool> {
         let was = self.safe_mode()?.is_some();
         zenpie_x::remove_if_exists(&self.dir.join(SAFE_MODE))?;
@@ -294,14 +246,12 @@ impl CrashGuard {
     }
 }
 
-/// 初始化探针守卫。
 #[derive(Debug)]
 pub struct LoadingProbe {
     path: Option<PathBuf>,
 }
 
 impl LoadingProbe {
-    /// 初始化完成（成功或以普通错误结束都算「没有崩溃」）。
     pub fn complete(mut self) -> io::Result<()> {
         match self.path.take() {
             Some(p) => zenpie_x::remove_if_exists(&p),
@@ -334,7 +284,7 @@ mod tests {
         let probe = guard
             .begin_loading("bad", "0.1.0", "sha-bad")
             .expect("probe");
-        std::mem::forget(probe); // 模拟进程死在初始化中
+        std::mem::forget(probe);
 
         let guard = CrashGuard::open(dir.path()).expect("reopen");
         let report = guard.startup(at(10)).expect("startup");
@@ -381,13 +331,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let open = || CrashGuard::open(dir.path()).expect("open");
         assert!(open().startup(at(0)).expect("s").safe_mode.is_none());
-        assert!(open().startup(at(10)).expect("s").safe_mode.is_none()); // 第 1 次非正常退出
-        assert!(open().startup(at(20)).expect("s").safe_mode.is_none()); // 第 2 次
-        let report = open().startup(at(30)).expect("s"); // 第 3 次
+        assert!(open().startup(at(10)).expect("s").safe_mode.is_none());
+        assert!(open().startup(at(20)).expect("s").safe_mode.is_none());
+        let report = open().startup(at(30)).expect("s");
         let state = report.safe_mode.expect("进入安全模式");
         assert_eq!(state.crashes_ms.len(), 3);
 
-        // 正常退出后再启动：安全模式保持，直到显式清除
         let g = open();
         g.clean_shutdown().expect("shutdown");
         assert!(open().startup(at(500)).expect("s").safe_mode.is_some());
@@ -410,7 +359,6 @@ mod tests {
     #[test]
     fn per_plugin_probes_do_not_clobber_and_legacy_probe_is_cleaned_without_quarantine() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // Write a stale legacy single-file probe left over from older versions.
         let legacy_path = dir.path().join(LEGACY_PROBE);
         write_json(
             &legacy_path,
@@ -435,7 +383,6 @@ mod tests {
         );
         assert!(report.newly_quarantined.is_none());
 
-        // Concurrent per-plugin probes write independent files without clobbering each other.
         let p1 = guard
             .begin_loading("dylib-a", "1.0.0", "sha-a")
             .expect("p1");

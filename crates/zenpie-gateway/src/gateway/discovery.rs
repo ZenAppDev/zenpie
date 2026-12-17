@@ -1,10 +1,3 @@
-//! 网关侧的插件自发现、安装、更新、回滚与版本锁定（ADR-0013）。
-//!
-//! 核心逻辑在 `zenpie_host::discovery`（双宿主共用）；这里只做编排：订阅源持久化、暂存预览、
-//! 信任账本与热重载联动、失败自动回滚，以及管理 API / IPC 的入口。
-//!
-//! 网关只管理网关槽位插件；`skills` / `agent` 插件由桌面端内嵌的 `zenpie-agent` 管理（见 ADR-0020）。
-
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -29,7 +22,6 @@ use zenpie_x::remove_dir_all_resilient;
 use super::state::host_version;
 use super::{GatewayError, Shared};
 
-/// 已安装插件绑定的来源（写进信任账本的 `source`）；没有安装记录时返回 `None`。
 pub fn installed_source(dirs: &Dirs, id: &str) -> Option<String> {
     InstallState::load(&dirs.data, id).map(|s| s.source_label())
 }
@@ -94,12 +86,10 @@ fn outcome_label(o: FetchOutcome) -> &'static str {
 }
 
 impl Shared {
-    /// 订阅源清单（`config/plugin-sources.toml`）。
     pub fn sources(&self) -> Result<Sources, GatewayError> {
         Sources::load(&self.dirs.plugin_sources_path()).map_err(de)
     }
 
-    /// 添加订阅源。`repository` 必须是 https（开发模式除外）；`index_url` 缺省按 GitHub 约定推导。
     pub fn add_source(
         &self,
         id: &str,
@@ -153,7 +143,6 @@ impl Shared {
         Ok(src)
     }
 
-    /// 删除订阅源（已安装插件不受影响，同时删除对应索引缓存，）。
     pub fn remove_source(&self, id: &str) -> Result<(), GatewayError> {
         let mut all = self.sources()?;
         let before = all.sources.len();
@@ -167,10 +156,6 @@ impl Shared {
         Ok(())
     }
 
-    /// 按缓存模式获取启用源的索引：
-    /// - `CacheMode::CacheOnly`：严格零外网请求，只读本地 `cache/discovery/<src>.json`；
-    /// - `CacheMode::Swr`：Fresh TTL（15 分钟）内零网络，过期走 Single-Flight + ETag；
-    /// - `CacheMode::ForceRefresh`：绕过 Fresh TTL，仍走 Single-Flight + ETag。
     async fn indexes_with_mode(
         &self,
         only: Option<&str>,
@@ -255,7 +240,6 @@ impl Shared {
             .collect()
     }
 
-    /// 纯本地只读索引目录（`GET /api/v1/plugins/catalog`，严禁发起任何外网请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub fn catalog_local(
         &self,
         source: Option<&str>,
@@ -331,7 +315,6 @@ impl Shared {
         })
     }
 
-    /// 纯本地更新比对（`GET /api/v1/plugins/updates`，仅基于本地缓存索引，严禁发外网请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
     pub fn updates_local(&self) -> Result<Vec<UpdateStatus>, GatewayError> {
         let now = zenpie_x::now_unix_secs();
         let ttl = fresh_ttl_secs();
@@ -397,8 +380,6 @@ impl Shared {
         Ok(out)
     }
 
-    /// 显式异步同步订阅源索引（`POST /api/v1/plugins/sync`）：
-    /// Fresh TTL 内直接跳过（0 网络），过期或 `force = true` 时按 `source_id` 走 Single-Flight + `ETag`。
     pub async fn sync_indexes(
         &self,
         req: &PluginSyncRequest,
@@ -437,7 +418,6 @@ impl Shared {
         let last_synced_at = sources.iter().filter_map(|s| s.fetched_at).max();
         let any_changed = sources.iter().any(|s| s.outcome == "fetched");
 
-        // 仅在真正有更新正文落盘时广播目录更新，304 与 Fresh 命中不惊动界面重绘（09-persistence-and-caching.md 的「缓存怎么刷新」一节）
         if any_changed {
             let enabled_sources: BTreeSet<String> = self
                 .sources()?
@@ -461,7 +441,6 @@ impl Shared {
         })
     }
 
-    /// 自发现（只展示，绝不自动安装）。兼容旧端点并支持 `cache_mode`（缺省 `ForceRefresh` 保 CLI/既有测试语义）。
     pub async fn discover_with_mode(
         &self,
         source: Option<&str>,
@@ -496,7 +475,6 @@ impl Shared {
         Ok(json!({"plugins": list, "new": new, "sources": sync}))
     }
 
-    /// 自发现（兼容既有调用方签名）。
     pub async fn discover(
         &self,
         source: Option<&str>,
@@ -506,7 +484,6 @@ impl Shared {
             .await
     }
 
-    /// 已安装插件的更新检查（支持 `cache_mode`；只认最初安装来源）。
     pub async fn check_updates_with_mode(
         &self,
         mode: CacheMode,
@@ -530,7 +507,6 @@ impl Shared {
         Ok(out)
     }
 
-    /// 已安装插件的更新检查（兼容既有调用方签名）。
     pub async fn check_updates(&self) -> Result<Vec<UpdateStatus>, GatewayError> {
         self.check_updates_with_mode(CacheMode::ForceRefresh).await
     }

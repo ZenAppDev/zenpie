@@ -1,5 +1,3 @@
-//! stdio MCP 环境变量宿主侧密钥校验（纯内存元数据转换，绝不向插件传递明文值）。
-
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
@@ -51,7 +49,6 @@ pub(super) fn extract_server_env_refs(record: &Value) -> Vec<EnvRef> {
     out
 }
 
-/// 校验环境变量名、明文大小及 NUL 字节，返回宿主密钥槽与仅含 `has_value` 标记的插件元数据。
 pub(in crate::gateway::mcp_servers) fn extract_env_secrets_and_meta(
     inputs: &[McpEnvInput],
 ) -> Result<(Vec<SecretSlot>, Vec<Value>), GatewayError> {

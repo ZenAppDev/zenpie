@@ -17,12 +17,10 @@ fn managed_block_roundtrip_is_byte_exact_and_detects_drift() {
         ManagedBlockStatus::Present { .. }
     ));
 
-    // Idempotent re-apply produces exact same bytes.
     let again = preview_install_wrapper(&installed, ShellKind::Zsh, "acme", "acme", exe)
         .expect("idempotent");
     assert_eq!(again, installed);
 
-    // Drift detection refuses to overwrite or remove user-modified block.
     let drifted = installed.replace("command acme", "command acme --custom");
     assert_eq!(
         inspect_managed_block(&drifted, "acme"),
@@ -37,7 +35,6 @@ fn managed_block_roundtrip_is_byte_exact_and_detects_drift() {
         Err(ShellBlockError::Drift)
     );
 
-    // Clean removal restores user content byte-for-byte.
     let removed = preview_remove_wrapper(&installed, "acme").expect("remove");
     assert_eq!(removed, original);
     assert_eq!(
@@ -50,7 +47,6 @@ fn managed_block_roundtrip_is_byte_exact_and_detects_drift() {
 fn empty_file_and_two_agents_and_crlf_bom_roundtrip_cleanly() {
     let exe = Path::new("/opt/zenpie/bin/zenpie");
 
-    // Empty file -> install -> remove -> empty file.
     let from_empty =
         preview_install_wrapper("", ShellKind::Bash, "alpha", "alpha", exe).expect("empty install");
     assert_eq!(
@@ -58,7 +54,6 @@ fn empty_file_and_two_agents_and_crlf_bom_roundtrip_cleanly() {
         ""
     );
 
-    // BOM + CRLF with two coexisting agents.
     let win_doc = "\u{feff}# Profile\r\nSet-Alias ll Get-ChildItem\r\n";
     let with_a = preview_install_wrapper(win_doc, ShellKind::PowerShell, "alpha", "alpha", exe)
         .expect("install alpha");
@@ -119,7 +114,6 @@ fn renders_all_shell_templates_with_safe_quoting() {
     assert!(ps.contains("try {"));
     assert!(ps.contains("} finally {"));
 
-    // Rejects unsafe agent ids or binary names.
     assert!(render_wrapper_body(ShellKind::Zsh, "bad;rm", "demo", tricky_exe).is_err());
     assert!(render_wrapper_body(ShellKind::Zsh, "demo", "../demo", tricky_exe).is_err());
     assert!(render_wrapper_body(ShellKind::Zsh, "demo", "bad bin", tricky_exe).is_err());
@@ -150,7 +144,6 @@ fn discovers_profiles_confined_to_home() {
     assert!(paths.contains(&home.join(".bashrc")));
     assert!(paths.contains(&home.join(".config/fish/config.fish")));
 
-    // Outside ZDOTDIR must be ignored and fall back to $HOME/.zshrc.
     let escaped = discover_shell_profiles_with(
         &home,
         Some(&outside),
@@ -161,7 +154,6 @@ fn discovers_profiles_confined_to_home() {
     assert!(escaped.iter().all(|p| p.path.starts_with(&home)));
     assert!(!escaped.iter().any(|p| p.path.starts_with(&outside)));
 
-    // Windows discovers both PowerShell 7+ and Windows PowerShell 5.1 profiles inside home.
     let win_profiles = discover_shell_profiles_with(&home, None, None, None, true);
     assert_eq!(win_profiles.len(), 2);
     assert!(
@@ -193,7 +185,6 @@ fn find_real_binary_skips_self_exe_and_respects_probe_paths() {
     }
 
     let path_env = std::env::join_paths([&dir1, &dir2]).expect("join PATH");
-    // When `self_exe` is `dir1/tool-x`, lookup must skip `dir1/tool-x` and return `dir2/tool-x`.
     let found = find_real_binary_with(
         "tool-x",
         &[],
@@ -203,7 +194,6 @@ fn find_real_binary_skips_self_exe_and_respects_probe_paths() {
     );
     assert_eq!(found, Some(real_tool));
 
-    // When not in PATH, probe_paths with `~/` expansion finds it.
     let found_probe = find_real_binary_with(
         "tool-y",
         &["~/extra/tool-y".to_string()],

@@ -1,5 +1,3 @@
-//! 同键并发请求去重器（Single-Flight）：同一键的并发异步调用共享一次执行，并在 Leader 取消时通知等待者。
-
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Mutex, PoisonError};
@@ -9,7 +7,6 @@ use tokio::sync::watch;
 type Flight<T> = Option<Result<T, String>>;
 type Flights<T> = Mutex<BTreeMap<String, watch::Receiver<Flight<T>>>>;
 
-/// 并发同键去重器。
 #[derive(Debug)]
 pub struct SingleFlight<T>(Flights<T>);
 
@@ -38,7 +35,6 @@ impl<T> Drop for Leader<'_, T> {
 }
 
 impl<T: Clone> SingleFlight<T> {
-    /// 以 `key` 合并并发调用；首个进入者执行 `fetch`，其余等待者共享结果并在取消/失败时经 `error` 转换错误类型。
     pub async fn run<E: std::fmt::Display>(
         &self,
         key: &str,
@@ -80,7 +76,6 @@ impl<T: Clone> SingleFlight<T> {
             .map_err(error)
     }
 
-    /// 以 `String` 作为错误类型的便捷包装。
     pub async fn run_str(
         &self,
         key: &str,

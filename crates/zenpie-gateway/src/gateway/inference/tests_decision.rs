@@ -1,5 +1,3 @@
-//! 两步按需选路防重入、跨协议对等节点转发与透传协议路由隔离测试。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -246,11 +244,9 @@ async fn two_step_router_reentry_stops_at_max_two_calls() {
 async fn router_status_degrades_gracefully_for_missing_and_legacy_router() {
     let (_tmp, shared) = make_shared();
 
-    // 1. 无路由插件时返回默认空 RouterStatus
     let Json(status) = super::super::admin::router_status(State(Arc::clone(&shared))).await;
     assert_eq!(status, zenpie_api::RouterStatus::default());
 
-    // 2. 旧版路由插件对 op=status 返回数组时优雅降级并保留 plugin_id
     shared
         .bus
         .activate(Slot::Router, "legacy-router", Arc::new(LegacyArrayRouter))
@@ -385,7 +381,6 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
         profile: None,
     };
 
-    // 1) `openai_chat` -> Peer `anthropic`: forwards `anthropic-version` synthesized by `translate-request`
     let mut oai_inbound = HeaderMap::new();
     oai_inbound.insert("user-agent", HeaderValue::from_static("codex-cli/1.0"));
     oai_inbound.insert(
@@ -456,7 +451,6 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
         Some("0")
     );
 
-    // 2) `anthropic` -> Peer `openai_chat`: strips inbound `anthropic-version` & `anthropic-beta`
     let mut ant_inbound = HeaderMap::new();
     ant_inbound.insert("user-agent", HeaderValue::from_static("claude-cli/2.1.0"));
     ant_inbound.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
@@ -523,7 +517,6 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
 
 #[test]
 fn telemetry_passthrough_extracts_served_model_usage_cohere_meta_and_overflow_cleanup() {
-    // 1) Embeddings: OpenAI prompt_tokens + total_tokens fallback + >4MiB overflow cleanup
     let mut emb = StreamTelemetryTracker::new(
         InboundProtocol::from_id("embeddings"),
         false,
@@ -565,7 +558,6 @@ fn telemetry_passthrough_extracts_served_model_usage_cohere_meta_and_overflow_cl
     let etel_over = emb_overflow.finish_at(60);
     assert_eq!(etel_over.input_tokens, None);
 
-    // 2) SystemOne: input_tokens/output_tokens and total_tokens fallback
     let mut sys1 =
         StreamTelemetryTracker::new(InboundProtocol::from_id("systemone"), false, Instant::now());
     sys1.feed_at(
@@ -585,7 +577,6 @@ fn telemetry_passthrough_extracts_served_model_usage_cohere_meta_and_overflow_cl
     );
     assert_eq!(sys1_total.finish_at(85).input_tokens, Some(50));
 
-    // 3) Rerank: OpenAI usage and Cohere meta.tokens.{input_tokens, output_tokens}
     let mut rr_oai =
         StreamTelemetryTracker::new(InboundProtocol::from_id("rerank"), false, Instant::now());
     rr_oai.feed_at(
@@ -767,7 +758,6 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
         br#"{"model":"smart-chat","messages":[{"role":"user","content":"hi"}]}"#,
     );
 
-    // 1. Without Slot::Router active, configured route returns 503 router_plugin_required with Chinese guidance.
     let mut tb1 = TraceBuilder::new_at(shared.instance_id(), "inference", 1_000);
     let (resp1, _) = proxy_dispatch(
         Arc::clone(&shared),
@@ -799,7 +789,6 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
         "expected router slot guidance: {err1}"
     );
 
-    // 2. With Slot::Router returning an anthropic candidate but Slot::Protocol inactive -> 503 protocol_plugin_required.
     struct AnthropicCandidateRouter;
     impl SlotHandler for AnthropicCandidateRouter {
         fn invoke<'a>(
@@ -935,7 +924,6 @@ async fn without_router_plugin_unknown_model_is_404_and_cross_proto_direct_is_50
     let oai = InboundProtocol::openai_chat();
     let fed = check_federation_headers_for(&shared, &HeaderMap::new(), &oai).expect("fed");
 
-    // 1. Configured alias still returns 503 router_plugin_required when Slot::Router is inactive.
     let alias_body =
         Bytes::from_static(br#"{"model":"fast","messages":[{"role":"user","content":"hi"}]}"#);
     let mut tb_alias = TraceBuilder::new_at(shared.instance_id(), "inference", 1_000);
@@ -962,7 +950,6 @@ async fn without_router_plugin_unknown_model_is_404_and_cross_proto_direct_is_50
         serde_json::from_slice(&resp_alias.body.collect().await.expect("body")).expect("json");
     assert_eq!(err_alias["error"]["code"], "router_plugin_required");
 
-    // 2. Unknown model returns 404 model_not_found even when cfg.router has routes + default_route.
     let unknown_body = Bytes::from_static(
         br#"{"model":"nonexistent-xyz","messages":[{"role":"user","content":"hi"}]}"#,
     );
@@ -990,8 +977,6 @@ async fn without_router_plugin_unknown_model_is_404_and_cross_proto_direct_is_50
         serde_json::from_slice(&resp_unknown.body.collect().await.expect("body")).expect("json");
     assert_eq!(err_unknown["error"]["code"], "model_not_found");
 
-    // 3. Enabled direct `{provider}/{model}` needing cross-protocol translation without Slot::Protocol
-    //    returns 503 protocol_plugin_required instead of 404.
     let direct_body = Bytes::from_static(
         br#"{"model":"anthropic/claude-sonnet-4-6","messages":[{"role":"user","content":"hi"}]}"#,
     );

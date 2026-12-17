@@ -29,7 +29,6 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
     })
     .expect("http client");
 
-    // Add keys for glm-bigmodel-coding and zenmux-builder.
     let glm_key: Value = read_json(
         with_json(
             client
@@ -130,7 +129,6 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
         1_700_000_000,
     );
 
-    // Seed legacy non-auto_discovered routes for ALL models (simulating v0.4.3 upgrade).
     let put_router = with_json(
         client
             .put(format!("{admin_base}{}", paths::ROUTER))
@@ -208,7 +206,6 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
     .expect("put router");
     assert_eq!(put_router.status(), 200);
 
-    // Allowlist ONLY 1 model per provider: `glm-5.4` and `anthropic/claude-sonnet-4`.
     for (plugin_id, provider_id, enabled) in [
         ("provider-glm", "glm-bigmodel-coding", "glm-5.4"),
         (
@@ -308,7 +305,6 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
     assert!(!ids.contains(&"qwen/qwen3-coder"));
     assert!(!ids.contains(&"glm-4.5"));
 
-    // Deleting the last key of `glm-bigmodel-coding` immediately evicts its cached models & auto route.
     let del_resp = client
         .delete(format!(
             "{admin_base}{}",
@@ -408,7 +404,6 @@ async fn router_core_supports_images_survives_settings_read_and_router_save() {
     })
     .expect("http client");
 
-    // Raw Router Core settings, as saved from the plugin drawer JSON editor.
     let raw = json!({
         "routes": [{
             "name": "smart",
@@ -426,7 +421,6 @@ async fn router_core_supports_images_survives_settings_read_and_router_save() {
         .expect("put settings");
     assert_eq!(put_settings.status(), 200);
 
-    // Plugin drawer read overlays the built-in router config.
     let read: Value = read_json(
         client
             .get(&settings_url)
@@ -443,7 +437,6 @@ async fn router_core_supports_images_survives_settings_read_and_router_save() {
             .is_none()
     );
 
-    // Routing page save: GET /api/v1/router, then PUT it back unchanged.
     let router: RouterConfigDto = read_json(
         client
             .get(&router_url)
@@ -460,9 +453,6 @@ async fn router_core_supports_images_survives_settings_read_and_router_save() {
         .expect("put router");
     assert_eq!(put_router.status(), 200);
 
-    // Task 3: `PUT /api/v1/router` preserves `cfg.router` cleanly and reads back via synthesized
-    // `GET /api/v1/plugins/router-core/settings/default`, without writing orphaned mirrors when
-    // `router-core` is uninstalled.
     let saved_cfg = gw.shared.config();
     assert_eq!(
         saved_cfg.router.routes[0].candidates[0].supports_images,
@@ -503,8 +493,6 @@ async fn external_mcp_plugin_enable_and_disable_flips_status_mcp_enabled() {
     let dirs = Dirs::under(dir.path());
     dirs.ensure().expect("ensure dirs");
 
-    // Install a declarative external `Slot::Mcp` plugin to verify `Status.mcp_enabled`
-    // tracks solely whether a `Slot::Mcp` plugin is active.
     let ext_dir = dirs.plugins().join("mcp-ext-test");
     std::fs::create_dir_all(&ext_dir).expect("mkdir ext mcp");
     std::fs::write(
@@ -663,7 +651,6 @@ async fn ipc_reports_stopping_during_drain_and_cleans_running_json_with_open_sse
         "running.json must exist while gateway is running"
     );
 
-    // Open a real SSE stream against `/api/v1/events` and keep it open across shutdown.
     let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
         no_proxy: true,
         ..zenpie_core::net::NetConfig::default()
@@ -677,7 +664,6 @@ async fn ipc_reports_stopping_during_drain_and_cleans_running_json_with_open_sse
         .expect("open sse");
     assert_eq!(sse_resp.status(), 200);
 
-    // Verify IPC status works while running.
     let raw_ok =
         zenpie_x::ipc::call_with_timeout(&endpoint, br#"{"cmd":"status"}"#, Duration::from_secs(2))
             .await
@@ -685,7 +671,6 @@ async fn ipc_reports_stopping_during_drain_and_cleans_running_json_with_open_sse
     let ok_json: serde_json::Value = serde_json::from_slice(&raw_ok).expect("json");
     assert!(ok_json.get("ok").is_some(), "expected ok status: {ok_json}");
 
-    // Trigger shutdown via IPC while SSE client stays held, then ensure wait() finishes promptly.
     let stop_raw =
         zenpie_x::ipc::call_with_timeout(&endpoint, br#"{"cmd":"stop"}"#, Duration::from_secs(2))
             .await
@@ -693,7 +678,6 @@ async fn ipc_reports_stopping_during_drain_and_cleans_running_json_with_open_sse
     let stop_json: serde_json::Value = serde_json::from_slice(&stop_raw).expect("stop json");
     assert_eq!(stop_json["ok"], "stopping");
 
-    // Immediately after stop (before wait() completes), status must report stopping error rather than ok.
     let stopping_raw =
         zenpie_x::ipc::call_with_timeout(&endpoint, br#"{"cmd":"status"}"#, Duration::from_secs(2))
             .await
@@ -714,7 +698,6 @@ async fn ipc_reports_stopping_during_drain_and_cleans_running_json_with_open_sse
     );
     drop(sse_resp);
 
-    // After wait() completes: running.json removed, IPC endpoint released, and TCP ports bindable.
     assert!(
         !dirs.state.join("running.json").exists(),
         "clean shutdown must remove running.json"
@@ -756,7 +739,6 @@ async fn failed_bind_cleans_up_running_json_and_ipc_without_false_crash_history(
         "clean startup bind failure must remove running.json so CrashGuard never trips Safe Mode"
     );
 
-    // A subsequent clean startup must NOT record an abnormal exit or safe mode.
     drop(occupied);
     let mut opts2 = GatewayOptions::local(dirs.clone());
     opts2.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
@@ -831,7 +813,6 @@ async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_p
     let gw = start(opts).await.expect("start gw");
     let s = &gw.shared;
 
-    // Confirm & enable alpha and beta; enable pending WITHOUT confirming (stays PendingConfirmation).
     for pid in ["provider-alpha", "provider-beta"] {
         let sha = s
             .plugin_infos()
@@ -950,8 +931,6 @@ async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_p
     )
     .await;
 
-    // 1. Disabling provider-alpha evicts cache, prunes alpha routes, clears default_route,
-    //    emits SSE, AND preserves enabled-but-PendingConfirmation + cross-device-synced routes/cache!
     seed(s);
     let mut rx = s.events.subscribe();
     s.set_enabled("provider-alpha", false)
@@ -984,8 +963,6 @@ async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_p
         Some("provider-beta")
     );
 
-    // 2. Runtime `/v1/models` hides disabled AND PendingConfirmation/uninstalled plugins while
-    //    their persisted routes remain safe on disk!
     let v1_models: Value = read_json(
         client
             .get(format!("http://{}/v1/models", gw.inference_addr))
@@ -1006,7 +983,6 @@ async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_p
     assert!(!ids.contains(&"synced-pro"));
     assert!(ids.contains(&"beta-sonnet"));
 
-    // 3. Re-enabling then uninstalling provider-alpha evicts cache, prunes routes, and emits SSE.
     s.set_enabled("provider-alpha", true)
         .await
         .expect("re-enable");
@@ -1029,8 +1005,6 @@ async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_p
     gw.shutdown();
     gw.wait().await;
 
-    // 4. Restarting in `safe_mode = true` (via CrashGuard `safe-mode.json`) MUST NOT wipe
-    //    routes or `provider-models.json`!
     std::fs::write(
         dirs.state.join("safe-mode.json"),
         serde_json::to_vec(&json!({"since_ms": 1, "reason": "test", "crashes_ms": [1, 2, 3]}))

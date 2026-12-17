@@ -1,13 +1,7 @@
-//! `zenpie-decl` 契约的外部验收测试。
-//!
-//! 这些测试只依赖 crates.io 上的公开 API，正好模拟「社区插件作者」的视角：
-//! 若某个类型或变体没导出、序列化形态不稳定，这里会先失败。
-
 use zenpie_decl::{LoadMode, Node, PageLayout, SettingType, SyncPlan, UiDeclError};
 
 #[test]
 fn page_layout_has_exactly_the_four_templates() {
-    // 模板 A/B/C/D，多一个少一个都不行。
     let all = [
         PageLayout::MasterDetail,
         PageLayout::GridCards,
@@ -45,7 +39,6 @@ fn page_layout_roundtrips() {
 
 #[test]
 fn three_host_builtin_settings() {
-    // 宿主内置三个高阶声明组件。
     let wire: Vec<String> = [
         SettingType::KeyPool,
         SettingType::AgentTargets,
@@ -73,7 +66,6 @@ fn load_mode_is_static_or_dynamic() {
 
 #[test]
 fn unknown_setting_type_degrades_instead_of_failing() {
-    // 03-plugin-abi.md 的「ABI 版本」一节：新插件可安全跑在旧版桌面端上——未识别的枚举值不能导致整页失败。
     let setting: SettingType = serde_json::from_str(r#""video_preview_next_gen""#)
         .expect("未知设置类型必须降级而不是报错");
     assert_eq!(setting, SettingType::Unknown);
@@ -88,7 +80,6 @@ fn unknown_page_layout_degrades() {
 
 #[test]
 fn unknown_node_degrades_instead_of_failing() {
-    // 桌面端遇到新版插件的节点时必须降级，不能让整页解析失败。
     let json = r#"{"type":"holo_ring","rings":3,"label":"未来节点"}"#;
     let node: Node = serde_json::from_str(json).expect("未知节点不能导致整棵树解析失败");
     assert_eq!(node, Node::Unknown);
@@ -97,7 +88,6 @@ fn unknown_node_degrades_instead_of_failing() {
 
 #[test]
 fn unknown_nodes_inside_a_known_tree_do_not_break_siblings() {
-    // 关键场景：一个未知子节点不能连累同层的已知节点。
     let json = r#"{
         "type": "section",
         "title": "分组",
@@ -132,7 +122,6 @@ fn known_node_variants_parse() {
 
 #[test]
 fn sync_plan_has_four_operation_kinds() {
-    // 01-architecture.md 的「安全边界」一节：EditStructured / EditManagedMarkdown / SyncSkill / ManageOwnedFile。
     let plan = SyncPlan::new("agent-codex").push(SyncPlan::edit_structured("/tmp/a.toml"));
     let json = serde_json::to_value(&plan).expect("序列化 SyncPlan");
     let ops = json["operations"]
@@ -189,7 +178,6 @@ fn decl_version_is_declared() {
 
 #[test]
 fn errors_are_typed() {
-    // 契约 crate 的公共错误必须可向下匹配，社区插件才好分支处理。
     let err = UiDeclError::DepthExceeded { depth: 7, max: 6 };
     assert!(err.to_string().contains('7'));
     assert!(err.to_string().contains('6'));
@@ -197,7 +185,6 @@ fn errors_are_typed() {
 
 #[test]
 fn sync_plan_accepts_legacy_minimal_operations() {
-    // 只带 kind + path 的旧载荷仍可解析，缺省字段取空。
     let plan: SyncPlan = serde_json::from_value(serde_json::json!({
         "agent": "agent-codex",
         "operations": [
@@ -244,7 +231,6 @@ fn sync_op_keychain_roundtrips_and_has_stable_kind() {
     let back: zenpie_decl::SyncOp = serde_json::from_value(raw).expect("deserialize");
     assert_eq!(back, op);
 
-    // Minimal unset payload (unbind/delete) omits optional fields cleanly.
     let del: zenpie_decl::SyncOp = serde_json::from_value(serde_json::json!({
         "kind": "keychain",
         "service": "zed-zenpie"
@@ -426,14 +412,12 @@ fn config_schema_action_and_status_roundtrip_and_forward_compat() {
     let back: PluginUiDescribe = serde_json::from_str(&wire).expect("deserialize");
     assert_eq!(back, desc);
 
-    // 1.0 payload still parses cleanly into PluginUiDescribe.
     let v1_json = r#"{"layout":"form_settings","nodes":[{"type":"key_value","label":"Host","value":"api.example.com"}]}"#;
     let v1: PluginUiDescribe = serde_json::from_str(v1_json).expect("parse 1.0 describe");
     assert_eq!(v1.layout, Some(PageLayout::FormSettings));
     assert_eq!(v1.nodes.len(), 1);
     assert!(v1.config_schema.is_none());
 
-    // Future unknown variants degrade cleanly.
     let future_kind: FieldKind =
         serde_json::from_str(r#"{"type":"color_picker_v9","alpha":true}"#).expect("unknown kind");
     assert_eq!(future_kind, FieldKind::Unknown);
@@ -453,7 +437,6 @@ fn config_schema_validation_rejects_invalid_inputs() {
         validate_config_schema, validate_status_view,
     };
 
-    // Duplicate field key.
     let dup = ConfigSchema {
         fields: vec![
             FieldSpec {
@@ -472,7 +455,6 @@ fn config_schema_validation_rejects_invalid_inputs() {
         Err(UiDeclError::DuplicateKey { .. })
     ));
 
-    // Unsafe pool name.
     let bad_pool = ConfigSchema {
         fields: vec![FieldSpec {
             key: "secret".into(),
@@ -488,7 +470,6 @@ fn config_schema_validation_rejects_invalid_inputs() {
         Err(UiDeclError::InvalidIdentifier { .. })
     ));
 
-    // Inverted integer bounds.
     let bad_bounds = ConfigSchema {
         fields: vec![FieldSpec {
             key: "timeout".into(),
@@ -505,7 +486,6 @@ fn config_schema_validation_rejects_invalid_inputs() {
         Err(UiDeclError::InvalidBounds { .. })
     ));
 
-    // Empty select options.
     let empty_select = ConfigSchema {
         fields: vec![FieldSpec {
             key: "mode".into(),
@@ -519,7 +499,6 @@ fn config_schema_validation_rejects_invalid_inputs() {
         Err(UiDeclError::InvalidBounds { .. })
     ));
 
-    // Too many fields.
     let too_many_fields = ConfigSchema {
         fields: (0..=MAX_CONFIG_FIELDS)
             .map(|i| FieldSpec {
@@ -534,7 +513,6 @@ fn config_schema_validation_rejects_invalid_inputs() {
         Err(UiDeclError::TooManyFields { .. })
     ));
 
-    // Too many actions.
     let too_many_actions: Vec<ActionSpec> = (0..=MAX_ACTIONS)
         .map(|i| ActionSpec {
             id: format!("act-{i}"),
@@ -546,7 +524,6 @@ fn config_schema_validation_rejects_invalid_inputs() {
         Err(UiDeclError::TooManyActions { .. })
     ));
 
-    // Too many status items.
     let too_many_status = StatusView {
         items: (0..=MAX_STATUS_ITEMS)
             .map(|i| StatusItem {

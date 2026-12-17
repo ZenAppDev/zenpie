@@ -1,12 +1,3 @@
-//! Native OS tray icon host with zero native Win32 gray menus.
-//!
-//! - **Windows**: pure-Rust `Shell_NotifyIconW` (`NOTIFYICON_VERSION_4`) tray icon using the
-//!   existing `windows` crate so left-click toggles the `440px` CPUI status popover, double-click
-//!   opens the main window, and right-click toggles the `248px` CPUI theme-matched quick menu
-//!   (avoiding Win32 `TrackPopupMenuEx` dark-mode contrast glitches completely).
-//! - **macOS**: pure-Rust `cpui-desktop::Tray` with no attached `NSMenu`, routing status-bar clicks
-//!   directly to the `440px` CPUI popover (header `打开主窗口` + footer dual-quit actions).
-
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -18,15 +9,11 @@ use zenpie_desktop::ui::brand_icon_light;
 
 static LAST_TRAY_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Normalized interaction events emitted by the native OS tray icon.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum NativeTrayEvent {
-    /// Primary click (or keyboard activate): toggle the `440px` CPUI status popover.
     Primary(Option<(f64, f64, f64, f64)>),
-    /// Secondary click (or context-menu key): toggle the `248px` CPUI quick menu.
     #[cfg(windows)]
     ContextMenu(Option<(f64, f64, f64, f64)>),
-    /// Primary double-click: open and focus the main ZenPie window directly.
     #[cfg(windows)]
     OpenMain,
 }
@@ -87,7 +74,6 @@ mod platform {
     const TRAY_ICON_UID: u32 = 1;
     const TIP_LEN: usize = 128;
     const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
-    /// Suppress trailing `NIN_SELECT` emitted by Explorer on the 2nd button-up of a double-click.
     pub(super) const DBLCLK_SUPPRESS_WINDOW: Duration = Duration::from_millis(400);
     const UOI_FLAGS: i32 = 1;
     const WSF_VISIBLE: u32 = 1;
@@ -259,7 +245,6 @@ mod platform {
 
         fn send(&self, cmd: Command) {
             let ptr = Box::into_raw(Box::new(cmd));
-            // SAFETY: `ptr` is reclaimed by `Box::from_raw` in `tray_proc`, or here if posting fails.
             let posted = unsafe {
                 PostMessageW(
                     Some(HWND(self.window as *mut c_void)),
@@ -663,8 +648,6 @@ mod platform {
                 .map_err(|e| format!("初始化系统托盘图标失败：{e}"))?;
             tray.wake_with(waker);
             tray.set_tooltip(tooltip);
-            // Leave native NSMenu unset so clicking the menu bar icon directly toggles the
-            // 440px CPUI status popover (per the 托盘与两种退出 section of docs/architecture/02-layout.md, zero native gray menu).
             Ok(Self { tray })
         }
 
@@ -777,15 +760,12 @@ mod tests {
         let t0 = Instant::now();
         let mut q = platform::EventQueue::default();
 
-        // 1st click queues a Primary event; 2nd click arrives as WM_LBUTTONDBLCLK before drain.
         assert!(q.push_primary(None, t0));
         q.push_double_click(t0 + Duration::from_millis(80));
-        // Explorer sends a trailing NIN_SELECT on the 2nd button-up -> must be suppressed.
         assert!(!q.push_primary(None, t0 + Duration::from_millis(120)));
         assert!(!q.push_primary(None, t0 + Duration::from_millis(479)));
         assert_eq!(q.drain(), vec![NativeTrayEvent::OpenMain]);
 
-        // Once the suppression window passes, single-click Primary works normally again.
         assert!(q.push_primary(
             None,
             t0 + Duration::from_millis(80) + platform::DBLCLK_SUPPRESS_WINDOW

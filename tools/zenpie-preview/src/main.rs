@@ -1,6 +1,3 @@
-//! `zenpie-preview` 命令行入口：支持插件声明式清单校验与基于 `cpui::Offscreen` 的
-//! 全量 17 页面 / 主题 / 托盘浮窗无头 PNG 截图预览，并兼容 `.github/scripts/desktop-smoke.*` 参数。
-
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
@@ -16,64 +13,44 @@ use zenpie_preview::{
     render_desktop_page, render_tray_menu, render_tray_popover, write_png_file,
 };
 
-/// ZenPie 插件声明式界面离线校验与 CPUI 无头截图预览工具。
 #[derive(Debug, Parser)]
 #[command(name = "zenpie-preview", version, about)]
 struct Cli {
-    /// 可选插件目录路径（包含 `plugin.toml` 时执行 Stage 0 清单与声明式界面校验）。
     plugin_dir: Option<PathBuf>,
-    /// 可选声明式界面 JSON 路径（默认读取 `<plugin_dir>/ui.json` 或生成基础预览）。
     #[arg(long)]
     decl: Option<PathBuf>,
-    /// 列出全部 17 个稳定页面 key。
     #[arg(long)]
     list_pages: bool,
-    /// 兼容 `desktop-smoke.*` 标志（无头模式下忽略图形事件循环）。
     #[arg(long)]
     gui: bool,
-    /// 兼容 `desktop-smoke.*` 演示模式标志。
     #[arg(long)]
     demo: bool,
-    /// 要无头渲染的桌面页面 key（如 `overview`、`mcp`、`skills`、`settings:appearance`）。
     #[arg(long)]
     page: Option<String>,
-    /// 批量渲染全部 17 个稳定页面。
     #[arg(long)]
     all_pages: bool,
-    /// 渲染系统托盘迷你浮窗（`440x392`）。
     #[arg(long)]
     tray_popover: bool,
-    /// 托盘浮窗标签页（`agents` / `usage` / `requests` / `tools`）。
     #[arg(long, default_value = "agents")]
     tray_tab: String,
-    /// 渲染系统托盘右键快捷菜单（`248x252`）。
     #[arg(long)]
     tray_menu: bool,
-    /// 主题预设（`light` / `dark` / `glass` / `glass-dark` 或 14 套 `ThemePreset` key）。
     #[arg(long, default_value = "light")]
     theme: String,
-    /// 批量渲染核心主题集合（`light`、`dark`、`glass`、`glass-dark`）。
     #[arg(long)]
     all_themes: bool,
-    /// 初始展开详情抽屉（兼容 `desktop-smoke.*`）。
     #[arg(long)]
     drawer: bool,
-    /// 逻辑窗口尺寸（如 `1560x960`，默认 `1560x960`）。
     #[arg(long)]
     size: Option<String>,
-    /// 像素缩放倍率（`1.0`..=`3.0`，默认 `1.0`）。
     #[arg(long, default_value_t = 1.0)]
     scale: f32,
-    /// 单张 PNG 输出路径。
     #[arg(long)]
     out: Option<PathBuf>,
-    /// 批量 PNG 输出目录。
     #[arg(long)]
     out_dir: Option<PathBuf>,
-    /// 兼容 `desktop-smoke.*` 自动退出毫秒参数（无头渲染完成后立即干净退出）。
     #[arg(long)]
     exit_after_ms: Option<u64>,
-    /// 以结构化 JSON 格式输出报告。
     #[arg(long)]
     json: bool,
 }

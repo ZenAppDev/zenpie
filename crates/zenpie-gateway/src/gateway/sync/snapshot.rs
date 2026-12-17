@@ -1,5 +1,3 @@
-//! 网关规范配置快照（`gateway/*`）导出与单写者安全导入实现。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::sync::Arc;
@@ -21,7 +19,6 @@ use zenpie_x::{atomic_write, atomic_write_restricted};
 
 use crate::gateway::{GatewayError, Shared};
 
-/// 导出 `gateway/*` 规范快照（及可选内存凭据映射）；绝对过滤硬排除资产。
 pub(crate) fn export_gateway_snapshot(
     s: &Shared,
     sync_cfg: &SyncConfig,
@@ -30,7 +27,6 @@ pub(crate) fn export_gateway_snapshot(
     export_gateway_snapshot_with_pending(s, sync_cfg, include_secrets, &[])
 }
 
-/// 导出 `gateway/*` 规范快照，并将尚未在本机确认的远端 `pending_agent_active` 保留在期望清单中。
 pub(crate) fn export_gateway_snapshot_with_pending(
     s: &Shared,
     sync_cfg: &SyncConfig,
@@ -43,14 +39,12 @@ pub(crate) fn export_gateway_snapshot_with_pending(
 
     let mut files: BTreeMap<String, String> = BTreeMap::new();
 
-    // 1. gateway/plugin-sources.toml
     let sources_path = s.dirs.plugin_sources_path();
     if let Ok(raw) = fs::read_to_string(&sources_path) {
         let normalized = String::from_utf8_lossy(&normalize_lf(&raw)).into_owned();
         files.insert("gateway/plugin-sources.toml".into(), normalized);
     }
 
-    // 2. gateway/plugins-desired.json（仅期望清单，不含二进制与 trust-ledger）
     let active_set: BTreeSet<&str> = cfg.active_plugins.iter().map(String::as_str).collect();
     let mut desired: Vec<Value> = Vec::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
@@ -106,7 +100,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         String::from_utf8_lossy(&canonical_json_bytes(&desired_val)).into_owned(),
     );
 
-    // 分类收集各业务域 plugin_settings：优先运行时已加载槽位，缺省时从磁盘清单解析，不按插件 ID 猜测
     let mut slot_by_plugin: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for info in &infos {
         slot_by_plugin.insert(
@@ -161,7 +154,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         }
     }
 
-    // 3. gateway/router.json（含内建路由规则、router 插件设置与安全域 Profile）
     let router_val = sanitize_value_paths(
         &json!({
             "schema_version": 1,
@@ -176,7 +168,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         String::from_utf8_lossy(&canonical_json_bytes(&router_val)).into_owned(),
     );
 
-    // 3b. gateway/policy.json（全局/按 Agent 模型策略与推理期联网搜索策略）
     let policy_val = sanitize_value_paths(
         &json!({
             "schema_version": 1,
@@ -191,7 +182,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         String::from_utf8_lossy(&canonical_json_bytes(&policy_val)).into_owned(),
     );
 
-    // 4. gateway/providers.json（供应商设置 + KeyPool 拓扑结构 + 模型可见性，严禁导出密文/明文 secret）
     let mut pools_topology: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     for (plugin_id, pools) in &cfg.keypools {
         let mut per_plugin = BTreeMap::new();
@@ -233,7 +223,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         String::from_utf8_lossy(&canonical_json_bytes(&providers_val)).into_owned(),
     );
 
-    // 5. gateway/mcp.json（MCP 上游、WebSearch 搜索源与三维分配矩阵）
     let mcp_val = sanitize_value_paths(
         &json!({
             "schema_version": 1,
@@ -246,7 +235,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         String::from_utf8_lossy(&canonical_json_bytes(&mcp_val)).into_owned(),
     );
 
-    // 6. gateway/pipeline.json（中间件/观察者编排与插件设置，10-middleware-and-observer.md + 11-cross-device-sync.md 的「规则」一节）
     if !pipeline_settings.is_empty() || !cfg.pipeline.is_empty() {
         let pipeline_val = sanitize_value_paths(
             &json!({
@@ -262,7 +250,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         );
     }
 
-    // 6b. gateway/protocol.json（独占 protocol 槽位配置与插件设置，12-protocol-translation.md）
     if !protocol_settings.is_empty() || !cfg.protocol.is_default() {
         let protocol_val = sanitize_value_paths(
             &json!({
@@ -278,7 +265,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         );
     }
 
-    // 7. gateway/peers-template.json（默认关闭；仅导出非敏感模板，绝不含 api_key）
     if sync_cfg.sync_peers_template {
         let peers_tpl: Vec<Value> = cfg
             .peers
@@ -305,7 +291,6 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         );
     }
 
-    // 8. 可选内存凭据映射（绝不落临时文件；调用方负责用 SyncKey 加密）
     let mut secrets = BTreeMap::new();
     if include_secrets {
         for (plugin_id, pools) in &cfg.keypools {
@@ -362,7 +347,6 @@ pub(super) fn read_desktop_node_admin_keys(
     Ok(out)
 }
 
-/// 将规范 `gateway/*` 快照与已解密内存凭据导入本机 `zenpie` 网关（严守单写者边界，保留本机 `instance_id` / `admin_keys` / `api_keys`）。
 pub(crate) async fn import_gateway_snapshot(
     s: &Arc<Shared>,
     snapshot: &SyncGatewaySnapshot,
@@ -377,7 +361,6 @@ pub(crate) async fn import_gateway_snapshot(
     let mut pending_install_plugins = Vec::new();
     let mut imported_secrets = 0usize;
 
-    // 预先解析所有 JSON，任一非法直接 fail-closed 拒绝，不落半截配置（含 plugin-sources.toml）
     let parse_resolved = |rel: &str| -> Result<Option<Value>, SyncError> {
         let Some(raw) = snapshot.files.get(rel) else {
             return Ok(None);
@@ -506,7 +489,6 @@ pub(crate) async fn import_gateway_snapshot(
     };
     let peers_val = parse_resolved("gateway/peers-template.json")?;
 
-    // 全部 JSON 校验通过后再落盘独立配置文件 plugin-sources.toml（保持 fail-closed）
     if let Some(sources_toml) = snapshot.files.get("gateway/plugin-sources.toml") {
         atomic_write(&s.dirs.plugin_sources_path(), &normalize_lf(sources_toml))
             .map_err(|e| SyncError::Io(e.to_string()))?;
@@ -516,7 +498,6 @@ pub(crate) async fn import_gateway_snapshot(
     let installed_ids: BTreeSet<String> = s.plugin_infos().into_iter().map(|p| p.id).collect();
 
     s.mutate_config("sync.imported", |cfg| {
-        // 2. router.json
         if let Some(v) = &router_val {
             merge_plugin_settings(cfg, v.get("settings"));
             if let Some(rec) = &parsed_router {
@@ -530,7 +511,6 @@ pub(crate) async fn import_gateway_snapshot(
             applied_files.push("gateway/router.json".into());
         }
 
-        // 2b. policy.json
         if policy_val.is_some() {
             if let Some(mp) = &parsed_model_policy {
                 cfg.model_policy = mp.clone();
@@ -544,13 +524,11 @@ pub(crate) async fn import_gateway_snapshot(
             applied_files.push("gateway/policy.json".into());
         }
 
-        // 3. mcp.json
         if let Some(v) = &mcp_val {
             merge_plugin_settings(cfg, v.get("settings"));
             applied_files.push("gateway/mcp.json".into());
         }
 
-        // 4. pipeline.json（含 middleware.* / observer.* 编排与插件设置）
         if let Some(v) = &pipeline_val {
             merge_plugin_settings(cfg, v.get("settings"));
             if let Some(rec) = &parsed_pipeline {
@@ -559,7 +537,6 @@ pub(crate) async fn import_gateway_snapshot(
             applied_files.push("gateway/pipeline.json".into());
         }
 
-        // 4b. protocol.json（含 protocol 转换配置与插件设置）
         if let Some(v) = &protocol_val {
             merge_plugin_settings(cfg, v.get("settings"));
             if let Some(rec) = &parsed_protocol {
@@ -568,7 +545,6 @@ pub(crate) async fn import_gateway_snapshot(
             applied_files.push("gateway/protocol.json".into());
         }
 
-        // 5. providers.json + 可选 KeyPool 凭据用本机 MasterKey 重封装
         if let Some(v) = &providers_val {
             merge_plugin_settings(cfg, v.get("settings"));
             if let Some(vis) = &parsed_model_visibility {
@@ -646,7 +622,6 @@ pub(crate) async fn import_gateway_snapshot(
                                 });
                                 imported_secrets += 1;
                             } else if let Some(prev) = existing_by_id.get(&id) {
-                                // 未同步密文时保留本机既有密文，只同步元数据与权重
                                 next_keys.push(StoredKey {
                                     id,
                                     label,
@@ -664,7 +639,6 @@ pub(crate) async fn import_gateway_snapshot(
             }
             applied_files.push("gateway/providers.json".into());
         } else if !snapshot.secrets.is_empty() {
-            // 仅同步 secrets.enc.json（如密钥轮换或 OAuth 刷新）时直接用本机 MasterKey 原地更新既有 KeyPool 密文
             for (plugin_id, pools_map) in &mut cfg.keypools {
                 for (pool_id, spec) in pools_map {
                     for stored in &mut spec.keys {
@@ -684,7 +658,6 @@ pub(crate) async fn import_gateway_snapshot(
             }
         }
 
-        // 6. peers-template.json
         if let Some(v) = &peers_val {
             for p_val in v
                 .get("peers")
@@ -756,7 +729,6 @@ pub(crate) async fn import_gateway_snapshot(
             }
             applied_files.push("gateway/peers-template.json".into());
         } else if !snapshot.secrets.is_empty() {
-            // 仅同步 secrets.enc.json 时原地更新既有 Peer 的 API Key 密文
             for peer in &mut cfg.peers {
                 let secret_key = format!("peers/{}/api_key", peer.id);
                 if let Some(plain) = snapshot.secrets.get(&secret_key) {
@@ -767,7 +739,6 @@ pub(crate) async fn import_gateway_snapshot(
             }
         }
 
-        // 7. plugins-desired.json（安全红线：不绕过 trust-ledger！已装插件加入 active_plugins 后由 Stage 2 停在 PendingConfirmation；未装插件记入 pending_install_plugins）
         if let Some(v) = &desired_val {
             for item in v
                 .get("plugins")
@@ -797,7 +768,6 @@ pub(crate) async fn import_gateway_snapshot(
     })
     .map_err(|e| SyncError::Invalid(e.to_string()))?;
 
-    // 本机 Agent / Skills 插件激活清单（绝不绕过 agent-trust-ledger.toml：仅已安装且受信任者写入 agent-active.json，其余加入 pending_install_plugins）
     if let Some(agent_active_ids) = &parsed_agent_active {
         let trusted_local = trusted_local_plugin_ids(s)?;
         let mut next_active = BTreeSet::new();
@@ -821,7 +791,6 @@ pub(crate) async fn import_gateway_snapshot(
         }
     }
 
-    // 将同步解密的桌面端远程服务器管理密钥直接写回 desktop-nodes.json（0600 普通文件，零 OS 钥匙串）
     let mut imported_desktop_keys: BTreeMap<String, String> = BTreeMap::new();
     for (secret_path, plain) in &snapshot.secrets {
         if let Some(node_id) = secret_path

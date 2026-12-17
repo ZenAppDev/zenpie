@@ -1,5 +1,3 @@
-//! Windows tray popup anchor DPI probing, borderless `WS_POPUP` placement, and focus sampling.
-
 #![expect(
     unsafe_code,
     reason = "Windows 托盘弹窗锚点定位、无边框 WS_POPUP 样式、前景激活与失焦/外部点击采样需调用 user32/gdi/shcore Win32 API"
@@ -67,14 +65,10 @@ fn untrack_popup_hwnd(hwnd: isize) {
     }
 }
 
-/// Grant our own process permission to call `SetForegroundWindow` right when a tray icon click
-/// arrives in `tray_proc`, while Windows' shell click privilege is active.
 pub(super) fn allow_foreground_for_self() {
     let _ = unsafe { AllowSetForegroundWindow(std::process::id()) };
 }
 
-/// Strip `WS_CAPTION`/`WS_EX_NOACTIVATE` once on `hwnd`, snap it to `target_rect` if given
-/// (without re-firing `SWP_FRAMECHANGED` once borderless), and optionally activate it.
 fn apply_popup_window_placement(
     hwnd: HWND,
     target_rect: Option<(i32, i32, i32, i32)>,
@@ -176,10 +170,6 @@ fn apply_popup_window_placement(
     raw
 }
 
-/// Strip the implicit `WS_CAPTION` non-client frame and any `WS_EX_NOACTIVATE` bit from
-/// `known_hwnd` (or the visible tray popup HWND on initial discovery when `known_hwnd == 0`),
-/// snap it to `target_physical_rect` if provided, and optionally show and bring it into the
-/// OS foreground.
 fn configure_and_place_popup(
     known_hwnd: isize,
     target_physical_rect: Option<(i32, i32, i32, i32)>,
@@ -248,9 +238,6 @@ fn hide_popup_hwnd(popup_hwnd: isize) {
     }
 }
 
-/// Synchronously hide all currently visible tray popup HWNDs belonging to this process so
-/// switching between left-click popover, right-click quick menu, or the main window never
-/// leaves a popup overlapping on screen before async window destruction completes.
 pub(super) fn hide_visible_popups() {
     if let Ok(mut list) = TRACKED_POPUP_HWNDS.lock() {
         for raw in list.drain(..) {

@@ -1,17 +1,3 @@
-//! Track A：纯 Rust `wasmi` Core Wasm 运行时（03-plugin-abi.md 的「WIT 接口分层」与「加载器的七个阶段」两节，ADR-0002、ADR-0003）。
-//!
-//! ```text
-//! WasmRuntime ──compile()──▶ WasmModule（Stage 3：Arc<Module> 常驻；Stage 4 前半：静态校验）
-//!      │
-//!      └──plugin()──▶ WasmPlugin（实例池 + 能力环境）──handler()──▶ SlotHandler（接入能力槽位总线）
-//!                        │
-//!                        └─ call()：取实例 → call_resumable 驱动（fuel 分片 + 墙钟超时）→ 归还 / 作废
-//! ```
-//!
-//! **实例池与状态模型**（本实现的取舍）：多实例、实例本身不承诺状态——
-//! 每次调用独占一个实例，用完归还；陷阱即作废；并发度受 `max_instances` 约束。
-//! 需要跨调用状态的插件用 `storage-*`。实测实例化 25 µs、单实例 384 KB，代价很低。
-
 mod body;
 mod imports;
 mod instance;
@@ -48,53 +34,29 @@ use crate::{Manifest, Slot};
 use imports::{CallScope, HostState, PluginEnv, lock};
 use instance::Instance;
 
-/// Wasm 线性内存页大小。
 const WASM_PAGE: u64 = 64 * 1024;
 
-/// `protocol` 独占槽位并发实例池默认上限（12-protocol-translation.md 的「一个请求怎么被转换」一节）。
 pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
-/// `protocol` 独占槽位并发实例池宿主硬上限。
 pub const MAX_PROTOCOL_INSTANCES: usize = 128;
-/// 默认闲置实例回收时间（60 秒，缩短空闲 Wasm 实例线性内存滞留）。
 pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(60);
-/// 归还实例池时的线性内存上限（4 MiB）：调用过程中膨胀超过该阈值的实例直接丢弃。
 pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 4 * 1024 * 1024;
-/// 长期闲置 `lazy` 插件的 `WasmModule` 冷淘汰阈值（300 秒）。
 pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(300);
 
-/// 运行时配置（宿主硬上限；插件 `[limits]` 只能在这之内收窄或声明期望）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeConfig {
-    /// fuel 分片，默认 1 M。
     pub fuel_slice: u64,
-    /// 分配/释放等运行时函数的 fuel 上限。
     pub runtime_fuel: u64,
-    /// 默认单次调用超时（`[limits].call_timeout_ms` 缺省时）。
     pub default_call_timeout: Duration,
-    /// 单次调用超时的宿主硬上限。
     pub max_call_timeout: Duration,
-    /// `provider` 插件的单次调用超时（缺省值兼硬上限）。
-    ///
-    /// 非流式推理要等上游生成完整个回复才拿到响应头，`provider.call` 在这之前一直挂在 `http-send` 上，
-    /// 所以按单次推理请求的预算给，不用通用的 `default_call_timeout`；调用方 `CallContext` 的预算仍会再收窄。
     pub provider_call_timeout: Duration,
-    /// `tools` 插件的默认单次调用超时（如生图/生视频同步与 20s 混合轮询，默认 60s，受 `max_call_timeout` 钳制）。
     pub tools_call_timeout: Duration,
-    /// 提前返回后的无进展超时（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
     pub stream_idle_timeout: Duration,
-    /// 默认线性内存上限（MiB，默认 64）。
     pub default_memory_mb: u32,
-    /// 线性内存的宿主硬上限（MiB）。
     pub max_memory_mb: u32,
-    /// 单插件最大并发实例数。
     pub max_instances: usize,
-    /// `protocol` 独占槽位最大并发实例数（默认 32，硬上限 128）。
     pub protocol_max_instances: usize,
-    /// 默认闲置回收时间（`[limits].idle_reclaim_secs` 缺省时，默认 60 秒）。
     pub default_idle_reclaim: Duration,
-    /// 归还实例池时允许保留的最大线性内存字节数（默认 4 MiB，超出直接丢弃）。
     pub max_pooled_instance_memory_bytes: usize,
-    /// 长期闲置 `lazy` 插件的 `WasmModule` 冷淘汰时间（默认 300 秒）。
     pub lazy_module_evict_after: Duration,
 }
 
@@ -119,11 +81,6 @@ impl Default for RuntimeConfig {
     }
 }
 
-/// `wasmi` 运行时工厂：保存统一宿主配置与编译计数。
-///
-/// 每个已编译 [`WasmModule`] 持有独立的 `wasmi::Engine` 与 `Linker`：
-/// `wasmi` 的 `Engine::code_map` 是追加式 Arena，只有随 `Engine` 一同析构才会把已翻译字节码归还给分配器。
-/// 独立 `Engine` 可确保临时元数据探测、Stage 6 热重载与长期闲置 `lazy` 模块冷淘汰实现真正的 100% 内存回收。
 #[derive(Clone)]
 pub struct WasmRuntime {
     config: RuntimeConfig,
@@ -147,7 +104,6 @@ impl Default for WasmRuntime {
 }
 
 impl WasmRuntime {
-    /// 新建运行时配置句柄。
     pub fn new(config: RuntimeConfig) -> Self {
         Self {
             config,
@@ -156,42 +112,33 @@ impl WasmRuntime {
         }
     }
 
-    /// 标记发生了插件装载或调用活动，唤醒事件驱动的闲置回收任务。
     pub(crate) fn notify_activity(&self) {
         self.activity.notify_one();
     }
 
-    /// 等待下一次插件装载或调用活动（供事件驱动的闲置回收任务在完全空闲时挂起）。
     pub(crate) async fn wait_for_activity(&self) {
         self.activity.notified().await;
     }
 
-    /// 构造一个带 `LazyTranslation` 与 fuel 计量的独立 `wasmi::Engine` 与宿主 `Linker`。
     fn new_engine_and_linker() -> (Engine, Linker<HostState>) {
         let mut c = Config::default();
         c.consume_fuel(true)
             .compilation_mode(CompilationMode::LazyTranslation)
             .fuel_cost(CustomFuelCosts {
                 bytes_copied_per_fuel: 64,
-                // wasmi（版本以根 Cargo.toml 为准）在懒翻译时若剩余 fuel 低于翻译成本，compile_or_get_func_entry
-                // 会把 ResumableOutOfFuelError 包装成普通 Error 陷阱而不是可恢复的 OutOfFuel；
-                // 模块已在 Stage 3 完成校验，翻译成本不再从执行分片中扣除。
                 fuel_per_bytes_translated: 0,
                 fuel_per_bytes_validated: 0,
             });
         let engine = Engine::new(&c);
-        // 链接器只注册固定的宿主函数，失败属于宿主自身缺陷。
         let linker =
             imports::build_linker(&engine).unwrap_or_else(|e| panic!("宿主导入注册失败：{e}"));
         (engine, linker)
     }
 
-    /// 运行时配置。
     pub fn config(&self) -> &RuntimeConfig {
         &self.config
     }
 
-    /// 累计 `Module::new` 次数（性能不变量：同一插件只编译一次，05-e2e-testing.md 的「性能基准」一节）。
     pub fn compiles(&self) -> u64 {
         self.compiles.load(Ordering::Relaxed)
     }
@@ -204,7 +151,6 @@ impl WasmRuntime {
             .min(self.config.max_memory_mb)
     }
 
-    /// Stage 3 + Stage 4 前半：编译为独立 `Engine` 下的常驻字节码并做静态校验。不执行任何插件代码。
     pub fn compile(&self, bytes: &[u8], manifest: &Manifest) -> Result<WasmModule, LoadError> {
         let started = std::time::Instant::now();
         let (engine, linker) = Self::new_engine_and_linker();
@@ -225,7 +171,6 @@ impl WasmRuntime {
         })
     }
 
-    /// 以已确认的清单与宿主服务构造可调用的插件（此时还没有任何实例）。
     pub fn plugin(
         &self,
         module: WasmModule,
@@ -253,7 +198,6 @@ impl WasmRuntime {
         };
         if manifest.capabilities.allow_private_network && slots.iter().all(|s| *s == Slot::Provider)
         {
-            // 未注入内网客户端时保持 None，让 http-send 明确返回 unsupported。
             services.http = services.http_private.clone();
         }
         let mut caps = manifest.capabilities.clone();
@@ -283,11 +227,6 @@ impl WasmRuntime {
     }
 }
 
-/// 解析插件的单次调用超时：`[limits].call_timeout_ms` 只是期望值，由宿主钳制。
-///
-/// - `provider` 插件缺省用 `provider_call_timeout`，硬上限取它与通用上限中较大的一个；
-/// - `tools` 插件缺省用 `tools_call_timeout`（默认 60 s），硬上限是 `max_call_timeout`（120 s）；
-/// - 其他插件缺省用 `default_call_timeout`，硬上限是 `max_call_timeout`。
 fn call_timeout(
     config: &RuntimeConfig,
     declared_ms: Option<u32>,
@@ -321,7 +260,6 @@ struct ModuleInner {
     size: usize,
 }
 
-/// 已编译、已通过静态校验的模块：`Arc<wasmi::Module>` 常驻内存，克隆零成本。
 #[derive(Clone)]
 pub struct WasmModule {
     inner: Arc<ModuleInner>,
@@ -338,28 +276,23 @@ impl fmt::Debug for WasmModule {
 }
 
 impl WasmModule {
-    /// 解析后的 `zenpie:abi` 段。
     pub fn abi(&self) -> &AbiSection {
         &self.inner.abi
     }
 
-    /// `Module::new` 耗时。
     pub fn compile_time(&self) -> Duration {
         self.inner.compile_time
     }
 
-    /// 字节码大小。
     pub fn size(&self) -> usize {
         self.inner.size
     }
 
-    /// 观察模块是否已被全部释放（Stage 6「100% 回收」断言用）。
     pub fn downgrade(&self) -> WeakModule {
         WeakModule(Arc::downgrade(&self.inner))
     }
 }
 
-/// [`WasmModule`] 的弱引用。
 #[derive(Clone)]
 pub struct WeakModule(std::sync::Weak<ModuleInner>);
 
@@ -370,7 +303,6 @@ impl fmt::Debug for WeakModule {
 }
 
 impl WeakModule {
-    /// 模块是否仍被持有。
     pub fn is_alive(&self) -> bool {
         self.0.strong_count() > 0
     }
@@ -389,7 +321,6 @@ struct Idle {
     since: Instant,
 }
 
-/// 一个已加载的 Wasm 插件：实例池 + 能力环境。
 pub struct WasmPlugin {
     runtime: WasmRuntime,
     module: WasmModule,
@@ -416,35 +347,26 @@ impl fmt::Debug for WasmPlugin {
     }
 }
 
-/// 一次导出调用的结果。
-///
-/// 持有本次调用的句柄表：调用方从里面取走响应体（[`CallOutput::take_body`]）；
-/// 本对象析构即回收全部未取走的句柄（03-plugin-abi.md 的「值的编码规则」一节：句柄只在当次导出调用内有效）。
 #[derive(Debug)]
 pub struct CallOutput {
-    /// WIT 返回值的 JSON（含 `result` 信封）；无返回值时为 `None`。
     pub value: Option<Value>,
     bodies: Arc<Mutex<BodyTable>>,
 }
 
 impl CallOutput {
-    /// 取走读句柄对应的流。
     pub fn take_body(&self, handle: u32) -> Option<Body> {
         lock(&self.bodies).take(handle)
     }
 
-    /// 本次调用仍存活的句柄数（供跨仓插件测试夹具做零泄漏断言）。
     pub fn live_handles(&self) -> usize {
         lock(&self.bodies).live()
     }
 
-    /// 把 `{"ok": v}` / `{"err": e}` 信封拆开。
     pub fn into_result(self) -> Result<Value, PluginError> {
         unwrap_result(self.value.unwrap_or(Value::Null))
     }
 }
 
-/// 拆开 WIT `result` 信封；不是信封的值原样当作成功值。
 pub fn unwrap_result(value: Value) -> Result<Value, PluginError> {
     match value {
         Value::Object(mut map) if map.len() == 1 && map.contains_key("ok") => {
@@ -458,43 +380,35 @@ pub fn unwrap_result(value: Value) -> Result<Value, PluginError> {
 }
 
 impl WasmPlugin {
-    /// 插件 id。
     pub fn id(&self) -> &str {
         &self.env.plugin_id
     }
 
-    /// 底层模块。
     pub fn module(&self) -> &WasmModule {
         &self.module
     }
 
-    /// 累计实例化次数。
     pub fn instantiations(&self) -> u64 {
         self.stats.instantiations.load(Ordering::Relaxed)
     }
 
-    /// 实例池并发上限。
     pub fn max_instances(&self) -> usize {
         self.max_permits
     }
 
-    /// 当前正在执行中的并发调用数（含提前返回后的流式任务）。
     pub fn active_calls(&self) -> usize {
         self.max_permits
             .saturating_sub(self.permits.available_permits())
     }
 
-    /// 累计调用次数。
     pub fn calls(&self) -> u64 {
         self.stats.calls.load(Ordering::Relaxed)
     }
 
-    /// 累计陷阱（实例作废）次数。
     pub fn traps(&self) -> u64 {
         self.stats.traps.load(Ordering::Relaxed)
     }
 
-    /// 池内空闲实例数。
     pub fn idle_instances(&self) -> usize {
         self.pool
             .lock()
@@ -502,7 +416,6 @@ impl WasmPlugin {
             .len()
     }
 
-    /// 池内空闲实例的线性内存总字节数。
     pub fn idle_memory_bytes(&self) -> usize {
         self.pool
             .lock()
@@ -512,24 +425,20 @@ impl WasmPlugin {
             .sum()
     }
 
-    /// 生效的闲置回收时间。
     pub fn idle_reclaim(&self) -> Duration {
         self.idle_reclaim
     }
 
-    /// 池内最早放回的空闲实例已闲置的单调时长；池空时返回 `None`。
     pub(crate) fn oldest_idle_age(&self) -> Option<Duration> {
         let pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
         let oldest = pool.iter().map(|i| i.since).min()?;
         Some(oldest.elapsed())
     }
 
-    /// 唤醒所属运行时关联的闲置回收器（由加载器在插件正式入表或懒初始化完成后触发）。
     pub(crate) fn notify_activity(&self) {
         self.runtime.notify_activity();
     }
 
-    /// 距离最近一次调用（或初始化）已经过的单调时长，供 `lazy` 模块冷淘汰判定。
     pub fn idle_since_last_use(&self) -> Duration {
         let now_offset = self
             .created_at
@@ -551,7 +460,6 @@ impl WasmPlugin {
             .store(now_offset, Ordering::Relaxed);
     }
 
-    /// Stage 5 闲置回收：释放空闲超过 `idle` 的实例，保留 `Arc<Module>` 以便瞬时重新实例化。
     pub fn reclaim_idle(&self, idle: Duration) -> usize {
         let now = Instant::now();
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
@@ -560,7 +468,6 @@ impl WasmPlugin {
         before - pool.len()
     }
 
-    /// 预热一个实例（Stage 4 后半：实例化可行性核验，同时摊掉首次调用的实例化成本）。
     pub fn warm_up(&self) -> Result<(), CallError> {
         let inst = self.instantiate()?;
         self.release(inst);
@@ -582,7 +489,6 @@ impl WasmPlugin {
 
     fn release(&self, instance: Instance) {
         if instance.memory_size() > self.runtime.config.max_pooled_instance_memory_bytes {
-            // 线性内存已超过保留上限：直接丢弃实例释放线性内存，避免高水位常驻空闲池。
             drop(instance);
             return;
         }
@@ -607,10 +513,6 @@ impl WasmPlugin {
         }
     }
 
-    /// 调用一个导出：`interface` / `function` 为 WIT 名，`args` 为参数对象 JSON（03-plugin-abi.md 的「值的编码规则」一节）。
-    ///
-    /// 调用在独立 tokio 任务里执行：提前返回（见03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）时本函数先返回，插件在后台继续写管道；
-    /// 调用方 drop 返回的 future 不会打断插件，插件由超时或下游关闭结束。
     pub async fn call(
         self: &Arc<Self>,
         ctx: &CallContext,
@@ -622,8 +524,6 @@ impl WasmPlugin {
             .await
     }
 
-    /// 带输入流的调用：先把 `inputs` 放进本次调用的句柄表，再用分到的句柄号构造参数
-    /// （网关把客户端请求体作为 `http-request.body` 交给 provider 插件时使用）。
     pub async fn call_with_bodies(
         self: &Arc<Self>,
         ctx: &CallContext,
@@ -632,7 +532,6 @@ impl WasmPlugin {
         inputs: Vec<Body>,
         build_args: impl FnOnce(&[u32]) -> Vec<u8>,
     ) -> Result<CallOutput, CallError> {
-        // 按模块所属 ABI 代拼导出名（Stage 4 已保证代一定存在）
         let export = self.module.abi().generation().map_or_else(
             || core::export_name(interface, function),
             |g| g.export_name(interface, function),
@@ -647,7 +546,6 @@ impl WasmPlugin {
             .map_err(|_| CallError::Busy)?;
         let mut inst = self.checkout()?;
 
-        // 插件内部再发起的总线调用以「本插件」身份进入（use_slots 授权与防环都基于调用链）。
         let inner_ctx = if ctx.caller() == Some(self.id()) {
             ctx.clone()
         } else {
@@ -687,7 +585,6 @@ impl WasmPlugin {
             {
                 let mut table = lock(&task_bodies);
                 match &result {
-                    // 提前返回之后陷阱：以 body-finish(err) 语义结束全部管道（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
                     Err(e) => {
                         let err = e.clone().into_plugin_error();
                         table.finish_all_writers(&err);
@@ -700,12 +597,9 @@ impl WasmPlugin {
             data.inbox = None;
             data.pending = None;
             match &result {
-                Err(CallError::Cancelled) => {
-                    // 调用方主动取消：半途实例已不可安全复用，直接丢弃释放许可，但不计入插件陷阱统计。
-                }
+                Err(CallError::Cancelled) => {}
                 Err(_) => {
                     this.stats.traps.fetch_add(1, Ordering::Relaxed);
-                    // 陷阱的实例直接丢弃（03-plugin-abi.md 的「加载器的七个阶段」一节）。
                 }
                 Ok(_) => {
                     this.release(inst);
@@ -713,9 +607,7 @@ impl WasmPlugin {
             }
             this.touch_used();
             drop(permit);
-            // 先归还实例并释放并发许可，再唤醒回收器并交付结果，确保回收器读取到最新的 active_calls 与池状态。
             this.runtime.notify_activity();
-            // 提前返回的调用早在03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节的 `return` 处交付过结果，这里 `early` 已为空。
             if let Some(tx) = early.take() {
                 let _ = tx.send(result);
             }
@@ -734,7 +626,6 @@ impl WasmPlugin {
         Ok(CallOutput { value, bodies })
     }
 
-    /// 接入能力槽位总线的处理器（槽位决定导出接口）。
     pub fn handler(self: &Arc<Self>, slot: Slot) -> Option<Arc<dyn SlotHandler>> {
         let iface = core::slot_interface(slot.as_str())?;
         self.slots.contains(&slot).then(|| {
@@ -746,7 +637,6 @@ impl WasmPlugin {
     }
 }
 
-/// 总线处理器：`bus-invoke(slot, method, payload)` → 该槽位接口的同名导出。
 struct WasmSlotHandler {
     plugin: Arc<WasmPlugin>,
     interface: &'static core::ExportInterface,
@@ -789,11 +679,6 @@ impl SlotHandler for WasmSlotHandler {
     }
 }
 
-/// 跨插件总线调用 `provider::call` 的 `BodyHandle` 桥接：
-///
-/// Wasm 插件不能跨实例传递 `BodyHandle`，因此入参中的 `req.body`（JSON 值/字符串）或 `req.body_b64`
-/// 由宿主转为本次调用的 `Body::from_bytes` 句柄；返回体中的响应句柄由宿主按 `MAX_MESSAGE_BYTES` 上限
-/// 排空并还原为 JSON `body`（或二进制 `body_b64`），同时严防超大流式响应（如视频）挤爆线性内存。
 async fn invoke_provider_call_over_bus(
     plugin: &Arc<WasmPlugin>,
     ctx: &CallContext,
@@ -933,21 +818,16 @@ mod tests {
             ..RuntimeConfig::default()
         };
         let s = Duration::from_secs;
-        // 未声明 call_timeout_ms 的 provider 插件不再落到通用的 15 s
         assert_eq!(call_timeout(&cfg, None, true, false), s(600));
-        // 声明 600 s 的 provider 插件能用满预算，而不是被通用上限 120 s 钳住
         assert_eq!(call_timeout(&cfg, Some(600_000), true, false), s(600));
         assert_eq!(call_timeout(&cfg, Some(3_600_000), true, false), s(600));
-        // 插件自己收窄的期望照样生效
         assert_eq!(call_timeout(&cfg, Some(5_000), true, false), s(5));
-        // Slot::Tools 插件默认 60 s，受 max_call_timeout (120 s) 钳制
         assert_eq!(call_timeout(&cfg, None, false, true), s(60));
         assert_eq!(call_timeout(&cfg, Some(90_000), false, true), s(90));
         assert_eq!(
             call_timeout(&cfg, Some(600_000), false, true),
             cfg.max_call_timeout
         );
-        // 其他槽位不变
         assert_eq!(
             call_timeout(&cfg, None, false, false),
             cfg.default_call_timeout
@@ -1031,7 +911,6 @@ mod tests {
             stats: Stats::default(),
         });
 
-        // Cancel a pre-streaming call while suspended in sleep-ms.
         let cancelled = tokio::time::timeout(
             Duration::from_millis(40),
             plugin.call(&CallContext::host(), "observer", "on-event", b"{}".to_vec()),
@@ -1039,7 +918,6 @@ mod tests {
         .await;
         assert!(cancelled.is_err(), "outer timeout should cancel the call");
 
-        // Driver aborts promptly, discards dirty instance, releases permit, and keeps traps == 0.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while plugin.active_calls() > 0 {
             assert!(
@@ -1056,7 +934,6 @@ mod tests {
         );
         assert_eq!(plugin.instantiations(), 1);
 
-        // Next call immediately acquires the freed single permit on a fresh instance.
         plugin
             .call(&CallContext::host(), "observer", "fast", b"{}".to_vec())
             .await

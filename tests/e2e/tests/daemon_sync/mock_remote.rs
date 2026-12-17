@@ -1,5 +1,3 @@
-//! 本地内存 HTTP Mock 远程同步仓（零外部 `git` CLI，供 `daemon_sync` E2E 完整覆盖插件化同步链路）。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -73,7 +71,6 @@ struct RepoInner {
     commits: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
 }
 
-/// 运行在 `127.0.0.1:<随机端口>` 的假远程同步仓库服务。
 #[derive(Clone)]
 pub(crate) struct MockSyncRemote {
     url: String,
@@ -237,7 +234,6 @@ async fn api_commit_push(
     })))
 }
 
-/// 在 `home/data/plugins/e2e-sync-backend` 安装测试用 `Slot::Tools` 同步插件包。
 pub(crate) fn install_sync_plugin(home: &Path) {
     let plugins_dir = home.join("data/plugins");
     fs::create_dir_all(&plugins_dir).expect("mkdir plugins");
@@ -249,7 +245,6 @@ pub(crate) fn install_sync_plugin(home: &Path) {
     spec.write_to_dir(&plugins_dir.join("e2e-sync-backend"));
 }
 
-/// 激活并信任 `e2e-sync-backend` 同步插件。
 pub(crate) async fn activate_sync_plugin(admin: &AdminClient) {
     admin
         .enable("e2e-sync-backend")

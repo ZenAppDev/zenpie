@@ -1,5 +1,3 @@
-//! Tray OTA update check/download/verify/apply flow and safe local plugin updates.
-
 use std::time::{Duration, Instant};
 
 use zenpie_x::ota::{MAX_AUTO_APPLY_FAILURES, UpdateState, auto_apply_backoff};
@@ -15,7 +13,6 @@ use super::snapshot::{open_local_host_refreshed, probe_local_admin};
 use super::worker::SyncWorker;
 use super::{TrayUpdatePhase, format_tray_plugin_update_notice};
 
-/// 托盘后台空闲态（主窗口隐藏到托盘）定时检查软件更新周期（1 小时；命中 6 小时 ETag 缓存时零拉网）。
 pub(super) const TRAY_PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 fn tray_backoff_deadline(
@@ -185,7 +182,6 @@ impl SyncWorker {
         Some((st.active_requests, st.idle_secs))
     }
 
-    /// 托盘纯空闲态（主窗口与悬浮窗均已关闭）定时检查更新：命中 6 小时本地缓存时零网络请求。
     pub(super) async fn handle_periodic_ota_check(&mut self) {
         if !self.is_idle() || DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
             return;
@@ -217,8 +213,6 @@ impl SyncWorker {
         }
     }
 
-    /// 托盘纯空闲态下检查网关是否已连续空闲 60 秒；满足条件时自动下载校验并静默以
-    /// `--gui --minimized` 重启更新（绝不意外弹出主窗口）。
     pub(super) async fn handle_idle_auto_apply(&mut self) {
         self.handle_idle_auto_apply_with(DesktopUpdater::auto_disabled())
             .await;
@@ -264,8 +258,6 @@ impl SyncWorker {
                         s.update_phase = TrayUpdatePhase::Ready { version: ready_ver };
                     });
                     (self.on_changed)();
-                    // Yield back to the event loop once so any queued SetIdle(false) / OpenMain
-                    // command is processed first, then re-evaluate on the exact remaining grace.
                     self.idle_ota_earliest_at = Some(tokio::time::Instant::now());
                     self.updater = Some(u);
                     return;
@@ -330,7 +322,6 @@ impl SyncWorker {
             self.updater = Some(u);
             return;
         };
-        // 二次复核网关空闲态，关闭竞态窗口。
         let Some((recheck_active, recheck_idle)) = self.query_tray_local_gateway_idle().await
         else {
             self.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
@@ -390,7 +381,6 @@ impl SyncWorker {
         };
         let _ = u.hydrate_from_shared_or_staged();
 
-        // 1. Resolve target offer or ready package (reusing cached discovery without re-checking).
         let mut ready_version = match u.state() {
             UpdateState::Ready(prep) => Some(prep.version.clone()),
             _ => None,
@@ -432,7 +422,6 @@ impl SyncWorker {
             }
         }
 
-        // 2. Download, verify (4x SHA-256), and stage if not already ready on disk.
         if ready_version.is_none()
             && let Some(offer) = offer_to_download
         {
@@ -463,8 +452,6 @@ impl SyncWorker {
             }
         }
 
-        // 3. Drain local `zenpie`, cancel background helper, arm single `--relaunch` helper,
-        //    and signal `main.rs` to quit cleanly so the swap & relaunch runs immediately.
         if let Some(ver) = ready_version {
             let Some(apply_lock) = OtaApplyLock::try_acquire() else {
                 self.updater = Some(u);
@@ -561,8 +548,6 @@ mod tests {
                 s.summary.update_version = Some("99.0.0".into());
             });
 
-            // 1. Updater in Failed state must NOT schedule an immediate idle OTA wakeup even when
-            //    summary.update_version is still populated and consecutive_failures < MAX.
             let mut failed_updater =
                 DesktopUpdater::new_with_dirs(cfg.clone(), dirs.clone(), exe.clone())
                     .expect("updater");
@@ -578,7 +563,6 @@ mod tests {
                 "Failed updater must park instead of spinning in handle_idle_auto_apply"
             );
 
-            // 2. Updater in Idle / UpToDate state must also return None even if summary.update_version is set.
             let mut up_to_date =
                 DesktopUpdater::new_with_dirs(cfg, dirs.clone(), exe).expect("updater");
             up_to_date.apply_check_result(Ok(None));
@@ -588,9 +572,6 @@ mod tests {
                 "UpToDate updater must not trigger idle auto-apply"
             );
 
-            // 3. When updater is None with a stale summary.update_version, one handle_idle_auto_apply
-            //    call clears stale state / installs Idle updater without writing update prefs to disk,
-            //    and subsequent next_idle_ota_deadline returns None (no tight loop).
             worker.updater = None;
             worker.idle_ota_guard.reset();
             worker.idle_ota_earliest_at = None;
@@ -609,7 +590,6 @@ mod tests {
                 "unchanged UpdatePreferences must not rewrite update-prefs.json on every idle check"
             );
 
-            // 4. SetIdle(true) must preserve an active future backoff deadline instead of wiping it.
             let future_backoff = tokio::time::Instant::now() + Duration::from_secs(300);
             worker.idle_ota_earliest_at = Some(future_backoff);
             worker.handle_command(SyncCommand::SetIdle(true)).await;
@@ -619,7 +599,6 @@ mod tests {
                 "SetIdle(true) must not wipe a future idle OTA backoff deadline"
             );
 
-            // A past deadline is cleared when entering idle.
             worker.idle_ota_earliest_at =
                 Some(tokio::time::Instant::now() - Duration::from_secs(5));
             worker.handle_command(SyncCommand::SetIdle(true)).await;
@@ -643,7 +622,6 @@ mod tests {
             .expect("bind");
         let addr = listener.local_addr().expect("addr");
         let server = tokio::spawn(async move {
-            // Serve minimal JSON responses for pull_live_snapshot (/api/v1/status, etc.)
             for _ in 0..8 {
                 let Ok((mut sock, _)) =
                     tokio::time::timeout(Duration::from_secs(2), listener.accept())

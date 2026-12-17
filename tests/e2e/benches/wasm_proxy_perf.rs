@@ -1,21 +1,3 @@
-//! E2E-PERF-001：Wasm 模块加载与流式代理附加开销基准（docs/architecture/05-e2e-testing.md 的「性能基准」一节）。
-//!
-//! ```text
-//! cargo bench -p zenpie-e2e --bench wasm_proxy_perf            # 完整采样
-//! cargo bench -p zenpie-e2e --bench wasm_proxy_perf -- --quick # CI 冒烟
-//! ```
-//!
-//! 1. **`wasmi::Module` 加载**：对真实夹具插件反复执行 `WasmRuntime::compile`（`Module::new` + Stage 4 校验），
-//!    报告 p50 / p95 / p99；验收 p95 `< 5 ms`。
-//! 2. **流式代理附加开销（配对差分）**：每轮交替测量
-//!    - `T_direct`：宿主直接经传输层拉取上游 SSE 流；
-//!    - `T_proxied`：同一上游经 `provider.call` 插件直通（`BodyHandle` 原样交回）后再拉取；
-//!
-//!    取 `ΔT = T_proxied - T_direct` 的分位数，抵消上游与运行时调度的共同波动；验收 p95 `< 1 ms`。
-//!
-//! 上游为进程内 Fake（不含真实网络），测的是加载器与 Wasm 边界本身的开销。
-//! 设置 `ZENPIE_BENCH_OUT=<path>` 时把 JSON 摘要写到文件。
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,7 +27,6 @@ fn main() {
         .build()
         .expect("runtime");
 
-    // ---------------------------------------------------------------- 1. Module::new
     let wasm = guest_wasm(GuestVariant::Gateway);
     let manifest = PluginSpec::new("bench-provider", Slot::Provider)
         .allow_hosts(&["api.example.com"])
@@ -61,7 +42,6 @@ fn main() {
         .collect();
     let load = percentiles(load);
 
-    // ---------------------------------------------------------------- 2. 配对差分
     let http = FakeHttp::new();
     let url = "https://api.example.com/v1/chat";
     let chunks: Vec<Bytes> = (0..100)
@@ -128,7 +108,6 @@ fn main() {
         }
         let (mut d, mut p, mut delta) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..proxy_n {
-            // 交替先后顺序，抵消顺序偏差
             let (td, tp) = if i % 2 == 0 {
                 let a = direct_once().await;
                 let b = proxied_once().await;

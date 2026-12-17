@@ -16,18 +16,13 @@ use super::{
     RegistryEntry, RegistryIndex, SWR_SYNC_TIMEOUT, Source, io, normalize_repository,
 };
 
-/// 一次拉取的结果来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FetchOutcome {
-    /// 拉到了新正文。
     Fetched,
-    /// 304，复用缓存并刷新时间戳。
     NotModified,
-    /// Fresh TTL 内直接命中本地缓存，零网络请求。
     Cached,
-    /// 网络不可用或限流，回落到缓存。
     Offline,
 }
 
@@ -47,7 +42,6 @@ fn cache_path(cache_dir: &Path, source: &str) -> PathBuf {
 }
 
 fn load_cache(cache_dir: &Path, source: &str) -> IndexCache {
-    // 损坏缓存静默删除重建（09-persistence-and-caching.md 的「目录分工」一节）
     zenpie_x::load_cache_json(&cache_path(cache_dir, source)).unwrap_or_default()
 }
 
@@ -59,29 +53,19 @@ fn save_cache(cache_dir: &Path, source: &str, c: &IndexCache) -> Result<(), Disc
     .map_err(io)
 }
 
-/// 删除某个订阅源的索引缓存文件（删源即删，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 pub fn remove_source_cache(cache_dir: &Path, source: &str) {
     let _ = zenpie_x::remove_if_exists(&cache_path(cache_dir, source));
 }
 
-/// 纯本地读取到的缓存索引快照（零外网请求）。
 #[derive(Debug, Clone)]
 pub struct CachedIndex {
-    /// 索引。
     pub index: RegistryIndex,
-    /// 上次成功拉取时间（Unix 秒）。
     pub fetched_at: u64,
-    /// 是否超过 `fresh_ttl_secs` 需要后台 SWR 校验。
     pub stale: bool,
-    /// 若上次遭遇限流，记录冷却截止时间（Unix 秒）。
     pub rate_limit_until: Option<u64>,
-    /// 当前缓存 ETag。
     pub etag: Option<String>,
 }
 
-/// 纯本地读取某个源的索引缓存（严禁发起任何网络请求，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
-///
-/// 缓存不存在或解析/仓库校验失败时静默删除损坏缓存并返回 `None`。
 pub fn read_cached_index(
     source: &Source,
     cache_dir: &Path,
@@ -106,30 +90,20 @@ pub fn read_cached_index(
     })
 }
 
-/// 拉取结果。
 #[derive(Debug, Clone)]
 pub struct FetchedIndex {
-    /// 索引。
     pub index: RegistryIndex,
-    /// 来源。
     pub outcome: FetchOutcome,
-    /// 上次成功拉取时间（Unix 秒）。
     pub fetched_at: u64,
-    /// 若遭遇限流回落缓存，记录限流冷却截止时间。
     pub rate_limit_until: Option<u64>,
 }
 
-/// 同源索引同步协调器，复用 Fresh TTL、ETag 与 Single-Flight。
 #[derive(Debug, Default)]
 pub struct IndexSyncCoordinator {
     in_flight: SingleFlight<FetchedIndex>,
 }
 
 impl IndexSyncCoordinator {
-    /// 同步单个订阅源：
-    /// - `!force` 且缓存未超过 `fresh_ttl_secs`：零网络请求，直接返回 `FetchOutcome::Cached`；
-    /// - 否则按 `source.id` 进入 Single-Flight 合并，发 1 次带 `If-None-Match` 的条件请求；
-    /// - `304` 原子刷新 `fetched_at`；`403`/`429` 记录 `rate_limit_until` 并优先回落本地缓存。
     pub async fn sync_source(
         &self,
         client: &reqwest::Client,
@@ -161,7 +135,6 @@ impl IndexSyncCoordinator {
     }
 }
 
-/// 拉取某个源的索引：带 `If-None-Match`；304 复用缓存并刷新时间戳；网络失败回落缓存（离线可用）。
 pub async fn fetch_index(
     client: &reqwest::Client,
     source: &Source,
@@ -185,7 +158,6 @@ async fn fetch_index_inner(
     timeout: Duration,
 ) -> Result<FetchedIndex, DiscoveryError> {
     let mut cache = load_cache(cache_dir, &source.id);
-    // 若处于限流冷却期且本地已有缓存，直接离线回落避免继续撞击限流
     if let Some(until) = cache.rate_limit_until
         && now < until
         && !cache.body.is_empty()
@@ -284,17 +256,10 @@ async fn fetch_index_inner(
     })
 }
 
-// ------------------------------------------------------------------ 已读基线（state/discovery-seen.json）
-
-/// 独立于 `cache/` 的订阅源已读基线（09-persistence-and-caching.md 的「目录分工」一节）。
-///
-/// 清空 `cache/` 时不会丢失已浏览记录，避免老插件重新弹「新上架」。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoverySeen {
-    /// 格式版本。
     #[serde(default = "seen_schema")]
     pub schema_version: u32,
-    /// `source_id -> 已读 plugin_id 集合`。
     #[serde(default)]
     pub sources: BTreeMap<String, BTreeSet<String>>,
 }
@@ -317,7 +282,6 @@ fn seen_state_path(state_dir: &Path) -> PathBuf {
 }
 
 impl DiscoverySeen {
-    /// 读取 `state/discovery-seen.json`；文件损坏时留证备份 `.corrupt.<ts>` 并回退默认值（09-persistence-and-caching.md 的「目录分工」一节）。
     pub fn load(state_dir: &Path) -> Self {
         let (seen, quarantined) =
             zenpie_x::load_json_or_quarantine::<Self>(&seen_state_path(state_dir));
@@ -327,14 +291,12 @@ impl DiscoverySeen {
         seen
     }
 
-    /// 原子保存至 `state/discovery-seen.json`。
     pub fn save(&self, state_dir: &Path) -> Result<(), DiscoveryError> {
         let bytes = serde_json::to_vec_pretty(self).map_err(io)?;
         zenpie_x::atomic_write(&seen_state_path(state_dir), &bytes).map_err(io)
     }
 }
 
-/// 读取某个源已经看过的插件 id（`state/discovery-seen.json`）。
 pub fn last_seen_state(state_dir: &Path, source: &str) -> BTreeSet<String> {
     DiscoverySeen::load(state_dir)
         .sources
@@ -342,7 +304,6 @@ pub fn last_seen_state(state_dir: &Path, source: &str) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// 用户浏览过发现列表后在 `state/discovery-seen.json` 中标记为已读。
 pub fn mark_seen_state(
     state_dir: &Path,
     source: &str,
@@ -356,19 +317,12 @@ pub fn mark_seen_state(
     seen.save(state_dir)
 }
 
-// ------------------------------------------------------------------ L2 更新比对快照缓存
-
-/// 双宿主更新比对汇总快照（`cache/discovery/update-summary.json`，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSummaryCache {
-    /// 格式版本（`1`：纳入宿主版本/策略、安装来源/锁定态与完整索引内容）。
     #[serde(default = "seen_schema")]
     pub schema_version: u32,
-    /// 输入指纹：`sha256(宿主版本/策略 + 已装插件清单/来源/锁定态 + 各源索引快照)`。
     pub fingerprint: String,
-    /// 计算时间（Unix 秒）。
     pub computed_at: u64,
-    /// 更新状态列表。
     #[serde(default)]
     pub updates: Vec<UpdateStatus>,
 }
@@ -378,13 +332,8 @@ fn update_summary_path(cache_dir: &Path) -> PathBuf {
 }
 
 impl UpdateSummaryCache {
-    /// Current `update-summary.json` schema version.
     pub const SCHEMA_VERSION: u32 = 1;
 
-    /// Compute a complete deterministic fingerprint covering every input read by [`super::check_update`]:
-    /// host version, host policy, each installed manifest (`id`, `version`, `repository`, slots),
-    /// its `InstallState` (`origin_kind`, `source_id`, `repository`, `pinned`), and each enabled
-    /// source's repository, revision, and plugin entries.
     pub fn fingerprint_inputs(
         installed: &[(&Manifest, Option<&InstallState>)],
         indexes: &BTreeMap<String, RegistryIndex>,
@@ -492,25 +441,20 @@ impl UpdateSummaryCache {
         package::sha256_hex(&buf)
     }
 
-    /// 仅当格式版本与输入指纹均一致时命中快照；损坏静默删除。
     pub fn load_matching(cache_dir: &Path, fingerprint: &str) -> Option<Self> {
         let cached: Self = zenpie_x::load_cache_json(&update_summary_path(cache_dir))?;
         (cached.schema_version == Self::SCHEMA_VERSION && cached.fingerprint == fingerprint)
             .then_some(cached)
     }
 
-    /// 原子写入。
     pub fn save(&self, cache_dir: &Path) -> Result<(), DiscoveryError> {
         let bytes = serde_json::to_vec(self).map_err(io)?;
         zenpie_x::atomic_write(&update_summary_path(cache_dir), &bytes).map_err(io)
     }
 }
 
-// ------------------------------------------------------------------ L3 内容寻址插件归档缓存
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PackageLruIndex {
-    /// `sha256 -> (last_access_unix_secs, byte_len)`。
     #[serde(default)]
     entries: BTreeMap<String, (u64, u64)>,
 }
@@ -529,9 +473,6 @@ fn package_lru_path(cache_dir: &Path) -> PathBuf {
     cache_dir.join("packages").join(".lru.json")
 }
 
-/// 从内容寻址归档缓存读取并**强制复算 SHA-256**（09-persistence-and-caching.md 的「缓存怎么刷新」一节，`E2E-PERSIST-005`）。
-///
-/// 若本地缓存文件被篡改或截断，立即静默删除并返回 `None`，由调用方回退重新下载校验。
 pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<u8>> {
     let sha = expected_sha256.to_ascii_lowercase();
     if !valid_sha256_hex(&sha) {
@@ -566,7 +507,6 @@ pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<
     Some(bytes)
 }
 
-/// 将已校验的插件归档写入内容寻址缓存并执行 LRU 淘汰（默认上限 256 MiB，优先淘汰 14 天未访问项）。
 pub fn package_cache_put(
     cache_dir: &Path,
     expected_sha256: &str,
@@ -594,11 +534,9 @@ pub fn package_cache_put(
         zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
     lru.entries.insert(sha.clone(), (now, bytes.len() as u64));
 
-    // 先清掉已经不存在的孤立条目
     lru.entries
         .retain(|k, _| package_file_path(cache_dir, k).is_file());
 
-    // 1. 优先清理超过 14 天未访问的归档（不删刚刚写入的当前项）
     let stale_keys: Vec<String> = lru
         .entries
         .iter()
@@ -612,7 +550,6 @@ pub fn package_cache_put(
         lru.entries.remove(&k);
     }
 
-    // 2. 总容量仍超上限时按最久未访问淘汰
     let mut total: u64 = lru.entries.values().map(|(_, len)| *len).sum();
     if total > max_bytes {
         let mut victims: Vec<(u64, String, u64)> = lru
@@ -638,7 +575,6 @@ pub fn package_cache_put(
     Ok(())
 }
 
-/// 优先命中内容寻址归档缓存的下载入口：命中返回 `(bytes, true)`（零网络）；未命中或校验损坏自动回源下载并缓存。
 pub async fn download_cached(
     client: &reqwest::Client,
     url: &str,

@@ -1,5 +1,3 @@
-//! 外部全局技能发现、共管纳管（MoveIntoManaged / CopyOnly）、冲突策略与悬空链接清理测试。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,7 +26,6 @@ fn create_skill(dir: &Path, name: &str, desc: &str) {
     write_file(&dir.join("SKILL.md"), md.as_bytes());
 }
 
-/// 跨平台创建目录链接（Unix 使用 symlink，Windows 优先 symlink_dir，无特权时回退到 NTFS junction）。
 fn create_dir_link(link: &Path, target: &Path) {
     if let Some(parent) = link.parent() {
         fs::create_dir_all(parent).expect("create link parent");
@@ -160,7 +157,6 @@ fn make_sandbox() -> (TempDir, PathBuf, PathBuf, PathBuf, LocalHost) {
 fn scan_discovers_deduplicates_skips_managed_and_surfaces_invalid_and_broken_links() {
     let (_tmp, home, config, data, host) = make_sandbox();
 
-    // 1. 有效技能：~/.agents/skills/deep-research + ~/.pi/agent/skills/deep-research 链接到同一目录
     let shared_skill = home.join(".agents/skills/deep-research");
     create_skill(&shared_skill, "deep-research", "Multi-agent research skill");
     write_file(
@@ -170,11 +166,9 @@ fn scan_discovers_deduplicates_skips_managed_and_surfaces_invalid_and_broken_lin
     let pi_link = home.join(".pi/agent/skills/deep-research");
     create_dir_link(&pi_link, &shared_skill);
 
-    // 2. DSH 目录下的独立技能
     let dsh_skill = config.join("dsh/skills/dsh-helper");
     create_skill(&dsh_skill, "dsh-helper", "DSH helper skill");
 
-    // 3. 已由 ZenPie 管理的目录（含 .zenpie-managed.json），应跳过
     let managed = home.join(".claude/skills/already-managed");
     create_skill(&managed, "already-managed", "Managed by ZenPie");
     write_file(
@@ -182,21 +176,17 @@ fn scan_discovers_deduplicates_skips_managed_and_surfaces_invalid_and_broken_lin
         br#"{"owner":"agent-claude","files":{}}"#,
     );
 
-    // 4. 缺少 SKILL.md 的非空目录 -> InvalidSkill
     let partial = home.join(".codex/skills/partial-skill");
     write_file(&partial.join("scripts/helper.py"), b"print(1)\n");
 
-    // 5. 空目录 -> 跳过
     fs::create_dir_all(home.join(".codex/skills/empty-dir")).expect("create empty dir");
 
-    // 6. 悬空链接 -> BrokenLink
     let doomed_target = home.join("doomed-target");
     fs::create_dir_all(&doomed_target).expect("create doomed target");
     let broken_link = home.join(".pi/agent/skills/dangling-skill");
     create_dir_link(&broken_link, &doomed_target);
     fs::remove_dir_all(&doomed_target).expect("remove target to make link broken");
 
-    // 7. <data>/skills/local 中：一个未登记（应发现），一个已登记（应跳过）
     let orphan_local = data.join("skills/local/orphan-local");
     create_skill(&orphan_local, "orphan-local", "Orphan local skill");
 
@@ -219,17 +209,14 @@ fn scan_discovers_deduplicates_skips_managed_and_surfaces_invalid_and_broken_lin
     )
     .expect("register in-library");
 
-    // 外部同名技能应标 already_in_library = true
     let dup_external = home.join(".claude/skills/in-library");
     create_skill(&dup_external, "in-library", "External duplicate");
 
     let found = host.scan_external_skills().expect("scan external skills");
 
-    // 验证跳过 already-managed、empty-dir、registered_local
     assert!(!found.iter().any(|s| s.id == "already-managed"));
     assert!(!found.iter().any(|s| s.id == "empty-dir"));
 
-    // 验证 deep-research 合并了两个来源且 primary_path 是真实目录
     let deep = found
         .iter()
         .find(|s| s.id == "deep-research")
@@ -253,7 +240,6 @@ fn scan_discovers_deduplicates_skips_managed_and_surfaces_invalid_and_broken_lin
             .is_some_and(|p| p.contains("deep-research"))
     );
 
-    // 验证 DSH、orphan-local、already_in_library
     assert!(
         found
             .iter()
@@ -270,7 +256,6 @@ fn scan_discovers_deduplicates_skips_managed_and_surfaces_invalid_and_broken_lin
         .expect("external in-library found");
     assert!(dup.already_in_library);
 
-    // 验证 InvalidSkill 和 BrokenLink，且排序为 Unmanaged -> InvalidSkill -> BrokenLink
     let partial_item = found
         .iter()
         .find(|s| s.id == "partial-skill")
@@ -341,9 +326,7 @@ fn adopt_copy_only_copies_assets_registers_settings_and_preserves_origin() {
         result.warnings
     );
 
-    // 原目录保持完好
     assert!(src.join("SKILL.md").is_file());
-    // 目标受管目录包含完整文本与二进制文件
     let dest = data.join("skills/local/design-kit");
     assert!(dest.join("SKILL.md").is_file());
     assert_eq!(
@@ -351,7 +334,6 @@ fn adopt_copy_only_copies_assets_registers_settings_and_preserves_origin() {
         png_bytes
     );
 
-    // 验证已写入 LocalSettings 且未内联 files
     let settings = host.settings("custom-skills-hub", "default");
     let skill_entry = settings["skills"]
         .as_array()
@@ -405,15 +387,11 @@ fn adopt_move_into_managed_creates_snapshot_cleans_origin_and_allows_drift_free_
     let snap_dir = data.join("agent-snapshots").join(&snap_id);
     assert!(snap_dir.join("adopt-manifest.json").is_file());
     assert!(snap_dir.join("backups/0/SKILL.md").is_file());
-    // SyncExecutor::snapshots 不应把 adopt 快照误当成同步回滚快照
     assert!(host.executor().snapshots().is_empty());
 
-    // 原未受管目录已清理
     assert!(!pi_skill.exists());
-    // 受管库已保存文件
     assert!(data.join("skills/local/code-review/SKILL.md").is_file());
 
-    // 随后执行 SyncExecutor 同步到 ~/.pi/agent/skills/code-review 不应触发 Drift
     let caps = Capabilities {
         agent_paths: vec!["$HOME/.pi/agent/skills/**".into()],
         ..Capabilities::default()
@@ -451,7 +429,6 @@ fn conflict_policies_reject_rename_overwrite_local_and_protect_remote_locked() {
     let src2 = home.join(".claude/skills/my-skill");
     create_skill(&src2, "my-skill", "Second version");
 
-    // 首次纳管成功
     host.adopt_external_skill(AdoptExternalSkillRequest {
         source_path: src1.clone(),
         skill_id: None,
@@ -464,7 +441,6 @@ fn conflict_policies_reject_rename_overwrite_local_and_protect_remote_locked() {
     })
     .expect("first adopt");
 
-    // Reject 拒绝重名
     let err = host
         .adopt_external_skill(AdoptExternalSkillRequest {
             source_path: src2.clone(),
@@ -479,7 +455,6 @@ fn conflict_policies_reject_rename_overwrite_local_and_protect_remote_locked() {
         .expect_err("reject duplicate");
     assert!(err.to_string().contains("已存在"));
 
-    // Rename 自动后缀 -2
     let renamed = host
         .adopt_external_skill(AdoptExternalSkillRequest {
             source_path: src2.clone(),
@@ -495,7 +470,6 @@ fn conflict_policies_reject_rename_overwrite_local_and_protect_remote_locked() {
     assert_eq!(renamed.id, "my-skill-2");
     assert!(data.join("skills/local/my-skill-2/SKILL.md").is_file());
 
-    // OverwriteLocal 覆盖已有本地技能
     let overwritten = host
         .adopt_external_skill(AdoptExternalSkillRequest {
             source_path: src2.clone(),
@@ -512,7 +486,6 @@ fn conflict_policies_reject_rename_overwrite_local_and_protect_remote_locked() {
     let body = fs::read_to_string(data.join("skills/local/my-skill/SKILL.md")).expect("read");
     assert!(body.contains("Second version"));
 
-    // 构造远程锁定技能 skills-lock.json，OverwriteLocal 必须拒绝覆盖
     let lock_json = json!({
         "schema_version": 1,
         "skills": {
@@ -563,7 +536,6 @@ fn conflict_policies_reject_rename_overwrite_local_and_protect_remote_locked() {
 fn remove_broken_external_link_only_removes_dangling_links_inside_known_roots() {
     let (_tmp, home, _config, _data, host) = make_sandbox();
 
-    // 1. 合法的悬空链接 -> 清理成功
     let temp_target = home.join("temp-target");
     fs::create_dir_all(&temp_target).expect("create target");
     let dangling = home.join(".pi/agent/skills/broken-one");
@@ -575,19 +547,16 @@ fn remove_broken_external_link_only_removes_dangling_links_inside_known_roots() 
         .expect("remove dangling link");
     assert!(fs::symlink_metadata(&dangling).is_err());
 
-    // 2. 真实目录 -> 必须拒绝
     let real_dir = home.join(".pi/agent/skills/real-skill");
     create_skill(&real_dir, "real-skill", "Real dir");
     assert!(host.remove_broken_external_link(&real_dir).is_err());
     assert!(real_dir.join("SKILL.md").is_file());
 
-    // 3. 指向有效目标的链接 -> 必须拒绝
     let valid_link = home.join(".agents/skills/valid-link");
     create_dir_link(&valid_link, &real_dir);
     assert!(host.remove_broken_external_link(&valid_link).is_err());
     assert!(fs::symlink_metadata(&valid_link).is_ok());
 
-    // 4. 外部技能根目录之外的悬空链接 -> 必须拒绝
     let outside_target = home.join("outside-target");
     fs::create_dir_all(&outside_target).expect("create outside target");
     let outside_link = home.join("random-dir/dangling-outside");
@@ -601,14 +570,12 @@ fn remove_broken_external_link_only_removes_dangling_links_inside_known_roots() 
 fn move_into_managed_cleans_dual_real_and_symlink_origins_and_never_deletes_managed_dirs() {
     let (_tmp, home, _config, data, host) = make_sandbox();
 
-    // 1. 真实目录在 ~/.agents/skills/shared-skill，~/.pi/agent/skills/shared-skill 是指向前者的链接
     let agents_dir = home.join(".agents/skills/shared-skill");
     create_skill(&agents_dir, "shared-skill", "Shared across agents");
     write_file(&agents_dir.join("guide.md"), b"hello\n");
     let pi_link = home.join(".pi/agent/skills/shared-skill");
     create_dir_link(&pi_link, &agents_dir);
 
-    // 2. 另有一个已被 ZenPie 管理的目录（含 .zenpie-managed.json），即使被误传入 origins_to_migrate 也必须保留
     let managed_claude = home.join(".claude/skills/shared-skill");
     create_skill(&managed_claude, "shared-skill", "Managed copy");
     write_file(
@@ -635,19 +602,16 @@ fn move_into_managed_cleans_dual_real_and_symlink_origins_and_never_deletes_mana
     assert!(res.migrated_origins.contains(&pi_link));
     assert!(!res.migrated_origins.contains(&managed_claude));
 
-    // 两处未受管来源均已清理，无悬空链接残留；已受管目录完好无损
     assert!(fs::symlink_metadata(&agents_dir).is_err());
     assert!(fs::symlink_metadata(&pi_link).is_err());
     assert!(managed_claude.join(SKILL_MANIFEST).is_file());
 
-    // 快照已备份真实目录文件
     let snap_id = res.snapshot_id.expect("snapshot created");
     let snap_dir = data.join("agent-snapshots").join(&snap_id);
     assert!(snap_dir.join("adopt-manifest.json").is_file());
     assert!(snap_dir.join("backups/0/SKILL.md").is_file());
     assert!(snap_dir.join("backups/0/guide.md").is_file());
 
-    // 受管同步到 ~/.pi/agent/skills/shared-skill 零漂移
     let caps = Capabilities {
         agent_paths: vec!["$HOME/.pi/agent/skills/**".into()],
         ..Capabilities::default()
@@ -680,18 +644,15 @@ fn move_into_managed_cleans_dual_real_and_symlink_origins_and_never_deletes_mana
 fn scan_prunes_empty_adopt_staging_and_follows_nested_dir_links_with_cycle_guard() {
     let (_tmp, home, _config, data, host) = make_sandbox();
 
-    // 1. 空 `.adopt-*` 暂存目录应在扫描时自动清理
     let empty_staging = data.join("skills/local/.adopt-stale-123");
     fs::create_dir_all(&empty_staging).expect("create empty adopt staging dir");
     assert!(empty_staging.is_dir());
 
-    // 2. 技能内部包含指向外部脚本目录的符号链接/联接点 + 反向回环链接（防环守卫）
     let shared_scripts = home.join("shared-scripts");
     write_file(&shared_scripts.join("render.py"), b"print('ok')\n");
     let skill_dir = home.join(".agents/skills/linked-inner");
     create_skill(&skill_dir, "linked-inner", "Skill with inner dir link");
     create_dir_link(&skill_dir.join("scripts"), &shared_scripts);
-    // 回环链接：scripts/loop -> skill_dir（不得死循环）
     create_dir_link(&shared_scripts.join("loop-back"), &skill_dir);
 
     let scanned = host.scan_external_skills().expect("scan");
@@ -735,7 +696,6 @@ fn scan_prunes_empty_adopt_staging_and_follows_nested_dir_links_with_cycle_guard
 fn remove_invalid_local_skill_only_deletes_unregistered_broken_dirs_under_local_pool() {
     let (_tmp, home, _config, data, host) = make_sandbox();
 
-    // 1. 合法可删除：`<data>/skills/local/diagram-design` 缺 SKILL.md 且未登记
     let broken_local = data.join("skills/local/diagram-design");
     write_file(&broken_local.join("scripts/export.py"), b"pass\n");
     assert!(broken_local.is_dir());
@@ -744,13 +704,11 @@ fn remove_invalid_local_skill_only_deletes_unregistered_broken_dirs_under_local_
         .expect("remove invalid local dir");
     assert!(!broken_local.exists());
 
-    // 2. 包含有效 SKILL.md 的本地目录 -> 必须拒绝
     let valid_local = data.join("skills/local/valid-unregistered");
     create_skill(&valid_local, "valid-unregistered", "Valid local skill");
     assert!(host.remove_invalid_local_skill(&valid_local).is_err());
     assert!(valid_local.join("SKILL.md").is_file());
 
-    // 3. 含 .zenpie-managed.json 的受管目录 -> 必须拒绝
     let managed_local = data.join("skills/local/managed-broken");
     write_file(
         &managed_local.join(SKILL_MANIFEST),
@@ -759,7 +717,6 @@ fn remove_invalid_local_skill_only_deletes_unregistered_broken_dirs_under_local_
     assert!(host.remove_invalid_local_skill(&managed_local).is_err());
     assert!(managed_local.is_dir());
 
-    // 4. `<data>/skills/local` 以外的无 SKILL.md 目录 -> 必须拒绝
     let outside_broken = home.join(".agents/skills/broken-external");
     write_file(&outside_broken.join("notes.txt"), b"orphan\n");
     assert!(host.remove_invalid_local_skill(&outside_broken).is_err());
@@ -780,7 +737,6 @@ fn direct_scan_external_skills_only_scans_global_non_agent_roots() {
         "local-orphan",
         "Local pool skill",
     );
-    // Agent 专属目录在未通过清单动态注入时不应被硬编码扫描
     create_skill(
         &home.join(".pi/agent/skills/uninstalled-pi"),
         "uninstalled-pi",
@@ -807,7 +763,6 @@ fn direct_scan_external_skills_only_scans_global_non_agent_roots() {
 async fn brand_new_agent_plugin_scans_adopts_and_cleans_links_with_zero_core_changes() {
     let (_tmp, home, config, data, host) = make_empty_sandbox();
 
-    // 安装全新 Agent 插件（含 ~/$CONFIG_DIR 技能目录、$WORKSPACE 目录与重复全局目录）
     install_skills_plugin(&data, "alt-skills-hub");
     install_agent_plugin(
         &data,
@@ -822,11 +777,9 @@ async fn brand_new_agent_plugin_scans_adopts_and_cleans_links_with_zero_core_cha
             "~/.nova/config.yml",
         ],
     );
-    // 第二个插件重复声明同一目录，验证去重与确定性排序
     install_agent_plugin(&data, "agent-zeta", "Zeta", None, &["~/.nova/skills"]);
     host.refresh().await.expect("refresh local host");
 
-    // 校验派生出的技能根目录（自动忽略 $WORKSPACE 与非 skills 路径）
     let derived = host.agent_skill_roots().expect("agent_skill_roots");
     assert!(derived.iter().any(|r| {
         r.agent_id == "agent-nova"
@@ -849,7 +802,6 @@ async fn brand_new_agent_plugin_scans_adopts_and_cleans_links_with_zero_core_cha
     let shared_skill = home.join(".agents/skills/shared-global");
     create_skill(&shared_skill, "shared-global", "Global shared");
 
-    // 悬空链接放在新 Agent 技能目录下
     let doomed = home.join("nova-doomed");
     fs::create_dir_all(&doomed).expect("mkdir doomed");
     let broken = home.join(".nova/skills/nova-dangling");
@@ -884,7 +836,6 @@ async fn brand_new_agent_plugin_scans_adopts_and_cleans_links_with_zero_core_cha
     assert_eq!(global_item.origins[0].source_label, "全局 ~/.agents");
     assert!(global_item.origins[0].agent_id.is_none());
 
-    // MoveIntoManaged 纳管新 Agent 插件目录下的技能，验证快照与原目录清理
     let adopted = host
         .adopt_external_skill(AdoptExternalSkillRequest {
             source_path: nova_home_skill.clone(),
@@ -905,7 +856,6 @@ async fn brand_new_agent_plugin_scans_adopts_and_cleans_links_with_zero_core_cha
     assert!(!nova_home_skill.exists());
     assert!(data.join("skills/local/nova-craft/SKILL.md").is_file());
 
-    // 安全清理新 Agent 插件目录下的悬空链接
     host.remove_broken_external_link(&broken)
         .expect("remove broken link under dynamic agent root");
     assert!(fs::symlink_metadata(&broken).is_err());
@@ -939,24 +889,18 @@ fn adopt_fails_cleanly_without_skills_plugin_while_scan_works() {
 fn scan_skips_nested_empty_dirs_and_prunes_stale_empty_zenpie_skills_router() {
     let (_tmp, home, _config, _data, host) = make_sandbox();
 
-    // 1. 复现真实用户现场：Pi 曾启用按需技能后全部切回常驻，旧版未清理 `.skills/<name>/` 空子目录，
-    //    留下无 SKILL.md、无 .zenpie-managed.json 的 `zenpie-skills/.skills/...` 骨架
     let stale_pi_router = home.join(".pi/agent/skills/zenpie-skills");
     fs::create_dir_all(stale_pi_router.join(".skills/codebase-maintenance"))
         .expect("mkdir stale router child 1");
     fs::create_dir_all(stale_pi_router.join(".skills/deep-research/refs"))
         .expect("mkdir stale router child 2");
 
-    // 2. 普通技能目录仅剩空子目录（无任何文件）-> 应视为实质空目录跳过，但不得擅自删除非路由目录
     let empty_nested = home.join(".codex/skills/empty-nested/scripts/sub");
     fs::create_dir_all(&empty_nested).expect("mkdir empty nested");
 
-    // 3. 若另一个 Agent 目录下的 `zenpie-skills` 缺少 SKILL.md 且混入了系统元数据文件（如 `.DS_Store`），
-    //    应跳过不误报为无效外部技能，且绝不删除非空目录中的文件
     let stale_claude_router = home.join(".claude/skills/zenpie-skills");
     write_file(&stale_claude_router.join(".DS_Store"), b"finder-meta");
 
-    // 4. 真正缺少 SKILL.md 但包含普通文件的外部目录仍须上报 InvalidSkill
     let real_invalid = home.join(".codex/skills/real-invalid");
     write_file(&real_invalid.join("scripts/helper.py"), b"print(1)\n");
 

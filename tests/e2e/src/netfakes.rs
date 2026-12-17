@@ -1,13 +1,3 @@
-//! 本地 TLS 服务与代理夹具（E2E-LOADER-006）。
-//!
-//! 全部监听 `127.0.0.1:0`，零真实网络：
-//!
-//! - [`TlsServer`]：用 `tests/e2e/fixtures/tls` 的测试 CA 签发的证书，服务端同样走纯 Rust graviola provider；
-//! - [`ConnectProxy`]：最小 HTTP `CONNECT` 隧道代理；
-//! - [`Socks5Proxy`]：最小 SOCKS5（无认证，支持域名地址类型，对应 `socks5h://`）。
-//!
-//! 两个代理都记录客户端请求的目标地址，测试据此断言流量确实经过代理。
-
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,7 +11,6 @@ fn tls_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/tls")
 }
 
-/// 测试根 CA（PEM）。
 pub fn test_ca_pem() -> Vec<u8> {
     std::fs::read(tls_dir().join("ca.pem")).expect("读取测试 CA")
 }
@@ -41,14 +30,12 @@ async fn read_head(stream: &mut (impl AsyncReadExt + Unpin)) -> std::io::Result<
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// 本地 HTTPS 服务：对任意请求返回 `tls-ok <path>`；`/redirect` 返回指向私有地址的 302。
 #[derive(Debug)]
 pub struct TlsServer {
     addr: SocketAddr,
     task: tokio::task::JoinHandle<()>,
 }
 
-/// 测试 CA 签发的 `localhost` 服务端 TLS（纯 Rust graviola，只协商 HTTP/1.1）。
 pub fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
     let certs: Vec<CertificateDer<'static>> =
         CertificateDer::pem_file_iter(tls_dir().join("server.pem"))
@@ -68,13 +55,11 @@ pub fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
     tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
-/// 测试 CA 文件路径（写进被测网关的 `net.extra_roots`）。
 pub fn test_ca_path() -> PathBuf {
     tls_dir().join("ca.pem")
 }
 
 impl TlsServer {
-    /// 启动。
     pub async fn start() -> Self {
         let acceptor = tls_acceptor();
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -89,7 +74,6 @@ impl TlsServer {
                     let head = read_head(&mut tls).await.unwrap_or_default();
                     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
                     let resp = if path == "/redirect" {
-                        // 302 到私有地址：客户端若自动跟随就构成 SSRF
                         "HTTP/1.1 302 Found\r\nlocation: https://10.0.0.1/admin\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
                     } else {
                         let body = format!("tls-ok {path}");
@@ -106,12 +90,10 @@ impl TlsServer {
         Self { addr, task }
     }
 
-    /// 端口。
     pub fn port(&self) -> u16 {
         self.addr.port()
     }
 
-    /// `https://localhost:<port><path>`。
     pub fn url(&self, path: &str) -> String {
         format!("https://localhost:{}{path}", self.port())
     }
@@ -130,7 +112,6 @@ async fn tunnel(mut client: TcpStream, target: &str) {
     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
 }
 
-/// 最小 HTTP `CONNECT` 代理。
 #[derive(Debug)]
 pub struct ConnectProxy {
     addr: SocketAddr,
@@ -139,7 +120,6 @@ pub struct ConnectProxy {
 }
 
 impl ConnectProxy {
-    /// 启动。
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -161,7 +141,6 @@ impl ConnectProxy {
                     seen.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .push(target.clone());
-                    // 目标主机名一律解析到本机，避免依赖系统 resolver
                     let port = target.rsplit(':').next().unwrap_or("443");
                     if tcp
                         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -180,12 +159,10 @@ impl ConnectProxy {
         }
     }
 
-    /// `http://127.0.0.1:<port>`。
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
     }
 
-    /// 客户端请求过的 `CONNECT` 目标。
     pub fn targets(&self) -> Vec<String> {
         self.targets
             .lock()
@@ -200,7 +177,6 @@ impl Drop for ConnectProxy {
     }
 }
 
-/// 最小 SOCKS5 代理（无认证）。
 #[derive(Debug)]
 pub struct Socks5Proxy {
     addr: SocketAddr,
@@ -239,7 +215,6 @@ async fn socks_handshake(tcp: &mut TcpStream) -> std::io::Result<String> {
 }
 
 impl Socks5Proxy {
-    /// 启动。
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -267,12 +242,10 @@ impl Socks5Proxy {
         }
     }
 
-    /// `socks5h://127.0.0.1:<port>`（域名由代理解析）。
     pub fn url(&self) -> String {
         format!("socks5h://{}", self.addr)
     }
 
-    /// 客户端请求过的目标。
     pub fn targets(&self) -> Vec<String> {
         self.targets
             .lock()

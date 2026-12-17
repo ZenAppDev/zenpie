@@ -1,5 +1,3 @@
-//! 供应商模型目录归一化、SWR 缓存、SingleFlight 与增量路由同步测试。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -64,7 +62,6 @@ fn normalize_handles_all_plugin_formats_and_deduplicates() {
 #[test]
 fn swr_cache_persists_recovers_corrupt_and_preserves_models_on_error() {
     let dir = tempfile::tempdir().expect("tempdir");
-    // 损坏文件自愈为空缓存
     std::fs::write(dir.path().join(CACHE_FILENAME), b"{broken").expect("corrupt");
     let store = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
     assert!(store.snapshot(1000).providers.is_empty());
@@ -79,7 +76,6 @@ fn swr_cache_persists_recovers_corrupt_and_preserves_models_on_error() {
         protocols: &protocols,
     };
 
-    // 首次拉取成功：落盘并处于 Fresh
     let (entry, changed) = store.record_result(
         meta,
         Ok(vec![item("MiniMax-M4", &["openai", "anthropic"])]),
@@ -91,14 +87,12 @@ fn swr_cache_persists_recovers_corrupt_and_preserves_models_on_error() {
     assert!(!store.is_stale("provider-minimax", "minimax-cn", 1500));
     assert!(store.is_stale("provider-minimax", "minimax-cn", 2800));
 
-    // 重新打开缓存可恢复上次目录
     let reopened = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
     let snap = reopened.snapshot(1500);
     assert_eq!(snap.providers.len(), 1);
     assert!(!snap.providers[0].stale);
     assert_eq!(snap.providers[0].models[0].id, "MiniMax-M4");
 
-    // 上游报错：必须保留旧模型列表，只标 stale + error
     let (err_entry, err_changed) = reopened.record_result(
         meta,
         Err((ProviderModelFetchStatus::Error, "上游超时".into())),
@@ -112,7 +106,6 @@ fn swr_cache_persists_recovers_corrupt_and_preserves_models_on_error() {
     assert_eq!(err_entry.models[0].id, "MiniMax-M4");
     assert_eq!(err_entry.fetched_at, 1000);
 
-    // 后续上游新增 MiniMax-M5 并下线 M4：精确 diff
     let (next, next_changed) = reopened.record_result(
         meta,
         Ok(vec![item("MiniMax-M5", &["openai", "anthropic"])]),
@@ -165,7 +158,6 @@ fn route_sync_prunes_legacy_auto_discovered_routes_and_migrates_default_and_alia
         cfg.router.aliases.get("custom-alias").map(String::as_str),
         Some("MiniMax-M4")
     );
-    // Re-running is strictly idempotent.
     let (added2, pruned2) = sync_routes_with_config(&mut cfg, &[]);
     assert!(added2.is_empty());
     assert_eq!(pruned2, 0);
@@ -199,24 +191,20 @@ async fn single_flight_deduplicates_concurrent_refreshes() {
 #[test]
 fn generic_reasoning_effort_normalization_fallback_and_clamping_work_without_catalog_plugin() {
     let raw = json!([
-        // Tier 1: plugin explicitly reports reasoning_efforts (unordered + default_effort)
         {
             "id": "model-a",
             "reasoning_efforts": ["max", "low", "high", "low"],
             "default_reasoning_effort": "high",
             "capabilities": {"reasoning": true}
         },
-        // Tier 1 fallback key: capabilities.reasoning_efforts
         {
             "id": "custom-think",
             "capabilities": {"reasoning": true, "reasoning_efforts": ["xhigh", "medium"]}
         },
-        // Generic fallback when plugin only sets capabilities.reasoning = true -> ["low", "medium", "high"]
         {
             "id": "generic-think",
             "capabilities": {"reasoning": true}
         },
-        // Non-reasoning model ALWAYS stays []
         {"id": "plain-chat-off", "capabilities": {"reasoning": false}},
         {
             "id": "contradictory-chat",
@@ -252,7 +240,6 @@ fn generic_reasoning_effort_normalization_fallback_and_clamping_work_without_cat
     assert_eq!(by_id["contradictory-chat"].default_reasoning_effort, None);
     assert!(by_id["plain-chat"].reasoning_efforts.is_empty());
 
-    // Cached legacy item with explicit `capabilities.reasoning = false` is also sanitized on read.
     let mut stale_item = ProviderModelItem {
         id: "stale-chat".into(),
         capabilities: Some(json!({"reasoning": false})),
@@ -264,7 +251,6 @@ fn generic_reasoning_effort_normalization_fallback_and_clamping_work_without_cat
     assert!(stale_item.reasoning_efforts.is_empty());
     assert_eq!(stale_item.default_reasoning_effort, None);
 
-    // Clamping checks
     let custom = &by_id["model-a"].reasoning_efforts;
     assert_eq!(clamp_effort("medium", custom).as_deref(), Some("high"));
     assert_eq!(clamp_effort("xhigh", custom).as_deref(), Some("max"));
@@ -312,7 +298,6 @@ fn route_sync_prunes_disabled_auto_discovered_routes_but_preserves_user_routes()
         ..ProviderModelsEntry::default()
     }];
 
-    // Allowlist only gpt-5 (disables both user-custom-model and gpt-4o-mini).
     cfg.set_model_selection(
         "provider-std",
         "openai",
@@ -327,8 +312,6 @@ fn route_sync_prunes_disabled_auto_discovered_routes_but_preserves_user_routes()
     assert_eq!(pruned, 1);
 
     let names: Vec<&str> = cfg.router.routes.iter().map(|r| r.name.as_str()).collect();
-    // User-created route MUST NEVER be deleted, while legacy auto_discovered gpt-4o-mini WAS pruned
-    // and discovered provider models are exposed directly with provider prefix instead of bare routes.
     assert!(names.contains(&"user-custom-model"));
     assert!(!names.contains(&"gpt-4o-mini"));
     assert!(!names.contains(&"gpt-5"));
@@ -398,8 +381,6 @@ fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
     );
     assert_eq!(smart.candidates[0].supports_images, Some(false));
 
-    // Task 3: route sync MUST NOT write orphaned legacy `plugin_settings` mirrors,
-    // while `cfg.router.to_legacy_value()` preserves all fields for live `Slot::Router` views.
     assert!(cfg.plugin_settings.is_empty());
     let legacy = cfg.router.to_legacy_value();
     let legacy_routes = legacy["routes"].as_array().expect("routes array");
@@ -459,7 +440,6 @@ fn provider_qualified_store_lookup_disambiguates_colliding_models_and_respects_v
     assert_eq!(entry2.provider_id, "copilot");
     assert_eq!(m2.id, "claude-sonnet-4");
 
-    // Disabling model hides it from provider-qualified resolution.
     cfg.set_model_selection(
         "provider-copilot",
         "copilot",
@@ -533,7 +513,6 @@ fn active_plugin_snapshot_and_pool_removal_exclude_unconfigured_providers() {
     );
     let active_plugins = BTreeSet::from(["provider-glm".to_string()]);
 
-    // Unconfigured sibling `glm-bigmodel` is stripped from snapshot AND rejected by qualified lookup.
     let snap = store.snapshot_for_active_plugins(1000, &cfg, &active_plugins);
     assert_eq!(snap.providers.len(), 1);
     assert_eq!(snap.providers[0].provider_id, "glm-bigmodel-coding");
@@ -557,14 +536,11 @@ fn active_plugin_snapshot_and_pool_removal_exclude_unconfigured_providers() {
             .is_some()
     );
 
-    // Route sync no longer injects bare auto_discovered routes into cfg.router.routes;
-    // direct models are resolved via `{provider_id}/{model_id}` and legacy auto routes can still be pruned.
     let (added, _) =
         sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active_plugins);
     assert!(added.is_empty());
     assert!(cfg.router.routes.is_empty());
 
-    // Removing the last key from `glm-bigmodel-coding` evicts cache cleanly.
     let removed_routes =
         prune_unconfigured_pool_routes(&mut cfg, "provider-glm", "glm-bigmodel-coding");
     assert_eq!(removed_routes, 0);
@@ -612,13 +588,10 @@ fn supported_apis_responses_promotes_openai_responses_for_tier1_native_routing()
         vec!["openai", "anthropic", "openai_responses"]
     );
     assert_eq!(list[1].protocols, vec!["openai", "openai_responses"]);
-    // Already present (either canonical `openai_responses` or alias `responses`) -> no duplicate
     assert_eq!(list[2].protocols, vec!["openai", "openai_responses"]);
     assert_eq!(list[3].protocols, vec!["openai", "responses"]);
-    // Model without `responses` in `supported_apis` is untouched
     assert_eq!(list[4].protocols, vec!["openai"]);
 
-    // Also promotes legacy cached/constructed items during store snapshot hydration
     let legacy_item = ProviderModelItem {
         id: "zenmux-gpt-5".into(),
         name: "ZenMux GPT-5".into(),
@@ -650,7 +623,6 @@ fn supported_apis_responses_promotes_openai_responses_for_tier1_native_routing()
 
 #[test]
 fn plugin_declared_web_search_and_media_only_models_drive_catalog_without_hardcoding() {
-    // 1. Models without plugin-declared web_search stay None (zero hardcoded vendor table in Core)
     let raw = json!([
         {
             "id": "deepseek-v4.1-flash",
@@ -701,7 +673,6 @@ fn plugin_declared_web_search_and_media_only_models_drive_catalog_without_hardco
     let img = &normalized[2];
     assert!(img.is_media_only_model());
 
-    // 2. Generic schema sanitization clamps output <= context without inflating smaller caps
     let mut m = ProviderModelItem {
         id: "meta/muse-ember-1.1".into(),
         name: "Muse Ember 1.1".into(),
@@ -723,7 +694,6 @@ fn initial_discovery_uses_allowlist_for_all_new_providers_and_picks_only_latest_
     let store = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
     let protocols = vec!["openai".to_string()];
 
-    // Provider A: small catalog (3 models), 1 latest recommended + 1 dated recommended + 1 plain
     let mut rec_latest = item("claude-sonnet-4-6", &["openai"]);
     rec_latest.capabilities = Some(json!({"recommended": true}));
     let mut rec_dated = item("claude-sonnet-4-6-20260301", &["openai"]);
@@ -731,7 +701,6 @@ fn initial_discovery_uses_allowlist_for_all_new_providers_and_picks_only_latest_
     let plain = item("claude-haiku-3", &["openai"]);
     let small_models = vec![rec_latest, rec_dated, plain];
 
-    // Provider B: uncurated catalog (no recommended/is_latest markers) -> allowlist with 0 enabled
     let uncurated_models: Vec<ProviderModelItem> = (1..=5)
         .map(|i| item(&format!("custom-model-{i}"), &["openai"]))
         .collect();
@@ -812,7 +781,6 @@ fn initial_discovery_uses_allowlist_for_all_new_providers_and_picks_only_latest_
         sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active_plugins);
     assert!(added.is_empty());
 
-    // Existing routes for a provider without explicit `model_visibility` must NOT be overridden.
     let mut legacy_cfg = GatewayConfig {
         router: zenpie_core::router::RouterConfig::from_legacy_value(&json!({
             "routes": [{
@@ -972,9 +940,6 @@ fn prune_inactive_plugin_routes_strips_uninstalled_provider_preserves_shared_and
     assert_eq!(hybrid.candidates.len(), 1);
     assert!(hybrid.candidates[0].is_peer());
 
-    // Pre-existing stale route in `cfg.router` is auto-pruned during `sync_routes_with_router_for_plugins`,
-    // while an enabled plugin listed in `cfg.active_plugins` (e.g. PendingConfirmation / cross-device sync)
-    // is protected from accidental pruning.
     cfg.active_plugins.push("provider-synced".into());
     cfg.router
         .routes

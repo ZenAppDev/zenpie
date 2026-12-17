@@ -1,5 +1,3 @@
-//! `248px` CPUI Material Design 3 Frosted Quick Menu for system tray right-click.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,9 +21,6 @@ use super::{
     popup_border_color, popup_gradient, popup_surface_alpha, status_dot_color,
 };
 
-/// Compute tight, content-fitted height (`220..=340px`) for the `248px` CPUI right-click quick
-/// menu (`252px` at `1.0x`: 4 single-line rows + divider + 2-line quit row + danger quit row
-/// + border/padding, leaving zero bottom gap).
 pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
     let scale = clamp_text_scale(text_scale);
     (252.0 * (0.72 + 0.28 * scale))
@@ -33,7 +28,6 @@ pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
         .clamp(QUICK_MENU_MIN_HEIGHT, QUICK_MENU_MAX_HEIGHT)
 }
 
-/// Sleek `248px` CPUI frosted right-click quick menu view.
 pub struct TrayMenuView {
     store: TrayStore,
     cached_rev: u64,
@@ -65,7 +59,6 @@ impl std::fmt::Debug for TrayMenuView {
 }
 
 impl TrayMenuView {
-    /// Construct a new CPUI right-click quick menu bound to [`TrayStore`] and [`DesktopPrefs`].
     pub fn new(
         store: TrayStore,
         prefs: DesktopPrefs,
@@ -97,14 +90,11 @@ impl TrayMenuView {
         }
     }
 
-    /// Attach the resolved [`TrayAnchor`] so Windows snaps the borderless menu accurately
-    /// above the taskbar edge, left-aligned with the tray icon.
     pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
         self.anchor = Some(anchor);
         self
     }
 
-    /// Update active preferences.
     pub fn set_prefs(&mut self, prefs: DesktopPrefs) {
         self.prefs = prefs;
     }
@@ -226,7 +216,6 @@ impl TrayMenuView {
         Arc::clone(&self.cached_snap)
     }
 
-    /// Render the CPUI right-click quick menu into `ui`.
     pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
         if !self.poll_window_lifecycle(ui) {
             return;
@@ -299,7 +288,6 @@ impl TrayMenuView {
             .p(6.0)
             .gap(2.0)
             .children(|ui| {
-                // Row 0: Open main window
                 let (_, resp) = ui
                     .row()
                     .w_fill()
@@ -332,7 +320,6 @@ impl TrayMenuView {
                     open_main = true;
                 }
 
-                // Row 1: Gateway status / toggle
                 let gw_busy = snap.gateway_busy;
                 let (_, resp) = ui
                     .row()
@@ -367,7 +354,6 @@ impl TrayMenuView {
                     }
                 }
 
-                // Row 2: Copy endpoint URL
                 let (_, resp) = ui
                     .row()
                     .w_fill()
@@ -403,7 +389,6 @@ impl TrayMenuView {
                     copy_url = true;
                 }
 
-                // Row 3: Check & update
                 let (_, resp) = ui
                     .row()
                     .w_fill()
@@ -444,7 +429,6 @@ impl TrayMenuView {
                     }
                 }
 
-                // Hairline divider
                 ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -452,7 +436,6 @@ impl TrayMenuView {
                         .bg(c_alpha(p.hairline, if p.is_dark() { 0.70 } else { 0.85 }));
                 });
 
-                // Row 4: Quit UI only (keep local service running)
                 let (_, resp) = ui
                     .row()
                     .w_fill()
@@ -490,7 +473,6 @@ impl TrayMenuView {
                     quit_ui = true;
                 }
 
-                // Row 5: Quit everything (danger)
                 let (_, resp) = ui
                     .row()
                     .w_fill()

@@ -1,9 +1,3 @@
-//! First-class router configuration model (`GatewayConfig::router`) and shared protocol normalization.
-//!
-//! Runtime candidate selection, round-robin cursors, and circuit breakers execute in `Slot::Router`
-//! plugins (`core/router-core`), while direct `{provider}/{model}` and `{peer}/{model}` fallbacks
-//! live in the gateway.
-
 #[cfg(test)]
 mod tests;
 
@@ -33,46 +27,32 @@ fn default_strategy() -> String {
     "failover".to_string()
 }
 
-/// Single candidate entry in a route group (either a local `provider` or a single-hop `peer`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteCandidateConfig {
-    /// Whether this candidate is active for routing (defaults to `true`).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
-    /// Optional stable candidate ID (preserved verbatim for external router plugins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Optional candidate description (preserved verbatim for external router plugins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Optional image-input capability flag (preserved verbatim for external router plugins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_images: Option<bool>,
-    /// Target kind: `"provider"` (default) or `"peer"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    /// Local provider plugin ID (e.g., `"provider-std"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
-    /// Provider ID inside the plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// KeyPool name inside the provider plugin (defaults to `provider`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
-    /// Federated peer alias ID when `target == "peer"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_id: Option<String>,
-    /// Upstream model ID.
     #[serde(default)]
     pub model: String,
-    /// Single protocol hint (e.g. `"openai"`, `"openai_chat"`, `"openai_responses"`, `"anthropic"`, `"gemini"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
-    /// Multi-protocol hint list (takes precedence over `protocol` when non-empty).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<String>,
-    /// Optional per-candidate override for cross-protocol translation (defaults to route group setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_protocol_translation: Option<bool>,
 }
@@ -98,17 +78,14 @@ impl Default for RouteCandidateConfig {
 }
 
 impl RouteCandidateConfig {
-    /// Whether this candidate targets a federated peer rather than a local provider plugin.
     pub fn is_peer(&self) -> bool {
         self.target.as_deref() == Some("peer")
     }
 
-    /// Effective peer ID when `target == "peer"`.
     pub fn resolved_peer_id(&self) -> Option<&str> {
         self.peer_id.as_deref().filter(|s| !s.trim().is_empty())
     }
 
-    /// Declared canonical protocols (empty if none explicitly declared).
     pub fn declared_protocols(&self) -> Vec<String> {
         let mut out = Vec::new();
         for item in &self.protocols {
@@ -128,7 +105,6 @@ impl RouteCandidateConfig {
         out
     }
 
-    /// Effective supported canonical protocols for this candidate.
     pub fn effective_protocols(&self) -> Vec<String> {
         let declared = self.declared_protocols();
         if !declared.is_empty() {
@@ -145,36 +121,25 @@ impl RouteCandidateConfig {
     }
 }
 
-/// Named logical model route group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteGroupConfig {
-    /// Whether this route group is enabled for runtime routing and catalog exposure (defaults to `true`).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
-    /// Logical model name requested by clients/agents.
     pub name: String,
-    /// Optional human-facing display name (falls back to `name` / automatic formatting when omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    /// Optional explicit context window capacity in tokens (defaults to candidate derivation when omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u64>,
-    /// Scheduling strategy: `"failover"` (default), `"round_robin"`, or `"random"`.
     #[serde(default = "default_strategy")]
     pub strategy: String,
-    /// Allow cross-protocol translation when no same-protocol candidate succeeds (default `true`).
     #[serde(default = "yes")]
     pub allow_protocol_translation: bool,
-    /// Whether this route group was automatically generated by provider model discovery.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_discovered: bool,
-    /// Opaque per-route decision configuration (preserved verbatim without host parsing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Value>,
-    /// Explicit allowed canonical reasoning effort levels for this route (empty = auto-derive from candidates).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
-    /// Ordered candidate chain.
     #[serde(default)]
     pub candidates: Vec<RouteCandidateConfig>,
 }
@@ -197,7 +162,6 @@ impl Default for RouteGroupConfig {
 }
 
 impl RouteGroupConfig {
-    /// Aggregated canonical protocols natively supported across all candidates in this route group.
     pub fn native_protocols(&self) -> Vec<String> {
         let mut collected = Vec::new();
         for c in &self.candidates {
@@ -222,25 +186,19 @@ impl RouteGroupConfig {
     }
 }
 
-/// First-class built-in router configuration stored in `GatewayConfig::router`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RouterConfig {
-    /// Logical model route groups.
     #[serde(default)]
     pub routes: Vec<RouteGroupConfig>,
-    /// Logical aliases (`alias -> route_name` or `alias -> <peer_id>/<remote_model>`).
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
-    /// Optional fallback route group name when requested model matches neither a route nor an alias.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_route: Option<String>,
-    /// Disabled direct model IDs (`{provider_id}/{model_id}` or `{peer_id}/{remote_model_id}`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_direct_models: BTreeSet<String>,
 }
 
 impl RouterConfig {
-    /// Whether this router config contains no routes, aliases, default route, or disabled direct models.
     pub fn is_empty(&self) -> bool {
         self.routes.is_empty()
             && self.aliases.is_empty()
@@ -248,19 +206,15 @@ impl RouterConfig {
             && self.disabled_direct_models.is_empty()
     }
 
-    /// Whether a direct model ID (`{provider_id}/{model_id}` or `{peer_id}/{remote_model_id}`)
-    /// has been disabled in routing settings.
     pub fn is_direct_model_disabled(&self, id: &str) -> bool {
         let trimmed = id.trim();
         !trimmed.is_empty() && self.disabled_direct_models.contains(trimmed)
     }
 
-    /// Whether a route with this exact name exists in configuration (regardless of `enabled`).
     pub fn has_route(&self, name: &str) -> bool {
         self.routes.iter().any(|r| r.name == name)
     }
 
-    /// Parse `router-core` plugin settings JSON (`routes[]`, `aliases{}`, `default_route`).
     pub fn from_legacy_value(value: &Value) -> Self {
         let Some(obj) = value.as_object() else {
             return Self::default();
@@ -315,7 +269,6 @@ impl RouterConfig {
         }
     }
 
-    /// Serialize into the `router-core` JSON layout for synchronized readers.
     pub fn to_legacy_value(&self) -> Value {
         let mut obj = Map::new();
         obj.insert(
@@ -342,10 +295,6 @@ impl RouterConfig {
         self.routes.iter().find(|r| r.enabled && r.name == name)
     }
 
-    /// Resolve a route without falling back to `default_route`:
-    /// 1. Exact route name
-    /// 2. Exact alias (to route or peer)
-    /// 3. Provider-qualified `{provider_id}/{model_id}` matching any configured provider candidate
     pub fn resolve_route_exact(&self, model: &str) -> Option<RouteGroupConfig> {
         if let Some(r) = self.find_route(model) {
             return Some(r.clone());
@@ -428,7 +377,6 @@ impl RouterConfig {
         None
     }
 
-    /// Resolve a route with fallback to `default_route`.
     pub fn resolve_route(&self, model: &str) -> Option<RouteGroupConfig> {
         if let Some(r) = self.resolve_route_exact(model) {
             return Some(r);

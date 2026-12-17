@@ -1,7 +1,3 @@
-//! Layer B/C（`daemon` + `desktop`）：多实例对等联邦全链路端到端验收（用例 `E2E-GATEWAY-006` / `E2E-FED-001`..`008`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
-//!
-//! 全部拉起真实 `zenpie serve` 多节点进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游：零外网、零共享全局状态。
-
 #![forbid(unsafe_code)]
 
 mod daemon_federation {
@@ -221,7 +217,6 @@ pub(crate) async fn add_api_key(
         .secret
 }
 
-/// E2E-FED-001：两节点对等双向互联、非传递目录聚合、流式推理与 MCP 单跳汇聚。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
     let up = Upstream::start().await;
@@ -289,7 +284,6 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
     )
     .await;
 
-    // 节点 B 开启本地 MCP 工具
     activate(&admin_b, "mcp-hub").await;
     grant_local(&admin_b, "mcp-hub").await;
     admin_b
@@ -311,7 +305,6 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
     let key_a = add_api_key(&admin_a, "peer-a", vec![]).await;
     let key_b = add_api_key(&admin_b, "peer-b", vec![]).await;
 
-    // 双向互为对等节点（A ↔ B 无主从层级）
     let peer_b = admin_a
         .add_peer(&peer_req(
             "corp-gpu",
@@ -338,7 +331,6 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
         .expect("add peer a on b");
     assert_eq!(peer_a.health, PeerHealth::Online);
 
-    // 1. /v1/federation/catalog 严守只导出 origin = local
     let cat_b = get_json(
         &format!("{}/v1/federation/catalog", node_b.inference_url()),
         &key_b,
@@ -360,7 +352,6 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
         "cat_b={cat_b}"
     );
 
-    // 2. A 的 /v1/models 聚合到 corp-gpu/gpu-b，且 SSE 流式直通返回 from-node-b
     let models_a = get_json(&format!("{}/v1/models", node_a.inference_url()), &key_a).await;
     let ids_a: Vec<&str> = models_a["data"]
         .as_array()
@@ -386,7 +377,6 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
     let body_ab = resp_ab.text().await.expect("text");
     assert!(body_ab.contains("from-node-b"), "body={body_ab}");
 
-    // 3. 反向 B -> A 同样可流畅调用
     let resp_ba = post_json(
         &format!("{}/v1/chat/completions", node_b.inference_url()),
         &key_b,
@@ -402,7 +392,6 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
     let body_ba = resp_ba.text().await.expect("text");
     assert!(body_ba.contains("from-node-a"), "body={body_ba}");
 
-    // 4. 对等节点工具归 A 的 mcp-hub 三维矩阵管理（docs/architecture/06-multi-instance-federation.md 的「远程 MCP 工具」一节）：未分配前默认不可见
     activate(&admin_a, "mcp-hub").await;
     let list_a = || async {
         resp_json(
@@ -432,7 +421,6 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
         .await
         .expect("assign peer tools");
 
-    // 5. A 通过 /mcp 透明汇聚并调用节点 B 的 MCP 工具
     let tools_list = resp_json(
         post_json(
             &format!("{}/mcp", node_a.inference_url()),
@@ -472,7 +460,6 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
     assert!(text.contains("remote-mcp:corp_lookup"), "call={call_res}");
 }
 
-/// E2E-FED-002：默认单跳非传递、防自连、防循环（`X-Zenpie-Via` / `508`）与重试风暴熔断（`X-Zenpie-Exhausted`）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
     let up = Upstream::start().await;
@@ -484,7 +471,6 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
             &json!({"id": "c1", "choices": [{"message": {"content": "from-c"}}]}),
         ),
     );
-    // 节点 B 的本地模型始终返回 429 模拟凭据耗尽
     up.always(
         "POST",
         "/node_b_exhausted/v1/chat/completions",
@@ -534,7 +520,6 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
     let key_b = add_api_key(&admin_b, "b", vec![]).await;
     let key_c = add_api_key(&admin_c, "c", vec![]).await;
 
-    // 1. 禁止节点将自己注册为 Peer（federation_self_peer）
     let self_err = admin_b
         .add_peer(&peer_req(
             "self-loop",
@@ -552,7 +537,6 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
         "err={self_err}"
     );
 
-    // 串联 A -> B -> C
     admin_b
         .add_peer(&peer_req(
             "peer-c",
@@ -576,7 +560,6 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
         .await
         .expect("a->b");
 
-    // 2. 非传递性：A 的 /v1/models 里只能看到 peer-b/b-busy，绝不包含 peer-c 或 c-model
     let models_a = get_json(&format!("{}/v1/models", node_a.inference_url()), &key_a).await;
     let ids_a: Vec<&str> = models_a["data"]
         .as_array()
@@ -592,7 +575,6 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
         "must not leak 2-hop models: {ids_a:?}"
     );
 
-    // 3. 单跳硬门禁：发给 B 且 X-Zenpie-Hops-Remaining: 0 请求 peer-c/c-model 返回 508 federation_hop_limit
     let hop_resp = post_json(
         &format!("{}/v1/chat/completions", node_b.inference_url()),
         &key_b,
@@ -607,7 +589,6 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
     let hop_body = resp_json(hop_resp).await;
     assert_eq!(hop_body["error"]["code"], "federation_hop_limit");
 
-    // 4. 伪造环路头 X-Zenpie-Via 包含节点 B 的 instance_id 时返回 508 federation_loop_detected
     let status_b = admin_b.status().await.expect("status b");
     let loop_resp = post_json(
         &format!("{}/v1/chat/completions", node_b.inference_url()),
@@ -623,7 +604,6 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
     let loop_body = resp_json(loop_resp).await;
     assert_eq!(loop_body["error"]["code"], "federation_loop_detected");
 
-    // 5. 节点 B 上游 Key 全部耗尽（429）时返回 X-Zenpie-Exhausted: true，避免 A 发起重试风暴
     let exhausted_resp = post_json(
         &format!("{}/v1/chat/completions", node_a.inference_url()),
         &key_a,
@@ -644,7 +624,6 @@ async fn e2e_fed_002_non_transitive_hop_limit_loop_and_exhausted_guard() {
     );
 }
 
-/// E2E-FED-003：网络切换离线 0ms 快速失败、路线直接切换远程服务器备用，以及 API Key `allowed_zones` 隔离。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     let up = Upstream::start().await;
@@ -745,7 +724,6 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
         .await
         .expect("add cloud");
 
-    // 路线配置 corp-gpu（intranet）在前，cloud-hk（external）在后，无需任何额外开关
     admin_local
         .put_settings(
             "router-core",
@@ -761,12 +739,10 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
         .await
         .expect("route");
 
-    // 模拟下班断内网：停掉 corp-gpu 并触发一次探活使其标记为 Unreachable
     drop(node_corp);
     let probed = admin_local.probe_peer("corp-gpu").await.expect("probe");
     assert_eq!(probed.health, PeerHealth::Unreachable);
 
-    // 1. 若调用方 API Key 限制了 allowed_zones（仅本机/内网），仍拦截外网节点并快速失败
     let t0 = Instant::now();
     let denied = post_json(
         &format!("{}/v1/chat/completions", node_local.inference_url()),
@@ -786,8 +762,6 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     );
     let body = resp_json(denied).await;
     assert_eq!(body["error"]["code"], "zone_not_allowed");
-    // 排除 node_cloud 在添加 KeyPool 后自身触发的后台模型目录发现（GET /cloud/v1/models），
-    // 确保受限 API Key 的请求不会访问 cloud-hk。
     let leaked: Vec<_> = up
         .hits("/cloud/")
         .into_iter()
@@ -798,7 +772,6 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
         "zone-restricted key must NEVER reach external cloud-hk: {leaked:?}"
     );
 
-    // 2. 正常调用方无需任何额外开关，corp-gpu 不可达后直接 0ms 跳过并回退到 cloud-hk
     let t1 = Instant::now();
     let ok = post_json(
         &format!("{}/v1/chat/completions", node_local.inference_url()),
@@ -824,7 +797,6 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     let ok_text = ok.text().await.expect("text");
     assert!(ok_text.contains("from-cloud"), "body={ok_text}");
 
-    // 3. 跨安全域回退在追踪记录里明确标注，受限密钥被拦截的那次也留下 blocked 跳
     let traces = wait_requests(&admin_local, Some(&ok_rid), 5, 1).await;
     assert_eq!(traces.len(), 1);
     assert!(traces[0].cross_zone_fallback);

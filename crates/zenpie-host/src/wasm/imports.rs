@@ -1,12 +1,3 @@
-//! 宿主导入实现与链接器（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
-//!
-//! 所有导入都是同步函数：能立即完成的直接返回；需要异步 IO 的（`sleep-ms`、`http-send`、
-//! `body-read-chunk`、写满的 `body-write-chunk`、`bus-invoke`、`return`）把待办操作记到
-//! [`HostState::pending`] 后返回 [`Suspend`]，由驱动器（`instance.rs`）在 tokio 上完成再恢复。
-//!
-//! **能力授权在这里判定**（03-plugin-abi.md 的「加载器的七个阶段」一节）：未授权的调用不陷阱，而是返回 `capability-denied`，
-//! 与 `zenpie-plugin::testing` 的越权用例预期一致。
-
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -28,7 +19,6 @@ use super::services::{HostServices, KeyOutcome, LogRecord, OutboundRequest, vali
 use crate::Capabilities;
 use crate::bus::{CallContext, ErrorCode, PluginError};
 
-/// 挂起信号：宿主导入返回它，`wasmi` 产生可恢复的 host trap（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）。
 #[derive(Debug)]
 pub(crate) struct Suspend;
 
@@ -40,7 +30,6 @@ impl fmt::Display for Suspend {
 
 impl HostError for Suspend {}
 
-/// ABI 违规：一律按陷阱处理，不尝试容错（03-plugin-abi.md 的「加载器的七个阶段」一节）。
 #[derive(Debug)]
 pub(crate) struct AbiViolation(pub(crate) String);
 
@@ -56,7 +45,6 @@ fn violation(msg: impl Into<String>) -> Error {
     Error::host(AbiViolation(msg.into()))
 }
 
-/// 插件在宿主侧的静态身份：id、已确认的能力与可用服务。
 pub(crate) struct PluginEnv {
     pub(crate) plugin_id: String,
     pub(crate) caps: Capabilities,
@@ -64,14 +52,12 @@ pub(crate) struct PluginEnv {
     pub(crate) services: HostServices,
 }
 
-/// 一次导出调用的作用域。
 pub(crate) struct CallScope {
     pub(crate) ctx: CallContext,
     pub(crate) bodies: Arc<Mutex<BodyTable>>,
     pub(crate) returned: bool,
 }
 
-/// 驱动器异步完成的操作。
 pub(crate) enum Op {
     Sleep(Duration),
     Http(OutboundRequest),
@@ -93,7 +79,6 @@ pub(crate) enum Op {
     Return(Vec<u8>),
 }
 
-/// `Store` 的宿主数据。
 pub(crate) struct HostState {
     pub(crate) env: Arc<PluginEnv>,
     pub(crate) memory: Option<Memory>,
@@ -114,7 +99,6 @@ impl HostState {
         self.put_inbox(serde_json::to_vec(value).unwrap_or_default())
     }
 
-    /// 数据面 `ERR(n)`：错误 JSON 放进收件箱，返回 `-n`。
     pub(crate) fn put_err(&mut self, err: &PluginError) -> i64 {
         -self.put_json(&err.to_wire())
     }
@@ -218,7 +202,6 @@ fn decode_headers(value: &Value) -> Result<Vec<(String, Vec<u8>)>, Error> {
         .collect()
 }
 
-/// 由宿主负责、插件不得自设的请求头：改写虚拟主机或制造请求走私。
 const RESERVED_HEADERS: &[&str] = &[
     "host",
     "content-length",
@@ -252,11 +235,9 @@ pub(crate) fn encode_headers(headers: &[(String, Vec<u8>)]) -> Value {
     )
 }
 
-/// 构建链接器：注册全部宿主导入。授权在调用时判定，因此所有插件共用同一个链接器。
 pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> {
     let mut l = Linker::<HostState>::new(engine);
 
-    // ------------------------------------------------ JSON 约定（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）
     l.func_wrap(
         HOST_MODULE,
         "log",
@@ -478,7 +459,6 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
-    // ------------------------------------------------ 数据面原始字节约定（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）
     l.func_wrap(
         HOST_MODULE,
         "body-from-bytes",
@@ -620,7 +600,6 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
-    // ------------------------------------------------ host-local-probe（仅 local-base 系列 world）
     l.func_wrap(
         LOCAL_PROBE_MODULE,
         "path-exists",
@@ -677,7 +656,6 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
-    // ------------------------------------------------ ABI 运行时（03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节：收件箱与提前返回）
     l.func_wrap(
         ABI_MODULE,
         "take",
@@ -723,8 +701,6 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
-    // ------------------------------------------------ 兼容同主版本旧次版本代（03-plugin-abi.md 的「ABI 版本」一节）
-    // 当前代之外的每一代，都把同一套实现经 alias_module 挂到旧模块名下。
     for g in GENERATIONS.iter().filter(|g| **g != CURRENT) {
         for (from, to) in [
             (HOST_MODULE, g.host_module),

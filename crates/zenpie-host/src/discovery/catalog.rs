@@ -10,30 +10,19 @@ use super::{
     check_plugin_id, io, normalize_repository, repositories_match,
 };
 
-// ------------------------------------------------------------------ 安装记录
-
-/// 插件的安装来源（`<data>/plugin-state/<id>.json`，存放在插件目录之外，不影响联合摘要）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallState {
-    /// 订阅源 id（`local_archive` / `dev_dir` 没有源）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
-    /// 来源仓库。
     pub repository: String,
-    /// 安装的版本。
     pub installed_version: String,
-    /// 安装的 tag。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_tag: Option<String>,
-    /// 归档 SHA-256。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_sha256: Option<String>,
-    /// 联合 SHA-256。
     pub combined_sha256: String,
-    /// 版本锁定。
     #[serde(default)]
     pub pinned: bool,
-    /// `registry` / `local_archive` / `dev_dir`。
     pub origin_kind: String,
 }
 
@@ -42,13 +31,11 @@ fn state_path(data_dir: &Path, id: &str) -> PathBuf {
 }
 
 impl InstallState {
-    /// 读取。
     pub fn load(data_dir: &Path, id: &str) -> Option<Self> {
         check_plugin_id(id).ok()?;
         serde_json::from_slice(&std::fs::read(state_path(data_dir, id)).ok()?).ok()
     }
 
-    /// 写入。
     pub fn save(&self, data_dir: &Path, id: &str) -> Result<(), DiscoveryError> {
         check_plugin_id(id)?;
         zenpie_x::atomic_write(
@@ -58,7 +45,6 @@ impl InstallState {
         .map_err(io)
     }
 
-    /// 删除安装记录（文件不存在时静默成功）。
     pub fn remove(data_dir: &Path, id: &str) -> Result<(), DiscoveryError> {
         check_plugin_id(id)?;
         match std::fs::remove_file(state_path(data_dir, id)) {
@@ -68,7 +54,6 @@ impl InstallState {
         }
     }
 
-    /// 写进信任账本的来源串（`<repository>@<tag>`）。
     pub fn source_label(&self) -> String {
         match &self.installed_tag {
             Some(t) => format!("{}@{t}", self.repository),
@@ -77,9 +62,6 @@ impl InstallState {
     }
 }
 
-// ------------------------------------------------------------------ 发现与比对
-
-/// 兼容性预判。
 pub fn compatibility(
     entry: &RegistryEntry,
     host_version: Version,
@@ -112,7 +94,6 @@ pub fn compatibility(
     Ok(())
 }
 
-/// 当前平台 target triple（与发版矩阵一致）。
 pub fn current_target() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "aarch64-apple-darwin",
@@ -124,23 +105,16 @@ pub fn current_target() -> &'static str {
     }
 }
 
-/// 发现列表中的一项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovered {
-    /// 源。
     pub source_id: String,
-    /// 条目。
     pub entry: RegistryEntry,
-    /// 本机已安装。
     pub installed: bool,
-    /// 新上架（未读且未安装）。
     pub new_in_registry: bool,
-    /// 不兼容原因。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incompatible: Option<String>,
 }
 
-/// 新插件自发现：只产出列表，不做任何安装。
 pub fn discover(
     source_id: &str,
     index: &RegistryIndex,
@@ -167,66 +141,40 @@ pub fn discover(
         .collect()
 }
 
-/// 已安装插件的更新状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum UpdateStatus {
-    /// 已是最新。
     UpToDate {
-        /// id。
         id: String,
-        /// 版本。
         installed: String,
     },
-    /// 有可用更新。
     UpdateAvailable {
-        /// id。
         id: String,
-        /// 当前版本。
         installed: String,
-        /// 最新版本。
         latest: String,
-        /// 变更摘要。
         summary: Option<String>,
-        /// 变更链接。
         changelog_url: Option<String>,
     },
-    /// 新版存在但不兼容。
     UpdateIncompatible {
-        /// id。
         id: String,
-        /// 当前版本。
         installed: String,
-        /// 最新版本。
         latest: String,
-        /// 原因。
         reason: String,
     },
-    /// 已锁定版本。
     Pinned {
-        /// id。
         id: String,
-        /// 版本。
         installed: String,
     },
-    /// 本地包或开发目录，不比对远端。
     LocalOnly {
-        /// id。
         id: String,
     },
-    /// 来源源已被删除或停用、或索引里已没有该插件。
     SourceUnavailable {
-        /// id。
         id: String,
-        /// 原因。
         reason: String,
     },
-    /// 新版改变了槽位声明，拒绝自动更新。
     Rejected {
-        /// id。
         id: String,
-        /// 原因。
         reason: String,
     },
 }
@@ -260,11 +208,6 @@ fn find_matching_source<'a>(repository: &str, sources: &'a Sources) -> Option<&'
         .find(|s| s.enabled && repositories_match(&s.repository, repository))
 }
 
-/// Scan immediate subdirectories of `plugins_dir` and index every valid `plugin.toml` by
-/// `manifest.id` (Stage 0 parse only — never executes plugin code).
-///
-/// When both a canonical `<plugins_dir>/<id>` directory and a non-canonical directory declare
-/// the same `manifest.id`, the canonical directory takes precedence.
 pub fn find_installed_plugins(plugins_dir: &Path) -> BTreeMap<String, (PathBuf, Manifest)> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(plugins_dir)
         .into_iter()
@@ -314,8 +257,6 @@ pub fn find_installed_plugins(plugins_dir: &Path) -> BTreeMap<String, (PathBuf, 
     out
 }
 
-/// Resolve an installed plugin's actual directory and parsed manifest by `manifest.id`,
-/// preferring `<plugins_dir>/<id>` and falling back to scanning subdirectories.
 pub fn find_installed_plugin_dir(plugins_dir: &Path, id: &str) -> Option<(PathBuf, Manifest)> {
     check_plugin_id(id).ok()?;
     let canonical = plugins_dir.join(id);
@@ -329,10 +270,6 @@ pub fn find_installed_plugin_dir(plugins_dir: &Path, id: &str) -> Option<(PathBu
     find_installed_plugins(plugins_dir).remove(id)
 }
 
-/// Check whether an installed `LocalOnly` plugin (`dev_dir`, `local_archive`, or missing state)
-/// declares a normalized `repository` matching an enabled subscribed source whose cached index
-/// ships `manifest.id`, allowing an explicit user-triggered switch back to registry updates
-/// without violating ADR-0013 source binding.
 pub fn matching_registry_source_for_local<'a>(
     manifest: &Manifest,
     state: Option<&InstallState>,
@@ -351,9 +288,6 @@ pub fn matching_registry_source_for_local<'a>(
     Some(src)
 }
 
-/// Explicitly rebind a locally installed plugin (`dev_dir` / `local_archive` / legacy) to an
-/// enabled subscribed registry source whose normalized `repository` matches `manifest.repository`
-/// (ADR-0013 strict source binding; never switches across repositories).
 pub fn rebind_installed_to_registry(
     plugins_dir: &Path,
     data_dir: &Path,
@@ -387,13 +321,10 @@ pub fn rebind_installed_to_registry(
     Ok(next)
 }
 
-/// Look up a replacement plugin entry in cached subscribed indexes when an installed plugin ID
-/// was renamed or superseded via `replaces`.
 pub fn find_replacement_entry<'a>(
     old_id: &str,
     indexes: &'a BTreeMap<String, RegistryIndex>,
 ) -> Option<(&'a str, &'a RegistryEntry)> {
-    // Prefer the official source when multiple sources declare a replacement.
     if let Some(official) = indexes.get(OFFICIAL_SOURCE_ID)
         && let Some(entry) = official
             .plugins
@@ -414,20 +345,6 @@ pub fn find_replacement_entry<'a>(
     None
 }
 
-/// Resolve the bound registry `source_id` for an already-installed plugin (ADR-0013 source binding).
-///
-/// - When [`InstallState`] is present:
-///   - `origin_kind == "registry"` with a recorded `source_id` is allowed; if that source still
-///     exists in `sources`, its normalized `repository` must match `state.repository`.
-///   - `origin_kind == "repo_release"` is allowed **only** when `state.repository` and
-///     `manifest.repository` match and resolve to an enabled subscribed source with the exact
-///     same normalized `repository` (zero cross-repo switching).
-///   - Explicit local installs (`dev_dir`, `local_archive`) are rejected unless the user
-///     explicitly rebinds via [`rebind_installed_to_registry`].
-/// - When [`InstallState`] is absent (install without `plugin-state/<id>.json`): fall back
-///   strictly to an enabled subscribed source whose normalized `repository` equals
-///   `manifest.repository`. Empty or non-matching repositories are rejected to block cross-repo
-///   spoofing.
 pub fn resolve_installed_source_id(
     manifest: &Manifest,
     state: Option<&InstallState>,
@@ -482,14 +399,6 @@ pub fn resolve_installed_source_id(
     }
 }
 
-/// 比对一个已安装插件。**只认它最初安装的来源仓库**：其他源出现同名 id 绝不会被当作更新（ADR-0013 防跨源劫持）。
-///
-/// - `origin_kind == "registry"`：严格比对原 `source_id` 且验证仓库一致；
-/// - `origin_kind == "repo_release"`：仅当 `state.repository`、`manifest.repository` 与某个已启用订阅源的
-///   规范化仓库地址完全一致且该索引包含该插件 `id` 时，才从该同源索引检查更新，否则保持 [`UpdateStatus::LocalOnly`]；
-/// - `state == None`（缺少 `plugin-state/<id>.json`）：仅当 `manifest.repository` 与某个已启用订阅源
-///   完全一致且包含该插件 `id` 时回落同源比对；
-/// - `dev_dir` / `local_archive` 默认保持 [`UpdateStatus::LocalOnly`]，绝不静默覆盖开发构建。
 pub fn check_update(
     manifest: &Manifest,
     state: Option<&InstallState>,
@@ -507,7 +416,6 @@ pub fn check_update(
     )
 }
 
-/// 比对一个已安装插件，并在缺少本地索引缓存时依据 `enabled_sources` 区分「尚未同步冷缓存」与「源已停用/删除」。
 pub fn check_update_with_enabled_sources(
     manifest: &Manifest,
     state: Option<&InstallState>,

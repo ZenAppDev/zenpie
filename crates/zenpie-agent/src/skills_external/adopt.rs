@@ -1,5 +1,3 @@
-//! 外部全局技能安全收集、受管入库（复制/挪入共管）、快照备份与路径规约。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
@@ -112,7 +110,6 @@ fn collect_external_skill_dir(
     Ok(())
 }
 
-/// 递归安全收集外部技能目录中的所有普通文件并运行静态安全审计（安全跟随有效软链与目录联接点并防环）。
 pub(crate) fn collect_external_skill_files(
     source_dir: &Path,
     fallback_id: &str,
@@ -417,7 +414,6 @@ fn strip_prefix_posix(path: &Path, base: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// 将外部来源路径规约为跨平台 POSIX 逻辑路径，严禁将本机用户名与 OS 绝对路径写入 `agent-settings.json`。
 pub(crate) fn sanitize_adopted_from(path: &Path, dirs: &ExternalSkillDirs<'_>) -> String {
     if let Some(rel) = strip_prefix_posix(path, dirs.data_dir) {
         return if rel.is_empty() {
@@ -449,7 +445,6 @@ pub(crate) fn sanitize_adopted_from(path: &Path, dirs: &ExternalSkillDirs<'_>) -
         .map_or_else(|| "external".to_string(), str::to_string)
 }
 
-/// 外部技能目录上下文。
 pub(crate) struct ExternalSkillDirs<'a> {
     pub(crate) home_dir: &'a Path,
     pub(crate) config_dir: Option<&'a Path>,
@@ -457,7 +452,6 @@ pub(crate) struct ExternalSkillDirs<'a> {
     pub(crate) agent_roots: &'a [AgentSkillRoot],
 }
 
-/// 纳管外部技能的核心原语（供 `LocalHost::adopt_external_skill` 调用）。
 pub(crate) fn adopt_external_skill_with(
     dirs: &ExternalSkillDirs<'_>,
     req: &AdoptExternalSkillRequest,

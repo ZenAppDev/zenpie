@@ -1,23 +1,9 @@
-//! 跨平台子进程与进程环境辅助原语。
-//!
-//! - Windows 上当 GUI 进程（`WINDOWS_GUI` 子系统）或无控制台进程拉起控制台子进程
-//!   （如 `zenpie.exe`、`reg.exe`）时，如果不传 `CREATE_NO_WINDOW`，
-//!   系统会为每个子进程弹出黑色控制台窗口。本模块集中封装该标志，供同步与异步
-//!   `Command` 统一调用，在非 Windows 平台上为空操作。
-//! - Unix 桌面启动器（如 macOS `ZenPie.app` 经 LaunchServices 拉起）默认只提供精简的
-//!   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`。本模块提供零子进程、纯静态的 `PATH` 补齐构建器，
-//!   用于合并 `/etc/paths`、`/etc/paths.d/*`、Homebrew 及常见用户/版本管理器可执行目录。
-
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-/// Win32 进程创建标志 `CREATE_NO_WINDOW`：阻止系统为控制台子进程分配新的控制台窗口。
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 读取类似 macOS `path_helper` 的路径清单文件与目录（`/etc/paths` 与 `/etc/paths.d/*`）。
-///
-/// 忽略空行、空白行、`#` 注释行及非绝对路径，目录内文件按字典序读取。
 pub fn read_unix_paths_files(paths_file: Option<&Path>, paths_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut read_file = |file: &Path| {
@@ -79,7 +65,6 @@ struct NvmVersionCandidate {
     bin: PathBuf,
 }
 
-/// 纯文件系统扫描 `<home>/.nvm/versions/node`，优先匹配 `alias/default` 版本前缀，否则取最高语义化版本的 `bin`。
 fn resolve_nvm_node_bin(home: &Path) -> Option<PathBuf> {
     let versions_root = home.join(".nvm").join("versions").join("node");
     let entries = std::fs::read_dir(&versions_root).ok()?;
@@ -122,7 +107,6 @@ fn resolve_nvm_node_bin(home: &Path) -> Option<PathBuf> {
     candidates.into_iter().next().map(|c| c.bin)
 }
 
-/// 给定用户主目录下的常见 CLI 与版本管理器可执行目录（纯本地路径推导，不触碰宿主系统目录，便于沙箱测试隔离）。
 pub fn user_extra_bin_dirs(home: &Path) -> Vec<PathBuf> {
     let mut out = vec![
         home.join(".local").join("bin"),
@@ -150,7 +134,6 @@ pub fn user_extra_bin_dirs(home: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// 平台级标准包管理器与系统路径清单目录（可注入 `paths_file`/`paths_dir` 供单元测试）。
 pub fn system_extra_bin_dirs_with(
     paths_file: Option<&Path>,
     paths_dir: Option<&Path>,
@@ -174,7 +157,6 @@ pub fn system_extra_bin_dirs_with(
     out
 }
 
-/// 当前操作系统的系统级包管理器与标准路径清单目录（macOS 含 Homebrew、`/usr/local/bin`、MacPorts 与 `/etc/paths*`）。
 pub fn system_extra_bin_dirs() -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
         system_extra_bin_dirs_with(
@@ -223,10 +205,6 @@ fn normalize_path_key(p: &Path) -> PathBuf {
     p.to_path_buf()
 }
 
-/// 在严格保留 `current_path` 既有条目和顺序的前提下，将缺失的候选目录追加到末尾。
-///
-/// - `existing_only = true` 时仅追加磁盘上真实存在的目录；
-/// - 没有任何新增目录时返回 `None`，调用方无需修改进程环境。
 pub fn augment_path_env_with(
     current_path: Option<&OsStr>,
     extra_dirs: impl IntoIterator<Item = PathBuf>,
@@ -260,9 +238,6 @@ pub fn augment_path_env_with(
     std::env::join_paths(merged).ok()
 }
 
-/// 为当前 Unix 用户计算补齐后的静态 `PATH`（零子进程、不执行 shell）。
-///
-/// 非 Unix 平台或无新增目录时返回 `None`。
 pub fn augment_unix_path_env_for_current_user() -> Option<OsString> {
     if !cfg!(unix) {
         return None;
@@ -276,9 +251,6 @@ pub fn augment_unix_path_env_for_current_user() -> Option<OsString> {
     augment_path_env_with(current.as_deref(), extra, true)
 }
 
-/// 为 [`std::process::Command`] 附加无控制台窗口标志。
-///
-/// Windows 上设置 `CREATE_NO_WINDOW`（`0x0800_0000`）；非 Windows 平台为空操作。
 pub fn configure_no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
     #[cfg(windows)]
     {
@@ -288,9 +260,6 @@ pub fn configure_no_window(cmd: &mut std::process::Command) -> &mut std::process
     cmd
 }
 
-/// 为 [`tokio::process::Command`] 附加无控制台窗口标志。
-///
-/// Windows 上设置 `CREATE_NO_WINDOW`（`0x0800_0000`）；非 Windows 平台为空操作。
 pub fn configure_tokio_no_window(
     cmd: &mut tokio::process::Command,
 ) -> &mut tokio::process::Command {
@@ -301,10 +270,6 @@ pub fn configure_tokio_no_window(
     cmd
 }
 
-/// 按 PID 安全强制结束本地子进程（100% 纯安全 Rust，拒绝 `pid == 0` 或当前自身 PID）。
-///
-/// - Windows：`taskkill /PID <pid> /F /T`（附加 `CREATE_NO_WINDOW` 避免弹黑框）；
-/// - Unix：先 `kill -TERM`，若 300ms 内仍存活再 `kill -KILL`。
 pub fn force_terminate_pid(pid: u32) -> bool {
     if pid == 0 || pid == std::process::id() {
         return false;
@@ -345,7 +310,6 @@ pub fn force_terminate_pid(pid: u32) -> bool {
     }
 }
 
-/// 强制结束 stdio MCP 的进程树：Unix 使用独立进程组，Windows 使用 `taskkill /T`。
 pub fn force_terminate_process_group(pid: u32) -> bool {
     #[cfg(windows)]
     {
@@ -366,7 +330,6 @@ pub fn force_terminate_process_group(pid: u32) -> bool {
             .is_ok_and(|status| status.success());
         if term_ok {
             std::thread::sleep(std::time::Duration::from_millis(200));
-            // 检查整个进程组是否仍有存活成员（而不仅检查组长 PID，防止子孙进程逃逸）。
             let group_alive = std::process::Command::new("kill")
                 .args(["-0", "--", &group])
                 .stdin(std::process::Stdio::null())
@@ -484,7 +447,6 @@ mod tests {
             std::fs::create_dir_all(d).expect("mkdir nvm");
         }
 
-        // 无 alias/default 时选择语义化版本最高的 v24.0.0
         let dirs_highest = user_extra_bin_dirs(home.path());
         assert!(dirs_highest.contains(&home.path().join(".volta/bin")));
         assert!(dirs_highest.contains(&home.path().join(".asdf/shims")));
@@ -492,7 +454,6 @@ mod tests {
         assert!(dirs_highest.contains(&home.path().join(".fnm/aliases/default/bin")));
         assert!(dirs_highest.contains(&v24));
 
-        // 存在 alias/default = "22" 时优先匹配 v22 系中最高的 v22.14.1
         let alias_dir = home.path().join(".nvm/alias");
         std::fs::create_dir_all(&alias_dir).expect("mkdir alias");
         std::fs::write(alias_dir.join("default"), "22\n").expect("write default alias");
@@ -511,7 +472,6 @@ mod tests {
         std::fs::create_dir_all(&existing_a).expect("mkdir a");
         std::fs::create_dir_all(&existing_b).expect("mkdir b");
 
-        // 带尾部斜杠的已有目录应被去重
         let initial_a_with_slash = PathBuf::from(format!("{}/", existing_a.display()));
         let initial = std::env::join_paths([&initial_a_with_slash]).expect("join");
 
@@ -524,7 +484,6 @@ mod tests {
         let parts: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
         assert_eq!(parts, vec![initial_a_with_slash, existing_b.clone()]);
 
-        // 若全部已包含，返回 None
         let no_change = augment_path_env_with(
             Some(augmented.as_os_str()),
             [existing_a, existing_b, missing],

@@ -1,18 +1,3 @@
-//! 供应商模型目录自动与手动刷新引擎（SWR 磁盘缓存、SingleFlight 去重、30m TTL 与仅增量路由同步）。
-//!
-//! Core Wasm 插件运行在 `wasm32-unknown-unknown` 沙箱中，没有系统时钟（ 03-plugin-abi.md
-//! 因此本模块在宿主侧统一承担：
-//! 1. **磁盘 SWR 缓存**：持久化至 `~/.zenpie/cache/provider-models.json`，支持零阻塞首帧读取，
-//!    文件损坏自动自愈；上游失败或离线时保留最近一次成功目录（`stale = true`），绝不清空可用模型。
-//! 2. **定时自动刷新（30m TTL + 插件版本检测）**：后台在启动 3 秒后执行首次非阻塞检查，随后每 5 分钟轮询
-//!    「已配置 Key 且缓存缺失、超过 30m TTL 或所属 `provider` 插件已升级」的活跃供应商，
-//!    并在活跃 `model-catalog` 工具插件版本变化或远端目录刷新时重新富化已缓存条目；未配置凭据时零网络请求。
-//! 3. **写接口保持上游零副作用**：网关的添加/轮换 KeyPool、OAuth `finish` 与插件启停/热更新写接口绝不隐式并发拉取上游，
-//!    避免与紧随其后的 OAuth 换 token 或推理请求产生竞态；桌面端 GUI 在用户绑定凭据、完成登录或变更 `provider`/`tools` 插件后显式发起异步刷新。
-//! 4. **手动强制刷新**：绕过 TTL 并发拉取单个或全部已配置供应商，单供应商超时（15s）与报错局部隔离。
-//! 5. **仅增量路由同步（Option A）**：发现新模型时仅向当前活跃的 `Slot::Router` 插件追加尚不存在的路由条目，
-//!    绝不覆盖或删除用户自定义路由与别名。
-
 mod catalog_plugin;
 mod reasoning;
 mod routes_sync;
@@ -62,11 +47,6 @@ use super::admin::{AdminError, AdminResult, parse_provider_descriptors};
 use super::pipeline::redact_observer_text;
 use super::{Shared, shutdown_signal};
 
-/// 并发刷新全部（或筛选后的）活跃 `provider` 插件模型目录。
-///
-/// - `filter.force == false`（自动刷新）：跳过未绑 Key 或尚未超过 Fresh TTL 的供应商，做到空闲零请求。
-/// - `filter.force == true`（手动刷新）：绕过 TTL 强制拉取目标供应商；若未指定具体供应商，
-///   仅拉取已绑 Key 的供应商（显式指定 `(plugin_id, provider_id)` 时即使未绑 Key 也执行尝试并回报明确提示）。
 pub(crate) async fn refresh_models(
     s: &Arc<Shared>,
     store: &ProviderModelsStore,
@@ -109,7 +89,6 @@ pub(crate) async fn refresh_models(
         .cloned()
         .collect();
 
-    // 1. 并发枚举各活跃 provider 插件导出的 provider 描述符（经磁盘元数据缓存，不唤醒未配置休眠插件）
     let list_futs = filtered_plugins.into_iter().map(|plugin_id| {
         let s = Arc::clone(s);
         async move {
@@ -247,7 +226,6 @@ pub(crate) async fn refresh_models(
         }
     }
 
-    // 未配置任何供应商凭据时，自动刷新（force == false）严禁触发远端目录拉取，保持严格零外网请求。
     let should_refresh_catalog = filter.force || has_configured_provider;
     let (mut fetched, mut catalog_refreshed) =
         tokio::join!(futures_util::future::join_all(tasks), async {
@@ -279,9 +257,6 @@ pub(crate) async fn refresh_models(
         .as_ref()
         .is_some_and(|(pid, ver)| store.catalog_plugin_changed(pid, ver));
 
-    // 2. 单次批量模型目录富化（替代每供应商重复探测与 N 次 Wasm 调用）；
-    //    若新拉取的模型出现未精确命中目录索引（has_catalog_misses）或发现新模型 ID，且本次尚未拉取远端目录，
-    //    额外触发一次受插件冷却与 ETag 保护的条件目录检查；若远端目录实际更新则立即重富化。
     let has_new_models = fetched.iter().any(|fp| {
         fp.outcome
             .as_ref()
@@ -460,11 +435,6 @@ pub(crate) async fn refresh_models(
     snap
 }
 
-/// 网关后台事件驱动模型目录刷新循环：
-/// - 启动 3 秒后执行首次非阻塞扫描；
-/// - 响应 `keypool.changed` / `plugin.state_changed` / `plugin.reloaded` / `plugin.updated` /
-///   `plugin.rolled_back` / `plugin.settings_changed` / `storage.changed` / `sync.imported` 立即增量刷新；
-/// - 无已绑 Key 活跃供应商时纯事件挂起（零定时轮询）；有活跃供应商时精确休眠至最早过期的 Fresh TTL 时刻。
 pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsStore>) {
     let stop = shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
@@ -540,9 +510,6 @@ pub(crate) async fn auto_refresh_loop_with_schedule(
     }
 }
 
-/// 管理面路由：`GET /api/v1/providers/models`（零阻塞读缓存）、`POST /api/v1/providers/models/refresh`
-/// （默认强刷，传 `?force=false` 时执行 SWR 保鲜检查）与 `PUT /api/v1/providers/models/selection`
-/// （按供应商启用/停用模型，并在存在活跃 `Slot::Router` 插件时同步路由）。
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
     Router::new()
         .route(paths::PROVIDERS_MODELS, get(get_provider_models))
@@ -571,9 +538,6 @@ struct RefreshProviderModelsQuery {
     force: Option<bool>,
 }
 
-/// 解析 `POST /api/v1/providers/models/refresh` 的可选 `?force=` 查询参数与请求体为 `RefreshFilter`。
-///
-/// 缺省 `force = true` 保持手动强刷向后兼容；传入 `?force=false` 时按 SWR 规则仅刷新缺失/过期/版本变更项。
 pub(super) fn build_refresh_filter(
     force_query: Option<bool>,
     req: RefreshProviderModelsRequest,

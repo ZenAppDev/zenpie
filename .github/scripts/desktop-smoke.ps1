@@ -1,5 +1,4 @@
 ﻿# 桌面端窗口冒烟（Windows）：逐页拉起真实窗口、全屏截图、校验干净退出。
-# 用法：desktop-smoke.ps1 -Bin <zenpie.exe> -Out <截图输出目录>
 param([string]$Bin, [string]$Out)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing

@@ -1,10 +1,3 @@
-//! Layer B（`daemon`）：切片 1 宿主契约轻量夹具端到端验收。
-//!
-//! 在不依赖外仓 `router-core 0.4.0` 的前提下，用 `tests/e2e/fixtures/guest` 校验：
-//! 1. 宿主侧 `E2E-DECISION-001`（静态组与单候选组 0 决策外呼、0 摘要提取、6 会话头透传、流式响应与低选路耗时）；
-//! 2. 宿主侧 `E2E-DECISION-008`（5 类凭据脱敏为 `••••`、零提问原文落盘与日志隔离、`RequestTrace.decision`、
-//!    `/api/v1/router/status`、`host_not_granted` 回落、以及开发态/生产态时钟偏移隔离）。
-
 #![forbid(unsafe_code)]
 
 use std::path::Path;
@@ -120,7 +113,6 @@ fn contains_bytes_recursive(dir: &Path, needle: &[u8]) -> Vec<String> {
     hits
 }
 
-/// E2E-DECISION-001（宿主侧夹具验收）：静态组与单候选组零决策外呼、零摘要构造、6 个会话头透传、流式响应正常且选路低开销。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_host_001_static_and_single_candidate_zero_digest_and_header_forwarding() {
     let up = Upstream::start().await;
@@ -173,7 +165,6 @@ async fn e2e_decision_host_001_static_and_single_candidate_zero_digest_and_heade
     let inf = d.inference_url();
     let client = http_client();
 
-    // 连续请求静态组与单候选组，附带全部 6 个会话请求头
     for model in ["static-route", "single-decision"] {
         let t0 = Instant::now();
         let resp = client
@@ -232,7 +223,6 @@ async fn e2e_decision_host_001_static_and_single_candidate_zero_digest_and_heade
         );
     }
 
-    // 校验 RequestTrace：静态组 decision == None，单候选组 decision.status == "single_candidate"
     flush_usage_fixture(&admin).await;
     let traces = admin.requests(None, 10).await.expect("requests");
     let static_t = traces
@@ -250,7 +240,6 @@ async fn e2e_decision_host_001_static_and_single_candidate_zero_digest_and_heade
     );
 }
 
-/// E2E-DECISION-008（宿主侧夹具验收）：5 类凭据打码、零提问原文落盘与日志、未授权域名回落及开发/生产时钟偏移隔离。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isolation() {
     let up = Upstream::start().await;
@@ -265,7 +254,6 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
     grant_hosts(&admin, "fixture-router", &["127.0.0.1"]).await;
     grant_hosts(&admin, "fixture-provider", &["127.0.0.1"]).await;
 
-    // 向宿主 KeyPool 登记一把池密钥，验证 HostKeyPools::redact 生效
     admin
         .add_pool_key(
             "fixture-router",
@@ -323,7 +311,6 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
         "{marker} pool=pool-secret-token-7788 sk=sk-live-secret1234567890 auth=Bearer eyJhbGciOiJIUzI1NiJ9.secret zpk=zpk_test_secret_999 enc=enc:v1:ciphertext1234"
     );
 
-    // 1. 触发两步决策并验证脱敏摘要与 elapsed-ms
     let resp = client
         .post(format!("{inf}/v1/chat/completions"))
         .header("authorization", format!("Bearer {key}"))
@@ -361,7 +348,6 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
         "摘要必须包含脱敏占位符：{sent_body}"
     );
 
-    // 2. 未授权域名回落，主请求依然 200 且记录 host_not_granted
     let resp2 = client
         .post(format!("{inf}/v1/chat/completions"))
         .header("authorization", format!("Bearer {key}"))
@@ -379,7 +365,6 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
     assert_eq!(resp2.status(), 200);
     let _ = resp2.bytes().await.expect("resp2 body");
 
-    // 3. 验证 RequestTrace.decision 与全量零原文泄露（/api/v1/requests、/api/v1/logs、全部磁盘文件）
     flush_usage_fixture(&admin).await;
     let traces = admin.requests(None, 20).await.expect("requests");
     let traces_json = serde_json::to_string(&traces).expect("ser traces");
@@ -427,12 +412,10 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
         "实例目录磁盘文件不得含明文密钥：{disk_secret_hits:?}"
     );
 
-    // 4. 验证开发态 IPC 时钟推进 30s 生效
     let before_status = admin.router_status().await.expect("status before");
     let before_now = before_status.groups[0].p50_ms.expect("recorded now_ms");
     let advanced = d.advance_clock(Duration::from_secs(30)).await;
     assert!(advanced >= before_now + 30_000);
-    // 再发一轮请求确认插件收到的 now_ms 前进了 >= 30_000ms
     let _ = client
         .post(format!("{inf}/v1/chat/completions"))
         .header("authorization", format!("Bearer {key}"))
@@ -454,7 +437,6 @@ async fn e2e_decision_host_008_redaction_zero_prompt_persistence_and_clock_isola
         "插件收到的 now_ms 应前进 >= 30_000ms：before={before_now}, after={after_now}"
     );
 
-    // 5. 生产配置（不传 --dev-allow-private-network）必须拒绝 dev.advance-clock
     let prod_home = tempfile::tempdir().expect("prod home");
     let prod_opts = DaemonOptions {
         extra_args: Vec::new(),

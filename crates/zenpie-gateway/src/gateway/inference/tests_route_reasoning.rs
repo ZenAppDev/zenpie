@@ -1,6 +1,3 @@
-//! Tests for route-level `reasoning_efforts` clamping, federation catalog propagation,
-//! `/v1/models` peer inheritance & overrides, and provider/peer runtime dispatch enforcement.
-
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -43,7 +40,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
     let route_lm = s(&["low", "medium"]);
     let route_mhx = s(&["medium", "high", "xhigh"]);
 
-    // 1. Route narrower than candidate: intersection is ["low", "medium"].
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
             inbound_effort: Some("high"),
@@ -62,7 +58,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 2. Candidate narrower on top, route narrower on bottom: intersection is ["medium", "high"].
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
             inbound_effort: Some("low"),
@@ -98,7 +93,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 3. Tier 4 cached_clamp overrides model_efforts and intersects with route_efforts.
     let clamp_lm = s(&["low", "medium"]);
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
@@ -118,7 +112,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 4. Disjoint pools: clamp to route first ("medium"), then clamp to candidate (["low", "high"] -> "high").
     let route_med = s(&["medium"]);
     let cand_lh = s(&["low", "high"]);
     assert_eq!(
@@ -139,8 +132,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 5. Known custom/levelless model (model_known = true, model_efforts = []) with explicit route_efforts:
-    // policy effort MUST inject & clamp against route_efforts instead of doing nothing.
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
             inbound_effort: None,
@@ -159,7 +150,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 6. Unknown model (model_known = false, model_efforts = []) with explicit route_efforts.
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
             inbound_effort: None,
@@ -178,7 +168,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 7. Known non-reasoning model (capabilities.reasoning == false) must NOT inject policy or inbound effort.
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
             inbound_effort: None,
@@ -214,8 +203,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 7b. build_model_capabilities_json must not advertise route_efforts on a non-reasoning model,
-    // and must omit default_reasoning_effort when excluded by the effective advertised pool.
     let non_reasoning_item = ProviderModelItem {
         id: "non-reasoning".into(),
         capabilities: Some(json!({"reasoning": false})),
@@ -235,7 +222,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
     assert_eq!(bounded_caps["reasoning_efforts"], json!(["low", "medium"]));
     assert!(bounded_caps.get("default_reasoning_effort").is_none());
 
-    // 8. Disable-only route (["off"]) clamps enabling requests to candidate's "none" spelling (or "off" when empty).
     let route_off = s(&["off"]);
     let cand_none_lh = s(&["none", "low", "high"]);
     assert_eq!(
@@ -273,7 +259,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 9. default_reasoning_effort dropped when outside route_efforts, kept when inside.
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
             inbound_effort: None,
@@ -309,7 +294,6 @@ fn resolve_candidate_reasoning_effort_enforces_route_range_and_edge_cases() {
         }
     );
 
-    // 10. Non-canonical inbound effort (e.g. "budget:16k") passes through untouched.
     assert_eq!(
         resolve_candidate_reasoning_effort(CandidateEffortInput {
             inbound_effort: Some("budget:16k"),
@@ -542,7 +526,6 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
         HeaderValue::from_str(&format!("Bearer {api_key}")).expect("auth"),
     );
 
-    // 1. Check /v1/models
     let resp = models(State(Arc::clone(&shared)), headers.clone()).await;
     let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
         .await
@@ -556,7 +539,6 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
             .unwrap_or_else(|| panic!("missing model {id} in {items:?}"))
     };
 
-    // Explicit route overrides efforts in canonical order & drops incompatible default ("medium").
     let explicit = find_item("route-explicit");
     assert_eq!(explicit["reasoning_efforts"], json!(["low", "high"]));
     assert!(explicit.get("default_reasoning_effort").is_none());
@@ -565,7 +547,6 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
         json!({"context": 128_000, "output": 64_000})
     );
 
-    // Peer-only custom route auto-derives reasoning_efforts, default_reasoning_effort & capped limit.
     let peer_auto = find_item("route-peer-auto");
     assert_eq!(
         peer_auto["reasoning_efforts"],
@@ -577,7 +558,6 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
         json!({"context": 128_000, "output": 128_000})
     );
 
-    // Peer-only custom route with explicit reasoning_efforts overrides efforts & drops incompatible default.
     let peer_override = find_item("route-peer-override");
     assert_eq!(peer_override["reasoning_efforts"], json!(["low"]));
     assert!(peer_override.get("default_reasoning_effort").is_none());
@@ -586,12 +566,10 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
         json!({"context": 128_000, "output": 128_000})
     );
 
-    // Pure passthrough route ignores reasoning_efforts even if configured on route.
     let embed = find_item("route-embed");
     assert!(embed.get("reasoning_efforts").is_none());
     assert!(embed.get("default_reasoning_effort").is_none());
 
-    // Direct peer model on /v1/models emits reasoning_efforts, default_reasoning_effort & capped limit.
     let direct_peer = find_item("office/peer-reasoner");
     assert_eq!(
         direct_peer["reasoning_efforts"],
@@ -603,7 +581,6 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
         json!({"context": 128_000, "output": 128_000})
     );
 
-    // 2. Check /v1/federation/catalog exports reasoning_efforts, default_reasoning_effort & native limit.
     let fed_resp = federation_catalog(State(Arc::clone(&shared)), headers).await;
     let fed_body = axum::body::to_bytes(fed_resp.into_body(), 1 << 20)
         .await
@@ -705,7 +682,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         )
         .expect("provider");
 
-    // Register a known custom model with EMPTY reasoning_efforts.
     shared.provider_models.record_result(
         ProviderMeta {
             plugin_id: "provider-custom",
@@ -725,7 +701,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         1_700_000_000,
     );
 
-    // Spin up a local mock peer HTTP server to capture the forwarded body.
     let captured_peer_body: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
     let capture_clone = Arc::clone(&captured_peer_body);
     let peer_app = axum::Router::new().route(
@@ -823,8 +798,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
     );
     let req_val: Value = serde_json::from_slice(&raw_body).expect("json");
 
-    // 1. Provider candidate with empty model_efforts + explicit route_reasoning_efforts ["low", "medium"]:
-    // policy "xhigh" clamps to "medium" and injects into outbound body.
     let mut tb = TraceBuilder::new_at("inst_test", "inference", 1_000);
     let mut state = DispatchState {
         s: Arc::clone(&shared),
@@ -887,8 +860,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
     let wire_json: Value = serde_json::from_slice(&wire_bytes).expect("wire json");
     assert_eq!(wire_json["reasoning_effort"], json!("medium"));
 
-    // 2. Peer candidate under route_reasoning_efforts ["low", "medium"]:
-    // policy "xhigh" clamps to "medium" and is sent to the mock peer server.
     let mut tb_peer = TraceBuilder::new_at("inst_test", "inference", 2_000);
     let mut state_peer = DispatchState {
         s: Arc::clone(&shared),

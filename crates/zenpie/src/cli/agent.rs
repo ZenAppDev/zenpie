@@ -1,10 +1,3 @@
-//! Synchronous ultra-fast `zenpie agent run|env` CLI launcher.
-//!
-//! Runs directly on the main thread BEFORE Tokio runtime or GUI initialization. Reads
-//! `<home>/data/agent-launchers.json` (no secrets), `<home>/data/desktop-agent-keys.json`
-//! (0600 secret store), and the agent's config file, then either replaces the current process
-//! via `exec` (Unix) or spawns + forwards exit code (Windows).
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -22,18 +15,13 @@ const EXIT_COMMAND_NOT_FOUND: u8 = 127;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum AgentCommand {
-    /// 启动受管 AI 工具并按需注入网关环境变量与模型参数（无异步运行时开销）。
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Run {
-        /// Agent 标识。
         id: String,
-        /// 原样透传给目标 AI 工具的全部参数（含 `--help` 等连字符参数）。
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
-    /// 输出当前 Agent 生效的环境变量与启动参数（供 PowerShell 包装函数消费）。
     Env {
-        /// Agent 标识。
         id: String,
     },
 }
@@ -498,8 +486,6 @@ fn read_json_string_path(value: &Value, dot_path: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-/// Strip UTF-8 BOM, JSONC `//` line comments, `/* ... */` block comments, and trailing commas
-/// before `}` / `]` while preserving all string literals intact.
 fn strip_jsonc(input: &str) -> String {
     let src = input.strip_prefix('\u{feff}').unwrap_or(input);
     let bytes = src.as_bytes();
@@ -553,7 +539,6 @@ fn strip_jsonc(input: &str) -> String {
         i += 1;
     }
 
-    // Second pass: drop trailing commas immediately before `}` or `]` outside strings.
     let mut out = Vec::with_capacity(no_comments.len());
     let mut j = 0usize;
     in_string = false;
@@ -617,7 +602,6 @@ mod tests {
                 .expect("chmod");
         }
 
-        // Write desktop-agent-keys.json
         let keys_json = serde_json::json!({
             "schema_version": 1,
             "agents": {
@@ -633,7 +617,6 @@ mod tests {
         )
         .expect("write keys");
 
-        // Write config file with JSONC comments and trailing comma
         let cfg_path = user_home.join(".acme-cli/zenpie-settings.json");
         std::fs::create_dir_all(cfg_path.parent().expect("parent")).expect("mkdir cfg");
         std::fs::write(
@@ -642,7 +625,6 @@ mod tests {
         )
         .expect("write cfg");
 
-        // Write agent-launchers.json
         let mut env = BTreeMap::new();
         env.insert("ACME_API_KEY".into(), "{key}".into());
         env.insert("ACME_BASE_URL".into(), "{url}".into());
@@ -685,7 +667,6 @@ mod tests {
         let path_env = std::env::join_paths([&bin_dir]).expect("join path");
         let user_args = vec![OsString::from("-p"), OsString::from("hi")];
 
-        // Case-insensitive lookup ("ACME") works.
         let res = resolve_launch(
             &dirs,
             Some(&user_home),
@@ -731,7 +712,6 @@ mod tests {
             ]
         );
 
-        // If user already passed --model / -model / --model=... / -model=..., do NOT duplicate.
         for already in [
             vec!["--model", "custom"],
             vec!["-model", "custom"],
@@ -755,7 +735,6 @@ mod tests {
         let (_tmp, dirs, user_home, bin_dir) = make_fixture();
         let path_env = std::env::join_paths([&bin_dir]).expect("join path");
 
-        // 1. plain_args exact and --flag=value forms bypass injection.
         for bypass_arg in [
             "remote-control",
             "--remote-control",
@@ -778,7 +757,6 @@ mod tests {
             );
         }
 
-        // 2. Empty model in config bypasses injection.
         let cfg_path = user_home.join(".acme-cli/zenpie-settings.json");
         std::fs::write(&cfg_path, r#"{"model": "   "}"#).expect("empty model");
         assert!(matches!(
@@ -803,7 +781,6 @@ mod tests {
             ""
         );
 
-        // 3. Deleted config file bypasses injection.
         std::fs::remove_file(&cfg_path).expect("remove cfg");
         assert!(matches!(
             resolve_launch(
@@ -817,7 +794,6 @@ mod tests {
             LaunchResolution::Passthrough { bin_path: Some(_) }
         ));
 
-        // 4. Missing launcher entry falls back transparently to binary named <id>.
         std::fs::remove_file(dirs.agent_launchers_path()).expect("remove launchers");
         assert!(matches!(
             resolve_launch(

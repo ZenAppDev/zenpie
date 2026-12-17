@@ -1,4 +1,3 @@
-//! 协议转换夹具：流式 SSE 增量事件解码与编码。
 
 use serde_json::{Value, json};
 

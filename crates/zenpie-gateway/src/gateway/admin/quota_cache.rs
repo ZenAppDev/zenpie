@@ -1,10 +1,3 @@
-//! 供应商配额服务端 60 秒 TTL 缓存、Single-Flight 并发去重与事件驱动活跃窗口保鲜。
-//!
-//! - 默认 `GET /api/v1/providers/quota` 与 `?configured_only=true` 优先命中 60 秒缓存，避免每次切页或打开托盘小窗重复打上游；
-//! - 显式传入 `?force=true` 绕过缓存强制刷新（仍受 Single-Flight 并发合并保护）；
-//! - KeyPool 凭据增删改、OAuth 完成或插件启停重载时主动失效缓存；
-//! - 仅在客户端配额访问后的 5 分钟活跃窗口内且存在已配密钥的活跃供应商时按精确 TTL 定时保鲜，其余时间纯事件挂起（零空闲轮询与出站请求）。
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,9 +9,7 @@ use zenpie_x::{SingleFlight, now_unix_secs};
 use super::providers::fetch_providers_quota;
 use crate::gateway::{Shared, lock, shutdown_signal};
 
-/// 供应商配额缓存默认 Fresh TTL（60 秒）。
 pub(crate) const QUOTA_CACHE_TTL_SECS: u64 = 60;
-/// 最近一次客户端配额访问后的后台保鲜活跃窗口（5 分钟；超时后挂起等待新访问事件，零空闲轮询）。
 const QUOTA_BACKGROUND_ACTIVE_WINDOW_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Clone)]
@@ -27,7 +18,6 @@ struct CachedQuota {
     response: ProviderQuotaResponse,
 }
 
-/// 网关级供应商配额 60 秒 TTL 缓存与 Single-Flight 去重器。
 #[derive(Debug)]
 pub(crate) struct ProviderQuotaCache {
     ttl_secs: u64,
@@ -66,12 +56,10 @@ impl ProviderQuotaCache {
         }
     }
 
-    /// 唤醒后台配额保鲜任务（供应商插件启用/导入或密钥池变更时触发）。
     pub(crate) fn notify_activity(&self) {
         self.wake.notify_one();
     }
 
-    /// 凭据池或插件生命周期变更时清空配额缓存，并递增代际号防止在途旧请求回填污染缓存。
     pub(crate) fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         *lock(&self.configured) = None;
@@ -79,7 +67,6 @@ impl ProviderQuotaCache {
         self.notify_activity();
     }
 
-    /// 仅在缓存未过期时读取快照（不触发上游拉取）。
     pub(crate) fn get_fresh(
         &self,
         configured_only: bool,
@@ -117,7 +104,6 @@ impl ProviderQuotaCache {
         });
     }
 
-    /// 命中 60 秒缓存直接返回；过期或 `force == true` 时经 Single-Flight 拉取并回填缓存。
     pub(crate) async fn get_or_fetch<F, Fut>(
         &self,
         configured_only: bool,
@@ -181,7 +167,6 @@ impl ProviderQuotaCache {
         }
     }
 
-    /// 后台保鲜判断：仅当已有客户端在活跃窗口内访问过配额且缓存过期时返回 `true`。
     pub(crate) fn should_background_refresh(&self, now: u64) -> bool {
         let last_access = self.last_accessed_secs.load(Ordering::Relaxed);
         if last_access == 0 || now.saturating_sub(last_access) > QUOTA_BACKGROUND_ACTIVE_WINDOW_SECS
@@ -203,7 +188,6 @@ impl ProviderQuotaCache {
             Some(entry) => {
                 let age = now.saturating_sub(entry.cached_at);
                 if age >= ttl {
-                    // 缓存已过期但未被刷新覆盖时按完整 TTL 退避，绝不以 1 Hz 自旋
                     Some(Duration::from_secs(ttl))
                 } else {
                     Some(Duration::from_secs(ttl - age))
@@ -226,9 +210,6 @@ fn has_configured_active_provider(s: &Shared) -> bool {
     })
 }
 
-/// 网关后台事件驱动配额保鲜任务：
-/// - 无已配密钥的活跃供应商、未收到客户端配额查询或离开 5 分钟活跃窗口后立即挂起（零定时轮询、零上游请求）；
-/// - 处于活跃窗口内且存在已配置供应商时精确等待至当前缓存 TTL 过期再经 Single-Flight 合并刷新。
 pub(crate) async fn background_quota_refresh_loop(s: Arc<Shared>) {
     let stop = shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
@@ -303,7 +284,6 @@ mod tests {
 
         assert!(!cache.should_background_refresh(1_000));
 
-        // 1. Initial cold fetch hits upstream once
         let r1 = cache
             .get_or_fetch(true, false, 1_000, || {
                 let hits = Arc::clone(&hits);
@@ -316,7 +296,6 @@ mod tests {
         assert_eq!(r1.fetched_at, 1_000);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        // 2. Subsequent reads within 60s hit cache without calling fetch
         let r2 = cache
             .get_or_fetch(true, false, 1_059, || {
                 let hits = Arc::clone(&hits);
@@ -331,7 +310,6 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert!(!cache.should_background_refresh(1_059));
 
-        // 3. Explicit force=true bypasses 60s TTL and refreshes cache
         let r3 = cache
             .get_or_fetch(true, true, 1_030, || {
                 let hits = Arc::clone(&hits);
@@ -345,7 +323,6 @@ mod tests {
         assert_eq!(r3.entries.len(), 3);
         assert_eq!(hits.load(Ordering::SeqCst), 2);
 
-        // 4. After 60s TTL elapses, background refresh is due and next read refreshes
         assert!(cache.should_background_refresh(1_090));
         let r4 = cache
             .get_or_fetch(true, false, 1_090, || {
@@ -359,7 +336,6 @@ mod tests {
         assert_eq!(r4.fetched_at, 1_090);
         assert_eq!(hits.load(Ordering::SeqCst), 3);
 
-        // 5. Invalidate forces immediate refetch even within TTL
         cache.invalidate();
         assert!(cache.get_fresh(true, 1_091).is_none());
         let _ = cache
@@ -377,18 +353,15 @@ mod tests {
     #[tokio::test]
     async fn next_background_delay_backs_off_to_ttl_when_expired_and_parks_outside_window() {
         let cache = ProviderQuotaCache::new(60);
-        // Never accessed -> park (None).
         assert_eq!(cache.next_background_delay(1_000), None);
 
         let _ = cache
             .get_or_fetch(true, false, 1_000, || async { sample_resp(1_000, 0) })
             .await;
-        // Fresh within 60s TTL -> exact remaining seconds.
         assert_eq!(
             cache.next_background_delay(1_025),
             Some(Duration::from_secs(35))
         );
-        // Expired within 5m active window (e.g. skipped refresh) -> back off full TTL (60s), never 1s.
         assert_eq!(
             cache.next_background_delay(1_060),
             Some(Duration::from_secs(60))
@@ -397,7 +370,6 @@ mod tests {
             cache.next_background_delay(1_200),
             Some(Duration::from_secs(60))
         );
-        // Outside 5m active window -> park (None).
         assert_eq!(cache.next_background_delay(1_301), None);
     }
 }

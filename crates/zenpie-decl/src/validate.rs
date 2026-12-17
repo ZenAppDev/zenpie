@@ -1,8 +1,3 @@
-//! 结构校验：渲染前必须先过这一关（03-plugin-abi.md 的「合规测试套件」一节的 `dump_decl` 检查）。
-//!
-//! 上限是宿主定的，插件作者只能遵守。放在契约 crate 里而不是桌面端里，
-//! 是为了让插件在 CI 阶段就能自查——`zenpie-plugin::testing` 直接复用这里的实现。
-
 use std::collections::BTreeSet;
 
 use crate::{
@@ -10,9 +5,6 @@ use crate::{
     MAX_DEPTH, MAX_NODES, MAX_STATUS_ITEMS, PageLayout, StatusView, UiDeclError,
 };
 
-/// 校验一棵声明式节点树是否满足宿主的结构上限。
-///
-/// 只检查「形状」，不检查语义（例如 `Table` 的行列长度是否一致留给渲染层）。
 pub fn validate_tree(root: &DeclNode) -> Result<(), UiDeclError> {
     let count = root.node_count();
     if count > MAX_NODES {
@@ -31,9 +23,6 @@ pub fn validate_tree(root: &DeclNode) -> Result<(), UiDeclError> {
     Ok(())
 }
 
-/// 校验一组页面级模板是否都被当前桌面端支持。
-///
-/// 未知模板要让用户看到「需更新桌面端」，而不是静默画一个空页。
 pub fn validate_layout(layout: &PageLayout) -> Result<(), UiDeclError> {
     match layout {
         PageLayout::Unknown => Err(UiDeclError::UnknownLayout {
@@ -43,8 +32,6 @@ pub fn validate_layout(layout: &PageLayout) -> Result<(), UiDeclError> {
     }
 }
 
-/// Check whether a config field key or action id is a safe ASCII identifier
-/// (`1..=64` bytes, `[A-Za-z0-9._-]`, starting with alphanumeric).
 pub fn is_safe_key(key: &str) -> bool {
     let bytes = key.as_bytes();
     (1..=64).contains(&bytes.len())
@@ -54,8 +41,6 @@ pub fn is_safe_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-/// Check whether a KeyPool name declared by [`FieldKind::Secret`] is safe
-/// (`1..=64` bytes, `[a-z0-9._-]`, starting with lowercase alphanumeric).
 pub fn is_safe_pool_name(pool: &str) -> bool {
     let bytes = pool.as_bytes();
     (1..=64).contains(&bytes.len())
@@ -65,7 +50,6 @@ pub fn is_safe_pool_name(pool: &str) -> bool {
         })
 }
 
-/// Validate a slice of typed [`FieldSpec`] definitions (used by both [`ConfigSchema`] and [`ActionSpec::inputs`]).
 pub fn validate_fields(fields: &[FieldSpec]) -> Result<(), UiDeclError> {
     if fields.len() > MAX_CONFIG_FIELDS {
         return Err(UiDeclError::TooManyFields {
@@ -165,7 +149,6 @@ pub fn validate_fields(fields: &[FieldSpec]) -> Result<(), UiDeclError> {
     Ok(())
 }
 
-/// Validate a plugin [`ConfigSchema`] (field count, key uniqueness, identifier safety, bounds, and actions).
 pub fn validate_config_schema(schema: &ConfigSchema) -> Result<(), UiDeclError> {
     if let Some(module) = &schema.module
         && !is_safe_key(module)
@@ -180,7 +163,6 @@ pub fn validate_config_schema(schema: &ConfigSchema) -> Result<(), UiDeclError> 
     Ok(())
 }
 
-/// Validate a slice of plugin [`ActionSpec`] definitions.
 pub fn validate_actions(actions: &[ActionSpec]) -> Result<(), UiDeclError> {
     if actions.len() > MAX_ACTIONS {
         return Err(UiDeclError::TooManyActions {
@@ -206,7 +188,6 @@ pub fn validate_actions(actions: &[ActionSpec]) -> Result<(), UiDeclError> {
     Ok(())
 }
 
-/// Validate a plugin [`StatusView`].
 pub fn validate_status_view(view: &StatusView) -> Result<(), UiDeclError> {
     if view.items.len() > MAX_STATUS_ITEMS {
         return Err(UiDeclError::TooManyStatusItems {
@@ -236,7 +217,6 @@ mod tests {
         }
     }
 
-    /// 恰好 `MAX_DEPTH` 层的树必须通过。
     fn tree_of_depth(depth: usize) -> DeclNode {
         let mut node = link();
         for _ in 1..depth {
@@ -285,7 +265,6 @@ mod tests {
 
     #[test]
     fn node_count_is_reported_before_depth_when_both_overflow() {
-        // 先报节点数：它更接近插件作者的实际问题（一次塞太多东西）。
         let wide_and_deep = {
             let mut node = section(vec![link(); MAX_NODES]);
             for _ in 0..MAX_DEPTH {

@@ -1,7 +1,3 @@
-//! Layer B（`daemon`）：插件索引自发现、权限 Diff 更新与原子回滚（用例 `E2E-DISCOVERY-001`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
-//!
-//! 全部对接本地 HTTPS Fake Registry（测试 CA 签发的 `localhost` 证书）：零真实网络、零真实 GitHub。
-
 #![forbid(unsafe_code)]
 
 use std::path::Path;
@@ -15,7 +11,6 @@ use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};
 use zenpie_host::{Activation, Slot};
 
-/// 一个 Fake 订阅源：`<base>/<org>/<repo>/registry.json` + `<repo>/releases/download/<tag>/<file>`。
 struct FakeSource {
     up: Upstream,
     repo_path: String,
@@ -58,7 +53,6 @@ impl FakeSource {
         format!("{}/registry.json", self.repository())
     }
 
-    /// 打包、挂上 Release 资产并写入索引（同 id 覆盖旧条目），修订号 +1（ETag 随之变化）。
     fn publish(&self, spec: &PluginSpec, sha_override: Option<&str>) -> String {
         let work = tempfile::tempdir().expect("work");
         let dir = work.path().join(&spec.id);
@@ -132,8 +126,6 @@ fn status_of<'a>(updates: &'a Value, id: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-/// E2E-DISCOVERY-001：ETag 304 缓存、新插件差集（零自动安装）、跨源防劫持、权限扩张拦截、保留 `data/` 热更新、
-/// 失败自动回退与手动回滚、版本锁定、归档哈希不一致拦截。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
     let up = Upstream::start_tls().await;
@@ -144,7 +136,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
         &observer(&official, "observer-b", "1.0.0"),
         Some(&"0".repeat(64)),
     );
-    // 恶意源上架同名 id 的更高版本：已安装插件绝不能被它「更新」
     evil.publish(&observer(&evil, "observer-a", "9.0.0"), None);
 
     let home = tempfile::tempdir().expect("home");
@@ -155,7 +146,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
         .expect("config");
     let d = Daemon::start(home.path(), &DaemonOptions::default());
 
-    // 订阅源：去掉指向真实 GitHub 的官方默认源，换成本地 Fake
     cli_raw(&d, &["plugins", "sources", "remove", "official"]);
     let repo = official.repository();
     let idx = official.index_url();
@@ -185,7 +175,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
         ],
     );
 
-    // ---- 自发现：新插件差集，零自动安装；第二次拉取命中 304
     let first = cli(&d, &["plugins", "discover", "--source", "fake", "--new"]);
     let mut new: Vec<&str> = first["plugins"]
         .as_array()
@@ -213,7 +202,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
         .count();
     assert!(conditional >= 1, "第二次拉取必须带 If-None-Match");
 
-    // ---- 归档哈希与索引不一致：拒绝落盘
     let (ok, out) = cli_raw(
         &d,
         &["plugins", "install", "observer-b", "--source", "fake"],
@@ -221,7 +209,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
     assert!(!ok && out.contains("SHA-256"), "{out}");
     assert!(installed_version(home.path(), "observer-b").is_none());
 
-    // ---- 首次安装：先看 Diff，再回传联合摘要确认
     let diff = cli(
         &d,
         &["plugins", "install", "observer-a", "--source", "fake"],
@@ -275,11 +262,9 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
     std::fs::create_dir_all(&data).expect("data dir");
     std::fs::write(data.join("state.json"), b"{\"keep\":true}").expect("runtime data");
 
-    // ---- 跨源防劫持：evil 源的 9.0.0 不算更新
     let updates = cli(&d, &["plugins", "check-updates"]);
     assert_eq!(status_of(&updates, "observer-a"), "up_to_date", "{updates}");
 
-    // ---- 同权限小版本：Diff 无需逐个确认，热更新后 data/ 原样保留
     official.publish(&observer(&official, "observer-a", "1.1.0"), None);
     let updates = cli(&d, &["plugins", "check-updates"]);
     assert_eq!(
@@ -306,7 +291,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
         b"{\"keep\":true}"
     );
 
-    // ---- 手动回滚：回到 1.0.0、恢复当时的信任记录、data/ 保留
     let rolled = cli(&d, &["plugins", "rollback", "observer-a"]);
     assert_eq!(rolled["version"], "1.0.0");
     assert_eq!(
@@ -320,7 +304,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
     );
     assert!(data.join("state.json").is_file());
 
-    // ---- 权限扩张：无头批量更新拒绝自动放行
     official.publish(
         &observer(&official, "observer-a", "1.2.0").allow_hosts(&["api.example.com"]),
         None,
@@ -343,7 +326,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
     let diff = cli(&d, &["plugins", "update", "observer-a"]);
     assert_eq!(diff["requires_individual_confirmation"], true);
 
-    // ---- 新版起不来：自动回退旧版，服务不断
     official.publish(
         &observer(&official, "observer-a", "1.3.0")
             .activation(Activation::Eager)
@@ -365,7 +347,6 @@ async fn e2e_discovery_001_index_discovery_diff_update_and_rollback() {
     assert_eq!(plugin_state(&d, "observer-a").await, "active");
     assert!(data.join("state.json").is_file());
 
-    // ---- 版本锁定
     let (ok, out) = cli_raw(&d, &["plugins", "pin", "observer-a"]);
     assert!(ok, "{out}");
     let updates = cli(&d, &["plugins", "check-updates"]);

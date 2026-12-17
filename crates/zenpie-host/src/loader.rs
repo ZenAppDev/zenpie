@@ -1,17 +1,3 @@
-//! Stage 3–7 编排（03-plugin-abi.md 的「加载器的七个阶段」一节）：把 Stage 2 放行的插件真正装进运行时与能力槽位总线。
-//!
-//! ```text
-//! activate(dir, candidate)
-//!   ├─ Stage 7 前置：安全模式 / 已隔离 → 拒绝
-//!   ├─ 复算目录摘要 == 已确认摘要（防 Stage 1 之后被篡改）
-//!   ├─ eager：Stage 3 编译（按 (id, sha256) 缓存）→ Stage 4 校验 + 预热实例（崩溃探针包裹）→ 上线
-//!   └─ lazy ：只登记 Dormant 路由；首次命中 single-flight 走完同样流程
-//! reload(dir, candidate)：旁路完整构建 gen+1，成功才原子切流；旧代排空后整体释放（Stage 6）
-//! ```
-//!
-//! **范围**：只实现 Track A（`wasm`）。`declarative` 无需运行时，`rust-dylib`（Track B）返回
-//! [`LoadError::UnsupportedKind`]，见 ADR-0006。
-
 mod metadata_cache;
 #[cfg(test)]
 mod tests;
@@ -36,10 +22,8 @@ use metadata_cache::{
     normalize_args_hash,
 };
 
-/// 默认排空上限（Stage 6）。
 pub const DEFAULT_DRAIN_LIMIT: Duration = Duration::from_secs(30);
 
-/// 代际易失存储写围栏：旧代热重载或停用后封锁迟到的 `mem.*` 写回，防止污染新一代内存表。
 struct GenerationStorage {
     inner: Arc<dyn PluginStorage>,
     active: Arc<RwLock<bool>>,
@@ -84,7 +68,6 @@ impl PluginStorage for GenerationStorage {
     }
 }
 
-/// 支持单飞初始化与冷淘汰清零的插件槽位（替代不可逆的 `OnceCell`）。
 struct LazyPluginSlot {
     init_lock: tokio::sync::Mutex<()>,
     plugin: RwLock<Option<Arc<WasmPlugin>>>,
@@ -137,7 +120,6 @@ impl LazyPluginSlot {
     }
 }
 
-/// 一个已上线（或待命）的插件。
 struct Loaded {
     dir: PathBuf,
     manifest: Manifest,
@@ -147,29 +129,19 @@ struct Loaded {
     volatile_active: Arc<RwLock<bool>>,
 }
 
-/// 加载器状态快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedInfo {
-    /// 插件 id。
     pub id: String,
-    /// 代数。
     pub generation: u64,
-    /// 已确认摘要。
     pub sha256: String,
-    /// 是否已实例化（`lazy` 插件首次命中前为 `false`）。
     pub instantiated: bool,
 }
 
-/// 一次热重载的结果。
 #[derive(Debug)]
 pub struct ReloadReport {
-    /// 旧代。
     pub old_generation: u64,
-    /// 新代。
     pub new_generation: u64,
-    /// 旧代是否在排空上限内归零。
     pub drained: bool,
-    /// 旧代模块的弱引用：排空并释放后应当失效（Wasm 100% 回收）。
     pub old_module: Option<WeakModule>,
 }
 
@@ -181,12 +153,10 @@ struct Shared {
     modules: Mutex<BTreeMap<(String, String), WasmModule>>,
     metadata_cache: MetadataCache,
     metadata_flights: zenpie_x::SingleFlight<Value>,
-    /// 串行化未命中缓存时的临时冷探测，避免并发编译 N 个冷插件造成瞬时峰值内存翻倍。
     ephemeral_probe_gate: tokio::sync::Semaphore,
     allocator_collect_hook: Option<fn()>,
 }
 
-/// 插件加载器。
 pub struct Loader {
     shared: Arc<Shared>,
     plugins: Mutex<BTreeMap<String, Loaded>>,
@@ -212,7 +182,6 @@ fn read_entry(dir: &Path, name: &str) -> Result<Vec<u8>, LoadError> {
 }
 
 impl Shared {
-    /// Stage 3 + 4：编译（缓存）→ 构造 Wasm 插件 → 预热一个实例。
     fn build(
         &self,
         dir: &Path,
@@ -254,7 +223,6 @@ impl Shared {
         Ok(plugin)
     }
 
-    /// 一次性编译并构造临时插件（仅用于静态元数据缓存未命中时的冷探测，不写入 `modules` 缓存）。
     fn build_ephemeral(
         &self,
         dir: &Path,
@@ -289,7 +257,6 @@ impl Shared {
 }
 
 impl Loader {
-    /// 新建加载器。`services.bus` 会被替换成 `bus`。
     pub fn new(runtime: WasmRuntime, bus: Arc<SlotBus>, services: HostServices) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -309,7 +276,6 @@ impl Loader {
         }
     }
 
-    /// 接入 Stage 7 崩溃守卫。
     #[must_use]
     pub fn with_crash_guard(mut self, guard: Arc<CrashGuard>) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
@@ -318,7 +284,6 @@ impl Loader {
         self
     }
 
-    /// 启用磁盘持久化的静态元数据缓存（如 `<cache>/plugin-metadata.json`），跨重启免编译冷插件。
     #[must_use]
     pub fn with_metadata_cache(mut self, path: PathBuf) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
@@ -327,7 +292,6 @@ impl Loader {
         self
     }
 
-    /// 注册临时元数据探测释放后的分配器回收回调（如 `mi_collect(true)`）。
     #[must_use]
     pub fn with_allocator_collect_hook(mut self, hook: fn()) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
@@ -336,24 +300,20 @@ impl Loader {
         self
     }
 
-    /// 设置排空上限。
     #[must_use]
     pub fn with_drain_limit(mut self, limit: Duration) -> Self {
         self.drain_limit = limit;
         self
     }
 
-    /// 运行时。
     pub fn runtime(&self) -> &WasmRuntime {
         &self.shared.runtime
     }
 
-    /// 能力槽位总线。
     pub fn bus(&self) -> &Arc<SlotBus> {
         &self.shared.bus
     }
 
-    /// 当前已上线插件（按 id 排序）。
     pub fn loaded(&self) -> Vec<LoadedInfo> {
         self.plugins
             .lock()
@@ -368,7 +328,6 @@ impl Loader {
             .collect()
     }
 
-    /// 当前已上线且声明了指定槽位的插件 id 列表（按 id 排序）。
     pub fn loaded_for_slot(&self, slot: Slot) -> Vec<String> {
         self.plugins
             .lock()
@@ -379,7 +338,6 @@ impl Loader {
             .collect()
     }
 
-    /// 当前已上线插件的已确认清单能力快照。
     pub fn capabilities(&self, plugin_id: &str) -> Option<crate::Capabilities> {
         self.plugins
             .lock()
@@ -388,7 +346,6 @@ impl Loader {
             .map(|loaded| loaded.manifest.capabilities.clone())
     }
 
-    /// 指定已上线插件是否声明了某个槽位。
     pub fn has_slot(&self, plugin_id: &str, slot: Slot) -> bool {
         self.plugins
             .lock()
@@ -397,7 +354,6 @@ impl Loader {
             .is_some_and(|l| l.manifest.modules.iter().any(|m| m.slot == slot))
     }
 
-    /// 编译缓存中的模块数。
     pub fn cached_modules(&self) -> usize {
         self.shared
             .modules
@@ -429,8 +385,6 @@ impl Loader {
                 if matches!(manifest.kind, PluginKind::RustDylib) {
                     return Err(LoadError::Quarantined(manifest.id.clone()));
                 }
-                // 纯 Rust `wasmi` Wasm 与声明式插件运行在内存安全沙箱内，不会导致宿主进程崩溃；
-                // 自动释放旧版本残留的误隔离记录，避免升级后仍长期卡死在异常停用状态。
                 let _ = guard.release(&manifest.id);
             }
         }
@@ -452,7 +406,6 @@ impl Loader {
         Ok(())
     }
 
-    /// 把 Stage 2 放行的插件上线。`lazy` 插件只登记 Dormant 路由，不分配运行时内存。
     pub async fn activate(
         &self,
         dir: &Path,
@@ -518,7 +471,6 @@ impl Loader {
         })
     }
 
-    /// 为独占槽位与可总线寻址的多例槽位登记路由；返回被换下的旧代。
     fn install_routes(
         &self,
         dir: &Path,
@@ -608,7 +560,6 @@ impl Loader {
         })
     }
 
-    /// 冷淘汰时将已占用的总线路由复位为 Dormant 懒加载路由，释放总线持有的旧 `WasmSlotHandler`。
     fn reset_lazy_routes_for_cold_eviction(
         &self,
         dir: &Path,
@@ -661,13 +612,11 @@ impl Loader {
         }
         drop(retired);
         if let Some(prev) = previous {
-            // 多例槽位没有总线路由：在途调用各自持有 Arc，自然排空。
             drop(prev);
         }
         drained
     }
 
-    /// Stage 6 热重载：旁路完整构建新一代（Stage 1–4），成功才原子切流；任何一步失败都保留旧代。
     pub async fn reload(
         &self,
         dir: &Path,
@@ -687,7 +636,6 @@ impl Loader {
                 Arc::clone(&old.volatile_active),
             )
         };
-        // 同一摘要重载也要重新编译与实例化（例如上一代实例状态异常）
         self.shared.forget_module(&manifest.id, &candidate.sha256);
         let new_active = Arc::new(RwLock::new(true));
         let cell = if manifest.kind == PluginKind::Wasm {
@@ -708,7 +656,6 @@ impl Loader {
             Arc::new(LazyPluginSlot::empty())
         };
         let new_generation = self.generation();
-        // 切流临界点：先持写锁封锁旧代 mem.* 写回，再清空易失键，最后原子切到新一代
         *old_active.write().unwrap_or_else(PoisonError::into_inner) = false;
         if let Some(st) = &self.shared.services.storage {
             st.clear_volatile(&manifest.id);
@@ -751,7 +698,6 @@ impl Loader {
         })
     }
 
-    /// 停用插件：撤路由、撤授权、释放实体，排空后整体释放。返回是否排空。
     pub async fn deactivate(&self, plugin_id: &str) -> bool {
         let Some(loaded) = self
             .plugins
@@ -791,7 +737,6 @@ impl Loader {
         self.retire(retired, Some(loaded)).await
     }
 
-    /// 取多例槽位插件（`provider` / `observer` …）；`lazy` 插件首次取用时 single-flight 实例化。
     pub async fn plugin(&self, plugin_id: &str) -> Result<Arc<WasmPlugin>, LoadError> {
         let (cell, manifest, sha, dir, active) = {
             let plugins = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
@@ -816,11 +761,6 @@ impl Loader {
             .await
     }
 
-    /// 带 `(plugin_id, sha256)` 静态元数据缓存的只读探测调用（用于 `list-providers` / `discover-tools`）。
-    ///
-    /// - 命中缓存时直接返回，不编译也不实例化任何 `lazy` 插件；
-    /// - 未命中且目标 `lazy` 插件尚未实例化时，通过一次性临时模块完成探测并立刻释放，保持插件 `Dormant`；
-    /// - 自动追踪插件读取过的 `settings` 指纹与归一化入参指纹，配置或摘要变更时自动刷新缓存。
     pub async fn call_cached_metadata(
         &self,
         plugin_id: &str,
@@ -939,8 +879,6 @@ impl Loader {
             .map_err(LoadError::Instantiate)
     }
 
-    /// Stage 5 闲置回收：先按各插件 `idle_reclaim_secs` 回收实例池，再对长期闲置的 `lazy` 插件执行
-    /// `WasmModule` 冷淘汰。返回累计回收的实例与冷淘汰模块总数。
     pub fn reclaim_idle(&self) -> usize {
         let plugins: Vec<Arc<WasmPlugin>> = self
             .plugins
@@ -959,9 +897,6 @@ impl Loader {
         reclaimed_instances + evicted_modules
     }
 
-    /// 对闲置超过 `cold_after`、无在途调用且实例池已空的 `lazy` 插件执行 `WasmModule` 冷淘汰。
-    ///
-    /// 淘汰后模块编译缓存与总线强引用同步释放，后续命中时自动单飞重新编译加载。
     pub fn evict_cold_lazy_modules(&self, cold_after: Duration) -> usize {
         struct ColdEvictCandidate {
             id: String,
@@ -1049,8 +984,6 @@ impl Loader {
         evicted
     }
 
-    /// 计算下一次需要执行实例池回收或懒加载模块冷淘汰的精确等待时长；
-    /// 若当前没有任何常驻实例或待淘汰的懒加载模块，返回 `None`（调用方应通过 [`Self::wait_for_reclaim_activity`] 挂起，零轮询）。
     pub fn next_reclaim_delay(&self) -> Option<Duration> {
         let cold_after = self.shared.runtime.config().lazy_module_evict_after;
         let mut earliest: Option<Duration> = None;
@@ -1062,7 +995,6 @@ impl Loader {
             let delay = if let Some(oldest_idle) = p.oldest_idle_age() {
                 Some(p.idle_reclaim().saturating_sub(oldest_idle))
             } else if p.active_calls() > 0 {
-                // 池中无空闲实例且仍有在途调用时，无法回收实例也无法冷淘汰模块；等待调用结束时的 notify_activity 唤醒即可。
                 None
             } else if loaded.manifest.activation == Activation::Lazy {
                 Some(cold_after.saturating_sub(p.idle_since_last_use()))
@@ -1076,7 +1008,6 @@ impl Loader {
         earliest
     }
 
-    /// 等待下一次插件装载或调用事件，供网关事件驱动回收任务在空闲期零开销挂起。
     pub async fn wait_for_reclaim_activity(&self) {
         self.shared.runtime.wait_for_activity().await;
     }

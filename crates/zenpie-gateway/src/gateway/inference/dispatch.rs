@@ -1,5 +1,3 @@
-//! 模型推理解析与多候选故障转移总控调度器（洋葱中间件桥接、安全域门禁与候选循环）。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -41,7 +39,6 @@ use crate::gateway::provider_models::active_provider_plugins;
 use crate::gateway::routing::{extract_route_features, passthrough_route_features};
 use crate::gateway::trace::{InFlightGuard, TraceBuilder};
 
-/// 模型代理入口：管理在途实时阶段并将完成/失败的完整遥测事件扇出至观察者管线（06-multi-instance-federation.md）。
 pub(super) async fn proxy(
     s: Arc<Shared>,
     headers: HeaderMap,
@@ -179,8 +176,6 @@ async fn proxy_inner(
         active_tool: None,
         output_tokens_est: None,
     });
-    // 客户端在建连/路由阶段主动断开（如按下 Esc）时，Drop 除立即清理在途并推送 `cancelled` 外，
-    // 还补发 499 `client_canceled` 观察者记录，保证用量历史与流转图状态一致。
     {
         let s_cancel = Arc::clone(&s);
         let cancel_req_id = fed.request_id.clone();
@@ -419,8 +414,6 @@ async fn proxy_inner(
         return final_resp.into_axum();
     }
 
-    // 仅在响应头显式声明 text/event-stream 时直接锁定 SSE；否则交由 Auto 依据首字节识别
-    // SSE（含漏设 Content-Type 的 OpenAI 代理）与 JSON / Gemini 非 SSE 数组流。
     let hint_sse = final_resp
         .headers
         .get("content-type")
@@ -454,10 +447,6 @@ async fn proxy_inner(
     final_resp.into_axum()
 }
 
-/// 解析 Peer 候选的目标上游协议（12-protocol-translation.md）：
-/// - 路由候选显式指定 `protocol` 时直接采用；
-/// - 否则查 Peer 目录中该模型原生支持的协议：若包含入站协议 `inbound` 则同协议直通；
-///   若仅支持其他协议 `N` 且入口节点激活了可转换 `inbound -> N` 的 `protocol` 插件，则选用 `N` 做入口兜底转换。
 pub(super) fn resolve_peer_target_protocol(
     s: &Shared,
     peer_id: &str,
@@ -488,10 +477,6 @@ pub(super) fn resolve_peer_target_protocol(
     })
 }
 
-/// 核对联邦 Peer 的 `FederationCatalog` 是否允许以非对话透传协议 `inbound` 单跳转发 `remote_model`
-/// （ 12-protocol-translation.md
-/// - 对端尚未缓存目录、对端目录未列出该限定名，或对端该模型条目 `protocols` 为空（未限制协议）时放行单跳；
-/// - 对端目录明确声明了该模型的 `protocols` 列表时，必须包含相同入站协议 `inbound`。
 pub(super) fn peer_catalog_supports_passthrough(
     s: &Shared,
     peer_id: &str,
@@ -696,7 +681,6 @@ async fn proxy_dispatch_with_guard(
             default_meta,
         );
     }
-    // 中间件改写为越界安全域的 Peer 模型时，立即以 scope_violation 拦截（10-middleware-and-observer.md）
     if mw_changed_model
         && let Some((peer_id, _)) = model.split_once('/')
         && let Some(peer) = cfg_snapshot.peers.iter().find(|p| p.id == peer_id)
@@ -782,11 +766,6 @@ async fn proxy_dispatch_with_guard(
     };
     tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, protocol = %protocol_str, req_id = %fed.request_id, "模型请求");
 
-    // Resolution priority:
-    // 1. Active `Slot::Router` plugin exact route / alias / smart-rule match (`exact_only = true`)
-    // 2. Discovered enabled provider-qualified `{provider_id}/{model_id}` direct passthrough
-    // 3. Direct peer-qualified `{peer_id}/{remote_model}` passthrough
-    // 4. Active `Slot::Router` plugin `default_route` fallback (only if model wasn't a known disabled/incompatible model)
     let route_now_ms = s.now_ms();
     let features = if is_passthrough {
         passthrough_route_features(headers, &caller.key_id, &model)
@@ -959,7 +938,6 @@ async fn proxy_dispatch_with_guard(
             default_meta,
         );
     }
-    // 原样透传原生 Agent 的 User-Agent、会话头及自定义业务头，仅剥离凭据（含协议专属鉴权头）、逐跳与 x-zenpie-* 内部头
     let forward = collect_forward_headers_with_extra(headers, &compiled_table.all_auth_headers);
 
     let route_reasoning_efforts = if is_passthrough {

@@ -15,7 +15,6 @@ use super::*;
 #[test]
 fn clamps_popover_above_windows_bottom_taskbar_with_6px_gap() {
     let work = RectF::new(0.0, 0.0, 1920.0, 1032.0);
-    // Tray icon sits on bottom taskbar at y=1032..1080 near right edge x=1820..1852
     let anchor = TrayAnchor {
         anchor_rect: RectF::new(1820.0, 1032.0, 32.0, 48.0),
         work_area: work,
@@ -32,9 +31,7 @@ fn clamps_popover_above_windows_bottom_taskbar_with_6px_gap() {
     let placed = compute_popover_placement(&anchor, 420.0);
     assert_eq!(placed.bounds.width, POPOVER_WIDTH);
     assert_eq!(placed.bounds.height, 420.0);
-    // Clamped away from right edge with POPOVER_SCREEN_MARGIN when icon is near screen edge
     assert_eq!(placed.bounds.right(), work.right() - POPOVER_SCREEN_MARGIN);
-    // Sits exactly 6px above bottom work area
     assert_eq!(placed.bounds.bottom(), work.bottom() - POPOVER_EDGE_GAP);
     assert!(placed.bounds.x >= work.x);
     assert!(placed.bounds.y >= work.y);
@@ -43,7 +40,6 @@ fn clamps_popover_above_windows_bottom_taskbar_with_6px_gap() {
 #[test]
 fn left_aligns_popover_and_quick_menu_directly_above_tray_icon() {
     let work = RectF::new(0.0, 0.0, 1920.0, 1032.0);
-    // Tray icon has enough horizontal room to its right for left-alignment without clipping.
     let icon = RectF::new(1280.0, 1036.0, 32.0, 40.0);
     let anchor = TrayAnchor {
         anchor_rect: icon,
@@ -66,8 +62,6 @@ fn left_aligns_popover_and_quick_menu_directly_above_tray_icon() {
     assert_eq!(qmenu.bounds.height, 252.0);
     assert_eq!(qmenu.bounds.bottom(), work.bottom() - POPOVER_EDGE_GAP);
 
-    // Icon inside Windows 11 overflow flyout above the taskbar: docks stably 6px above the
-    // taskbar work-area bottom so the popup never floats mid-screen after the flyout closes.
     let overflow_icon = RectF::new(1360.0, 940.0, 32.0, 32.0);
     let overflow_anchor = TrayAnchor {
         anchor_rect: overflow_icon,
@@ -112,7 +106,6 @@ fn hidpi_physical_logical_roundtrip_and_clamping() {
         }
     }
 
-    // Invalid scales safely fall back to 1.0.
     assert_eq!(normalize_scale_factor(0.0), 1.0);
     assert_eq!(normalize_scale_factor(-2.0), 1.0);
     assert_eq!(normalize_scale_factor(f32::NAN), 1.0);
@@ -121,7 +114,6 @@ fn hidpi_physical_logical_roundtrip_and_clamping() {
 
 #[test]
 fn reconciles_valid_and_stale_tray_icon_rects_with_cursor() {
-    // Authentic tray icon rect near click cursor is preserved verbatim.
     let valid = reconcile_tray_icon_rect(
         Some((1800.0, 1040.0, 36.0, 36.0)),
         Some((1818.0, 1058.0)),
@@ -129,11 +121,9 @@ fn reconciles_valid_and_stale_tray_icon_rects_with_cursor() {
     );
     assert_eq!(valid, Some((1800.0, 1040.0, 36.0, 36.0)));
 
-    // Corrupt/stale (0, 0) rect far from cursor falls back to cursor-centered logical 24x24.
     let stale = reconcile_tray_icon_rect(Some((0.0, 0.0, 32.0, 32.0)), Some((1800.0, 1050.0)), 1.5);
     assert_eq!(stale, Some((1782.0, 1032.0, 36.0, 36.0)));
 
-    // Missing icon rect falls back to cursor.
     let cursor_only = reconcile_tray_icon_rect(None, Some((1000.0, 900.0)), 1.0);
     assert_eq!(cursor_only, Some((988.0, 888.0, 24.0, 24.0)));
 }
@@ -141,7 +131,6 @@ fn reconciles_valid_and_stale_tray_icon_rects_with_cursor() {
 #[test]
 fn clamps_popover_below_macos_top_menubar_with_6px_gap() {
     let work = RectF::new(0.0, 25.0, 1512.0, 957.0);
-    // Tray icon sits inside top menubar at y=0..25 near right edge x=1320..1348
     let anchor_rect = RectF::new(1320.0, 0.0, 28.0, 25.0);
     let edge = infer_anchor_edge(anchor_rect, work, true);
     assert_eq!(edge, PopoverAnchorEdge::Top);
@@ -164,7 +153,6 @@ fn clamps_popover_below_macos_top_menubar_with_6px_gap() {
 
 #[test]
 fn clamps_popover_safely_on_narrow_and_negative_multi_monitor_edges() {
-    // Left secondary monitor at negative x coordinates with narrow width & short height
     let work = RectF::new(-400.0, 0.0, 380.0, 360.0);
     let anchor = TrayAnchor {
         anchor_rect: RectF::new(-395.0, 360.0, 24.0, 40.0),
@@ -196,7 +184,6 @@ fn reopen_restores_main_for_dock_but_not_adjacent_tray_click() {
 
 #[test]
 fn close_to_tray_vs_explicit_quit_decision_matrix() {
-    // Windows/macOS normal close with close_to_tray=true -> hide to tray
     assert_eq!(
         decide_window_close(CloseDecisionInput {
             supports_tray: true,
@@ -207,7 +194,6 @@ fn close_to_tray_vs_explicit_quit_decision_matrix() {
         }),
         CloseAction::HideToTray
     );
-    // Explicit Quit -> always allow close
     assert_eq!(
         decide_window_close(CloseDecisionInput {
             supports_tray: true,
@@ -218,7 +204,6 @@ fn close_to_tray_vs_explicit_quit_decision_matrix() {
         }),
         CloseAction::AllowClose
     );
-    // User disabled close_to_tray in Settings -> allow close
     assert_eq!(
         decide_window_close(CloseDecisionInput {
             supports_tray: true,
@@ -229,7 +214,6 @@ fn close_to_tray_vs_explicit_quit_decision_matrix() {
         }),
         CloseAction::AllowClose
     );
-    // Linux (no tray) -> PRODUCT.md mandates direct close-to-exit
     assert_eq!(
         decide_window_close(CloseDecisionInput {
             supports_tray: false,
@@ -240,7 +224,6 @@ fn close_to_tray_vs_explicit_quit_decision_matrix() {
         }),
         CloseAction::AllowClose
     );
-    // --demo or --exit-after-ms smoke tests -> always allow close
     assert_eq!(
         decide_window_close(CloseDecisionInput {
             supports_tray: true,
@@ -323,7 +306,6 @@ fn quick_menu_uses_everyday_chinese_and_separator_above_dual_quit() {
         }
     );
 
-    // Quick menu placement clamps cleanly to 248px width 6px from bottom taskbar
     let work = RectF::new(0.0, 0.0, 1920.0, 1032.0);
     let anchor = TrayAnchor {
         anchor_rect: RectF::new(1820.0, 1032.0, 32.0, 48.0),
@@ -337,7 +319,6 @@ fn quick_menu_uses_everyday_chinese_and_separator_above_dual_quit() {
     assert_eq!(placed.bounds.bottom(), work.bottom() - POPOVER_EDGE_GAP);
     assert!(placed.bounds.right() <= work.right() - POPOVER_SCREEN_MARGIN + 0.01);
 
-    // Stopped gateway + no update available
     summary.gateway_running = false;
     summary.update_version = None;
     let stopped_menu = TrayMenuModel::from_summary(&summary, false, false);
@@ -349,7 +330,6 @@ fn quick_menu_uses_everyday_chinese_and_separator_above_dual_quit() {
             enabled: true,
         }
     );
-    // Hover tooltip & menu labels never display raw `:3625` port clutter.
     let running_tip = tray_tooltip(&TrayStatusSummary {
         gateway_running: true,
         gateway_addr: "127.0.0.1:3625".into(),
@@ -407,7 +387,6 @@ fn aggregates_today_usage_excluding_yesterday_and_forwarded_hops() {
             output_tokens: Some(250),
             ..RequestTrace::default()
         },
-        // Yesterday trace -> excluded
         RequestTrace {
             request_id: "old".into(),
             instance_id: "local".into(),
@@ -419,7 +398,6 @@ fn aggregates_today_usage_excluding_yesterday_and_forwarded_hops() {
             output_tokens: Some(9999),
             ..RequestTrace::default()
         },
-        // Forwarded hop -> excluded to avoid double counting
         RequestTrace {
             request_id: "via".into(),
             instance_id: "remote".into(),
@@ -442,7 +420,6 @@ fn aggregates_today_usage_excluding_yesterday_and_forwarded_hops() {
 
 #[test]
 fn strips_win32_caption_frame_bits_and_enables_ws_popup() {
-    // Observed Win32 GWL_STYLE for tray popup (`WS_VISIBLE | WS_CLIPSIBLINGS | WS_CAPTION`).
     const WS_VISIBLE: u32 = 0x1000_0000;
     const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
     let initial = WS_VISIBLE | WS_CLIPSIBLINGS | WIN32_WS_CAPTION | WIN32_WS_THICKFRAME;
@@ -454,7 +431,6 @@ fn strips_win32_caption_frame_bits_and_enables_ws_popup() {
     assert_eq!(stripped & WIN32_WS_BORDER, 0);
     assert_eq!(stripped & WIN32_WS_DLGFRAME, 0);
     assert_eq!(stripped & WIN32_WS_THICKFRAME, 0);
-    // Idempotent on second application.
     assert_eq!(strip_popup_frame_style(stripped), stripped);
 }
 
@@ -500,7 +476,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
     let other_hwnd = 0x2222;
     let third_hwnd = 0x3333;
 
-    // Case 1: Popup cleanly takes foreground; inside clicks stay open, losing focus dismisses.
     let mut t1 = PopupDismissTracker::new();
     assert_eq!(
         t1.evaluate(
@@ -516,7 +491,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         PopupDismissDecision::KeepOpen
     );
     assert!(t1.ever_foreground());
-    // Click INSIDE the popup keeps it open.
     assert_eq!(
         t1.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(20),
@@ -530,7 +504,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         ),
         PopupDismissDecision::KeepOpen
     );
-    // Another window takes foreground -> immediate dismissal.
     assert_eq!(
         t1.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(60),
@@ -545,9 +518,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         PopupDismissDecision::DismissForegroundLost
     );
 
-    // Case 2: Windows foreground lock prevented initial activation (`ever_foreground == false`).
-    // During grace, transient focus mismatch is ignored; once grace elapses, ANY time the popup
-    // is not the foreground window (even if foreground stayed on `other_hwnd`), it MUST dismiss!
     let mut t2 = PopupDismissTracker::new();
     assert_eq!(
         t2.evaluate(
@@ -563,7 +533,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         PopupDismissDecision::KeepOpen
     );
     assert!(!t2.ever_foreground());
-    // Still inside grace window -> KeepOpen.
     assert_eq!(
         t2.evaluate(
             Duration::from_millis(50),
@@ -577,7 +546,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         ),
         PopupDismissDecision::KeepOpen
     );
-    // Once grace elapses and popup still is not foreground -> unconditional DismissForegroundLost!
     assert_eq!(
         t2.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(10),
@@ -592,8 +560,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         PopupDismissDecision::DismissForegroundLost
     );
 
-    // Case 3: Popup is still foreground (e.g., non-activating click on desktop margin or popup_hwnd==0):
-    // held button at open is ignored until released, then a fresh click outside dismisses!
     let mut t3 = PopupDismissTracker::new();
     assert_eq!(
         t3.evaluate(
@@ -608,7 +574,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         ),
         PopupDismissDecision::KeepOpen
     );
-    // Still holding initial mouse button -> KeepOpen.
     assert_eq!(
         t3.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(10),
@@ -622,7 +587,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         ),
         PopupDismissDecision::KeepOpen
     );
-    // Button released -> armed for fresh outside click.
     assert_eq!(
         t3.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(40),
@@ -636,7 +600,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         ),
         PopupDismissDecision::KeepOpen
     );
-    // Fresh click outside popup rect while still foreground -> DismissOutsideClick!
     assert_eq!(
         t3.evaluate(
             POPUP_OUTSIDE_CLICK_GRACE + Duration::from_millis(80),
@@ -651,7 +614,6 @@ fn dismiss_tracker_handles_foreground_loss_and_outside_click_transitions() {
         PopupDismissDecision::DismissOutsideClick
     );
 
-    // Case 4: Switching to a third window via Alt+Tab during grace is ignored, then dismisses after grace.
     let mut t4 = PopupDismissTracker::new();
     assert_eq!(
         t4.evaluate(
@@ -898,9 +860,7 @@ probe_binaries = ["{binary}"]
     host.set_enabled("agent-missing", true)
         .await
         .expect("enable missing");
-    // Keep `agent-disabled` inactive on purpose.
 
-    // Only `agent-present` (Active && detected) appears, and `synced` is false before any sync.
     let items = build_agent_items(Some(&host), &dirs.config, None, None);
     assert_eq!(items.len(), 1, "items = {items:?}");
     assert_eq!(items[0].id, "agent-present");
@@ -909,7 +869,6 @@ probe_binaries = ["{binary}"]
         "active plugin without sync state must not report synced=true"
     );
 
-    // Persist a real sync record and re-open LocalHost to verify `synced` becomes true.
     std::fs::write(
         dirs.agent_sync_state_path(),
         serde_json::json!({
@@ -940,12 +899,10 @@ fn count_local_skills_ignores_empty_local_container_and_counts_registered_skills
     let dirs = zenpie_x::dirs::Dirs::under(tmp.path());
     dirs.ensure().expect("ensure dirs");
 
-    // Empty `data/skills/local/` container must NOT be counted as 1 skill.
     let local_container = dirs.data.join("skills").join("local");
     std::fs::create_dir_all(&local_container).expect("mkdir local container");
     assert_eq!(super::snapshot::count_local_skills(&dirs, None), 0);
 
-    // Real skill subdirectories with `SKILL.md` are counted accurately when no settings exist.
     for id in ["alpha-skill", "beta-skill"] {
         let dir = local_container.join(id);
         std::fs::create_dir_all(&dir).expect("mkdir skill");
@@ -953,7 +910,6 @@ fn count_local_skills_ignores_empty_local_container_and_counts_registered_skills
     }
     assert_eq!(super::snapshot::count_local_skills(&dirs, None), 2);
 
-    // Authoritative `agent-settings.json` takes precedence when present (even when 0 or 2).
     std::fs::write(
         dirs.data.join("agent-settings.json"),
         serde_json::json!({
@@ -1048,7 +1004,6 @@ fn build_recent_requests_filters_forwarded_hops_and_maps_tool_calls() {
     assert!(items[1].is_error);
     assert_eq!(items[1].tool_call_count, 0);
 
-    // Dynamic registration via list-agents JSON overrides generic fallback and resolves aliases.
     crate::agent_labels::register_list_agents_json(
         &serde_json::json!([{
             "id": "tray-dyn-bot",

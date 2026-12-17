@@ -1,5 +1,3 @@
-//! 管理密钥、AI 调用密钥、密钥池（KeyPool）与供应商 OAuth 授权接口。
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -112,7 +110,6 @@ pub(super) async fn list_api_keys(State(s): State<Arc<Shared>>) -> Json<Vec<KeyS
     )
 }
 
-/// 新建 API Key 的参数。
 #[derive(Debug, Default)]
 pub(crate) struct ApiKeySpec {
     pub(crate) label: String,
@@ -414,7 +411,6 @@ async fn call_provider(
         .map_err(|e| AdminError::new(StatusCode::BAD_GATEWAY, e.code.as_wit(), e.message))
 }
 
-/// 生成 OAuth 2.0 PKCE S256 所需的 `(state, verifier, challenge)` 三元组。
 pub(crate) fn generate_pkce_s256() -> Result<(String, String, String), AdminError> {
     use base64::Engine as _;
     let verifier = generate_secret("pkce").map_err(|e| {
@@ -483,7 +479,6 @@ pub(super) struct AuthorizeReq {
     method: String,
 }
 
-/// 订阅类供应商登录第一步（如设备码流程）：插件返回给用户看的验证地址与代码。
 pub(super) async fn authorize(
     State(s): State<Arc<Shared>>,
     Path((plugin, provider)): Path<(String, String)>,
@@ -518,7 +513,6 @@ pub(super) struct FinishReq {
     label: String,
 }
 
-/// 订阅类供应商登录第二步：插件换取凭据，宿主以 `enc:v1:` 存进该供应商的 KeyPool。
 pub(super) async fn finish(
     State(s): State<Arc<Shared>>,
     Path((plugin, provider)): Path<(String, String)>,

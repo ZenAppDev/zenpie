@@ -1,11 +1,3 @@
-//! 插件静态元数据缓存（`provider#list-providers` / `tools#discover-tools` 等）。
-//!
-//! 按 `(plugin_id, sha256)` 缓存元数据调用结果，并自动记录插件读取过的设置键指纹与
-//! 归一化入参指纹：
-//! - 未实例化（`Dormant`）的 `lazy` 插件命中缓存时零编译、零实例化；
-//! - 缓存未命中时通过临时一次性 `WasmModule`/`WasmPlugin` 完成探测并立即释放，不把冷插件钉在内存中；
-//! - 插件升级（`sha256` 变更）、相关 `settings` 变更或入参上下文变更时自动失效重建。
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,7 +35,6 @@ struct MetadataCacheFile {
     entries: BTreeMap<String, MetadataCacheEntry>,
 }
 
-/// 按 `(plugin_id, interface, function)` 组织、按 `sha256` + 依赖指纹校验的元数据缓存。
 pub(super) struct MetadataCache {
     path: Option<PathBuf>,
     entries: Mutex<BTreeMap<String, MetadataCacheEntry>>,
@@ -189,7 +180,6 @@ fn settings_deps_match(
     true
 }
 
-/// 剥离入参 JSON 中的易失时间戳字段（如 `now_unix_secs`），再计算确定性 SHA-256 指纹。
 pub(super) fn normalize_args_hash(args: &[u8]) -> String {
     if let Ok(mut parsed) = serde_json::from_slice::<Value>(args) {
         strip_volatile_fields(&mut parsed);
@@ -222,7 +212,6 @@ pub(super) fn hash_json(value: &Value) -> String {
     zenpie_x::crypto::sha256_hex(&bytes)
 }
 
-/// 包装 [`SettingsProvider`]，在元数据探测期间记录插件实际读取过的设置键及其哈希。
 pub(super) struct RecordingSettings {
     inner: Arc<dyn SettingsProvider>,
     recorded: Mutex<Vec<SettingsDep>>,
@@ -270,7 +259,6 @@ impl SettingsProvider for RecordingSettings {
     }
 }
 
-/// 为已热加载插件构造默认的 `"default"` 模块设置依赖指纹，确保配置变更后仍能失效缓存。
 pub(super) fn default_settings_deps(
     plugin_id: &str,
     settings: Option<&dyn SettingsProvider>,

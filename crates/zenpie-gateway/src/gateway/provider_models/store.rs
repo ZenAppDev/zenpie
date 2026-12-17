@@ -1,5 +1,3 @@
-//! 供应商模型目录 SWR 磁盘缓存、SingleFlight 并发去重与状态存储。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,29 +16,19 @@ use super::routes_sync::{
     apply_visibility_and_configured_state, diff_model_ids, effective_entry_pool, has_configured_key,
 };
 
-/// 模型目录缓存的 Fresh TTL（30 分钟）。
 pub(crate) const PROVIDER_MODELS_TTL_SECS: u64 = 30 * 60;
-/// 后台自动刷新首次启动延迟（避开冷启动首帧后尽快检查缺失、过期或插件版本变更的已绑 Key 供应商）。
 pub(crate) const AUTO_REFRESH_INITIAL_DELAY: Duration = Duration::from_secs(3);
-/// 后台自动刷新检查周期（5 分钟扫描一次，只对过期或版本变更且已绑 Key 的供应商发请求）。
 pub(crate) const AUTO_REFRESH_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
-/// 单个插件 `provider.list-providers` 超时预算。
 pub(super) const PROVIDER_LIST_BUDGET: Duration = Duration::from_secs(10);
-/// 单个供应商 `provider.models` 超时预算（单供应商隔离，避免慢上游拖垮全局刷新）。
 pub(super) const PROVIDER_MODELS_BUDGET: Duration = Duration::from_secs(15);
 const CACHE_SCHEMA_VERSION: u32 = 1;
 pub(super) const CACHE_FILENAME: &str = "provider-models.json";
 
-/// 手动或自动刷新的筛选与行为参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RefreshFilter {
-    /// 限定只刷新某个插件；为空时覆盖全部活跃 `provider` 插件。
     pub(crate) plugin_id: Option<String>,
-    /// 限定只刷新某个 provider；为空时覆盖匹配插件下的全部已配置 provider。
     pub(crate) provider_id: Option<String>,
-    /// 是否将新发现模型增量同步到 `Slot::Router` 路由（仅追加缺失项，默认 `true`）。
     pub(crate) sync_routes: bool,
-    /// 为 `true` 时绕过 Fresh TTL 强制向上游拉取；自动刷新设为 `false`。
     pub(crate) force: bool,
 }
 
@@ -63,10 +51,8 @@ struct CacheFile {
     updated_at: u64,
     #[serde(default)]
     entries: Vec<ProviderModelsEntry>,
-    /// 各 `(plugin_id, provider_id)` 上次成功拉取时的 provider 插件版本（键为 `"{plugin_id}/{provider_id}"`）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     entry_plugin_versions: BTreeMap<String, String>,
-    /// 上次参与批量富化的活跃 `model-catalog` 工具插件 `(plugin_id, version)`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog_plugin: Option<(String, String)>,
 }
@@ -87,7 +73,6 @@ pub(super) type RawModelsFetchResult = (
     Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
 );
 
-/// 网关级供应商模型目录缓存与去重管理器（写时规范化 + `ArcSwap` 无锁读快照）。
 #[derive(Debug)]
 pub(crate) struct ProviderModelsStore {
     cache_path: PathBuf,
@@ -99,7 +84,6 @@ pub(crate) struct ProviderModelsStore {
     pub(super) catalog_refresh_flight: SingleFlight<bool>,
 }
 
-/// 记录单次模型目录拉取结果时的供应商元信息。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ProviderMeta<'a> {
     pub(crate) plugin_id: &'a str,
@@ -118,12 +102,10 @@ fn sanitize_entry(entry: &mut ProviderModelsEntry) {
 }
 
 impl ProviderModelsStore {
-    /// 从 `<cache_dir>/provider-models.json` 加载已有缓存；缺失或损坏时平滑回退为空缓存。
     pub(crate) fn open(cache_dir: &Path) -> Self {
         Self::open_with_ttl(cache_dir, PROVIDER_MODELS_TTL_SECS)
     }
 
-    /// 指定 Fresh TTL 打开缓存（便于测试短 TTL）。
     pub(crate) fn open_with_ttl(cache_dir: &Path, ttl_secs: u64) -> Self {
         let cache_path = cache_dir.join(CACHE_FILENAME);
         let mut entries = BTreeMap::new();
@@ -168,7 +150,6 @@ impl ProviderModelsStore {
         crate::gateway::lock(&self.state)
     }
 
-    /// 清空全部内存模型目录缓存与磁盘缓存文件（供管理面 `clear_cache` 保持内存与磁盘一致）。
     pub(crate) fn clear(&self) {
         let _persist = crate::gateway::lock(&self.persist_lock);
         let mut state = self.lock_state();
@@ -180,10 +161,6 @@ impl ProviderModelsStore {
         let _ = zenpie_x::remove_if_exists(&self.cache_path);
     }
 
-    /// 计算下一次需要执行模型目录刷新的精确等待时长（紧跟 `refresh_models()` 之后调用）：
-    /// - 无任何已配置密钥的活跃 provider 插件时返回 `None`（后台任务纯事件挂起，零轮询）；
-    /// - 存在非 `Ok`（`Error` / `Unconfigured` / `Unsupported`）、`fetched_at == 0` 或仍处于过期态（本次刷新未覆盖）的条目时按 `AUTO_REFRESH_POLL_INTERVAL` 退避，避免 1 Hz 空转；
-    /// - 否则精确休眠至最早过期的 Fresh TTL 时刻。
     pub(super) fn next_refresh_delay(
         &self,
         now: u64,
@@ -248,7 +225,6 @@ impl ProviderModelsStore {
         }
     }
 
-    /// 无锁零阻塞读取当前内存缓存快照，实时计算 `stale` 标记（模型规范化已在写路径完成）。
     pub(crate) fn snapshot(&self, now: u64) -> ProviderModelsResponse {
         let entries = self.snapshot_cache.load();
         let mut updated_at = 0u64;
@@ -271,8 +247,6 @@ impl ProviderModelsStore {
         }
     }
 
-    /// 零阻塞读取缓存快照，同时剔除已激活 provider 插件中未配置 KeyPool 的陈旧缓存条目，
-    /// 并叠加 `GatewayConfig::model_visibility` 计算每条模型的 `enabled`、`selection_mode` 与 `enabled_count`。
     pub(crate) fn snapshot_for_active_plugins(
         &self,
         now: u64,
@@ -284,7 +258,6 @@ impl ProviderModelsStore {
         resp
     }
 
-    /// 判断指定 `(plugin_id, provider_id)` 在缓存中是否已存在非空模型目录。
     pub(super) fn has_cached_models(&self, plugin_id: &str, provider_id: &str) -> bool {
         let entries = self.snapshot_cache.load();
         entries
@@ -292,7 +265,6 @@ impl ProviderModelsStore {
             .is_some_and(|e| !e.models.is_empty())
     }
 
-    /// 判断本次拉取的模型列表中是否包含缓存里尚未出现的新模型 ID（含首次发现该供应商）。
     pub(super) fn has_new_model_ids(
         &self,
         plugin_id: &str,
@@ -310,7 +282,6 @@ impl ProviderModelsStore {
         models.iter().any(|m| !prev_ids.contains(m.id.as_str()))
     }
 
-    /// 提取需重新通过目录插件富化的活跃缓存条目（排除本次刚重新拉取的键）。
     pub(super) fn cached_entries_for_enrichment(
         &self,
         active_plugins: &BTreeSet<String>,
@@ -328,10 +299,6 @@ impl ProviderModelsStore {
             .collect()
     }
 
-    /// 将经目录插件批量富化后的模型列表回写缓存并落盘。
-    ///
-    /// 返回实际发生模型元数据变更的条目列表 `(plugin_id, provider_id, count, fetched_at)`，
-    /// 供调用方精准发射 `provider.models_updated` SSE 事件。
     pub(super) fn apply_enriched_entries(
         &self,
         updated: Vec<(String, String, Vec<ProviderModelItem>)>,
@@ -377,7 +344,6 @@ impl ProviderModelsStore {
         changed_entries
     }
 
-    /// 按 `provider_id` 反查所属 `plugin_id`（用于兼容缺省 `plugin` 字段的旧路由候选）。
     pub(crate) fn resolve_plugin_for_provider(&self, provider_id: &str) -> Option<String> {
         let trimmed = provider_id.trim();
         if trimmed.is_empty() {
@@ -390,7 +356,6 @@ impl ProviderModelsStore {
             .map(|e| e.plugin_id.clone())
     }
 
-    /// 按 `(plugin_id, provider_id, model_id)` 查找模型元数据及所属供应商展示名。
     pub(crate) fn find_model(
         &self,
         plugin_id: &str,
@@ -415,8 +380,6 @@ impl ProviderModelsStore {
         Some((label, item))
     }
 
-    /// 解析 provider-qualified 模型标识（`{provider_id}/{model_id}` 或 `{plugin_id}/{provider_id}/{model_id}`），
-    /// 仅匹配当前已启用的供应商模型。
     #[cfg(test)]
     pub(crate) fn find_by_provider_qualified(
         &self,
@@ -426,7 +389,6 @@ impl ProviderModelsStore {
         self.find_by_provider_qualified_inner(cfg, None, requested)
     }
 
-    /// 解析 provider-qualified 模型标识，同时拒绝未激活或未配置 KeyPool 的 provider 插件条目。
     pub(crate) fn find_by_provider_qualified_for_active_plugins(
         &self,
         cfg: &GatewayConfig,
@@ -483,7 +445,6 @@ impl ProviderModelsStore {
         None
     }
 
-    /// 判断某供应商条目是否已缺失或超过 Fresh TTL。
     pub(crate) fn is_stale(&self, plugin_id: &str, provider_id: &str, now: u64) -> bool {
         let entries = self.snapshot_cache.load();
         let Some(entry) = entries.get(&(plugin_id.to_string(), provider_id.to_string())) else {
@@ -494,10 +455,6 @@ impl ProviderModelsStore {
             || entry.status == ProviderModelFetchStatus::Error
     }
 
-    /// 判断某供应商条目是否已过期，或所属 `provider` 插件已升级到不同于上次拉取的版本。
-    ///
-    /// - 对尚未记录过版本的遗留缓存文件（`prev_ver == None`）保持向后兼容，仅按 Fresh TTL 判定；
-    /// - 仅当已记录版本与当前活跃版本明确不一致时，才提前判为陈旧并触发后台自动刷新。
     pub(crate) fn is_stale_for_version(
         &self,
         plugin_id: &str,
@@ -521,7 +478,6 @@ impl ProviderModelsStore {
             .is_some_and(|prev_ver| prev_ver != cur_ver)
     }
 
-    /// 判断当前活跃的 `model-catalog` 工具插件（ID 或版本）是否相对上次富化发生变化。
     pub(crate) fn catalog_plugin_changed(&self, plugin_id: &str, version: &str) -> bool {
         let pid = plugin_id.trim();
         let ver = version.trim();
@@ -535,7 +491,6 @@ impl ProviderModelsStore {
             .is_none_or(|(prev_id, prev_ver)| prev_id != pid || prev_ver != ver)
     }
 
-    /// 记录最近一次完成批量富化的活跃 `model-catalog` 工具插件版本（仅变更时落盘）。
     pub(crate) fn record_catalog_plugin(&self, plugin_id: &str, version: &str, now: u64) {
         let pid = plugin_id.trim();
         let ver = version.trim();
@@ -555,7 +510,6 @@ impl ProviderModelsStore {
         self.write_cache_file(&snapshot);
     }
 
-    /// 清理已卸载或已停用插件的陈旧缓存条目，返回被驱逐的 `(plugin_id, provider_id)` 列表。
     pub(crate) fn retain_plugins(
         &self,
         active_plugins: &BTreeSet<String>,
@@ -591,7 +545,6 @@ impl ProviderModelsStore {
         evicted
     }
 
-    /// 移除指定 `(plugin_id, provider_id)` 的陈旧缓存条目（例如该供应商已清空 KeyPool）。
     pub(crate) fn remove_entry(&self, plugin_id: &str, provider_id: &str) -> bool {
         let _persist = crate::gateway::lock(&self.persist_lock);
         let (changed, snapshot) = {
@@ -617,7 +570,6 @@ impl ProviderModelsStore {
         changed
     }
 
-    /// 移除绑定指定 `(plugin_id, pool)` 的全部缓存条目（KeyPool 清空时调用，避免未配置供应商残留模型）。
     pub(crate) fn remove_pool(&self, plugin_id: &str, pool: &str) -> usize {
         let _persist = crate::gateway::lock(&self.persist_lock);
         let (removed, snapshot) = {
@@ -650,9 +602,6 @@ impl ProviderModelsStore {
         removed
     }
 
-    /// 写入一次拉取结果（失败时保留最近一次成功目录，计算 `added`/`removed` 差异并原子落盘）。
-    ///
-    /// 返回 `(最新条目, 模型列表或元数据是否发生变化)`。
     #[cfg(test)]
     pub(crate) fn record_result(
         &self,
@@ -664,7 +613,6 @@ impl ProviderModelsStore {
         self.record_result_with_version(meta, None, outcome, latency_ms, now)
     }
 
-    /// 写入一次拉取结果并可选记录当前 `provider` 插件版本号（成功时更新版本基线，失败时保持原版本基线）。
     pub(crate) fn record_result_with_version(
         &self,
         meta: ProviderMeta<'_>,
@@ -800,7 +748,6 @@ mod tests {
         let active = BTreeSet::from(["provider-alpha".to_string()]);
         let cfg = configured_cfg("provider-alpha", "alpha");
 
-        // 0 configured active plugins -> park indefinitely (None).
         assert_eq!(
             store.next_refresh_delay(1_000, &active, &GatewayConfig::default()),
             None
@@ -824,20 +771,16 @@ mod tests {
             1_000,
         );
 
-        // Fresh Ok entry -> exact remaining TTL.
         assert_eq!(
             store.next_refresh_delay(1_100, &active, &cfg),
             Some(Duration::from_secs(800))
         );
 
-        // Expired Ok entry left untouched by refresh_models -> back off to AUTO_REFRESH_POLL_INTERVAL (not 1s).
         assert_eq!(
             store.next_refresh_delay(2_000, &active, &cfg),
             Some(AUTO_REFRESH_POLL_INTERVAL)
         );
 
-        // Previously-Ok entry transitioning to Unconfigured / Unsupported preserves fetched_at = 1_000;
-        // must still back off to AUTO_REFRESH_POLL_INTERVAL instead of spinning at 1 Hz.
         for status in [
             ProviderModelFetchStatus::Unconfigured,
             ProviderModelFetchStatus::Unsupported,

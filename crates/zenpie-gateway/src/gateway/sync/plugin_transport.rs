@@ -1,9 +1,3 @@
-//! 远程同步插件传输桥接（动态发现声明 `remote-sync` 能力的活跃 `Slot::Tools` 插件）。
-//!
-//! - 不硬编码任何具体插件 ID（严守 Core/Plugin 边界红线）；
-//! - 通过 `ui-decl#invoke-action` 与活跃同步插件交换纯 JSON / Base64 快照；
-//! - 零系统 `git` CLI、零 Windows MSYS2 / DLL 依赖，自动复用宿主 `http-send` 与全局代理。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -25,18 +19,12 @@ const PROBE_BUDGET: Duration = Duration::from_secs(5);
 const NETWORK_BUDGET: Duration = Duration::from_secs(60);
 const CACHE_BUDGET: Duration = Duration::from_secs(10);
 
-/// 当前活跃的远程同步插件描述。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SyncBackendPlugin {
-    /// 活跃插件 ID。
     pub(super) plugin_id: String,
-    /// 面向用户的后端名称（来自插件声明或清单名）。
     pub(super) label: String,
-    /// 是否实现 `sync-normalize-target` 动作。
     pub(super) normalize_target: bool,
-    /// 是否实现 `sync-plan-merge` 动作。
     pub(super) plan_merge: bool,
-    /// 插件声明的表单文案提示（可选）。
     pub(super) ui_hints: Option<SyncBackendUiHints>,
 }
 
@@ -48,7 +36,6 @@ fn opt_trimmed(val: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 经 `remote-sync` 插件（或通用回退）规范化后的同步目标。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NormalizedSyncTarget {
     pub(super) owner: String,
@@ -107,7 +94,6 @@ fn map_plugin_err(err: PluginError) -> SyncError {
     }
 }
 
-/// 动态扫描当前所有活跃 `Slot::Tools` 插件，找到声明 `capability == "remote-sync"` 的后端。
 pub(super) async fn discover_sync_backend(s: &Shared) -> Option<SyncBackendPlugin> {
     let candidates = active_tools_plugins(s);
     let infos = s.plugin_infos();
@@ -171,7 +157,6 @@ pub(super) async fn discover_sync_backend(s: &Shared) -> Option<SyncBackendPlugi
     None
 }
 
-/// 要求必须存在活跃的远程同步插件，否则返回 `SyncError::PluginNotInstalled`。
 pub(super) async fn require_sync_backend(s: &Shared) -> Result<SyncBackendPlugin, SyncError> {
     discover_sync_backend(s)
         .await
@@ -187,7 +172,6 @@ fn default_branch_or(branch: &str) -> String {
     }
 }
 
-/// 通过 `remote-sync` 插件的 `sync-normalize-target` 解析目标标识与分支（非支持的旧插件走无假设透传）。
 pub(super) async fn normalize_target(
     s: &Shared,
     backend: &SyncBackendPlugin,
@@ -257,7 +241,6 @@ pub(super) async fn normalize_target(
     })
 }
 
-/// 测试目标私有仓库与上传 Token 连通性。
 pub(super) async fn test_connection(
     s: &Shared,
     backend: &SyncBackendPlugin,
@@ -307,7 +290,6 @@ pub(super) async fn test_connection(
     })
 }
 
-/// 获取远端分支最新 commit SHA（空仓或分支未建立返回 `Ok(None)`）。
 pub(super) async fn fetch_head(
     s: &Shared,
     backend: &SyncBackendPlugin,
@@ -333,7 +315,6 @@ pub(super) async fn fetch_head(
         .map(str::to_string))
 }
 
-/// 读取远端某个 commit 的全部受管文件（`cache_only = true` 仅读插件本地缓存，零网络请求）。
 pub(super) async fn read_tree(
     s: &Shared,
     backend: &SyncBackendPlugin,
@@ -379,7 +360,6 @@ pub(super) async fn read_tree(
     Ok(out)
 }
 
-/// 通过同步插件原子提交并快进推送文件快照；并发碰撞时返回 [`SyncError::NonFastForward`]。
 pub(super) async fn commit_and_push(
     s: &Shared,
     backend: &SyncBackendPlugin,
@@ -444,7 +424,6 @@ fn preview_bytes_redacted(path: &str, bytes: Option<&Vec<u8>>) -> String {
     }
 }
 
-/// 三方合并规划输入（所有路径与哈希由内核生成，绝不向插件透传明文或密文）。
 pub(super) struct MergeInputs<'a> {
     pub(super) base_hashes: &'a BTreeMap<String, String>,
     pub(super) local_files: &'a BTreeMap<String, Vec<u8>>,
@@ -455,8 +434,6 @@ pub(super) struct MergeInputs<'a> {
     pub(super) remote_manifest: Option<&'a SyncManifest>,
 }
 
-/// 委托 `remote-sync` 插件的 `sync-plan-merge` 计算纯哈希三方合并与 `latest_wins` 裁决；
-/// 仅传递内容 SHA-256 哈希与时间戳（绝不向插件透传明文或密文）；无规划后端时返回 `SyncError::PluginNotInstalled`。
 pub(super) async fn plan_merge(
     s: &Shared,
     backend: Option<&SyncBackendPlugin>,

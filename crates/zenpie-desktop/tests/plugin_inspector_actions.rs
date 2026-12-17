@@ -1,7 +1,3 @@
-//! 无头 CPUI 交互集成测试：插件详情抽屉读写防覆盖门禁、15 秒加载/保存超时恢复、
-//! 切换插件取消在途陈旧响应、原生设置页按需跳转、`zenpie-decl 1.1` `ActionSpec` 确认参数调用、
-//! 市场卡片即时反馈以及 `middleware-redact` `试跑脱敏` 前后对比面板与 `180px` 占位符明细表。
-
 use std::time::Duration;
 
 use cpui::{Context, Offscreen, Theme};
@@ -35,7 +31,6 @@ impl TestHarness {
     }
 
     fn draw(&mut self) {
-        // Two frames settle immediate-mode layout rects (`Response::rect()` reports previous layout).
         self.ctx.frame(&mut self.target, &mut self.shell);
         self.ctx.frame(&mut self.target, &mut self.shell);
         self.shell.pump_plugin_test_tap();
@@ -138,7 +133,6 @@ fn visual_inspector_blocks_save_until_detail_loaded_and_when_raw_json_empty_then
 
     let (_req, load_reply) = next_drawer_action(&mut tap);
 
-    // Expand raw JSON while initial LoadDetail is still pending
     h.click_bounds("inspector-toggle-raw-json");
     assert!(
         h.shell
@@ -152,7 +146,6 @@ fn visual_inspector_blocks_save_until_detail_loaded_and_when_raw_json_empty_then
         "SaveDetail must never fire before current settings are loaded"
     );
 
-    // Deliver initial settings: save becomes enabled
     load_reply
         .send(detail_reply(
             "router-core",
@@ -166,7 +159,6 @@ fn visual_inspector_blocks_save_until_detail_loaded_and_when_raw_json_empty_then
             .is_none()
     );
 
-    // Clearing raw JSON editor to whitespace blocks accidental empty overwrite
     h.shell.set_plugin_inspector_raw_json_value("   ");
     h.draw();
     assert!(
@@ -178,7 +170,6 @@ fn visual_inspector_blocks_save_until_detail_loaded_and_when_raw_json_empty_then
     h.click_bounds("inspector-save-raw");
     assert!(!has_pending_save(&mut tap));
 
-    // Writing valid JSON unblocks save and roundtrips through SaveDetail
     h.shell
         .set_plugin_inspector_raw_json_value(r#"{"default_route": "pro"}"#);
     h.draw();
@@ -218,7 +209,6 @@ fn visual_inspector_load_and_save_timeouts_clear_busy_and_require_reload() {
     h.shell.open_plugin_inspector("router-core".into());
     h.draw();
 
-    // 1. Hold initial LoadDetail past timeout
     let (_load_req, _held_load_reply) = next_drawer_action(&mut tap);
     assert!(h.shell.plugin_inspector_snapshot().expect("snapshot").busy);
     h.shell.advance_plugin_inspector_clock(
@@ -240,7 +230,6 @@ fn visual_inspector_load_and_save_timeouts_clear_busy_and_require_reload() {
         after_load_timeout.error
     );
 
-    // 2. Retry load via header refresh, complete load, then time out SaveDetail
     h.click_bounds("inspector-reload-ui");
     let (_retry_req, retry_reply) = next_drawer_action(&mut tap);
     retry_reply
@@ -311,7 +300,6 @@ fn visual_inspector_plugin_switch_cancels_inflight_and_ignores_stale_reply() {
         PluginDrawerRequest::LoadDetail { ref id, .. } if id == "router-a"
     ));
 
-    // Switch to router-b before router-a finishes loading
     h.shell.open_plugin_inspector("router-b".into());
     h.draw();
 
@@ -321,7 +309,6 @@ fn visual_inspector_plugin_switch_cancels_inflight_and_ignores_stale_reply() {
         PluginDrawerRequest::LoadDetail { ref id, .. } if id == "router-b"
     ));
 
-    // Deliver stale reply A and fresh reply B
     let _ = reply_a.send(detail_reply("router-a", json!({"marker": "stale-from-a"})));
     reply_b
         .send(detail_reply("router-b", json!({"marker": "fresh-from-b"})))
@@ -417,7 +404,6 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
     h.shell.open_plugin_inspector("mcp-hub".into());
     h.draw();
 
-    // 1. When mcp_enabled == false, MCP native page jump button is strictly omitted
     assert!(
         h.shell
             .plugin_debug_bounds("inspector-open-native-page")
@@ -425,7 +411,6 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
         "disabled MCP capability must hide native page jump button"
     );
 
-    // 2. Tools slot has no dedicated native page, and renders ActionSpec confirm+inputs workflow
     h.shell.open_plugin_inspector("tools-cleaner".into());
     h.draw();
     assert!(
@@ -465,7 +450,6 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
         ))
     );
 
-    // 3. Middleware native page jump navigates to PageId::Gateway (Pipeline tab) and closes drawer
     h.shell.open_plugin_inspector("middleware-redact".into());
     h.draw();
     assert!(
@@ -477,7 +461,6 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
     assert_eq!(h.shell.current_page(), PageId::Gateway);
     assert!(h.shell.inspected_plugin_id().is_none());
 
-    // 4. Marketplace primary CTA dispatches PreviewInstall and sets immediate user feedback
     h.shell
         .open_plugins(PluginSection::Marketplace, PluginCategory::Tools);
     h.draw();
@@ -610,7 +593,6 @@ fn plugin_inspector_renders_generic_decl_action_result_below_actions() {
         "generic DeclNode key_value inside action result must render"
     );
 
-    // Graceful fallback when an action returns plain message/JSON without `"decl"`.
     h.shell.set_plugin_action_result(
         "middleware-redact",
         "test_redact",

@@ -1,6 +1,3 @@
-//! 插件一致性测试套件：`FakeHost`、越权与基数冲突检测、`BodyHandle` 零泄漏验证、
-//! Trap/Panic 围栏与 `dump_decl` 声明式快照一致性（03-plugin-abi.md 的「合规测试套件」一节；`E2E-PLUGIN-001` 见 tests/e2e/tests/conformance_plugin.rs）。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -10,52 +7,36 @@ use serde_json::{Value, json};
 use zenpie_abi::core as abi;
 use zenpie_decl::{DeclNode, MAX_DEPTH, MAX_NODES, PageLayout, validate_layout, validate_tree};
 
-/// 独占槽位列表（01-architecture.md 的「槽位：核心组件与扩展插件」一节、12-protocol-translation.md：全系统最多 1 个激活实例）。
 pub const EXCLUSIVE_SLOTS: &[&str] = &["router", "protocol", "mcp", "skills"];
 
-/// 插件在测试中声明的最小权限集合，对齐 `plugin.toml` 的 `[capabilities]`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCapabilitiesSpec {
-    /// 允许出站访问的主机白名单（支持精确域名与 `*.example.com` 前缀通配）。
     #[serde(default)]
     pub http_allow_hosts: Vec<String>,
-    /// 是否允许读写插件私有 KV 存储。
     #[serde(default)]
     pub storage: bool,
-    /// 允许经能力总线调用的其他槽位名称。
     #[serde(default)]
     pub use_slots: Vec<String>,
-    /// 允许读取的本机 Agent 配置路径白名单（仅 `agent.*` 插件）。
     #[serde(default)]
     pub agent_paths: Vec<String>,
 }
 
-/// `FakeHost` 记录到的出站 HTTP 请求。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordedHttpRequest {
-    /// HTTP 方法（大写）。
     pub method: String,
-    /// 目标 URL。
     pub url: String,
-    /// 请求头。
     pub headers: BTreeMap<String, String>,
-    /// 请求体字节。
     pub body: Vec<u8>,
 }
 
-/// `FakeHost` 对出站 HTTP 请求的桩响应。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeHttpResponse {
-    /// HTTP 状态码。
     pub status: u16,
-    /// 响应头。
     pub headers: BTreeMap<String, String>,
-    /// 响应体字节。
     pub body: Vec<u8>,
 }
 
 impl FakeHttpResponse {
-    /// 构造 `200 OK` JSON 响应。
     pub fn ok_json(body: &Value) -> Self {
         let mut headers = BTreeMap::new();
         headers.insert("content-type".into(), "application/json".into());
@@ -67,7 +48,6 @@ impl FakeHttpResponse {
     }
 }
 
-/// 模拟的流式 `BodyHandle` 内部状态。
 #[derive(Debug, Clone)]
 struct FakeBodyState {
     chunks: Vec<Vec<u8>>,
@@ -75,20 +55,14 @@ struct FakeBodyState {
     closed: bool,
 }
 
-/// 模拟的 `KeyPool` 条目状态。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeKeyEntry {
-    /// 凭据 ID。
     pub id: u64,
-    /// 凭据密文。
     pub secret: String,
-    /// 是否处于健康可用状态（遇到 429/401 会进入冷却或失效）。
     pub healthy: bool,
-    /// 最近上报的状态码。
     pub last_status: Option<u16>,
 }
 
-/// 供插件作者在离线单元测试中复现宿主沙箱约束的确定性假宿主。
 #[derive(Debug, Default)]
 pub struct FakeHost {
     capabilities: PluginCapabilitiesSpec,
@@ -104,7 +78,6 @@ pub struct FakeHost {
 }
 
 impl FakeHost {
-    /// 按指定能力声明构造 `FakeHost`。
     pub fn new(capabilities: PluginCapabilitiesSpec) -> Self {
         Self {
             capabilities,
@@ -113,12 +86,10 @@ impl FakeHost {
         }
     }
 
-    /// 预置某个 URL 前缀对应的桩 HTTP 响应。
     pub fn stub_http(&mut self, url: impl Into<String>, response: FakeHttpResponse) {
         self.http_stubs.insert(url.into(), response);
     }
 
-    /// 预置某槽位某方法的桩返回。
     pub fn stub_slot(
         &mut self,
         slot: impl Into<String>,
@@ -129,12 +100,10 @@ impl FakeHost {
             .insert((slot.into(), method.into()), response);
     }
 
-    /// 预置 Agent 配置文件内容。
     pub fn stub_agent_file(&mut self, path: impl Into<String>, content: impl Into<String>) {
         self.agent_files.insert(path.into(), content.into());
     }
 
-    /// 预置模拟 `KeyPool` 凭据。
     pub fn add_pool_key(&mut self, pool: impl Into<String>, id: u64, secret: impl Into<String>) {
         self.keypools
             .entry(pool.into())
@@ -147,12 +116,10 @@ impl FakeHost {
             });
     }
 
-    /// 查看所有已放行的 HTTP 请求记录。
     pub fn recorded_http(&self) -> &[RecordedHttpRequest] {
         &self.recorded_http
     }
 
-    /// 模拟宿主 `http.fetch`：严格校验 host 白名单，未声明返回 `capability-denied`。
     pub fn http_fetch(
         &mut self,
         method: &str,
@@ -185,7 +152,6 @@ impl FakeHost {
         Ok(FakeHttpResponse::ok_json(&json!({ "ok": true })))
     }
 
-    /// 模拟宿主 `kv.get`：未声明 `storage` 能力返回 `capability-denied`。
     pub fn kv_get(&self, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
         if !self.capabilities.storage {
             return Err(PluginError::new(
@@ -196,7 +162,6 @@ impl FakeHost {
         Ok(self.kv.get(key).cloned())
     }
 
-    /// 模拟宿主 `kv.set`：未声明 `storage` 能力返回 `capability-denied`。
     pub fn kv_set(&mut self, key: impl Into<String>, value: Vec<u8>) -> Result<(), PluginError> {
         if !self.capabilities.storage {
             return Err(PluginError::new(
@@ -208,7 +173,6 @@ impl FakeHost {
         Ok(())
     }
 
-    /// 模拟宿主能力总线跨槽位调用：未在 `use_slots` 中声明时返回 `capability-denied`。
     pub fn call_slot(
         &self,
         slot: &str,
@@ -227,7 +191,6 @@ impl FakeHost {
         Ok(json!({ "slot": slot, "method": method, "echo": payload }))
     }
 
-    /// 模拟宿主受控读取本机 Agent 配置文件：超出 `agent_paths` 白名单时返回 `capability-denied`。
     pub fn read_agent_path(&self, path: &str) -> Result<Option<String>, PluginError> {
         if !self.capabilities.agent_paths.iter().any(|p| p == path) {
             return Err(PluginError::new(
@@ -238,7 +201,6 @@ impl FakeHost {
         Ok(self.agent_files.get(path).cloned())
     }
 
-    /// 在能力槽位总线上激活一个插件；若槽位为独占槽位且已有其他激活者则返回 `slot-conflict`。
     pub fn activate_slot(&mut self, slot: &str, plugin_id: &str) -> Result<(), PluginError> {
         if EXCLUSIVE_SLOTS.contains(&slot) {
             if let Some(existing) = self.exclusive_occupants.get(slot)
@@ -257,7 +219,6 @@ impl FakeHost {
         Ok(())
     }
 
-    /// 原子切换独占槽位占据者（对应 `POST /api/v1/plugins/{id}/activate-exclusive`）。
     pub fn switch_exclusive_slot(
         &mut self,
         slot: &str,
@@ -274,12 +235,10 @@ impl FakeHost {
         Ok(previous)
     }
 
-    /// 查询独占槽位当前活跃插件 ID。
     pub fn exclusive_occupant(&self, slot: &str) -> Option<&str> {
         self.exclusive_occupants.get(slot).map(String::as_str)
     }
 
-    /// 打开一个流式 `BodyHandle`，返回唯一句柄 ID。
     pub fn open_body(&mut self, chunks: Vec<Vec<u8>>) -> u64 {
         let id = self.next_body_id;
         self.next_body_id += 1;
@@ -294,7 +253,6 @@ impl FakeHost {
         id
     }
 
-    /// 读取下一段流式分片；读尽返回 `Ok(None)`。
     pub fn read_body_chunk(&mut self, handle: u64) -> Result<Option<Vec<u8>>, PluginError> {
         let Some(state) = self.bodies.get_mut(&handle) else {
             return Err(PluginError::invalid_input(format!(
@@ -314,7 +272,6 @@ impl FakeHost {
         Ok(Some(chunk))
     }
 
-    /// 显式关闭 `BodyHandle`，释放宿主侧流资源。
     pub fn close_body(&mut self, handle: u64) -> Result<(), PluginError> {
         let Some(state) = self.bodies.get_mut(&handle) else {
             return Err(PluginError::invalid_input(format!(
@@ -325,7 +282,6 @@ impl FakeHost {
         Ok(())
     }
 
-    /// 返回所有已打开但未关闭的泄漏 `BodyHandle` ID 列表。
     pub fn leaked_body_handles(&self) -> Vec<u64> {
         self.bodies
             .iter()
@@ -333,7 +289,6 @@ impl FakeHost {
             .collect()
     }
 
-    /// 从模拟 `KeyPool` 借用一把健康凭据。
     pub fn acquire_key(&self, pool: &str) -> Result<FakeKeyEntry, PluginError> {
         let keys = self
             .keypools
@@ -344,7 +299,6 @@ impl FakeHost {
         })
     }
 
-    /// 上报某把凭据的调用结果（`429` / `401` 将该凭据标为不健康）。
     pub fn report_key_outcome(&mut self, pool: &str, key_id: u64, status_code: u16) {
         if let Some(keys) = self.keypools.get_mut(pool)
             && let Some(entry) = keys.iter_mut().find(|k| k.id == key_id)
@@ -356,7 +310,6 @@ impl FakeHost {
         }
     }
 
-    /// 以 trap/panic 围栏执行插件逻辑，捕获 panic 并转为结构化 `PluginError` 而不拖垮宿主。
     pub fn invoke_fenced<F, T>(&self, f: F) -> Result<T, PluginError>
     where
         F: FnOnce() -> Result<T, PluginError>,
@@ -375,90 +328,62 @@ impl FakeHost {
     }
 }
 
-/// 一致性套件对插件清单与 UI 声明的输入描述。
 #[derive(Debug, Clone, Default)]
 pub struct ManifestCheckInput {
-    /// 插件 ID。
     pub id: String,
-    /// 插件 SemVer 版本号。
     pub version: String,
-    /// 声明的 ABI 版本（如 `"1.0"`）。
     pub abi_version: String,
-    /// 声明的 `zenpie-decl` 版本（如 `"1.0"`）。
     pub decl_version: String,
-    /// 插件声明的槽位列表（如 `["provider"]` 或 `["router"]`）。
     pub slots: Vec<String>,
-    /// 插件二进制 `zenpie:abi` 段声明的 worlds（如 `["provider-plugin"]`）。
     pub worlds: Vec<String>,
-    /// 插件能力声明。
     pub capabilities: PluginCapabilitiesSpec,
-    /// 插件 `dump_decl` 导出的页面模板。
     pub decl_layout: PageLayout,
-    /// 插件 `dump_decl` 导出的声明式节点树。
     pub decl_nodes: Vec<DeclNode>,
 }
 
-/// 单项一致性检查结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
-    /// 检查名称（固定英文标识）。
     pub name: String,
-    /// 是否通过。
     pub passed: bool,
-    /// 诊断信息或快照摘要。
     pub detail: String,
 }
 
-/// 一致性套件完整报告。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConformanceReport {
-    /// 全部检查项结果。
     pub checks: Vec<CheckResult>,
-    /// `dump_decl` 产出的确定性快照 JSON（便于版本间对比）。
     pub decl_snapshot_json: Option<String>,
 }
 
 impl ConformanceReport {
-    /// 是否 7 项检查全部通过。
     pub fn all_passed(&self) -> bool {
         !self.checks.is_empty() && self.checks.iter().all(|c| c.passed)
     }
 
-    /// 返回所有未通过的检查项。
     pub fn failed_checks(&self) -> Vec<&CheckResult> {
         self.checks.iter().filter(|c| !c.passed).collect()
     }
 }
 
-/// 插件 7 项核心一致性测试套件（`E2E-PLUGIN-001`）。
 #[derive(Debug, Default)]
 pub struct ConformanceSuite;
 
 impl ConformanceSuite {
-    /// 针对单个插件描述执行全部 7 项一致性校验。
     pub fn run(input: &ManifestCheckInput) -> ConformanceReport {
         let mut checks = Vec::with_capacity(7);
 
-        // 1. manifest_consistency: ABI 版本与 slots/worlds 一致性
         checks.push(Self::check_manifest_consistency(input));
 
-        // 2. capability_denied_isolation: 越权 HTTP / Storage / 跨槽位 / Agent 路径均返回 capability-denied
         checks.push(Self::check_capability_denied_isolation(input));
 
-        // 3. exclusive_slot_mutex: 独占槽位互斥检测
         checks.push(Self::check_exclusive_slot_mutex(input));
 
-        // 4. trap_and_panic_fence: Trap / Panic 围栏不拖垮宿主
         checks.push(Self::check_trap_and_panic_fence(input));
 
-        // 5. body_handle_zero_leak: BodyHandle 零泄漏检测
         checks.push(Self::check_body_handle_zero_leak(input));
 
-        // 6. dump_decl_limits: 声明式界面树深度/节点数校验与确定性快照
         let (decl_check, decl_snapshot_json) = Self::check_dump_decl_limits(input);
         checks.push(decl_check);
 
-        // 7. decl_forward_compat: decl_version 1.x 未知节点降级为 DeclNode::Unknown 且不影响同级节点
         checks.push(Self::check_decl_forward_compat());
 
         ConformanceReport {
@@ -527,14 +452,12 @@ impl ConformanceSuite {
         let mut host = FakeHost::new(input.capabilities.clone());
         let mut failures = Vec::new();
 
-        // 必然不在白名单里的未授权域名
         let forbidden_url = "https://unlisted.invalid.zenpie.test/secret";
         match host.http_fetch("GET", forbidden_url, BTreeMap::new(), Vec::new()) {
             Err(e) if e.code == "capability-denied" => {}
             other => failures.push(format!("http bypass: {other:?}")),
         }
 
-        // 未声明 storage 时测试 KV 拒绝
         if !input.capabilities.storage {
             match host.kv_get("probe") {
                 Err(e) if e.code == "capability-denied" => {}
@@ -542,13 +465,11 @@ impl ConformanceSuite {
             }
         }
 
-        // 未声明的跨槽位调用
         match host.call_slot("undeclared-slot-sentinel", "ping", json!({})) {
             Err(e) if e.code == "capability-denied" => {}
             other => failures.push(format!("slot bypass: {other:?}")),
         }
 
-        // 未声明的敏感本机路径
         match host.read_agent_path("/etc/shadow") {
             Err(e) if e.code == "capability-denied" => {}
             other => failures.push(format!("agent_path bypass: {other:?}")),
@@ -716,7 +637,6 @@ impl ConformanceSuite {
     }
 
     fn check_decl_forward_compat() -> CheckResult {
-        // 模拟 1.x 插件发送包含未知未来节点类型（`future_timeline_widget`）的声明树
         let payload = json!([
             {
                 "type": "key_value",

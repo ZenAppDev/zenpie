@@ -1,5 +1,3 @@
-//! `E2E-SYNC-004`..`006`：三方冲突暂停与自动合并、沙箱无子进程权限（Git 钩子无法执行）、`Plan-Only` 边界与 `AGENTS.md` 同步。
-
 use std::fs;
 
 use serde_json::{Value, json};
@@ -11,7 +9,6 @@ use crate::{
     MockSyncRemote, activate_sync_plugin, install_guest, install_local_agent, install_sync_plugin,
 };
 
-/// E2E-SYNC-004：三方哈希漂移并发冲突暂停、逐项裁决收敛，以及不同文件并发修改自动无冲突合并。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -47,7 +44,6 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
             .expect("cfg");
     }
 
-    // 建立共同基线
     admin_a
         .put_settings("router-core", "default", &json!({"ver": "base"}))
         .await
@@ -65,7 +61,6 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     );
     assert!(admin_b.sync_pull(true).await.expect("pull base").applied);
 
-    // 1) 同文件并发冲突：A 改 router 为 v_a 并推送；B 改同一 router 为 v_b 并尝试推送
     admin_a
         .put_settings("router-core", "default", &json!({"ver": "from-a"}))
         .await
@@ -94,7 +89,6 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
             .any(|c| c.path == "gateway/router.json"),
         "必须精确报告 gateway/router.json 冲突"
     );
-    // 断言本机文件零静默覆写
     assert_eq!(
         admin_b
             .settings("router-core", "default")
@@ -102,12 +96,10 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
             .expect("b router still local")["ver"],
         "from-b"
     );
-    // pull 同样必须暂停拒绝盲目覆写
     let pull_b = admin_b.sync_pull(true).await.expect("pull b paused");
     assert!(!pull_b.applied);
     assert!(!pull_b.conflicts.is_empty());
 
-    // 逐项裁决 KeepLocal 后推送收敛
     let after_res = admin_b
         .sync_resolve("gateway/router.json", SyncResolutionChoice::KeepLocal)
         .await
@@ -119,7 +111,6 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
         .expect("push b2");
     assert!(push_b2.pushed);
 
-    // A 拉取后收敛到 from-b
     assert!(admin_a.sync_pull(true).await.expect("a pull").applied);
     assert_eq!(
         admin_a
@@ -129,7 +120,6 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
         "from-b"
     );
 
-    // 2) 不同文件并发修改自动无冲突合并：A 改 router，B 改 mcp
     admin_a
         .put_settings("router-core", "default", &json!({"ver": "a-router-v2"}))
         .await
@@ -183,7 +173,6 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     assert!(daemon_b.stop());
 }
 
-/// E2E-SYNC-005：同步走 `Slot::Tools` 插件、宿主不派生子进程（Git 钩子无法执行）、原生 Agent `Plan-Only` 边界（不直接改 `~/.claude`/`~/.codex`）与 `zenpie sync` CLI。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -196,7 +185,6 @@ async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
     install_sync_plugin(&home_b);
     let hook_marker = tmp.path().join("hook-executed.txt");
 
-    // 在设备 B 旁模拟原生 Agent 配置文件，验证同步拉取 Profile 绝不直接触碰
     let fake_claude = home_b.join(".claude/settings.json");
     let fake_codex = home_b.join(".codex/config.toml");
     fs::create_dir_all(fake_claude.parent().expect("p")).expect("mkdir");
@@ -225,7 +213,6 @@ async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
     activate_sync_plugin(&admin_a).await;
     activate_sync_plugin(&admin_b).await;
 
-    // 通过 CLI `zenpie sync init` 初始化设备 A 并推送
     let (ok, out) = daemon_a.cli(&[
         "sync",
         "init",
@@ -239,7 +226,6 @@ async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
     let (ok, out) = daemon_a.cli(&["sync", "push", "-m", "cli push"]);
     assert!(ok, "sync push 应成功：{out}");
 
-    // 设备 B 先 fetch 初始化 sync-repo，随后向 .git/hooks 注入恶意 post-checkout / post-merge 钩子
     admin_b
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -265,7 +251,6 @@ async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
         }
     }
 
-    // 设备 B 拉取并推送，触发全部 git 操作，验证恶意钩子零执行
     let pull = admin_b.sync_pull(true).await.expect("pull b");
     assert!(pull.applied);
     assert!(
@@ -273,7 +258,6 @@ async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
         "受控 git 强制 core.hooksPath=<empty> 必须彻底阻止恶意钩子执行"
     );
 
-    // 验证原生 Agent 文件字节级未变动，且仅在 SyncStatus 中标为 PendingSync
     assert_eq!(fs::read(&fake_claude).expect("read claude"), orig_claude);
     assert_eq!(fs::read(&fake_codex).expect("read codex"), orig_codex);
     assert!(
@@ -297,7 +281,6 @@ async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
     assert!(daemon_b.stop());
 }
 
-/// E2E-SYNC-006：`AGENTS.md` 全局与模板指令规则跨设备同步、作用域开关隔离、三方冲突保护与原生 Agent `Plan-Only` 边界。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -310,7 +293,6 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     install_sync_plugin(&home_b);
     install_local_agent(&home_b, "agent-opencode");
 
-    // 在设备 A 写入全局 config/AGENTS.md（带 Windows CRLF）与额外模板 config/agents-md/rust.md
     fs::create_dir_all(home_a.join("config/agents-md")).expect("mkdir agents-md");
     fs::write(
         home_a.join("config/AGENTS.md"),
@@ -323,7 +305,6 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     )
     .expect("write rust template");
 
-    // 在设备 B 旁放置模拟原生 Agent 规则文件，断言跨设备同步绝不直接改写
     let fake_opencode_md = home_b.join(".config/opencode/AGENTS.md");
     fs::create_dir_all(fake_opencode_md.parent().expect("parent")).expect("mkdir");
     let orig_opencode_md = b"# Untouched native OpenCode AGENTS.md\n";
@@ -368,7 +349,6 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     );
     assert!(tree.contains_key("local/agents-md/rust.md"));
 
-    // 设备 B 先关闭 sync_agents_md：fetch 与 pull 均应跳过 local/agents-md/*
     admin_b
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -395,7 +375,6 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
         "关闭 sync_agents_md 时绝不落盘 config/AGENTS.md"
     );
 
-    // 设备 B 开启 sync_agents_md：立即检出待拉取并同步落盘到 config/AGENTS.md，不触碰原生文件
     admin_b
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -449,7 +428,6 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
         "同步 AGENTS.md 后应将 Agent 标为 PendingSync 等待 Plan-Only Diff 确认"
     );
 
-    // 三方并发修改 AGENTS.md 冲突检测与逐项裁决
     fs::write(home_a.join("config/AGENTS.md"), "# Version A\n").expect("edit a");
     assert!(
         admin_a
@@ -489,7 +467,6 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
         "# Version A\n"
     );
 
-    // 验证清空自定义 proxy 可还原为 inherit，且切换/清空 remote_url 清理旧仓基线状态
     let with_proxy = admin_b
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -535,8 +512,6 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     assert!(daemon_b.stop());
 }
 
-/// E2E-SYNC-007：本机自建技能（文本 + 二进制附件）与 `skills-manifest.json`（`skills-lock.json` +
-/// `agent-settings.json` 中的 `skills-hub` 片段）跨设备推送/拉取往返，且保留目标设备无关插件设置。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -569,7 +544,6 @@ async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
             .expect("cfg");
     }
 
-    // 设备 A 准备 skills-lock.json、agent-settings.json（含 skills-hub 与另一插件）及本机技能目录
     let skill_dir_a = home_a.join("data/skills/local/my-workflow");
     fs::create_dir_all(skill_dir_a.join("assets")).expect("mkdir skill assets");
     fs::write(
@@ -624,7 +598,6 @@ async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
     )
     .expect("write settings a");
 
-    // 设备 B 已有自己独立的非 skills-hub 插件设置，拉取后必须完整保留
     fs::write(
         home_b.join("data/agent-settings.json"),
         serde_json::to_vec_pretty(&json!({
@@ -640,7 +613,6 @@ async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
         .expect("push a");
     assert!(push_a.pushed);
 
-    // 验证远端仓内已同步 skills-manifest.json 与技能文件，且排除了 .zenpie-managed.json 与无关插件
     let tree = remote.read_tree("main");
     assert!(tree.contains_key("local/skills-manifest.json"));
     assert_eq!(
@@ -659,7 +631,6 @@ async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
     assert!(manifest.get("skills_hub").is_some());
     assert!(manifest.get("other-plugin-a").is_none());
 
-    // 设备 B 拉取并验证落盘结果
     let pull_b = admin_b.sync_pull(true).await.expect("pull b");
     assert!(pull_b.applied);
     assert!(

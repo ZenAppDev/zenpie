@@ -1,13 +1,3 @@
-//! 用量与追踪记录插件动态发现与管理面代理桥接。
-//!
-//! - 动态扫描全部活跃 `Slot::Observer` 插件，按声明式能力 `capability == "usage-recorder"` 发现记录插件，
-//!   绝不硬编码任何具体插件 ID（严守 Core/Plugin 边界红线）；
-//! - 优先经 `Loader::call_cached_metadata` 探测能力（零唤醒休眠 Wasm 实例），测试期回退 `SlotBus`；
-//! - 未安装或未启用任何 `usage-recorder` 插件时，统一返回
-//!   `{ "available": false, "reason": "usage_plugin_required" }` 平滑降级，宿主零 500 条历史环形缓冲；
-//! - 代理 `/api/v1/usage/{status, summary, traces, traces/{id}, traces/{id}/preview, flow-metrics, clear}`
-//!   及 `/api/v1/requests` 到插件 `ui-decl#invoke-action` 接口。
-
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -19,14 +9,10 @@ use zenpie_host::bus::{CallContext, PluginError};
 
 use crate::gateway::Shared;
 
-/// 能力探测超时预算。
 const PROBE_BUDGET: Duration = Duration::from_secs(5);
-/// 常规查询与聚合动作超时预算。
 const QUERY_BUDGET: Duration = Duration::from_secs(10);
-/// 清理存储等写动作超时预算。
 const MUTATE_BUDGET: Duration = Duration::from_secs(10);
 
-/// 已发现的用量记录观察者插件元信息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UsagePlugin {
     pub(crate) plugin_id: String,
@@ -38,7 +24,6 @@ pub(crate) struct UsagePlugin {
     pub(crate) capture_prompt_preview: bool,
 }
 
-/// `GET /api/v1/usage/traces` 查询参数。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct UsageTracesQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,7 +52,6 @@ fn local_day_start_ms(now_ms: u64) -> u64 {
     zenpie_x::local_time::local_day_start_unix_secs(now_ms / 1_000).saturating_mul(1_000)
 }
 
-/// 未安装或未启用 `usage-recorder` 插件时的标准降级响应。
 pub(crate) fn unavailable_payload() -> Value {
     json!({
         "available": false,
@@ -75,7 +59,6 @@ pub(crate) fn unavailable_payload() -> Value {
     })
 }
 
-/// 插件调用临时异常时的结构化降级响应。
 fn error_payload(plugin_id: &str, message: &str) -> Value {
     json!({
         "available": false,
@@ -85,7 +68,6 @@ fn error_payload(plugin_id: &str, message: &str) -> Value {
     })
 }
 
-/// 为插件成功响应补充 `available: true` 与 `plugin_id` 字段，便于桌面端/CLI 统一消费。
 fn attach_available(mut val: Value, plugin_id: &str) -> Value {
     if let Value::Object(ref mut map) = val {
         map.entry("available".to_string())
@@ -101,7 +83,6 @@ fn attach_available(mut val: Value, plugin_id: &str) -> Value {
     })
 }
 
-/// 从 `usage-recorder-info` 探测响应解析插件描述符（供纯函数单测与运行时共用）。
 pub(crate) fn parse_usage_plugin_descriptor(
     plugin_id: &str,
     manifest_name: &str,
@@ -148,7 +129,6 @@ pub(crate) fn parse_usage_plugin_descriptor(
     })
 }
 
-/// 构造传给 `ui-decl#invoke-action` 的标准 `call` 对象。
 pub(crate) fn build_action_call(action: &str, params: Value) -> Value {
     let mut call = Map::new();
     call.insert("action".into(), Value::String(action.to_string()));
@@ -169,7 +149,6 @@ fn observer_candidates(s: &Shared) -> Vec<String> {
         .into_iter()
         .collect();
     ids.extend(s.bus.active_multi(Slot::Observer));
-    // 仅探测当前已在 pipeline.observers 中启用的观察者，避免唤醒已禁用的观察者
     let cfg = s.config();
     if cfg.pipeline.observers.is_empty() {
         return ids.into_iter().collect();
@@ -204,9 +183,6 @@ async fn invoke_usage_action(
     .await
 }
 
-/// 动态扫描全部活跃 `Slot::Observer` 插件，找到声明 `capability == "usage-recorder"` 的记录插件。
-///
-/// 优先经 `Loader::call_cached_metadata` 探测（零唤醒休眠 Wasm 实例），测试期回退 `SlotBus`。
 pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
     let candidates = observer_candidates(s);
     if candidates.is_empty() {
@@ -262,12 +238,10 @@ pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
     None
 }
 
-/// 快速非阻塞判断：当前是否存在活跃观察者（供入站解析决定是否提取 `context_breakdown`）。
 pub(crate) fn has_active_observer(s: &Shared) -> bool {
     !observer_candidates(s).is_empty()
 }
 
-/// 读取当前 `usage-recorder` 插件是否已开启脱敏提示词预览（受控 `include_preview` 开关）。
 pub(crate) async fn should_include_prompt_preview(s: &Shared) -> bool {
     let Some(plugin) = discover_usage_plugin(s).await else {
         return false;
@@ -291,7 +265,6 @@ async fn proxy_action(s: &Shared, action: &str, params: Value, budget: Duration)
     }
 }
 
-/// `GET /api/v1/usage/status`：返回用量记录插件可用状态与能力清单。
 pub(crate) async fn usage_status(s: &Shared) -> Value {
     let Some(plugin) = discover_usage_plugin(s).await else {
         return unavailable_payload();
@@ -307,7 +280,6 @@ pub(crate) async fn usage_status(s: &Shared) -> Value {
     })
 }
 
-/// `GET /api/v1/usage/summary`：按时间范围与维度返回聚合用量、费用与缓存命中率。
 pub(crate) async fn usage_summary(
     s: &Shared,
     range: Option<&str>,
@@ -332,7 +304,6 @@ pub(crate) async fn usage_summary(
     .await
 }
 
-/// `GET /api/v1/usage/traces`：分页筛选历史追踪列表。
 pub(crate) async fn usage_list_traces(s: &Shared, mut query: UsageTracesQuery) -> Value {
     if query.status_class.is_none() {
         query.status_class = query.status.take();
@@ -341,8 +312,6 @@ pub(crate) async fn usage_list_traces(s: &Shared, mut query: UsageTracesQuery) -
     proxy_action(s, "usage-list-traces", params, QUERY_BUDGET).await
 }
 
-/// `GET /api/v1/requests`：代理至活跃 `usage-recorder` 插件返回标准 [`RequestTrace`] 列表，
-/// 未启用插件时返回空列表（宿主不持有 500 条历史环形缓冲）。
 pub(crate) async fn usage_list_request_traces(
     s: &Shared,
     request_id: Option<&str>,
@@ -366,7 +335,6 @@ pub(crate) async fn usage_list_request_traces(
         .collect()
 }
 
-/// `GET /api/v1/usage/traces/{id}`：获取单条请求的完整追踪与 8 分区 `context_breakdown`。
 pub(crate) async fn usage_trace_detail(s: &Shared, request_id: &str) -> Value {
     proxy_action(
         s,
@@ -377,7 +345,6 @@ pub(crate) async fn usage_trace_detail(s: &Shared, request_id: &str) -> Value {
     .await
 }
 
-/// `GET /api/v1/usage/traces/{id}/preview`：按需拉取易失内存中的脱敏提示词预览片段。
 pub(crate) async fn usage_trace_preview(
     s: &Shared,
     request_id: &str,
@@ -399,7 +366,6 @@ pub(crate) async fn usage_trace_preview(
     .await
 }
 
-/// `GET /api/v1/usage/flow-metrics`：获取实时流转图所需的近期窗口流量指标。
 pub(crate) async fn usage_flow_metrics(s: &Shared, window_secs: Option<u64>) -> Value {
     let now_ms = s.now_ms();
     proxy_action(
@@ -415,7 +381,6 @@ pub(crate) async fn usage_flow_metrics(s: &Shared, window_secs: Option<u64>) -> 
     .await
 }
 
-/// `POST /api/v1/usage/clear`：清空用量记录插件中存储的历史汇总与追踪记录。
 pub(crate) async fn usage_clear(s: &Shared) -> Value {
     proxy_action(s, "usage-clear", json!({}), MUTATE_BUDGET).await
 }
@@ -521,7 +486,6 @@ mod tests {
     async fn usage_plugin_degrades_gracefully_and_proxies_arbitrary_observer_id() {
         let (_tmp, shared) = make_shared();
 
-        // No usage observer active -> graceful unavailable payload & empty request traces
         assert_eq!(usage_status(&shared).await["available"], json!(false));
         assert_eq!(
             usage_status(&shared).await["reason"],
@@ -533,7 +497,6 @@ mod tests {
                 .is_empty()
         );
 
-        // Activate an arbitrary third-party observer ID implementing capability == "usage-recorder"
         shared
             .bus
             .activate_multi(

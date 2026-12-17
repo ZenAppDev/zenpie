@@ -1,8 +1,3 @@
-//! E2E 与性能基准使用的 ABI `1.1` 协议转换夹具插件（`protocol-plugin`）。
-//!
-//! 实现 4 套公开协议（`openai_chat` / `openai_responses` / `anthropic` / `gemini`）经内部
-//! Canonical IR 的全量互转（非流式 JSON、流式 SSE 增量状态机、Tool Call、Thinking、Usage、错误体），
-//! 并支持通过模块设置 `mode` 注入故障（`trap_request` / `trap_response_header` / `trap_response_stream` / `sleep`）。
 
 use serde_json::{Value, json};
 #[cfg(target_arch = "wasm32")]
@@ -219,7 +214,6 @@ fn translate_response(args: Value) -> Option<Value> {
         })));
     }
 
-    // 流式 SSE 转换：提前交出响应头与管道读端，随后逐块增量转换
     let (reader, writer) = host::body_new_pipe();
     let mut headers = strip_headers(
         &resp["headers"],
@@ -235,7 +229,6 @@ fn translate_response(args: Value) -> Option<Value> {
 
     if mode == "trap_response_stream" {
         let _ = host::body_write_chunk(writer, b"data: {\"partial\":true}\n\n");
-        // 等待宿主把 200 响应头与首块刷出到 TCP 后再触发流中途 Trap
         host::sleep_ms(50);
         panic!("protocol fixture trap mid-stream");
     }

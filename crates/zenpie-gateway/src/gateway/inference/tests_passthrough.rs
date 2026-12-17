@@ -1,5 +1,3 @@
-//! 透传协议端到端 HTTP 接口校验与混合 WebSearch 策略、历史清洗及合成器测试。
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -108,7 +106,6 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
         })
         .expect("mutate_config");
 
-    // Activate compact mock Slot::Router (evaluating cfg.router) and Slot::Protocol (4x4 caps).
     struct MockConfigRouter(Arc<crate::gateway::Shared>);
     impl zenpie_host::bus::SlotHandler for MockConfigRouter {
         fn invoke<'a>(
@@ -392,7 +389,6 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
     })
     .expect("http client");
 
-    // 1) Unauthorized returns 401 OpenAI error envelope
     let unauth = client
         .post(format!("{base}/v1/embeddings"))
         .body(r#"{"model":"same-name-embed","input":"hi"}"#)
@@ -404,7 +400,6 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
     assert_eq!(unauth_json["error"]["code"], "unauthorized");
     assert_eq!(unauth_json["error"]["type"], "unauthorized");
 
-    // 2) Non-object / missing / empty `model` returns 400 invalid_request across all 3 endpoints
     for ep in ["/v1/embeddings", "/v1/rerank", "/v1/systemone"] {
         for bad_body in [
             "not-json",
@@ -427,10 +422,6 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
         }
     }
 
-    // 3) Cross-protocol & default_route isolation:
-    //    - passthrough endpoint -> chat model or unknown model => 404 model_not_found
-    //    - passthrough endpoint -> peer chat-only model => 404 model_not_found (peer never hit)
-    //    - chat endpoint -> pure passthrough model => 404 model_not_found
     for target_model in ["claude-chat", "unregistered-model", "peer1/peer-chat"] {
         let r = post_json_body(
             client
@@ -482,7 +473,6 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
         assert_eq!(err_v["error"]["code"], "model_not_found");
     }
 
-    // 4) Zero-reserialization fast path (`eff_model == model`) & model-only rewrite (`eff_model != model`)
     let raw_exact = Bytes::from_static(
         b"{  \"model\" : \"same-name-embed\" , \"input\" : [\"alpha\"] , \"dimensions\" : 1024 , \"precision_probe\" : 1.0000000000000002e-5  }",
     );
@@ -546,7 +536,6 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
     {
         let captured = captured_embed_bodies.lock().expect("lock");
         assert_eq!(captured.len(), 2);
-        // Fast path: byte-for-byte identical (preserves custom whitespace & float representation, zero reasoning_effort)
         assert_eq!(captured[0].1, raw_exact);
         assert_eq!(
             captured[0]
@@ -555,7 +544,6 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                 .and_then(|v| v.to_str().ok()),
             Some("0")
         );
-        // Alias rewrite path: mutates ONLY top-level `model`, no `reasoning_effort` injected
         let rewritten: Value = serde_json::from_slice(&captured[1].1).expect("json");
         assert_eq!(rewritten["model"], "peer-embed");
         assert_eq!(rewritten["dimensions"], 512);
@@ -564,7 +552,6 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
         assert!(rewritten.get("thinking").is_none());
     }
 
-    // 5) GET /v1/models, GET /v1beta/models, and GET /v1/federation/catalog
     let v1_models: Value = read_resp_json(
         client
             .get(format!("{base}/v1/models"))
@@ -679,7 +666,6 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         ..no_fn.clone()
     };
 
-    // Native capable + Auto -> Native with quirks
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
@@ -692,7 +678,6 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         ),
         web_search::ResolvedWebSearchAction::Native(vec!["deepseek_native_web_tools".into()])
     );
-    // Gemini with function tools MUST emulate in Auto (never mix googleSearch + functionDeclarations!)
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
@@ -705,7 +690,6 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         ),
         web_search::ResolvedWebSearchAction::Emulate
     );
-    // Gemini without function tools + non-media -> Native
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
@@ -718,7 +702,6 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         ),
         web_search::ResolvedWebSearchAction::Native(Vec::new())
     );
-    // Media-only model (output_modalities without text) -> MUST NOT use native googleSearch -> Emulate
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
@@ -731,7 +714,6 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         ),
         web_search::ResolvedWebSearchAction::Emulate
     );
-    // Unsupported model + Auto + no web_search tool (can_emulate=false) -> graceful Strip
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Auto,
@@ -744,7 +726,6 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         ),
         web_search::ResolvedWebSearchAction::Strip
     );
-    // NativeOnly on unsupported model -> graceful Strip (never 400 upstream)
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::NativeOnly,
@@ -757,7 +738,6 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         ),
         web_search::ResolvedWebSearchAction::Strip
     );
-    // Off -> always Strip
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Off,
@@ -770,7 +750,6 @@ fn web_search_policy_and_gemini_function_gates_match_spec() {
         ),
         web_search::ResolvedWebSearchAction::Strip
     );
-    // Emulate overrides native when web_search tool is available
     assert_eq!(
         web_search::resolve_web_search_action(
             WebSearchMode::Emulate,
@@ -816,7 +795,6 @@ async fn web_search_prescan_and_telemetry_track_server_tool_use() {
         br#"{"model":"claude","messages":[]}"#
     ));
 
-    // StreamTelemetryTracker counts web_search_requests + TTFT on server_tool_use
     let mut tracker = StreamTelemetryTracker::with_spec(
         InboundProtocol::from_id("anthropic"),
         Some(crate::gateway::protocol::tests::test_telemetry_spec(
@@ -841,7 +819,6 @@ async fn web_search_prescan_and_telemetry_track_server_tool_use() {
 
 #[tokio::test]
 async fn web_search_text_hit_extraction_and_can_emulate_gates() {
-    // `can_emulate_web_search` checks generically via reflected `Slot::Tools` or `Slot::Mcp` `web_search`
     use super::dispatch_provider_prep::can_emulate_web_search;
     use zenpie_host::Slot;
     use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
@@ -862,7 +839,6 @@ async fn web_search_text_hit_extraction_and_can_emulate_gates() {
     let (_tmp, shared) = make_shared();
     assert!(!can_emulate_web_search(&shared, false).await);
 
-    // Without Slot::Protocol active, even having web_search tool cannot emulate protocol frames.
     shared
         .bus
         .activate_multi(

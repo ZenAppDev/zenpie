@@ -1,5 +1,3 @@
-//! 透传协议自愈、WebSearch 能力解析、目录插件动态发现与富化桥接测试。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -111,7 +109,6 @@ async fn catalog_plugin_discovery_and_enrichment_use_arbitrary_slot_tools_id() {
     .expect("shared");
     let flight = SingleFlight::<bool>::default();
 
-    // 无目录插件时：零调用、平滑降级
     assert!(discover_catalog_plugin(&shared).await.is_none());
     assert!(!refresh_catalog_if_stale(&shared, &flight, 1_000, false).await);
 
@@ -136,7 +133,6 @@ async fn catalog_plugin_discovery_and_enrichment_use_arbitrary_slot_tools_id() {
     super::reasoning::sanitize_item_schema(&mut items[0], &["openai".into()]);
     assert_eq!(items[0].reasoning_efforts, vec!["low", "medium", "high"]);
 
-    // 激活任意非硬编码插件 ID 的 Slot::Tools 目录插件后，自动发现并富化
     let refresh_calls = Arc::new(AtomicUsize::new(0));
     let enrich_calls = Arc::new(AtomicUsize::new(0));
     shared
@@ -478,8 +474,6 @@ async fn auto_refresh_loop_runs_initial_tick_without_waiting_poll_interval_and_s
         )
         .expect("activate custom catalog plugin");
 
-    // Seed an entry belonging to an inactive provider so the first auto-refresh tick visibly
-    // runs `retain_plugins` well before the 60s poll interval.
     shared.provider_models.record_result(
         super::store::ProviderMeta {
             plugin_id: "provider-removed",
@@ -506,7 +500,6 @@ async fn auto_refresh_loop_runs_initial_tick_without_waiting_poll_interval_and_s
         std::time::Duration::from_secs(60),
     ));
 
-    // Initial tick must execute quickly (far earlier than the 60s poll interval).
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             if shared.provider_models.snapshot(1_000).providers.is_empty() {
@@ -518,7 +511,6 @@ async fn auto_refresh_loop_runs_initial_tick_without_waiting_poll_interval_and_s
     .await
     .expect("initial auto-refresh tick should run shortly after startup");
 
-    // With no configured providers, background auto-refresh must NOT invoke catalog refresh.
     assert_eq!(
         refresh_calls.load(Ordering::SeqCst),
         0,
@@ -526,14 +518,12 @@ async fn auto_refresh_loop_runs_initial_tick_without_waiting_poll_interval_and_s
     );
     assert_eq!(enrich_calls.load(Ordering::SeqCst), 0);
 
-    // Graceful shutdown stops the loop promptly.
     shared.request_shutdown();
     tokio::time::timeout(std::time::Duration::from_secs(2), task)
         .await
         .expect("auto_refresh_loop should exit promptly on shutdown")
         .expect("task join");
 
-    // Manual forced refresh (`force: true`) still refreshes the catalog plugin explicitly.
     let _ = super::refresh_models(
         &shared,
         &shared.provider_models,
@@ -568,14 +558,12 @@ fn record_result_detects_metadata_only_changes_and_skips_identical_refetch() {
     let (_, first_changed) = store.record_result(meta, Ok(vec![base_model.clone()]), 20, 1_000);
     assert!(first_changed);
 
-    // Identical model list and metadata -> changed must be false (no spurious SSE).
     let (same_entry, same_changed) =
         store.record_result(meta, Ok(vec![base_model.clone()]), 18, 1_100);
     assert!(!same_changed);
     assert!(same_entry.added.is_empty());
     assert!(same_entry.removed.is_empty());
 
-    // Same model ID, updated reasoning_efforts & limit -> changed must be true!
     let mut enriched = base_model;
     enriched.limit = Some(ProviderModelLimit {
         context: Some(200_000),
@@ -647,7 +635,6 @@ fn apply_enriched_entries_returns_only_changed_entries_and_persists() {
         vec![("provider-a".to_string(), "pa".to_string(), 1usize, 1_000u64)]
     );
 
-    // Repeating with identical enriched entries reports zero changes.
     let changed_again = store.apply_enriched_entries(
         vec![
             ("provider-a".into(), "pa".into(), vec![m_a_enriched]),
@@ -657,7 +644,6 @@ fn apply_enriched_entries_returns_only_changed_entries_and_persists() {
     );
     assert!(changed_again.is_empty());
 
-    // Enriched metadata survives disk reopen.
     let reopened = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
     let (_, found) = reopened
         .find_model("provider-a", "pa", "model-a")
@@ -688,7 +674,6 @@ fn version_staleness_tracks_provider_and_catalog_plugin_upgrades_across_restarts
     let store = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
     let protocols = vec!["openai".to_string()];
 
-    // Legacy entry without recorded plugin version stays fresh inside TTL.
     let legacy_meta = ProviderMeta {
         plugin_id: "provider-legacy",
         provider_id: "legacy",
@@ -699,7 +684,6 @@ fn version_staleness_tracks_provider_and_catalog_plugin_upgrades_across_restarts
     store.record_result(legacy_meta, Ok(vec![item("m0", &["openai"])]), 10, 1_000);
     assert!(!store.is_stale_for_version("provider-legacy", "legacy", 1_100, Some("1.0.0")));
 
-    // Version-tracked multi-provider plugin records per-(plugin, provider) version.
     let meta_cn = ProviderMeta {
         plugin_id: "provider-glm",
         provider_id: "glm-cn",
@@ -731,11 +715,9 @@ fn version_staleness_tracks_provider_and_catalog_plugin_upgrades_across_restarts
     assert!(!store.is_stale_for_version("provider-glm", "glm-cn", 1_100, Some("1.0.0")));
     assert!(!store.is_stale_for_version("provider-glm", "glm-cn", 1_100, None));
 
-    // Upgrading plugin to 1.1.0 marks both providers stale even within Fresh TTL.
     assert!(store.is_stale_for_version("provider-glm", "glm-cn", 1_100, Some("1.1.0")));
     assert!(store.is_stale_for_version("provider-glm", "glm-intl", 1_100, Some("1.1.0")));
 
-    // Failed fetch does not overwrite recorded version baseline.
     store.record_result_with_version(
         meta_cn,
         Some("1.1.0"),
@@ -745,7 +727,6 @@ fn version_staleness_tracks_provider_and_catalog_plugin_upgrades_across_restarts
     );
     assert!(store.is_stale_for_version("provider-glm", "glm-cn", 1_130, Some("1.1.0")));
 
-    // Refreshing only glm-cn updates its baseline to 1.1.0 while glm-intl remains stale.
     store.record_result_with_version(
         meta_cn,
         Some("1.1.0"),
@@ -756,21 +737,18 @@ fn version_staleness_tracks_provider_and_catalog_plugin_upgrades_across_restarts
     assert!(!store.is_stale_for_version("provider-glm", "glm-cn", 1_200, Some("1.1.0")));
     assert!(store.is_stale_for_version("provider-glm", "glm-intl", 1_200, Some("1.1.0")));
 
-    // Catalog plugin version tracking.
     assert!(store.catalog_plugin_changed("catalog-tools", "1.0.0"));
     store.record_catalog_plugin("catalog-tools", "1.0.0", 1_200);
     assert!(!store.catalog_plugin_changed("catalog-tools", "1.0.0"));
     assert!(store.catalog_plugin_changed("catalog-tools", "1.1.0"));
     assert!(store.catalog_plugin_changed("other-catalog", "1.0.0"));
 
-    // Both provider versions and catalog plugin version survive reopen from disk.
     let reopened = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
     assert!(!reopened.is_stale_for_version("provider-glm", "glm-cn", 1_250, Some("1.1.0")));
     assert!(reopened.is_stale_for_version("provider-glm", "glm-intl", 1_250, Some("1.1.0")));
     assert!(!reopened.catalog_plugin_changed("catalog-tools", "1.0.0"));
     assert!(reopened.catalog_plugin_changed("catalog-tools", "1.1.0"));
 
-    // Cleanup removes version metadata alongside entries.
     assert!(reopened.remove_entry("provider-glm", "glm-cn"));
     assert!(reopened.is_stale_for_version("provider-glm", "glm-cn", 1_260, Some("1.1.0")));
     reopened.retain_plugins(&BTreeSet::new());
@@ -784,7 +762,6 @@ async fn refresh_endpoint_honors_force_false_query_and_store_detects_new_model_i
     use super::store::{ProviderMeta, ProviderModelsStore};
     use super::tests_sync::item;
 
-    // 1. Pure filter builder defaults to force=true and respects ?force=false.
     let default_filter = super::build_refresh_filter(None, RefreshProviderModelsRequest::default());
     assert!(default_filter.force);
     assert!(default_filter.sync_routes);
@@ -802,7 +779,6 @@ async fn refresh_endpoint_honors_force_false_query_and_store_detects_new_model_i
     assert_eq!(swr_filter.provider_id.as_deref(), Some("demo"));
     assert!(!swr_filter.sync_routes);
 
-    // 2. Store new-model-ID detection drives conditional catalog re-check.
     let dir = tempfile::tempdir().expect("tempdir");
     let store = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
     let m1 = item("model-v1", &["openai"]);
@@ -824,8 +800,6 @@ async fn refresh_endpoint_honors_force_false_query_and_store_detects_new_model_i
     assert!(!store.has_new_model_ids("provider-x", "px", std::slice::from_ref(&m1)));
     assert!(store.has_new_model_ids("provider-x", "px", &[m1, m2]));
 
-    // 3. End-to-end Axum route: ?force=false keeps unconfigured gateway zero-network,
-    //    while default POST (no query) forces a refresh.
     let tmp = tempfile::tempdir().expect("tempdir");
     let dirs = zenpie_x::dirs::Dirs::under(tmp.path());
     dirs.ensure().expect("ensure dirs");

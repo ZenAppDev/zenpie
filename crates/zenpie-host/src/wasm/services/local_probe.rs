@@ -7,32 +7,25 @@ use crate::bus::PluginError;
 
 use super::storage::io_err;
 
-/// `host-local-probe` 的实现（仅 `zenpie-agent` 本地加载器注入，03-plugin-abi.md 的「WIT 接口分层」一节）。
 pub trait LocalProbe: Send + Sync + 'static {
-    /// 路径是否存在。
     fn path_exists(&self, caps: &Capabilities, virtual_path: &str) -> Result<bool, PluginError>;
-    /// 读文本文件（截断到 `max_bytes`）；不存在返回 `None`。
     fn read_text_file(
         &self,
         caps: &Capabilities,
         virtual_path: &str,
         max_bytes: u32,
     ) -> Result<Option<String>, PluginError>;
-    /// 列目录。
     fn list_dir(&self, caps: &Capabilities, virtual_path: &str)
     -> Result<Vec<String>, PluginError>;
-    /// 在 `PATH` 里找二进制；找不到返回 `None`。
     fn probe_binary(&self, caps: &Capabilities, binary: &str)
     -> Result<Option<Value>, PluginError>;
 }
 
-/// 虚拟路径的根。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VirtualRoot {
     Home,
     Config,
     Workspace,
-    /// 只读技能库根目录（`<data>/skills/`，仅 `skills` 槽位插件只读懒读使用）。
     ZenpieSkills,
 }
 
@@ -54,7 +47,6 @@ pub(super) fn split_virtual(p: &str) -> Option<(VirtualRoot, &str)> {
     None
 }
 
-/// 以真实文件系统实现的只读探测，按 `agent_paths` 白名单与规范化后的真实路径守门（03-plugin-abi.md 的「加载器的七个阶段」一节）。
 #[derive(Debug, Clone)]
 pub struct FsLocalProbe {
     home: PathBuf,
@@ -66,8 +58,6 @@ pub struct FsLocalProbe {
     path_env: Option<std::ffi::OsString>,
 }
 
-/// 平台配置目录：Windows `%APPDATA%`；其余平台 `$XDG_CONFIG_HOME` 或 `~/.config`
-/// （opencode、zed 等 CLI 工具在 macOS 上同样使用 `~/.config`）。
 use zenpie_x::default_os_config_dir as default_config_dir;
 
 fn title_case_ascii(s: &str) -> String {
@@ -93,7 +83,6 @@ fn default_local_app_data_dir(home: &Path) -> PathBuf {
 }
 
 impl FsLocalProbe {
-    /// 以指定的 `$HOME` 构造（测试传沙箱目录，严禁触碰真实用户目录）。
     pub fn new(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
         let skills_dir = home.join(".zenpie/data/skills");
@@ -108,7 +97,6 @@ impl FsLocalProbe {
         }
     }
 
-    /// 以当前用户真实目录构造（`$CONFIG_DIR` 按平台规则解析）。生产路径专用。
     pub fn for_current_user(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
         let skills_dir = zenpie_x::dirs::Dirs::resolve(None)
@@ -123,11 +111,6 @@ impl FsLocalProbe {
         }
     }
 
-    /// Generic convention-based non-PATH executable install locations for whitelisted binaries.
-    ///
-    /// Works automatically for any binary name with zero tool-specific hardcoding.
-    /// Strictly checks executable binary files only — NEVER inspects config directories or
-    /// config files so leftover/third-party configs can never trigger false positives.
     fn standard_binary_candidates(&self, binary: &str, exts: &[String]) -> Vec<PathBuf> {
         if binary.is_empty() || binary == "." || binary == ".." || binary.contains(['/', '\\']) {
             return Vec::new();
@@ -139,18 +122,15 @@ impl FsLocalProbe {
             }
         };
 
-        // Generic user bin & version-manager directories (all scoped strictly under `self.home`).
         for dir in zenpie_x::process::user_extra_bin_dirs(&self.home) {
             push_in(&mut out, dir);
         }
 
-        // Generic tool-specific home directories.
         let dot_dir = self.home.join(format!(".{binary}"));
         push_in(&mut out, dot_dir.join("bin"));
         push_in(&mut out, dot_dir.join("agent").join("bin"));
         push_in(&mut out, dot_dir.join("local"));
 
-        // Platform-specific system package managers & application install conventions.
         let title = title_case_ascii(binary);
         if cfg!(windows) {
             out.push(
@@ -185,35 +165,30 @@ impl FsLocalProbe {
         out
     }
 
-    /// 覆盖 `$ZENPIE_SKILLS` 技能库根目录（只读，供 `zenpie-agent` 按实际 `<data>/skills` 绑定）。
     #[must_use]
     pub fn with_skills_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.skills_dir = Some(dir.into());
         self
     }
 
-    /// 覆盖 `$CONFIG_DIR`。
     #[must_use]
     pub fn with_config_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.config_dir = dir.into();
         self
     }
 
-    /// 设置 `$WORKSPACE`（Project Profile 的项目根目录）；未设置时 `$WORKSPACE/...` 一律拒绝。
     #[must_use]
     pub fn with_workspace(mut self, dir: Option<PathBuf>) -> Self {
         self.workspace = dir;
         self
     }
 
-    /// 覆盖 `PATH`（测试用）。
     #[must_use]
     pub fn with_path_env(mut self, path: Option<std::ffi::OsString>) -> Self {
         self.path_env = path;
         self
     }
 
-    /// 把 `$HOME/` / `~/` / `$CONFIG_DIR/` / `$WORKSPACE/` / `$ZENPIE_SKILLS/` 开头的虚拟路径展开成真实路径；拒绝 `..` 与绝对路径。
     fn expand(&self, virtual_path: &str) -> Result<PathBuf, PluginError> {
         let (base, rest) = split_virtual(virtual_path).ok_or_else(|| {
             PluginError::invalid_input(
@@ -240,7 +215,6 @@ impl FsLocalProbe {
         Ok(base.join(rel))
     }
 
-    /// 白名单前缀：`$HOME/.codex/**` → `<home>/.codex`。
     fn allowed_roots(&self, caps: &Capabilities) -> Vec<PathBuf> {
         caps.agent_paths
             .iter()
@@ -251,9 +225,6 @@ impl FsLocalProbe {
             .collect()
     }
 
-    /// 核验并返回规范化后的真实路径；不存在时返回 `Ok(None)`。
-    ///
-    /// 先在规范化之前比一次（防 `..`），再对存在的路径 `canonicalize` 后比一次（防符号链接逃逸）。
     fn resolve(
         &self,
         caps: &Capabilities,
@@ -284,10 +255,6 @@ impl FsLocalProbe {
         }
     }
 
-    /// 写入前的白名单复核：返回真实路径（目标或父目录可以尚不存在）。
-    ///
-    /// 与只读探测同样两次比较：展开后的字面路径必须在白名单前缀内（防 `..`），
-    /// 已存在部分规范化后也必须在规范化的白名单前缀内（防符号链接逃逸）。
     pub fn resolve_for_write(
         &self,
         caps: &Capabilities,
@@ -302,7 +269,6 @@ impl FsLocalProbe {
             ));
         }
         let path = self.expand(virtual_path)?;
-        // (根, 是否目录通配)：通配条目只放行其下的路径，精确条目只放行它自己
         let entries: Vec<(PathBuf, bool)> = caps
             .agent_paths
             .iter()
@@ -339,7 +305,6 @@ impl FsLocalProbe {
     }
 }
 
-/// 规范化路径；不存在的尾段原样拼回（它们还不存在，不可能是符号链接）。
 fn canonical_lenient(path: &Path) -> std::io::Result<PathBuf> {
     let mut rest = Vec::new();
     let mut cur = path;
@@ -416,7 +381,6 @@ impl LocalProbe for FsLocalProbe {
                 "`{binary}` 不在 probe_binaries 白名单内"
             )));
         }
-        // 只定位、不执行：执行外部二进制取版本号需要子进程回收与超时（属于 zenpie-x 的 `process` 模块），这里不做。
         let exts: Vec<String> = if cfg!(windows) {
             std::env::var("PATHEXT")
                 .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
@@ -511,7 +475,6 @@ mod tests {
             .expect("codex found in nvm");
         assert_eq!(codex["path"], nvm_bin.display().to_string());
 
-        // 沙箱 probe (allow_system_app_dirs = false) 绝不回退到宿主系统目录
         assert!(probe.probe_binary(&caps, "sh").expect("sh").is_none());
     }
 

@@ -1,15 +1,3 @@
-//! Plan-Only 落盘执行器（01-architecture.md §5）。
-//!
-//! ```text
-//! SyncPlan ──preview()──▶ 白名单复核（resolve_for_write）→ 内存保格式变换 / 磁盘引用增量比对 → 轻量 Preview（摘要覆盖真字节 SHA-256）
-//!                              │ 受管区块 / 受管 Skill 被手改 → SyncError::Drift（暂停覆盖）
-//!          ──apply(摘要)──▶ 复核摘要与磁盘未变 → 轻量快照落盘（内容寻址 blob）→ 校验流式原子写入（任一失败整组还原）→ 清理空目录
-//!          ──rollback(id)─▶ 复核文件仍是当时写入的 SHA-256 → 逆序字节级还原 → 删除当时新建的空目录
-//! ```
-//!
-//! 插件只给出计划，所有路径由宿主按插件声明的 `agent_paths` 重新展开和复核；
-//! 引用式技能源路径严格限定在 `<data>/skills/` 下，绝不允许穿越或符号链接逃逸。
-
 mod keychain;
 mod skill;
 mod snapshot;
@@ -88,7 +76,6 @@ fn remove_empty_dirs(dirs: &[PathBuf]) {
     let mut d = dirs.to_vec();
     d.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
     for dir in d {
-        // 只删空目录：用户在里面放了东西就保留
         let _ = std::fs::remove_dir(dir);
     }
 }
@@ -97,10 +84,6 @@ pub(super) fn is_symlink_or_junction(path: &Path, meta: &std::fs::Metadata) -> b
     meta.file_type().is_symlink() || std::fs::read_link(path).is_ok()
 }
 
-/// 判断 `dir` 是否为「实质为空」的真实目录树：整个子树内不含任何普通文件、符号链接/联接点或不可读项，
-/// 仅包含零个或多个空子目录（例如旧版本删除受管技能后残留的 `zenpie-skills/.skills/<name>/` 骨架）。
-///
-/// 遇到任意 I/O 错误、符号链接/联接点或超过深度上限时保守返回 `false`，绝不把用户有效目录误判为空。
 pub fn is_dir_tree_empty(dir: &Path) -> bool {
     is_dir_tree_empty_inner(dir, MAX_EMPTY_DIR_DEPTH)
 }
@@ -133,8 +116,6 @@ fn is_dir_tree_empty_inner(dir: &Path, remaining_depth: usize) -> bool {
     true
 }
 
-/// 自底向上清理真实目录 `dir` 下所有空子目录，若 `dir` 自身变空也一并移除；
-/// 绝不跟随或删除符号链接/联接点，也绝不删除任何文件。
 pub(crate) fn prune_empty_dir_tree(dir: &Path) {
     prune_empty_dir_tree_inner(dir, MAX_EMPTY_DIR_DEPTH);
 }
@@ -177,7 +158,6 @@ fn infer_pruned_skill_dir(virt_path: &str, real_path: &Path) -> Option<PathBuf> 
     let segs: Vec<&str> = virt_path.split('/').filter(|s| !s.is_empty()).collect();
     let skills_idx = segs.iter().position(|s| *s == "skills")?;
     let skill_dir_idx = skills_idx + 1;
-    // 至少包含 `<skills>/<skill-name>/<file>`，严格止步于技能目录本身，绝不触碰上层 `skills/` 根目录
     if skill_dir_idx + 1 >= segs.len() {
         return None;
     }
@@ -208,8 +188,6 @@ fn prune_empty_ancestors_below(start_dir: &Path, stop_exclusive: &Path) {
     }
 }
 
-/// 在 `apply()` 全部文件变更落盘成功后，回收已删技能（含渐进式路由 `zenpie-skills/.skills/*`、
-/// 含子目录的受管技能、以及全权接管清理的私有技能）留下的空目录骨架，绝不触碰 Agent 配置根目录或 `skills/` 根目录。
 fn prune_empty_dirs_after_deletions(changes: &[FileChange]) {
     let mut removed_skill_dirs: Vec<PathBuf> = Vec::new();
     for c in changes.iter().filter(|c| !c.exists_after()) {
@@ -292,7 +270,6 @@ fn finalize_change(mut f: FileChange) -> FileChange {
     f
 }
 
-/// 落盘执行器。
 #[derive(Debug, Clone)]
 pub struct SyncExecutor {
     probe: FsLocalProbe,
@@ -303,8 +280,6 @@ pub struct SyncExecutor {
 }
 
 impl SyncExecutor {
-    /// `probe` 决定 `$HOME` / `$CONFIG_DIR` / `$WORKSPACE`；`snapshots` 存放回滚快照。
-    /// 默认不接系统钥匙串：计划里的钥匙串条目不进预览。
     pub fn new(probe: FsLocalProbe, snapshots: impl Into<PathBuf>) -> Self {
         Self {
             probe,
@@ -315,22 +290,18 @@ impl SyncExecutor {
         }
     }
 
-    /// 绑定受管技能库根目录（`<data>/skills`），供 `SyncOp::SyncSkillRef` 安全读取源目录与按需 Diff。
     #[must_use]
     pub fn with_skills_root(mut self, skills_root: impl Into<PathBuf>) -> Self {
         self.skills_root = Some(skills_root.into());
         self
     }
 
-    /// 接入系统钥匙串后端（`None` 关闭）。
     #[must_use]
     pub fn with_keychain(mut self, keychain: Option<Arc<dyn KeychainStore>>) -> Self {
         self.keychain = keychain;
         self
     }
 
-    /// 按已写记录收敛预览里的钥匙串条目并重算摘要（见 [`KeychainRecord`]）：
-    /// 写入只保留 `gateway`（本次传给插件的 `gateway.base_url`）之下的条目。
     pub fn reconcile_keychain(
         &self,
         preview: &mut Preview,
@@ -352,7 +323,6 @@ impl SyncExecutor {
             .map_err(|e| SyncError::Denied(e.message))
     }
 
-    /// 按需加载单条变更的前后文本（供预览抽屉展开技能文件时计算逐行 Diff）。
     pub fn load_file_diff(
         &self,
         change: &FileChange,
@@ -361,7 +331,6 @@ impl SyncExecutor {
         snapshot::load_file_diff(self.skills_root.as_deref(), change, max_bytes)
     }
 
-    /// 生成预览：全程只读，不碰磁盘上的任何文件。
     pub fn preview(&self, plan: &SyncPlan, caps: &Capabilities) -> Result<Preview, SyncError> {
         if !safe_token(&plan.agent) {
             return Err(SyncError::Denied(format!(
@@ -410,7 +379,6 @@ impl SyncExecutor {
                                 other => edit_err(path, other),
                             }
                         })?;
-                    // 解绑后文件只剩空白：说明它本来就只装着受管区块，整个删除
                     f.after = if body.is_none() && out.trim().is_empty() {
                         None
                     } else {
@@ -503,7 +471,6 @@ impl SyncExecutor {
         Err(SyncError::ConfirmMismatch)
     }
 
-    /// 用户在原生确认框核对后回传 `confirmed_digest`：轻量快照 → 校验原子写入。返回快照 id（用于一键回滚）。
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, SyncError> {
         if confirmed_digest != preview.digest
             || digest_of(&preview.changes, &preview.keychain) != preview.digest
@@ -514,7 +481,6 @@ impl SyncExecutor {
             return Err(SyncError::Denied(preview.agent.clone()));
         }
 
-        // 写前复核：目标文件未变（防并发手改）+ 引用源文件仍在受管库且未变
         for c in &preview.changes {
             if c.after.is_some() && c.source_real.is_some() {
                 return Err(SyncError::ConfirmMismatch);
@@ -572,7 +538,6 @@ impl SyncExecutor {
         }
 
         let millis = zenpie_x::now_unix_ms();
-        // 同一毫秒内连续落盘（如同步后立即解绑）时加序号，绝不覆盖已有快照
         let mut seq = 0u32;
         let (id, snap_dir) = loop {
             let id = format!("{millis:013}-{seq:03}-{}", preview.agent);
@@ -622,7 +587,6 @@ impl SyncExecutor {
         Ok(id)
     }
 
-    /// 一键回滚：文件必须仍是当时写入的字节哈希（否则视为手改，拒绝覆盖），逆序字节级还原。
     pub fn rollback(&self, id: &str) -> Result<(), SyncError> {
         if !safe_token(id) {
             return Err(SyncError::Snapshot(id.to_string()));
@@ -651,7 +615,6 @@ impl SyncExecutor {
         std::fs::remove_dir_all(&dir).map_err(io)
     }
 
-    /// 可回滚的快照 id（新的在后）。
     pub fn snapshots(&self) -> Vec<String> {
         let mut ids: Vec<String> = std::fs::read_dir(&self.snapshots)
             .into_iter()

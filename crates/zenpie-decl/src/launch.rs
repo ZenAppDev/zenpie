@@ -1,18 +1,9 @@
-//! Declarative agent CLI launch wrapper contract (`AgentLaunchSpec` and `AgentLaunchersFile`).
-//!
-//! Agent plugins may declare a pure-data [`AgentLaunchSpec`] inside `list-agents` metadata.
-//! Plugins never supply executable shell code; the host renders fixed shell wrapper templates
-//! and persists non-secret launcher records in `<data-dir>/agent-launchers.json` (`0600`).
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// Filename under `<data-dir>` for host-managed agent launcher entries (`0600` regular file,
-/// never stores plaintext API keys).
 pub const AGENT_LAUNCHERS_FILE: &str = "agent-launchers.json";
 
-/// Allowed template placeholders in [`AgentLaunchSpec::env`] values and [`AgentLaunchSpec::args`].
 pub const ALLOWED_LAUNCH_PLACEHOLDERS: &[&str] = &["url", "v1", "key", "config"];
 
 const ALLOWED_VIRTUAL_PATH_PREFIXES: &[&str] = &[
@@ -29,86 +20,61 @@ const fn schema_v1() -> u32 {
     1
 }
 
-/// Validation errors for [`AgentLaunchSpec`] and [`AgentLauncherEntry`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum LaunchSpecError {
-    /// Environment variable key does not match `[A-Z][A-Z0-9_]*`.
     #[error("非法的环境变量名 `{key}`（必须匹配 [A-Z][A-Z0-9_]*）")]
     InvalidEnvKey { key: String },
 
-    /// Value contains NUL or ASCII control characters.
     #[error("字段 `{field}` 包含非法控制字符或 NUL 字节")]
     ControlChar { field: String },
 
-    /// Template string contains an unknown or malformed `{...}` placeholder.
     #[error(
         "字段 `{field}` 包含未允许的占位符 `{placeholder}`（仅支持 {{url}}/{{v1}}/{{key}}/{{config}}）"
     )]
     InvalidPlaceholder { field: String, placeholder: String },
 
-    /// `{config}` placeholder was used without a non-empty `config_path`.
     #[error("字段 `{field}` 引用了 {{config}}，但未声明 config_path")]
     MissingConfigPath { field: String },
 
-    /// `config_path` is empty, escapes virtual root, or contains forbidden characters.
     #[error("非法的 config_path `{path}`")]
     InvalidConfigPath { path: String },
 
-    /// `model_field` is empty or contains invalid dot-path segments.
     #[error("非法的 model_field `{field}`")]
     InvalidModelField { field: String },
 
-    /// `model_flag` is empty, does not start with `-`, or contains unsafe characters.
     #[error("非法的 model_flag `{flag}`")]
     InvalidModelFlag { flag: String },
 
-    /// A `plain_args` token is empty or contains unsafe characters.
     #[error("非法的 plain_args 参数 `{arg}`")]
     InvalidPlainArg { arg: String },
 
-    /// A launcher entry field (`plugin_id`, `agent_id`, `binary`, etc.) is invalid.
     #[error("非法的启动器字段 `{field}`：{reason}")]
     InvalidEntryField { field: String, reason: String },
 }
 
-/// Declarative launch specification emitted by `Slot::Agent` plugins in `list-agents` metadata.
-///
-/// The host expands `{url}`, `{v1}`, `{key}`, and `{config}` at invocation time when launching
-/// the agent CLI via `zenpie agent run <id>` / `zenpie agent env <id>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentLaunchSpec {
-    /// Environment variable overrides. Keys must match `[A-Z][A-Z0-9_]*`; values may contain
-    /// `{url}`, `{v1}`, `{key}`, and `{config}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
 
-    /// Pre-arguments prepended before user arguments. Values may contain `{url}`, `{v1}`,
-    /// `{key}`, and `{config}`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
 
-    /// Virtual path to the agent's managed config file (must also be authorized in the plugin's
-    /// confirmed `capabilities.agent_paths`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_path: Option<String>,
 
-    /// Dot-separated JSON key path in `config_path` holding the active model (e.g. `"model"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_field: Option<String>,
 
-    /// CLI flag used to pass the model (e.g. `"--model"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_flag: Option<String>,
 
-    /// User argument tokens that bypass ZenPie injection entirely (e.g. `"remote-control"`,
-    /// `"--remote-control"`, `"-remote-control"`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plain_args: Vec<String>,
 }
 
 impl AgentLaunchSpec {
-    /// Validate all fields, environment variable names, placeholders, flags, and tokens.
     pub fn validate(&self) -> Result<(), LaunchSpecError> {
         let has_config_path = self.config_path.as_deref().is_some_and(|p| !p.is_empty());
 
@@ -144,7 +110,6 @@ impl AgentLaunchSpec {
         Ok(())
     }
 
-    /// Returns `true` if any `env` value or `args` item references `{placeholder}`.
     pub fn uses_placeholder(&self, placeholder: &str) -> bool {
         let needle = format!("{{{placeholder}}}");
         self.env.values().any(|v| v.contains(&needle))
@@ -152,16 +117,11 @@ impl AgentLaunchSpec {
     }
 }
 
-/// Host-persisted agent launchers index (`<data-dir>/agent-launchers.json`, `0600` regular file).
-///
-/// Stores non-secret launch metadata only; API keys remain in `desktop-agent-keys.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentLaunchersFile {
-    /// Schema format version (currently `1`).
     #[serde(default = "schema_v1")]
     pub schema_version: u32,
 
-    /// Map from canonical launcher id (typically `agent_id`) to its launch entry.
     #[serde(default)]
     pub launchers: BTreeMap<String, AgentLauncherEntry>,
 }
@@ -176,8 +136,6 @@ impl Default for AgentLaunchersFile {
 }
 
 impl AgentLaunchersFile {
-    /// Lookup a launcher entry by id (exact key match first, then ASCII case-insensitive match
-    /// against map keys and `entry.agent_id`).
     pub fn find_case_insensitive(&self, id: &str) -> Option<&AgentLauncherEntry> {
         if let Some(entry) = self.launchers.get(id) {
             return Some(entry);
@@ -191,62 +149,46 @@ impl AgentLaunchersFile {
     }
 }
 
-/// One persisted entry inside [`AgentLaunchersFile`].
-///
-/// Contains NO plaintext secrets: `agent_key_id` references an entry in `desktop-agent-keys.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentLauncherEntry {
-    /// Owning `Slot::Agent` plugin id.
     #[serde(default)]
     pub plugin_id: String,
 
-    /// Logical agent identifier used by `zenpie agent run <agent_id>`.
     #[serde(default)]
     pub agent_id: String,
 
-    /// Bare executable name (must be in the plugin's confirmed `capabilities.probe_binaries`).
     #[serde(default)]
     pub binary: String,
 
-    /// Optional fallback binary probe paths (virtual or absolute paths).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub probe_paths: Vec<String>,
 
-    /// Key identifier in `<data-dir>/desktop-agent-keys.json` (never the secret itself).
     #[serde(default)]
     pub agent_key_id: String,
 
-    /// Gateway base URL (e.g. `http://127.0.0.1:3625`).
     #[serde(default)]
     pub gateway_url: String,
 
-    /// Virtual path to the agent's config file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_path: Option<String>,
 
-    /// Dot-separated JSON key path in `config_path` holding the active model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_field: Option<String>,
 
-    /// CLI flag used to pass the model (e.g. `"--model"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_flag: Option<String>,
 
-    /// Environment variable templates.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
 
-    /// Pre-arg templates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
 
-    /// User argument tokens that bypass injection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plain_args: Vec<String>,
 }
 
 impl AgentLauncherEntry {
-    /// Construct a launcher entry from host metadata and a validated [`AgentLaunchSpec`].
     pub fn from_spec(
         plugin_id: impl Into<String>,
         agent_id: impl Into<String>,
@@ -272,7 +214,6 @@ impl AgentLauncherEntry {
         }
     }
 
-    /// Extract the declarative [`AgentLaunchSpec`] portion of this entry.
     pub fn to_spec(&self) -> AgentLaunchSpec {
         AgentLaunchSpec {
             env: self.env.clone(),
@@ -284,7 +225,6 @@ impl AgentLauncherEntry {
         }
     }
 
-    /// Validate both launcher metadata and embedded launch specification.
     pub fn validate(&self) -> Result<(), LaunchSpecError> {
         if self.agent_id.is_empty()
             || !self
@@ -339,7 +279,6 @@ impl AgentLauncherEntry {
     }
 }
 
-/// Returns `true` when `key` matches `[A-Z][A-Z0-9_]*`.
 pub fn is_valid_env_key(key: &str) -> bool {
     let bytes = key.as_bytes();
     match bytes {

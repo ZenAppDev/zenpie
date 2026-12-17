@@ -1,5 +1,3 @@
-//! 流式响应零缓冲遥测透传、实时阶段推进与流结束观察者事件派发。
-
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -18,7 +16,6 @@ use crate::gateway::pipeline::PipelineResponse;
 use crate::gateway::protocol::TelemetrySpec;
 use crate::gateway::trace::{InFlightGuard, apply_telemetry_to_trace};
 
-/// 无协议插件时的通用流式阶段判定（覆盖 OpenAI Chat / Responses / Anthropic / Gemini 常见增量事件）。
 pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option<String>)> {
     let has_str = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|s| !s.is_empty());
     let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
@@ -95,7 +92,6 @@ pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option
     is_answering.then_some((RequestPhase::Answering, None))
 }
 
-/// 组装推向观察者管线（`request.completed` / `request.failed`）的完整事件载荷。
 pub(in crate::gateway::inference) fn build_inference_observer_event(
     trace: &RequestTrace,
     dmeta: &DispatchMeta,
@@ -162,7 +158,6 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
     ev
 }
 
-/// 绑定单次成功推理响应流的完成态上下文（在真实流结束时统一收尾在途守卫与观察者事件）。
 pub(in crate::gateway::inference) struct StreamCompletionContext {
     pub(in crate::gateway::inference) guard: InFlightGuard,
     pub(in crate::gateway::inference) trace: RequestTrace,
@@ -174,7 +169,6 @@ pub(in crate::gateway::inference) struct StreamCompletionContext {
     pub(in crate::gateway::inference) expect_stream: bool,
 }
 
-/// 上游模型嗅探槽位（跨协议翻译前采集，避免译后被请求模型名覆盖）。
 pub(in crate::gateway::inference) type ServedModelSlot = Arc<Mutex<Option<String>>>;
 
 const MAX_TAP_PEEK_BYTES: usize = 256 * 1024;
@@ -297,10 +291,6 @@ impl ServedModelTap {
     }
 }
 
-/// 跨协议响应翻译前的零拷贝上游模型嗅探器：
-/// - `Body::Bytes` 同步扫描，零任务开销；
-/// - `Body::Channel` 仅在捕获首个 `served_model` 前窥视字节，命中后立即释放缓冲并原样零开销透传，
-///   同时监听下游 `tx.closed()` 避免客户端取消后泄漏上游连接。
 pub(in crate::gateway::inference) fn tap_upstream_served_model(
     body: Body,
     target_spec: Option<Arc<TelemetrySpec>>,
@@ -368,8 +358,6 @@ pub(in crate::gateway::inference) fn tap_upstream_served_model(
     }
 }
 
-/// 用零缓冲透传通道包裹成功响应体：每个字节块立即转发给客户端，实时推进 `InFlightGuard` 阶段，
-/// 并在流真实结束时补齐完整遥测并派发 `request.completed`（或流中断时的 `request.failed`）观察者事件。
 pub(in crate::gateway::inference) fn wrap_telemetry_body(
     s: Arc<Shared>,
     protocol: InboundProtocol,
@@ -464,7 +452,6 @@ fn wrap_telemetry_body_inner(
     let status = resp.status.as_u16();
     let inner_body = std::mem::replace(&mut resp.body, Body::empty());
     let inner_hold = std::mem::take(&mut resp.hold);
-    // 已完整缓冲在内存中的响应（典型非流式推理 JSON）：同步提取遥测并立即收尾，零任务零通道开销。
     if let Body::Bytes(chunks) = inner_body {
         let mut tracker = StreamTelemetryTracker::with_spec(
             protocol,
@@ -504,10 +491,6 @@ fn wrap_telemetry_body_inner(
         .with_expect_stream(completion.expect_stream);
         let mut stream_err = false;
         let mut client_dropped = false;
-        // True once a protocol-level completion signal (`finish_reason` / `stop_reason` / `[DONE]` /
-        // `message_stop` / `response.completed`) has been observed AND handed off to `tx`.
-        // SDK clients (OpenAI/Anthropic/Responses) routinely abort/close the HTTP stream right
-        // after receiving the terminal SSE frame without waiting for upstream chunked EOF.
         let mut delivered_completion = false;
         loop {
             let item = tokio::select! {
@@ -520,8 +503,6 @@ fn wrap_telemetry_body_inner(
                         break;
                     }
                     match inner_body.try_next_chunk() {
-                        // Upstream already reached clean EOF with no unread chunks left;
-                        // `tx.closed()` only won the biased select tie-break.
                         TryNextChunk::Closed => break,
                         TryNextChunk::Item(Err(_)) => {
                             stream_err = true;
@@ -583,7 +564,6 @@ fn wrap_telemetry_body_inner(
                 }
             }
         }
-        // 客户端取消或流结束后立即释放上游响应体与插件句柄，再收尾在途与观察者事件。
         drop(inner_body);
         drop(_hold);
         finalize_telemetry_completion(

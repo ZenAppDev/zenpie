@@ -40,8 +40,6 @@ fn to_value(json: &Json) -> Result<Value, TomlEditError> {
     })
 }
 
-/// 在内存中设置或删除一个 TOML 键。路径的每一段都是字面键名。
-/// `None` 表示删除；缺失的父表只在写入新值时创建。
 pub fn edit_toml(
     text: &str,
     keys: &[String],

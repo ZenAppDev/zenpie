@@ -1,23 +1,3 @@
-#!/usr/bin/env python3
-"""macOS Developer ID 代码签名与 Apple 公证辅助脚本（docs/architecture/04-cicd-ota.md 的「代码签名」一节）。
-
-使用仓库 / 组织级 5 个 Apple Secrets（P12 证书 + Apple ID 公证）：
-- `APPLE_CERTIFICATE`：Base64 编码的 Developer ID Application `.p12` 证书
-- `APPLE_CERTIFICATE_PASSWORD`：`.p12` 导入密码
-- `APPLE_ID`：Apple 开发者账号邮箱
-- `APPLE_TEAM_ID`：10 位 Apple Developer Team ID
-- `APPLE_APP_SPECIFIC_PASSWORD`：App 专用密码（用于 `xcrun notarytool`）
-
-子命令：
-- `setup`：校验 Secrets、建立临时钥匙串并导入 P12、自动发现 Developer ID Application 签名身份，
-  将 `APPLE_SIGNING_IDENTITY` 与 `APPLE_KEYCHAIN_PATH` 写入 `GITHUB_ENV`。
-- `sign-binaries <bin>... [--notarize]`：为独立 Mach-O 二进制签 Hardened Runtime + 时间戳，
-  并可选通过临时 zip 向 Apple 提交公证（覆盖 `.tar.gz` 归档及 OTA 产物）。
-- `notarize <path> [--staple]`：提交 `.dmg` / `.zip` / `.pkg` 至 `xcrun notarytool submit --wait`，
-  失败时拉取官方审计日志，可选执行 `stapler staple` + `stapler validate`。
-- `cleanup`：删除临时钥匙串与临时目录。
-- `--self-test`：无外网、无真实凭据的纯本地单元测试。
-"""
 
 from __future__ import annotations
 
@@ -61,7 +41,6 @@ def _run(cmd: Sequence[str], *, check: bool = True) -> subprocess.CompletedProce
 
 
 def validate_secret_env(env: Mapping[str, str], repo: str = "", *, allow_unsigned: bool = False) -> bool:
-    """校验 5 个 Apple Secrets：要么全齐，要么非官方仓整体跳过（绝不允许半配）。"""
     present = [k for k in REQUIRED_SECRETS if env.get(k, "").strip()]
     missing = [k for k in REQUIRED_SECRETS if k not in present]
     if not present:
@@ -88,7 +67,6 @@ def require_notary_env(env: Mapping[str, str]) -> Tuple[str, str, str]:
 
 
 def decode_p12(raw: str) -> bytes:
-    """解码 Base64 编码的 `.p12` 证书，并校验 DER PKCS#12 头字节。"""
     compact = "".join(raw.split())
     if not compact:
         raise SigningError("APPLE_CERTIFICATE 为空")
@@ -96,14 +74,12 @@ def decode_p12(raw: str) -> bytes:
         data = base64.b64decode(compact, validate=True)
     except (binascii.Error, ValueError) as e:
         raise SigningError(f"APPLE_CERTIFICATE 不是合法的 Base64 数据：{e}") from e
-    # DER 编码的 PKCS#12 PFX 必以 ASN.1 SEQUENCE (0x30) 开头；可即时拦截误贴 PEM/文本。
     if len(data) < 2 or data[0] != 0x30:
         raise SigningError("APPLE_CERTIFICATE 解码后不是有效的 PKCS#12 (.p12) 二进制文件")
     return data
 
 
 def parse_developer_id_identity(output: str, team_id: str = "") -> Tuple[str, str]:
-    """从 `security find-identity -v -p codesigning` 输出中定位唯一 Developer ID Application 身份。"""
     matches: Dict[str, str] = {}
     for line in output.splitlines():
         m = IDENTITY_RE.match(line)
@@ -131,14 +107,12 @@ def parse_developer_id_identity(output: str, team_id: str = "") -> Tuple[str, st
 
 
 def parse_notary_result(stdout: str) -> Tuple[str, str]:
-    """解析 `xcrun notarytool submit --output-format json` 输出，返回 `(status, submission_id)`。"""
     text = stdout.strip()
     if not text:
         return "", ""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
-        # 某些版本可能在 JSON 前附带提示行，回退抓取最后一个 JSON 对象。
         start = text.rfind("{")
         if start < 0:
             return "", ""
@@ -307,7 +281,6 @@ def notarize_file(
 
 
 def stage_binaries_for_notarization(paths: Sequence[str], stage: str) -> List[str]:
-    """将待公证二进制拷贝到独立子目录，防止多个同名产物互相覆盖。"""
     staged: List[str] = []
     for idx, path in enumerate(paths):
         parent = os.path.basename(os.path.dirname(os.path.abspath(path)))
@@ -354,7 +327,6 @@ def cleanup_keychain(env: Mapping[str, str], keychain_override: str = "") -> Non
     print("Cleaned up temporary macOS signing keychain")
 
 
-# ---------------------------------------------------------------- 自测
 
 def self_test() -> None:
     print("  · Secrets 完整性校验")

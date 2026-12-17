@@ -1,4 +1,3 @@
-"""E2E-OTA-001：本地裸 Git 仓、平台归档和发布清单验收。"""
 import os
 from pathlib import Path
 import subprocess

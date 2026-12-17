@@ -1,6 +1,3 @@
-//! Layer D（`conformance`）：插件一致性测试套件（`zenpie-plugin::testing`）与真实宿主对齐、
-//! 以及离线预览工具 `zenpie-preview` 的 `1.x` 前向兼容降级验收（用例 `E2E-PLUGIN-001` & `E2E-PLUGIN-002`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
-
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -18,10 +15,6 @@ use zenpie_plugin::testing::{
     ConformanceSuite, FakeHost, ManifestCheckInput, PluginCapabilitiesSpec,
 };
 
-/// E2E-PLUGIN-001：
-/// 1. 使用 `zenpie_plugin::testing::ConformanceSuite` 跑完 7 项核心一致性检查；
-/// 2. 使用同一 `tests/e2e/fixtures/guest` Core Wasm 夹具在真实 `zenpie-host` 上验证
-///    越权 HTTP 拒绝与独占槽位互斥行为与 `FakeHost` 完全一致。
 #[tokio::test]
 async fn e2e_plugin_001_conformance_suite_and_host_alignment() {
     let caps = PluginCapabilitiesSpec {
@@ -64,7 +57,6 @@ async fn e2e_plugin_001_conformance_suite_and_host_alignment() {
     let snapshot = report.decl_snapshot_json.expect("decl snapshot");
     assert!(snapshot.contains("conformance-demo"));
 
-    // 交叉校验 1：FakeHost 与真实 zenpie-host 对未声明 HTTP host 均返回 capability-denied
     let mut fake = FakeHost::new(caps);
     let fake_err = fake
         .http_fetch(
@@ -114,7 +106,6 @@ async fn e2e_plugin_001_conformance_suite_and_host_alignment() {
     );
     assert!(fake_http.recorded().is_empty());
 
-    // 交叉校验 2：FakeHost 独占槽位互斥 + 与真实 SlotBus 原子切换返回旧占据者完全对齐
     fake.activate_slot("router", "conformance-demo")
         .expect("first ok");
     let fake_conflict = fake
@@ -145,8 +136,6 @@ async fn e2e_plugin_001_conformance_suite_and_host_alignment() {
     assert!(format!("{retired:?}").contains("conformance-demo"));
 }
 
-/// E2E-PLUGIN-002：`zenpie-preview` 二进制离线预览、`1.x` 未知节点向 `UnsupportedNodeBox` 前向兼容降级、
-/// 以及超深度/非法清单的非零拒绝。
 #[test]
 fn e2e_plugin_002_preview_cli_and_forward_compat_degradation() {
     let preview_bin = workspace_bin("zenpie-preview", "zenpie-preview");
@@ -175,7 +164,6 @@ cardinality = "multi"
     )
     .expect("write manifest");
 
-    // 1. 合法插件 + decl_version 1.2 含未来未知节点：退出码 0、未知节点安全降级、已知节点完好
     let compat_ui = tmp.path().join("compat-ui.json");
     std::fs::write(
         &compat_ui,
@@ -219,7 +207,6 @@ cardinality = "multi"
     assert!(tree.contains("Region: local"));
     assert!(tree.contains("[UnsupportedNodeBox]"));
 
-    // 2. 超过 MAX_DEPTH 的非法声明树：必须以非零退出码拒绝
     let mut deep = json!({ "type": "key_value", "label": "k", "value": "v" });
     for i in 0..=MAX_DEPTH {
         deep = json!({ "type": "section", "title": format!("lvl-{i}"), "children": [deep] });
@@ -246,7 +233,6 @@ cardinality = "multi"
         "over-depth tree must fail with non-zero exit code"
     );
 
-    // 3. 非法 plugin.toml：必须以非零退出码拒绝
     let bad_dir = tmp.path().join("bad-plugin");
     std::fs::create_dir_all(&bad_dir).expect("mkdir bad");
     std::fs::write(bad_dir.join("plugin.toml"), "id = \"BAD_UPPER\"\n").expect("write bad");

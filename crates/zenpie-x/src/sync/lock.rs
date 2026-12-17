@@ -1,21 +1,14 @@
-//! 跨设备同步进程排他锁（`<runtime>/sync.lock`，11-cross-device-sync.md）。
-//!
-//! 远端仓库传输已解耦至外部 `Slot::Tools` 同步插件（纯 HTTPS API），
-//! 宿主内核不再派生任何系统 `git` 子进程。
-
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::Path;
 
 use super::SyncError;
 
-/// 跨进程同步独占锁（`<runtime>/sync.lock`）。
 #[derive(Debug)]
 pub struct SyncLock {
     file: File,
 }
 
 impl SyncLock {
-    /// 获取排他锁（非阻塞尝试，已占用时立即返回 [`SyncError::Busy`]）。
     pub fn try_acquire(path: &Path) -> Result<Self, SyncError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| SyncError::Io(e.to_string()))?;

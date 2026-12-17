@@ -4,34 +4,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::bus::{ErrorCode, PluginError};
 
-/// 易失内存存储键前缀：仅存于宿主进程内存，绝不落盘至 `data/`（03-plugin-abi.md 的「插件包与清单」一节）。
 pub const VOLATILE_KEY_PREFIX: &str = "mem.";
 
-/// 可选原子版本比较（CAS）帧魔数（8 字节，首字节 `0x00` 不会与合法 UTF-8 / JSON 冲突）。
 pub const VOLATILE_CAS_MAGIC: &[u8; 8] = b"\x00ZPCAS01";
 
-/// 单条易失键值大小上限（1 MiB）。
 pub const MAX_VOLATILE_VALUE_BYTES: usize = 1 << 20;
 
-/// 单插件易失键数量上限（4,096 个）。
 pub const MAX_VOLATILE_KEYS_PER_PLUGIN: usize = 4_096;
 
-/// 单插件易失存储总字节上限（16 MiB）。
 pub const MAX_VOLATILE_BYTES_PER_PLUGIN: usize = 16 << 20;
 
-/// 插件隔离 KV 存储（`capabilities.storage = true` 时开放）。
 pub trait PluginStorage: Send + Sync + 'static {
-    /// 读；键不存在返回 `None`。
     fn read(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError>;
-    /// 写（覆盖）。
     fn write(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError>;
-    /// 删除；键不存在视为成功。
     fn delete(&self, plugin_id: &str, key: &str) -> Result<(), PluginError>;
-    /// 清空指定插件的全部 `mem.*` 易失内存键；持久化键不受影响。
     fn clear_volatile(&self, _plugin_id: &str) {}
 }
 
-/// 键名约束：1–128 字节，只允许 `[A-Za-z0-9._-]`，不允许以 `.` 开头（防 `..` 与隐藏文件）。
 pub fn validate_storage_key(key: &str) -> Result<(), PluginError> {
     let ok = !key.is_empty()
         && key.len() <= 128
@@ -61,9 +50,6 @@ struct PluginVolatileStore {
     total_bytes: usize,
 }
 
-/// 落在 `<plugins-dir>/<id>/data/` 下的文件存储（03-plugin-abi.md 的「插件包与清单」一节）；每个键一个文件，原子写入。
-///
-/// 以 `mem.` 开头的键直接读写宿主进程内的隔离内存表（跨并发实例共享，绝不落盘，支持可选 `\x00ZPCAS01` 乐观 CAS 帧）。
 #[derive(Debug, Clone)]
 pub struct DirStorage {
     plugins_dir: PathBuf,
@@ -71,7 +57,6 @@ pub struct DirStorage {
 }
 
 impl DirStorage {
-    /// 以插件根目录构造。
     pub fn new(plugins_dir: impl Into<PathBuf>) -> Self {
         Self {
             plugins_dir: plugins_dir.into(),

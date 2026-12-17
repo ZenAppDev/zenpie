@@ -111,7 +111,6 @@ fn http_policy_enforces_allowlist_scheme_and_dangerous_ip_guards() {
             "应放行白名单 HTTP/内网/回环：{url}"
         );
     }
-    // 未授予主机时即便目标为回环或内网也必须拒绝
     assert_eq!(
         strict
             .check("http://127.0.0.1:17321/mcp", &Capabilities::default(), &[])
@@ -119,7 +118,6 @@ fn http_policy_enforces_allowlist_scheme_and_dangerous_ip_guards() {
             .code,
         ErrorCode::CapabilityDenied
     );
-    // 危险不可路由目标必须继续拒绝
     for url in [
         "http://169.254.169.254/latest/meta-data",
         "http://[::ffff:169.254.169.254]/latest/meta-data",
@@ -312,7 +310,6 @@ fn only_confirmed_quota_exhausted_cools_keypool_slot() {
     let lease = pools.acquire("provider-std", "openai").expect("acquire");
     assert_eq!(lease.key_id, "1");
 
-    // 502 / transient-error must NEVER cool down / blacklist the key
     pools.report("provider-std", "openai", "1", KeyOutcome::TransientError);
     assert!(pools.acquire("provider-std", "openai").is_ok());
     assert_eq!(
@@ -320,7 +317,6 @@ fn only_confirmed_quota_exhausted_cools_keypool_slot() {
         zenpie_core::Health::Healthy
     );
 
-    // Unconfirmed transient 429 rate-limited must NEVER blacklist the only key
     pools.report(
         "provider-std",
         "openai",
@@ -333,7 +329,6 @@ fn only_confirmed_quota_exhausted_cools_keypool_slot() {
         zenpie_core::Health::Healthy
     );
 
-    // Confirmed quota exhaustion DOES cool down the key
     assert!(pools.report_last_quota_exhausted(
         "provider-std",
         "openai",
@@ -365,7 +360,6 @@ fn resolve_for_write_allows_new_files_but_blocks_escape() {
         ],
         ..Capabilities::default()
     };
-    // 目录都还不存在：仍可解析到白名单内的新文件
     let p = probe
         .resolve_for_write(&c, "~/.codex/skills/pdf/SKILL.md")
         .expect("new file");
@@ -380,8 +374,6 @@ fn resolve_for_write_allows_new_files_but_blocks_escape() {
             "{bad}"
         );
     }
-    // 白名单根之下的符号链接指向外部：写入被拒
-    // （白名单根自身是用户建的符号链接时照常跟随，与只读 `resolve` 一致，兼容 dotfiles 管理器）
     std::fs::create_dir_all(home.path().join(".codex/skills")).expect("mkdir");
     std::os::unix::fs::symlink(outside.path(), home.path().join(".codex/skills/pdf"))
         .expect("symlink");
@@ -486,7 +478,6 @@ fn config_dir_and_workspace_roots() {
 #[test]
 fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
     let home = tempfile::tempdir().expect("home");
-    // Orphan config files WITHOUT binaries MUST NOT trigger binary detection
     std::fs::create_dir_all(home.path().join(".config/opencode")).expect("mkdir oc");
     std::fs::write(home.path().join(".config/opencode/opencode.json"), "{}").expect("oc cfg");
     std::fs::create_dir_all(home.path().join(".claude")).expect("mkdir claude");
@@ -494,7 +485,6 @@ fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
     std::fs::create_dir_all(home.path().join(".codex")).expect("mkdir codex");
     std::fs::write(home.path().join(".codex/config.toml"), "").expect("codex cfg");
 
-    // Place real non-PATH binaries under standard self-managed install locations
     let pi_bin = if cfg!(windows) {
         home.path()
             .join(".pi")
@@ -567,7 +557,6 @@ fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
     assert_eq!(zed_found["name"], "zed");
     assert_eq!(zed_found["path"], zed_bin.display().to_string());
 
-    // Orphan configs alone MUST return None
     assert!(
         probe
             .probe_binary(&caps, "claude")
@@ -581,7 +570,6 @@ fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
             .expect("opencode")
             .is_none()
     );
-    // Non-whitelisted binary still rejected
     assert_eq!(
         probe.probe_binary(&caps, "dsh").expect_err("unlisted").code,
         ErrorCode::CapabilityDenied
@@ -686,7 +674,6 @@ fn probe_binary_discovers_arbitrary_new_tools_by_generic_conventions() {
         Vec::new()
     };
 
-    // Orphan config for an uninstalled arbitrary tool must still return None
     std::fs::create_dir_all(home.path().join(".ghost")).expect("mkdir ghost");
     std::fs::write(home.path().join(".ghost/config.yml"), "theme: dark\n").expect("ghost cfg");
     probe_binaries.push("ghost".into());
@@ -854,7 +841,6 @@ fn dir_storage_mem_enforces_key_validation_and_quotas() {
         ErrorCode::InvalidInput
     );
 
-    // 单值超过 1 MiB 被拒绝
     let huge = vec![1u8; MAX_VOLATILE_VALUE_BYTES + 1];
     assert_eq!(
         storage
@@ -864,18 +850,15 @@ fn dir_storage_mem_enforces_key_validation_and_quotas() {
         ErrorCode::QuotaExhausted
     );
 
-    // 单插件总字节超过 16 MiB 被拒绝，覆盖写回收旧配额不虚增
     let one_mib = vec![7u8; MAX_VOLATILE_VALUE_BYTES];
     for i in 0..16 {
         storage
             .write("p", &format!("mem.k{i:02}"), &one_mib)
             .expect("within 16 MiB");
     }
-    // 覆盖已有键：16 - 1 + 1 == 16 MiB，允许
     storage
         .write("p", "mem.k00", &one_mib)
         .expect("overwrite reclaims old len");
-    // 再新增第 17 个键超出 16 MiB
     assert_eq!(
         storage
             .write("p", "mem.overflow", b"x")
@@ -896,7 +879,6 @@ fn dir_storage_mem_cas_barrier_prevents_lost_updates() {
     let threads = 8usize;
     let start_barrier = Arc::new(Barrier::new(threads));
 
-    // 第一阶段：8 线程同时以 expected_version = 0 写同一键，严格只有 1 个成功、7 个 StateMismatch
     let mut first_round = Vec::new();
     std::thread::scope(|s| {
         let mut handles = Vec::new();
@@ -924,7 +906,6 @@ fn dir_storage_mem_cas_barrier_prevents_lost_updates() {
     assert_eq!(ok_count, 1, "同版本并发 CAS 只能有 1 个胜出");
     assert_eq!(mismatch_count, threads - 1);
 
-    // 第二阶段：8 线程并发通过 CAS 重试循环各自追加 50 个唯一 ID，最终总数严格 400 零丢失
     storage.delete("router-core", "mem.aff.00").expect("reset");
     let append_barrier = Arc::new(Barrier::new(threads));
     std::thread::scope(|s| {
@@ -982,7 +963,6 @@ fn local_probe_zenpie_skills_is_read_only_and_sandboxed() {
     };
     let empty_caps = Capabilities::default();
 
-    // 允许声明了 $ZENPIE_SKILLS/** 的插件只读探测与读取。
     assert!(
         probe
             .path_exists(&allowed_caps, "$ZENPIE_SKILLS/pdf/SKILL.md")
@@ -1002,7 +982,6 @@ fn local_probe_zenpie_skills_is_read_only_and_sandboxed() {
         vec!["SKILL.md".to_string(), "scripts".to_string()]
     );
 
-    // 未声明 $ZENPIE_SKILLS/** 时拒绝访问。
     assert_eq!(
         probe
             .read_text_file(&empty_caps, "$ZENPIE_SKILLS/pdf/SKILL.md", 1024)
@@ -1011,7 +990,6 @@ fn local_probe_zenpie_skills_is_read_only_and_sandboxed() {
         ErrorCode::CapabilityDenied
     );
 
-    // 拒绝 `..` 路径穿越。
     assert_eq!(
         probe
             .read_text_file(&allowed_caps, "$ZENPIE_SKILLS/../secret.txt", 1024)
@@ -1020,7 +998,6 @@ fn local_probe_zenpie_skills_is_read_only_and_sandboxed() {
         ErrorCode::InvalidInput
     );
 
-    // 即使在白名单内，$ZENPIE_SKILLS/ 也绝对禁止写入。
     assert_eq!(
         probe
             .resolve_for_write(&allowed_caps, "$ZENPIE_SKILLS/pdf/SKILL.md")

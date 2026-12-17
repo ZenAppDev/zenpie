@@ -1,6 +1,3 @@
-//! 引用式技能同步（`SyncOp::SyncSkillRef`）、宿主签发令牌还原（`SkillRefTable`）、
-//! 分层轻量 `Preview`、按需单文件 Diff、内容寻址轻量快照、安全边界与大负载基准测试。
-
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -67,7 +64,6 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
     )
     .expect("write dyn2");
 
-    // 模拟 1.0 agent-* 插件：仅收发 ~52B 占位令牌，再经 SkillRefTable 还原为 SyncOp::SyncSkillRef
     let mut refs = SkillRefTable::new();
     let tok_pdf = refs.register_dir("pdf", "SKILL.md").expect("reg pdf");
     let tok_dyn1 = refs
@@ -85,7 +81,6 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
     router_files.insert("SKILL.md".into(), "# ZenPie Dynamic Skills Router\n".into());
     router_files.insert(".skills/deep-research/SKILL.md".into(), tok_dyn1);
     router_files.insert(".skills/code-review/SKILL.md".into(), tok_dyn2);
-    // 伪造令牌不会被还原，仅按字面内联处理
     router_files.insert(
         ".skills/inline-only/SKILL.md".into(),
         "__zenpie_skill_ref:forged__".into(),
@@ -124,7 +119,6 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
     let ex = executor(h, &skills_root);
     let preview = ex.preview(&sync_plan, &caps()).expect("preview");
 
-    // 核心配置层含 config.toml + zenpie-skills/SKILL.md，且均保留内联前后文本
     let cfg_idx = preview.config_change_indices();
     let cfg_paths: Vec<&str> = cfg_idx
         .iter()
@@ -141,7 +135,6 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
         assert!(preview.changes[i].has_inline_diff());
     }
 
-    // 技能层按技能聚合，且磁盘引用技能在 Preview 中不持有正文字符串
     let summaries = preview.skill_summaries();
     let pdf_sum = summaries
         .iter()
@@ -167,7 +160,6 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
     assert!(dyn_sum.dynamic);
     assert_eq!(dyn_sum.file_count, 1);
 
-    // 按需单文件 Diff：文本、截断、二进制均正确处理
     let pdf_md_change = preview
         .changes
         .iter()
@@ -199,7 +191,6 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
     assert!(loaded_bin.before.is_none() && loaded_bin.after.is_none());
     assert_eq!(loaded_bin.after_bytes, pdf_bin.len() as u64);
 
-    // 落盘并校验二进制与文本逐字节一致、snapshot.json 轻量（不含技能正文）
     let snap1 = ex.apply(&preview, &preview.digest).expect("apply v1");
     assert_eq!(read(h, ".codex/skills/pdf/SKILL.md"), pdf_md_v1);
     assert_eq!(
@@ -228,14 +219,12 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
         "v2 snapshot must not inline skill after bodies"
     );
 
-    // 幂等再预览为空
     assert!(
         ex.preview(&sync_plan, &caps())
             .expect("idempotent")
             .is_empty()
     );
 
-    // 仅更新 pdf/SKILL.md，验证增量只出现 2 个变更，按需 Diff 能读到旧/新正文，且更新快照通过 blob 精确回滚
     let pdf_md_v2 = "# PDF Skill v2\nUpdated guidance.\n";
     std::fs::write(skills_root.join("pdf/SKILL.md"), pdf_md_v2).expect("write v2");
     let preview2 = ex.preview(&sync_plan, &caps()).expect("preview v2");
@@ -268,7 +257,6 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
         "overwritten disk-backed skill file should be backed up as content-addressed blob"
     );
 
-    // 逆序回滚 snap2 -> v1，再回滚 snap1 -> 初始干净状态
     ex.rollback(&snap2).expect("rollback v2");
     assert_eq!(read(h, ".codex/skills/pdf/SKILL.md"), pdf_md_v1);
     ex.rollback(&snap1).expect("rollback v1");
@@ -287,7 +275,6 @@ fn skill_ref_security_rejects_traversal_symlink_toctou_tampering_and_catches_rac
     std::fs::write(skills_root.join("safe-skill/SKILL.md"), "# Safe 1\n").expect("write safe");
     let ex = executor(h, &skills_root);
 
-    // 1. 路径穿越与非法挂载前缀必须被拒绝
     for bad_op in [
         SyncOp::SyncSkillRef {
             name: "bad".into(),
@@ -308,7 +295,6 @@ fn skill_ref_security_rejects_traversal_symlink_toctou_tampering_and_catches_rac
         assert!(matches!(ex.preview(&p, &caps()), Err(SyncError::Denied(_))));
     }
 
-    // 2. 源目录中的符号链接逃逸必须被拒绝
     #[cfg(unix)]
     {
         let secret = h.join("secret.txt");
@@ -329,7 +315,6 @@ fn skill_ref_security_rejects_traversal_symlink_toctou_tampering_and_catches_rac
         ));
     }
 
-    // 3. 篡改 Preview 的 after_sha256 必须触发 ConfirmMismatch
     let ok_plan = SyncPlan::new("agent-codex").push(SyncOp::SyncSkillRef {
         name: "safe-skill".into(),
         target: "~/.codex/skills".into(),
@@ -345,7 +330,6 @@ fn skill_ref_security_rejects_traversal_symlink_toctou_tampering_and_catches_rac
         Err(SyncError::ConfirmMismatch)
     ));
 
-    // 4. TOCTOU 防护：预览后同长度改写源文件，apply 必须触发 Stale 且不污染目标
     std::fs::write(skills_root.join("safe-skill/SKILL.md"), "# Safe X\n").expect("toctou");
     assert!(matches!(
         ex.apply(&preview, &preview.digest),
@@ -353,7 +337,6 @@ fn skill_ref_security_rejects_traversal_symlink_toctou_tampering_and_catches_rac
     ));
     assert!(!h.join(".codex/skills/safe-skill/SKILL.md").exists());
 
-    // 恢复并正常落盘，然后立刻做同长度手改（验证 racy-clean 守卫必检 Drift）
     std::fs::write(skills_root.join("safe-skill/SKILL.md"), "# Safe 1\n").expect("restore");
     let preview = ex.preview(&ok_plan, &caps()).expect("preview ok 2");
     ex.apply(&preview, &preview.digest).expect("apply ok");
@@ -363,7 +346,6 @@ fn skill_ref_security_rejects_traversal_symlink_toctou_tampering_and_catches_rac
         Err(SyncError::Drift(_))
     ));
 
-    // 5. 向后兼容回滚 0.1.x 旧版 v1 snapshot.json（无 schema_version，仅含 changes）
     let legacy_target = h.join(".codex/legacy.txt");
     std::fs::write(&legacy_target, "after-v1").expect("write legacy");
     let legacy_snap_dir = h.join("snapshots/1700000000000-000-agent-codex");
@@ -395,7 +377,6 @@ fn benchmark_20_skills_multi_file_large_sync_preview_apply_incremental_and_snaps
     let h = home.path();
     let skills_root = h.join(".zenpie/data/skills");
 
-    // 构造 20 个技能 × 5 个文件 × ~100 KiB ≈ 10 MiB 总技能负载
     let chunk = "ZenPie skill benchmark payload line 0123456789abcdef\n".repeat(1900);
     let mut plan = SyncPlan::new("agent-codex");
     let mut total_payload_bytes = 0usize;
@@ -455,7 +436,6 @@ fn benchmark_20_skills_multi_file_large_sync_preview_apply_incremental_and_snaps
     let noop_ms = t2.elapsed().as_millis();
     assert!(noop.is_empty());
 
-    // 仅改动 1 个技能的 1 个文件，验证增量规划精确命中 2 项（该文件 + 其清单）
     std::fs::write(
         skills_root.join("skill-07/refs/doc-3.md"),
         "# skill-07/refs/doc-3.md\nupdated single file\n",

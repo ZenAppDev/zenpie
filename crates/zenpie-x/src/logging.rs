@@ -1,13 +1,3 @@
-//! 按日轮转的持久化诊断日志与设置页日志查看/清理辅助（纯 Rust、纯 `std` 滚动写线程、零 C 依赖）。
-//!
-//! - `zenpie serve` 使用 [`init_bridge_logging`]：仅挂载 [`RuntimeLogBridgeLayer`]（及可选 `stderr`），
-//!   由网关 `PersistentLogSink` 统一脱敏写入单一结构化 `zenpie-YYYY-MM-DD.jsonl`，避免与明文 `.log` 重复落盘；
-//! - `zenpie --gui` 使用 [`init_file_logging`]：通过纯 `std::sync::mpsc::sync_channel` 有界后台线程异步非阻塞写入
-//!   `~/.zenpie/logs/zenpie-gui.YYYY-MM-DD.log`，按本机时区日期跨天自动轮转并保留最近 7 个同前缀 `.log` 文件；
-//! - 落盘文本禁用 ANSI 转义序列，通过 `ZENPIE_LOG`（默认 `info`，基于零正则 `filter::Targets`）控制过滤级别；
-//! - 借助 `tracing-subscriber` 启用的 `tracing-log` 桥接，自动捕获第三方依赖发出的 `log::*` 事件；
-//! - 目录不可写时静默降级，绝不因日志初始化失败阻塞主进程启动。
-
 use std::cell::Cell;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -28,7 +18,6 @@ use tracing_subscriber::fmt::time::FormatTime;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::prelude::*;
 
-/// 使用本机时区的 RFC 3339 毫秒时间戳格式化器（`YYYY-MM-DDTHH:MM:SS.mmm+HH:MM`）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalRfc3339Timer;
 
@@ -40,14 +29,10 @@ impl FormatTime for LocalRfc3339Timer {
     }
 }
 
-/// 默认保留的每日滚动日志文件数量（7 天）。
 pub const DEFAULT_MAX_LOG_FILES: usize = 7;
 
-/// 有界后台日志队列容量（超出时丢弃新行，绝不阻塞业务或 UI 线程）。
 const LOG_CHANNEL_CAP: usize = 4096;
-/// 尾部读取的单次字节硬上限（4 MiB），防止读取超大日志文件耗尽内存。
 const MAX_TAIL_READ_BYTES: u64 = 4 * 1024 * 1024;
-/// 尾部读取的最小窗口（64 KiB）。
 const MIN_TAIL_READ_BYTES: u64 = 64 * 1024;
 
 enum LogCommand {
@@ -69,9 +54,6 @@ impl Drop for WorkerGuard {
     }
 }
 
-/// 非阻塞文件日志后台写线程守卫。
-///
-/// 调用方必须在 `main`（或长驻入口）中持有至进程退出；Drop 时会自动刷出最后一批缓冲日志。
 pub struct LogGuard {
     _guard: Option<WorkerGuard>,
     file_enabled: bool,
@@ -86,38 +68,27 @@ impl fmt::Debug for LogGuard {
 }
 
 impl LogGuard {
-    /// 文件日志 appender 是否已成功初始化并启用。
     #[must_use]
     pub fn is_file_enabled(&self) -> bool {
         self.file_enabled
     }
 }
 
-/// 日志目录中的单个日志文件条目（供桌面端设置页列表展示）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogFileEntry {
-    /// 文件名（仅文件名，不含目录路径）。
     pub name: String,
-    /// 文件完整路径。
     pub path: PathBuf,
-    /// 文件大小（字节）。
     pub size_bytes: u64,
-    /// 最近修改时间（Unix 秒）。
     pub modified_at: u64,
 }
 
-/// 清理日志目录的结果统计。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClearLogsSummary {
-    /// 本次释放的磁盘字节总数（已删除文件与原地截断文件的原始字节之和）。
     pub freed_bytes: u64,
-    /// 本次直接删除的日志文件数量。
     pub removed_files: usize,
-    /// 本次因活动进程句柄占用而原地截断归零的日志文件数量。
     pub truncated_files: usize,
 }
 
-/// 运行期日志桥接回调：参数依次为 `(level, target, message)`。
 pub type RuntimeLogCallback = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 static RUNTIME_LOG_SINK: OnceLock<RwLock<Option<RuntimeLogCallback>>> = OnceLock::new();
@@ -139,7 +110,6 @@ fn global_runtime_log_sink() -> Option<RuntimeLogCallback> {
         .clone()
 }
 
-/// 注册或清除全局运行期 `tracing` 日志转发回调（供网关启动后挂接 `PersistentLogSink`）。
 pub fn set_runtime_log_sink(sink: Option<RuntimeLogCallback>) {
     let has = sink.is_some();
     *runtime_sink_slot()
@@ -148,16 +118,11 @@ pub fn set_runtime_log_sink(sink: Option<RuntimeLogCallback>) {
     HAS_RUNTIME_LOG_SINK.store(has, Ordering::Release);
 }
 
-/// 全局 `tracing` 订阅器是否已安装 [`RuntimeLogBridgeLayer`] 且当前已挂接转发回调。
 #[must_use]
 pub fn is_runtime_log_bridge_active() -> bool {
     BRIDGE_LAYER_INSTALLED.load(Ordering::Acquire) && HAS_RUNTIME_LOG_SINK.load(Ordering::Acquire)
 }
 
-/// 将 `INFO` / `WARN` / `ERROR` 级别 `tracing` 事件转发至结构化日志汇的轻量 `Layer`。
-///
-/// - 自动忽略 `DEBUG` / `TRACE` 以及 Wasm 插件 `host::log`（`zenpie_host::wasm::imports` 已直写 `LogSink`）；
-/// - 线程局部防重入守卫确保回调内部再次触发 `tracing` 时绝不递归死锁或无限重入。
 #[derive(Clone, Default)]
 pub struct RuntimeLogBridgeLayer {
     local_sink: Option<RuntimeLogCallback>,
@@ -172,13 +137,11 @@ impl fmt::Debug for RuntimeLogBridgeLayer {
 }
 
 impl RuntimeLogBridgeLayer {
-    /// 构造读取全局 [`set_runtime_log_sink`] 槽位的桥接层（由 [`init_file_logging`] 自动挂载）。
     #[must_use]
     pub fn global() -> Self {
         Self { local_sink: None }
     }
 
-    /// 构造绑定固定回调的桥接层（适用于局部 `tracing::subscriber::with_default` 隔离测试）。
     #[must_use]
     pub fn with_sink(sink: RuntimeLogCallback) -> Self {
         Self {
@@ -359,7 +322,6 @@ fn prune_old_log_files(logs_dir: &Path, prefix: &str, max_files: usize) {
     if matched.len() <= max_files {
         return;
     }
-    // `<prefix>.YYYY-MM-DD.log` 字典序与日期先后严格一致，删除最旧的超出文件。
     matched.sort_by(|a, b| a.0.cmp(&b.0));
     let remove_count = matched.len() - max_files;
     for (_, old_path) in matched.into_iter().take(remove_count) {
@@ -504,8 +466,6 @@ fn spawn_rolling_writer(
     ))
 }
 
-/// 解析 `ZENPIE_LOG` 风格过滤串（如 `"warn"`、`"info,zenpie_gateway=debug"`），
-/// 空串或包含非法指令时返回 `None` 以便回退默认 `info`。
 fn parse_log_targets(spec: &str) -> Option<Targets> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -561,10 +521,6 @@ fn default_log_targets() -> Targets {
         .unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO))
 }
 
-/// 初始化仅含运行期桥接层（及可选 `stderr` 输出）的全局 `tracing` 订阅器（不创建额外的 `.log` 文件）。
-///
-/// 供 `zenpie serve` 使用：网关运行期 `INFO` / `WARN` / `ERROR` 事件经 [`RuntimeLogBridgeLayer`]
-/// 统一转发给已脱敏、按日滚动的 `zenpie-YYYY-MM-DD.jsonl`，不再额外写明文 `zenpie-gateway.*.log`。
 pub fn init_bridge_logging(also_stderr: bool) -> LogGuard {
     let filter = default_log_targets();
     let stderr_layer = also_stderr.then(|| {
@@ -590,13 +546,6 @@ pub fn init_bridge_logging(also_stderr: bool) -> LogGuard {
     }
 }
 
-/// 初始化按日滚动的全局 `tracing` 持久化文件日志（自动桥接 `log::*` 事件）。
-///
-/// - `logs_dir`：日志目录（通常为 `&dirs.logs`）；
-/// - `prefix`：文件名前缀（如 `"zenpie-gui"`），生成 `<prefix>.YYYY-MM-DD.log`；
-/// - `also_stderr`：是否同时输出到 `stderr`（CLI / 开发模式为 `true`）。
-///
-/// 若 `logs_dir` 不可创建或不可写，静默降级为仅 `stderr`（当 `also_stderr == true`）或空操作，绝不 panic。
 #[must_use]
 pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> LogGuard {
     let filter = default_log_targets();
@@ -644,11 +593,6 @@ fn truncate_log_in_place(path: &Path) -> io::Result<()> {
     file.set_len(0)
 }
 
-/// 清理 `logs_dir` 下的所有普通 `.log` / `.jsonl` 日志文件（忽略符号链接与子目录）。
-///
-/// - 活动写入句柄对应的日志（`zenpie-boot.log` 与当日 `zenpie-gui.YYYY-MM-DD.log`）原地截断归零，
-///   避免 Windows `STATUS_DELETE_PENDING` 或 Unix 孤儿 inode 导致后续日志无法继续写入；
-/// - 其余 `.jsonl`、历史 `.log` 及遗留 `zenpie-gateway.*.log` 直接删除；若文件被外部进程锁定则回退为原地截断。
 pub fn clear_log_files(logs_dir: &Path) -> io::Result<ClearLogsSummary> {
     let mut summary = ClearLogsSummary::default();
     if !logs_dir.exists() {
@@ -695,7 +639,6 @@ pub fn clear_log_files(logs_dir: &Path) -> io::Result<ClearLogsSummary> {
     Ok(summary)
 }
 
-/// 列出 `logs_dir` 下的所有诊断/审计日志文件（`.log` 与 `.jsonl`，忽略符号链接），按最近修改时间倒序排列。
 #[must_use]
 pub fn list_log_files(logs_dir: &Path) -> Vec<LogFileEntry> {
     let Ok(entries) = fs::read_dir(logs_dir) else {
@@ -714,8 +657,6 @@ pub fn list_log_files(logs_dir: &Path) -> Vec<LogFileEntry> {
             continue;
         }
         let path = entry.path();
-        // Windows 下 `DirEntry::metadata` 来自目录项缓存，对正在写入的活动日志文件常滞后返回 0 字节；
-        // 优先经打开句柄读取实时元数据，失败再回退 `entry.metadata()`。
         let Ok(meta) = File::open(&path)
             .and_then(|f| f.metadata())
             .or_else(|_| entry.metadata())
@@ -742,11 +683,6 @@ pub fn list_log_files(logs_dir: &Path) -> Vec<LogFileEntry> {
     files
 }
 
-/// 在严格目录禁闭校验下读取日志文件的最后 `max_lines` 行。
-///
-/// - `logs_dir`：允许读取的唯一日志根目录；
-/// - `path`：可传位于 `logs_dir` 内的文件名（相对路径）或完整路径；
-/// - 任何路径穿越（`..`）、符号链接、非普通文件或规范化后越出 `logs_dir` 的路径均返回 `PermissionDenied`。
 pub fn read_log_tail(logs_dir: &Path, path: &Path, max_lines: usize) -> io::Result<String> {
     if path.as_os_str().is_empty() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(io::Error::new(
@@ -761,7 +697,6 @@ pub fn read_log_tail(logs_dir: &Path, path: &Path, max_lines: usize) -> io::Resu
         logs_dir.join(path)
     };
 
-    // 先检查符号链接元数据，拒绝符号链接跳出日志目录
     let sym_meta = fs::symlink_metadata(&candidate)?;
     if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
         return Err(io::Error::new(

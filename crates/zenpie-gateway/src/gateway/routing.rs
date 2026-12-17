@@ -1,8 +1,3 @@
-//! 推理路由核心原语：会话键哈希、按需脱敏摘要（`PromptDigest`）、两步回复解析与最小回退特征。
-//!
-//! 协议专属的消息解析、多模态图片识别、压缩短语检测与提示词文本提取均委托给独占 `Slot::Protocol` 插件
-//! （`inspect-inbound` / `extract-prompt-texts`）；宿主严守安全边界（双层打码 + 1,500 字符截断 + 零原文落盘）。
-
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,19 +6,13 @@ use zenpie_host::bus::ErrorCode;
 use zenpie_host::wasm::{HostKeyPools, KeyPoolRegistry};
 use zenpie_x::crypto::{Sha256Hasher, hex_lower};
 
-/// 通用 HTTP 会话头最小兜底（仅当未启用 `Slot::Protocol` 或未调用 `inspect-inbound` 时使用）。
 const GENERIC_SESSION_HEADERS: &[&str] = &["session_id", "session-id", "x-session-id"];
 
-/// `prompt_digest` 首末两条用户消息合并后的 UTF-8 字符总上限。
 pub(crate) const MAX_DIGEST_CHARS: usize = 1500;
-/// 多轮对话时 `first_user` 的保底字符上限。
 const FIRST_USER_BASE_BUDGET: usize = 500;
-/// 多轮对话时 `last_user` 的保底字符上限。
 const LAST_USER_BASE_BUDGET: usize = 1000;
-/// 防跨截断边界凭据泄露的前瞻窗口（UTF-8 字符数）。
 const REDACT_LOOKAHEAD_CHARS: usize = 256;
 
-/// `Slot::Protocol` `inspect-inbound` 返回的结构化路由特征载荷。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct InboundRoutingFeatures {
     #[serde(default)]
@@ -36,22 +25,15 @@ pub(crate) struct InboundRoutingFeatures {
     pub(crate) is_compact: bool,
 }
 
-/// Step 1 路由特征（包含宿主侧加盐哈希生成的定长 `session_key`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RouteFeatures {
-    /// 原始或回退会话标识（仅进程内组合 `session_key` 用，不入日志）。
     pub(crate) raw_session_id: String,
-    /// 传给路由插件的确定性定长会话键：`sk_<32-hex>`。
     pub(crate) session_key: String,
-    /// 第一条纯用户文本消息的 SHA-256 前 16 位小写十六进制；无用户文本时为空串。
     pub(crate) first_user_hash: String,
-    /// 消息中是否包含图片块。
     pub(crate) has_images: bool,
-    /// 是否命中会话摘要压缩请求特征。
     pub(crate) is_compact: bool,
 }
 
-/// Step 2 按需构造并已脱敏截断的提问摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PromptDigest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,19 +43,15 @@ pub(crate) struct PromptDigest {
     pub(crate) truncated: bool,
 }
 
-/// `select-candidates` 返回值的三态解析结果。
 #[derive(Debug, Clone)]
 pub(crate) enum RouterStepReply<C> {
-    /// 插件请求宿主构造脱敏摘要后重入（仅第一步允许接受）。
     NeedPromptDigest,
-    /// 最终选路结果（兼容旧版 JSON 数组与新版带 `decision` 对象）。
     Resolved {
         candidates: Vec<C>,
         decision: Option<RouteDecisionTrace>,
     },
 }
 
-/// 解析 `select-candidates` 返回值：兼容旧版数组、两步重入指令与新版 `{candidates, decision}` 对象。
 pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> RouterStepReply<C> {
     match v {
         Value::Array(_) => RouterStepReply::Resolved {
@@ -103,7 +81,6 @@ pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> Ro
     }
 }
 
-/// 判断一次上游失败是否应当打破会话亲和（401/403/404/429/5xx 或非参数类传输/超时错误打破；常规 4xx 保持）。
 pub(crate) fn should_break_affinity(status: Option<u16>, code: Option<ErrorCode>) -> bool {
     if let Some(st) = status {
         return st == 401 || st == 403 || st == 404 || st == 429 || st >= 500;
@@ -111,7 +88,6 @@ pub(crate) fn should_break_affinity(status: Option<u16>, code: Option<ErrorCode>
     !matches!(code, Some(ErrorCode::InvalidInput))
 }
 
-/// 无碰撞确定性会话键：长度前缀规范编码 `(caller_key_id, requested_model, session_id)` → `sk_<32-hex>`。
 pub(crate) fn build_session_key(
     caller_key_id: &str,
     requested_model: &str,
@@ -139,8 +115,6 @@ fn generic_header_session(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-/// 组装路由特征：优先消费 `Slot::Protocol::inspect-inbound` 提取的协议特征，
-/// 未安装协议插件或无需深度探测时安全退回通用轻量字段与头兜底。
 pub(crate) fn extract_route_features(
     inbound: Option<&InboundRoutingFeatures>,
     request: &Value,
@@ -180,8 +154,6 @@ pub(crate) fn extract_route_features(
     }
 }
 
-/// 透传协议（`embeddings` / `rerank` / `systemone` / `images` / `videos`）的常数开销路由特征：
-/// 跳过一切聊天消息扫描与插件调用，`first_user_hash` 置空，`has_images` 与 `is_compact` 固定为 `false`。
 pub(crate) fn passthrough_route_features(
     headers: &HeaderMap,
     caller_key_id: &str,
@@ -210,7 +182,6 @@ fn take_chars(s: &str, max_chars: usize) -> (&str, bool) {
     }
 }
 
-/// 最终精截断：按 UTF-8 字符上限截断，若截断点落在 `"••••"` 内部则回退到该打码串起点。
 fn truncate_clean_redacted(s: &str, budget: usize) -> (String, bool) {
     let (prefix, cut) = take_chars(s, budget);
     if !cut {
@@ -252,7 +223,6 @@ fn extract_generic_text(content: Option<&Value>) -> Option<String> {
     }
 }
 
-/// 宿主安全边界：对（来自 `Slot::Protocol` `extract-prompt-texts` 或泛型回退的）原始文本执行双层打码与 1,500 字符截断。
 pub(crate) fn finalize_prompt_digest(
     first_raw: Option<&str>,
     last_raw: &str,
@@ -292,7 +262,6 @@ pub(crate) fn finalize_prompt_digest(
     }
 }
 
-/// 无 `Slot::Protocol` 插件或插件不支持 `extract-prompt-texts` 时的最小泛型 `messages[*].content` 文本回退。
 pub(crate) fn build_prompt_digest(request: &Value, keypools: &HostKeyPools) -> PromptDigest {
     let mut input_chars = 0usize;
     let mut user_texts: Vec<String> = Vec::new();
@@ -356,7 +325,6 @@ mod tests {
             build_session_key("k1", "m1", "pfx_0123456789abcdef")
         );
 
-        // Fallback when no protocol plugin is installed: prompt_cache_key -> generic header -> "default"
         let f_fallback = extract_route_features(None, &req, &headers, "k1", "m1");
         assert_eq!(f_fallback.raw_session_id, "cache-key-1");
         assert!(!f_fallback.has_images);

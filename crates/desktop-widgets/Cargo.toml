@@ -1,0 +1,34 @@
+[package]
+name = "desktop-widgets"
+description = "ZenPie Desktop CPUI widgets and view helpers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+test-probes = []
+
+[dependencies]
+cpui = { workspace = true }
+cpui-icons = { workspace = true }
+desktop-model = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zenpie-agent = { workspace = true }
+zenpie-api = { workspace = true }
+zenpie-decl = { workspace = true }
+zenpie-x = { workspace = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

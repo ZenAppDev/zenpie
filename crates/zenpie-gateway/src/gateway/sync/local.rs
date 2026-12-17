@@ -1,5 +1,3 @@
-//! 本机 `local/*` 规范文件导出/导入及三方比较基线裁剪实现。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,8 +39,6 @@ fn skills_plugin_id(s: &Shared) -> Option<String> {
     crate::gateway::remote_agent::resolve_skills_plugin_id_from_disk(s)
 }
 
-/// 导出本机 `local/profiles/*`、`local/skills-manifest.json`、`local/skills/<id>/**`、
-/// `local/agents-md/*` 与跨设备 `local/desktop-prefs.json`（硬排除窗口坐标）。
 pub(super) fn export_local_files(
     s: &Shared,
     sync_cfg: &SyncConfig,
@@ -89,7 +85,6 @@ pub(super) fn export_local_files(
         }
     }
 
-    // 受管 AGENTS.md 全局与模板指令规则（11-cross-device-sync.md 的「规则」一节，统一 LF 换行；绝不直接读取/改写原生 Agent 文件）
     if sync_cfg.sync_agents_md {
         let global_agents = s.dirs.global_agents_md_path();
         if global_agents
@@ -133,10 +128,8 @@ pub(super) fn export_local_files(
         }
     }
 
-    // 本机技能清单（skills-lock.json + agent-settings.json 中的 skills-hub 片段）与自建技能文件树
     export_skills_files(s, path_ctx, &mut files)?;
 
-    // 受管 Agent 同步策略（~/.zenpie/config/agent-sync-policies.json）
     let policies_path = agent_sync_policies_path(s);
     if policies_path.is_file() {
         let raw = fs::read_to_string(&policies_path).map_err(|e| SyncError::Io(e.to_string()))?;
@@ -149,7 +142,6 @@ pub(super) fn export_local_files(
         );
     }
 
-    // 桌面端受管远程服务器列表（仅同步非敏感拓扑，严禁导出明文 admin_key）
     if sync_cfg.sync_peers_template {
         let nodes_path = desktop_nodes_disk_path(s);
         if nodes_path.is_file() {
@@ -162,7 +154,6 @@ pub(super) fn export_local_files(
         }
     }
 
-    // 跨设备桌面偏好（硬排除窗口坐标 { x, y, width, height, maximized }，11-cross-device-sync.md 的「规则」一节）
     if sync_cfg.sync_desktop_prefs {
         let desktop_path = s.dirs.desktop_config_path();
         if let Ok(raw) = fs::read_to_string(&desktop_path)
@@ -185,8 +176,6 @@ pub(super) fn export_local_files(
     Ok(files)
 }
 
-/// 导入 `local/*` 到 `~/.zenpie/config/`；若更新了 Profile 或 `AGENTS.md`，仅返回受影响 Agent id 列表标记为 `PendingSync`，
-/// 绝不直接修改 `~/.claude` / `~/.codex` 等原生配置文件（11-cross-device-sync.md 的「规则」一节 / `E2E-SYNC-005`）。
 pub(super) fn import_local_files(
     s: &Shared,
     local_updates: &BTreeMap<String, Vec<u8>>,
@@ -287,7 +276,6 @@ pub(super) fn import_local_files(
         } else if rel == "local/desktop-prefs.json" {
             let val: Value = serde_json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
-            // 仅同步白名单内的非窗口字段，保留本机 window / window_bounds 等坐标原封不动
             let desktop_path = s.dirs.desktop_config_path();
             let mut current = fs::read_to_string(&desktop_path)
                 .ok()
@@ -587,8 +575,6 @@ fn import_skills_manifest(
 ) -> Result<(), SyncError> {
     let val: Value = serde_json::from_slice(bytes)
         .map_err(|e| SyncError::Invalid(format!("{SKILLS_MANIFEST_PATH} 不是合法 JSON：{e}")))?;
-    // skills-lock.json 与 skills-hub 中的 path 均为规范 POSIX 相对路径（如 local/<id> / remote/<id>），
-    // 导入时必须保持 POSIX '/' 分隔符，避免 Windows 上被改写成反斜杠。
     let posix_ctx = PathContext {
         is_windows: false,
         ..path_ctx.clone()
@@ -830,8 +816,6 @@ fn is_default_desktop_prefs(v: &Value) -> bool {
     })
 }
 
-/// 首次接入已有仓库（`last_synced_commit.is_none()`）时，将本机仍处于“空白默认态”的文件视作与基线一致，
-/// 避免新设备首次拉取把空配置误报为三方并发冲突；但若本机确有用户改动，仍严格保留冲突保护。
 pub(super) fn effective_base_hashes(
     state: &SyncState,
     local_files: &BTreeMap<String, Vec<u8>>,
