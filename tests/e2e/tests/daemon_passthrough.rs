@@ -303,6 +303,7 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
             ],
             aliases: BTreeMap::new(),
             default_route: None,
+            ..RouterConfigDto::default()
         })
         .await
         .expect("put router config");
@@ -605,6 +606,7 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
             ],
             aliases: BTreeMap::new(),
             default_route: Some("chat-default".into()),
+            ..RouterConfigDto::default()
         })
         .await
         .expect("put router config");

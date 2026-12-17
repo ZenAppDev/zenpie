@@ -210,6 +210,9 @@ pub(super) fn resolve_provider_qualified_candidates(
     inbound_protocol: &str,
     translatable_protocols: &[String],
 ) -> Vec<RouteCandidate> {
+    if cfg.router.is_direct_model_disabled(model) {
+        return Vec::new();
+    }
     let active_plugins = active_provider_plugins(s);
     let Some((entry, item)) = s
         .provider_models
@@ -282,6 +285,45 @@ pub(super) fn resolve_provider_qualified_candidates(
         protocol: Some(target_proto),
         allow_protocol_translation: allow_tx,
     }]
+}
+
+/// Resolve an unambiguous direct model ID (`{provider_id}/{model_id}` or `{peer_id}/{remote_model}`)
+/// unless explicitly disabled via `cfg.router.disabled_direct_models`.
+pub(super) fn resolve_direct_model_candidates(
+    s: &Shared,
+    cfg: &zenpie_core::config::GatewayConfig,
+    target: &str,
+    inbound_protocol: &str,
+    translatable_protocols: &[String],
+    allow_peer_translation: bool,
+) -> Vec<RouteCandidate> {
+    if cfg.router.is_direct_model_disabled(target) {
+        return Vec::new();
+    }
+    let mut cands = resolve_provider_qualified_candidates(
+        s,
+        cfg,
+        target,
+        inbound_protocol,
+        translatable_protocols,
+    );
+    if cands.is_empty()
+        && let Some((peer_id, remote_model)) = target.split_once('/')
+        && cfg.peers.iter().any(|p| p.enabled && p.id == peer_id)
+    {
+        cands.push(RouteCandidate {
+            id: None,
+            target: "peer".into(),
+            plugin: String::new(),
+            provider: String::new(),
+            peer_id: Some(peer_id.to_string()),
+            model: Some(remote_model.to_string()),
+            pool: None,
+            protocol: None,
+            allow_protocol_translation: allow_peer_translation,
+        });
+    }
+    cands
 }
 
 pub(super) struct RouteQuery<'a> {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -354,6 +354,9 @@ impl Default for RouterCandidateDto {
 /// 路由组 DTO（`GET/PUT /api/v1/router`，由独占 `Slot::Router` 插件消费）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterRouteDto {
+    /// Whether this route group is enabled for runtime routing and catalog exposure (default `true`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     /// Logical model name.
     pub name: String,
     /// Optional human-facing display name.
@@ -389,6 +392,7 @@ fn default_router_strategy() -> String {
 impl Default for RouterRouteDto {
     fn default() -> Self {
         Self {
+            enabled: true,
             name: String::new(),
             display_name: None,
             max_context_tokens: None,
@@ -414,6 +418,18 @@ pub struct RouterConfigDto {
     /// Optional fallback default route group name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_route: Option<String>,
+    /// Disabled direct model IDs (`{provider_id}/{model_id}` or `{peer_id}/{remote_model_id}`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_direct_models: BTreeSet<String>,
+}
+
+impl RouterConfigDto {
+    /// Whether a direct model ID (`{provider_id}/{model_id}` or `{peer_id}/{remote_model_id}`)
+    /// is disabled.
+    pub fn is_direct_model_disabled(&self, id: &str) -> bool {
+        let trimmed = id.trim();
+        !trimmed.is_empty() && self.disabled_direct_models.contains(trimmed)
+    }
 }
 
 /// 订阅/OAuth 供应商登录第一步请求（`POST /api/v1/providers/{plugin}/{provider}/authorize`）。

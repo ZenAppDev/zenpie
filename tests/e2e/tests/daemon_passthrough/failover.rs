@@ -144,6 +144,7 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
             ],
             aliases: BTreeMap::new(),
             default_route: None,
+            ..RouterConfigDto::default()
         })
         .await
         .expect("put router config");

@@ -38,6 +38,7 @@ fn apply_validated_route_response_preserves_reasoning_efforts_when_plugin_omits_
             }],
             ..RouterRouteDto::default()
         }],
+        disabled_direct_models: Default::default(),
     };
 
     // External `router-core` plugin omits `reasoning_efforts` completely:
@@ -91,34 +92,87 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
     live.router_status = Some(active_router_status());
     live.plugin_ui_cache
         .insert("router-core".into(), sample_router_describe());
-    live.provider_capabilities = vec![ProviderCapabilityInfo {
-        plugin_id: "provider-std".into(),
-        plugin_name: "OpenAI".into(),
-        provider_id: "openai".into(),
-        name: "OpenAI".into(),
-        protocols: vec!["openai_responses".into()],
-        ..ProviderCapabilityInfo::default()
-    }];
-    live.provider_models = ProviderModelsResponse {
-        providers: vec![ProviderModelsEntry {
+    live.provider_capabilities = vec![
+        ProviderCapabilityInfo {
             plugin_id: "provider-std".into(),
+            plugin_name: "OpenAI".into(),
             provider_id: "openai".into(),
-            label: "OpenAI".into(),
-            status: ProviderModelFetchStatus::Ok,
-            models: vec![ProviderModelItem {
-                id: "gpt-5".into(),
-                name: "GPT-5".into(),
-                enabled: true,
-                protocols: vec!["openai_responses".into()],
-                limit: Some(zenpie_api::ProviderModelLimit {
-                    context: Some(1_000_000),
-                    output: None,
-                }),
-                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
-                ..ProviderModelItem::default()
+            name: "OpenAI".into(),
+            protocols: vec!["openai_responses".into()],
+            ..ProviderCapabilityInfo::default()
+        },
+        ProviderCapabilityInfo {
+            plugin_id: "provider-std".into(),
+            plugin_name: "OpenAI CN".into(),
+            provider_id: "openai-cn".into(),
+            name: "OpenAI (CN)".into(),
+            protocols: vec!["openai_responses".into()],
+            ..ProviderCapabilityInfo::default()
+        },
+    ];
+    live.keypools = vec![
+        zenpie_api::PoolStatus {
+            plugin: "provider-std".into(),
+            pool: "openai".into(),
+            strategy: "failover".into(),
+            keys: vec![zenpie_api::PoolKeyStatus {
+                id: 1,
+                label: "default".into(),
+                ..zenpie_api::PoolKeyStatus::default()
             }],
-            ..ProviderModelsEntry::default()
-        }],
+        },
+        zenpie_api::PoolStatus {
+            plugin: "provider-std".into(),
+            pool: "openai-cn".into(),
+            strategy: "failover".into(),
+            keys: vec![zenpie_api::PoolKeyStatus {
+                id: 2,
+                label: "cn".into(),
+                ..zenpie_api::PoolKeyStatus::default()
+            }],
+        },
+    ];
+    live.provider_models = ProviderModelsResponse {
+        providers: vec![
+            ProviderModelsEntry {
+                plugin_id: "provider-std".into(),
+                provider_id: "openai".into(),
+                label: "OpenAI".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![ProviderModelItem {
+                    id: "gpt-5".into(),
+                    name: "GPT-5".into(),
+                    enabled: true,
+                    protocols: vec!["openai_responses".into()],
+                    limit: Some(zenpie_api::ProviderModelLimit {
+                        context: Some(1_000_000),
+                        output: None,
+                    }),
+                    reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    ..ProviderModelItem::default()
+                }],
+                ..ProviderModelsEntry::default()
+            },
+            ProviderModelsEntry {
+                plugin_id: "provider-std".into(),
+                provider_id: "openai-cn".into(),
+                label: "OpenAI (CN)".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![ProviderModelItem {
+                    id: "gpt-5".into(),
+                    name: "GPT-5".into(),
+                    enabled: true,
+                    protocols: vec!["openai_responses".into()],
+                    limit: Some(zenpie_api::ProviderModelLimit {
+                        context: Some(1_000_000),
+                        output: None,
+                    }),
+                    reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    ..ProviderModelItem::default()
+                }],
+                ..ProviderModelsEntry::default()
+            },
+        ],
         ..ProviderModelsResponse::default()
     };
     live.peers = vec![PeerInfo {
@@ -191,6 +245,7 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
                 ..RouterRouteDto::default()
             },
         ],
+        disabled_direct_models: Default::default(),
     };
 
     let caps = effective_provider_capabilities(&live);
@@ -293,15 +348,45 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "custom mode in single-mode detail must expose full selectable effort ladder, got {custom_labels:?}"
     );
 
-    // New-route composer validates empty custom effort range and preserves valid normalized range:
+    // New-route composer renders the exact same borderless property-row order and unified candidate
+    // container as single-mode route detail, validates empty custom effort range, and preserves
+    // display_name / aliases / max_context_tokens / reasoning_efforts on save:
     let tx = shell.live.as_ref().expect("live").tx.clone();
     shell.models_ui.route_editor.open_new_composer(&snap);
-    shell
-        .models_ui
-        .route_editor
-        .composer_form
-        .text
-        .insert("name".into(), "coding-new".into());
+    let composer_labels = collect_labels(&mut shell);
+    let composer_row_positions: Vec<usize> =
+        ["显示名称", "别名", "推理范围", "上下文长度", "路由策略"]
+            .iter()
+            .map(|lbl| {
+                composer_labels
+                    .iter()
+                    .position(|l| l == lbl)
+                    .unwrap_or_else(|| {
+                        panic!("expected composer property row {lbl}, got {composer_labels:?}")
+                    })
+            })
+            .collect();
+    assert!(
+        composer_row_positions.windows(2).all(|w| w[0] < w[1]),
+        "composer property rows must appear in order 显示名称 -> 别名 -> 推理范围 -> 上下文长度 -> 路由策略, got positions {composer_row_positions:?}"
+    );
+    assert!(
+        composer_labels.iter().any(|l| l == "节点顺序"),
+        "composer must use unified 节点顺序 candidate container, got {composer_labels:?}"
+    );
+    assert!(
+        composer_labels.iter().any(|l| l == "+ 添加候选节点"),
+        "composer must use unified + 添加候选节点 footer action, got {composer_labels:?}"
+    );
+    assert!(
+        !composer_labels.iter().any(|l| l == "+ 添加供应商节点"),
+        "legacy composer candidate button must be removed, got {composer_labels:?}"
+    );
+
+    shell.models_ui.route_editor.composer_name_input = "coding-new".into();
+    shell.models_ui.route_editor.composer_display_name_input = "新建编程路线".into();
+    shell.models_ui.route_editor.composer_aliases = vec!["new-code".into()];
+    shell.models_ui.route_editor.composer_context_input = "512K".into();
     shell.models_ui.route_editor.composer_custom_efforts_enabled = true;
     shell
         .models_ui
@@ -319,7 +404,7 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "expected empty custom efforts validation error"
     );
 
-    // Saving non-empty custom range preserves `reasoning_efforts`:
+    // Saving non-empty custom range preserves display_name, aliases, max_context_tokens, and `reasoning_efforts`:
     shell.models_ui.route_editor.composer_reasoning_efforts =
         vec!["max".into(), "low".into(), "max".into()];
     let mut no_plugin_snap = snap.clone();
@@ -332,7 +417,171 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
     match rx.try_recv().expect("expected SaveRouterConfig command") {
         Command::SaveRouterConfig(cfg) => {
             assert_eq!(cfg.routes[0].name, "coding-new");
+            assert!(cfg.routes[0].enabled);
+            assert_eq!(cfg.routes[0].display_name.as_deref(), Some("新建编程路线"));
+            assert_eq!(cfg.routes[0].max_context_tokens, Some(512_000));
             assert_eq!(cfg.routes[0].reasoning_efforts, vec!["low", "max"]);
+            assert_eq!(
+                cfg.aliases.get("new-code").map(String::as_str),
+                Some("coding-new")
+            );
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    // 1. Direct models page exposes non-aggregated prefixed provider & remote-server models in tabs.
+    assert!(
+        snap.direct_models.iter().any(|d| d.id == "openai/gpt-5"
+            && d.source == super::route_catalog::DirectModelSource::Provider),
+        "provider direct model must carry provider prefix, got {:?}",
+        snap.direct_models
+    );
+    assert!(
+        snap.direct_models.iter().any(|d| d.id == "openai-cn/gpt-5"
+            && d.source == super::route_catalog::DirectModelSource::Provider),
+        "same bare model across regions/providers must NOT aggregate, got {:?}",
+        snap.direct_models
+    );
+    assert!(
+        snap.direct_models
+            .iter()
+            .any(|d| d.id == "cloud-hk/o3-remote"
+                && d.source == super::route_catalog::DirectModelSource::Server),
+        "remote server direct model must carry server id prefix, got {:?}",
+        snap.direct_models
+    );
+
+    shell.models_ui.route_editor.selected_item = Some("direct".into());
+    shell.models_ui.route_editor.selected_direct_model = None;
+    shell.models_ui.route_editor.direct_tab = super::route_direct::DirectModelTab::Providers;
+    let direct_provider_labels = collect_labels(&mut shell);
+    assert!(
+        direct_provider_labels.iter().any(|l| l == "直连模型"),
+        "expected 直连模型 rail & page title, got {direct_provider_labels:?}"
+    );
+    assert!(
+        !direct_provider_labels
+            .iter()
+            .any(|l| l.contains("自动同步模型")),
+        "legacy 自动同步模型 label must be removed, got {direct_provider_labels:?}"
+    );
+    assert!(
+        direct_provider_labels.iter().any(|l| l == "本地实例（2）"),
+        "expected 本地实例 tab count, got {direct_provider_labels:?}"
+    );
+    assert!(
+        direct_provider_labels.iter().any(|l| l == "远程实例（1）"),
+        "expected 远程实例 tab count, got {direct_provider_labels:?}"
+    );
+    assert!(
+        direct_provider_labels.iter().any(|l| l == "openai/gpt-5"),
+        "expected prefixed provider direct model on 本地实例 tab, got {direct_provider_labels:?}"
+    );
+    assert!(
+        direct_provider_labels
+            .iter()
+            .any(|l| l == "openai-cn/gpt-5"),
+        "expected second regional provider direct model on 本地实例 tab, got {direct_provider_labels:?}"
+    );
+    assert!(
+        !direct_provider_labels
+            .iter()
+            .any(|l| l == "复制为自定义线路"),
+        "direct model list rows must not show 复制为自定义线路 button, got {direct_provider_labels:?}"
+    );
+    assert!(
+        !direct_provider_labels
+            .iter()
+            .any(|l| l.contains("不进行同名聚合")),
+        "direct model subtitle must omit 不进行同名聚合, got {direct_provider_labels:?}"
+    );
+
+    // Switch to 服务器 tab -> shows prefixed remote server model/route.
+    shell.models_ui.route_editor.direct_tab = super::route_direct::DirectModelTab::Servers;
+    let direct_server_labels = collect_labels(&mut shell);
+    assert!(
+        direct_server_labels
+            .iter()
+            .any(|l| l == "cloud-hk/o3-remote"),
+        "expected prefixed server direct model on 服务器 tab, got {direct_server_labels:?}"
+    );
+
+    // 2. Read-only direct model detail aligns with custom route detail (same 5 property rows + 节点顺序).
+    shell.models_ui.route_editor.selected_direct_model = Some("openai/gpt-5".into());
+    let direct_detail_labels = collect_labels(&mut shell);
+    let direct_row_positions: Vec<usize> =
+        ["显示名称", "别名", "推理范围", "上下文长度", "路由策略"]
+            .iter()
+            .map(|lbl| {
+                direct_detail_labels
+            .iter()
+            .position(|l| l == lbl)
+            .unwrap_or_else(|| {
+                panic!("expected direct detail property row {lbl}, got {direct_detail_labels:?}")
+            })
+            })
+            .collect();
+    assert!(
+        direct_row_positions.windows(2).all(|w| w[0] < w[1]),
+        "direct model detail property rows must match custom route order, got {direct_row_positions:?}"
+    );
+    assert!(
+        direct_detail_labels.iter().any(|l| l == "节点顺序"),
+        "direct model detail must render unified read-only 节点顺序 container"
+    );
+    assert!(
+        direct_detail_labels.iter().any(|l| l == "← 返回"),
+        "direct model detail must render ← 返回 button, got {direct_detail_labels:?}"
+    );
+    assert!(
+        direct_detail_labels.iter().any(|l| l == "复制线路"),
+        "direct model detail must render 复制线路 button, got {direct_detail_labels:?}"
+    );
+    assert!(
+        !direct_detail_labels.iter().any(|l| l == "转为自定义线路"),
+        "legacy 转为自定义线路 button must be removed"
+    );
+    assert!(
+        !direct_detail_labels.iter().any(|l| l == "复制为自定义线路"),
+        "direct model detail must use concise 复制线路 label"
+    );
+    assert_eq!(
+        direct_detail_labels
+            .iter()
+            .filter(|l| l.as_str() == "直连模型")
+            .count(),
+        1,
+        "direct model detail header must not render a duplicate 直连模型 tag, got {direct_detail_labels:?}"
+    );
+
+    // 3. Copying a direct model to a custom route pre-fills composer with bare model id & candidate,
+    //    and respects the composer enable/disable switch on save.
+    let direct_entry = snap
+        .direct_models
+        .iter()
+        .find(|d| d.id == "openai/gpt-5")
+        .expect("openai/gpt-5 direct entry")
+        .clone();
+    shell
+        .models_ui
+        .route_editor
+        .open_composer_from_direct_model(&no_plugin_snap, &direct_entry);
+    assert_eq!(shell.models_ui.route_editor.composer_name_input, "gpt-5");
+    assert!(shell.models_ui.route_editor.composer_enabled);
+    assert_eq!(shell.models_ui.route_editor.composer_candidates.len(), 1);
+    assert_eq!(
+        shell.models_ui.route_editor.composer_candidates[0].model,
+        "gpt-5"
+    );
+    shell.models_ui.route_editor.composer_enabled = false;
+    shell
+        .models_ui
+        .route_editor
+        .save_composed_route(&tx, &no_plugin_snap);
+    match rx.try_recv().expect("expected copied SaveRouterConfig") {
+        Command::SaveRouterConfig(cfg) => {
+            assert_eq!(cfg.routes[0].name, "gpt-5");
+            assert!(!cfg.routes[0].enabled);
         }
         other => panic!("unexpected command: {other:?}"),
     }

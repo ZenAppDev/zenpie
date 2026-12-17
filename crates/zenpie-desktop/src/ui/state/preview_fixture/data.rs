@@ -270,33 +270,20 @@ pub(super) fn preview_router_and_protocol() -> (RouterConfigDto, ProtocolStatus,
         (s("fast"), s("mimo-v2-pro")),
     ]);
     let router_config = RouterConfigDto {
-        default_route: Some(s("claude-sonnet-4")),
+        default_route: Some(s("anthropic/claude-sonnet-4")),
         aliases,
-        routes: vec![
-            RouterRouteDto {
-                name: s("coding"),
-                strategy: s("failover"),
-                allow_protocol_translation: true,
-                auto_discovered: false,
-                candidates: vec![
-                    route_candidate("provider-anthropic", "anthropic", "claude-sonnet-4"),
-                    route_candidate("provider-openai", "openai", "gpt-5.3-codex"),
-                ],
-                ..RouterRouteDto::default()
-            },
-            RouterRouteDto {
-                name: s("claude-sonnet-4"),
-                strategy: s("failover"),
-                allow_protocol_translation: true,
-                auto_discovered: true,
-                candidates: vec![route_candidate(
-                    "provider-anthropic",
-                    "anthropic",
-                    "claude-sonnet-4",
-                )],
-                ..RouterRouteDto::default()
-            },
-        ],
+        routes: vec![RouterRouteDto {
+            name: s("coding"),
+            strategy: s("failover"),
+            allow_protocol_translation: true,
+            auto_discovered: false,
+            candidates: vec![
+                route_candidate("provider-anthropic", "anthropic", "claude-sonnet-4"),
+                route_candidate("provider-openai", "openai", "gpt-5.3-codex"),
+            ],
+            ..RouterRouteDto::default()
+        }],
+        disabled_direct_models: Default::default(),
     };
 
     let protos = sv(&["openai_chat", "openai_responses", "anthropic", "gemini"]);

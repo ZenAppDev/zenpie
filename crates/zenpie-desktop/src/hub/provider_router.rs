@@ -306,8 +306,9 @@ impl Default for RouterCandidateDraft {
 }
 
 /// Draft model for a single `router-core` model route.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RouterRouteDraft {
+    pub(crate) enabled: bool,
     pub(crate) name: String,
     pub(crate) display_name: Option<String>,
     pub(crate) max_context_tokens: Option<u64>,
@@ -316,6 +317,22 @@ pub(crate) struct RouterRouteDraft {
     pub(crate) decision: Option<Value>,
     pub(crate) reasoning_efforts: Vec<String>,
     pub(crate) candidates: Vec<RouterCandidateDraft>,
+}
+
+impl Default for RouterRouteDraft {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            name: String::new(),
+            display_name: None,
+            max_context_tokens: None,
+            strategy: String::new(),
+            auto_discovered: false,
+            decision: None,
+            reasoning_efforts: Vec::new(),
+            candidates: Vec::new(),
+        }
+    }
 }
 
 /// Parse model route drafts from `router-core` `default` settings.
@@ -330,6 +347,7 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                     if name.is_empty() {
                         return None;
                     }
+                    let enabled = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                     let display_name = r
                         .get("display_name")
                         .and_then(Value::as_str)
@@ -433,6 +451,7 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                         .collect();
                     let reasoning_efforts = zenpie_api::normalize_effort_list(&raw_efforts);
                     Some(RouterRouteDraft {
+                        enabled,
                         name,
                         display_name,
                         max_context_tokens,
@@ -518,6 +537,9 @@ pub(crate) fn apply_router_settings(
                 })
                 .collect();
             let mut obj = Map::new();
+            if !r.enabled {
+                obj.insert("enabled".into(), json!(false));
+            }
             obj.insert("name".into(), json!(r.name.trim()));
             if let Some(dn) = r
                 .display_name

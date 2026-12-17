@@ -251,10 +251,317 @@ fn render_inline_model_picker(
     picked
 }
 
+pub(super) struct CandidatePickerState<'a> {
+    pub(super) open_provider_picker: &'a mut Option<usize>,
+    pub(super) open_model_picker: &'a mut Option<usize>,
+    pub(super) model_filter: &'a mut String,
+}
+
+/// Render the unified rounded candidate list card with inline provider/model pickers,
+/// context window pills (`1M`, `200K`), compact reasoning pills, instant reorder/remove,
+/// and integrated `+ 添加候选节点` footer row.
+pub(super) fn render_unified_candidate_list_with_pickers(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    snap: &RouteEditorSnapshot,
+    strategy: &str,
+    candidates: &[RouterCandidateDto],
+    pickers: CandidatePickerState<'_>,
+    read_only: bool,
+) -> Option<Vec<RouterCandidateDto>> {
+    let CandidatePickerState {
+        open_provider_picker,
+        open_model_picker,
+        model_filter,
+    } = pickers;
+    let total = candidates.len();
+    let mut next_candidates: Option<Vec<RouterCandidateDto>> = None;
+    let mut swap_indices: Option<(usize, usize)> = None;
+    let mut remove_idx: Option<usize> = None;
+    let mut add_clicked = false;
+    let mut toggled_enabled: Option<(usize, bool)> = None;
+    let mut picked_provider: Option<(usize, RouterCandidateDto)> = None;
+    let mut picked_model: Option<(usize, String, Option<Vec<String>>)> = None;
+
+    ui.column().w_fill().pt(6.0).gap(8.0).children(|ui| {
+        // Section header
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .children(|ui| {
+                label(ui, type_scale::SUB, p.text_primary, "节点顺序").font_weight(weight(600));
+                label(
+                    ui,
+                    type_scale::CAPTION,
+                    p.text_tertiary,
+                    strategy_micro_hint(strategy),
+                );
+            });
+
+        // Unified rounded list container (`p(1.0)` keeps child fills strictly inside the 1px border)
+        ui.column()
+            .w_fill()
+            .p(1.0)
+            .rounded(size::CARD_RADIUS)
+            .bg(c(p.elevated))
+            .border(1.0, c(p.hairline))
+            .children(|ui| {
+                for (idx, cand) in candidates.iter().enumerate() {
+                    if idx > 0 {
+                        hairline_h(ui, p);
+                    }
+                    let is_peer = cand.target.as_deref() == Some("peer")
+                        || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+                    let provider_title = candidate_provider_title(snap, cand);
+                    let provider_models = candidate_provider_models(snap, cand, is_peer);
+                    let ctx_window = snap.catalog.candidate_context_window(cand);
+                    let cand_efforts = snap.catalog.candidate_reasoning_efforts(cand);
+                    let prov_open = !read_only && *open_provider_picker == Some(idx);
+                    let model_open = !read_only && *open_model_picker == Some(idx);
+
+                    ui.key(idx, |ui| {
+                        ui.column()
+                            .w_fill()
+                            .px(12.0)
+                            .py(9.0)
+                            .gap(8.0)
+                            .children(|ui| {
+                                // Main single-line candidate row
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(8.0)
+                                    .children(|ui| {
+                                        // Left: enable/disable switch + rank + provider selector + model selector
+                                        ui.row()
+                                            .min_w(0.0)
+                                            .items_center()
+                                            .flex_wrap()
+                                            .gap(8.0)
+                                            .children(|ui| {
+                                                if !read_only {
+                                                    let mut is_enabled = cand.enabled;
+                                                    if ui.switch(&mut is_enabled, "").changed() {
+                                                        toggled_enabled = Some((idx, is_enabled));
+                                                    }
+                                                }
+                                                if idx == 0 && cand.enabled {
+                                                    info_pill(ui, p, "#1");
+                                                } else {
+                                                    subtle_pill(ui, p, format!("#{}", idx + 1));
+                                                }
+
+                                                if read_only {
+                                                    label(
+                                                        ui,
+                                                        type_scale::BODY,
+                                                        p.text_primary,
+                                                        &provider_title,
+                                                    )
+                                                    .font_weight(weight(600));
+                                                    mono_chip(ui, p, &cand.model);
+                                                } else {
+                                                    if ui
+                                                        .button(format!("{provider_title} ▾"))
+                                                        .outline()
+                                                        .clicked()
+                                                    {
+                                                        if *open_provider_picker == Some(idx) {
+                                                            *open_provider_picker = None;
+                                                        } else {
+                                                            *open_provider_picker = Some(idx);
+                                                            *open_model_picker = None;
+                                                        }
+                                                    }
+
+                                                    let model_btn_label =
+                                                        if cand.model.trim().is_empty() {
+                                                            "选择模型 ▾".to_string()
+                                                        } else {
+                                                            format!("{} ▾", cand.model)
+                                                        };
+                                                    if ui
+                                                        .button(&model_btn_label)
+                                                        .outline()
+                                                        .clicked()
+                                                    {
+                                                        if *open_model_picker == Some(idx) {
+                                                            *open_model_picker = None;
+                                                        } else {
+                                                            *open_model_picker = Some(idx);
+                                                            *open_provider_picker = None;
+                                                            model_filter.clear();
+                                                        }
+                                                    }
+                                                }
+                                            });
+
+                                        // Right: context window + reasoning range + reorder/delete
+                                        ui.row().items_center().flex_wrap().gap(6.0).children(
+                                            |ui| {
+                                                if let Some(ctx) = ctx_window {
+                                                    subtle_pill(
+                                                        ui,
+                                                        p,
+                                                        format_context_tokens(ctx),
+                                                    );
+                                                }
+                                                if !cand_efforts.is_empty() {
+                                                    subtle_pill(
+                                                        ui,
+                                                        p,
+                                                        format_efforts_compact(&cand_efforts),
+                                                    );
+                                                }
+                                                if !read_only {
+                                                    ui.row().items_center().gap(2.0).children(
+                                                        |ui| {
+                                                            if ui
+                                                                .button("↑")
+                                                                .ghost()
+                                                                .disabled(idx == 0)
+                                                                .clicked()
+                                                            {
+                                                                swap_indices =
+                                                                    Some((idx - 1, idx));
+                                                            }
+                                                            if ui
+                                                                .button("↓")
+                                                                .ghost()
+                                                                .disabled(idx + 1 >= total)
+                                                                .clicked()
+                                                            {
+                                                                swap_indices =
+                                                                    Some((idx, idx + 1));
+                                                            }
+                                                            if ui
+                                                                .button("移除节点")
+                                                                .icon(IconName::Close)
+                                                                .icon_only()
+                                                                .tooltip("移除此候选节点")
+                                                                .danger()
+                                                                .ghost()
+                                                                .disabled(total <= 1)
+                                                                .clicked()
+                                                            {
+                                                                remove_idx = Some(idx);
+                                                            }
+                                                        },
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    });
+
+                                if prov_open
+                                    && let Some(next_c) =
+                                        render_inline_provider_picker(ui, p, snap, cand)
+                                {
+                                    picked_provider = Some((idx, next_c));
+                                    *open_provider_picker = None;
+                                }
+
+                                if model_open
+                                    && let Some((model_id, protos_opt)) =
+                                        render_inline_model_picker(
+                                            ui,
+                                            p,
+                                            model_filter,
+                                            provider_models,
+                                        )
+                                {
+                                    picked_model = Some((idx, model_id, protos_opt));
+                                    *open_model_picker = None;
+                                    model_filter.clear();
+                                }
+                            });
+                    });
+                }
+
+                // Integrated footer row inside the same unified container
+                if !read_only {
+                    hairline_h(ui, p);
+                    ui.row()
+                        .w_fill()
+                        .px(10.0)
+                        .py(6.0)
+                        .rounded(size::CARD_RADIUS - 2.0)
+                        .bg(c(p.surface_container_low))
+                        .items_center()
+                        .children(|ui| {
+                            if ui.button("+ 添加候选节点").ghost().clicked() {
+                                add_clicked = true;
+                            }
+                        });
+                }
+            });
+    });
+
+    if !read_only {
+        if let Some((idx, enabled)) = toggled_enabled
+            && idx < candidates.len()
+        {
+            let mut updated = candidates.to_vec();
+            updated[idx].enabled = enabled;
+            next_candidates = Some(updated);
+        } else if let Some((a, b)) = swap_indices
+            && b < candidates.len()
+        {
+            let mut updated = candidates.to_vec();
+            updated.swap(a, b);
+            *open_provider_picker = None;
+            *open_model_picker = None;
+            next_candidates = Some(updated);
+        } else if let Some(idx) = remove_idx
+            && candidates.len() > 1
+            && idx < candidates.len()
+        {
+            let mut updated = candidates.to_vec();
+            updated.remove(idx);
+            *open_provider_picker = None;
+            *open_model_picker = None;
+            next_candidates = Some(updated);
+        } else if let Some((idx, new_cand)) = picked_provider
+            && idx < candidates.len()
+        {
+            let mut updated = candidates.to_vec();
+            updated[idx] = new_cand;
+            next_candidates = Some(updated);
+        } else if let Some((idx, model_id, protos_opt)) = picked_model
+            && idx < candidates.len()
+        {
+            let mut updated = candidates.to_vec();
+            let cand = &mut updated[idx];
+            cand.model = model_id;
+            let is_peer = cand.target.as_deref() == Some("peer")
+                || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+            if is_peer {
+                cand.protocol = None;
+                cand.protocols.clear();
+            } else if let Some(protos) = protos_opt {
+                cand.protocol = (protos.len() == 1).then(|| protos[0].clone());
+                cand.protocols = if protos.len() > 1 { protos } else { Vec::new() };
+            }
+            next_candidates = Some(updated);
+        } else if add_clicked {
+            let mut updated = candidates.to_vec();
+            let new_idx = updated.len();
+            updated.push(snap.catalog.default_candidate_dto());
+            *open_provider_picker = Some(new_idx);
+            *open_model_picker = None;
+            next_candidates = Some(updated);
+        }
+    }
+
+    next_candidates
+}
+
 impl RouteEditorState {
-    /// Render the unified rounded candidate list card with inline provider/model pickers,
-    /// context window pills (`1M`, `200K`), compact reasoning pills, instant reorder/remove,
-    /// and integrated `+ 添加候选节点` footer row.
+    /// Render the unified rounded candidate list card for an existing route detail view.
     pub(super) fn render_unified_candidate_list(
         &mut self,
         ui: &mut Ui<'_>,
@@ -263,303 +570,21 @@ impl RouteEditorState {
         route: &RouterRouteDto,
         read_only: bool,
     ) -> Option<RouterRouteDto> {
-        let total = route.candidates.len();
-        let mut next_route: Option<RouterRouteDto> = None;
-        let mut swap_indices: Option<(usize, usize)> = None;
-        let mut remove_idx: Option<usize> = None;
-        let mut add_clicked = false;
-        let mut toggled_enabled: Option<(usize, bool)> = None;
-        let mut picked_provider: Option<(usize, RouterCandidateDto)> = None;
-        let mut picked_model: Option<(usize, String, Option<Vec<String>>)> = None;
-
-        ui.column().w_fill().pt(6.0).gap(8.0).children(|ui| {
-            // Section header
-            ui.row()
-                .w_fill()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "节点顺序").font_weight(weight(600));
-                    label(
-                        ui,
-                        type_scale::CAPTION,
-                        p.text_tertiary,
-                        strategy_micro_hint(&route.strategy),
-                    );
-                });
-
-            // Unified rounded list container (`p(1.0)` keeps child fills strictly inside the 1px border)
-            ui.column()
-                .w_fill()
-                .p(1.0)
-                .rounded(size::CARD_RADIUS)
-                .bg(c(p.elevated))
-                .border(1.0, c(p.hairline))
-                .children(|ui| {
-                    for (idx, cand) in route.candidates.iter().enumerate() {
-                        if idx > 0 {
-                            hairline_h(ui, p);
-                        }
-                        let is_peer = cand.target.as_deref() == Some("peer")
-                            || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
-                        let provider_title = candidate_provider_title(snap, cand);
-                        let provider_models = candidate_provider_models(snap, cand, is_peer);
-                        let ctx_window = snap.catalog.candidate_context_window(cand);
-                        let cand_efforts = snap.catalog.candidate_reasoning_efforts(cand);
-                        let prov_open = !read_only && self.detail_open_provider_picker == Some(idx);
-                        let model_open = !read_only && self.detail_open_model_picker == Some(idx);
-
-                        ui.key(idx, |ui| {
-                            ui.column()
-                                .w_fill()
-                                .px(12.0)
-                                .py(9.0)
-                                .gap(8.0)
-                                .children(|ui| {
-                                    // Main single-line candidate row
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .flex_wrap()
-                                        .gap(8.0)
-                                        .children(|ui| {
-                                            // Left: enable/disable switch + rank + provider selector + model selector
-                                            ui.row()
-                                                .min_w(0.0)
-                                                .items_center()
-                                                .flex_wrap()
-                                                .gap(8.0)
-                                                .children(|ui| {
-                                                    if !read_only {
-                                                        let mut is_enabled = cand.enabled;
-                                                        if ui.switch(&mut is_enabled, "").changed()
-                                                        {
-                                                            toggled_enabled =
-                                                                Some((idx, is_enabled));
-                                                        }
-                                                    }
-                                                    if idx == 0 && cand.enabled {
-                                                        info_pill(ui, p, "#1");
-                                                    } else {
-                                                        subtle_pill(ui, p, format!("#{}", idx + 1));
-                                                    }
-
-                                                    if read_only {
-                                                        label(
-                                                            ui,
-                                                            type_scale::BODY,
-                                                            p.text_primary,
-                                                            &provider_title,
-                                                        )
-                                                        .font_weight(weight(600));
-                                                        mono_chip(ui, p, &cand.model);
-                                                    } else {
-                                                        if ui
-                                                            .button(format!("{provider_title} ▾"))
-                                                            .outline()
-                                                            .clicked()
-                                                        {
-                                                            if self.detail_open_provider_picker
-                                                                == Some(idx)
-                                                            {
-                                                                self.detail_open_provider_picker =
-                                                                    None;
-                                                            } else {
-                                                                self.detail_open_provider_picker =
-                                                                    Some(idx);
-                                                                self.detail_open_model_picker =
-                                                                    None;
-                                                            }
-                                                        }
-
-                                                        let model_btn_label =
-                                                            if cand.model.trim().is_empty() {
-                                                                "选择模型 ▾".to_string()
-                                                            } else {
-                                                                format!("{} ▾", cand.model)
-                                                            };
-                                                        if ui
-                                                            .button(&model_btn_label)
-                                                            .outline()
-                                                            .clicked()
-                                                        {
-                                                            if self.detail_open_model_picker
-                                                                == Some(idx)
-                                                            {
-                                                                self.detail_open_model_picker =
-                                                                    None;
-                                                            } else {
-                                                                self.detail_open_model_picker =
-                                                                    Some(idx);
-                                                                self.detail_open_provider_picker =
-                                                                    None;
-                                                                self.detail_model_filter.clear();
-                                                            }
-                                                        }
-                                                    }
-                                                });
-
-                                            // Right: context window + reasoning range + reorder/delete
-                                            ui.row().items_center().flex_wrap().gap(6.0).children(
-                                                |ui| {
-                                                    if let Some(ctx) = ctx_window {
-                                                        subtle_pill(
-                                                            ui,
-                                                            p,
-                                                            format_context_tokens(ctx),
-                                                        );
-                                                    }
-                                                    if !cand_efforts.is_empty() {
-                                                        subtle_pill(
-                                                            ui,
-                                                            p,
-                                                            format_efforts_compact(&cand_efforts),
-                                                        );
-                                                    }
-                                                    if !read_only {
-                                                        ui.row().items_center().gap(2.0).children(
-                                                            |ui| {
-                                                                if ui
-                                                                    .button("↑")
-                                                                    .ghost()
-                                                                    .disabled(idx == 0)
-                                                                    .clicked()
-                                                                {
-                                                                    swap_indices =
-                                                                        Some((idx - 1, idx));
-                                                                }
-                                                                if ui
-                                                                    .button("↓")
-                                                                    .ghost()
-                                                                    .disabled(idx + 1 >= total)
-                                                                    .clicked()
-                                                                {
-                                                                    swap_indices =
-                                                                        Some((idx, idx + 1));
-                                                                }
-                                                                if ui
-                                                                    .button("移除节点")
-                                                                    .icon(IconName::Close)
-                                                                    .icon_only()
-                                                                    .tooltip("移除此候选节点")
-                                                                    .danger()
-                                                                    .ghost()
-                                                                    .disabled(total <= 1)
-                                                                    .clicked()
-                                                                {
-                                                                    remove_idx = Some(idx);
-                                                                }
-                                                            },
-                                                        );
-                                                    }
-                                                },
-                                            );
-                                        });
-
-                                    if prov_open
-                                        && let Some(next_c) =
-                                            render_inline_provider_picker(ui, p, snap, cand)
-                                    {
-                                        picked_provider = Some((idx, next_c));
-                                        self.detail_open_provider_picker = None;
-                                    }
-
-                                    if model_open
-                                        && let Some((model_id, protos_opt)) =
-                                            render_inline_model_picker(
-                                                ui,
-                                                p,
-                                                &mut self.detail_model_filter,
-                                                provider_models,
-                                            )
-                                    {
-                                        picked_model = Some((idx, model_id, protos_opt));
-                                        self.detail_open_model_picker = None;
-                                        self.detail_model_filter.clear();
-                                    }
-                                });
-                        });
-                    }
-
-                    // Integrated footer row inside the same unified container
-                    if !read_only {
-                        hairline_h(ui, p);
-                        ui.row()
-                            .w_fill()
-                            .px(10.0)
-                            .py(6.0)
-                            .rounded(size::CARD_RADIUS - 2.0)
-                            .bg(c(p.surface_container_low))
-                            .items_center()
-                            .children(|ui| {
-                                if ui.button("+ 添加候选节点").ghost().clicked() {
-                                    add_clicked = true;
-                                }
-                            });
-                    }
-                });
-        });
-
-        if !read_only {
-            if let Some((idx, enabled)) = toggled_enabled
-                && idx < route.candidates.len()
-            {
-                let mut updated = route.clone();
-                updated.candidates[idx].enabled = enabled;
-                next_route = Some(updated);
-            } else if let Some((a, b)) = swap_indices
-                && b < route.candidates.len()
-            {
-                let mut updated = route.clone();
-                updated.candidates.swap(a, b);
-                self.detail_open_provider_picker = None;
-                self.detail_open_model_picker = None;
-                next_route = Some(updated);
-            } else if let Some(idx) = remove_idx
-                && route.candidates.len() > 1
-                && idx < route.candidates.len()
-            {
-                let mut updated = route.clone();
-                updated.candidates.remove(idx);
-                self.detail_open_provider_picker = None;
-                self.detail_open_model_picker = None;
-                next_route = Some(updated);
-            } else if let Some((idx, new_cand)) = picked_provider
-                && idx < route.candidates.len()
-            {
-                let mut updated = route.clone();
-                updated.candidates[idx] = new_cand;
-                next_route = Some(updated);
-            } else if let Some((idx, model_id, protos_opt)) = picked_model
-                && idx < route.candidates.len()
-            {
-                let mut updated = route.clone();
-                let cand = &mut updated.candidates[idx];
-                cand.model = model_id;
-                let is_peer = cand.target.as_deref() == Some("peer")
-                    || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
-                if is_peer {
-                    cand.protocol = None;
-                    cand.protocols.clear();
-                } else if let Some(protos) = protos_opt {
-                    cand.protocol = (protos.len() == 1).then(|| protos[0].clone());
-                    cand.protocols = if protos.len() > 1 { protos } else { Vec::new() };
-                }
-                next_route = Some(updated);
-            } else if add_clicked {
-                let mut updated = route.clone();
-                let new_idx = updated.candidates.len();
-                updated
-                    .candidates
-                    .push(snap.catalog.default_candidate_dto());
-                self.detail_open_provider_picker = Some(new_idx);
-                self.detail_open_model_picker = None;
-                next_route = Some(updated);
-            }
-        }
-
-        next_route
+        let next_cands = render_unified_candidate_list_with_pickers(
+            ui,
+            p,
+            snap,
+            &route.strategy,
+            &route.candidates,
+            CandidatePickerState {
+                open_provider_picker: &mut self.detail_open_provider_picker,
+                open_model_picker: &mut self.detail_open_model_picker,
+                model_filter: &mut self.detail_model_filter,
+            },
+            read_only,
+        )?;
+        let mut updated = route.clone();
+        updated.candidates = next_cands;
+        Some(updated)
     }
 }

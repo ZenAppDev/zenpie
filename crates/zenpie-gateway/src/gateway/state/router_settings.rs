@@ -77,6 +77,7 @@ fn synthesize_router_settings_inner(
             .router
             .routes
             .iter()
+            .filter(|r| r.enabled)
             .cloned()
             .map(|mut r| {
                 r.candidates.retain(|c| c.enabled);
@@ -92,13 +93,33 @@ fn synthesize_router_settings_inner(
         "aliases".into(),
         serde_json::to_value(&cfg.router.aliases).unwrap_or_else(|_| json!({})),
     );
-    match &cfg.router.default_route {
+    let effective_default = cfg.router.default_route.as_deref().filter(|def| {
+        if !filter_disabled_candidates {
+            return true;
+        }
+        if cfg.router.is_direct_model_disabled(def) {
+            return false;
+        }
+        !cfg.router
+            .routes
+            .iter()
+            .any(|r| r.name == *def && !r.enabled)
+    });
+    match effective_default {
         Some(def) => {
             out.insert("default_route".into(), json!(def));
         }
         None => {
             out.remove("default_route");
         }
+    }
+    if !cfg.router.disabled_direct_models.is_empty() {
+        out.insert(
+            "disabled_direct_models".into(),
+            serde_json::to_value(&cfg.router.disabled_direct_models).unwrap_or_else(|_| json!([])),
+        );
+    } else {
+        out.remove("disabled_direct_models");
     }
     Value::Object(out)
 }

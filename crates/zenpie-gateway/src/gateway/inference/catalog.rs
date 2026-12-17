@@ -169,7 +169,6 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
 
     let mut out: Vec<LocalModelEntry> = Vec::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
-    let mut bare_providers: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
 
     if let Ok(Value::Array(items)) =
         ask_router(s, json!({"op": "list-models", "agent": agent})).await
@@ -178,6 +177,9 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let Some(id) = m.get("id").and_then(Value::as_str).or_else(|| m.as_str()) else {
                 continue;
             };
+            if router_cfg.routes.iter().any(|r| r.name == id && !r.enabled) {
+                continue;
+            }
             if !caller.models.is_empty() && !caller.models.iter().any(|allowed| allowed == id) {
                 continue;
             }
@@ -350,10 +352,6 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     if !enabled_providers.contains(&origin) {
                         enabled_providers.push(origin);
                     }
-                    bare_providers
-                        .entry(up_model.clone())
-                        .or_default()
-                        .insert((eff_plugin.to_string(), provider.clone()));
                 }
                 if enabled_providers.is_empty() && !has_peer_candidates {
                     continue;
@@ -377,10 +375,6 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     if !enabled_providers.contains(&origin) {
                         enabled_providers.push(origin);
                     }
-                    bare_providers
-                        .entry(id.to_string())
-                        .or_default()
-                        .insert((plugin.to_string(), provider.to_string()));
                     if merged_limit.is_none() && item.limit.is_some() {
                         merged_limit = item.limit.clone();
                     }
@@ -471,20 +465,8 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         }
     }
 
-    // Disambiguate colliding enabled models via `{provider_id}/{model_id}` whenever
-    // 2+ configured enabled providers expose the same bare model ID, or when an enabled configured
-    // provider is not yet covered by a bare route candidate.
-    let mut enabled_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
-    for entry in &pm_snap.providers {
-        if entry.status != ProviderModelFetchStatus::Ok {
-            continue;
-        }
-        for item in &entry.models {
-            if item.enabled && !item.id.trim().is_empty() && !item.is_media_only_model() {
-                *enabled_provider_count.entry(item.id.as_str()).or_insert(0) += 1;
-            }
-        }
-    }
+    // Expose every enabled provider model directly with `{provider_id}/{model_id}` prefix
+    // (no cross-provider bare-name aggregation) unless explicitly disabled in `disabled_direct_models`.
     for entry in &pm_snap.providers {
         if entry.status != ProviderModelFetchStatus::Ok {
             continue;
@@ -498,19 +480,10 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             if !item.enabled || item.id.trim().is_empty() || item.is_media_only_model() {
                 continue;
             }
-            let collides = enabled_provider_count
-                .get(item.id.as_str())
-                .copied()
-                .unwrap_or(0)
-                >= 2;
-            let already_on_bare = bare_providers.get(&item.id).is_some_and(|set| {
-                set.iter()
-                    .any(|(pl, pr)| pl == &entry.plugin_id && pr == &entry.provider_id)
-            });
-            if already_on_bare && !collides {
+            let qualified = format!("{}/{}", entry.provider_id, item.id);
+            if router_cfg.is_direct_model_disabled(&qualified) {
                 continue;
             }
-            let qualified = format!("{}/{}", entry.provider_id, item.id);
             if !caller.models.is_empty()
                 && !caller
                     .models
@@ -877,7 +850,14 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
                     || supports_any(&norm_protos, &["openai_chat", "openai_responses"]);
                 let translated =
                     !native && reachable_via_translation(&norm_protos, true, &openai_targets);
-                let qualified = format!("{}/{}", peer.id, m.id);
+                let qualified = if m.id.starts_with(&format!("{}/", peer.id)) {
+                    m.id.clone()
+                } else {
+                    format!("{}/{}", peer.id, m.id)
+                };
+                if cfg.router.is_direct_model_disabled(&qualified) {
+                    continue;
+                }
                 if !caller.models.is_empty()
                     && !caller
                         .models
@@ -1019,7 +999,14 @@ pub(super) async fn gemini_models(
                 if !native && !translated {
                     continue;
                 }
-                let qualified = format!("{}/{}", peer.id, m.id);
+                let qualified = if m.id.starts_with(&format!("{}/", peer.id)) {
+                    m.id.clone()
+                } else {
+                    format!("{}/{}", peer.id, m.id)
+                };
+                if cfg.router.is_direct_model_disabled(&qualified) {
+                    continue;
+                }
                 if !caller.models.is_empty()
                     && !caller
                         .models

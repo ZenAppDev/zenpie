@@ -212,6 +212,7 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
             }],
             aliases: BTreeMap::from([("fast".into(), "smart".into())]),
             default_route: Some("smart".into()),
+            ..RouterConfigDto::default()
         })
         .await
         .expect("put router a");
@@ -420,6 +421,7 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
             routes: vec![],
             aliases: BTreeMap::new(),
             default_route: Some("route-from-a".into()),
+            ..RouterConfigDto::default()
         })
         .await
         .expect("a edit router");
@@ -450,6 +452,7 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
             routes: vec![],
             aliases: BTreeMap::new(),
             default_route: Some("route-from-b-newer".into()),
+            ..RouterConfigDto::default()
         })
         .await
         .expect("b edit router");

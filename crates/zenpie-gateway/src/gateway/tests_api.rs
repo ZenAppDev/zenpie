@@ -142,6 +142,7 @@ async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
         }],
         aliases: Default::default(),
         default_route: Some("claude-sonnet".into()),
+        disabled_direct_models: Default::default(),
     };
     let put_r = with_json(
         client
@@ -504,8 +505,8 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     let data = global_models["data"].as_array().expect("data array");
     let sonnet = data
         .iter()
-        .find(|m| m["id"] == "claude-sonnet-4")
-        .expect("claude-sonnet-4");
+        .find(|m| m["id"] == "anthropic/claude-sonnet-4")
+        .expect("anthropic/claude-sonnet-4");
     assert_eq!(sonnet["owned_by"], "Anthropic");
     assert_eq!(sonnet["providers"][0]["provider"], "anthropic");
     assert_eq!(sonnet["providers"][0]["label"], "Anthropic");
@@ -515,17 +516,15 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         sonnet["reasoning_efforts"],
         json!(["low", "medium", "high", "max"])
     );
-    // Smaller model MUST NOT be inflated and has no redundant qualified ID (no collision).
+    // Smaller model MUST NOT be inflated and is exposed directly with `{provider_id}/{model_id}` prefix.
     let haiku = data
         .iter()
-        .find(|m| m["id"] == "claude-haiku-small")
-        .expect("haiku");
+        .find(|m| m["id"] == "anthropic/claude-haiku-small")
+        .expect("anthropic/claude-haiku-small");
     assert_eq!(haiku["limit"]["context"], 128_000);
     assert!(
-        !data
-            .iter()
-            .any(|m| m["id"] == "anthropic/claude-haiku-small"),
-        "non-colliding model should not duplicate as provider-qualified"
+        !data.iter().any(|m| m["id"] == "claude-haiku-small"),
+        "direct provider models are exposed with provider prefix instead of bare aggregated names"
     );
     // Both colliding providers are exposed unambiguously as `{provider_id}/{model_id}`!
     let anthropic_sonnet = data
@@ -557,8 +556,8 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
         .as_array()
         .expect("data")
         .iter()
-        .find(|m| m["id"] == "claude-sonnet-4")
-        .expect("sonnet");
+        .find(|m| m["id"] == "anthropic/claude-sonnet-4")
+        .expect("anthropic/claude-sonnet-4");
     assert_eq!(claude_sonnet["limit"]["context"], 200_000);
 
     // 4. Switch anthropic to Allowlist keeping ONLY claude-sonnet-4 -> claude-haiku-small disappears

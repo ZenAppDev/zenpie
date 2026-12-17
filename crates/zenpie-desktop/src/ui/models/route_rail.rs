@@ -1,8 +1,8 @@
 //! `260px` Left Master Rail for Tab 1 (`路由线路`) inside `PageId::Routing` (`路由与转发`):
 //! - Live search input (`搜索线路或模型…`) + primary `+ 新建` button
-//! - Custom backup routes with default badge, node count, strategy label, and alias count
+//! - Custom backup routes with default badge, disabled badge, node count, strategy label, and alias count
 //! - Optional standalone alias table entry (when unassociated aliases exist)
-//! - Folded auto-synced provider models (auto-expanded when searching)
+//! - Dedicated `直连模型` page entry showing total exposed direct model count
 //! - Footer showing the active default fallback route with quick clear button.
 
 use std::time::{Duration, Instant};
@@ -21,7 +21,6 @@ use crate::ui::components::{
     state_layer_hover, subtle_pill, weight,
 };
 
-const AUTO_ROUTE_LIMIT: usize = 24;
 const COPIED_BADGE_DURATION: Duration = Duration::from_millis(1500);
 
 #[cfg(test)]
@@ -84,7 +83,7 @@ pub(super) struct RouteRailOutcome {
 pub(super) struct RouteRailParams<'a> {
     pub(super) snap: &'a RouteEditorSnapshot,
     pub(super) custom_routes: &'a [&'a RouterRouteDto],
-    pub(super) auto_routes: &'a [&'a RouterRouteDto],
+    pub(super) direct_model_count: usize,
     pub(super) standalone_alias_count: usize,
     pub(super) resolved: &'a ResolvedRouteSelection,
     pub(super) read_only: bool,
@@ -100,7 +99,7 @@ impl RouteEditorState {
         let RouteRailParams {
             snap,
             custom_routes,
-            auto_routes,
+            direct_model_count,
             standalone_alias_count,
             resolved,
             read_only,
@@ -145,18 +144,6 @@ impl RouteEditorState {
                     .iter()
                     .any(|(k, v)| v == &r.name && k.to_ascii_lowercase().contains(&q));
                 name_hit || model_hit || alias_hit
-            })
-            .collect();
-
-        let filtered_auto: Vec<&RouterRouteDto> = auto_routes
-            .iter()
-            .copied()
-            .filter(|r| {
-                q.is_empty()
-                    || r.name.to_ascii_lowercase().contains(&q)
-                    || r.candidates
-                        .iter()
-                        .any(|cand| cand.model.to_ascii_lowercase().contains(&q))
             })
             .collect();
 
@@ -236,11 +223,15 @@ impl RouteEditorState {
                             };
                             let title_fg = if is_sel {
                                 p.on_primary_container
+                            } else if !route.enabled {
+                                p.text_tertiary
                             } else {
                                 p.text_primary
                             };
                             let sub_fg = if is_sel {
                                 p.on_primary_container
+                            } else if !route.enabled {
+                                p.text_tertiary
                             } else {
                                 p.text_secondary
                             };
@@ -295,6 +286,9 @@ impl RouteEditorState {
                                                             });
                                                         if is_def {
                                                             info_pill(ui, p, "默认");
+                                                        }
+                                                        if !route.enabled {
+                                                            subtle_pill(ui, p, "已停用");
                                                         }
                                                     });
                                                 ui.row()
@@ -372,124 +366,40 @@ impl RouteEditorState {
                             }
                         }
 
-                        if !auto_routes.is_empty() {
-                            ui.column()
-                                .w_fill()
-                                .py(4.0)
-                                .children(|ui| hairline_h(ui, p));
-                            let expanded = self.show_auto_routes || searching;
-                            let (_, hdr_resp) = ui
-                                .row()
-                                .w_fill()
-                                .px(8.0)
-                                .py(6.0)
-                                .gap(6.0)
-                                .items_center()
-                                .justify_between()
-                                .rounded(size::COMPACT_CONTROL_RADIUS)
-                                .hover(|h| h.bg(hover_bg))
-                                .children_with_response(|ui| {
-                                    ui.row().items_center().gap(6.0).children(|ui| {
-                                        ui.icon(if expanded {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        })
-                                        .size(12.0)
-                                        .text_color(c(p.text_tertiary));
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            p.text_tertiary,
-                                            format!("自动同步模型（{}）", filtered_auto.len()),
-                                        )
-                                        .font_weight(weight(600));
-                                    });
-                                });
-                            pointer_on_hover(ui, &hdr_resp);
-                            if hdr_resp.clicked() {
-                                self.show_auto_routes = !self.show_auto_routes;
-                            }
-
-                            if expanded {
-                                for route in filtered_auto.iter().take(AUTO_ROUTE_LIMIT) {
-                                    let is_sel = !self.composer_open
-                                        && matches!(resolved, ResolvedRouteSelection::AutoRoute(n) if n == &route.name);
-                                    let is_def = snap.router_cfg.default_route.as_deref()
-                                        == Some(route.name.as_str());
-                                    let fg = if is_sel {
+                        ui.column()
+                            .w_fill()
+                            .py(4.0)
+                            .children(|ui| hairline_h(ui, p));
+                        let is_direct_sel = !self.composer_open
+                            && matches!(resolved, ResolvedRouteSelection::DirectModels);
+                        let (_, direct_resp) = ui
+                            .row()
+                            .w_fill()
+                            .px(10.0)
+                            .py(8.0)
+                            .gap(8.0)
+                            .items_center()
+                            .justify_between()
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .when(is_direct_sel, |d| d.bg(c(p.primary_container)))
+                            .when(!is_direct_sel, |d| d.hover(|h| h.bg(hover_bg)))
+                            .children_with_response(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    if is_direct_sel {
                                         p.on_primary_container
                                     } else {
                                         p.text_primary
-                                    };
-                                    ui.key(&route.name, |ui| {
-                                        let mut copy_clicked = false;
-                                        let is_copied = self
-                                            .copied_route
-                                            .as_ref()
-                                            .is_some_and(|(n, _)| n == &route.name);
-                                        let (_, resp) = ui
-                                            .row()
-                                            .w_fill()
-                                            .px(10.0)
-                                            .py(6.0)
-                                            .gap(6.0)
-                                            .items_center()
-                                            .justify_between()
-                                            .rounded(size::COMPACT_CONTROL_RADIUS)
-                                            .when(is_sel, |d| d.bg(c(p.primary_container)))
-                                            .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                                            .children_with_response(|ui| {
-                                                ui.row()
-                                                    .w_fill()
-                                                    .min_w(0.0)
-                                                    .items_center()
-                                                    .gap(6.0)
-                                                    .children(|ui| {
-                                                        ui.row()
-                                                            .w_fill()
-                                                            .min_w(0.0)
-                                                            .overflow_hidden()
-                                                            .children(|ui| {
-                                                                mono_text(ui, fg, &route.name)
-                                                                    .truncate();
-                                                            });
-                                                        if is_def {
-                                                            info_pill(ui, p, "默认");
-                                                        }
-                                                    });
-                                                if route_copy_icon_button(
-                                                    ui,
-                                                    p,
-                                                    &route.name,
-                                                    is_sel,
-                                                    is_copied,
-                                                ) {
-                                                    copy_clicked = true;
-                                                }
-                                            });
-                                        pointer_on_hover(ui, &resp);
-                                        if copy_clicked {
-                                            copied_route = Some(route.name.clone());
-                                        } else if resp.clicked() {
-                                            clicked_selection =
-                                                Some(format!("auto::{}", route.name));
-                                        }
-                                    });
-                                }
-                                if filtered_auto.len() > AUTO_ROUTE_LIMIT {
-                                    ui.row().w_fill().px(10.0).py(4.0).children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            p.text_tertiary,
-                                            format!(
-                                                "仅展示前 {AUTO_ROUTE_LIMIT} 项，请使用顶部搜索定位更多模型"
-                                            ),
-                                        );
-                                    });
-                                }
-                            }
+                                    },
+                                    "直连模型",
+                                )
+                                .font_weight(weight(500));
+                                subtle_pill(ui, p, direct_model_count);
+                            });
+                        pointer_on_hover(ui, &direct_resp);
+                        if direct_resp.clicked() {
+                            clicked_selection = Some("direct".to_string());
                         }
                     });
 

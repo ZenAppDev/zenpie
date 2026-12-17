@@ -378,7 +378,7 @@ fn synthesize_detailed_models_clamps_output_to_effective_context_and_keeps_real_
     let out = synthesize_detailed_models(&pm, &json!({}), &policy);
     let muse = out
         .iter()
-        .find(|m| m.id == "meta/muse-ember-1.1")
+        .find(|m| m.id == "zenmux-builder/meta/muse-ember-1.1")
         .expect("muse model");
     assert_eq!(
         muse.limit,
@@ -393,7 +393,7 @@ fn synthesize_detailed_models_clamps_output_to_effective_context_and_keeps_real_
     );
     let small = out
         .iter()
-        .find(|m| m.id == "small-model")
+        .find(|m| m.id == "zenmux-builder/small-model")
         .expect("small model");
     assert_eq!(
         small.limit,

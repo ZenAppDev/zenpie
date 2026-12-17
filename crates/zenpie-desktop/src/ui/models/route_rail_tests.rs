@@ -39,23 +39,13 @@ fn route_rail_copy_icons_copy_custom_and_auto_names_without_changing_selection()
                 }],
                 ..RouterRouteDto::default()
             },
-            RouterRouteDto {
-                name: "openai/gpt-5.4".into(),
-                strategy: "failover".into(),
-                auto_discovered: true,
-                candidates: vec![RouterCandidateDto {
-                    model: "gpt-5.4".into(),
-                    ..RouterCandidateDto::default()
-                }],
-                ..RouterRouteDto::default()
-            },
         ],
+        disabled_direct_models: Default::default(),
     };
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
     shell.live = Some(live);
     shell.models_ui.route_editor.selected_item = Some("route::coding-main".into());
-    shell.models_ui.route_editor.show_auto_routes = true;
 
     let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
@@ -105,26 +95,6 @@ fn route_rail_copy_icons_copy_custom_and_auto_names_without_changing_selection()
         shell.toast_last_text.as_deref(),
         Some("已复制「fast-backup」")
     );
-
-    // Clicking copy on an auto-synced model copies it without switching selection.
-    click_copy(&mut ctx, &mut off, &mut shell, "openai/gpt-5.4");
-    assert_eq!(
-        shell.models_ui.route_editor.selected_item.as_deref(),
-        Some("route::coding-main")
-    );
-    assert_eq!(
-        shell
-            .models_ui
-            .route_editor
-            .copied_route
-            .as_ref()
-            .map(|(n, _)| n.as_str()),
-        Some("openai/gpt-5.4")
-    );
-    assert_eq!(
-        shell.toast_last_text.as_deref(),
-        Some("已复制「openai/gpt-5.4」")
-    );
 }
 
 #[core::prelude::v1::test]
@@ -158,6 +128,7 @@ fn custom_route_rail_items_render_visible_name_and_select_on_click() {
                 ..RouterRouteDto::default()
             },
         ],
+        disabled_direct_models: Default::default(),
     };
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
@@ -378,6 +349,7 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
             ..RouterRouteDto::default()
         }],
         aliases: BTreeMap::new(),
+        disabled_direct_models: Default::default(),
     };
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, false);

@@ -252,87 +252,6 @@ pub(super) fn classify_models_error(code: Option<&str>) -> ProviderModelFetchSta
     }
 }
 
-/// Option A 仅增量路由同步（纯函数）：
-/// 仅把尚未存在于 `routes[].name` 且未与 `aliases` 冲突的新模型追加到 `Slot::Router` 插件的 `routes` 数组，
-/// 绝不修改或删除任何既有路由与用户自定义别名。返回本次新增的路由 ID 列表。
-pub(crate) fn merge_discovered_models_into_router_settings(
-    router_settings: &mut Value,
-    plugin_id: &str,
-    provider_id: &str,
-    pool: &str,
-    default_protocols: &[String],
-    models: &[ProviderModelItem],
-) -> Vec<String> {
-    if models.is_empty() {
-        return Vec::new();
-    }
-    if !router_settings.is_object() {
-        *router_settings = Value::Object(Map::new());
-    }
-    let Some(obj) = router_settings.as_object_mut() else {
-        return Vec::new();
-    };
-    let mut existing: BTreeSet<String> = BTreeSet::new();
-    if let Some(routes) = obj.get("routes").and_then(Value::as_array) {
-        for r in routes {
-            if let Some(name) = r.get("name").and_then(Value::as_str) {
-                existing.insert(name.to_string());
-            }
-        }
-    }
-    if let Some(aliases) = obj.get("aliases").and_then(Value::as_object) {
-        for alias in aliases.keys() {
-            existing.insert(alias.clone());
-        }
-    }
-    let mut added = Vec::new();
-    let mut new_routes = Vec::new();
-    for m in models {
-        if !m.enabled
-            || m.id.trim().is_empty()
-            || m.is_media_only_model()
-            || !existing.insert(m.id.clone())
-        {
-            continue;
-        }
-        let mut protocols = if !m.protocols.is_empty() {
-            m.protocols.clone()
-        } else if !default_protocols.is_empty() {
-            default_protocols.to_vec()
-        } else {
-            vec!["openai".into()]
-        };
-        reconcile_model_protocols(&mut protocols, &m.supported_apis, default_protocols);
-        added.push(m.id.clone());
-        new_routes.push(json!({
-            "name": m.id,
-            "strategy": "failover",
-            "auto_discovered": true,
-            "candidates": [{
-                "target": "provider",
-                "plugin": plugin_id,
-                "provider": provider_id,
-                "pool": pool,
-                "model": m.id,
-                "protocols": protocols,
-            }],
-        }));
-    }
-    if new_routes.is_empty() {
-        return Vec::new();
-    }
-    let routes_entry = obj
-        .entry("routes".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if !routes_entry.is_array() {
-        *routes_entry = Value::Array(Vec::new());
-    }
-    if let Some(arr) = routes_entry.as_array_mut() {
-        arr.extend(new_routes);
-    }
-    added
-}
-
 fn router_settings_view(cfg: &GatewayConfig, router_plugin_id: Option<&str>) -> Value {
     if !cfg.router.is_empty() {
         return cfg.router.to_legacy_value();
@@ -575,55 +494,75 @@ fn routes_array_mut(settings: &mut Value) -> Option<&mut Vec<Value>> {
     settings.as_object_mut()?.get_mut("routes")?.as_array_mut()
 }
 
-/// Remove stale `auto_discovered == true` route candidates/entries whose provider model is now
-/// disabled in `GatewayConfig::model_visibility` or whose active provider plugin has no configured
-/// keys. Never touches user-created routes!
-pub(crate) fn prune_disabled_auto_discovered_routes_for_plugins(
-    router_settings: &mut Value,
-    cfg: &GatewayConfig,
-    active_plugins: &BTreeSet<String>,
-) -> usize {
-    let Some(routes) = routes_array_mut(router_settings) else {
+/// Remove legacy `auto_discovered == true` route entries from `cfg.router` now that direct models
+/// are exposed directly with `{provider_id}/{model_id}` and `{peer_id}/{model}` prefixes without
+/// cross-provider bare-name aggregation. Migrates `default_route` to `{provider_id}/{model_id}`
+/// when it previously pointed at a single-candidate legacy auto-discovered route.
+/// Strictly leaves user-created routes (`auto_discovered == false` or absent) untouched.
+fn prune_legacy_auto_discovered_routes(router_settings: &mut Value) -> usize {
+    let Some(obj) = router_settings.as_object_mut() else {
+        return 0;
+    };
+    let Some(routes) = obj.get_mut("routes").and_then(Value::as_array_mut) else {
         return 0;
     };
     let mut removed = 0usize;
-    routes.retain_mut(|route| {
+    let mut migrated_targets: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    routes.retain(|route| {
         if !route_is_auto_discovered(route) {
             return true;
         }
-        let route_name = cand_str(route, "name").to_string();
-        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
-            return true;
-        };
-        cands.retain(|c| {
-            if is_peer_candidate(c) {
-                return true;
-            }
-            let plugin = cand_str(c, "plugin");
-            let provider = cand_str(c, "provider");
-            if plugin.is_empty() || provider.is_empty() {
-                return true;
-            }
-            let pool = match cand_str(c, "pool") {
-                "" => provider,
-                p => p,
-            };
-            let model = match cand_str(c, "model") {
-                "" => route_name.as_str(),
+        removed += 1;
+        let route_name = cand_str(route, "name");
+        if !route_name.is_empty()
+            && let Some(first) = route
+                .get("candidates")
+                .and_then(Value::as_array)
+                .and_then(|cands| cands.first())
+        {
+            let up_model = match cand_str(first, "model") {
+                "" => route_name,
                 m => m,
             };
-            if active_plugins.contains(plugin) && !has_configured_key(cfg, plugin, pool) {
-                return false;
+            if is_peer_candidate(first) {
+                let peer = match cand_str(first, "peer_id") {
+                    "" => cand_str(first, "provider"),
+                    p => p,
+                };
+                if !peer.is_empty() && !up_model.is_empty() {
+                    migrated_targets.insert(route_name.to_string(), format!("{peer}/{up_model}"));
+                }
+            } else {
+                let provider = cand_str(first, "provider");
+                if !provider.is_empty() && !up_model.is_empty() {
+                    migrated_targets
+                        .insert(route_name.to_string(), format!("{provider}/{up_model}"));
+                }
             }
-            cfg.is_model_enabled(plugin, provider, model)
-        });
-        if cands.is_empty() {
-            removed += 1;
-            false
-        } else {
-            true
         }
+        false
     });
+    if removed > 0 {
+        if let Some(def) = obj
+            .get("default_route")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(str::to_string)
+            && let Some(migrated) = migrated_targets.get(&def)
+        {
+            obj.insert("default_route".into(), json!(migrated));
+        }
+        if let Some(aliases) = obj.get_mut("aliases").and_then(Value::as_object_mut) {
+            for target in aliases.values_mut() {
+                if let Some(t) = target.as_str().map(str::trim)
+                    && let Some(migrated) = migrated_targets.get(t)
+                {
+                    *target = json!(migrated);
+                }
+            }
+        }
+    }
     removed
 }
 
@@ -789,108 +728,6 @@ pub(super) fn sync_routes_with_config(
     sync_routes_with_router_for_plugins(cfg, None, entries, &BTreeSet::new())
 }
 
-fn normalized_unique_protocols(raw: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in raw {
-        let norm = crate::gateway::protocol::normalize_protocol(item);
-        if !norm.is_empty() && !out.contains(&norm) {
-            out.push(norm);
-        }
-    }
-    out
-}
-
-fn candidate_effective_normalized_protocols(cand: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(arr) = cand.get("protocols").and_then(Value::as_array) {
-        for v in arr.iter().filter_map(Value::as_str) {
-            let norm = crate::gateway::protocol::normalize_protocol(v);
-            if !norm.is_empty() && !out.contains(&norm) {
-                out.push(norm);
-            }
-        }
-    }
-    if out.is_empty()
-        && let Some(p) = cand.get("protocol").and_then(Value::as_str)
-    {
-        let norm = crate::gateway::protocol::normalize_protocol(p);
-        if !norm.is_empty() {
-            out.push(norm);
-        }
-    }
-    if out.is_empty() {
-        out.push("openai_chat".to_string());
-    }
-    out
-}
-
-/// Self-heal `auto_discovered == true` route candidates in place when the corresponding
-/// provider model's normalized `protocols` changed (e.g. legacy `["openai"]` -> `["embeddings"]`).
-/// Strictly leaves user-created routes (`auto_discovered == false` or absent) untouched.
-fn heal_auto_discovered_route_protocols(
-    router_settings: &mut Value,
-    plugin_id: &str,
-    provider_id: &str,
-    default_protocols: &[String],
-    models: &[ProviderModelItem],
-) -> usize {
-    let Some(routes) = routes_array_mut(router_settings) else {
-        return 0;
-    };
-    let mut updated = 0usize;
-    for route in routes.iter_mut() {
-        if !route_is_auto_discovered(route) {
-            continue;
-        }
-        let route_name = cand_str(route, "name").to_string();
-        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for cand in cands.iter_mut() {
-            if is_peer_candidate(cand) {
-                continue;
-            }
-            let cand_plugin = cand_str(cand, "plugin");
-            let cand_provider = cand_str(cand, "provider");
-            if cand_provider != provider_id || (!cand_plugin.is_empty() && cand_plugin != plugin_id)
-            {
-                continue;
-            }
-            let cand_model = match cand_str(cand, "model") {
-                "" => route_name.as_str(),
-                m => m,
-            };
-            let Some(m) = models
-                .iter()
-                .find(|item| item.enabled && item.id == cand_model)
-            else {
-                continue;
-            };
-            let mut desired = if !m.protocols.is_empty() {
-                m.protocols.clone()
-            } else if !default_protocols.is_empty() {
-                default_protocols.to_vec()
-            } else {
-                vec!["openai".into()]
-            };
-            reconcile_model_protocols(&mut desired, &m.supported_apis, default_protocols);
-            let mut desired_norm = normalized_unique_protocols(&desired);
-            if desired_norm.is_empty() {
-                desired_norm.push("openai_chat".to_string());
-            }
-            let current_norm = candidate_effective_normalized_protocols(cand);
-            if current_norm != desired_norm
-                && let Some(cand_obj) = cand.as_object_mut()
-            {
-                cand_obj.remove("protocol");
-                cand_obj.insert("protocols".to_string(), json!(desired));
-                updated += 1;
-            }
-        }
-    }
-    updated
-}
-
 pub(super) fn sync_routes_with_router_for_plugins(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
@@ -902,83 +739,16 @@ pub(super) fn sync_routes_with_router_for_plugins(
     (added, pruned)
 }
 
-/// Remove stale `auto_discovered == true` route candidates for models that are now classified as
-/// media-only (`image` / `video` without `text` output), keeping user-created routes untouched.
-fn prune_media_only_auto_discovered_routes(
-    router_settings: &mut Value,
-    entries: &[ProviderModelsEntry],
-) -> usize {
-    let media_keys: BTreeSet<(&str, &str, &str)> = entries
-        .iter()
-        .flat_map(|e| {
-            e.models
-                .iter()
-                .filter(|m| m.is_media_only_model())
-                .map(move |m| (e.plugin_id.as_str(), e.provider_id.as_str(), m.id.as_str()))
-        })
-        .collect();
-    if media_keys.is_empty() {
-        return 0;
-    }
-    let Some(routes) = routes_array_mut(router_settings) else {
-        return 0;
-    };
-    let mut removed = 0usize;
-    routes.retain_mut(|route| {
-        if !route_is_auto_discovered(route) {
-            return true;
-        }
-        let route_name = cand_str(route, "name").to_string();
-        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
-            return true;
-        };
-        let before = cands.len();
-        cands.retain(|c| {
-            let plugin = cand_str(c, "plugin");
-            let provider = cand_str(c, "provider");
-            let model = match cand_str(c, "model") {
-                "" => route_name.as_str(),
-                m => m,
-            };
-            !media_keys.contains(&(plugin, provider, model))
-        });
-        if cands.is_empty() {
-            removed += 1;
-            false
-        } else {
-            if cands.len() != before {
-                removed += 1;
-            }
-            true
-        }
-    });
-    removed
-}
-
-fn prioritize_preferred_protocol(protocols: &mut [String], preferred: Option<&str>) {
-    let Some(pref) = preferred else {
-        return;
-    };
-    if let Some(pos) = protocols
-        .iter()
-        .position(|p| crate::gateway::protocol::same_protocol(p, pref))
-        && pos > 0
-    {
-        protocols[..=pos].rotate_right(1);
-    }
-}
-
 pub(super) fn sync_routes_with_router_id(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
-    entries: &[ProviderModelsEntry],
+    _entries: &[ProviderModelsEntry],
     active_plugins: Option<&BTreeSet<String>>,
 ) -> (Vec<String>, usize, usize) {
     let mut settings = router_settings_view(cfg, router_plugin_id);
     let empty_set = BTreeSet::new();
     let active_ref = active_plugins.unwrap_or(&empty_set);
-    let mut pruned =
-        prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_ref);
+    let mut pruned = prune_legacy_auto_discovered_routes(&mut settings);
     let mut protected_plugins = active_ref.clone();
     let enforce_active = active_plugins.is_some_and(|a| !a.is_empty());
     if enforce_active {
@@ -991,52 +761,10 @@ pub(super) fn sync_routes_with_router_id(
         enforce_active,
         false,
     );
-    pruned += prune_media_only_auto_discovered_routes(&mut settings, entries);
-    let mut healed = 0usize;
-    let mut added = Vec::new();
-    for entry in entries.iter().filter(|e| {
-        e.status == ProviderModelFetchStatus::Ok
-            && !e.models.is_empty()
-            && active_plugins.is_none_or(|active| {
-                active.is_empty()
-                    || (active.contains(&e.plugin_id)
-                        && has_configured_key(cfg, &e.plugin_id, effective_entry_pool(e)))
-            })
-    }) {
-        let preferred = cfg.provider_preferred_protocol(&entry.plugin_id, &entry.provider_id);
-        let mut default_protocols = entry.protocols.clone();
-        prioritize_preferred_protocol(&mut default_protocols, preferred.as_deref());
-        let enabled_models: Vec<ProviderModelItem> = entry
-            .models
-            .iter()
-            .filter(|m| cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &m.id))
-            .cloned()
-            .map(|mut m| {
-                m.enabled = true;
-                prioritize_preferred_protocol(&mut m.protocols, preferred.as_deref());
-                m
-            })
-            .collect();
-        healed += heal_auto_discovered_route_protocols(
-            &mut settings,
-            &entry.plugin_id,
-            &entry.provider_id,
-            &default_protocols,
-            &enabled_models,
-        );
-        added.extend(merge_discovered_models_into_router_settings(
-            &mut settings,
-            &entry.plugin_id,
-            &entry.provider_id,
-            &entry.pool,
-            &default_protocols,
-            &enabled_models,
-        ));
-    }
-    if pruned > 0 || !added.is_empty() || healed > 0 {
+    if pruned > 0 {
         cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
     }
-    (added, pruned, healed)
+    (Vec::new(), pruned, 0)
 }
 
 /// 基于当前本地模型目录缓存重新同步自动发现路由（例如更新 `provider_protocols` 偏好后立即生效）。

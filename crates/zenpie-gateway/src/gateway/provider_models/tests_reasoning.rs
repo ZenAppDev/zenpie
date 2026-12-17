@@ -395,26 +395,13 @@ fn route_sync_self_heals_auto_discovered_passthrough_routes_without_touching_use
 
     let (added, pruned, healed) = sync_routes_with_router_id(&mut cfg, None, &entries, None);
     assert!(added.is_empty());
-    assert_eq!(pruned, 0);
-    assert_eq!(healed, 2);
+    assert_eq!(pruned, 2);
+    assert_eq!(healed, 0);
 
-    let embed_route = cfg
-        .router
-        .routes
-        .iter()
-        .find(|r| r.name == "text-embedding-3-large")
-        .expect("embed route");
-    assert_eq!(embed_route.candidates[0].protocols, vec!["embeddings"]);
-    assert_eq!(embed_route.candidates[0].protocol, None);
-
-    let rerank_route = cfg
-        .router
-        .routes
-        .iter()
-        .find(|r| r.name == "bge-reranker-v2")
-        .expect("rerank route");
-    assert_eq!(rerank_route.candidates[0].protocols, vec!["rerank"]);
-    assert_eq!(rerank_route.candidates[0].protocol, None);
+    assert!(
+        cfg.router.routes.iter().all(|r| !r.auto_discovered),
+        "legacy auto_discovered routes must be cleaned up"
+    );
 
     let user_route = cfg
         .router
@@ -425,46 +412,11 @@ fn route_sync_self_heals_auto_discovered_passthrough_routes_without_touching_use
     assert_eq!(user_route.strategy, "round_robin");
     assert_eq!(user_route.candidates[0].protocols, vec!["openai"]);
 
-    let (_, _, healed_again) = sync_routes_with_router_id(&mut cfg, None, &entries, None);
+    let (_, pruned_again, healed_again) =
+        sync_routes_with_router_id(&mut cfg, None, &entries, None);
+    assert_eq!(pruned_again, 0);
     assert_eq!(healed_again, 0);
     assert!(cfg.plugin_settings.is_empty());
-
-    // 动态 Slot::Router 插件 ID 的遗留配置也无需硬编码 router-core 即可解析
-    let mut legacy_cfg = GatewayConfig::default();
-    legacy_cfg
-        .plugin_settings
-        .entry("custom-router-plugin".into())
-        .or_default()
-        .insert(
-            "default".into(),
-            json!({
-                "routes": [{
-                    "name": "legacy-route",
-                    "strategy": "failover",
-                    "auto_discovered": false,
-                    "candidates": [{
-                        "plugin": "provider-zenmux",
-                        "provider": "zenmux",
-                        "model": "legacy-route",
-                        "protocols": ["openai"]
-                    }]
-                }]
-            }),
-        );
-    let (added_dyn, _, _) = sync_routes_with_router_id(
-        &mut legacy_cfg,
-        Some("custom-router-plugin"),
-        &entries,
-        None,
-    );
-    assert_eq!(added_dyn.len(), 3);
-    assert!(
-        legacy_cfg
-            .router
-            .routes
-            .iter()
-            .any(|r| r.name == "legacy-route")
-    );
 }
 
 #[test]
