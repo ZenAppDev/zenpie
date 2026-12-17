@@ -239,11 +239,23 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
     assert_eq!(reconcile_effort_for_model(None, &[]), None);
     assert_eq!(
         reconcile_effort_for_model(None, &claude46).as_deref(),
-        Some("max")
+        Some("high")
     );
     assert_eq!(
         reconcile_effort_for_model(Some("default"), &gpt5).as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        reconcile_effort_for_model(None, &to_vec(&["off", "low", "medium"])).as_deref(),
+        Some("medium")
+    );
+    assert_eq!(
+        reconcile_effort_for_model(None, &to_vec(&["xhigh", "max"])).as_deref(),
         Some("xhigh")
+    );
+    assert_eq!(
+        reconcile_effort_for_model(None, &to_vec(&["off", "none"])),
+        None
     );
 
     assert_eq!(
@@ -309,7 +321,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
     let unset_policy = AgentSyncPolicy::default();
     let default_eff =
         resolve_sync_reasoning_effort(&reasoning_details, &unset_policy, None, "opencode");
-    assert_eq!(default_eff.as_deref(), Some("max"));
+    assert_eq!(default_eff.as_deref(), Some("high"));
     let default_sync_input = build_agent_sync_input_with_details(
         "http://127.0.0.1:3625",
         Some("zpk_test"),
@@ -322,7 +334,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         &[],
         &unset_policy,
     );
-    assert_eq!(default_sync_input["gateway"]["reasoning_effort"], "max");
+    assert_eq!(default_sync_input["gateway"]["reasoning_effort"], "high");
 
     assert_eq!(
         resolve_sync_reasoning_effort(

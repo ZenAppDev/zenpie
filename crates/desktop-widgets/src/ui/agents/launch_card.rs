@@ -20,7 +20,6 @@ use crate::ui::components::{c, c_alpha, label, mono_chip, status_pill, weight};
 pub fn render_launch_card(
     ui: &mut Ui<'_>,
     ctx: &DetailTabCtx<'_>,
-    effective_model: Option<&str>,
     actions: &mut Vec<AgentUiAction>,
 ) {
     let row = ctx.row;
@@ -121,6 +120,23 @@ pub fn render_launch_card(
                                         )
                                         .font_weight(weight(600));
                                         status_pill(ui, p, pill_status, pill_text);
+                                        if !status.installed_profiles.is_empty() {
+                                            ui.row()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(6.0)
+                                                .children(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::CAPTION,
+                                                        p.text_tertiary(),
+                                                        "已写入配置",
+                                                    );
+                                                    for profile in &status.installed_profiles {
+                                                        mono_chip(ui, p, profile);
+                                                    }
+                                                });
+                                        }
                                     });
                                 label(ui, type_scale::CAPTION, p.text_secondary, &description)
                                     .w_fill();
@@ -131,35 +147,21 @@ pub fn render_launch_card(
                         .button("复制启动命令")
                         .icon(IconName::Copy)
                         .outline()
-                        .disabled(!ctx.is_local)
-                        .tooltip(if ctx.is_local {
-                            "复制包含当前服务地址、专属密钥与生效模型的启动命令，用于已打开的终端（界面不显示明文密钥）"
-                        } else {
+                        .disabled(!ctx.is_local || !status.launcher_active)
+                        .tooltip(if !ctx.is_local {
                             "远程工作区暂不支持复制本机启动命令"
+                        } else if !status.launcher_active {
+                            "请先完成同步并写入终端启动配置后再复制"
+                        } else {
+                            "复制通过 zenpie 代理启动的终端命令（不含明文密钥，自动读取最新配置与模型）"
                         })
                         .clicked()
                     {
                         actions.push(AgentUiAction::CopyLaunchCommand {
                             plugin_id: row.plugin_id.clone(),
-                            effective_model: effective_model.map(str::to_string),
                         });
                     }
                 });
-
-            if !status.installed_profiles.is_empty() {
-                ui.row()
-                    .w_fill()
-                    .min_w(0.0)
-                    .flex_wrap()
-                    .items_center()
-                    .gap(6.0)
-                    .children(|ui| {
-                        label(ui, type_scale::CAPTION, p.text_tertiary(), "已写入配置");
-                        for profile in &status.installed_profiles {
-                            mono_chip(ui, p, profile);
-                        }
-                    });
-            }
         });
 
     #[cfg(any(test, feature = "test-probes"))]

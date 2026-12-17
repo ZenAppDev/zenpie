@@ -44,7 +44,8 @@ pub use self::launch::{
 };
 pub use self::models::available_agent_models_with_keypools;
 pub use self::models::{
-    apply_agent_default_model, available_agent_models, build_agent_model_details, cap_model_limits,
+    DEFAULT_REASONING_EFFORT, apply_agent_default_model, available_agent_models,
+    build_agent_model_details, cap_model_limits, default_supported_effort,
     highest_supported_effort, merge_gateway_models, reconcile_effort_for_model,
     resolve_effective_agent_effort, resolve_sync_reasoning_effort,
 };

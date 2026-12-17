@@ -170,7 +170,6 @@ pub enum AgentUiAction {
     },
     CopyLaunchCommand {
         plugin_id: String,
-        effective_model: Option<String>,
     },
     ClosePreview,
 }
