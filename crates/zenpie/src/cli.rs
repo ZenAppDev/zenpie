@@ -5,6 +5,7 @@
 //! - `stop`、`status`、`plugins`、`peers`、`sync`：经本机 IPC 委托运行中的 `zenpie serve`；
 //! - `safe-mode status|clear|release`：异常停用插件恢复入口，直接读写状态目录。
 
+pub(crate) mod agent;
 pub(crate) mod keys;
 mod plugins_mcp;
 pub(crate) mod serve_ota;
@@ -101,6 +102,11 @@ pub(crate) enum Command {
         state_dir: PathBuf,
         #[command(subcommand)]
         command: SafeModeCommand,
+    },
+    /// 启动受管 AI 工具包装器（`run` / `env`）。
+    Agent {
+        #[command(subcommand)]
+        command: agent::AgentCommand,
     },
 }
 
@@ -692,6 +698,7 @@ pub(crate) fn run_command(home: Option<&PathBuf>, command: Command) -> ExitCode 
         Command::Sync { command } => run_sync_command(home, command),
         Command::Update { command } => serve_ota::update_cli(home, command),
         Command::SafeMode { state_dir, command } => plugins_mcp::safe_mode(state_dir, command),
+        Command::Agent { command } => agent::run_agent_command(home, command),
     }
 }
 

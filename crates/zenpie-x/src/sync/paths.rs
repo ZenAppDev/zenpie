@@ -276,6 +276,8 @@ pub fn is_hard_excluded(rel_path: &str) -> bool {
         "data/desktop-nodes.json",
         "data/desktop-agent-keys.json",
         "desktop-agent-keys.json",
+        "data/agent-launchers.json",
+        "agent-launchers.json",
         "gateway.json",
         "data/gateway.json",
         "config/network.toml",

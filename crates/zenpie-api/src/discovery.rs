@@ -354,6 +354,9 @@ pub struct CapabilityDiff {
     /// 新增本地探测二进制名。
     #[serde(default)]
     pub probe_binaries: Vec<String>,
+    /// 新允许宿主为该 Agent 安装受管 Shell 包装函数。
+    #[serde(default)]
+    pub shell_wrapper: bool,
 }
 
 impl CapabilityDiff {
@@ -368,6 +371,7 @@ impl CapabilityDiff {
             && self.agent_paths.is_empty()
             && self.local_import_paths.is_empty()
             && self.probe_binaries.is_empty()
+            && !self.shell_wrapper
     }
 }
 

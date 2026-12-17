@@ -248,6 +248,62 @@ fn detect_implicit_gui() -> bool {
     }
 }
 
+fn parse_agent_fast_path(
+    raw_args: &[OsString],
+) -> Option<(Option<PathBuf>, cli::agent::AgentCommand)> {
+    let mut idx = 1usize;
+    let mut home: Option<PathBuf> = None;
+
+    while let Some(arg) = raw_args.get(idx) {
+        if arg == "--home" {
+            let val = raw_args.get(idx + 1)?;
+            home = Some(PathBuf::from(val));
+            idx += 2;
+            continue;
+        }
+        if let Some(s) = arg.to_str()
+            && let Some(val) = s.strip_prefix("--home=")
+        {
+            home = Some(PathBuf::from(val));
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+
+    if raw_args.get(idx)?.to_str()? != "agent" {
+        return None;
+    }
+    let sub = raw_args.get(idx + 1)?.to_str()?;
+    match sub {
+        "run" => {
+            let id = raw_args.get(idx + 2)?.to_str()?;
+            if id.is_empty() || id == "-h" || id == "--help" {
+                return None;
+            }
+            let args = raw_args.get(idx + 3..).unwrap_or(&[]).to_vec();
+            Some((
+                home,
+                cli::agent::AgentCommand::Run {
+                    id: id.to_string(),
+                    args,
+                },
+            ))
+        }
+        "env" => {
+            if raw_args.len() != idx + 3 {
+                return None;
+            }
+            let id = raw_args.get(idx + 2)?.to_str()?;
+            if id.is_empty() || id.starts_with('-') {
+                return None;
+            }
+            Some((home, cli::agent::AgentCommand::Env { id: id.to_string() }))
+        }
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
     // docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
     match zenpie_x::ota::replace::parse_apply_args_os(std::env::args_os()) {
@@ -279,6 +335,13 @@ fn main() -> ExitCode {
     }
 
     let raw_args = filter_platform_args(std::env::args_os());
+
+    // 超快同步路径：在构建 clap 命令树、Tokio 运行时或 GUI 之前直接拦截 `zenpie [--home <dir>] agent run|env`，
+    // 保证 `<id>` 之后的全部参数（含 `--help`、`--home`、`--gui` 等）零改写透传给目标 Agent。
+    if let Some((home, command)) = parse_agent_fast_path(&raw_args) {
+        attach_console_for_cli();
+        return cli::agent::run_agent_command(home.as_ref(), command);
+    }
 
     // 零参数隐式 GUI 入口：
     // 1. macOS `ZenPie.app/Contents/Info.plist` 通过 `LSEnvironment` 注入 `ZENPIE_GUI=1`；
@@ -347,6 +410,11 @@ fn main() -> ExitCode {
     }
 
     match parsed.command {
+        Some(cli::Command::Agent { command }) => {
+            // 超快同步路径：在创建任何 Tokio 运行时或 GUI 之前直接执行 Agent 启动包装器。
+            attach_console_for_cli();
+            cli::agent::run_agent_command(parsed.home.as_ref(), command)
+        }
         Some(cmd) => {
             // `zenpie mcp` 使用纯净 stdio JSON-RPC 管道，严禁挂接父控制台
             if !matches!(cmd, cli::Command::Mcp { .. }) {
@@ -430,5 +498,86 @@ mod tests {
         let bare = Cli::try_parse_from(["zenpie"]).expect("parse bare");
         assert!(!bare.gui);
         assert!(bare.command.is_none());
+    }
+
+    #[test]
+    fn cli_parses_agent_run_passthrough_flags_including_help_and_env() {
+        let run = Cli::try_parse_from([
+            "zenpie", "--home", "/tmp/zp", "agent", "run", "acme", "--help", "-V", "--model",
+            "custom", "-p", "hi",
+        ])
+        .expect("parse agent run with flags");
+        assert_eq!(run.home, Some(PathBuf::from("/tmp/zp")));
+        match run.command {
+            Some(cli::Command::Agent {
+                command: cli::agent::AgentCommand::Run { id, args },
+            }) => {
+                assert_eq!(id, "acme");
+                assert_eq!(
+                    args,
+                    vec![
+                        OsString::from("--help"),
+                        OsString::from("-V"),
+                        OsString::from("--model"),
+                        OsString::from("custom"),
+                        OsString::from("-p"),
+                        OsString::from("hi"),
+                    ]
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let env_cmd = Cli::try_parse_from(["zenpie", "agent", "env", "acme"]).expect("parse env");
+        assert!(matches!(
+            env_cmd.command,
+            Some(cli::Command::Agent {
+                command: cli::agent::AgentCommand::Env { id }
+            }) if id == "acme"
+        ));
+
+        let with_agent_home_flag = parse_agent_fast_path(&[
+            OsString::from("zenpie"),
+            OsString::from("agent"),
+            OsString::from("run"),
+            OsString::from("acme"),
+            OsString::from("--home"),
+            OsString::from("/agent/flag"),
+            OsString::from("--help"),
+            OsString::from("-p"),
+            OsString::from("hi"),
+        ])
+        .expect("fast path parses agent run with trailing --home");
+        assert_eq!(with_agent_home_flag.0, None);
+        match with_agent_home_flag.1 {
+            cli::agent::AgentCommand::Run { id, args } => {
+                assert_eq!(id, "acme");
+                assert_eq!(
+                    args,
+                    vec![
+                        OsString::from("--home"),
+                        OsString::from("/agent/flag"),
+                        OsString::from("--help"),
+                        OsString::from("-p"),
+                        OsString::from("hi"),
+                    ]
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let with_leading_home = parse_agent_fast_path(&[
+            OsString::from("zenpie"),
+            OsString::from("--home=/tmp/zp"),
+            OsString::from("agent"),
+            OsString::from("env"),
+            OsString::from("acme"),
+        ])
+        .expect("fast path parses leading --home=");
+        assert_eq!(with_leading_home.0, Some(PathBuf::from("/tmp/zp")));
+        assert!(matches!(
+            with_leading_home.1,
+            cli::agent::AgentCommand::Env { id } if id == "acme"
+        ));
     }
 }

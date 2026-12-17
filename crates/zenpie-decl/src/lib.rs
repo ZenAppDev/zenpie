@@ -13,6 +13,7 @@
 
 mod auth;
 mod error;
+mod launch;
 mod layout;
 mod node;
 mod schema;
@@ -25,6 +26,10 @@ pub use auth::{
     ProviderAuthorizeExtensions,
 };
 pub use error::UiDeclError;
+pub use launch::{
+    AGENT_LAUNCHERS_FILE, ALLOWED_LAUNCH_PLACEHOLDERS, AgentLaunchSpec, AgentLauncherEntry,
+    AgentLaunchersFile, LaunchSpecError, is_valid_env_key,
+};
 pub use layout::PageLayout;
 pub use node::{DeclNode, MAX_DEPTH, MAX_NODES};
 

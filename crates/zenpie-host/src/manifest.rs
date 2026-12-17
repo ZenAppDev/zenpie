@@ -119,6 +119,9 @@ pub struct Capabilities {
     pub local_import_paths: Vec<String>,
     /// 允许探测版本的 CLI 二进制名（仅本地槽位可用）。
     pub probe_binaries: Vec<String>,
+    /// 是否允许宿主为该 Agent 的命令行工具安装/移除受管 Shell 包装函数（仅 `agent` 槽位可用）。
+    #[serde(default)]
+    pub shell_wrapper: bool,
 }
 
 impl Capabilities {
@@ -133,6 +136,7 @@ impl Capabilities {
             && self.agent_paths.is_empty()
             && self.local_import_paths.is_empty()
             && self.probe_binaries.is_empty()
+            && !self.shell_wrapper
     }
 }
 
@@ -372,6 +376,16 @@ impl Manifest {
                 capability: "local_import_paths".to_string(),
                 slot: slot.as_str().to_string(),
                 allowed: vec![Slot::Provider.as_str().to_string()],
+            });
+        }
+
+        if self.capabilities.shell_wrapper
+            && let Some(slot) = slots.iter().find(|s| **s != Slot::Agent)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "shell_wrapper".to_string(),
+                slot: slot.as_str().to_string(),
+                allowed: vec![Slot::Agent.as_str().to_string()],
             });
         }
 

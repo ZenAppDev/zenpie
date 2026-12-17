@@ -165,6 +165,11 @@ impl Dirs {
         self.state.join("agent-sync-state.json")
     }
 
+    /// 本机 Agent 启动包装索引（`0600` 普通文件，不含明文密钥）：`<data>/agent-launchers.json`。
+    pub fn agent_launchers_path(&self) -> PathBuf {
+        self.data.join("agent-launchers.json")
+    }
+
     /// KeyPool 冷却与失效状态：`<state>/keypool-health.json`。
     pub fn keypool_health_path(&self) -> PathBuf {
         self.state.join("keypool-health.json")
