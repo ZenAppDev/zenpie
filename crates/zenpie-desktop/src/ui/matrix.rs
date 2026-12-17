@@ -162,6 +162,7 @@ pub(super) struct MatrixWorkbenchState {
     last_inspected_entry_id: Option<String>,
     pending_delete_mcp: Option<String>,
     pending_delete_skill: Option<String>,
+    pending_delete_external_skill: Option<String>,
     auto_tested_mcp_servers: BTreeMap<String, bool>,
     /// MCP server / reflected tool entry IDs whose "提供的接口" section is expanded (default collapsed).
     expanded_mcp_tools: BTreeSet<String>,
@@ -216,6 +217,7 @@ impl MatrixWorkbenchState {
             self.last_inspected_entry_id = None;
             self.pending_delete_mcp = None;
             self.pending_delete_skill = None;
+            self.pending_delete_external_skill = None;
             self.paste_sheet = None;
             self.oauth_sheet = None;
             self.oauth_logout_call = None;

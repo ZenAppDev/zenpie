@@ -861,6 +861,103 @@ pub fn remove_invalid_local_skill_under(
     }
 }
 
+/// 安全删除已知外部技能根目录下的未纳管技能目录或链接（支持一次清理合并来源中的软链与原目录）。
+///
+/// 安全约束：
+/// - 仅允许删除已知外部技能根目录（`~/.agents/skills`、`<data>/skills/local` 及已安装 `Slot::Agent` 清单目录）的直接子项；
+/// - 严禁删除隐藏/暂存目录、动态技能路由目录（`zenpie-skills`）、含 `.zenpie-managed.json` 的受管同步目录，
+///   以及 `<data>/skills/local` 下已在技能库中登记的受管技能；
+/// - 符号链接/联接点仅移除链接本身，不跟随删除外部目标（除非目标本身也在合法来源列表中）。
+pub fn remove_external_skill_under_roots(
+    home_dir: &Path,
+    data_dir: &Path,
+    agent_roots: &[AgentSkillRoot],
+    registered_ids: &BTreeSet<String>,
+    paths: &[PathBuf],
+) -> Result<usize, HostError> {
+    if paths.is_empty() {
+        return Err(err("未指定要删除的外部技能路径"));
+    }
+    let roots = external_skill_roots(home_dir, data_dir, agent_roots);
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut validated: Vec<(PathBuf, bool)> = Vec::new();
+
+    for path in paths {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let matching_root = roots
+            .iter()
+            .find(|root| is_direct_child_of_any_root(path, std::slice::from_ref(root)));
+        let Some(root) = matching_root else {
+            return Err(err(format!(
+                "路径 {} 不在已知外部技能根目录下，拒绝删除",
+                path.display()
+            )));
+        };
+        let raw_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| err("无效技能目录名"))?;
+        if raw_name.is_empty()
+            || raw_name.starts_with('.')
+            || raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
+        {
+            return Err(err(format!(
+                "路径 {} 是隐藏或受保护目录，拒绝删除",
+                path.display()
+            )));
+        }
+        let lmeta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(err(format!("无法访问路径 {}: {e}", path.display()))),
+        };
+        let (is_symlink, _) = is_link_entry(path, &lmeta);
+        if !is_symlink && !lmeta.is_dir() {
+            return Err(err(format!("路径 {} 不是目录，拒绝删除", path.display())));
+        }
+        if !is_symlink && path.join(SKILL_MANIFEST).exists() {
+            return Err(err(format!(
+                "目录 {} 属于 ZenPie 受管同步目录，拒绝删除",
+                path.display()
+            )));
+        }
+        if root.is_local_pool {
+            let id = normalize_skill_slug(raw_name).unwrap_or_else(|_| raw_name.to_string());
+            if registered_ids.contains(&raw_name.to_ascii_lowercase())
+                || registered_ids.contains(&id.to_ascii_lowercase())
+            {
+                return Err(err(format!(
+                    "目录 {} 属于已登记的受管技能，请在技能库详情中删除",
+                    path.display()
+                )));
+            }
+        }
+        validated.push((path.clone(), is_symlink));
+    }
+
+    if validated.is_empty() {
+        return Err(err("未找到可删除的外部技能目录"));
+    }
+
+    // 先清理软链/联接点，再删除真实目录，避免中途失败留下悬空链接。
+    validated.sort_by_key(|(_, is_symlink)| !*is_symlink);
+    let mut removed = 0usize;
+    for (path, is_symlink) in validated {
+        if is_symlink {
+            fs::remove_dir(&path)
+                .or_else(|_| fs::remove_file(&path))
+                .map_err(|e| err(format!("删除外部技能链接 {} 失败: {e}", path.display())))?;
+        } else {
+            zenpie_x::remove_dir_all_resilient(&path)
+                .map_err(|e| err(format!("删除外部技能目录 {} 失败: {e}", path.display())))?;
+        }
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 /// 更新 `agent-settings.json` 中 `skills` 与 `assignments` 数组，登记刚纳管的本地技能。
 pub(crate) fn upsert_adopted_skill_settings(
     mut settings: Value,

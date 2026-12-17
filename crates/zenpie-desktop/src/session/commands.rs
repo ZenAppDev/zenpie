@@ -24,7 +24,9 @@ use super::remote::{
     RemoteHealthEntry, connect_remote_server, handle_probe_managed_server,
     handle_update_remote_server, probe_all_managed_servers, probe_remote_server,
 };
-use super::views::{fetch_plugin_ui, live_agent_rows, push_runtime_views, snapshot};
+use super::views::{
+    fetch_plugin_ui, live_agent_rows, push_runtime_views, snapshot, spawn_external_skills_scan,
+};
 use super::worker::WorkspaceRuntime;
 use super::{Command, Update, WorkspaceTarget};
 use crate::federation::DesktopNodeStore;
@@ -536,30 +538,20 @@ pub(super) async fn dispatch_command(
         }
         Command::DeleteRemoteSkill { id } => {
             if rt.active_workspace.is_local() {
-                let res: Result<(), String> = if let Some(host) = rt.active_local_host() {
-                    host.delete_remote_skill(&id)
-                        .map_err(|e| e.to_string())
-                        .map(|_| {
-                            if let Some(pid) = host
-                                .plugins()
-                                .into_iter()
-                                .find(|p| p.enabled && p.slots.iter().any(|s| s == "skills"))
-                                .map(|p| p.id)
-                            {
-                                let mut settings = host.settings(&pid, "default");
-                                if let Some(arr) = settings
-                                    .get_mut("assignments")
-                                    .and_then(serde_json::Value::as_array_mut)
-                                {
-                                    arr.retain(|a| {
-                                        a.get("id").and_then(serde_json::Value::as_str)
-                                            != Some(id.as_str())
-                                    });
-                                    let _ = host.set_settings(&pid, "default", settings);
-                                }
-                                crate::ui::matrix::refresh_skill_meta_cache(host.data_dir(), &pid);
-                            }
-                        })
+                let res: Result<(), String> = if let Some(host) = rt.active_local_host_arc() {
+                    let skill_id = id.clone();
+                    let host_for_delete = Arc::clone(&host);
+                    let deleted = tokio::task::spawn_blocking(move || {
+                        host_for_delete.delete_skill(&skill_id)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                    deleted.map(|_| {
+                        if let Some(pid) = host.active_skills_plugin() {
+                            crate::ui::matrix::refresh_skill_meta_cache(host.data_dir(), &pid);
+                        }
+                    })
                 } else {
                     Err("本机插件运行环境未就绪".into())
                 };
@@ -570,6 +562,10 @@ pub(super) async fn dispatch_command(
                         {
                             let _ = tx.send(update);
                         }
+                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                            spawn_auto_resync_local_agents(ctx, AutoResyncScope::skills(), None);
+                        }
+                        spawn_external_skills_scan(&rt.host, tx);
                         let _ = tx.send(Update::Notice(format!("已删除技能 {id}")));
                     }
                     Err(e) => {

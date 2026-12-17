@@ -549,6 +549,69 @@ impl LocalHost {
         self.settings.delete_remote_skill(id)
     }
 
+    /// 安全删除本机受管技能（同时覆盖远程锁定技能与 `<data>/skills/local/<id>` 本地受管技能），
+    /// 并清理相关技能插件设置中的 `skills` 与 `assignments` 登记。
+    pub fn delete_skill(&self, id: &str) -> Result<bool, HostError> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let mut plugin_ids = Vec::new();
+        if let Some(pid) = self.installed_skills_plugin() {
+            plugin_ids.push(pid);
+        }
+        for pid in self.existing_skills_settings_plugins() {
+            if !plugin_ids.contains(&pid) {
+                plugin_ids.push(pid);
+            }
+        }
+        let stored_rel_path = plugin_ids.iter().find_map(|pid| {
+            let settings = self.settings(pid, "default");
+            settings
+                .get("skills")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find_map(|item| {
+                        let matches = item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.eq_ignore_ascii_case(trimmed));
+                        matches
+                            .then(|| item.get("path").and_then(Value::as_str).map(str::to_string))
+                            .flatten()
+                    })
+                })
+        });
+
+        let mut removed = self
+            .settings
+            .delete_skill(trimmed, stored_rel_path.as_deref())?;
+
+        for pid in plugin_ids {
+            let mut settings = self.settings(&pid, "default");
+            let mut changed = false;
+            for key in ["skills", "assignments"] {
+                if let Some(arr) = settings.get_mut(key).and_then(Value::as_array_mut) {
+                    let before = arr.len();
+                    arr.retain(|item| {
+                        !item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.eq_ignore_ascii_case(trimmed))
+                    });
+                    if arr.len() != before {
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.set_settings(&pid, "default", settings)?;
+                removed = true;
+            }
+        }
+        Ok(removed)
+    }
+
     /// 按需读取受管技能的 `SKILL.md` 正文（在后台会话线程中调用，避免渲染线程同步 I/O）。
     pub fn read_skill_markdown(
         &self,
@@ -758,6 +821,20 @@ impl LocalHost {
     pub fn remove_invalid_local_skill(&self, path: &Path) -> Result<(), HostError> {
         let registered = self.registered_external_skill_ids()?;
         skills_external::remove_invalid_local_skill_under(&self.data_dir, &registered, path)
+    }
+
+    /// 安全删除已知外部技能根目录下的未纳管技能目录或链接。
+    pub fn remove_external_skill(&self, paths: &[PathBuf]) -> Result<usize, HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
+        let registered = self.registered_external_skill_ids()?;
+        skills_external::remove_external_skill_under_roots(
+            &home_dir,
+            &self.data_dir,
+            &agent_roots,
+            &registered,
+            paths,
+        )
     }
 
     /// Whether any external `skills` slot plugin is installed on disk.

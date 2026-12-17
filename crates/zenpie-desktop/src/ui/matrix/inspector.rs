@@ -202,13 +202,20 @@ impl MatrixWorkbenchState {
         let mut close_requested = false;
 
         ui.column().fill().children(|ui| {
+            let show_header_id_chip = !is_tool_plugin
+                && props.capability != Capability::Skills
+                && !id_chip_text.trim().is_empty()
+                && id_chip_text.as_ref() != display_title.as_ref();
+            let show_header_subline = is_tool_plugin || show_header_id_chip;
+
             // Inspector header
             ui.row()
                 .w_fill()
                 .px(20.0)
                 .pt(18.0)
                 .pb(12.0)
-                .items_start()
+                .when(show_header_subline, |r| r.items_start())
+                .when(!show_header_subline, |r| r.items_center())
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
@@ -224,7 +231,7 @@ impl MatrixWorkbenchState {
                             });
                         if is_tool_plugin {
                             label(ui, type_scale::SUB, p.text_secondary, &id_chip_text);
-                        } else {
+                        } else if show_header_id_chip {
                             ui.row().children(|ui| {
                                 mono_chip(ui, p, &id_chip_text);
                             });
@@ -376,7 +383,7 @@ impl MatrixWorkbenchState {
                     } else if meta.is_remote() {
                         (Status::Ok, format!("{} · 可更新", meta.source_chip_label()))
                     } else {
-                        (Status::Idle, "本地独有 · 受保护".to_string())
+                        (Status::Idle, "本机技能".to_string())
                     };
                     status_pill(ui, p, pill_status, pill_text);
                 });
@@ -420,7 +427,7 @@ impl MatrixWorkbenchState {
                         type_scale::SUB,
                         p.text_secondary,
                         if props.workspace_is_local {
-                            "保存在本机受保护技能目录，不会被外部同步或更新覆盖。"
+                            "保存在本机受管技能目录，不会被外部同步覆盖；删除仅移除 ZenPie 托管副本，不影响外部目录里用户自建的技能。"
                         } else {
                             "保存在当前远程服务器的技能目录，可直接调整工具分配或从远程服务器删除。"
                         },
@@ -536,49 +543,46 @@ impl MatrixWorkbenchState {
                 .w_fill();
             }
 
-            if meta.is_remote() || !props.workspace_is_local {
-                hairline_h(ui, p);
-                if confirming {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_end()
-                        .gap(8.0)
-                        .children(|ui| {
-                            if ui.button("取消").ghost().clicked() {
-                                self.pending_delete_skill = None;
-                            }
-                            if ui
-                                .button(if props.workspace_is_local {
-                                    "确认删除此技能"
-                                } else {
-                                    "确认删除远程技能"
-                                })
-                                .danger()
-                                .clicked()
-                            {
-                                let _ = props.tx.send(Command::DeleteRemoteSkill {
-                                    id: skill_id.to_string(),
-                                });
-                                self.pending_delete_skill = None;
-                                deleted_and_close = true;
-                            }
-                        });
-                } else {
-                    ui.row().w_fill().justify_end().children(|ui| {
+            hairline_h(ui, p);
+            if confirming {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_end()
+                    .gap(8.0)
+                    .children(|ui| {
+                        if ui.button("取消").ghost().clicked() {
+                            self.pending_delete_skill = None;
+                        }
                         if ui
                             .button(if props.workspace_is_local {
-                                "删除已导入技能"
+                                "确认删除此技能"
                             } else {
-                                "删除远程技能"
+                                "确认删除远程技能"
                             })
                             .danger()
                             .clicked()
                         {
-                            self.pending_delete_skill = Some(skill_id.to_string());
+                            let _ = props.tx.send(Command::DeleteRemoteSkill {
+                                id: skill_id.to_string(),
+                            });
+                            self.pending_delete_skill = None;
+                            deleted_and_close = true;
                         }
                     });
-                }
+            } else {
+                ui.row().w_fill().justify_end().children(|ui| {
+                    let delete_label = if !props.workspace_is_local {
+                        "删除远程技能"
+                    } else if meta.is_remote() {
+                        "删除已导入技能"
+                    } else {
+                        "删除技能"
+                    };
+                    if ui.button(delete_label).danger().clicked() {
+                        self.pending_delete_skill = Some(skill_id.to_string());
+                    }
+                });
             }
         });
 

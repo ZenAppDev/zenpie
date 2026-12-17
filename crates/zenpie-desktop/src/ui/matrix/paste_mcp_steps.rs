@@ -495,4 +495,116 @@ mod tests {
             "remote skill inspector must expose delete button"
         );
     }
+
+    #[test]
+    fn local_skills_inspector_exposes_delete_and_omits_duplicate_title_chip() {
+        let (mut props, _rx) = test_props(true, Capability::Skills);
+        props.rows = vec![MatrixRow {
+            capability: Capability::Skills,
+            plugin_id: "skills-hub".into(),
+            assignment: Assignment {
+                id: "ai-sdk".into(),
+                label: "ai-sdk".into(),
+                enabled: true,
+                targets: Targets::Global,
+                load_mode: LoadMode::Dynamic,
+            },
+        }];
+
+        struct LocalSkillInspectorApp {
+            wb: MatrixWorkbenchState,
+            props: WorkbenchProps,
+            opened: bool,
+        }
+        impl cpui::App for LocalSkillInspectorApp {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if !self.opened {
+                    self.wb.open_inspector(ui, "ai-sdk".into());
+                    self.opened = true;
+                }
+                let mut effects = Vec::new();
+                self.wb
+                    .render_inspector_sheet(ui, &self.props, &mut effects);
+            }
+        }
+
+        let mut ctx = Context::new(Theme::dark());
+        let mut offscreen = Offscreen::new(1100.0, 720.0, 1.0).expect("offscreen");
+        let mut app = LocalSkillInspectorApp {
+            wb: MatrixWorkbenchState::default(),
+            props,
+            opened: false,
+        };
+        ctx.frame(&mut offscreen, &mut app);
+        ctx.frame(&mut offscreen, &mut app);
+
+        let texts: Vec<String> = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "删除技能"),
+            "local skill inspector must expose delete button, got {texts:?}"
+        );
+        let exact_title_count = texts.iter().filter(|t| t.as_str() == "ai-sdk").count();
+        assert_eq!(
+            exact_title_count, 1,
+            "skill inspector header must not render duplicate skill name chip, got {texts:?}"
+        );
+    }
+
+    #[test]
+    fn external_skills_section_exposes_delete_button_for_unmanaged_skills() {
+        let (mut props, _rx) = test_props(true, Capability::Skills);
+        props.external_skills = vec![zenpie_agent::ExternalSkill {
+            id: "unmanaged-one".into(),
+            name: "unmanaged-one".into(),
+            description: "External unmanaged skill".into(),
+            primary_path: std::path::PathBuf::from("/tmp/agents/skills/unmanaged-one"),
+            origins: vec![zenpie_agent::ExternalSkillOrigin {
+                source_label: "全局 ~/.agents".into(),
+                agent_id: None,
+                path: std::path::PathBuf::from("/tmp/agents/skills/unmanaged-one"),
+                is_symlink: false,
+                link_target: None,
+            }],
+            status: zenpie_agent::ExternalSkillStatus::Unmanaged,
+            file_count: 1,
+            total_bytes: 128,
+            already_in_library: false,
+            skill_md_preview: None,
+        }];
+
+        struct ExternalSkillsApp {
+            wb: MatrixWorkbenchState,
+            props: WorkbenchProps,
+        }
+        impl cpui::App for ExternalSkillsApp {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let p = self.props.palette;
+                self.wb.render_external_skills_section(ui, &p, &self.props);
+            }
+        }
+
+        let mut ctx = Context::new(Theme::dark());
+        let mut offscreen = Offscreen::new(1100.0, 720.0, 1.0).expect("offscreen");
+        let mut app = ExternalSkillsApp {
+            wb: MatrixWorkbenchState::default(),
+            props,
+        };
+        ctx.frame(&mut offscreen, &mut app);
+
+        let texts: Vec<String> = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "删除"),
+            "external skills section must expose delete button for unmanaged skills, got {texts:?}"
+        );
+    }
 }

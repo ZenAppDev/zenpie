@@ -575,6 +575,34 @@ pub(super) async fn dispatch_sync_and_io_command(
                 }
             }
         }
+        Command::DeleteExternalSkill { name, paths } => {
+            if !rt.active_workspace.is_local() {
+                let _ = tx.send(Update::Error("删除未纳管技能仅适用于本机工作区".into()));
+            } else {
+                let host = std::sync::Arc::clone(&rt.host);
+                let target_paths = paths.clone();
+                let res =
+                    tokio::task::spawn_blocking(move || host.remove_external_skill(&target_paths))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()));
+                match res {
+                    Ok(count) => {
+                        spawn_external_skills_scan(&rt.host, tx);
+                        let msg = if count > 1 {
+                            format!("已删除未纳管技能「{name}」（清理 {count} 处路径）")
+                        } else {
+                            format!("已删除未纳管技能「{name}」")
+                        };
+                        let _ = tx.send(Update::Notice(msg));
+                    }
+                    Err(e) => {
+                        let _ =
+                            tx.send(Update::Error(format!("删除未纳管技能「{name}」失败：{e}")));
+                    }
+                }
+            }
+        }
         Command::OpenLogsDir => match open_directory_in_explorer(&rt.dirs.logs) {
             Ok(()) => {
                 let _ = tx.send(Update::Notice(format!(
