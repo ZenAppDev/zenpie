@@ -1,8 +1,8 @@
 //! Right-pane AI Tool detail card following the tabbed workspace design:
 //! pinned header (sync toggle + name + status pill + sync summary + pending/preview CTA),
 //! underline tabs (`模型配置`, `MCPs`, `技能库`, `AGENTS.md`, `变更记录`), and content-hugging
-//! scrollable tab body (default model selector, thinking effort slider, context cap presets
-//! with global jump link, and per-tool integration mode).
+//! scrollable tab body (default model / keep-existing selector, thinking effort slider, and
+//! context cap presets with global jump link).
 
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -18,7 +18,7 @@ use super::model_picker::{ModelPickerEntry, resolve_model_entry};
 use super::row::inline_choice_pill;
 use super::{
     AGENT_CONTEXT_PRESETS, AgentUiAction, canonical_agent_id, effort_display_label,
-    format_context_tokens, friendly_tool_name, with_agents_ui,
+    format_context_tokens, friendly_tool_name, keep_existing_model_label, with_agents_ui,
 };
 use crate::agent_sync::{AgentOwnershipMode, resolve_effective_agent_effort};
 use crate::pages::Status;
@@ -310,7 +310,6 @@ pub(super) fn render_agent_detail_card(
                                     });
                                     if ui
                                         .button("开始接管")
-                                        .icon(IconName::Eye)
                                         .primary()
                                         .disabled(!is_local)
                                         .tooltip(if !is_local {
@@ -552,7 +551,8 @@ fn render_config_tab(
     let sub_card_border = ctx.sub_card_border;
     let pid = row.plugin_id.as_str();
     let policy = &row.policy;
-    let is_detected_active = row.active && row.detected;
+    let sync_models = policy.sync_models;
+    let model_controls_disabled = !sync_models;
     let hover_bg = state_layer_hover(p, false);
 
     let pinned_model = policy
@@ -563,15 +563,16 @@ fn render_config_tab(
     let effective_model_id = pinned_model.or(flags.gateway_default_model);
     let resolved_model = effective_model_id.and_then(|mid| resolve_model_entry(mid, entries));
 
-    let model_pill_text = match (pinned_model, resolved_model, effective_model_id) {
-        (Some(_), Some(entry), _) => entry.inline_label(),
-        (None, Some(entry), _) => format!("默认 · {}", entry.inline_label()),
-        (Some(raw), None, _) => raw.to_string(),
-        (None, None, Some(raw)) => format!("默认 · {raw}"),
-        (None, None, None) => entries
-            .first()
-            .map(|first| format!("自动 · {}", first.inline_label()))
-            .unwrap_or_else(|| "选择模型".to_string()),
+    let model_pill_text = if !sync_models {
+        keep_existing_model_label(display_name)
+    } else {
+        match (pinned_model, resolved_model, effective_model_id) {
+            (Some(_), Some(entry), _) => entry.inline_label(),
+            (None, Some(entry), _) => format!("默认 · {}", entry.inline_label()),
+            (Some(raw), None, _) => raw.to_string(),
+            (None, None, Some(raw)) => format!("默认 · {raw}"),
+            (None, None, None) => "选择模型".to_string(),
+        }
     };
 
     let reasoning_efforts: &[String] = resolved_model
@@ -635,7 +636,7 @@ fn render_config_tab(
                         p,
                         AgentDetailTab::Config.icon(),
                         "默认模型",
-                        "选择启用后使用的基础模型",
+                        "选择默认模型，或保持工具原有模型配置",
                     );
 
                     let (_, model_resp) = ui
@@ -690,6 +691,7 @@ fn render_config_tab(
                 .items_center()
                 .justify_between()
                 .gap(16.0)
+                .when(model_controls_disabled, |r| r.opacity(0.48))
                 .children(|ui| {
                     render_setting_label_col(
                         ui,
@@ -704,8 +706,17 @@ fn render_config_tab(
                         .min_w(220.0)
                         .items_center()
                         .gap(16.0)
+                        .disabled(model_controls_disabled)
                         .children(|ui| {
-                            if reasoning_efforts.is_empty() {
+                            if model_controls_disabled {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_tertiary(),
+                                    "保持原有模型配置时不可用，选择模型后可调节",
+                                )
+                                .w_fill();
+                            } else if reasoning_efforts.is_empty() {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -824,6 +835,7 @@ fn render_config_tab(
                 .items_center()
                 .justify_between()
                 .gap(16.0)
+                .when(model_controls_disabled, |r| r.opacity(0.48))
                 .children_with_response(|ui| {
                     render_setting_label_col(
                         ui,
@@ -838,13 +850,16 @@ fn render_config_tab(
                         .min_w(220.0)
                         .items_center()
                         .gap(6.0)
+                        .disabled(model_controls_disabled)
                         .children(|ui| {
                             let is_follow_global = explicit_context_cap.is_none();
                             let follow_label = match global_context_cap {
                                 Some(g) => format!("跟随全局 ({})", format_context_tokens(g)),
                                 None => "跟随全局 (不限)".to_string(),
                             };
-                            if inline_choice_pill(ui, p, &follow_label, is_follow_global, true) {
+                            if inline_choice_pill(ui, p, &follow_label, is_follow_global, true)
+                                && !model_controls_disabled
+                            {
                                 actions.push(AgentUiAction::SaveContextCap {
                                     plugin_id: pid.to_owned(),
                                     display_name: display_name.to_string(),
@@ -855,7 +870,9 @@ fn render_config_tab(
                             for &(preset_label, tokens) in AGENT_CONTEXT_PRESETS {
                                 let selected =
                                     matches_context_preset(explicit_context_cap, Some(tokens));
-                                if inline_choice_pill(ui, p, preset_label, selected, true) {
+                                if inline_choice_pill(ui, p, preset_label, selected, true)
+                                    && !model_controls_disabled
+                                {
                                     actions.push(AgentUiAction::SaveContextCap {
                                         plugin_id: pid.to_owned(),
                                         display_name: display_name.to_string(),
@@ -880,10 +897,15 @@ fn render_config_tab(
                                         .size(12.0)
                                         .text_color(c(p.accent_text()));
                                 });
-                            ui.tooltip(&jump_resp, "前往「AI 工具 → 默认策略」设置全局上下文上限");
-                            pointer_on_hover(ui, &jump_resp);
-                            if jump_resp.clicked() {
-                                actions.push(AgentUiAction::GotoDefaults);
+                            if !model_controls_disabled {
+                                ui.tooltip(
+                                    &jump_resp,
+                                    "前往「AI 工具 → 默认策略」设置全局上下文上限",
+                                );
+                                pointer_on_hover(ui, &jump_resp);
+                                if jump_resp.clicked() {
+                                    actions.push(AgentUiAction::GotoDefaults);
+                                }
                             }
                         });
                 });
@@ -896,55 +918,6 @@ fn render_config_tab(
             }
             #[cfg(not(test))]
             let _ = row3_resp;
-
-            // Row 4: Model-sync toggle (integration mode `合并本地 / 覆盖本地` lives in the preview drawer footer).
-            if is_detected_active {
-                hairline_h(ui, p);
-                let mut sync_models = policy.sync_models;
-                let (_, row4_resp) = ui
-                    .row()
-                    .w_fill()
-                    .py(18.0)
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(16.0)
-                    .children_with_response(|ui| {
-                        render_setting_label_col(
-                            ui,
-                            p,
-                            IconName::Modules,
-                            "模型同步",
-                            "是否将上方模型与路由配置写入本机工具",
-                        );
-
-                        ui.row()
-                            .w_fill()
-                            .min_w(220.0)
-                            .flex_wrap()
-                            .items_center()
-                            .gap(14.0)
-                            .children(|ui| {
-                                ui.key(("agent-sync-models-chk", pid), |ui| {
-                                    if ui.checkbox(&mut sync_models, "同步模型配置").changed()
-                                    {
-                                        let mut next = policy.clone();
-                                        next.sync_models = sync_models;
-                                        actions.push(AgentUiAction::ApplyPolicy {
-                                            plugin_id: pid.to_owned(),
-                                            policy: next,
-                                        });
-                                    }
-                                });
-                            });
-                    });
-                #[cfg(test)]
-                {
-                    last_row_rect = Some(row4_resp.rect());
-                }
-                #[cfg(not(test))]
-                let _ = row4_resp;
-            }
         });
 
     #[cfg(test)]

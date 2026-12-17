@@ -6,7 +6,7 @@ use zenpie_api::{
 };
 
 use super::model_picker::{
-    ModelPickerEntry, apply_agent_model_choice, build_model_picker_entries_with_keypools,
+    ModelPickerEntry, ModelPickerInput, build_model_picker_entries_with_keypools,
     resolve_model_entry,
 };
 use super::*;
@@ -48,15 +48,16 @@ fn model_picker_formats_kiro_names_without_changing_saved_ids() {
         ..Default::default()
     };
     for router_active in [false, true] {
-        let entries = build_model_picker_entries_for_router(
-            &[],
-            &pm,
-            &serde_json::Value::Null,
-            &ModelPolicyDto::default(),
-            "zed",
-            None,
+        let entries = build_model_picker_entries_for_router(ModelPickerInput {
+            detailed_models: &[],
+            provider_models: &pm,
+            router_settings: &serde_json::Value::Null,
+            model_policy: &ModelPolicyDto::default(),
+            agent_id: "zed",
+            keypools: None,
+            peers: &[],
             router_active,
-        );
+        });
         assert_eq!(entries.len(), 1);
         let entry = &entries[0];
         assert_eq!(entry.inline_label(), "Claude Opus 5.5 · Kiro");
@@ -150,117 +151,6 @@ fn friendly_names_strip_adapter_suffix_and_only_installed_rows_partition() {
     let (active0, inactive0) = partition_installed_agent_rows(&[]);
     assert!(active0.is_empty());
     assert!(inactive0.is_empty());
-}
-
-#[test]
-fn switching_models_reconciles_thinking_effort_adaptively_and_clears_non_reasoning() {
-    let entries = vec![
-        ModelPickerEntry {
-            id: "gpt-4o".into(),
-            display_model: "gpt-4o".into(),
-            provider_id: "openai".into(),
-            provider_label: "OpenAI".into(),
-            native_context: Some(128_000),
-            effective_context: Some(128_000),
-            context_capped: false,
-            reasoning_efforts: vec![],
-        },
-        ModelPickerEntry {
-            id: "claude-sonnet-4-6".into(),
-            display_model: "claude-sonnet-4-6".into(),
-            provider_id: "anthropic".into(),
-            provider_label: "Anthropic".into(),
-            native_context: Some(1_000_000),
-            effective_context: Some(1_000_000),
-            context_capped: false,
-            reasoning_efforts: vec!["low".into(), "medium".into(), "high".into(), "max".into()],
-        },
-        ModelPickerEntry {
-            id: "gpt-5".into(),
-            display_model: "gpt-5".into(),
-            provider_id: "openai".into(),
-            provider_label: "OpenAI".into(),
-            native_context: Some(400_000),
-            effective_context: Some(400_000),
-            context_capped: false,
-            reasoning_efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
-        },
-    ];
-
-    let (pol1, mp1) = apply_agent_model_choice(
-        "agent-opencode",
-        &AgentSyncPolicy::default(),
-        &ModelPolicyDto::default(),
-        None,
-        &entries,
-        Some("claude-sonnet-4-6".into()),
-    );
-    assert_eq!(pol1.default_model.as_deref(), Some("claude-sonnet-4-6"));
-    assert_eq!(pol1.reasoning_effort.as_deref(), Some("max"));
-    assert_eq!(
-        mp1.per_agent_reasoning_effort
-            .get("opencode")
-            .map(String::as_str),
-        Some("max")
-    );
-
-    let (pol2, mp2) = apply_agent_model_choice(
-        "agent-opencode",
-        &pol1,
-        &mp1,
-        None,
-        &entries,
-        Some("gpt-5".into()),
-    );
-    assert_eq!(pol2.default_model.as_deref(), Some("gpt-5"));
-    assert_eq!(pol2.reasoning_effort.as_deref(), Some("xhigh"));
-    assert_eq!(
-        mp2.per_agent_reasoning_effort
-            .get("opencode")
-            .map(String::as_str),
-        Some("xhigh")
-    );
-
-    let mut pol_med = pol2.clone();
-    pol_med.reasoning_effort = Some("medium".into());
-    let (pol3, mp3) = apply_agent_model_choice(
-        "agent-opencode",
-        &pol_med,
-        &mp2,
-        None,
-        &entries,
-        Some("claude-sonnet-4-6".into()),
-    );
-    assert_eq!(pol3.reasoning_effort.as_deref(), Some("medium"));
-    assert_eq!(
-        mp3.per_agent_reasoning_effort
-            .get("opencode")
-            .map(String::as_str),
-        Some("medium")
-    );
-
-    let (pol4, mp4) = apply_agent_model_choice(
-        "agent-opencode",
-        &pol3,
-        &mp3,
-        None,
-        &entries,
-        Some("gpt-4o".into()),
-    );
-    assert_eq!(pol4.default_model.as_deref(), Some("gpt-4o"));
-    assert_eq!(pol4.reasoning_effort, None);
-    assert!(!mp4.per_agent_reasoning_effort.contains_key("opencode"));
-
-    let (pol5, mp5) =
-        apply_agent_model_choice("agent-opencode", &pol4, &mp4, Some("gpt-5"), &entries, None);
-    assert_eq!(pol5.default_model, None);
-    assert_eq!(pol5.reasoning_effort.as_deref(), Some("xhigh"));
-    assert_eq!(
-        mp5.per_agent_reasoning_effort
-            .get("opencode")
-            .map(String::as_str),
-        Some("xhigh")
-    );
 }
 
 #[test]

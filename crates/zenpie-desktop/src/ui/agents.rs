@@ -31,7 +31,9 @@ use zenpie_api::{ModelPolicyDto, WebSearchMode};
 
 use actions::{agent_sync_fingerprint, resolve_agent_has_pending_changes};
 use detail::{AgentDetailTab, AgentDetailViewFlags, render_agent_detail_card};
-use model_picker::{ModelPickerEntry, build_model_picker_entries_for_router, resolve_model_entry};
+use model_picker::{
+    ModelPickerEntry, ModelPickerInput, build_model_picker_entries_for_router, resolve_model_entry,
+};
 use sections::{
     render_agent_rail_item, render_global_context_limit_section, render_global_strategy_strip,
     render_web_search_mode_section,
@@ -44,6 +46,7 @@ use super::components::{
     scroll_column, segmented_control, tonal_section, weight,
 };
 use super::models::resolve_router_engine_availability;
+use super::models::route_catalog::effective_router_settings_value;
 use crate::agent_sync::{
     AgentOwnershipMode, AgentSyncPolicy, available_agent_models_with_keypools,
 };
@@ -172,6 +175,11 @@ enum AgentUiAction {
         plugin_id: String,
         policy: AgentSyncPolicy,
     },
+    ApplyModelChoice {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+        model_policy: Option<ModelPolicyDto>,
+    },
     SaveMatrixRows(Vec<MatrixRow>),
     ApplyGlobalDefaults {
         mode: AgentOwnershipMode,
@@ -219,6 +227,10 @@ pub(super) fn canonical_agent_id(plugin_id: &str) -> String {
 
 pub(super) fn friendly_tool_name(plugin_id: &str, fallback_name: &str) -> String {
     crate::agent_labels::resolve_agent_label_with_fallback(plugin_id, fallback_name)
+}
+
+pub(super) fn keep_existing_model_label(agent_name: &str) -> String {
+    format!("保持 {agent_name} 的原有模型配置")
 }
 
 /// Split installed agent plugins into `(detected_active_rows, undetected_or_disabled_rows)`.
@@ -357,7 +369,7 @@ impl ShellView {
             });
         }
 
-        let Some(tx_for_sheets) = self.live.as_ref().map(|l| l.tx.clone()) else {
+        if self.live.is_none() {
             ui.column()
                 .fill()
                 .bg(c(p.canvas))
@@ -369,7 +381,7 @@ impl ShellView {
                     });
                 });
             return;
-        };
+        }
 
         let (selected_agent_pref, mut search_query, detail_tab) = with_agents_ui(|s| {
             (
@@ -412,9 +424,13 @@ impl ShellView {
                             live.local_plugins.as_ref(),
                         )
                         .is_blocked();
+                        let effective_router_settings = effective_router_settings_value(
+                            &live.router_config,
+                            &live.router_settings,
+                        );
                         let (gateway_default_model, _) = if router_active {
                             available_agent_models_with_keypools(
-                                &live.router_settings,
+                                &effective_router_settings,
                                 &live.provider_models,
                                 Some(live.keypools.as_slice()),
                             )
@@ -521,15 +537,17 @@ impl ShellView {
                                 inactive_rows.iter().copied().filter(matches_query).collect();
 
                             // Shared model catalog lookup for scannable 2-line rail items.
-                            let catalog_entries = build_model_picker_entries_for_router(
-                                &live.detailed_models,
-                                &live.provider_models,
-                                &live.router_settings,
-                                &live.model_policy,
-                                "",
-                                Some(live.keypools.as_slice()),
-                                router_active,
-                            );
+                            let catalog_entries =
+                                build_model_picker_entries_for_router(ModelPickerInput {
+                                    detailed_models: &live.detailed_models,
+                                    provider_models: &live.provider_models,
+                                    router_settings: &effective_router_settings,
+                                    model_policy: &live.model_policy,
+                                    agent_id: "",
+                                    keypools: Some(live.keypools.as_slice()),
+                                    peers: &live.peers,
+                                    router_active,
+                                });
                             let rail_subtitle_for = |row: &LiveAgentRow| -> String {
                                 if !row.active {
                                     return "已停用".to_string();
@@ -539,6 +557,9 @@ impl ShellView {
                                 }
                                 if row.policy.mode == AgentOwnershipMode::Private {
                                     return "不接管".to_string();
+                                }
+                                if !row.policy.sync_models {
+                                    return "保持原有模型配置".to_string();
                                 }
                                 let pinned = row
                                     .policy
@@ -551,10 +572,7 @@ impl ShellView {
                                     Some(mid) => resolve_model_entry(mid, &catalog_entries)
                                         .map(|e| e.display_model.clone())
                                         .unwrap_or_else(|| mid.to_string()),
-                                    None => catalog_entries
-                                        .first()
-                                        .map(|e| format!("自动 · {}", e.display_model))
-                                        .unwrap_or_else(|| "暂无可用模型".to_string()),
+                                    None => "未选择模型".to_string(),
                                 }
                             };
 
@@ -729,13 +747,16 @@ impl ShellView {
                                         if let Some(sel) = selected_row {
                                             let aid = canonical_agent_id(&sel.plugin_id);
                                             let entries = build_model_picker_entries_for_router(
-                                                &live.detailed_models,
-                                                &live.provider_models,
-                                                &live.router_settings,
-                                                &live.model_policy,
-                                                &aid,
-                                                Some(live.keypools.as_slice()),
-                                                router_active,
+                                                ModelPickerInput {
+                                                    detailed_models: &live.detailed_models,
+                                                    provider_models: &live.provider_models,
+                                                    router_settings: &effective_router_settings,
+                                                    model_policy: &live.model_policy,
+                                                    agent_id: &aid,
+                                                    keypools: Some(live.keypools.as_slice()),
+                                                    peers: &live.peers,
+                                                    router_active,
+                                                },
                                             );
                                             render_agent_detail_card(
                                                 ui,
@@ -831,7 +852,7 @@ impl ShellView {
             }
 
             let mut drawer_actions = Vec::new();
-            let sheet_shown = render_agent_model_sheet(ui, &p, &tx_for_sheets, allow_escape);
+            let sheet_shown = render_agent_model_sheet(ui, &p, allow_escape, &mut drawer_actions);
             if !sheet_shown
                 && let Some(live) = self.live.as_ref()
                 && let Some(preview_state) = &live.agent_preview

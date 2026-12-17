@@ -8,7 +8,9 @@ use zenpie_api::{
 };
 
 use super::model_picker::ModelPickerEntry;
-use super::sheets::{AgentDefaultModelSheetState, render_agent_model_picker_body};
+use super::sheets::{
+    AgentDefaultModelSheetState, ModelPickerFilter, render_agent_model_picker_body,
+};
 use super::*;
 use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
 use crate::session::LiveAgentRow;
@@ -58,7 +60,7 @@ fn agent_model_sheet_renders_200_models_without_collapsing_offscreen() {
             model_policy: ModelPolicyDto::default(),
             gateway_default: Some("zenmux/model-000".into()),
             entries,
-            selected_provider: None,
+            source_filter: ModelPickerFilter::All,
             filter: String::new(),
             custom_model: String::new(),
         },
@@ -781,5 +783,106 @@ fn tiered_preview_drawer_renders_core_configs_and_collapsed_skills_cleanly_offsc
     assert!(
         probe_expanded.skill_file_rects.contains_key(target_file),
         "expanded skill card must render its file rows"
+    );
+}
+
+#[test]
+fn keep_existing_model_config_disables_controls_and_hugs_three_rows_offscreen() {
+    struct DetailHarness {
+        palette: Palette,
+        live: crate::ui::state::LiveMatrix,
+        row: LiveAgentRow,
+        entries: Vec<ModelPickerEntry>,
+        actions: Vec<AgentUiAction>,
+    }
+
+    impl App for DetailHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            LAST_AGENTS_PROBE.with(|slot| *slot.borrow_mut() = AgentsLayoutProbe::default());
+            ui.column().fill().children(|ui| {
+                detail::render_agent_detail_card(
+                    ui,
+                    &self.palette,
+                    &self.live,
+                    &self.row,
+                    self.entries.clone(),
+                    detail::AgentDetailViewFlags {
+                        gateway_default_model: Some("deepseek-flash"),
+                        mcp_enabled: true,
+                        skills_enabled: true,
+                        active_tab: AgentDetailTab::Config,
+                        has_pending_changes: false,
+                        fill_height: true,
+                    },
+                    &mut self.actions,
+                );
+            });
+        }
+    }
+
+    let (live, _rx) = crate::ui::state::LiveMatrix::new_for_test();
+    let row = LiveAgentRow {
+        plugin_id: "agent-pi".into(),
+        name: "Pi".into(),
+        version: "0.0.2".into(),
+        active: true,
+        detected: true,
+        binary_path: Some("/usr/local/bin/pi".into()),
+        last_snapshot: Some("snap-1".into()),
+        rules_support: AgentRulesSupport::default(),
+        private_state: AgentPrivateState::default(),
+        policy: AgentSyncPolicy {
+            mode: AgentOwnershipMode::Merge,
+            default_model: Some("deepseek-flash".into()),
+            reasoning_effort: Some("high".into()),
+            sync_models: false,
+            sync_mcp: true,
+            sync_skills: true,
+            sync_rules: true,
+        },
+    };
+    let entries = vec![ModelPickerEntry {
+        id: "deepseek-flash".into(),
+        display_model: "DeepSeek Flash".into(),
+        provider_id: "deepseek".into(),
+        provider_label: "DeepSeek".into(),
+        native_context: Some(1_000_000),
+        effective_context: Some(1_000_000),
+        context_capped: false,
+        reasoning_efforts: vec!["low".into(), "high".into(), "max".into()],
+    }];
+
+    let preset = ThemeMode::Light.default_preset();
+    let palette = Palette::for_preset(preset, AccentPreset::Graphite);
+    let mut harness = DetailHarness {
+        palette,
+        live,
+        row,
+        entries,
+        actions: Vec::new(),
+    };
+
+    let fonts = build_font_set(None, None);
+    let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+    ctx.set_locale(Locale::zh_cn());
+    let mut off = Offscreen::with_fonts(1180.0, 900.0, 1.0, &fonts).expect("offscreen");
+    ctx.frame(&mut off, &mut harness);
+    ctx.frame(&mut off, &mut harness);
+    assert!(!off.snapshot().pixels.is_empty());
+
+    let probe = LAST_AGENTS_PROBE.with(|slot| slot.borrow().clone());
+    let subcard = probe.config_subcard_rect.expect("config subcard rect");
+    let ctx_row = probe.context_row_rect.expect("context row rect");
+    let last_row = probe.last_config_row_rect.expect("last config row rect");
+    assert!(
+        ctx_row.h > 40.0,
+        "context row rect must have non-zero height: {ctx_row:?}"
+    );
+    // Row 3 (context cap) is now the final row inside the config subcard (Row 4 removed).
+    assert_eq!(last_row, ctx_row);
+    let bottom_gap = (subcard.y + subcard.h) - (last_row.y + last_row.h);
+    assert!(
+        (0.0..=24.0).contains(&bottom_gap),
+        "config subcard must hug 3 rows cleanly (bottom_gap={bottom_gap:.1}, subcard={subcard:?}, last_row={last_row:?})"
     );
 }

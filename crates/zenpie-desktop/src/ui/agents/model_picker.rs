@@ -2,14 +2,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use zenpie_api::{InferenceModelItem, ModelPolicyDto, PoolStatus, ProviderModelsResponse};
+use zenpie_api::{
+    InferenceModelItem, ModelPolicyDto, PeerInfo, PoolStatus, ProviderModelsResponse,
+};
 
 use super::canonical_agent_id;
 use crate::agent_sync::{
-    AgentSyncPolicy, available_agent_models_with_keypools, is_provider_entry_configured,
-    reconcile_effort_for_model,
+    AgentSyncPolicy, is_provider_entry_configured, reconcile_effort_for_model,
 };
 use crate::model_names::{agent_title, bare_id};
+
+pub(super) const CUSTOM_ROUTE_FILTER_ID: &str = "route:custom";
+pub(super) const CUSTOM_ROUTE_LABEL: &str = "自定义路由";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ModelPickerEntry {
@@ -44,6 +48,10 @@ impl ModelPickerEntry {
         bare_id(&self.id, &self.provider_id)
     }
 
+    pub(super) fn is_custom_route(&self) -> bool {
+        self.provider_id == CUSTOM_ROUTE_FILTER_ID
+    }
+
     /// Match saved IDs independently of the human-readable title.
     pub(super) fn matches_model_id(&self, raw: &str) -> bool {
         let trimmed = raw.trim();
@@ -52,11 +60,23 @@ impl ModelPickerEntry {
         }
         self.id == trimmed
             || (!self.provider_id.is_empty()
+                && !self.is_custom_route()
                 && trimmed
                     .strip_prefix(self.provider_id.as_str())
                     .and_then(|rest| rest.strip_prefix('/'))
                     == Some(self.bare_model_id()))
     }
+}
+
+pub(super) struct ModelPickerInput<'a> {
+    pub(super) detailed_models: &'a [InferenceModelItem],
+    pub(super) provider_models: &'a ProviderModelsResponse,
+    pub(super) router_settings: &'a serde_json::Value,
+    pub(super) model_policy: &'a ModelPolicyDto,
+    pub(super) agent_id: &'a str,
+    pub(super) keypools: Option<&'a [PoolStatus]>,
+    pub(super) peers: &'a [PeerInfo],
+    pub(super) router_active: bool,
 }
 
 /// Build model picker entries from `detailed_models` + `provider_models`, keeping only enabled
@@ -71,28 +91,33 @@ pub(super) fn build_model_picker_entries_with_keypools(
     agent_id: &str,
     keypools: Option<&[PoolStatus]>,
 ) -> Vec<ModelPickerEntry> {
-    build_model_picker_entries_for_router(
+    build_model_picker_entries_for_router(ModelPickerInput {
         detailed_models,
         provider_models,
         router_settings,
         model_policy,
         agent_id,
         keypools,
-        true,
-    )
+        peers: &[],
+        router_active: true,
+    })
 }
 
 /// 同 [`build_model_picker_entries_with_keypools`]，显式感知核心路由组件是否处于运行中；
 /// 当 `router_active == false` 时仅产出 `{provider_id}/{model_id}` 直连条目并忽略 `router_settings`。
 pub(super) fn build_model_picker_entries_for_router(
-    detailed_models: &[InferenceModelItem],
-    provider_models: &ProviderModelsResponse,
-    router_settings: &serde_json::Value,
-    model_policy: &ModelPolicyDto,
-    agent_id: &str,
-    keypools: Option<&[PoolStatus]>,
-    router_active: bool,
+    input: ModelPickerInput<'_>,
 ) -> Vec<ModelPickerEntry> {
+    let ModelPickerInput {
+        detailed_models,
+        provider_models,
+        router_settings,
+        model_policy,
+        agent_id,
+        keypools,
+        peers,
+        router_active,
+    } = input;
     let effective_router = if router_active {
         router_settings
     } else {
@@ -163,13 +188,45 @@ pub(super) fn build_model_picker_entries_for_router(
             && !crate::agent_sync::is_pure_passthrough_protocols(&prov.protocols)
     };
 
-    let router_routes = extract_router_routes(effective_router);
+    let peer_names_by_id: BTreeMap<&str, &str> = peers
+        .iter()
+        .filter_map(|peer| {
+            let pid = peer.id.trim();
+            let name = peer.name.trim();
+            (!pid.is_empty() && !name.is_empty()).then_some((pid, name))
+        })
+        .collect();
+    let format_peer_label = |peer_id: &str| -> String {
+        let display = peer_names_by_id.get(peer_id).copied().unwrap_or(peer_id);
+        if display.is_empty() {
+            "远程服务器".to_string()
+        } else if display.starts_with("远程服务器") {
+            display.to_string()
+        } else {
+            format!("远程服务器 {display}")
+        }
+    };
+
+    let is_peer_disabled = |peer_id: &str| -> bool {
+        let trimmed = peer_id.trim();
+        !trimmed.is_empty() && peers.iter().any(|p| p.id.trim() == trimmed && !p.enabled)
+    };
+
+    let (router_route_order, router_routes) = extract_router_routes(effective_router);
     let disabled_direct_models = extract_disabled_direct_models(effective_router);
     let disabled_route_names = extract_disabled_route_names(effective_router);
+    let is_direct_model_disabled = |provider_id: &str, bare: &str, raw_id: &str| -> bool {
+        disabled_direct_models.contains(raw_id)
+            || (!provider_id.is_empty()
+                && disabled_direct_models.contains(&format!("{provider_id}/{bare}")))
+    };
     let peer_detailed_by_pair: BTreeMap<(&str, &str), &InferenceModelItem> = detailed_models
         .iter()
         .filter_map(|item| {
             let peer = item.owned_by.strip_prefix("peer:")?;
+            if is_peer_disabled(peer) {
+                return None;
+            }
             let bare = bare_id(item.id.trim(), peer);
             (!bare.is_empty()).then_some(((peer, bare), item))
         })
@@ -177,7 +234,7 @@ pub(super) fn build_model_picker_entries_for_router(
 
     let route_candidate_is_active = |c: &RouteCandidateMeta| -> bool {
         if c.is_peer {
-            true
+            !is_peer_disabled(&c.provider)
         } else {
             !c.provider.is_empty() && origin_is_active(&c.provider, &c.up_model)
         }
@@ -211,11 +268,7 @@ pub(super) fn build_model_picker_entries_for_router(
         let mut raw_efforts: Vec<String> = Vec::new();
         for cand in &active_cands {
             let lbl = if cand.is_peer {
-                if cand.provider.is_empty() {
-                    "远程服务器".to_string()
-                } else {
-                    format!("远程服务器 {}", cand.provider)
-                }
+                format_peer_label(&cand.provider)
             } else {
                 configured_provider_labels
                     .get(cand.provider.as_str())
@@ -244,12 +297,16 @@ pub(super) fn build_model_picker_entries_for_router(
                 raw_efforts.extend(pm_item.reasoning_efforts.iter().cloned());
             }
         }
-        let provider_label = if labels.is_empty() {
-            "自定义路线".to_string()
+        let is_custom_route = !rm.auto_discovered;
+        let (provider_id, provider_label) = if is_custom_route || labels.is_empty() {
+            (
+                CUSTOM_ROUTE_FILTER_ID.to_string(),
+                CUSTOM_ROUTE_LABEL.to_string(),
+            )
         } else {
-            labels.join(" → ")
+            (primary_provider_id, labels[0].clone())
         };
-        let is_multi_provider = active_cands.len() > 1 || labels.len() > 1;
+        let is_multi_provider = is_custom_route || active_cands.len() > 1 || labels.len() > 1;
         let efforts = if !rm.explicit_efforts.is_empty() {
             rm.explicit_efforts.clone()
         } else {
@@ -257,7 +314,7 @@ pub(super) fn build_model_picker_entries_for_router(
         };
         let native_ctx = rm.max_context_tokens.or(native_ctx);
         Some(DerivedRouteMeta {
-            provider_id: primary_provider_id,
+            provider_id,
             provider_label,
             is_multi_provider,
             native_ctx,
@@ -286,20 +343,26 @@ pub(super) fn build_model_picker_entries_for_router(
             continue;
         }
 
-        // Remote server models are surfaced under their remote server label.
+        // Remote server direct models are surfaced under their concrete server label,
+        // strictly excluding disabled servers and disabled direct models.
         if let Some(peer) = item.owned_by.strip_prefix("peer:") {
-            if seen_ids.contains(raw_id) {
+            let bare = bare_id(raw_id, peer);
+            if bare.is_empty()
+                || is_peer_disabled(peer)
+                || is_direct_model_disabled(peer, bare, raw_id)
+                || seen_ids.contains(raw_id)
+            {
                 continue;
             }
             seen_ids.insert(raw_id.to_owned());
-            let display_model = agent_title(bare_id(raw_id, peer), None, "");
+            let display_model = agent_title(bare, None, "");
             let native_ctx = item.limit.as_ref().and_then(|l| l.context);
             let (effective_context, context_capped) = make_ctx(native_ctx);
             entries.push(ModelPickerEntry {
                 id: raw_id.to_owned(),
                 display_model,
                 provider_id: item.owned_by.clone(),
-                provider_label: format!("远程服务器 {peer}"),
+                provider_label: format_peer_label(peer),
                 native_context: native_ctx,
                 effective_context,
                 context_capped,
@@ -309,55 +372,54 @@ pub(super) fn build_model_picker_entries_for_router(
         }
 
         let route_meta = router_routes.get(raw_id);
+        let custom_route_meta = route_meta
+            .filter(|rm| !rm.auto_discovered)
+            .and_then(derive_route_meta);
+        let is_custom_route = custom_route_meta.is_some();
         let mut is_multi_provider = false;
         let (provider_id, provider_label, bare): (String, String, &str) =
-            if !item.providers.is_empty() {
+            if let Some(dm) = custom_route_meta.as_ref() {
+                is_multi_provider = true;
+                (dm.provider_id.clone(), dm.provider_label.clone(), raw_id)
+            } else if !item.providers.is_empty() {
                 let active_origins: Vec<&zenpie_api::ModelProviderOrigin> = item
                     .providers
                     .iter()
                     .filter(|o| {
-                        if o.plugin == "peer" || o.provider.starts_with("peer:") {
-                            return true;
+                        if let Some(peer) = o.provider.strip_prefix("peer:") {
+                            return !is_peer_disabled(peer);
+                        }
+                        if o.plugin == "peer" {
+                            return !is_peer_disabled(&o.provider);
                         }
                         let bare = bare_id(raw_id, &o.provider);
-                        if origin_is_active(&o.provider, bare) {
-                            return true;
-                        }
-                        route_meta.is_some_and(|rm| {
-                            rm.candidates.iter().any(|c| {
-                                !c.is_peer
-                                    && c.provider == o.provider
-                                    && origin_is_active(&c.provider, &c.up_model)
-                            })
-                        })
+                        origin_is_active(&o.provider, bare)
                     })
                     .collect();
                 if active_origins.is_empty() {
-                    if let Some(dm) = route_meta.and_then(derive_route_meta) {
+                    if let Some(dm) = route_meta
+                        .filter(|rm| rm.auto_discovered)
+                        .and_then(derive_route_meta)
+                    {
                         is_multi_provider = dm.is_multi_provider;
                         (dm.provider_id, dm.provider_label, raw_id)
                     } else {
                         continue;
                     }
                 } else {
-                    is_multi_provider = active_origins.len() > 1
-                        || route_meta.is_some_and(|rm| rm.candidates.iter().any(|c| c.is_peer));
+                    is_multi_provider = active_origins.len() > 1;
                     let pid = active_origins[0].provider.as_str();
-                    let labels: Vec<&str> = active_origins
-                        .iter()
-                        .map(|o| {
-                            if o.label.trim().is_empty() {
-                                configured_provider_labels
-                                    .get(o.provider.as_str())
-                                    .copied()
-                                    .unwrap_or(o.provider.as_str())
-                            } else {
-                                o.label.as_str()
-                            }
-                        })
-                        .collect();
+                    let lbl = if active_origins[0].label.trim().is_empty() {
+                        configured_provider_labels
+                            .get(pid)
+                            .copied()
+                            .unwrap_or(pid)
+                            .to_owned()
+                    } else {
+                        active_origins[0].label.clone()
+                    };
                     let disp = bare_id(raw_id, pid);
-                    (pid.to_owned(), labels.join(" → "), disp)
+                    (pid.to_owned(), lbl, disp)
                 }
             } else if let Some(matches) = pm_by_bare.get(raw_id)
                 && let Some(&(pid, lbl, _)) = matches.first()
@@ -367,7 +429,10 @@ pub(super) fn build_model_picker_entries_for_router(
                 && let Some(&(lbl, _)) = pm_by_pair.get(&(prefix, rest))
             {
                 (prefix.to_owned(), lbl.to_owned(), rest)
-            } else if let Some(dm) = route_meta.and_then(derive_route_meta) {
+            } else if let Some(dm) = route_meta
+                .filter(|rm| rm.auto_discovered)
+                .and_then(derive_route_meta)
+            {
                 is_multi_provider = dm.is_multi_provider;
                 (dm.provider_id, dm.provider_label, raw_id)
             } else if has_catalog && known_model_enabled.get(raw_id) == Some(&false) {
@@ -380,7 +445,7 @@ pub(super) fn build_model_picker_entries_for_router(
                 continue;
             } else if !item.owned_by.trim().is_empty()
                 && item.owned_by != "zenpie"
-                && (!has_catalog || configured_provider_labels.contains_key(item.owned_by.as_str()))
+                && (!has_catalog || origin_is_active(&item.owned_by, raw_id))
             {
                 let lbl = configured_provider_labels
                     .get(item.owned_by.as_str())
@@ -394,9 +459,13 @@ pub(super) fn build_model_picker_entries_for_router(
                 (String::new(), String::new(), raw_id)
             };
 
+        if !is_custom_route && is_direct_model_disabled(&provider_id, bare, raw_id) {
+            continue;
+        }
+
         let collided = bare_provider_count.get(bare).copied().unwrap_or(0) > 1;
 
-        let effective_id = if !is_multi_provider && !provider_id.is_empty() {
+        let effective_id = if !is_custom_route && !is_multi_provider && !provider_id.is_empty() {
             if !seen_provider_models.insert((provider_id.clone(), bare.to_owned())) {
                 continue;
             }
@@ -410,6 +479,10 @@ pub(super) fn build_model_picker_entries_for_router(
         } else {
             raw_id.to_owned()
         };
+
+        if !is_custom_route && disabled_direct_models.contains(&effective_id) {
+            continue;
+        }
 
         if !seen_ids.insert(effective_id.clone()) {
             continue;
@@ -521,53 +594,71 @@ pub(super) fn build_model_picker_entries_for_router(
         }
     }
 
-    if router_active {
-        let (_, fallback_ids) =
-            available_agent_models_with_keypools(effective_router, provider_models, keypools);
-        for id in fallback_ids {
-            let already_represented = seen_ids.contains(&id)
-                || entries
-                    .iter()
-                    .any(|e| e.matches_model_id(&id) || e.bare_model_id() == id);
-            if already_represented {
+    // Enabled remote server direct models not already surfaced by `detailed_models`.
+    for peer in peers.iter().filter(|p| p.enabled) {
+        let peer_id = peer.id.trim();
+        if peer_id.is_empty() {
+            continue;
+        }
+        let peer_owner = format!("peer:{peer_id}");
+        let peer_label = format_peer_label(peer_id);
+        for m in &peer.models {
+            let raw = m.id.trim();
+            if raw.is_empty() || crate::agent_sync::is_pure_passthrough_protocols(&m.protocols) {
                 continue;
             }
-            if seen_ids.insert(id.clone()) {
-                if let Some(dm) = router_routes.get(id.as_str()).and_then(derive_route_meta) {
-                    let (effective_context, context_capped) = make_ctx(dm.native_ctx);
-                    entries.push(ModelPickerEntry {
-                        id: id.clone(),
-                        display_model: dm.display_name.unwrap_or(id),
-                        provider_id: dm.provider_id,
-                        provider_label: dm.provider_label,
-                        native_context: dm.native_ctx,
-                        effective_context,
-                        context_capped,
-                        reasoning_efforts: dm.efforts,
-                    });
-                    continue;
-                }
-                let explicit_efforts = router_routes
-                    .get(id.as_str())
-                    .map(|rm| rm.explicit_efforts.clone())
-                    .unwrap_or_default();
-                let (provider_id, provider_label, display_model) = if let Some((prefix, rest)) =
-                    id.split_once('/')
-                    && let Some(&lbl) = configured_provider_labels.get(prefix)
-                {
-                    (prefix.to_owned(), lbl.to_owned(), rest.to_owned())
-                } else {
-                    (String::new(), "自定义路线".into(), id.clone())
-                };
+            let bare = bare_id(raw, peer_id);
+            if bare.is_empty() {
+                continue;
+            }
+            let candidate_id = format!("{peer_id}/{bare}");
+            if is_direct_model_disabled(peer_id, bare, &candidate_id) {
+                continue;
+            }
+            if seen_ids.insert(candidate_id.clone()) {
+                let native_ctx = m.limit.as_ref().and_then(|l| l.context);
+                let (effective_context, context_capped) = make_ctx(native_ctx);
                 entries.push(ModelPickerEntry {
-                    id,
-                    display_model,
-                    provider_id,
-                    provider_label,
-                    native_context: None,
-                    effective_context: None,
-                    context_capped: false,
-                    reasoning_efforts: explicit_efforts,
+                    id: candidate_id,
+                    display_model: agent_title(bare, None, ""),
+                    provider_id: peer_owner.clone(),
+                    provider_label: peer_label.clone(),
+                    native_context: native_ctx,
+                    effective_context,
+                    context_capped,
+                    reasoning_efforts: zenpie_api::normalize_effort_list(&m.reasoning_efforts),
+                });
+            }
+        }
+    }
+
+    // Enabled custom routes configured in router settings (strictly excluding disabled routes
+    // and aliases; preserving user-configured route order).
+    if router_active {
+        for route_name in router_route_order {
+            if seen_ids.contains(&route_name) {
+                continue;
+            }
+            let Some(rm) = router_routes.get(route_name.as_str()) else {
+                continue;
+            };
+            if rm.auto_discovered {
+                continue;
+            }
+            let Some(dm) = derive_route_meta(rm) else {
+                continue;
+            };
+            if seen_ids.insert(route_name.clone()) {
+                let (effective_context, context_capped) = make_ctx(dm.native_ctx);
+                entries.push(ModelPickerEntry {
+                    id: route_name.clone(),
+                    display_model: dm.display_name.unwrap_or(route_name),
+                    provider_id: dm.provider_id,
+                    provider_label: dm.provider_label,
+                    native_context: dm.native_ctx,
+                    effective_context,
+                    context_capped,
+                    reasoning_efforts: dm.efforts,
                 });
             }
         }
@@ -592,6 +683,7 @@ struct RouteCandidateMeta {
 }
 
 struct RouteMeta {
+    auto_discovered: bool,
     candidates: Vec<RouteCandidateMeta>,
     explicit_efforts: Vec<String>,
     display_name: Option<String>,
@@ -629,13 +721,16 @@ fn extract_disabled_route_names(router_settings: &serde_json::Value) -> BTreeSet
         .unwrap_or_default()
 }
 
-fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String, RouteMeta> {
+fn extract_router_routes(
+    router_settings: &serde_json::Value,
+) -> (Vec<String>, BTreeMap<String, RouteMeta>) {
+    let mut order = Vec::new();
     let mut routes = BTreeMap::new();
     let Some(arr) = router_settings
         .get("routes")
         .and_then(serde_json::Value::as_array)
     else {
-        return routes;
+        return (order, routes);
     };
     for r in arr {
         if r.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
@@ -649,6 +744,10 @@ fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String
         else {
             continue;
         };
+        let auto_discovered = r
+            .get("auto_discovered")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         let raw_explicit: Vec<String> = r
             .get("reasoning_efforts")
             .and_then(serde_json::Value::as_array)
@@ -712,9 +811,13 @@ fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String
             .get("max_context_tokens")
             .and_then(serde_json::Value::as_u64)
             .filter(|&v| v > 0);
+        if !routes.contains_key(name) {
+            order.push(name.to_string());
+        }
         routes.insert(
             name.to_string(),
             RouteMeta {
+                auto_discovered,
                 candidates,
                 explicit_efforts,
                 display_name,
@@ -722,7 +825,7 @@ fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String
             },
         );
     }
-    routes
+    (order, routes)
 }
 
 /// Resolve a tool's active model metadata (provider origin + real plugin `reasoning_efforts`).
@@ -741,6 +844,17 @@ pub(super) fn resolve_model_entry<'a>(
         .or_else(|| entries.iter().find(|e| e.bare_model_id() == trimmed))
 }
 
+/// User selection emitted by the per-agent default model picker drawer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AgentModelChoice {
+    /// Keep the tool's existing local model config (`sync_models = false`).
+    KeepExisting,
+    /// Sync model config and follow the gateway's default route (`sync_models = true, default_model = None`).
+    FollowGatewayDefault,
+    /// Sync model config and pin a specific default model (`sync_models = true, default_model = Some(id)`).
+    Model(String),
+}
+
 /// Compute updated `(AgentSyncPolicy, ModelPolicyDto)` when switching an agent's default model.
 pub(super) fn apply_agent_model_choice(
     plugin_id: &str,
@@ -748,12 +862,26 @@ pub(super) fn apply_agent_model_choice(
     current_model_policy: &ModelPolicyDto,
     gateway_default: Option<&str>,
     entries: &[ModelPickerEntry],
-    choice: Option<String>,
+    choice: AgentModelChoice,
 ) -> (AgentSyncPolicy, ModelPolicyDto) {
     let mut next_policy = current_policy.clone();
-    next_policy.default_model = choice
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let mut next_mp = current_model_policy.clone();
+
+    match choice {
+        AgentModelChoice::KeepExisting => {
+            next_policy.sync_models = false;
+            return (next_policy, next_mp);
+        }
+        AgentModelChoice::FollowGatewayDefault => {
+            next_policy.sync_models = true;
+            next_policy.default_model = None;
+        }
+        AgentModelChoice::Model(raw) => {
+            next_policy.sync_models = true;
+            let trimmed = raw.trim();
+            next_policy.default_model = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+    }
 
     let agent_id = canonical_agent_id(plugin_id);
     let effective_model = next_policy
@@ -775,7 +903,6 @@ pub(super) fn apply_agent_model_choice(
     let reconciled = reconcile_effort_for_model(prior_effort, target_efforts);
     next_policy.reasoning_effort = reconciled.clone();
 
-    let mut next_mp = current_model_policy.clone();
     match reconciled {
         Some(val) => {
             next_mp.per_agent_reasoning_effort.insert(agent_id, val);
