@@ -6,7 +6,7 @@ use cpui::{Key, Ui};
 use cpui_icons::IconName;
 
 use super::gateway_quickstart::GatewayQuickStartState;
-use super::keys_zones::outlined_card;
+use super::keys_zones::{PendingDeleteKey, outlined_card};
 use super::sheets_keys::{KeysZonesRenderCtx, KeysZonesSheetsState, render_keys_zones_sheets};
 use super::{network_zone_text, normalize_http_url};
 use crate::session::Command;
@@ -29,6 +29,7 @@ struct GatewayPageState {
     sheets: KeysZonesSheetsState,
     quickstart: GatewayQuickStartState,
     expanded_middlewares: BTreeSet<String>,
+    pending_delete_key: Option<PendingDeleteKey>,
 }
 
 struct GatewayInstanceMeta {
@@ -225,6 +226,11 @@ impl ShellView {
                 {
                     self.models_ui.protocol_ui.matrix_drawer_open = false;
                 }
+                if prev_tab == GatewayTab::KeysAndRules
+                    && self.gateway_tab != GatewayTab::KeysAndRules
+                {
+                    state.pending_delete_key = None;
+                }
 
                 scroll_column(ui).gap(16.0).children(|ui| {
                     if safe_mode {
@@ -240,7 +246,11 @@ impl ShellView {
                             }
                             restart_clicked |= card_act.restart_clicked;
                             stop_clicked |= card_act.stop_clicked;
-                            self.settings_keys_and_rules_workspace(ui, &mut state.sheets);
+                            self.settings_keys_and_rules_workspace(
+                                ui,
+                                &mut state.sheets,
+                                &mut state.pending_delete_key,
+                            );
                         }
                         GatewayTab::QuickStart => {
                             self.gateway_quickstart_tab(
@@ -269,6 +279,15 @@ impl ShellView {
                     allow_escape: allow_escape && !protocol_drawer_open,
                 },
             );
+
+            if self.gateway_tab == GatewayTab::KeysAndRules
+                && allow_escape
+                && !state.sheets.has_open_sheet()
+                && state.pending_delete_key.is_some()
+                && ui.take_key(Key::Escape)
+            {
+                state.pending_delete_key = None;
+            }
 
             if protocol_drawer_open {
                 if allow_escape && !state.sheets.has_open_sheet() && ui.take_key(Key::Escape) {
