@@ -247,24 +247,91 @@ pub(super) fn classify_models_error(code: Option<&str>) -> ProviderModelFetchSta
     }
 }
 
-fn router_settings_view(cfg: &GatewayConfig, router_plugin_id: Option<&str>) -> Value {
+/// 路由设置视图及其来源：优先取内存 `cfg.router`（来源为 `None`），
+/// 否则回退到路由插件持久化的 `default` 模块设置（来源为该插件 id）。
+fn router_settings_view(
+    cfg: &GatewayConfig,
+    router_plugin_id: Option<&str>,
+) -> (Value, Option<String>) {
     if !cfg.router.is_empty() {
-        return cfg.router.to_legacy_value();
+        return (cfg.router.to_legacy_value(), None);
     }
     if let Some(pid) = router_plugin_id.map(str::trim).filter(|s| !s.is_empty()) {
         let legacy = cfg.settings(pid, "default");
         if legacy.is_object() {
-            return legacy;
+            return (legacy, Some(pid.to_string()));
         }
     }
-    for modules in cfg.plugin_settings.values() {
+    for (pid, modules) in &cfg.plugin_settings {
         if let Some(val) = modules.get("default")
             && val.get("routes").is_some_and(Value::is_array)
         {
-            return val.clone();
+            return (val.clone(), Some(pid.clone()));
         }
     }
-    Value::Object(Map::new())
+    (Value::Object(Map::new()), None)
+}
+
+/// 归属路由配置的四个键：镜像进插件设置时只覆盖它们，模块里的其余键原样保留。
+const ROUTER_SETTING_KEYS: [&str; 4] = [
+    "routes",
+    "aliases",
+    "default_route",
+    "disabled_direct_models",
+];
+
+/// 路由配置的写入口：内存 `cfg.router` 与路由插件持久化的 `default` 模块设置一起更新。
+///
+/// 宿主只在 `cfg.router` 非空时才用它覆盖插件设置；`cfg.router` 为空（清理后一条不剩，
+/// 或调用方刚提交了一份空配置）时，下发给路由插件的就是插件设置里的旧内容。
+/// 只写 `cfg.router` 会让被清理的遗留路由在下一次选路时原样复活。
+pub(crate) fn store_router_config(
+    cfg: &mut GatewayConfig,
+    router_plugin_id: Option<&str>,
+    router: zenpie_core::router::RouterConfig,
+) {
+    let view = router.to_legacy_value();
+    cfg.router = router;
+    mirror_router_settings(cfg, router_plugin_id, &view);
+}
+
+/// 把 `router_settings_view` 经就地裁剪后的视图写回；视图取自哪个插件就写回哪个插件，
+/// 取自 `cfg.router` 时退回调用方传入的路由插件 id。
+fn store_router_settings_view(
+    cfg: &mut GatewayConfig,
+    router_plugin_id: Option<&str>,
+    origin: Option<&str>,
+    settings: &Value,
+) {
+    cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(settings);
+    mirror_router_settings(cfg, origin.or(router_plugin_id), settings);
+}
+
+/// 只覆盖插件设置里已存在的 `default` 模块对象：不存在就没有可复活的旧内容，无需创建。
+fn mirror_router_settings(cfg: &mut GatewayConfig, plugin_id: Option<&str>, settings: &Value) {
+    let Some(pid) = plugin_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Some(module) = cfg
+        .plugin_settings
+        .get_mut(pid)
+        .and_then(|modules| modules.get_mut("default"))
+    else {
+        return;
+    };
+    let Some(obj) = module.as_object_mut() else {
+        return;
+    };
+    for key in ROUTER_SETTING_KEYS {
+        match settings.get(key) {
+            Some(v) => {
+                obj.insert(key.into(), v.clone());
+            }
+            None => {
+                obj.remove(key);
+            }
+        }
+    }
 }
 
 pub(crate) fn effective_entry_pool(entry: &ProviderModelsEntry) -> &str {
@@ -387,7 +454,8 @@ fn has_existing_routes_for_provider(
     plugin_id: &str,
     provider_id: &str,
 ) -> bool {
-    router_settings_view(cfg, router_plugin_id)
+    let (settings, _) = router_settings_view(cfg, router_plugin_id);
+    settings
         .get("routes")
         .and_then(Value::as_array)
         .into_iter()
@@ -545,10 +613,11 @@ fn prune_legacy_auto_discovered_routes(router_settings: &mut Value) -> usize {
 
 pub(crate) fn prune_unconfigured_pool_routes(
     cfg: &mut GatewayConfig,
+    router_plugin_id: Option<&str>,
     plugin_id: &str,
     pool_id: &str,
 ) -> usize {
-    let mut settings = router_settings_view(cfg, None);
+    let (mut settings, origin) = router_settings_view(cfg, router_plugin_id);
     let Some(routes) = routes_array_mut(&mut settings) else {
         return 0;
     };
@@ -581,7 +650,7 @@ pub(crate) fn prune_unconfigured_pool_routes(
         }
     });
     if removed > 0 {
-        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
+        store_router_settings_view(cfg, router_plugin_id, origin.as_deref(), &settings);
     }
     removed
 }
@@ -678,7 +747,7 @@ pub(crate) fn prune_inactive_plugin_routes(
     explicitly_removed: &BTreeSet<String>,
     prune_unlisted_plugins: bool,
 ) -> usize {
-    let mut settings = router_settings_view(cfg, router_plugin_id);
+    let (mut settings, origin) = router_settings_view(cfg, router_plugin_id);
     let removed = prune_inactive_plugin_routes_in_settings(
         &mut settings,
         protected_plugins,
@@ -687,7 +756,7 @@ pub(crate) fn prune_inactive_plugin_routes(
         true,
     );
     if removed > 0 {
-        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
+        store_router_settings_view(cfg, router_plugin_id, origin.as_deref(), &settings);
     }
     removed
 }
@@ -717,7 +786,7 @@ pub(super) fn sync_routes_with_router_id(
     _entries: &[ProviderModelsEntry],
     active_plugins: Option<&BTreeSet<String>>,
 ) -> (Vec<String>, usize, usize) {
-    let mut settings = router_settings_view(cfg, router_plugin_id);
+    let (mut settings, origin) = router_settings_view(cfg, router_plugin_id);
     let empty_set = BTreeSet::new();
     let active_ref = active_plugins.unwrap_or(&empty_set);
     let mut pruned = prune_legacy_auto_discovered_routes(&mut settings);
@@ -734,7 +803,7 @@ pub(super) fn sync_routes_with_router_id(
         false,
     );
     if pruned > 0 {
-        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
+        store_router_settings_view(cfg, router_plugin_id, origin.as_deref(), &settings);
     }
     (Vec::new(), pruned, 0)
 }

@@ -70,6 +70,20 @@ impl SlotHandler for LoopingRouter {
     }
 }
 
+/// 供应商槽位上的占位插件：只为让候选通过「供应商插件已启用」的判定，本身不会被调用。
+struct DummyProvider;
+
+impl SlotHandler for DummyProvider {
+    fn invoke<'a>(
+        &'a self,
+        _ctx: &'a CallContext,
+        _method: &'a str,
+        _payload: &'a [u8],
+    ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+        Box::pin(async move { Ok(b"{}".to_vec()) })
+    }
+}
+
 struct LegacyArrayRouter;
 
 impl SlotHandler for LegacyArrayRouter {
@@ -685,6 +699,11 @@ async fn passthrough_external_router_mismatched_candidate_skips_without_protocol
             Arc::new(MismatchedProtocolRouter),
         )
         .expect("activate");
+    // 供应商插件在线，候选才会走到「协议不匹配」的跳过分支；未启用的插件在选路时就被剔除。
+    shared
+        .bus
+        .activate_multi(Slot::Provider, "provider-std", Arc::new(DummyProvider))
+        .expect("activate provider");
     let caller = Caller {
         key_id: "k1".into(),
         agent: None,
@@ -818,6 +837,12 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
         )
         .expect("activate router");
 
+    // 这里考察的是缺少协议插件时的提示，供应商插件须在线，候选才不会被选路提前剔除。
+    shared
+        .bus
+        .activate_multi(Slot::Provider, "provider-std", Arc::new(DummyProvider))
+        .expect("activate provider");
+
     let mut tb2 = TraceBuilder::new_at(shared.instance_id(), "inference", 2_000);
     let (resp2, _) = proxy_dispatch(
         Arc::clone(&shared),
@@ -876,17 +901,6 @@ async fn without_router_plugin_unknown_model_is_404_and_cross_proto_direct_is_50
         })
         .expect("mutate_config");
 
-    struct DummyProvider;
-    impl SlotHandler for DummyProvider {
-        fn invoke<'a>(
-            &'a self,
-            _ctx: &'a CallContext,
-            _method: &'a str,
-            _payload: &'a [u8],
-        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            Box::pin(async move { Ok(b"{}".to_vec()) })
-        }
-    }
     shared
         .bus
         .activate_multi(

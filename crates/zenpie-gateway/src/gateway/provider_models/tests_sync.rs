@@ -14,7 +14,8 @@ use zenpie_x::SingleFlight;
 use super::reasoning::{clamp_effort, sanitize_item_schema};
 use super::routes_sync::{
     apply_initial_catalog_policy, normalize_provider_models, prune_inactive_plugin_routes,
-    prune_unconfigured_pool_routes, sync_routes_with_config, sync_routes_with_router_for_plugins,
+    prune_unconfigured_pool_routes, store_router_config, sync_routes_with_config,
+    sync_routes_with_router_for_plugins, sync_routes_with_router_id,
 };
 use super::store::{CACHE_FILENAME, ProviderMeta, ProviderModelsStore};
 
@@ -542,7 +543,7 @@ fn active_plugin_snapshot_and_pool_removal_exclude_unconfigured_providers() {
     assert!(cfg.router.routes.is_empty());
 
     let removed_routes =
-        prune_unconfigured_pool_routes(&mut cfg, "provider-glm", "glm-bigmodel-coding");
+        prune_unconfigured_pool_routes(&mut cfg, None, "provider-glm", "glm-bigmodel-coding");
     assert_eq!(removed_routes, 0);
     assert!(cfg.router.routes.is_empty());
     assert_eq!(store.remove_pool("provider-glm", "glm-bigmodel-coding"), 1);
@@ -858,6 +859,91 @@ fn preferred_protocol_prioritizes_synced_route_protocols_and_populates_snapshot(
     let (added, _) = sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active);
     assert!(added.is_empty());
     assert!(cfg.router.routes.is_empty());
+}
+
+#[test]
+fn route_sync_removes_legacy_routes_from_persisted_router_settings_not_only_cfg_router() {
+    let mut cfg = GatewayConfig::default();
+    cfg.plugin_settings.insert(
+        "router-core".into(),
+        BTreeMap::from([(
+            "default".into(),
+            json!({
+                "aliases": {},
+                "routes": [
+                    {
+                        "name": "k3.1-pro",
+                        "auto_discovered": true,
+                        "candidates": [{"plugin": "provider-std", "provider": "kimi-code-cn", "pool": "kimi-code-cn", "model": "k3.1-pro", "protocols": ["openai"]}]
+                    },
+                    {
+                        "name": "glm-5.4",
+                        "auto_discovered": true,
+                        "candidates": [{"plugin": "provider-std", "provider": "zhipu-anthropic", "model": "glm-5.4", "protocols": ["anthropic"]}]
+                    }
+                ]
+            }),
+        )]),
+    );
+
+    let active = BTreeSet::from(["provider-kimi".to_string()]);
+    let (added, pruned, healed) =
+        sync_routes_with_router_id(&mut cfg, Some("router-core"), &[], Some(&active));
+    assert!(added.is_empty());
+    assert_eq!(pruned, 2);
+    assert_eq!(healed, 0);
+    assert!(cfg.router.is_empty(), "遗留路由是仅有的路由");
+
+    // `cfg.router` 清空后宿主会原样下发路由插件的持久化设置：清理必须落到那里，
+    // 否则遗留路由会在下一次选路时复活。
+    let persisted = cfg.settings("router-core", "default");
+    assert_eq!(persisted["routes"], json!([]));
+    assert_eq!(persisted["aliases"], json!({}));
+    let bus = zenpie_host::bus::SlotBus::default();
+    let handed =
+        crate::gateway::state::synthesize_router_settings(&cfg, &bus, "router-core", "default");
+    assert_eq!(handed["routes"], json!([]));
+
+    let (_, pruned_again, _) =
+        sync_routes_with_router_id(&mut cfg, Some("router-core"), &[], Some(&active));
+    assert_eq!(pruned_again, 0);
+    assert_eq!(cfg.settings("router-core", "default")["routes"], json!([]));
+}
+
+#[test]
+fn store_router_config_mirrors_routes_into_persisted_router_settings() {
+    let mut cfg = GatewayConfig::default();
+    cfg.plugin_settings.insert(
+        "router-core".into(),
+        BTreeMap::from([(
+            "default".into(),
+            json!({
+                "routes": [{"name": "stale", "candidates": [{"plugin": "provider-std", "provider": "p", "model": "m"}]}],
+                "aliases": {"fast": "stale"},
+                "default_route": "stale",
+                "disabled_direct_models": ["p/m"],
+                "tuning": {"breaker_threshold": 3}
+            }),
+        )]),
+    );
+
+    store_router_config(
+        &mut cfg,
+        Some("router-core"),
+        zenpie_core::router::RouterConfig::default(),
+    );
+
+    assert!(cfg.router.is_empty());
+    let persisted = cfg.settings("router-core", "default");
+    assert_eq!(persisted["routes"], json!([]));
+    assert_eq!(persisted["aliases"], json!({}));
+    assert!(persisted.get("default_route").is_none());
+    assert!(persisted.get("disabled_direct_models").is_none());
+    assert_eq!(
+        persisted["tuning"],
+        json!({"breaker_threshold": 3}),
+        "模块里不属于路由的键原样保留"
+    );
 }
 
 #[test]

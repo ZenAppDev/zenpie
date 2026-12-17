@@ -339,7 +339,13 @@ pub(super) async fn remove_pool_key(
             keys.is_empty()
         };
         if is_empty {
-            provider_models::prune_unconfigured_pool_routes(cfg, &plugin, &pool);
+            let router_id = s.bus.active(zenpie_host::Slot::Router);
+            provider_models::prune_unconfigured_pool_routes(
+                cfg,
+                router_id.as_ref().map(|r| r.plugin_id.as_str()),
+                &plugin,
+                &pool,
+            );
         }
         Ok(is_empty)
     })?;

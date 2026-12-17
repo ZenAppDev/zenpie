@@ -98,7 +98,7 @@ async fn target_supports_ws_with_function_tools(s: &Shared, target_protocol: &st
         .supports_native_web_search_with_function_tools
 }
 
-fn is_provider_plugin_active(s: &Shared, plugin_id: &str) -> bool {
+pub(super) fn is_provider_plugin_active(s: &Shared, plugin_id: &str) -> bool {
     !plugin_id.is_empty()
         && (s.loader.has_slot(plugin_id, Slot::Provider)
             || s.bus
@@ -131,6 +131,16 @@ pub(super) async fn prepare_provider_candidate(
     candidate: &RouteCandidate,
 ) -> Result<PreparedProviderCall, CandidateStep> {
     prepare_provider_candidate_with_guard(state, candidate, None).await
+}
+
+/// 候选实际归属的供应商插件：显式指定则用之，否则按供应商 id 反查模型目录。
+pub(super) fn effective_provider_plugin(s: &Shared, candidate: &RouteCandidate) -> String {
+    if !candidate.plugin.is_empty() {
+        return candidate.plugin.clone();
+    }
+    s.provider_models
+        .resolve_plugin_for_provider(&candidate.provider)
+        .unwrap_or_default()
 }
 
 pub(super) fn build_model_capabilities_json(
@@ -219,13 +229,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         .as_deref()
         .filter(|m| !m.is_empty())
         .unwrap_or(model);
-    let eff_plugin = if !candidate.plugin.is_empty() {
-        candidate.plugin.clone()
-    } else {
-        s.provider_models
-            .resolve_plugin_for_provider(&candidate.provider)
-            .unwrap_or_default()
-    };
+    let eff_plugin = effective_provider_plugin(s, candidate);
     let mut target_protocol = candidate
         .protocol
         .as_deref()

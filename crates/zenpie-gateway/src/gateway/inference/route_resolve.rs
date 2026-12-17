@@ -8,6 +8,7 @@ use zenpie_api::{RouteDecisionTrace, TraceHop};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 
+use super::dispatch_provider_prep::{effective_provider_plugin, is_provider_plugin_active};
 use super::{CONTROL_BUDGET, InboundProtocol};
 use crate::gateway::Shared;
 use crate::gateway::pipeline::b64;
@@ -16,7 +17,7 @@ use crate::gateway::provider_models::{active_provider_plugins, normalize_effort_
 use crate::gateway::routing::{
     RouteFeatures, RouterStepReply, build_prompt_digest, finalize_prompt_digest, parse_router_reply,
 };
-use crate::gateway::trace::hop;
+use crate::gateway::trace::{TraceBuilder, hop};
 
 fn default_target() -> String {
     "provider".into()
@@ -659,6 +660,36 @@ pub(super) fn peer_hop(
         detail,
         ..hop("peer", outcome)
     }
+}
+
+/// 剔除供应商插件未安装或已停用的候选，判定口径与逐候选分发时的跳过检查一致。
+///
+/// 路由插件按「供应商/模型」聚合候选时不校验插件是否还在，遗留路由会把请求引向已卸载的插件。
+/// 这些候选留在结果里会占住「已命中路由」的判定、阻断其后的直连解析，最终以「没有可用路由」失败；
+/// 提前剔除后，请求可以回退到仍在提供该模型的插件。
+pub(super) fn retain_active_provider_candidates(
+    s: &Shared,
+    tb: &mut TraceBuilder,
+    candidates: Vec<RouteCandidate>,
+) -> Vec<RouteCandidate> {
+    let mut retained = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if candidate.is_peer() {
+            retained.push(candidate);
+            continue;
+        }
+        let eff_plugin = effective_provider_plugin(s, &candidate);
+        if !eff_plugin.is_empty() && !is_provider_plugin_active(s, &eff_plugin) {
+            tb.hop(provider_hop(
+                &candidate,
+                "skipped",
+                Some(format!("供应商插件 `{eff_plugin}` 未安装或已停用")),
+            ));
+            continue;
+        }
+        retained.push(candidate);
+    }
+    retained
 }
 
 pub(super) fn provider_hop(c: &RouteCandidate, outcome: &str, detail: Option<String>) -> TraceHop {
