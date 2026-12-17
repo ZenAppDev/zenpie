@@ -153,16 +153,13 @@ pub fn mask_account(value: &str, hidden: bool) -> String {
     format!("{head}••••{tail}")
 }
 
-/// Colorblind-safe compact status glyph: filled circle (`Ok`), rounded square (`Warn`),
-/// crisp `×` badge (`Error`), or hollow ring (`Idle`).
+/// Compact status glyph: filled circle (`Ok` / `Warn`), crisp `×` badge (`Error`),
+/// or hollow ring (`Idle`).
 pub fn dot(ui: &mut Ui<'_>, p: &Palette, s: Status) {
     let fg = status_color(p, s);
     match s {
-        Status::Ok => {
+        Status::Ok | Status::Warn => {
             ui.row().size(7.0, 7.0).rounded_full().bg(c(fg));
-        }
-        Status::Warn => {
-            ui.row().size(7.0, 7.0).rounded(2.0).bg(c(fg));
         }
         Status::Error => {
             ui.row()
@@ -545,13 +542,16 @@ pub fn diff_line_row(ui: &mut Ui<'_>, p: &Palette, kind: DiffKind, line: &str) {
         DiffKind::Removed => (p.error, Some(c(p.error_soft)), "- "),
         DiffKind::Added => (p.ok, Some(c(p.ok_soft)), "+ "),
     };
-    ui.row()
+    // Use `column` (cross-axis X) rather than `row` (main-axis X) so `w_fill()` constrains the
+    // monospace leaf strictly to the available card width and forces grapheme-level wrapping on
+    // long unbroken tokens (SHA-256 hashes, URLs, API keys) instead of flooring at `min_content`.
+    ui.column()
         .w_fill()
         .min_w(0.0)
         .px(8.0)
         .py(2.0)
         .rounded(4.0)
-        .when_some(bg, |row, col| row.bg(col))
+        .when_some(bg, |col_el, col| col_el.bg(col))
         .children(|ui| {
             mono_text(ui, fg, format_args!("{prefix}{line}")).w_fill();
         });

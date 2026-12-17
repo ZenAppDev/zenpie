@@ -475,6 +475,9 @@ pub(super) async fn live_agent_rows(
     let states = host.agent_sync_states();
     let detections = host.detect_agents();
     let policies = crate::agent_sync::load_agent_sync_policies(config_dir);
+    let global_rules = crate::agent_sync::read_global_rules(config_dir)
+        .ok()
+        .flatten();
     let plugins_dir = data_dir.join("plugins");
     let agent_plugins: Vec<_> = host
         .plugins()
@@ -510,14 +513,23 @@ pub(super) async fn live_agent_rows(
         .into_iter()
         .map(|p| {
             let (detected, binary_path) = detections.get(&p.id).cloned().unwrap_or((false, None));
-            let last_snapshot = states.get(&p.id).map(|s| s.last_snapshot_id.clone());
+            let sync_state = states.get(&p.id);
+            let last_snapshot = sync_state.map(|s| s.last_snapshot_id.clone());
             let rules_support = crate::agent_sync::rules_support_from_manifest(&plugins_dir, &p.id);
-            let private_state = crate::agent_sync::inspect_agent_private_state_with_detect(
+            let policy = policies.get(&p.id).cloned().unwrap_or_default();
+            let private_state = crate::agent_sync::inspect_agent_private_state_with_context(
                 &plugins_dir,
                 &p.id,
-                detect_mcps.get(&p.id).map(Vec::as_slice),
+                crate::agent_sync::AgentPrivateInspectContext {
+                    detect_private_mcp: detect_mcps.get(&p.id).map(Vec::as_slice),
+                    global_rules: global_rules.as_deref(),
+                    managed_files_sha256: sync_state.map(|s| &s.managed_files_sha256),
+                    full_takeover_rules_synced: policy.mode
+                        == crate::agent_sync::AgentOwnershipMode::FullTakeover
+                        && policy.sync_rules
+                        && last_snapshot.is_some(),
+                },
             );
-            let policy = policies.get(&p.id).cloned().unwrap_or_default();
             LiveAgentRow {
                 plugin_id: p.id,
                 name: p.name,

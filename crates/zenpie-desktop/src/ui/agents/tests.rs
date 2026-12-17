@@ -954,9 +954,9 @@ fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
 }
 
 #[test]
-fn leaving_full_takeover_to_private_dispatches_rollback_when_snapshot_exists() {
+fn apply_agent_policy_never_silently_rolls_back_and_stop_takeover_flows_through_preview() {
     use crate::agent_sync::AgentOwnershipMode;
-    use crate::session::Command;
+    use crate::session::{AgentPreviewIntent, Command, Update};
     use crate::shell::PageId;
     use crate::ui::state::LiveMatrix;
     use crate::ui::{ShellView, ThemeMode};
@@ -980,11 +980,12 @@ fn leaving_full_takeover_to_private_dispatches_rollback_when_snapshot_exists() {
     let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false);
     shell.live = Some(live);
 
-    let private_policy = AgentSyncPolicy {
-        mode: AgentOwnershipMode::Private,
+    // 1. Saving policy never dispatches a hidden RollbackAgentSync command.
+    let updated_policy = AgentSyncPolicy {
+        mode: AgentOwnershipMode::Merge,
         ..AgentSyncPolicy::default()
     };
-    shell.apply_agent_policy("agent-demo", private_policy);
+    shell.apply_agent_policy("agent-demo", updated_policy);
 
     let mut cmds = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
@@ -998,11 +999,78 @@ fn leaving_full_takeover_to_private_dispatches_rollback_when_snapshot_exists() {
         "expected SaveAgentSyncPolicy command"
     );
     assert!(
-        cmds.iter().any(|c| matches!(
-            c,
-            Command::RollbackAgentSync { plugin_id, snapshot }
-                if plugin_id == "agent-demo" && snapshot == "snap-takeover-1"
-        )),
-        "leaving FullTakeover -> Private with snapshot must dispatch RollbackAgentSync"
+        !cmds
+            .iter()
+            .any(|c| matches!(c, Command::RollbackAgentSync { .. })),
+        "policy updates must not trigger hidden RollbackAgentSync"
     );
+
+    // 2. Clicking `停止接管` requests PlanAgentUnsync and confirms via StopTakeover intent.
+    shell.handle_agent_action(super::AgentUiAction::PlanUnsync {
+        plugin_id: "agent-demo".into(),
+    });
+    assert!(matches!(
+        rx.try_recv().expect("PlanAgentUnsync"),
+        Command::PlanAgentUnsync { plugin_id } if plugin_id == "agent-demo"
+    ));
+
+    let preview = zenpie_agent::Preview {
+        agent: "agent-demo".into(),
+        changes: Vec::new(),
+        keychain: Vec::new(),
+        digest: "sha256:stop-demo".into(),
+    };
+    shell.apply_session_update(Update::AgentPreview {
+        plugin_id: "agent-demo".into(),
+        preview,
+        intent: AgentPreviewIntent::StopTakeover,
+    });
+    shell.handle_agent_action(super::AgentUiAction::ApplySync {
+        plugin_id: "agent-demo".into(),
+    });
+    assert!(matches!(
+        rx.try_recv().expect("ApplyAgentSync"),
+        Command::ApplyAgentSync {
+            plugin_id,
+            intent: AgentPreviewIntent::StopTakeover,
+            ..
+        } if plugin_id == "agent-demo"
+    ));
+
+    // 3. Switching merge/full_takeover in preview drawer footer reloads diff with new mode.
+    let start_preview = zenpie_agent::Preview {
+        agent: "agent-demo".into(),
+        changes: Vec::new(),
+        keychain: Vec::new(),
+        digest: "sha256:start-merge".into(),
+    };
+    shell.apply_session_update(Update::AgentPreview {
+        plugin_id: "agent-demo".into(),
+        preview: start_preview,
+        intent: AgentPreviewIntent::StartTakeover {
+            policy: AgentSyncPolicy {
+                mode: AgentOwnershipMode::Merge,
+                ..AgentSyncPolicy::default()
+            },
+        },
+    });
+    shell.handle_agent_action(super::AgentUiAction::SwitchPreviewMode {
+        plugin_id: "agent-demo".into(),
+        mode: AgentOwnershipMode::FullTakeover,
+    });
+    let st = shell
+        .live
+        .as_ref()
+        .and_then(|l| l.agent_preview.as_ref())
+        .expect("preview open");
+    assert!(st.reloading, "switching mode must enter reloading state");
+    assert!(matches!(
+        &st.intent,
+        AgentPreviewIntent::StartTakeover { policy } if policy.mode == AgentOwnershipMode::FullTakeover
+    ));
+    assert!(matches!(
+        rx.try_recv().expect("PlanAgentSync on mode switch"),
+        Command::PlanAgentSync { plugin_id, policy }
+            if plugin_id == "agent-demo" && policy.mode == AgentOwnershipMode::FullTakeover
+    ));
 }

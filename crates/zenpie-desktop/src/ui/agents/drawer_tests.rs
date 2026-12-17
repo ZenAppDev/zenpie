@@ -323,6 +323,7 @@ fn shell_view_wires_preview_lazy_diff_and_apply_commands_end_to_end() {
     shell.apply_session_update(Update::AgentPreview {
         plugin_id: "agent-test".into(),
         preview,
+        intent: crate::session::AgentPreviewIntent::default(),
     });
 
     shell.handle_agent_action(super::AgentUiAction::TogglePreviewSkill((
@@ -369,7 +370,9 @@ fn shell_view_wires_preview_lazy_diff_and_apply_commands_end_to_end() {
         plugin_id: "agent-test".into(),
     });
     match rx.try_recv().expect("ApplyAgentSync command") {
-        Command::ApplyAgentSync { plugin_id, preview } => {
+        Command::ApplyAgentSync {
+            plugin_id, preview, ..
+        } => {
             assert_eq!(plugin_id, "agent-test");
             assert_eq!(preview.digest, "sha256:e2e-drawer");
         }

@@ -108,6 +108,7 @@ struct AgentsUiState {
     detail_tab: AgentDetailTab,
     custom_mcp_agents: BTreeMap<String, bool>,
     custom_skills_agents: BTreeMap<String, bool>,
+    draft_takeover_modes: BTreeMap<String, AgentOwnershipMode>,
     pending_probed: BTreeMap<String, u64>,
     global_ctx_initialized: bool,
     global_ctx_server_cap: Option<u64>,
@@ -182,6 +183,10 @@ enum AgentUiAction {
     PlanSync {
         plugin_id: String,
         policy: AgentSyncPolicy,
+    },
+    SwitchPreviewMode {
+        plugin_id: String,
+        mode: AgentOwnershipMode,
     },
     ProbePending {
         plugin_id: String,
@@ -430,6 +435,9 @@ impl ShellView {
                         let selected_probe = selected_row.and_then(|sel| {
                             if !sel.active || !sel.detected {
                                 return None;
+                            }
+                            if sel.policy.mode == AgentOwnershipMode::Private {
+                                return Some(false);
                             }
                             let fp = agent_sync_fingerprint(live, sel);
                             if is_local {

@@ -5,7 +5,8 @@ use zenpie_api::{ProviderModelFetchStatus, ProviderModelsResponse, RefreshProvid
 use zenpie_x::ota::UpdateState;
 
 use super::agent_autosync::{
-    AutoResyncScope, auto_resync_local_agents, handle_load_agent_preview_file_diff,
+    AutoResyncScope, auto_resync_local_agents, handle_apply_agent_sync,
+    handle_load_agent_preview_file_diff, handle_plan_agent_sync, handle_plan_agent_unsync,
     spawn_auto_resync_local_agents,
 };
 use super::commands::CommandFlow;
@@ -634,35 +635,7 @@ pub(super) async fn dispatch_ops_command(
             if reject_if_remote_for_local_files(rt, tx) {
                 return CommandFlow::Continue;
             }
-            let _ = crate::agent_sync::save_agent_sync_policy(
-                &rt.config_dir,
-                &plugin_id,
-                policy.clone(),
-            );
-            match Box::pin(crate::agent_sync::plan_agent_sync_preview(
-                &rt.local_admin,
-                &rt.host,
-                &rt.config_dir,
-                &rt.data_dir,
-                &rt.local_inference_url,
-                &plugin_id,
-                &policy,
-            ))
-            .await
-            {
-                Ok((preview, deferred)) => {
-                    if deferred {
-                        rt.deferred_agent_sync_plans
-                            .insert(plugin_id.clone(), (preview.digest.clone(), policy));
-                    } else {
-                        rt.deferred_agent_sync_plans.remove(&plugin_id);
-                    }
-                    let _ = tx.send(Update::AgentPreview { plugin_id, preview });
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e));
-                }
-            }
+            handle_plan_agent_sync(rt, plugin_id, policy, tx).await;
         }
         Command::ProbeAgentPending {
             plugin_id,
@@ -694,94 +667,20 @@ pub(super) async fn dispatch_ops_command(
             if reject_if_remote_for_local_files(rt, tx) {
                 return CommandFlow::Continue;
             }
-            match crate::agent_sync::plan_agent_unsync(&rt.host, &plugin_id, None, None).await {
-                Ok(preview) => {
-                    let _ = tx.send(Update::AgentPreview { plugin_id, preview });
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e));
-                }
-            }
+            handle_plan_agent_unsync(rt, plugin_id, tx).await;
         }
         Command::LoadAgentPreviewFileDiff { digest, change } => {
             handle_load_agent_preview_file_diff(rt, digest, change, tx);
         }
-        Command::ApplyAgentSync { plugin_id, preview } => {
+        Command::ApplyAgentSync {
+            plugin_id,
+            preview,
+            intent,
+        } => {
             if reject_if_remote_for_local_files(rt, tx) {
                 return CommandFlow::Continue;
             }
-            let effective_preview = match rt.deferred_agent_sync_plans.remove(&plugin_id) {
-                Some((saved_digest, saved_policy)) if saved_digest == preview.digest => {
-                    match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
-                        &rt.local_admin,
-                        &rt.host,
-                        &rt.config_dir,
-                        &rt.data_dir,
-                        &rt.local_inference_url,
-                        &plugin_id,
-                        &saved_policy,
-                    ))
-                    .await
-                    {
-                        Ok(fresh) => fresh,
-                        Err(e) => {
-                            let _ = tx.send(Update::Error(e));
-                            return CommandFlow::Continue;
-                        }
-                    }
-                }
-                _ => preview,
-            };
-            let digest = effective_preview.digest.clone();
-            match rt.host.apply(&effective_preview, &digest) {
-                Ok(snap_id) => {
-                    let mut notice = format!("{plugin_id} 配置已保存并写入");
-                    let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
-                    if let Some(delivery) = crate::agent_labels::auth_delivery_for(&plugin_id)
-                        && delivery.kind == "desktop_key_store"
-                        && crate::agent_sync::ensure_agent_api_key(
-                            &rt.local_admin,
-                            &store,
-                            &delivery.agent_key_id,
-                        )
-                        .await
-                        .is_ok()
-                    {
-                        let detail = if delivery.notice.trim().is_empty() {
-                            "API Key 已保存在 .zenpie/data/desktop-agent-keys.json"
-                        } else {
-                            delivery.notice.trim()
-                        };
-                        notice = format!("{plugin_id} 配置已保存并写入（{detail}）");
-                    }
-                    if effective_preview.keychain.iter().any(|c| c.value.is_some()) {
-                        notice = format!(
-                            "{plugin_id} 配置已保存并写入，API Key 已写入系统钥匙串（如工具仍提示认证，重启该工具即可）"
-                        );
-                    }
-                    let _ = crate::agent_sync::prune_agent_keys_for_plugin(
-                        &rt.local_admin,
-                        &rt.host,
-                        &rt.data_dir,
-                        &plugin_id,
-                    )
-                    .await;
-                    if let Ok(keys) = rt.local_admin.api_keys().await {
-                        let _ = tx.send(Update::ApiKeys(keys));
-                    }
-                    let _ = tx.send(Update::AgentSynced {
-                        plugin_id: plugin_id.clone(),
-                        snapshot: snap_id,
-                    });
-                    let _ = tx.send(Update::Agents(
-                        live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-                    ));
-                    let _ = tx.send(Update::Notice(notice));
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Error(e.to_string()));
-                }
-            }
+            handle_apply_agent_sync(rt, plugin_id, preview, intent, tx).await;
         }
         Command::RollbackAgentSync {
             plugin_id,

@@ -903,8 +903,13 @@ impl ShellView {
                 crate::agent_labels::sync_from_live_agent_rows(&live.agent_rows);
             }
             Update::GlobalRules(snap) => live.global_rules = snap,
-            Update::AgentPreview { plugin_id, preview } => {
-                live.agent_preview = Some(AgentPreviewState::new(plugin_id, preview));
+            Update::AgentPreview {
+                plugin_id,
+                preview,
+                intent,
+            } => {
+                live.agent_preview =
+                    Some(AgentPreviewState::with_intent(plugin_id, preview, intent));
             }
             Update::AgentPreviewFileDiff {
                 digest,

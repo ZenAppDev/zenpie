@@ -11,6 +11,7 @@ use zenpie_agent::{
 };
 
 use super::helpers::{DiffKind, DiffLine, format_bytes, unified_diff_lines};
+use crate::session::AgentPreviewIntent;
 
 /// 技能卡片的唯一键：`(skill_name, is_dynamic)`，避免同名静态与动态技能互相冲突。
 pub(in crate::ui) type SkillBundleKey = (String, bool);
@@ -126,6 +127,8 @@ pub(in crate::ui) struct SkillBundlePreviewItem {
 #[derive(Debug, Clone)]
 pub(in crate::ui) struct AgentPreviewState {
     pub(in crate::ui) plugin_id: String,
+    pub(in crate::ui) intent: AgentPreviewIntent,
+    pub(in crate::ui) reloading: bool,
     pub(in crate::ui) preview: Arc<Preview>,
     pub(in crate::ui) config_items: Vec<ConfigPreviewItem>,
     pub(in crate::ui) skill_bundles: Vec<SkillBundlePreviewItem>,
@@ -137,7 +140,17 @@ pub(in crate::ui) struct AgentPreviewState {
 
 impl AgentPreviewState {
     /// 从轻量 [`Preview`] 构建分层缓存视图：只为核心配置层预计算逐行 Diff，受管技能零计算开销。
+    #[cfg(test)]
     pub(in crate::ui) fn new(plugin_id: String, preview: Preview) -> Self {
+        Self::with_intent(plugin_id, preview, AgentPreviewIntent::default())
+    }
+
+    /// 携带显式预览意图（开始接管 / 常规同步 / 停止接管）构建分层缓存视图。
+    pub(in crate::ui) fn with_intent(
+        plugin_id: String,
+        preview: Preview,
+        intent: AgentPreviewIntent,
+    ) -> Self {
         let mut config_items = Vec::new();
         for idx in preview.config_change_indices() {
             let ch = &preview.changes[idx];
@@ -222,6 +235,8 @@ impl AgentPreviewState {
 
         Self {
             plugin_id,
+            intent,
+            reloading: false,
             preview: Arc::new(preview),
             config_items,
             skill_bundles,

@@ -354,6 +354,23 @@ pub async fn plan_agent_unsync(
         .map_err(format_host_plan_error)
 }
 
+/// 生成「停止接管」预览：在 `plan-unsync` 清理 ZenPie 写入的基础上，
+/// 若存在「覆盖本地」接管前基线备份，则将原规则文件、原私有 Skill 与被移除的私有 MCP 合并还原。
+pub async fn plan_agent_stop_takeover(
+    host: &LocalHost,
+    data_dir: &Path,
+    plugin_id: &str,
+    user_home: Option<&Path>,
+    os_config_dir: Option<&Path>,
+) -> Result<Preview, String> {
+    let preview = plan_agent_unsync(host, plugin_id, user_home, os_config_dir).await?;
+    if let Some(baseline) = super::baseline::load_takeover_baseline(data_dir, plugin_id) {
+        Ok(super::baseline::merge_takeover_baseline_into_unsync_preview(preview, &baseline))
+    } else {
+        Ok(preview)
+    }
+}
+
 /// Structured orchestration parameters for [`plan_agent_sync_for`].
 #[derive(Debug, Clone, Copy)]
 pub struct AgentSyncPlanSpec<'a> {

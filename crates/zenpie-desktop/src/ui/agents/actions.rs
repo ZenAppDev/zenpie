@@ -164,6 +164,17 @@ impl ShellView {
                     })
                     .unwrap_or_default();
                 let count = updates.len();
+                let draft_mode = match mode {
+                    AgentOwnershipMode::FullTakeover => AgentOwnershipMode::FullTakeover,
+                    _ => AgentOwnershipMode::Merge,
+                };
+                with_agents_ui(|s| {
+                    for (pid, pol) in &updates {
+                        if pol.mode == AgentOwnershipMode::Private {
+                            s.draft_takeover_modes.insert(pid.clone(), draft_mode);
+                        }
+                    }
+                });
                 for (pid, pol) in updates {
                     self.apply_agent_policy(&pid, pol);
                 }
@@ -176,6 +187,34 @@ impl ShellView {
                 if let Some(live) = &mut self.live {
                     let _ = live.tx.send(Command::PlanAgentSync { plugin_id, policy });
                     live.message = Some("正在生成变更预览…".into());
+                }
+            }
+            AgentUiAction::SwitchPreviewMode { plugin_id, mode } => {
+                let effective = match mode {
+                    AgentOwnershipMode::FullTakeover => AgentOwnershipMode::FullTakeover,
+                    _ => AgentOwnershipMode::Merge,
+                };
+                with_agents_ui(|s| {
+                    s.draft_takeover_modes.insert(plugin_id.clone(), effective);
+                });
+                if let Some(live) = &mut self.live
+                    && let Some(st) = live
+                        .agent_preview
+                        .as_mut()
+                        .filter(|st| st.plugin_id == plugin_id)
+                {
+                    let next_policy = match &mut st.intent {
+                        crate::session::AgentPreviewIntent::StartTakeover { policy }
+                        | crate::session::AgentPreviewIntent::SyncUpdate { policy } => {
+                            policy.mode = effective;
+                            Some(policy.clone())
+                        }
+                        crate::session::AgentPreviewIntent::StopTakeover => None,
+                    };
+                    if let Some(policy) = next_policy {
+                        st.reloading = true;
+                        let _ = live.tx.send(Command::PlanAgentSync { plugin_id, policy });
+                    }
                 }
             }
             AgentUiAction::ProbePending {
@@ -195,7 +234,7 @@ impl ShellView {
                 clear_agent_sheet_states();
                 if let Some(live) = &mut self.live {
                     let _ = live.tx.send(Command::PlanAgentUnsync { plugin_id });
-                    live.message = Some("正在生成解除同步预览…".into());
+                    live.message = Some("正在生成停止接管预览…".into());
                 }
             }
             AgentUiAction::ApplySync { plugin_id } => {
@@ -212,6 +251,7 @@ impl ShellView {
                         let _ = live.tx.send(Command::ApplyAgentSync {
                             plugin_id,
                             preview: (*st.preview).clone(),
+                            intent: st.intent.clone(),
                         });
                     }
                 }
@@ -374,18 +414,18 @@ pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u
     h.finish()
 }
 
-/// Determine whether the `预览变更` / `解除同步` header button should be enabled for `row`.
+/// Determine whether the `预览变更` button should be shown for an already-taken-over `row`.
 pub(super) fn resolve_agent_has_pending_changes(live: &LiveMatrix, row: &LiveAgentRow) -> bool {
+    if row.policy.mode == AgentOwnershipMode::Private {
+        return false;
+    }
     if let Some(&(_, has_changes)) = live.agent_pending_changes.get(&row.plugin_id) {
         return has_changes;
     }
-    // Before the first probe returns: already-synced tools default to clean (disabled),
-    // while never-synced tools in Merge/FullTakeover stay enabled until probed.
+    // Before the first probe returns: already-synced tools default to clean (hidden),
+    // while never-synced tools in Merge/FullTakeover surface the pending CTA until probed.
     let sel_synced = row.last_snapshot.is_some()
         || row.private_state.has_managed_rules
         || !row.private_state.managed_skill_names.is_empty();
-    match row.policy.mode {
-        AgentOwnershipMode::Private => sel_synced,
-        AgentOwnershipMode::Merge | AgentOwnershipMode::FullTakeover => !sel_synced,
-    }
+    !sel_synced
 }

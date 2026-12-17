@@ -290,6 +290,19 @@ pub(super) async fn auto_resync_local_agents(
                 if preview.is_empty() {
                     continue;
                 }
+                if candidate.policy.mode == AgentOwnershipMode::FullTakeover
+                    && let Err(e) = crate::agent_sync::capture_takeover_baseline_if_needed(
+                        &ctx.data_dir,
+                        &candidate.plugin_id,
+                        &preview,
+                    )
+                {
+                    tracing::warn!(
+                        plugin_id = %candidate.plugin_id,
+                        error = %e,
+                        "auto-resync failed to capture takeover baseline"
+                    );
+                }
                 match ctx.host.apply(&preview, &preview.digest) {
                     Ok(_) => {
                         let pruned = crate::agent_sync::prune_agent_keys_for_plugin(
@@ -386,4 +399,235 @@ pub(super) fn handle_load_agent_preview_file_diff(
             result,
         });
     });
+}
+
+/// 生成「开始接管」或「常规同步更新」的交互式 Diff 预览（不提前修改持久化策略）。
+pub(super) async fn handle_plan_agent_sync(
+    rt: &mut WorkspaceRuntime,
+    plugin_id: String,
+    policy: AgentSyncPolicy,
+    tx: &UnboundedSender<Update>,
+) {
+    let prev_mode = crate::agent_sync::load_agent_sync_policies(&rt.config_dir)
+        .get(&plugin_id)
+        .map(|p| p.mode)
+        .unwrap_or(AgentOwnershipMode::Private);
+    let intent = if prev_mode == AgentOwnershipMode::Private {
+        super::AgentPreviewIntent::StartTakeover {
+            policy: policy.clone(),
+        }
+    } else {
+        super::AgentPreviewIntent::SyncUpdate {
+            policy: policy.clone(),
+        }
+    };
+    match Box::pin(crate::agent_sync::plan_agent_sync_preview(
+        &rt.local_admin,
+        &rt.host,
+        &rt.config_dir,
+        &rt.data_dir,
+        &rt.local_inference_url,
+        &plugin_id,
+        &policy,
+    ))
+    .await
+    {
+        Ok((preview, deferred)) => {
+            if deferred {
+                rt.deferred_agent_sync_plans
+                    .insert(plugin_id.clone(), (preview.digest.clone(), policy));
+            } else {
+                rt.deferred_agent_sync_plans.remove(&plugin_id);
+            }
+            let _ = tx.send(Update::AgentPreview {
+                plugin_id,
+                preview,
+                intent,
+            });
+        }
+        Err(e) => {
+            let _ = tx.send(Update::Error(e));
+        }
+    }
+}
+
+/// 生成「停止接管」预览：清理 ZenPie 写入并合并还原「覆盖本地」接管前基线。
+pub(super) async fn handle_plan_agent_unsync(
+    rt: &mut WorkspaceRuntime,
+    plugin_id: String,
+    tx: &UnboundedSender<Update>,
+) {
+    rt.deferred_agent_sync_plans.remove(&plugin_id);
+    match crate::agent_sync::plan_agent_stop_takeover(
+        &rt.host,
+        &rt.data_dir,
+        &plugin_id,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(preview) => {
+            let _ = tx.send(Update::AgentPreview {
+                plugin_id,
+                preview,
+                intent: super::AgentPreviewIntent::StopTakeover,
+            });
+        }
+        Err(e) => {
+            let _ = tx.send(Update::Error(e));
+        }
+    }
+}
+
+/// 执行用户确认后的「开始接管 / 常规同步 / 停止接管」落盘，并更新基线与同步策略。
+pub(super) async fn handle_apply_agent_sync(
+    rt: &mut WorkspaceRuntime,
+    plugin_id: String,
+    preview: zenpie_agent::Preview,
+    intent: super::AgentPreviewIntent,
+    tx: &UnboundedSender<Update>,
+) {
+    let display_name =
+        crate::agent_labels::resolve_agent_label_with_fallback(&plugin_id, &plugin_id);
+    let is_start = matches!(intent, super::AgentPreviewIntent::StartTakeover { .. });
+    match intent {
+        super::AgentPreviewIntent::StopTakeover => {
+            rt.deferred_agent_sync_plans.remove(&plugin_id);
+            let snap_id = if preview.is_empty() {
+                String::new()
+            } else {
+                match rt.host.apply(&preview, &preview.digest) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                        return;
+                    }
+                }
+            };
+            crate::agent_sync::clear_takeover_baseline(&rt.data_dir, &plugin_id);
+            let mut next_policy = crate::agent_sync::load_agent_sync_policies(&rt.config_dir)
+                .remove(&plugin_id)
+                .unwrap_or_default();
+            next_policy.mode = AgentOwnershipMode::Private;
+            if let Err(e) =
+                crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, next_policy)
+            {
+                let _ = tx.send(Update::Error(e));
+                return;
+            }
+            let _ = tx.send(Update::AgentSynced {
+                plugin_id: plugin_id.clone(),
+                snapshot: snap_id,
+            });
+            let _ = tx.send(Update::Agents(
+                live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+            ));
+            let _ = tx.send(Update::Notice(format!(
+                "已停止接管 {display_name}，本机配置已恢复"
+            )));
+        }
+        super::AgentPreviewIntent::StartTakeover { policy }
+        | super::AgentPreviewIntent::SyncUpdate { policy } => {
+            let effective_preview = match rt.deferred_agent_sync_plans.remove(&plugin_id) {
+                Some((saved_digest, saved_policy)) if saved_digest == preview.digest => {
+                    match Box::pin(crate::agent_sync::plan_agent_sync_with_policy(
+                        &rt.local_admin,
+                        &rt.host,
+                        &rt.config_dir,
+                        &rt.data_dir,
+                        &rt.local_inference_url,
+                        &plugin_id,
+                        &saved_policy,
+                    ))
+                    .await
+                    {
+                        Ok(fresh) => fresh,
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e));
+                            return;
+                        }
+                    }
+                }
+                _ => preview,
+            };
+            let mut notice = if is_start {
+                format!("已开始接管 {display_name}")
+            } else {
+                format!("{display_name} 配置已保存并写入")
+            };
+            let snap_id = if effective_preview.is_empty() {
+                String::new()
+            } else {
+                if policy.mode == AgentOwnershipMode::FullTakeover
+                    && let Err(e) = crate::agent_sync::capture_takeover_baseline_if_needed(
+                        &rt.data_dir,
+                        &plugin_id,
+                        &effective_preview,
+                    )
+                {
+                    tracing::warn!(
+                        plugin_id = %plugin_id,
+                        error = %e,
+                        "failed to capture takeover baseline before apply"
+                    );
+                }
+                let digest = effective_preview.digest.clone();
+                match rt.host.apply(&effective_preview, &digest) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                        return;
+                    }
+                }
+            };
+            if let Err(e) =
+                crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, policy)
+            {
+                let _ = tx.send(Update::Error(e));
+                return;
+            }
+            let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
+            if let Some(delivery) = crate::agent_labels::auth_delivery_for(&plugin_id)
+                && delivery.kind == "desktop_key_store"
+                && crate::agent_sync::ensure_agent_api_key(
+                    &rt.local_admin,
+                    &store,
+                    &delivery.agent_key_id,
+                )
+                .await
+                .is_ok()
+            {
+                let detail = if delivery.notice.trim().is_empty() {
+                    "API Key 已保存在 .zenpie/data/desktop-agent-keys.json"
+                } else {
+                    delivery.notice.trim()
+                };
+                notice = format!("{notice}（{detail}）");
+            }
+            if effective_preview.keychain.iter().any(|c| c.value.is_some()) {
+                notice = format!(
+                    "{notice}，API Key 已写入系统钥匙串（如工具仍提示认证，重启该工具即可）"
+                );
+            }
+            let _ = crate::agent_sync::prune_agent_keys_for_plugin(
+                &rt.local_admin,
+                &rt.host,
+                &rt.data_dir,
+                &plugin_id,
+            )
+            .await;
+            if let Ok(keys) = rt.local_admin.api_keys().await {
+                let _ = tx.send(Update::ApiKeys(keys));
+            }
+            let _ = tx.send(Update::AgentSynced {
+                plugin_id: plugin_id.clone(),
+                snapshot: snap_id,
+            });
+            let _ = tx.send(Update::Agents(
+                live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+            ));
+            let _ = tx.send(Update::Notice(notice));
+        }
+    }
 }
