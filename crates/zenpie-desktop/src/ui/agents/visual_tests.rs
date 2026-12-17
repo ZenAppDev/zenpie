@@ -526,18 +526,29 @@ fn preview_drawer_wraps_long_unbroken_diff_lines_without_clipping_header_or_foot
             agent: "agent-pi".into(),
             digest: "sha256:test".into(),
             keychain: Vec::new(),
-            changes: vec![zenpie_agent::FileChange::inline(
-                "~/.pi/agent/models_very_long_configuration_filename_for_stress_test.json",
-                "/Users/jorben/.pi/agent/models.json",
-                Some(
-                    "{\n  \"baseUrl\": \"http://127.0.0.1:3625/v1/old\",\n  \"model\": \"deepseek-flash\"\n}"
-                        .into(),
+            changes: vec![
+                zenpie_agent::FileChange::inline(
+                    "~/.pi/agent/models_very_long_configuration_filename_for_stress_test.json",
+                    "/Users/jorben/.pi/agent/models.json",
+                    Some(
+                        "{\n  \"baseUrl\": \"http://127.0.0.1:3625/v1/old\",\n  \"model\": \"deepseek-flash\"\n}"
+                            .into(),
+                    ),
+                    Some(
+                        "{\n  \"baseUrl\": \"http://127.0.0.1:3625/v1/openai-compatible/extremely-long-unbroken-endpoint-path/segment-a/segment-b/segment-c/segment-d/segment-e?token=sk-zenpie-0123456789abcdef0123456789abcdef\",\n  \"model\": \"deepseek-v4-pro-reasoning-extended-context-window-1000000\"\n}"
+                            .into(),
+                    ),
                 ),
-                Some(
-                    "{\n  \"baseUrl\": \"http://127.0.0.1:3625/v1/openai-compatible/extremely-long-unbroken-endpoint-path/segment-a/segment-b/segment-c/segment-d/segment-e?token=sk-zenpie-0123456789abcdef0123456789abcdef\",\n  \"model\": \"deepseek-v4-pro-reasoning-extended-context-window-1000000\"\n}"
-                        .into(),
+                zenpie_agent::FileChange::inline(
+                    "~/.gemini/config/AGENTS.md",
+                    "/Users/jorben/.gemini/config/AGENTS.md",
+                    Some(
+                        "<!-- zenpie:begin owner=\"agent-agy\" sha256=\"d534e16c6a7c9188552553e2ceee50ac4f8e2354a7a3a55edcdbc7869fe5f711\" -->\n# Global Agent Instructions\n<!-- zenpie:end -->\n"
+                            .into(),
+                    ),
+                    None,
                 ),
-            )],
+            ],
         };
         live.agent_preview = Some(crate::ui::state::AgentPreviewState::new(
             "agent-pi".into(),
@@ -565,6 +576,16 @@ fn preview_drawer_wraps_long_unbroken_diff_lines_without_clipping_header_or_foot
     assert!(
         footer.w <= size::DRAWER_W + 1.0 && footer.x + footer.w <= 1440.5,
         "footer clipped outside 520px drawer: {footer:?}"
+    );
+    assert!(
+        probe.max_diff_row_w <= size::DRAWER_W - 60.0,
+        "unbroken long diff line must not overflow card width: max_w={}",
+        probe.max_diff_row_w
+    );
+    assert!(
+        probe.max_diff_row_h >= 36.0,
+        "long unbroken diff line must wrap onto multiple lines: max_h={}",
+        probe.max_diff_row_h
     );
 
     if let Some(dir) = std::env::var_os("ZENPIE_DUMP_AGENTS_DIR").map(std::path::PathBuf::from) {

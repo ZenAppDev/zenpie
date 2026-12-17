@@ -283,6 +283,25 @@ pub(crate) struct OtaSnapshot {
     pub(crate) auto_disabled: bool,
 }
 
+/// AI 工具预览抽屉的操作意图（决定抽屉标题、确认按钮文案及落盘后的策略持久化）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgentPreviewIntent {
+    /// 开始接管：确认落盘后将 `policy`（`Merge` 或 `FullTakeover`）持久化为已接管状态。
+    StartTakeover { policy: AgentSyncPolicy },
+    /// 常规同步预览：已接管状态下的待写入变更确认。
+    SyncUpdate { policy: AgentSyncPolicy },
+    /// 停止接管：确认落盘（清理 ZenPie 写入并还原覆盖前基线）后切回未接管（`Private`）。
+    StopTakeover,
+}
+
+impl Default for AgentPreviewIntent {
+    fn default() -> Self {
+        Self::SyncUpdate {
+            policy: AgentSyncPolicy::default(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Command {
     /// 切换顶栏工作区目标（`本机` vs 已保存的受管 `远程服务器`）。
@@ -483,6 +502,7 @@ pub(crate) enum Command {
     ApplyAgentSync {
         plugin_id: String,
         preview: Preview,
+        intent: AgentPreviewIntent,
     },
     RollbackAgentSync {
         plugin_id: String,
@@ -713,6 +733,7 @@ pub(crate) enum Update {
     AgentPreview {
         plugin_id: String,
         preview: Preview,
+        intent: AgentPreviewIntent,
     },
     AgentPreviewFileDiff {
         digest: String,

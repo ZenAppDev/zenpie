@@ -137,7 +137,6 @@ fn render_capability_matrix_tab(
     let agent_id = ctx.agent_id;
     let pid = row.plugin_id.as_str();
     let policy = &row.policy;
-    let is_private = policy.mode == AgentOwnershipMode::Private;
     let items = all_matrix_items_for_agent(live, cap, agent_id);
     let col_agents = collect_known_agent_columns(live);
 
@@ -184,12 +183,7 @@ fn render_capability_matrix_tab(
                 .justify_between()
                 .gap(12.0)
                 .children(|ui| {
-                    if ui
-                        .checkbox(&mut follow_default, "跟随默认")
-                        .disabled(is_private)
-                        .changed()
-                        && !is_private
-                    {
+                    if ui.checkbox(&mut follow_default, "跟随默认").changed() {
                         let next_custom = !follow_default;
                         with_agents_ui(|s| match cap {
                             Capability::Mcp => {
@@ -239,7 +233,7 @@ fn render_capability_matrix_tab(
                             p.text_tertiary(),
                             "取消勾选可为当前工具单独选择",
                         );
-                    } else if !items.is_empty() && !is_private {
+                    } else if !items.is_empty() {
                         ui.row().items_center().gap(6.0).children(|ui| {
                             let all_checked = items.iter().all(|it| it.enabled_for_agent);
                             let none_checked = items.iter().all(|it| !it.enabled_for_agent);
@@ -361,9 +355,7 @@ fn render_capability_matrix_tab(
                                         .children(|ui| {
                                             if ui
                                                 .checkbox(&mut checked, &it.display_name)
-                                                .disabled(is_private)
                                                 .changed()
-                                                && !is_private
                                             {
                                                 if checked && !policy_sync_enabled {
                                                     let mut next = policy.clone();
@@ -425,7 +417,6 @@ pub(super) fn render_rules_tab(
     let policy = &row.policy;
     let has_global = row.rules_support.global_path.is_some();
     let mut sync_rules = has_global && policy.sync_rules;
-    let is_private = policy.mode == AgentOwnershipMode::Private;
 
     ui.column()
         .w_fill()
@@ -450,9 +441,8 @@ pub(super) fn render_rules_tab(
                     };
                     if ui
                         .checkbox(&mut sync_rules, rules_lbl)
-                        .disabled(is_private || !has_global)
+                        .disabled(!has_global)
                         .changed()
-                        && !is_private
                         && has_global
                     {
                         let mut next = policy.clone();
@@ -538,12 +528,19 @@ pub(super) fn render_history_tab(
                             .font_weight(weight(600));
                         if let Some(snap) = &row.last_snapshot {
                             mono_text(ui, p.text_secondary, snap).w_fill().selectable();
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary(),
+                                "仅撤销最近一次同步改动；如需彻底退出接管并恢复原配置，请点击右上角「停止接管」。",
+                            )
+                            .w_fill();
                         } else {
                             label(
                                 ui,
                                 type_scale::SUB,
                                 p.text_tertiary(),
-                                "尚无备份快照；每次写入同步前都会自动创建可还原备份。",
+                                "尚无备份快照；每次写入同步前都会自动创建可撤销备份。",
                             )
                             .w_fill();
                         }
@@ -551,7 +548,7 @@ pub(super) fn render_history_tab(
 
                     if let Some(snap) = &row.last_snapshot
                         && ui
-                            .button("还原变更")
+                            .button("撤销上次同步")
                             .icon(IconName::Undo)
                             .outline()
                             .disabled(!ctx.is_local)
@@ -605,10 +602,12 @@ pub(super) fn render_history_tab(
                             ui,
                             type_scale::SUB,
                             p.text_primary,
-                            if ctx.synced {
-                                "已同步到本机配置"
+                            if row.policy.mode == AgentOwnershipMode::Private {
+                                "未接管"
+                            } else if ctx.synced {
+                                "已接管并同步到本机配置"
                             } else {
-                                "尚未执行同步"
+                                "已开启接管（待同步）"
                             },
                         );
                     });

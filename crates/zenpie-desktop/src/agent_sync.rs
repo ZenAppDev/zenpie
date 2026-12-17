@@ -9,6 +9,7 @@
 //! - 自动读取 `<config-dir>/AGENTS.md`（即 `~/.zenpie/config/AGENTS.md`）作为全局受管规则 `rules`；
 //! - 静态技能统一以 `id`（合法目录名）作为 `skills[].name` 交给 Agent 插件落盘，避免展示名含空格被执行器拒收。
 
+mod baseline;
 mod efforts;
 mod inspect;
 mod keys;
@@ -30,10 +31,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use self::baseline::{
+    TakeoverBaseline, capture_takeover_baseline_if_needed, clear_takeover_baseline,
+    load_takeover_baseline, merge_takeover_baseline_into_unsync_preview,
+};
 use self::inspect::parse_manifest_agent_paths;
 pub use self::inspect::{
-    AgentPrivateState, collect_private_skill_prune_files, inspect_agent_private_state,
-    inspect_agent_private_state_in_dirs, inspect_agent_private_state_in_dirs_with_detect,
+    AgentPrivateInspectContext, AgentPrivateState, collect_private_skill_prune_files,
+    inspect_agent_private_state, inspect_agent_private_state_in_dirs,
+    inspect_agent_private_state_in_dirs_with_context,
+    inspect_agent_private_state_in_dirs_with_detect, inspect_agent_private_state_with_context,
     inspect_agent_private_state_with_detect, parse_detect_private_mcp_servers,
 };
 pub use self::keys::{
@@ -50,8 +57,8 @@ pub use self::models::{
 pub use self::plan::{
     AgentSyncInputSpec, AgentSyncPlanSpec, DEFERRED_AGENT_KEY_PLACEHOLDER, SharedAgentSyncContext,
     build_agent_sync_input, build_agent_sync_input_for, build_agent_sync_input_with_details,
-    build_agent_sync_input_with_policy, build_agent_unsync_input, plan_agent_sync,
-    plan_agent_sync_for, plan_agent_sync_preview, plan_agent_sync_unattended,
+    build_agent_sync_input_with_policy, build_agent_unsync_input, plan_agent_stop_takeover,
+    plan_agent_sync, plan_agent_sync_for, plan_agent_sync_preview, plan_agent_sync_unattended,
     plan_agent_sync_unattended_with_context, plan_agent_sync_with_options,
     plan_agent_sync_with_policy, plan_agent_sync_with_store, plan_agent_sync_with_store_options,
     plan_agent_sync_with_store_policy, plan_agent_unsync, probe_agent_sync_has_changes,

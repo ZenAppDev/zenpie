@@ -1,7 +1,7 @@
 //! Read-only inspection of an agent's existing private & ZenPie-managed configuration files
 //! (rules, MCP servers, and static skills) plus Full-Takeover skill prune discovery.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -125,14 +125,43 @@ pub(super) fn strip_jsonc_comments(raw: &str) -> String {
     out
 }
 
-fn inspect_rules_text(doc: &str, plugin_id: &str) -> (bool, bool) {
+/// 探测单个本机 Agent 私有状态时的可选上下文。
+///
+/// 全权接管（`FullTakeover`）模式通过 `SyncOp::ManageOwnedFile` 整文件写入不带
+/// `<!-- zenpie:begin -->` 标记的纯规则正文；提供全局规则正文与上次同步哈希映射后，
+/// 可准确区分「ZenPie 覆盖写入的受管规则」与「本机手写私有规则」。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AgentPrivateInspectContext<'a> {
+    /// 插件 `detect()` 自报的私有 MCP 服务名列表（`None` 时回退到文件启发式扫描）。
+    pub detect_private_mcp: Option<&'a [String]>,
+    /// 当前 ZenPie 全局 `AGENTS.md` 正文。
+    pub global_rules: Option<&'a str>,
+    /// 该 Agent 持久化同步记录中由 ZenPie 写入的文件 SHA-256 映射（虚拟路径 → 小写 hex）。
+    pub managed_files_sha256: Option<&'a BTreeMap<String, String>>,
+    /// 该 Agent 当前是否处于「覆盖本地 + 开启规则同步 + 曾完成同步」状态。
+    pub full_takeover_rules_synced: bool,
+}
+
+fn normalize_rules_body(text: &str) -> String {
+    text.replace("\r\n", "\n").trim().to_string()
+}
+
+fn inspect_rules_text(
+    doc: &str,
+    plugin_id: &str,
+    global_rules: Option<&str>,
+    recorded_sha256: Option<&str>,
+    full_takeover_rules_synced: bool,
+) -> (bool, bool) {
     let owner_marker = format!("<!-- zenpie:begin owner=\"{plugin_id}\"");
+    let mut has_any_marker = false;
     let mut has_managed = false;
     let mut in_managed_block = false;
     let mut outside = String::new();
     for line in doc.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("<!-- zenpie:begin") {
+            has_any_marker = true;
             if trimmed.starts_with(&owner_marker) {
                 has_managed = true;
             }
@@ -149,6 +178,21 @@ fn inspect_rules_text(doc: &str, plugin_id: &str) -> (bool, bool) {
         }
     }
     let has_private = !outside.trim().is_empty();
+    if !has_any_marker && has_private {
+        let matches_recorded = recorded_sha256.is_some_and(|expected| {
+            expected.eq_ignore_ascii_case(&zenpie_x::crypto::sha256_hex(doc.as_bytes()))
+        });
+        if matches_recorded {
+            return (false, true);
+        }
+        let matches_global = global_rules.is_some_and(|g| {
+            let norm_g = normalize_rules_body(g);
+            !norm_g.is_empty() && normalize_rules_body(doc) == norm_g
+        });
+        if matches_global {
+            return (false, full_takeover_rules_synced);
+        }
+    }
     (has_private, has_managed)
 }
 
@@ -220,17 +264,27 @@ pub fn inspect_agent_private_state_with_detect(
     plugin_id: &str,
     detect_private_mcp: Option<&[String]>,
 ) -> AgentPrivateState {
+    inspect_agent_private_state_with_context(
+        plugins_dir,
+        plugin_id,
+        AgentPrivateInspectContext {
+            detect_private_mcp,
+            ..AgentPrivateInspectContext::default()
+        },
+    )
+}
+
+/// 探测当前用户主目录下指定 Agent 的私有配置状态（支持传入完整同步上下文以识别全权接管覆盖的纯正文规则）。
+pub fn inspect_agent_private_state_with_context(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    ctx: AgentPrivateInspectContext<'_>,
+) -> AgentPrivateState {
     let Some(home) = zenpie_x::dirs::home_dir() else {
         return AgentPrivateState::default();
     };
     let os_config = default_os_config_dir(&home);
-    inspect_agent_private_state_in_dirs_with_detect(
-        plugins_dir,
-        plugin_id,
-        &home,
-        &os_config,
-        detect_private_mcp,
-    )
+    inspect_agent_private_state_in_dirs_with_context(plugins_dir, plugin_id, &home, &os_config, ctx)
 }
 
 /// 在指定沙箱 `home` / `os_config_dir` 中只读探测 Agent 私有与受管配置（单测与 E2E 共用）。
@@ -240,12 +294,12 @@ pub fn inspect_agent_private_state_in_dirs(
     home: &Path,
     os_config_dir: &Path,
 ) -> AgentPrivateState {
-    inspect_agent_private_state_in_dirs_with_detect(
+    inspect_agent_private_state_in_dirs_with_context(
         plugins_dir,
         plugin_id,
         home,
         os_config_dir,
-        None,
+        AgentPrivateInspectContext::default(),
     )
 }
 
@@ -257,10 +311,30 @@ pub fn inspect_agent_private_state_in_dirs_with_detect(
     os_config_dir: &Path,
     detect_private_mcp: Option<&[String]>,
 ) -> AgentPrivateState {
+    inspect_agent_private_state_in_dirs_with_context(
+        plugins_dir,
+        plugin_id,
+        home,
+        os_config_dir,
+        AgentPrivateInspectContext {
+            detect_private_mcp,
+            ..AgentPrivateInspectContext::default()
+        },
+    )
+}
+
+/// 在指定沙箱目录中只读探测 Agent 私有配置（带完整同步上下文）。
+pub fn inspect_agent_private_state_in_dirs_with_context(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    home: &Path,
+    os_config_dir: &Path,
+    ctx: AgentPrivateInspectContext<'_>,
+) -> AgentPrivateState {
     let paths = parse_manifest_agent_paths(plugins_dir, plugin_id);
     let mut state = AgentPrivateState::default();
     let mut private_mcps = BTreeSet::new();
-    let skip_mcp_guessing = detect_private_mcp.is_some();
+    let skip_mcp_guessing = ctx.detect_private_mcp.is_some();
 
     for virt in &paths {
         if virt.starts_with("$WORKSPACE/") {
@@ -311,7 +385,17 @@ pub fn inspect_agent_private_state_in_dirs_with_detect(
                 && let Ok(doc) = std::fs::read_to_string(&real)
             {
                 state.has_rules_file = true;
-                let (has_priv, has_managed) = inspect_rules_text(&doc, plugin_id);
+                let recorded_sha = ctx
+                    .managed_files_sha256
+                    .and_then(|map| map.get(virt))
+                    .map(String::as_str);
+                let (has_priv, has_managed) = inspect_rules_text(
+                    &doc,
+                    plugin_id,
+                    ctx.global_rules,
+                    recorded_sha,
+                    ctx.full_takeover_rules_synced,
+                );
                 state.has_private_rules |= has_priv;
                 state.has_managed_rules |= has_managed;
             }
@@ -332,7 +416,7 @@ pub fn inspect_agent_private_state_in_dirs_with_detect(
         }
     }
 
-    state.private_mcp_names = if let Some(servers) = detect_private_mcp {
+    state.private_mcp_names = if let Some(servers) = ctx.detect_private_mcp {
         let dedup: BTreeSet<String> = servers
             .iter()
             .map(|s| s.trim())
@@ -438,4 +522,100 @@ fn zed_takeover_excludes_prompt_database_from_private_skills_and_pruning() {
             "$CONFIG_DIR/zed/prompts/review/refs/check.md",
         ]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn full_takeover_plain_rules_are_not_misclassified_as_private() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path();
+    let plugins = home.join("plugins");
+    let config = home.join(".config");
+    std::fs::create_dir_all(plugins.join("agent-pi")).expect("plugin dir");
+    std::fs::write(
+        plugins.join("agent-pi/plugin.toml"),
+        r#"agent_paths = ["~/.pi/agent/AGENTS.md"]"#,
+    )
+    .expect("manifest");
+
+    let pi_dir = home.join(".pi/agent");
+    std::fs::create_dir_all(&pi_dir).expect("pi dir");
+    let global_rules = "# Global Agent Instructions\n\n- Reply in Chinese.\n";
+    std::fs::write(pi_dir.join("AGENTS.md"), global_rules).expect("write rules");
+
+    // 1. FullTakeover synced + content matches global rules -> managed, not private.
+    let synced_state = inspect_agent_private_state_in_dirs_with_context(
+        &plugins,
+        "agent-pi",
+        home,
+        &config,
+        AgentPrivateInspectContext {
+            global_rules: Some(global_rules),
+            full_takeover_rules_synced: true,
+            ..AgentPrivateInspectContext::default()
+        },
+    );
+    assert!(synced_state.has_rules_file);
+    assert!(!synced_state.has_private_rules);
+    assert!(synced_state.has_managed_rules);
+    assert!(!synced_state.has_any_private());
+
+    // 2. Unsynced tool with identical content -> not private, but also not falsely marked managed.
+    let unsynced_state = inspect_agent_private_state_in_dirs_with_context(
+        &plugins,
+        "agent-pi",
+        home,
+        &config,
+        AgentPrivateInspectContext {
+            global_rules: Some(global_rules),
+            full_takeover_rules_synced: false,
+            ..AgentPrivateInspectContext::default()
+        },
+    );
+    assert!(!unsynced_state.has_private_rules);
+    assert!(!unsynced_state.has_managed_rules);
+
+    // 3. Global rules changed later, but disk still matches last ZenPie-written SHA-256 -> managed.
+    let mut managed_shas = BTreeMap::new();
+    managed_shas.insert(
+        "~/.pi/agent/AGENTS.md".to_string(),
+        zenpie_x::crypto::sha256_hex(global_rules.as_bytes()),
+    );
+    let recorded_state = inspect_agent_private_state_in_dirs_with_context(
+        &plugins,
+        "agent-pi",
+        home,
+        &config,
+        AgentPrivateInspectContext {
+            global_rules: Some("# Updated Global Rules\n"),
+            managed_files_sha256: Some(&managed_shas),
+            full_takeover_rules_synced: true,
+            ..AgentPrivateInspectContext::default()
+        },
+    );
+    assert!(!recorded_state.has_private_rules);
+    assert!(recorded_state.has_managed_rules);
+    assert!(!recorded_state.has_any_private());
+
+    // 4. User manually appends extra local rules -> classified as private so FullTakeover warns.
+    std::fs::write(
+        pi_dir.join("AGENTS.md"),
+        format!("{global_rules}\n- My private rule\n"),
+    )
+    .expect("write private rules");
+    let drifted_state = inspect_agent_private_state_in_dirs_with_context(
+        &plugins,
+        "agent-pi",
+        home,
+        &config,
+        AgentPrivateInspectContext {
+            global_rules: Some(global_rules),
+            managed_files_sha256: Some(&managed_shas),
+            full_takeover_rules_synced: true,
+            ..AgentPrivateInspectContext::default()
+        },
+    );
+    assert!(drifted_state.has_private_rules);
+    assert!(!drifted_state.has_managed_rules);
+    assert!(drifted_state.has_any_private());
 }

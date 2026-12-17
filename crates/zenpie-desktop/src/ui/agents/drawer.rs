@@ -9,6 +9,8 @@ use cpui_icons::IconName;
 use zenpie_agent::{ChangeKind, KeychainChange};
 
 use super::{AgentUiAction, friendly_tool_name};
+use crate::agent_sync::AgentOwnershipMode;
+use crate::session::AgentPreviewIntent;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, c_alpha, diff_line_row, hairline_h, label, mono_text, pointer_on_hover, scroll_column,
@@ -26,6 +28,8 @@ use crate::ui::state::preview_cache::{
 pub(super) struct PreviewDrawerProbe {
     pub(super) header_rect: Option<cpui::Rect>,
     pub(super) footer_rect: Option<cpui::Rect>,
+    pub(super) max_diff_row_w: f32,
+    pub(super) max_diff_row_h: f32,
     pub(super) skill_card_rects: std::collections::BTreeMap<(String, bool), cpui::Rect>,
     pub(super) skill_file_rects: std::collections::BTreeMap<String, cpui::Rect>,
 }
@@ -54,7 +58,16 @@ pub(super) fn render_agent_preview_drawer(
     let display_name = row_opt
         .map(|r| friendly_tool_name(&r.plugin_id, &r.name))
         .unwrap_or_else(|| friendly_tool_name(pid, pid));
-    let last_snapshot = row_opt.and_then(|r| r.last_snapshot.clone());
+    let drawer_title = match &state.intent {
+        AgentPreviewIntent::StartTakeover { .. } => format!("{display_name} · 开始接管"),
+        AgentPreviewIntent::SyncUpdate { .. } => format!("{display_name} · 预览变更"),
+        AgentPreviewIntent::StopTakeover => format!("{display_name} · 停止接管"),
+    };
+    let (confirm_label, allow_empty_confirm) = match &state.intent {
+        AgentPreviewIntent::StartTakeover { .. } => ("确认接管", true),
+        AgentPreviewIntent::SyncUpdate { .. } => ("保存并写入配置", false),
+        AgentPreviewIntent::StopTakeover => ("确认停止接管", true),
+    };
 
     ui.column()
         .fill()
@@ -73,13 +86,7 @@ pub(super) fn render_agent_preview_drawer(
                 .gap(12.0)
                 .children_with_response(|ui| {
                     ui.column().w_fill().min_w(0.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::GROUP,
-                            p.text_primary,
-                            format!("{display_name} · 预览变更"),
-                        )
-                        .w_fill();
+                        label(ui, type_scale::GROUP, p.text_primary, &drawer_title).w_fill();
                     });
                     if ui
                         .button("关闭")
@@ -110,7 +117,7 @@ pub(super) fn render_agent_preview_drawer(
                 .gap(12.0)
                 .children(|ui| {
                     if !has_changes {
-                        render_empty_preview_card(ui, p);
+                        render_empty_preview_card(ui, p, &state.intent);
                     } else {
                         if let Some(summary) = build_preview_summary_copy(state) {
                             label(ui, type_scale::SUB, p.text_secondary, summary).w_fill();
@@ -175,6 +182,12 @@ pub(super) fn render_agent_preview_drawer(
             hairline_h(ui, p);
 
             // Drawer footer (pinned inside 520px drawer width regardless of diff line lengths)
+            let hover_bg = state_layer_hover(p, false);
+            let active_takeover_mode = match &state.intent {
+                AgentPreviewIntent::StartTakeover { policy }
+                | AgentPreviewIntent::SyncUpdate { policy } => Some(policy.mode),
+                AgentPreviewIntent::StopTakeover => None,
+            };
             let (_, footer_resp) = ui
                 .row()
                 .w_fill()
@@ -184,24 +197,79 @@ pub(super) fn render_agent_preview_drawer(
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(8.0)
+                .gap(10.0)
                 .children_with_response(|ui| {
                     ui.row().items_center().children(|ui| {
-                        if let Some(snap_id) = &last_snapshot
-                            && ui.button("还原变更").icon(IconName::Undo).ghost().clicked()
-                        {
-                            actions.push(AgentUiAction::RollbackSync {
-                                plugin_id: pid.to_string(),
-                                snapshot: snap_id.clone(),
-                                close_preview: true,
-                            });
+                        if let Some(cur_mode) = active_takeover_mode {
+                            let mode_idx =
+                                usize::from(cur_mode == AgentOwnershipMode::FullTakeover);
+                            ui.row()
+                                .p(2.0)
+                                .gap(2.0)
+                                .rounded(9.0)
+                                .bg(c(p.surface_container_high()))
+                                .items_center()
+                                .children(|ui| {
+                                    for (idx, opt_label) in
+                                        ["合并本地", "覆盖本地"].iter().enumerate()
+                                    {
+                                        let active = idx == mode_idx;
+                                        let (_, resp) = ui
+                                            .row()
+                                            .min_h(28.0)
+                                            .px(11.0)
+                                            .py(3.0)
+                                            .rounded(7.0)
+                                            .items_center()
+                                            .when(active, |d| {
+                                                d.bg(c(p.primary_container()))
+                                                    .border(1.0, c(p.accent))
+                                            })
+                                            .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
+                                            .children_with_response(|ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::CAPTION,
+                                                    if active {
+                                                        p.accent_text()
+                                                    } else {
+                                                        p.text_secondary
+                                                    },
+                                                    *opt_label,
+                                                )
+                                                .font_weight(weight(if active {
+                                                    600
+                                                } else {
+                                                    500
+                                                }));
+                                            });
+                                        pointer_on_hover(ui, &resp);
+                                        if resp.clicked() && !active {
+                                            let next_mode = if idx == 1 {
+                                                AgentOwnershipMode::FullTakeover
+                                            } else {
+                                                AgentOwnershipMode::Merge
+                                            };
+                                            actions.push(AgentUiAction::SwitchPreviewMode {
+                                                plugin_id: pid.to_string(),
+                                                mode: next_mode,
+                                            });
+                                        }
+                                    }
+                                });
                         }
                     });
                     ui.row().items_center().gap(8.0).children(|ui| {
-                        if ui.button("关闭").ghost().clicked() {
+                        if ui.button("取消").ghost().clicked() {
                             actions.push(AgentUiAction::ClosePreview);
                         }
-                        if has_changes && ui.button("保存并写入配置").primary().clicked() {
+                        if (has_changes || allow_empty_confirm)
+                            && ui
+                                .button(confirm_label)
+                                .primary()
+                                .disabled(state.reloading)
+                                .clicked()
+                        {
                             actions.push(AgentUiAction::ApplySync {
                                 plugin_id: pid.to_string(),
                             });
@@ -217,25 +285,28 @@ pub(super) fn render_agent_preview_drawer(
         });
 }
 
-fn render_empty_preview_card(ui: &mut Ui<'_>, p: &Palette) {
+fn render_empty_preview_card(ui: &mut Ui<'_>, p: &Palette, intent: &AgentPreviewIntent) {
+    let (heading, body) = match intent {
+        AgentPreviewIntent::StartTakeover { .. } => (
+            "本机配置已与当前设置一致",
+            "点击「确认接管」即可开启持续自动同步，后续变更将自动同步到该工具。",
+        ),
+        AgentPreviewIntent::SyncUpdate { .. } => (
+            "配置已是最新，无需改动",
+            "该工具的模型、MCPs、技能与全局规则已和当前设置一致。",
+        ),
+        AgentPreviewIntent::StopTakeover => (
+            "本机配置已无 ZenPie 写入项",
+            "点击「确认停止接管」后将切回未接管状态，不再同步任何变更。",
+        ),
+    };
     tonal_section(ui, p)
         .min_w(0.0)
         .p(16.0)
         .gap(6.0)
         .children(|ui| {
-            label(
-                ui,
-                type_scale::GROUP,
-                p.text_primary,
-                "配置已是最新，无需改动",
-            );
-            label(
-                ui,
-                type_scale::SUB,
-                p.text_secondary,
-                "该工具的模型、MCPs、技能与全局规则已和当前设置一致。",
-            )
-            .w_fill();
+            label(ui, type_scale::GROUP, p.text_primary, heading);
+            label(ui, type_scale::SUB, p.text_secondary, body).w_fill();
         });
 }
 
@@ -243,16 +314,30 @@ fn build_preview_summary_copy(state: &AgentPreviewState) -> Option<String> {
     let cfg_n = state.config_items.len();
     let skill_n = state.skill_bundles.len();
     let skill_files_n = state.total_skill_file_count();
+    if matches!(state.intent, AgentPreviewIntent::StopTakeover) {
+        return match (cfg_n, skill_n) {
+            (0, 0) => None,
+            (c, 0) => Some(format!(
+                "即将清理并还原 {c} 个配置文件，确认后停止接管该工具。"
+            )),
+            (0, s) => Some(format!(
+                "即将移除或还原 {s} 个技能（共 {skill_files_n} 个文件），确认后停止接管该工具。"
+            )),
+            (c, s) => Some(format!(
+                "即将清理并还原 {c} 个核心配置及 {s} 个技能（共 {skill_files_n} 个文件），确认后停止接管该工具。"
+            )),
+        };
+    }
     match (cfg_n, skill_n) {
         (0, 0) => None,
         (c, 0) => Some(format!(
-            "即将修改 {c} 个文件，写入前会自动备份原文件，随时可一键还原。"
+            "即将修改 {c} 个文件，写入前会自动备份原文件，随时可撤销。"
         )),
         (0, s) => Some(format!(
-            "即将同步 {s} 个技能（共 {skill_files_n} 个文件），写入前会自动备份原文件，随时可一键还原。"
+            "即将同步 {s} 个技能（共 {skill_files_n} 个文件），写入前会自动备份原文件，随时可撤销。"
         )),
         (c, s) => Some(format!(
-            "即将修改 {c} 个核心配置、同步 {s} 个技能（共 {skill_files_n} 个文件），写入前会自动备份原文件，随时可一键还原。"
+            "即将修改 {c} 个核心配置、同步 {s} 个技能（共 {skill_files_n} 个文件），写入前会自动备份原文件，随时可撤销。"
         )),
     }
 }
@@ -342,12 +427,14 @@ fn render_config_change_card(
                     .w_fill()
                     .min_w(0.0)
                     .pb(2.0)
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(6.0)
+                    .gap(8.0)
                     .children(|ui| {
-                        mono_text(ui, p.text_primary, &item.path).selectable();
+                        mono_text(ui, p.text_primary, &item.path)
+                            .w_fill()
+                            .truncate()
+                            .selectable();
                         ui.row().items_center().gap(6.0).children(|ui| {
                             if let FileDiffLoadState::Ready(cached) = &item.diff
                                 && !cached.is_binary
@@ -646,6 +733,23 @@ fn render_cached_diff_body(
         DIFF_PREVIEW_COLLAPSED_LINES
     };
     for dl in cached.lines.iter().take(limit) {
+        #[cfg(test)]
+        {
+            let (_, resp) = ui
+                .column()
+                .w_fill()
+                .min_w(0.0)
+                .children_with_response(|ui| {
+                    diff_line_row(ui, p, dl.kind, &dl.text);
+                });
+            let r = resp.rect();
+            LAST_PREVIEW_DRAWER_PROBE.with(|slot| {
+                let mut probe = slot.borrow_mut();
+                probe.max_diff_row_w = probe.max_diff_row_w.max(r.w);
+                probe.max_diff_row_h = probe.max_diff_row_h.max(r.h);
+            });
+        }
+        #[cfg(not(test))]
         diff_line_row(ui, p, dl.kind, &dl.text);
     }
 
