@@ -15,7 +15,7 @@ use tokio::sync::{Notify, watch};
 use zenpie_core::Health;
 use zenpie_core::config::UpdatePoolKey;
 use zenpie_host::bus::{BoxFuture, CallContext, ErrorCode, PluginError};
-use zenpie_host::wasm::{CallError, KeyOutcome, KeyPoolRegistry, unwrap_result};
+use zenpie_host::wasm::{CallError, KeyOutcome, unwrap_result};
 
 use self::inspect::{
     OAuthSecretInfo, inspect_oauth_secret, is_valid_refreshed_credential, matches_refresh_origin,
@@ -542,9 +542,17 @@ impl ProviderOAuthCoordinator {
             Err(RefreshExecError::Plugin(pe)) if pe.code == ErrorCode::NeedsReauth => {
                 let redacted = redact_quota_message(s, &pe.message);
                 self.clear_backoff(target, &started.secret_sha256);
-                let still_same = read_config_key_secret(s, target)
+                let still_same_cfg = read_config_key_secret(s, target)
                     .is_some_and(|cur| matches_refresh_origin(&cur, &started));
-                if still_same {
+                let marked_invalid = still_same_cfg
+                    && s.keypools.report_if_secret_matches(
+                        &target.plugin_id,
+                        &target.pool_id,
+                        target.key_id,
+                        KeyOutcome::Unauthorized,
+                        |cur| matches_refresh_origin(cur, &started),
+                    );
+                if marked_invalid {
                     tracing::warn!(
                         plugin = %target.plugin_id,
                         pool = %target.pool_id,
@@ -552,12 +560,6 @@ impl ProviderOAuthCoordinator {
                         reason = %reason.as_str(),
                         error = %redacted,
                         "OAuth 凭据刷新被永久拒绝，标记密钥失效等待重新登录"
-                    );
-                    s.keypools.report(
-                        &target.plugin_id,
-                        &target.pool_id,
-                        &target.key_id.to_string(),
-                        KeyOutcome::Unauthorized,
                     );
                     s.flush_keypool_health();
                     s.emit(
@@ -658,13 +660,24 @@ impl ProviderOAuthCoordinator {
         match write_res {
             Ok(Some(())) => {
                 let new_sha256 = secret_fingerprint(&new_secret);
-                s.keypools.update_key_secret(
+                let applied_in_mem = s.keypools.update_key_secret_if(
                     &target.plugin_id,
                     &target.pool_id,
                     target.key_id,
                     new_secret,
                     true,
+                    |cur| matches_refresh_origin(cur, started),
                 );
+                if !applied_in_mem {
+                    self.clear_backoff(target, &started.secret_sha256);
+                    tracing::info!(
+                        plugin = %target.plugin_id,
+                        pool = %target.pool_id,
+                        key_id = target.key_id,
+                        "内存 KeyPool 已切至新凭据，跳过过时刷新令牌覆盖"
+                    );
+                    return RefreshOutcome::NotNeeded;
+                }
                 self.record_success(target, &started.secret_sha256, &new_sha256, now);
                 if matches!(prev_health, Some(Health::Invalid | Health::Cooldown)) {
                     s.flush_keypool_health();

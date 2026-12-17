@@ -201,6 +201,23 @@ impl HostKeyPools {
         new_secret: String,
         reset_health: bool,
     ) -> bool {
+        self.update_key_secret_if(plugin_id, pool_id, key_id, new_secret, reset_health, |_| {
+            true
+        })
+    }
+
+    pub fn update_key_secret_if<F>(
+        &self,
+        plugin_id: &str,
+        pool_id: &str,
+        key_id: u64,
+        new_secret: String,
+        reset_health: bool,
+        expected: F,
+    ) -> bool
+    where
+        F: FnOnce(&str) -> bool,
+    {
         let updated = {
             let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(entry) = pools
@@ -214,6 +231,9 @@ impl HostKeyPools {
                 let Some(slot) = map.get_mut(&key_id) else {
                     return false;
                 };
+                if !expected(slot.as_str()) {
+                    return false;
+                }
                 std::mem::replace(slot, new_secret)
             };
             self.retire_redact_secret(&prev);
@@ -227,6 +247,60 @@ impl HostKeyPools {
             self.notify_change();
         }
         updated
+    }
+
+    pub fn report_if_secret_matches<F>(
+        &self,
+        plugin_id: &str,
+        pool_id: &str,
+        key_id: u64,
+        outcome: KeyOutcome,
+        expected: F,
+    ) -> bool
+    where
+        F: FnOnce(&str) -> bool,
+    {
+        let mut reported = false;
+        {
+            let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(entry) = pools
+                .get(plugin_id)
+                .and_then(|by_pool| by_pool.get(pool_id))
+            else {
+                return false;
+            };
+            let matched = {
+                let map = entry.secrets.lock().unwrap_or_else(PoisonError::into_inner);
+                map.get(&key_id).is_some_and(|cur| expected(cur.as_str()))
+            };
+            if !matched {
+                return false;
+            }
+            let report = match outcome {
+                KeyOutcome::Ok => Some(zenpie_core::Report::Success),
+                KeyOutcome::QuotaExhausted(retry_after) => {
+                    Some(zenpie_core::Report::Cooling { retry_after })
+                }
+                KeyOutcome::RateLimited(_) | KeyOutcome::TransientError => None,
+                KeyOutcome::Unauthorized => Some(zenpie_core::Report::InvalidCredential),
+            };
+            if let Some(report) = report {
+                entry.pool.report(zenpie_core::KeyId(key_id), report);
+                reported = true;
+            }
+        }
+        if reported {
+            self.notify_change();
+        }
+        let hook = self
+            .on_report
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(cb) = hook {
+            cb(plugin_id, pool_id, &key_id.to_string(), outcome);
+        }
+        true
     }
 
     pub fn key_health(
@@ -669,5 +743,74 @@ mod tests {
         assert!(!scrubbed.contains("rt_old_token_222222"));
         assert!(!scrubbed.contains("at_new_token_333333"));
         assert!(!scrubbed.contains("rt_new_token_444444"));
+    }
+
+    #[test]
+    fn update_key_secret_if_and_report_if_reject_stale_secret_without_clobbering() {
+        let pools = HostKeyPools::default();
+        let fresh_secret = serde_json::json!({
+            "auth_type": "oauth",
+            "access_token": "at_fresh_relogin_1111",
+            "refresh_token": "rt_fresh_relogin_2222",
+        })
+        .to_string();
+        pools.insert(
+            "provider-codex",
+            "codex",
+            zenpie_core::PoolConfig::default(),
+            vec![(
+                zenpie_core::KeySlot::new(zenpie_core::KeyId(3)),
+                fresh_secret.clone(),
+            )],
+            Arc::new(zenpie_core::SystemClock),
+        );
+
+        let stale_update = pools.update_key_secret_if(
+            "provider-codex",
+            "codex",
+            3,
+            serde_json::json!({
+                "auth_type": "oauth",
+                "access_token": "at_stale_3333",
+                "refresh_token": "rt_stale_4444",
+            })
+            .to_string(),
+            true,
+            |cur| cur.contains("rt_old_origin"),
+        );
+        assert!(!stale_update, "predicate mismatch must reject stale write");
+
+        let entries = pools.pool_entries("provider-codex", "codex");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1, fresh_secret);
+
+        let stale_report = pools.report_if_secret_matches(
+            "provider-codex",
+            "codex",
+            3,
+            KeyOutcome::Unauthorized,
+            |cur| cur.contains("rt_old_origin"),
+        );
+        assert!(
+            !stale_report,
+            "predicate mismatch must reject stale unauthorized report"
+        );
+        assert_eq!(
+            pools.key_health("provider-codex", "codex", 3),
+            Some(zenpie_core::Health::Healthy)
+        );
+
+        let matched_report = pools.report_if_secret_matches(
+            "provider-codex",
+            "codex",
+            3,
+            KeyOutcome::Unauthorized,
+            |cur| cur.contains("rt_fresh_relogin_2222"),
+        );
+        assert!(matched_report);
+        assert_eq!(
+            pools.key_health("provider-codex", "codex", 3),
+            Some(zenpie_core::Health::Invalid)
+        );
     }
 }
