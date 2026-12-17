@@ -36,7 +36,7 @@ use zenpie_api::{
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
 use crate::agent_sync::{
-    AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
+    AgentLaunchUiStatus, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
 use crate::cli_install::CliInstallInfo;
 use crate::federation::TraceRow;
@@ -248,6 +248,7 @@ pub struct LiveAgentRow {
     pub rules_support: AgentRulesSupport,
     pub private_state: AgentPrivateState,
     pub policy: AgentSyncPolicy,
+    pub launch_status: Option<AgentLaunchUiStatus>,
 }
 
 #[derive(Debug, Clone)]
@@ -497,6 +498,11 @@ pub enum Command {
         plugin_id: String,
         snapshot: String,
     },
+    /// 组装指定 Agent 的就绪启动命令（含实时网关地址、专属密钥、参数与生效模型）并回传给 UI 写入剪贴板。
+    CopyAgentLaunchCmd {
+        plugin_id: String,
+        effective_model: Option<String>,
+    },
     RedetectAgents,
     SetAutostart(bool),
     SetUpdatePrefs(UpdatePreferences),
@@ -737,6 +743,11 @@ pub enum Update {
     AgentSynced {
         plugin_id: String,
         snapshot: String,
+    },
+    /// 后台已拼装好的终端启动命令，交由 UI 线程写入系统剪贴板（绝不在界面明文展示）。
+    AgentLaunchCommandReady {
+        display_name: String,
+        command: String,
     },
     ExternalSkills(Vec<ExternalSkill>),
     ExternalSkillsLoading(bool),

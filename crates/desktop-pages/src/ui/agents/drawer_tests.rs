@@ -64,6 +64,7 @@ fn preview_state_partitions_core_configs_and_collapsed_skill_bundles() {
         agent: "agent-test".into(),
         digest: "sha256:tier-test".into(),
         keychain: Vec::new(),
+        launcher: None,
         changes: vec![
             FileChange::inline(
                 "~/.tool/config.toml",
@@ -136,6 +137,7 @@ fn router_manifest_only_preview_remains_visible_when_sole_change() {
         agent: "agent-test".into(),
         digest: "sha256:manifest-only".into(),
         keychain: Vec::new(),
+        launcher: None,
         changes: vec![router_manifest],
     };
 
@@ -155,6 +157,7 @@ fn skill_file_lazy_load_caches_diff_guards_digest_and_supports_retry() {
         agent: "agent-test".into(),
         digest: "sha256:lazy-1".into(),
         keychain: Vec::new(),
+        launcher: None,
         changes: vec![file],
     };
 
@@ -248,6 +251,7 @@ fn inline_and_binary_skill_files_resolve_without_background_io() {
         agent: "agent-test".into(),
         digest: "sha256:inline-bin".into(),
         keychain: Vec::new(),
+        launcher: None,
         changes: vec![inline_file, binary_file],
     };
     let mut state = AgentPreviewState::new("agent-test".into(), preview);
@@ -301,6 +305,7 @@ fn shell_view_wires_preview_lazy_diff_and_apply_commands_end_to_end() {
         agent: "agent-test".into(),
         digest: "sha256:e2e-drawer".into(),
         keychain: Vec::new(),
+        launcher: None,
         changes: vec![
             FileChange::inline(
                 "~/.tool/config.toml",

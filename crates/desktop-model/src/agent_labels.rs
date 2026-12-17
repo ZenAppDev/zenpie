@@ -4,6 +4,7 @@ use std::sync::{LazyLock, RwLock};
 
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
+use zenpie_decl::AgentLaunchSpec;
 
 use crate::plugins::{LocalPluginsSnapshot, RemoteCatalogSnapshot};
 use crate::session::LiveAgentRow;
@@ -41,6 +42,12 @@ pub struct AgentLabelEntry {
     pub skills_dir: Option<String>,
 
     pub auth_delivery: Option<AgentAuthDelivery>,
+    /// Optional declarative CLI launch specification declared by `list-agents` (`launch`).
+    pub launch: Option<AgentLaunchSpec>,
+    /// Optional bare executable name declared by `list-agents` (`binary`).
+    pub binary: Option<String>,
+    /// Optional fallback binary probe paths declared by `list-agents` (`probe_paths`).
+    pub probe_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,9 +311,28 @@ impl AgentLabelRegistry {
                     .get(&id)
                     .and_then(|e| e.entry.auth_delivery.clone())
             });
+            let merged_launch = entry
+                .launch
+                .clone()
+                .or_else(|| self.entries.get(&id).and_then(|e| e.entry.launch.clone()));
+            let merged_binary = entry
+                .binary
+                .clone()
+                .or_else(|| self.entries.get(&id).and_then(|e| e.entry.binary.clone()));
+            let merged_probe_paths = if !entry.probe_paths.is_empty() {
+                entry.probe_paths.clone()
+            } else {
+                self.entries
+                    .get(&id)
+                    .map(|e| e.entry.probe_paths.clone())
+                    .unwrap_or_default()
+            };
             entry.aliases = merged_aliases;
             entry.skills_dir = merged_skills_dir;
             entry.auth_delivery = merged_auth_delivery;
+            entry.launch = merged_launch;
+            entry.binary = merged_binary;
+            entry.probe_paths = merged_probe_paths;
             self.entries.insert(id, StoredEntry { entry, source });
         } else if let Some(existing) = self.entries.get_mut(&id) {
             for a in entry.aliases {
@@ -324,6 +350,15 @@ impl AgentLabelRegistry {
             }
             if existing.entry.auth_delivery.is_none() && entry.auth_delivery.is_some() {
                 existing.entry.auth_delivery = entry.auth_delivery;
+            }
+            if existing.entry.launch.is_none() && entry.launch.is_some() {
+                existing.entry.launch = entry.launch;
+            }
+            if existing.entry.binary.is_none() && entry.binary.is_some() {
+                existing.entry.binary = entry.binary;
+            }
+            if existing.entry.probe_paths.is_empty() && !entry.probe_paths.is_empty() {
+                existing.entry.probe_paths = entry.probe_paths;
             }
         }
     }
@@ -361,6 +396,9 @@ impl AgentLabelRegistry {
                 aliases: Vec::new(),
                 skills_dir: None,
                 auth_delivery: None,
+                launch: None,
+                binary: None,
+                probe_paths: Vec::new(),
             },
             effective_source,
         );
@@ -446,6 +484,24 @@ impl AgentLabelRegistry {
                         notice,
                     }
                 });
+            let launch = obj
+                .get("launch")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<AgentLaunchSpec>(v.clone()).ok())
+                .filter(|spec| spec.validate().is_ok());
+            let binary = str_field(obj, "binary").map(str::to_string);
+            let probe_paths: Vec<String> = obj
+                .get("probe_paths")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
             self.register_entry(
                 AgentLabelEntry {
                     id: canonical_id,
@@ -454,6 +510,9 @@ impl AgentLabelRegistry {
                     aliases,
                     skills_dir,
                     auth_delivery,
+                    launch,
+                    binary,
+                    probe_paths,
                 },
                 AgentLabelSource::ListAgents,
             );
@@ -642,6 +701,22 @@ pub fn resolve_agent_short_label(raw: &str) -> String {
 
 pub fn auth_delivery_for(raw: &str) -> Option<AgentAuthDelivery> {
     read_global(|reg| reg.entry(raw).and_then(|e| e.auth_delivery.clone()))
+}
+
+pub fn launch_spec_for(raw: &str) -> Option<AgentLaunchSpec> {
+    read_global(|reg| reg.entry(raw).and_then(|e| e.launch.clone()))
+}
+
+pub fn binary_for(raw: &str) -> Option<String> {
+    read_global(|reg| reg.entry(raw).and_then(|e| e.binary.clone()))
+}
+
+pub fn probe_paths_for(raw: &str) -> Vec<String> {
+    read_global(|reg| {
+        reg.entry(raw)
+            .map(|e| e.probe_paths.clone())
+            .unwrap_or_default()
+    })
 }
 
 pub fn resolve_agent_short_label_with_fallback(plugin_id: &str, fallback_name: &str) -> String {

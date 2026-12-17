@@ -114,6 +114,13 @@ impl ApprovalDialogModel {
                 value: bins,
             });
         }
+        if diff.added.shell_wrapper {
+            permission_diffs.push(PermissionDiffLine {
+                category: "终端自动启动",
+                value: "允许写入 Shell 配置文件的受管启动函数（新开终端自动接入 ZenPie，随时可一键还原）"
+                    .into(),
+            });
+        }
         let no_new_permissions = permission_diffs.is_empty() && !diff.kind_escalated;
         let high_risk_amber = diff.requires_individual_confirmation
             || !permission_diffs.is_empty()
@@ -208,6 +215,12 @@ pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     let probe_bins = list("probe_binaries");
     if !probe_bins.is_empty() {
         rows.push(("检测本机命令", probe_bins.join(", ")));
+    }
+    if caps.get("shell_wrapper").and_then(Value::as_bool) == Some(true) {
+        rows.push((
+            "终端自动启动",
+            "允许写入 Shell 配置文件的受管启动函数（新开终端自动接入 ZenPie）".into(),
+        ));
     }
     rows
 }
@@ -629,6 +642,29 @@ mod tests {
                 value: "node, npx".into(),
             }
         );
+
+        let shell_dialog = ApprovalDialogModel::from_diff(
+            sample_diff(
+                Some("0.0.2"),
+                CapabilityDiff {
+                    shell_wrapper: true,
+                    ..CapabilityDiff::default()
+                },
+                false,
+                true,
+            ),
+            PluginHost::Local,
+        );
+        assert!(shell_dialog.high_risk_amber);
+        assert!(!shell_dialog.no_new_permissions);
+        assert!(
+            shell_dialog
+                .permission_diffs
+                .iter()
+                .any(|d| d.category == "终端自动启动")
+        );
+        let summary = format_capability_summary(&serde_json::json!({ "shell_wrapper": true }));
+        assert!(summary.iter().any(|(k, _)| *k == "终端自动启动"));
     }
 
     #[test]

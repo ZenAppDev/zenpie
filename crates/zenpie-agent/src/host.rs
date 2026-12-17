@@ -29,7 +29,10 @@ use crate::skills_external::{
     ExternalSkillDirs,
 };
 use crate::skills_library::LocalSettings;
-use crate::sync::{KeychainRecord, KeychainStore, SyncError, SyncExecutor, os_keychain};
+use crate::sync::{
+    KeychainRecord, KeychainStore, LauncherRollbackRecord, ShellWrapperStatus, SyncError,
+    SyncExecutor, os_keychain,
+};
 
 pub(super) const LEDGER_FILE: &str = "agent-trust-ledger.toml";
 pub(super) const ACTIVE_FILE: &str = "agent-active.json";
@@ -117,6 +120,9 @@ pub struct AgentSyncRecord {
     pub drift_detected: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain: Vec<KeychainRecord>,
+    /// 若本次同步修改了 `agent-launchers.json`，记录修改前快照（供 `rollback` 原子还原）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_rollback: Option<LauncherRollbackRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,6 +315,51 @@ impl LocalHost {
     pub fn with_keychain(mut self, keychain: Option<Arc<dyn KeychainStore>>) -> Self {
         self.executor = self.executor.with_keychain(keychain);
         self
+    }
+
+    #[must_use]
+    pub fn with_zenpie_exe(mut self, exe: impl Into<PathBuf>) -> Self {
+        self.executor = self.executor.with_zenpie_exe(exe);
+        self
+    }
+
+    pub fn inspect_shell_wrapper_status(
+        &self,
+        plugin_id: &str,
+        agent_id: &str,
+    ) -> ShellWrapperStatus {
+        let (capability_granted, probe_binaries) = {
+            let records = lock(&self.records);
+            records
+                .get(plugin_id)
+                .and_then(|r| {
+                    r.candidate
+                        .as_ref()
+                        .map(|c| &c.manifest)
+                        .or(r.rejected_manifest.as_ref())
+                })
+                .map(|m| {
+                    (
+                        m.capabilities.shell_wrapper,
+                        m.capabilities.probe_binaries.clone(),
+                    )
+                })
+                .unwrap_or_default()
+        };
+        let Ok(home) = self.executor.probe_home_dir() else {
+            return ShellWrapperStatus {
+                capability_granted,
+                probe_binaries,
+                ..ShellWrapperStatus::default()
+            };
+        };
+        crate::sync::shell_wrapper::inspect_shell_wrapper(
+            &home,
+            &self.dirs.agent_launchers_path(),
+            agent_id,
+            capability_granted,
+            probe_binaries,
+        )
     }
 
     pub fn refresh_http_client(&self) -> Result<(), HostError> {

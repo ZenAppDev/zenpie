@@ -427,6 +427,27 @@ impl LocalHost {
         }
         remove_dir_all_resilient(&rollback).map_err(io)?;
         InstallState::remove(&self.data_dir, id).map_err(io)?;
+        if let Ok(home) = self.executor.probe_home_dir() {
+            let mut fallback_ids: Vec<String> = Vec::new();
+            if let Some(m) = &manifest {
+                for md in &m.modules {
+                    if !md.slot.runs_in_gateway() && !md.name.trim().is_empty() {
+                        fallback_ids.push(md.name.clone());
+                    }
+                }
+            }
+            if let Some(stripped) = id.strip_prefix("agent-")
+                && !stripped.is_empty()
+            {
+                fallback_ids.push(stripped.to_string());
+            }
+            let _ = crate::sync::shell_wrapper::cleanup_plugin_launchers_on_uninstall(
+                &self.dirs.agent_launchers_path(),
+                &home,
+                id,
+                &fallback_ids,
+            );
+        }
         self.refresh().await?;
         Ok(())
     }

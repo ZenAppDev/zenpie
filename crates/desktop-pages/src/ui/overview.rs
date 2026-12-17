@@ -836,6 +836,7 @@ mod tests {
             rules_support: AgentRulesSupport::default(),
             private_state: AgentPrivateState::default(),
             policy: AgentSyncPolicy::default(),
+            launch_status: None,
         };
 
         let rows = vec![

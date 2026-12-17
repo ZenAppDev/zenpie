@@ -807,6 +807,15 @@ impl ShellView {
                     r.last_snapshot = Some(snapshot);
                 }
             }
+            Update::AgentLaunchCommandReady {
+                display_name,
+                command,
+            } => {
+                self.pending_clipboard = Some((
+                    command,
+                    format!("已复制 {display_name} 启动命令（含当前密钥，请勿外泄）"),
+                ));
+            }
             Update::ExternalSkills(skills) => {
                 self.external_skills = skills;
             }

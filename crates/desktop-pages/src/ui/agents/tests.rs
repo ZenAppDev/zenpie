@@ -122,6 +122,7 @@ fn friendly_names_strip_adapter_suffix_and_only_installed_rows_partition() {
         rules_support: AgentRulesSupport::default(),
         private_state: AgentPrivateState::default(),
         policy: AgentSyncPolicy::default(),
+        launch_status: None,
     };
 
     let only_two = vec![
@@ -816,6 +817,7 @@ fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
         rules_support: AgentRulesSupport::default(),
         private_state: AgentPrivateState::default(),
         policy: AgentSyncPolicy::default(),
+        launch_status: None,
     };
 
     let fp1 = agent_sync_fingerprint(live, &row);
@@ -858,6 +860,7 @@ fn apply_agent_policy_never_silently_rolls_back_and_stop_takeover_flows_through_
             mode: AgentOwnershipMode::FullTakeover,
             ..AgentSyncPolicy::default()
         },
+        launch_status: None,
     });
     let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false);
     shell.live = Some(live);
@@ -898,6 +901,7 @@ fn apply_agent_policy_never_silently_rolls_back_and_stop_takeover_flows_through_
         agent: "agent-demo".into(),
         changes: Vec::new(),
         keychain: Vec::new(),
+        launcher: None,
         digest: "sha256:stop-demo".into(),
     };
     shell.apply_session_update(Update::AgentPreview {
@@ -921,6 +925,7 @@ fn apply_agent_policy_never_silently_rolls_back_and_stop_takeover_flows_through_
         agent: "agent-demo".into(),
         changes: Vec::new(),
         keychain: Vec::new(),
+        launcher: None,
         digest: "sha256:start-merge".into(),
     };
     shell.apply_session_update(Update::AgentPreview {

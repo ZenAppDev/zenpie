@@ -290,7 +290,7 @@ pub async fn prune_agent_keys_for_plugin(
         .await
         .unwrap_or(0);
     if let Some(delivery) = crate::agent_labels::auth_delivery_for(plugin_id)
-        && delivery.kind == "desktop_key_store"
+        && matches!(delivery.kind.as_str(), "desktop_key_store" | "env_vars")
         && delivery.agent_key_id != agent_id
     {
         pruned += prune_stale_agent_api_keys(admin, &store, &delivery.agent_key_id)

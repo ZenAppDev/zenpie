@@ -6,6 +6,7 @@ use thiserror::Error;
 use zenpie_x::crypto::sha256_hex;
 
 use super::keychain::KeychainChange;
+use super::shell_wrapper::LauncherPlanOp;
 
 pub const SKILL_MANIFEST: &str = ".zenpie-managed.json";
 
@@ -186,24 +187,26 @@ pub struct Preview {
     pub changes: Vec<FileChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain: Vec<KeychainChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<LauncherPlanOp>,
     pub digest: String,
 }
 
 impl Preview {
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty() && self.keychain.is_empty()
+        self.changes.is_empty() && self.keychain.is_empty() && self.launcher.is_none()
     }
 
     #[must_use]
     pub fn with_computed_digest(mut self) -> Self {
-        self.digest = digest_of(&self.changes, &self.keychain);
+        self.digest = digest_of(&self.changes, &self.keychain, self.launcher.as_ref());
         self
     }
 
     #[must_use]
     pub fn without_keychain(mut self) -> Self {
         self.keychain.clear();
-        self.digest = digest_of(&self.changes, &self.keychain);
+        self.digest = digest_of(&self.changes, &self.keychain, self.launcher.as_ref());
         self
     }
 
@@ -317,7 +320,11 @@ struct DigestEntry<'a> {
     is_binary: bool,
 }
 
-pub(super) fn digest_of(changes: &[FileChange], keychain: &[KeychainChange]) -> String {
+pub(super) fn digest_of(
+    changes: &[FileChange],
+    keychain: &[KeychainChange],
+    launcher: Option<&LauncherPlanOp>,
+) -> String {
     let entries: Vec<DigestEntry<'_>> = changes
         .iter()
         .map(|c| DigestEntry {
@@ -331,10 +338,10 @@ pub(super) fn digest_of(changes: &[FileChange], keychain: &[KeychainChange]) -> 
             is_binary: c.is_binary,
         })
         .collect();
-    let bytes = if keychain.is_empty() {
-        serde_json::to_vec(&entries)
-    } else {
-        serde_json::to_vec(&(&entries, keychain))
+    let bytes = match (keychain.is_empty(), launcher) {
+        (true, None) => serde_json::to_vec(&entries),
+        (false, None) => serde_json::to_vec(&(&entries, keychain)),
+        (_, Some(op)) => serde_json::to_vec(&(&entries, keychain, op)),
     };
     sha256_hex(&bytes.unwrap_or_default())
 }

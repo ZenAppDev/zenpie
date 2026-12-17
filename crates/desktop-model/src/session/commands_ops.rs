@@ -701,6 +701,65 @@ pub async fn dispatch_ops_command(
                 }
             }
         }
+        Command::CopyAgentLaunchCmd {
+            plugin_id,
+            effective_model,
+        } => {
+            if reject_if_remote_for_local_files(rt, tx) {
+                return CommandFlow::Continue;
+            }
+            crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
+            let Some(spec) = crate::agent_labels::launch_spec_for(&plugin_id) else {
+                let _ = tx.send(Update::Error("该工具未声明终端启动命令配置".into()));
+                return CommandFlow::Continue;
+            };
+            let agent_id = crate::agent_labels::canonical_agent_key(&plugin_id);
+            let display_name =
+                crate::agent_labels::resolve_agent_label_with_fallback(&plugin_id, &plugin_id);
+            let wrapper = rt.host.inspect_shell_wrapper_status(&plugin_id, &agent_id);
+            let binary = crate::agent_labels::binary_for(&plugin_id)
+                .or_else(|| wrapper.probe_binaries.first().cloned())
+                .unwrap_or_else(|| agent_id.clone());
+            let key_id = crate::agent_sync::effective_agent_key_id(&plugin_id, &agent_id);
+            let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
+            let api_key = match store.get(&key_id) {
+                Ok(Some((_, secret))) if !secret.trim().is_empty() => secret,
+                _ => {
+                    match crate::agent_sync::ensure_agent_api_key(&rt.local_admin, &store, &key_id)
+                        .await
+                    {
+                        Ok(secret) => secret,
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(format!("获取专属密钥失败：{e}")));
+                            return CommandFlow::Continue;
+                        }
+                    }
+                }
+            };
+            let user_home = zenpie_x::dirs::home_dir();
+            match crate::agent_sync::build_manual_launch_command(
+                crate::agent_sync::ManualLaunchCommandInput {
+                    spec: &spec,
+                    binary: &binary,
+                    gateway_url: &rt.local_inference_url,
+                    api_key: &api_key,
+                    fallback_model: effective_model.as_deref(),
+                    user_home: user_home.as_deref(),
+                    data_dir: &rt.data_dir,
+                    is_windows: cfg!(windows),
+                },
+            ) {
+                Ok(command) => {
+                    let _ = tx.send(Update::AgentLaunchCommandReady {
+                        display_name,
+                        command,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e));
+                }
+            }
+        }
         Command::RedetectAgents => {
             let detections = rt.host.redetect_agents();
             let rows = live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await;
