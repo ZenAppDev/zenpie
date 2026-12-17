@@ -98,6 +98,7 @@ def _real_runner(cmd: Sequence[str]) -> "tuple[int, str]":
     assert p.stdout is not None
     for line in p.stdout:
         sys.stdout.write(line)
+        sys.stdout.flush()
         chunks.append(line)
     return p.wait(), "".join(chunks)
 

@@ -2,7 +2,7 @@
 
 ## 工具链与平台依赖
 
-安装 Git 和 `rustup`。进入仓库后，`rustup` 会按根目录的 [`rust-toolchain.toml`](../../rust-toolchain.toml) 装好 `nightly` 渠道的 Rust、`rustfmt`、`clippy`，以及端到端测试编译夹具用的 `wasm32-unknown-unknown` 目标。nightly 跟着渠道走，不锁日期，`rustup update` 会一并更新。跑文档检查还需要 Node.js 18 或更高版本，见[项目工具配置](../../package.json)。
+安装 Git 和 `rustup`。进入仓库后，`rustup` 会按根目录的 [`rust-toolchain.toml`](../../rust-toolchain.toml) 装好锁定日期的 `nightly` Rust、`rustfmt`、`clippy`，以及端到端测试编译夹具用的 `wasm32-unknown-unknown` 目标。按日期锁定可以避免 CI 与镜像构建缓存每天全量失效，需要升级时同步更新 `rust-toolchain.toml`、[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 和 [`Dockerfile`](../../Dockerfile)。跑文档检查还需要 Node.js 18 或更高版本，见[项目工具配置](../../package.json)。
 
 核心、宿主与网关库（`zenpie-core` / `zenpie-host` / `zenpie-gateway`）在没有 C/C++ 编译器的环境里就能构建。统一入口 `zenpie` 启用了 `mimalloc`；Windows 的 MSVC 构建还用 `vc-ltl` 共享系统 CRT。这两项只挂在 `zenpie` 可执行入口上，核心、宿主与网关库不引入。默认开启的 `gui` 特性用 `cpui` 在 CPU 上渲染，不需要 GPU 着色器，也不需要 FreeType。加上 `--no-default-features` 可以跳过图形依赖，构建无头的 `zenpie`。[构建依赖审计](../adr/0021-Use-CPUI-with-zero-C-guard.md) · [单二进制决策](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)
 
