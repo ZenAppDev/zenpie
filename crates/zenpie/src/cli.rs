@@ -1,3 +1,4 @@
+pub(crate) mod agent;
 pub(crate) mod keys;
 mod plugins_mcp;
 pub(crate) mod serve_ota;
@@ -71,6 +72,10 @@ pub(crate) enum Command {
         state_dir: PathBuf,
         #[command(subcommand)]
         command: SafeModeCommand,
+    },
+    Agent {
+        #[command(subcommand)]
+        command: agent::AgentCommand,
     },
 }
 
@@ -541,6 +546,7 @@ pub(crate) fn run_command(home: Option<&PathBuf>, command: Command) -> ExitCode 
         Command::Sync { command } => run_sync_command(home, command),
         Command::Update { command } => serve_ota::update_cli(home, command),
         Command::SafeMode { state_dir, command } => plugins_mcp::safe_mode(state_dir, command),
+        Command::Agent { command } => agent::run_agent_command(home, command),
     }
 }
 

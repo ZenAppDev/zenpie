@@ -676,3 +676,29 @@ agent_paths = ["$ZENPIE_SKILLS/**"]
         ManifestError::CapabilityNotAllowedForSlot { .. }
     ));
 }
+
+#[test]
+fn shell_wrapper_capability_defaults_false_and_is_agent_only() {
+    let legacy = parse_ok(AGENT_CODEX);
+    assert!(!legacy.capabilities.shell_wrapper);
+
+    let agent_with_wrapper = AGENT_CODEX.replace(
+        r#"probe_binaries = ["codex"]"#,
+        "probe_binaries = [\"codex\"]\nshell_wrapper = true",
+    );
+    let parsed = parse_ok(&agent_with_wrapper);
+    assert!(parsed.capabilities.shell_wrapper);
+    assert!(!parsed.capabilities.is_empty());
+
+    let mcp_with_wrapper =
+        MCP_HUB.replace("storage = true", "storage = true\nshell_wrapper = true");
+    let m = Manifest::parse(&mcp_with_wrapper).expect("parse");
+    let err = m
+        .validate(&HostPolicy::default())
+        .expect_err("non-agent slot must not declare shell_wrapper");
+    assert!(matches!(
+        err,
+        ManifestError::CapabilityNotAllowedForSlot { capability, .. }
+            if capability == "shell_wrapper"
+    ));
+}

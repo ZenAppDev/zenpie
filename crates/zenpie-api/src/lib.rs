@@ -26,7 +26,8 @@ pub use providers::*;
 pub use telemetry::*;
 pub use usage::*;
 pub use zenpie_decl::{
-    ActionSpec, ActionStyle, Assignment, ConfigSchema, FieldKind, FieldSpec, LoadMode,
+    AGENT_LAUNCHERS_FILE, ActionSpec, ActionStyle, AgentLaunchSpec, AgentLauncherEntry,
+    AgentLaunchersFile, Assignment, ConfigSchema, FieldKind, FieldSpec, LaunchSpecError, LoadMode,
     PluginUiDescribe, SelectOption, StatusItem, StatusTone, StatusView, Targets, VisibleWhen,
 };
 

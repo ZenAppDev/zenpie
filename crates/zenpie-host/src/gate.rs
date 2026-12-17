@@ -130,6 +130,7 @@ pub struct CapabilityDelta {
     pub agent_paths: Vec<String>,
     pub local_import_paths: Vec<String>,
     pub probe_binaries: Vec<String>,
+    pub shell_wrapper: bool,
 }
 
 impl CapabilityDelta {
@@ -149,6 +150,7 @@ impl CapabilityDelta {
             agent_paths: new_items(&trusted.agent_paths, &actual.agent_paths),
             local_import_paths: new_items(&trusted.local_import_paths, &actual.local_import_paths),
             probe_binaries: new_items(&trusted.probe_binaries, &actual.probe_binaries),
+            shell_wrapper: actual.shell_wrapper && !trusted.shell_wrapper,
         }
     }
 
@@ -162,6 +164,7 @@ impl CapabilityDelta {
             && self.agent_paths.is_empty()
             && self.local_import_paths.is_empty()
             && self.probe_binaries.is_empty()
+            && !self.shell_wrapper
     }
 }
 

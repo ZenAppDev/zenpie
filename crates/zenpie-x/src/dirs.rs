@@ -127,6 +127,10 @@ impl Dirs {
         self.state.join("agent-sync-state.json")
     }
 
+    pub fn agent_launchers_path(&self) -> PathBuf {
+        self.data.join("agent-launchers.json")
+    }
+
     pub fn keypool_health_path(&self) -> PathBuf {
         self.state.join("keypool-health.json")
     }

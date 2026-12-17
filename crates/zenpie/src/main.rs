@@ -209,6 +209,62 @@ fn detect_implicit_gui() -> bool {
     }
 }
 
+fn parse_agent_fast_path(
+    raw_args: &[OsString],
+) -> Option<(Option<PathBuf>, cli::agent::AgentCommand)> {
+    let mut idx = 1usize;
+    let mut home: Option<PathBuf> = None;
+
+    while let Some(arg) = raw_args.get(idx) {
+        if arg == "--home" {
+            let val = raw_args.get(idx + 1)?;
+            home = Some(PathBuf::from(val));
+            idx += 2;
+            continue;
+        }
+        if let Some(s) = arg.to_str()
+            && let Some(val) = s.strip_prefix("--home=")
+        {
+            home = Some(PathBuf::from(val));
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+
+    if raw_args.get(idx)?.to_str()? != "agent" {
+        return None;
+    }
+    let sub = raw_args.get(idx + 1)?.to_str()?;
+    match sub {
+        "run" => {
+            let id = raw_args.get(idx + 2)?.to_str()?;
+            if id.is_empty() || id == "-h" || id == "--help" {
+                return None;
+            }
+            let args = raw_args.get(idx + 3..).unwrap_or(&[]).to_vec();
+            Some((
+                home,
+                cli::agent::AgentCommand::Run {
+                    id: id.to_string(),
+                    args,
+                },
+            ))
+        }
+        "env" => {
+            if raw_args.len() != idx + 3 {
+                return None;
+            }
+            let id = raw_args.get(idx + 2)?.to_str()?;
+            if id.is_empty() || id.starts_with('-') {
+                return None;
+            }
+            Some((home, cli::agent::AgentCommand::Env { id: id.to_string() }))
+        }
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
     match zenpie_x::ota::replace::parse_apply_args_os(std::env::args_os()) {
         Ok(Some(apply)) => {
@@ -238,6 +294,11 @@ fn main() -> ExitCode {
     }
 
     let raw_args = filter_platform_args(std::env::args_os());
+
+    if let Some((home, command)) = parse_agent_fast_path(&raw_args) {
+        attach_console_for_cli();
+        return cli::agent::run_agent_command(home.as_ref(), command);
+    }
 
     if raw_args.len() <= 1 {
         let gui_env = parse_gui_env_override(std::env::var("ZENPIE_GUI").ok().as_deref());
@@ -303,6 +364,10 @@ fn main() -> ExitCode {
     }
 
     match parsed.command {
+        Some(cli::Command::Agent { command }) => {
+            attach_console_for_cli();
+            cli::agent::run_agent_command(parsed.home.as_ref(), command)
+        }
         Some(cmd) => {
             if !matches!(cmd, cli::Command::Mcp { .. }) {
                 attach_console_for_cli();
@@ -385,5 +450,86 @@ mod tests {
         let bare = Cli::try_parse_from(["zenpie"]).expect("parse bare");
         assert!(!bare.gui);
         assert!(bare.command.is_none());
+    }
+
+    #[test]
+    fn cli_parses_agent_run_passthrough_flags_including_help_and_env() {
+        let run = Cli::try_parse_from([
+            "zenpie", "--home", "/tmp/zp", "agent", "run", "acme", "--help", "-V", "--model",
+            "custom", "-p", "hi",
+        ])
+        .expect("parse agent run with flags");
+        assert_eq!(run.home, Some(PathBuf::from("/tmp/zp")));
+        match run.command {
+            Some(cli::Command::Agent {
+                command: cli::agent::AgentCommand::Run { id, args },
+            }) => {
+                assert_eq!(id, "acme");
+                assert_eq!(
+                    args,
+                    vec![
+                        OsString::from("--help"),
+                        OsString::from("-V"),
+                        OsString::from("--model"),
+                        OsString::from("custom"),
+                        OsString::from("-p"),
+                        OsString::from("hi"),
+                    ]
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let env_cmd = Cli::try_parse_from(["zenpie", "agent", "env", "acme"]).expect("parse env");
+        assert!(matches!(
+            env_cmd.command,
+            Some(cli::Command::Agent {
+                command: cli::agent::AgentCommand::Env { id }
+            }) if id == "acme"
+        ));
+
+        let with_agent_home_flag = parse_agent_fast_path(&[
+            OsString::from("zenpie"),
+            OsString::from("agent"),
+            OsString::from("run"),
+            OsString::from("acme"),
+            OsString::from("--home"),
+            OsString::from("/agent/flag"),
+            OsString::from("--help"),
+            OsString::from("-p"),
+            OsString::from("hi"),
+        ])
+        .expect("fast path parses agent run with trailing --home");
+        assert_eq!(with_agent_home_flag.0, None);
+        match with_agent_home_flag.1 {
+            cli::agent::AgentCommand::Run { id, args } => {
+                assert_eq!(id, "acme");
+                assert_eq!(
+                    args,
+                    vec![
+                        OsString::from("--home"),
+                        OsString::from("/agent/flag"),
+                        OsString::from("--help"),
+                        OsString::from("-p"),
+                        OsString::from("hi"),
+                    ]
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let with_leading_home = parse_agent_fast_path(&[
+            OsString::from("zenpie"),
+            OsString::from("--home=/tmp/zp"),
+            OsString::from("agent"),
+            OsString::from("env"),
+            OsString::from("acme"),
+        ])
+        .expect("fast path parses leading --home=");
+        assert_eq!(with_leading_home.0, Some(PathBuf::from("/tmp/zp")));
+        assert!(matches!(
+            with_leading_home.1,
+            cli::agent::AgentCommand::Env { id } if id == "acme"
+        ));
     }
 }

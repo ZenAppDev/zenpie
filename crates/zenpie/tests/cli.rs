@@ -495,3 +495,120 @@ fn key_cli_subcommands_live_ipc_offline_fallback_and_hidden_alias() {
     assert_eq!(off_paired["admin_url"], "http://192.168.1.50:3626");
     assert_eq!(off_paired["inference_url"], "http://192.168.1.50:3625");
 }
+
+#[cfg(unix)]
+#[test]
+fn agent_run_and_env_inject_bypass_and_fallback_transparently() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let user_home = tmp.path().join("home");
+    let zenpie_home = user_home.join(".zenpie");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(zenpie_home.join("data")).expect("mkdir data");
+    std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+
+    let mock_bin = bin_dir.join("acme");
+    std::fs::write(
+        &mock_bin,
+        "#!/bin/sh\nprintf 'KEY=%s\\nURL=%s\\nARGS=%s\\n' \"$ACME_API_KEY\" \"$ACME_BASE_URL\" \"$*\"\n",
+    )
+    .expect("write mock bin");
+    std::fs::set_permissions(&mock_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let cfg_path = user_home.join(".acme/zenpie-settings.json");
+    std::fs::create_dir_all(cfg_path.parent().expect("parent")).expect("mkdir cfg");
+    std::fs::write(&cfg_path, r#"{"model":"zenpie/demo-model:high"}"#).expect("write cfg");
+
+    std::fs::write(
+        zenpie_home.join("data/desktop-agent-keys.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "agents": {
+                "acme": { "key_id": "k1", "secret": "zpk_live_abc" }
+            }
+        }))
+        .expect("keys json"),
+    )
+    .expect("write keys");
+
+    std::fs::write(
+        zenpie_home.join("data/agent-launchers.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "launchers": {
+                "acme": {
+                    "plugin_id": "agent-acme",
+                    "agent_id": "acme",
+                    "binary": "acme",
+                    "agent_key_id": "acme",
+                    "gateway_url": "http://127.0.0.1:3625",
+                    "config_path": "~/.acme/zenpie-settings.json",
+                    "model_field": "model",
+                    "model_flag": "--model",
+                    "env": {
+                        "ACME_API_KEY": "{key}",
+                        "ACME_BASE_URL": "{url}"
+                    },
+                    "args": ["--settings", "{config}"],
+                    "plain_args": ["remote-control", "--remote-control", "-remote-control"]
+                }
+            }
+        }))
+        .expect("launchers json"),
+    )
+    .expect("write launchers");
+
+    let run_with_env = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_zenpie"))
+            .args(args)
+            .env("HOME", &user_home)
+            .env("ZENPIE_HOME", &zenpie_home)
+            .env("PATH", &bin_dir)
+            .env_remove("ACME_API_KEY")
+            .env_remove("ACME_BASE_URL")
+            .output()
+            .expect("run zenpie agent");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    let (ok, stdout, stderr) = run_with_env(&["agent", "run", "acme", "-p", "hi", "--help"]);
+    assert!(ok, "stderr: {stderr}");
+    assert!(stdout.contains("KEY=zpk_live_abc\n"), "{stdout}");
+    assert!(stdout.contains("URL=http://127.0.0.1:3625\n"), "{stdout}");
+    let expected_args = format!(
+        "ARGS=--settings {} --model zenpie/demo-model:high -p hi --help\n",
+        cfg_path.display()
+    );
+    assert!(stdout.contains(&expected_args), "{stdout}");
+
+    let (ok, env_out, stderr) = run_with_env(&["agent", "env", "acme"]);
+    assert!(ok, "stderr: {stderr}");
+    assert!(env_out.contains("ACME_API_KEY=zpk_live_abc\n"), "{env_out}");
+    assert!(
+        env_out.contains("ACME_BASE_URL=http://127.0.0.1:3625\n"),
+        "{env_out}"
+    );
+    assert!(env_out.contains("arg=--settings\n"), "{env_out}");
+    assert!(
+        env_out.contains("model=zenpie/demo-model:high\n"),
+        "{env_out}"
+    );
+
+    let (ok, bypass_out, stderr) = run_with_env(&["agent", "run", "acme", "--remote-control"]);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(bypass_out, "KEY=\nURL=\nARGS=--remote-control\n");
+
+    std::fs::remove_file(&cfg_path).expect("remove cfg");
+    let (ok, fallback_out, stderr) = run_with_env(&["agent", "run", "acme", "-p", "hi"]);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(fallback_out, "KEY=\nURL=\nARGS=-p hi\n");
+
+    let (ok, empty_env, stderr) = run_with_env(&["agent", "env", "acme"]);
+    assert!(ok, "stderr: {stderr}");
+    assert!(empty_env.is_empty(), "{empty_env}");
+}

@@ -80,6 +80,8 @@ pub struct Capabilities {
     pub agent_paths: Vec<String>,
     pub local_import_paths: Vec<String>,
     pub probe_binaries: Vec<String>,
+    #[serde(default)]
+    pub shell_wrapper: bool,
 }
 
 impl Capabilities {
@@ -93,6 +95,7 @@ impl Capabilities {
             && self.agent_paths.is_empty()
             && self.local_import_paths.is_empty()
             && self.probe_binaries.is_empty()
+            && !self.shell_wrapper
     }
 }
 
@@ -303,6 +306,16 @@ impl Manifest {
                 capability: "local_import_paths".to_string(),
                 slot: slot.as_str().to_string(),
                 allowed: vec![Slot::Provider.as_str().to_string()],
+            });
+        }
+
+        if self.capabilities.shell_wrapper
+            && let Some(slot) = slots.iter().find(|s| **s != Slot::Agent)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "shell_wrapper".to_string(),
+                slot: slot.as_str().to_string(),
+                allowed: vec![Slot::Agent.as_str().to_string()],
             });
         }
 

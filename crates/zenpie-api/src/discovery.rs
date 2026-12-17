@@ -239,6 +239,8 @@ pub struct CapabilityDiff {
     pub local_import_paths: Vec<String>,
     #[serde(default)]
     pub probe_binaries: Vec<String>,
+    #[serde(default)]
+    pub shell_wrapper: bool,
 }
 
 impl CapabilityDiff {
@@ -252,6 +254,7 @@ impl CapabilityDiff {
             && self.agent_paths.is_empty()
             && self.local_import_paths.is_empty()
             && self.probe_binaries.is_empty()
+            && !self.shell_wrapper
     }
 }
 
