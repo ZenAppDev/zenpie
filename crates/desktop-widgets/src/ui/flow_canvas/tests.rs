@@ -295,6 +295,7 @@ pub fn snapshot_only_shows_live_flights_and_returns_to_standby_when_idle() {
         rules_support: AgentRulesSupport::default(),
         private_state: AgentPrivateState::default(),
         policy: AgentSyncPolicy::default(),
+        launch_status: None,
     }];
     let pools = vec![PoolStatus {
         plugin: "provider-zenmux".into(),

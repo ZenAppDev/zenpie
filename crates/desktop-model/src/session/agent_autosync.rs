@@ -561,6 +561,7 @@ pub async fn handle_apply_agent_sync(
                     }
                 }
             };
+            let sync_models_enabled = policy.sync_models;
             if let Err(e) =
                 crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, policy)
             {
@@ -568,15 +569,36 @@ pub async fn handle_apply_agent_sync(
                 return;
             }
             let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
-            if let Some(delivery) = crate::agent_labels::auth_delivery_for(&plugin_id)
-                && delivery.kind == "desktop_key_store"
-                && crate::agent_sync::ensure_agent_api_key(
-                    &rt.local_admin,
-                    &store,
-                    &delivery.agent_key_id,
-                )
-                .await
-                .is_ok()
+            let delivery = crate::agent_labels::auth_delivery_for(&plugin_id);
+            let has_launch = crate::agent_labels::launch_spec_for(&plugin_id).is_some();
+            let shell_wrapper_updated = matches!(
+                effective_preview.launcher,
+                Some(zenpie_agent::LauncherPlanOp::Upsert(_))
+            );
+            let fallback_agent_id = crate::agent_labels::canonical_agent_key(&plugin_id);
+            let key_id = delivery
+                .as_ref()
+                .map(|d| d.agent_key_id.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback_agent_id);
+            let needs_local_key = (has_launch && sync_models_enabled)
+                || delivery.as_ref().is_some_and(|d| {
+                    d.kind == "desktop_key_store" || (d.kind == "env_vars" && sync_models_enabled)
+                });
+            let ensured_local_key = if needs_local_key && !key_id.is_empty() {
+                crate::agent_sync::ensure_agent_api_key(&rt.local_admin, &store, &key_id)
+                    .await
+                    .is_ok()
+            } else {
+                false
+            };
+            if shell_wrapper_updated {
+                notice = format!(
+                    "{notice}；终端自动启动已生效，新开终端直接运行即可，已打开的终端可在详情页复制启动命令"
+                );
+            } else if ensured_local_key
+                && let Some(delivery) = delivery.as_ref()
+                && matches!(delivery.kind.as_str(), "desktop_key_store" | "env_vars")
             {
                 let detail = if delivery.notice.trim().is_empty() {
                     "API Key 已保存在 .zenpie/data/desktop-agent-keys.json"

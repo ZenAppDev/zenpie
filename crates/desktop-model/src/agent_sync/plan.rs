@@ -28,6 +28,7 @@ use super::inspect::{
     inspect_agent_private_state_in_dirs,
 };
 use super::keys::{AgentKeyStore, ensure_agent_api_key, peek_valid_agent_api_key};
+use super::launch::effective_agent_key_id;
 use super::models::{
     apply_agent_default_model, build_agent_model_details,
     merge_live_or_fallback_models_with_plugins, reconcile_effort_for_model,
@@ -403,9 +404,10 @@ pub async fn plan_agent_sync_preview(
 ) -> Result<(Preview, bool), String> {
     let store = AgentKeyStore::in_data_dir(data_dir);
     let agent_id = resolve_agent_id(host, plugin_id).await;
+    let key_id = effective_agent_key_id(plugin_id, &agent_id);
     let needs_new_key = policy.mode != AgentOwnershipMode::Private
         && (policy.sync_models || policy.sync_mcp)
-        && peek_valid_agent_api_key(admin, &store, &agent_id)
+        && peek_valid_agent_api_key(admin, &store, &key_id)
             .await?
             .is_none();
     let mode = if needs_new_key {
@@ -501,8 +503,10 @@ async fn plan_agent_sync_unattended_inner(
     shared: Option<&SharedAgentSyncContext>,
 ) -> Result<Preview, String> {
     let store = AgentKeyStore::in_data_dir(data_dir);
-    let uses_key_store = crate::agent_labels::auth_delivery_for(plugin_id)
-        .is_some_and(|d| d.kind == "desktop_key_store");
+    let has_launch = crate::agent_labels::launch_spec_for(plugin_id).is_some();
+    let uses_key_store = !has_launch
+        && crate::agent_labels::auth_delivery_for(plugin_id)
+            .is_some_and(|d| d.kind == "desktop_key_store");
     let mode = if uses_key_store {
         AgentKeyPlanMode::ExistingOnly
     } else {
@@ -542,8 +546,9 @@ pub async fn probe_agent_sync_has_changes(
     }
     let store = AgentKeyStore::in_data_dir(data_dir);
     let agent_id = resolve_agent_id(host, plugin_id).await;
+    let key_id = effective_agent_key_id(plugin_id, &agent_id);
     if (policy.sync_models || policy.sync_mcp)
-        && peek_valid_agent_api_key(admin, &store, &agent_id)
+        && peek_valid_agent_api_key(admin, &store, &key_id)
             .await?
             .is_none()
     {
@@ -611,16 +616,15 @@ async fn plan_agent_sync_inner(
     };
 
     let agent_id = resolve_agent_id(host, plugin_id).await;
+    let key_id = effective_agent_key_id(plugin_id, &agent_id);
     let api_key = if policy.sync_models || policy.sync_mcp {
         match key_mode {
-            AgentKeyPlanMode::EnsureKey => {
-                Some(ensure_agent_api_key(admin, store, &agent_id).await?)
-            }
+            AgentKeyPlanMode::EnsureKey => Some(ensure_agent_api_key(admin, store, &key_id).await?),
             AgentKeyPlanMode::ExistingOnly => {
-                peek_valid_agent_api_key(admin, store, &agent_id).await?
+                peek_valid_agent_api_key(admin, store, &key_id).await?
             }
             AgentKeyPlanMode::Placeholder(placeholder) => {
-                match peek_valid_agent_api_key(admin, store, &agent_id).await? {
+                match peek_valid_agent_api_key(admin, store, &key_id).await? {
                     Some(secret) => Some(secret),
                     None => Some(placeholder.to_string()),
                 }

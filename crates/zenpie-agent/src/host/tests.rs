@@ -522,6 +522,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
             ),
         ],
         keychain: Vec::new(),
+        launcher: None,
         digest: String::new(),
     }
     .with_computed_digest();
@@ -540,6 +541,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
             Some(r#"{"v":2}"#.into()),
         )],
         keychain: Vec::new(),
+        launcher: None,
         digest: String::new(),
     }
     .with_computed_digest();
@@ -561,6 +563,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
         agent: "agent-pi".into(),
         changes: Vec::new(),
         keychain: Vec::new(),
+        launcher: None,
         digest: String::new(),
     }
     .with_computed_digest();

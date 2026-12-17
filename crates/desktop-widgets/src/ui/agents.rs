@@ -16,6 +16,7 @@ pub struct AgentsLayoutProbe {
     pub config_subcard_rect: Option<cpui::Rect>,
     pub context_row_rect: Option<cpui::Rect>,
     pub last_config_row_rect: Option<cpui::Rect>,
+    pub launch_card_rect: Option<cpui::Rect>,
     pub defaults_ctx_card_rect: Option<cpui::Rect>,
     pub defaults_web_card_rect: Option<cpui::Rect>,
     pub defaults_policy_card_rect: Option<cpui::Rect>,
@@ -167,6 +168,10 @@ pub enum AgentUiAction {
         snapshot: String,
         close_preview: bool,
     },
+    CopyLaunchCommand {
+        plugin_id: String,
+        effective_model: Option<String>,
+    },
     ClosePreview,
 }
 
@@ -285,6 +290,7 @@ impl AgentRowColumns {
 pub mod detail;
 pub mod detail_tabs;
 pub mod drawer;
+pub mod launch_card;
 pub mod model_picker;
 #[cfg(test)]
 pub mod route_picker_tests;

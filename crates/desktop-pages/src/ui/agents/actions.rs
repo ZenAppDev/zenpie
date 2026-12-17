@@ -337,6 +337,17 @@ impl ShellView {
                     }
                 }
             }
+            AgentUiAction::CopyLaunchCommand {
+                plugin_id,
+                effective_model,
+            } => {
+                if let Some(live) = &mut self.live {
+                    let _ = live.tx.send(Command::CopyAgentLaunchCmd {
+                        plugin_id,
+                        effective_model,
+                    });
+                }
+            }
             AgentUiAction::ClosePreview => {
                 if let Some(live) = &mut self.live {
                     live.agent_preview = None;
@@ -373,6 +384,13 @@ pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u
     row.private_state.private_mcp_names.hash(&mut h);
     row.private_state.private_skill_names.hash(&mut h);
     row.private_state.managed_skill_names.hash(&mut h);
+    if let Some(launch) = &row.launch_status {
+        launch.launcher_active.hash(&mut h);
+        launch.capability_granted.hash(&mut h);
+        launch.has_api_key.hash(&mut h);
+        launch.installed_profiles.hash(&mut h);
+        launch.drifted_profiles.hash(&mut h);
+    }
 
     live.model_policy.global_max_context_tokens.hash(&mut h);
     live.model_policy

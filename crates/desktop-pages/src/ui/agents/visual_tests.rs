@@ -131,6 +131,7 @@ fn agents_two_pane_master_detail_and_defaults_subpages_render_cleanly_offscreen(
                         sync_skills: true,
                         sync_rules: true,
                     },
+                    launch_status: None,
                 },
                 LiveAgentRow {
                     plugin_id: "agent-zed".into(),
@@ -154,6 +155,7 @@ fn agents_two_pane_master_detail_and_defaults_subpages_render_cleanly_offscreen(
                         sync_skills: true,
                         sync_rules: true,
                     },
+                    launch_status: None,
                 },
                 LiveAgentRow {
                     plugin_id: "agent-claude".into(),
@@ -174,6 +176,7 @@ fn agents_two_pane_master_detail_and_defaults_subpages_render_cleanly_offscreen(
                         sync_skills: true,
                         sync_rules: true,
                     },
+                    launch_status: None,
                 },
                 LiveAgentRow {
                     plugin_id: "agent-vscode".into(),
@@ -186,6 +189,7 @@ fn agents_two_pane_master_detail_and_defaults_subpages_render_cleanly_offscreen(
                     rules_support: AgentRulesSupport::default(),
                     private_state: AgentPrivateState::default(),
                     policy: AgentSyncPolicy::default(),
+                    launch_status: None,
                 },
             ];
             live.detailed_models = vec![InferenceModelItem {
@@ -527,6 +531,7 @@ fn preview_drawer_wraps_long_unbroken_diff_lines_without_clipping_header_or_foot
             agent: "agent-pi".into(),
             digest: "sha256:test".into(),
             keychain: Vec::new(),
+            launcher: None,
             changes: vec![
                 zenpie_agent::FileChange::inline(
                     "~/.pi/agent/models_very_long_configuration_filename_for_stress_test.json",
@@ -677,6 +682,7 @@ fn tiered_preview_drawer_renders_core_configs_and_collapsed_skills_cleanly_offsc
         agent: "agent-pi".into(),
         digest: "sha256:tiered-visual".into(),
         keychain: Vec::new(),
+        launcher: None,
         changes,
     };
     let preview_state = crate::ui::state::AgentPreviewState::new("agent-pi".into(), preview);
@@ -837,6 +843,7 @@ fn keep_existing_model_config_disables_controls_and_hugs_three_rows_offscreen() 
             sync_skills: true,
             sync_rules: true,
         },
+        launch_status: None,
     };
     let entries = vec![ModelPickerEntry {
         id: "deepseek-flash".into(),
@@ -882,4 +889,154 @@ fn keep_existing_model_config_disables_controls_and_hugs_three_rows_offscreen() 
         (0.0..=24.0).contains(&bottom_gap),
         "config subcard must hug 3 rows cleanly (bottom_gap={bottom_gap:.1}, subcard={subcard:?}, last_row={last_row:?})"
     );
+}
+
+#[test]
+fn agent_launch_card_renders_below_config_subcard_cleanly_offscreen() {
+    use crate::agent_sync::AgentLaunchUiStatus;
+
+    let fonts = build_font_set(None, None);
+    let dump_dir = std::env::var_os("ZENPIE_DUMP_AGENTS_DIR").map(std::path::PathBuf::from);
+    let save_png = |filename: &str, snap: &cpui::Snapshot| {
+        if let Some(dir) = &dump_dir {
+            let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+            for &px in &snap.pixels {
+                let (r, g, b) = ((px >> 16) as u8, (px >> 8) as u8, px as u8);
+                rgba.extend_from_slice(&[r, g, b, 0xFF]);
+            }
+            let bmp = Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
+            let png = ClipboardImage::from_bitmap(&bmp)
+                .expect("png encode")
+                .into_png();
+            std::fs::create_dir_all(dir).expect("create dump dir");
+            std::fs::write(dir.join(filename), png).expect("write png");
+        }
+    };
+
+    for (name, mode, sync_models, ownership, installed_profiles, launcher_active, expect_visible) in [
+        (
+            "launch_card_active_light_1440",
+            ThemeMode::Light,
+            true,
+            AgentOwnershipMode::Merge,
+            vec!["~/.zshrc".to_string()],
+            true,
+            true,
+        ),
+        (
+            "launch_card_active_dark_1440",
+            ThemeMode::Dark,
+            true,
+            AgentOwnershipMode::Merge,
+            vec!["~/.zshrc".to_string(), "~/.bashrc".to_string()],
+            true,
+            true,
+        ),
+        (
+            "launch_card_pending_light_1440",
+            ThemeMode::Light,
+            true,
+            AgentOwnershipMode::Merge,
+            Vec::new(),
+            false,
+            true,
+        ),
+        (
+            "launch_card_hidden_when_keep_existing",
+            ThemeMode::Light,
+            false,
+            AgentOwnershipMode::Merge,
+            vec!["~/.zshrc".to_string()],
+            true,
+            false,
+        ),
+        (
+            "launch_card_hidden_when_private",
+            ThemeMode::Light,
+            true,
+            AgentOwnershipMode::Private,
+            vec!["~/.zshrc".to_string()],
+            true,
+            false,
+        ),
+    ] {
+        let preset = mode.default_preset();
+        let appearance = match mode {
+            ThemeMode::Light => AppearanceMode::Light,
+            ThemeMode::Dark => AppearanceMode::Dark,
+        };
+        let mut shell = ShellView::new(PageId::Agents, mode, false)
+            .with_preview_live()
+            .with_preview_appearance(preset, appearance, AccentPreset::Graphite, true);
+        with_agents_ui(|s| {
+            s.selected_agent = Some("agent-nova".into());
+            s.search_query.clear();
+            s.detail_tab = AgentDetailTab::Config;
+        });
+        if let Some(live) = shell.live.as_mut() {
+            live.agent_rows = vec![LiveAgentRow {
+                plugin_id: "agent-nova".into(),
+                name: "Nova CLI".into(),
+                version: "0.0.3".into(),
+                active: true,
+                detected: true,
+                binary_path: Some("/usr/local/bin/nova".into()),
+                last_snapshot: Some("1797017821187-000-agent-nova".into()),
+                rules_support: AgentRulesSupport::default(),
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy {
+                    mode: ownership,
+                    default_model: Some("deepseek-flash".into()),
+                    reasoning_effort: Some("high".into()),
+                    sync_models,
+                    sync_mcp: true,
+                    sync_skills: true,
+                    sync_rules: true,
+                },
+                launch_status: Some(AgentLaunchUiStatus {
+                    agent_id: "nova".into(),
+                    binary: "nova".into(),
+                    installed_profiles,
+                    drifted_profiles: Vec::new(),
+                    launcher_active,
+                    capability_granted: true,
+                    has_api_key: true,
+                }),
+            }];
+            live.detailed_models = vec![InferenceModelItem {
+                id: "deepseek-flash".into(),
+                owned_by: "deepseek".into(),
+                protocols: vec!["openai_chat".into()],
+                reasoning_efforts: vec!["low".into(), "high".into(), "max".into()],
+                ..InferenceModelItem::default()
+            }];
+        }
+        let palette = Palette::for_preset(preset, AccentPreset::Graphite);
+        let mut ctx = Context::new(palette_to_cpui_theme(&palette, true));
+        ctx.set_locale(Locale::zh_cn());
+        let mut off = Offscreen::with_fonts(1440.0, 900.0, 1.0, &fonts).expect("offscreen");
+        ctx.frame(&mut off, &mut shell);
+        ctx.frame(&mut off, &mut shell);
+        let snap = off.snapshot();
+        assert!(!snap.pixels.is_empty(), "{name}: blank frame");
+
+        let probe = LAST_AGENTS_PROBE.with(|slot| slot.borrow().clone());
+        let subcard = probe.config_subcard_rect.expect("config subcard rect");
+        assert_eq!(
+            probe.launch_card_rect.is_some(),
+            expect_visible,
+            "{name}: launch card visibility mismatch"
+        );
+        if let Some(launch) = probe.launch_card_rect {
+            assert!(
+                launch.y >= subcard.y + subcard.h - 0.5,
+                "{name}: launch card overlaps config subcard ({launch:?} vs {subcard:?})"
+            );
+            assert!(
+                launch.x + launch.w <= 1440.5 && launch.h >= 60.0,
+                "{name}: invalid launch card geometry ({launch:?})"
+            );
+            save_png(&format!("{name}.png"), snap);
+        }
+    }
 }

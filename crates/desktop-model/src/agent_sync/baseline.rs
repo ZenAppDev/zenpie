@@ -427,6 +427,7 @@ mod tests {
                 ),
             ],
             keychain: Vec::new(),
+            launcher: None,
             digest: String::new(),
         }
         .with_computed_digest();
@@ -454,6 +455,7 @@ mod tests {
                 Some("# Global ZenPie Rule v2\n".into()),
             )],
             keychain: Vec::new(),
+            launcher: None,
             digest: String::new(),
         }
         .with_computed_digest();
@@ -491,6 +493,7 @@ mod tests {
                 Some(unsync_cfg.into()),
             )],
             keychain: Vec::new(),
+            launcher: None,
             digest: String::new(),
         }
         .with_computed_digest();

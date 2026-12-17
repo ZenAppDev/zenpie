@@ -14,7 +14,7 @@ use crate::ui::state::preview_cache::{
 };
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_agent::{ChangeKind, KeychainChange};
+use zenpie_agent::{ChangeKind, KeychainChange, LauncherPlanOp};
 
 #[derive(Debug, Clone, Default)]
 pub struct PreviewDrawerProbe {
@@ -113,6 +113,10 @@ pub fn render_agent_preview_drawer(
 
                         for kc in &preview.keychain {
                             render_keychain_card(ui, p, kc);
+                        }
+
+                        if let Some(op) = &preview.launcher {
+                            render_launcher_card(ui, p, op);
                         }
 
                         let has_configs = !state.config_items.is_empty();
@@ -303,6 +307,9 @@ pub fn build_preview_summary_copy(state: &AgentPreviewState) -> Option<String> {
     let skill_files_n = state.total_skill_file_count();
     if matches!(state.intent, AgentPreviewIntent::StopTakeover) {
         return match (cfg_n, skill_n) {
+            (0, 0) if state.preview.launcher.is_some() => {
+                Some("即将移除终端自动启动登记，确认后停止接管该工具。".to_string())
+            }
             (0, 0) => None,
             (c, 0) => Some(format!(
                 "即将清理并还原 {c} 个配置文件，确认后停止接管该工具。"
@@ -316,6 +323,9 @@ pub fn build_preview_summary_copy(state: &AgentPreviewState) -> Option<String> {
         };
     }
     match (cfg_n, skill_n) {
+        (0, 0) if state.preview.launcher.is_some() => {
+            Some("即将更新终端自动启动登记，写入后新开终端立即生效，随时可撤销。".to_string())
+        }
         (0, 0) => None,
         (c, 0) => Some(format!(
             "即将修改 {c} 个文件，写入前会自动备份原文件，随时可撤销。"
@@ -389,6 +399,46 @@ pub fn render_keychain_card(ui: &mut Ui<'_>, p: &Palette, kc: &KeychainChange) {
                         mono_text(ui, p.text_primary, &kc.service)
                             .w_fill()
                             .selectable();
+                    });
+                    label(ui, type_scale::SUB, kind_color, kind_label);
+                });
+            label(ui, type_scale::SUB, p.text_secondary, detail).w_fill();
+        });
+}
+
+fn render_launcher_card(ui: &mut Ui<'_>, p: &Palette, op: &LauncherPlanOp) {
+    let (title, kind_label, kind_color, detail) = match op {
+        LauncherPlanOp::Upsert(entry) => (
+            format!("终端启动登记 · {}", entry.binary),
+            "写入启动器",
+            p.ok,
+            format!(
+                "写入 ~/.zenpie/data/agent-launchers.json（仅保存非敏感启动参数，新开终端运行 {} 自动接入 ZenPie；密钥仍独立保存在 desktop-agent-keys.json）。",
+                entry.binary
+            ),
+        ),
+        LauncherPlanOp::Remove { agent_id } => (
+            format!("终端启动登记 · {agent_id}"),
+            "移除启动器",
+            p.error,
+            "从 ~/.zenpie/data/agent-launchers.json 移除该工具的自动启动条目，之后在终端运行将直接调用原工具。"
+                .to_string(),
+        ),
+    };
+    tonal_section(ui, p)
+        .min_w(0.0)
+        .p(12.0)
+        .gap(3.0)
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .min_w(0.0)
+                .items_start()
+                .justify_between()
+                .gap(8.0)
+                .children(|ui| {
+                    ui.column().w_fill().min_w(0.0).children(|ui| {
+                        mono_text(ui, p.text_primary, &title).w_fill().selectable();
                     });
                     label(ui, type_scale::SUB, kind_color, kind_label);
                 });

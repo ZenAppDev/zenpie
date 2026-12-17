@@ -196,6 +196,7 @@ fn live_agent_rows_and_plugin_snapshots_hydrate_registry_dynamically() {
         rules_support: AgentRulesSupport::default(),
         private_state: AgentPrivateState::default(),
         policy: AgentSyncPolicy::default(),
+        launch_status: None,
     }];
     reg.register_live_agent_rows(&rows);
     assert_eq!(reg.resolve_label("quasar"), "Quasar Code");
@@ -248,4 +249,71 @@ cardinality = "multi"
     assert_eq!(resolve_agent_label("agent-helios"), "Helios Studio");
     assert_eq!(resolve_agent_label("helios-studio"), "Helios Studio");
     assert_eq!(canonical_agent_key("Helios Studio"), "helios");
+}
+
+#[test]
+fn parses_valid_launch_spec_binary_and_probe_paths_and_rejects_invalid_launch() {
+    let mut reg = AgentLabelRegistry::new();
+    let payload = json!([
+        {
+            "id": "nova",
+            "label": "Nova CLI",
+            "binary": "nova",
+            "probe_paths": ["~/.local/bin/nova"],
+            "auth_delivery": {
+                "kind": "env_vars",
+                "agent_key_id": "nova",
+                "notice": "Shell wrapper enabled"
+            },
+            "launch": {
+                "env": {
+                    "NOVA_API_KEY": "{key}",
+                    "NOVA_BASE_URL": "{url}"
+                },
+                "args": ["--settings", "{config}"],
+                "config_path": "~/.nova/zenpie-settings.json",
+                "model_field": "model",
+                "model_flag": "--model",
+                "plain_args": ["remote-control", "--remote-control"]
+            }
+        },
+        {
+            "id": "broken-launch",
+            "label": "Broken",
+            "launch": {
+                "env": { "bad_lower": "{key}" }
+            }
+        }
+    ]);
+    assert_eq!(
+        reg.register_from_list_agents_json(&payload, Some("agent-nova")),
+        2
+    );
+
+    let nova = reg.entry("agent-nova").expect("nova entry");
+    let spec = nova.launch.clone().expect("valid launch spec");
+    assert_eq!(
+        spec.env.get("NOVA_API_KEY").map(String::as_str),
+        Some("{key}")
+    );
+    assert_eq!(spec.args, vec!["--settings", "{config}"]);
+    assert_eq!(
+        spec.config_path.as_deref(),
+        Some("~/.nova/zenpie-settings.json")
+    );
+    assert_eq!(spec.model_field.as_deref(), Some("model"));
+    assert_eq!(spec.model_flag.as_deref(), Some("--model"));
+    assert_eq!(nova.binary.as_deref(), Some("nova"));
+    assert_eq!(nova.probe_paths, vec!["~/.local/bin/nova"]);
+
+    // Lower-authority DisplayName update must not clobber launch / binary / probe_paths.
+    reg.register_plugin_name("agent-nova", "Nova", AgentLabelSource::DisplayName);
+    let preserved = reg.entry("nova").expect("preserved");
+    assert_eq!(preserved.launch.as_ref(), Some(&spec));
+    assert_eq!(preserved.binary.as_deref(), Some("nova"));
+    assert_eq!(preserved.probe_paths, vec!["~/.local/bin/nova"]);
+
+    // Invalid launch spec must be dropped while keeping display metadata intact.
+    let broken = reg.entry("broken-launch").expect("broken entry");
+    assert!(broken.launch.is_none());
 }

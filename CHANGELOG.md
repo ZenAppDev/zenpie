@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增声明式终端自动启动与 Shell 接管能力：支持插件 `shell_wrapper` 安装前权限确认、Shell 配置文件受管区块 Diff 预览、备份、回滚与卸载清理，提供 `zenpie agent run|env` 启动命令，并在「AI 工具」详情页新增「终端自动启动」卡片与一键复制启动命令。
+
 ## [0.1.5] - 2026-12-17
 
 ### Added

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use zenpie_decl::SyncPlan;
+use zenpie_decl::{AgentLaunchSpec, SyncPlan};
 use zenpie_host::bus::CallContext;
 use zenpie_host::discovery::{self, InstallState};
 use zenpie_host::wasm::{FsLocalProbe, LocalProbe};
@@ -11,8 +11,12 @@ use zenpie_host::{
     digest_dir_cached, gate, read_plugin_icon_svg, scan_root,
 };
 
+use crate::sync::shell_wrapper::{
+    apply_launcher_op, load_launchers_file, rollback_launcher_record,
+};
 use crate::sync::{
-    DEFAULT_DIFF_MAX_BYTES, FileChange, KeychainRecord, LoadedFileDiff, Preview, SkillRefTable,
+    DEFAULT_DIFF_MAX_BYTES, FileChange, KeychainRecord, LoadedFileDiff, Preview,
+    ShellWrapperPlanRequest, SkillRefTable,
 };
 
 use super::{
@@ -556,7 +560,120 @@ impl LocalHost {
             gateway.as_deref(),
             function == "plan-unsync",
         );
+        self.plan_agent_shell_wrapper(
+            &mut preview,
+            id,
+            agent_id,
+            function,
+            &input,
+            &candidate,
+            gateway.as_deref(),
+        )
+        .await?;
         Ok(preview)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal helper wiring LocalHost::plan inputs directly into SyncExecutor::plan_shell_wrapper"
+    )]
+    async fn plan_agent_shell_wrapper(
+        &self,
+        preview: &mut Preview,
+        plugin_id: &str,
+        agent_id: &str,
+        function: &str,
+        input: &Value,
+        candidate: &Candidate,
+        gateway: Option<&str>,
+    ) -> Result<(), HostError> {
+        let caps = &candidate.manifest.capabilities;
+        let existing_launchers = load_launchers_file(&self.dirs.agent_launchers_path());
+        let has_existing_launcher = existing_launchers.find_case_insensitive(agent_id).is_some()
+            || existing_launchers
+                .launchers
+                .values()
+                .any(|e| e.plugin_id == plugin_id);
+        let enable = function != "plan-unsync"
+            && input
+                .get("sync_models")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+
+        if !caps.shell_wrapper && !has_existing_launcher {
+            return Ok(());
+        }
+
+        let meta = if caps.shell_wrapper {
+            self.call_agent(plugin_id, "list-agents", json!({}))
+                .await
+                .ok()
+                .and_then(|v| parse_list_agents_launch_meta(&v, agent_id))
+        } else {
+            None
+        };
+
+        if enable {
+            let Some(meta) = meta else {
+                return Ok(());
+            };
+            let Some(spec) = meta.launch else {
+                return Ok(());
+            };
+            let binary = meta
+                .binary
+                .or_else(|| caps.probe_binaries.first().cloned())
+                .unwrap_or_else(|| agent_id.to_string());
+            let mut probe_paths = meta.probe_paths;
+            if probe_paths.is_empty()
+                && let (_, Some(detected_path)) = self.detect_agent_binary(plugin_id)
+                && !detected_path.trim().is_empty()
+            {
+                probe_paths.push(detected_path);
+            }
+            let agent_key_id = meta.agent_key_id.unwrap_or_else(|| agent_id.to_string());
+            self.executor.plan_shell_wrapper(
+                preview,
+                caps,
+                ShellWrapperPlanRequest {
+                    plugin_id,
+                    agent_id,
+                    binary: &binary,
+                    probe_paths: &probe_paths,
+                    agent_key_id: &agent_key_id,
+                    gateway_url: gateway,
+                    spec: Some(&spec),
+                    enable: true,
+                },
+                &existing_launchers,
+            )?;
+        } else {
+            let target_agent_id = existing_launchers
+                .launchers
+                .values()
+                .find(|e| e.plugin_id == plugin_id)
+                .map(|e| e.agent_id.clone())
+                .unwrap_or_else(|| agent_id.to_string());
+            let has_spec = meta.as_ref().is_some_and(|m| m.launch.is_some());
+            if has_spec || has_existing_launcher || caps.shell_wrapper {
+                self.executor.plan_shell_wrapper(
+                    preview,
+                    caps,
+                    ShellWrapperPlanRequest {
+                        plugin_id,
+                        agent_id: &target_agent_id,
+                        binary: "",
+                        probe_paths: &[],
+                        agent_key_id: "",
+                        gateway_url: None,
+                        spec: None,
+                        enable: false,
+                    },
+                    &existing_launchers,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn plan_sync(
@@ -596,6 +713,17 @@ impl LocalHost {
 
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, HostError> {
         let snap_id = self.executor.apply(preview, confirmed_digest)?;
+        let launcher_rollback = if let Some(op) = &preview.launcher {
+            match apply_launcher_op(&self.dirs.agent_launchers_path(), op) {
+                Ok(rb) => Some(rb),
+                Err(err) => {
+                    let _ = self.executor.rollback(&snap_id);
+                    return Err(HostError::from(err));
+                }
+            }
+        } else {
+            None
+        };
         let bytes = {
             let mut state = lock(&self.sync_state);
             let prev = state.agents.get(&preview.agent);
@@ -623,6 +751,7 @@ impl LocalHost {
                 managed_files_sha256,
                 drift_detected: false,
                 keychain,
+                launcher_rollback,
             };
             state.agents.insert(preview.agent.clone(), rec);
             serde_json::to_vec_pretty(&*state).map_err(io)?
@@ -632,7 +761,18 @@ impl LocalHost {
     }
 
     pub fn rollback(&self, snapshot: &str) -> Result<(), HostError> {
+        let launcher_rb = {
+            let state = lock(&self.sync_state);
+            state
+                .agents
+                .values()
+                .find(|rec| rec.last_snapshot_id == snapshot)
+                .and_then(|rec| rec.launcher_rollback.clone())
+        };
         self.executor.rollback(snapshot)?;
+        if let Some(rb) = launcher_rb {
+            rollback_launcher_record(&self.dirs.agent_launchers_path(), &rb)?;
+        }
         let bytes = {
             let mut state = lock(&self.sync_state);
             state
@@ -651,6 +791,77 @@ impl LocalHost {
     pub fn agent_sync_states(&self) -> BTreeMap<String, AgentSyncRecord> {
         lock(&self.sync_state).agents.clone()
     }
+}
+
+struct ParsedListAgentsLaunchMeta {
+    launch: Option<AgentLaunchSpec>,
+    binary: Option<String>,
+    probe_paths: Vec<String>,
+    agent_key_id: Option<String>,
+}
+
+fn parse_list_agents_launch_meta(
+    value: &Value,
+    agent_id: &str,
+) -> Option<ParsedListAgentsLaunchMeta> {
+    let items: Vec<&Value> = if let Some(arr) = value.as_array() {
+        arr.iter().collect()
+    } else if let Some(arr) = value.get("agents").and_then(Value::as_array) {
+        arr.iter().collect()
+    } else if value.is_object() {
+        vec![value]
+    } else {
+        return None;
+    };
+
+    let matched = items
+        .iter()
+        .copied()
+        .find(|item| {
+            item.get("id")
+                .or_else(|| item.get("tool"))
+                .and_then(Value::as_str)
+                .is_some_and(|raw| raw.trim().eq_ignore_ascii_case(agent_id))
+        })
+        .or_else(|| items.first().copied())?;
+    let obj = matched.as_object()?;
+    let launch = obj
+        .get("launch")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value::<AgentLaunchSpec>(v.clone()).ok());
+    let binary = obj
+        .get("binary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let probe_paths = obj
+        .get("probe_paths")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let agent_key_id = obj
+        .get("auth_delivery")
+        .and_then(Value::as_object)
+        .and_then(|ad| ad.get("agent_key_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    Some(ParsedListAgentsLaunchMeta {
+        launch,
+        binary,
+        probe_paths,
+        agent_key_id,
+    })
 }
 
 #[cfg(test)]

@@ -592,6 +592,7 @@ fn provider_and_agent_routing_rows_strip_internal_ids_sort_custom_first_and_filt
             rules_support: AgentRulesSupport::default(),
             private_state: AgentPrivateState::default(),
             policy: AgentSyncPolicy::default(),
+            launch_status: None,
         },
         LiveAgentRow {
             plugin_id: "agent-opencode".into(),
@@ -604,6 +605,7 @@ fn provider_and_agent_routing_rows_strip_internal_ids_sort_custom_first_and_filt
             rules_support: AgentRulesSupport::default(),
             private_state: AgentPrivateState::default(),
             policy: AgentSyncPolicy::default(),
+            launch_status: None,
         },
     ];
     live.agents = vec!["pi".into()];

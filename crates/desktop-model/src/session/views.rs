@@ -458,7 +458,7 @@ pub async fn live_agent_rows(
     config_dir: &Path,
     data_dir: &Path,
 ) -> Vec<LiveAgentRow> {
-    crate::agent_labels::sync_from_local_host(host);
+    crate::agent_labels::refresh_from_local_host_async(host).await;
     let states = host.agent_sync_states();
     let detections = host.detect_agents();
     let policies = crate::agent_sync::load_agent_sync_policies(config_dir);
@@ -517,6 +517,8 @@ pub async fn live_agent_rows(
                         && last_snapshot.is_some(),
                 },
             );
+            let launch_status =
+                crate::agent_sync::inspect_agent_launch_ui_status(host, data_dir, &p.id);
             LiveAgentRow {
                 plugin_id: p.id,
                 name: p.name,
@@ -528,6 +530,7 @@ pub async fn live_agent_rows(
                 rules_support,
                 private_state,
                 policy,
+                launch_status,
             }
         })
         .collect();
@@ -618,6 +621,7 @@ pub async fn remote_agent_rows(
             binary_path: None,
             last_snapshot: None,
             policy,
+            launch_status: None,
         });
     }
     for (plugin_id, dto) in &policies_dto.policies {
@@ -636,6 +640,7 @@ pub async fn remote_agent_rows(
                 ),
                 private_state: crate::agent_sync::AgentPrivateState::default(),
                 policy: policy_from_dto(dto),
+                launch_status: None,
             });
         }
     }

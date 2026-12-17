@@ -912,4 +912,6 @@ pub fn render_config_tab(
     });
     #[cfg(not(any(test, feature = "test-probes")))]
     let _ = subcard_resp;
+
+    super::launch_card::render_launch_card(ui, ctx, effective_model_id, actions);
 }

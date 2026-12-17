@@ -1,4 +1,5 @@
 mod keychain;
+pub(crate) mod shell_wrapper;
 mod skill;
 mod snapshot;
 mod types;
@@ -13,6 +14,10 @@ use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
 
 pub use keychain::{KeychainChange, KeychainRecord, KeychainStore, os_keychain};
+pub use shell_wrapper::{
+    LauncherPlanOp, LauncherRollbackRecord, ShellWrapperPlanRequest, ShellWrapperStatus,
+    display_profile_path,
+};
 pub use skill::SkillRefTable;
 pub use types::{
     ChangeGroup, ChangeKind, DEFAULT_DIFF_MAX_BYTES, DYNAMIC_SKILLS_ROUTER_NAME, FileChange,
@@ -276,6 +281,7 @@ pub struct SyncExecutor {
     snapshots: PathBuf,
     skills_root: Option<PathBuf>,
     keychain: Option<Arc<dyn KeychainStore>>,
+    pub(super) zenpie_exe: Option<PathBuf>,
     stat_cache: Arc<StatCache>,
 }
 
@@ -286,6 +292,7 @@ impl SyncExecutor {
             snapshots: snapshots.into(),
             skills_root: None,
             keychain: None,
+            zenpie_exe: None,
             stat_cache: Arc::new(StatCache::default()),
         }
     }
@@ -302,6 +309,12 @@ impl SyncExecutor {
         self
     }
 
+    #[must_use]
+    pub fn with_zenpie_exe(mut self, exe: impl Into<PathBuf>) -> Self {
+        self.zenpie_exe = Some(exe.into());
+        self
+    }
+
     pub fn reconcile_keychain(
         &self,
         preview: &mut Preview,
@@ -314,7 +327,11 @@ impl SyncExecutor {
         }
         let planned = std::mem::take(&mut preview.keychain);
         preview.keychain = keychain::reconcile(planned, recorded, gateway, unsync);
-        preview.digest = digest_of(&preview.changes, &preview.keychain);
+        preview.digest = digest_of(
+            &preview.changes,
+            &preview.keychain,
+            preview.launcher.as_ref(),
+        );
     }
 
     pub(super) fn resolve(&self, caps: &Capabilities, virt: &str) -> Result<PathBuf, SyncError> {
@@ -434,9 +451,10 @@ impl SyncExecutor {
             .collect();
         Ok(Preview {
             agent: plan.agent.clone(),
-            digest: digest_of(&changes, &keychain),
+            digest: digest_of(&changes, &keychain, None),
             changes,
             keychain,
+            launcher: None,
         })
     }
 
@@ -473,7 +491,11 @@ impl SyncExecutor {
 
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, SyncError> {
         if confirmed_digest != preview.digest
-            || digest_of(&preview.changes, &preview.keychain) != preview.digest
+            || digest_of(
+                &preview.changes,
+                &preview.keychain,
+                preview.launcher.as_ref(),
+            ) != preview.digest
         {
             return Err(SyncError::ConfirmMismatch);
         }

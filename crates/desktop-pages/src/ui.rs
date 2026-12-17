@@ -116,6 +116,7 @@ pub struct ShellView {
     #[cfg(test)]
     pub(crate) ota_pill_rect: Option<cpui::Rect>,
     pending_toasts: Vec<(String, bool)>,
+    pending_clipboard: Option<(String, String)>,
     toast_last_text: Option<String>,
     palette_open: bool,
     palette_query: String,
@@ -221,6 +222,7 @@ impl ShellView {
             #[cfg(test)]
             ota_pill_rect: None,
             pending_toasts: Vec::new(),
+            pending_clipboard: None,
             toast_last_text: None,
             palette_open: false,
             palette_query: String::new(),

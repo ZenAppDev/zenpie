@@ -326,6 +326,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
             Some("model = \"gpt-5\"\n".into()),
         )],
         keychain: Vec::new(),
+        launcher: None,
         digest: String::new(),
     }
     .with_computed_digest();
