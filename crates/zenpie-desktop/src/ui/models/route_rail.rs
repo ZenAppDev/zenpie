@@ -1,8 +1,8 @@
-//! `260px` Left Master Rail for Tab 1 (`路由线路`) inside `PageId::Routing` (`路由与转发`):
-//! - Live search input (`搜索线路或模型…`) + primary `+ 新建` button
+//! `260px` Left Master Rail for Tab 1 (`自定义路由`) inside `PageId::Routing` (`路由与转发`):
+//! - Live search input (`搜索路由或模型…`) + primary `+ 新建` button
+//! - Dedicated `直连模型` page entry showing `enabled/total` direct model count
 //! - Custom backup routes with default badge, disabled badge, node count, strategy label, and alias count
 //! - Optional standalone alias table entry (when unassociated aliases exist)
-//! - Dedicated `直连模型` page entry showing total exposed direct model count
 //! - Footer showing the active default fallback route with quick clear button.
 
 use std::time::{Duration, Instant};
@@ -83,7 +83,8 @@ pub(super) struct RouteRailOutcome {
 pub(super) struct RouteRailParams<'a> {
     pub(super) snap: &'a RouteEditorSnapshot,
     pub(super) custom_routes: &'a [&'a RouterRouteDto],
-    pub(super) direct_model_count: usize,
+    pub(super) direct_model_enabled_count: usize,
+    pub(super) direct_model_total_count: usize,
     pub(super) standalone_alias_count: usize,
     pub(super) resolved: &'a ResolvedRouteSelection,
     pub(super) read_only: bool,
@@ -99,7 +100,8 @@ impl RouteEditorState {
         let RouteRailParams {
             snap,
             custom_routes,
-            direct_model_count,
+            direct_model_enabled_count,
+            direct_model_total_count,
             standalone_alias_count,
             resolved,
             read_only,
@@ -162,7 +164,7 @@ impl RouteEditorState {
                         .children(|ui| {
                             ui.row().w_fill().min_w(0.0).children(|ui| {
                                 ui.text_input(&mut self.rail_search_query)
-                                    .placeholder("搜索线路或模型…")
+                                    .placeholder("搜索路由或模型…")
                                     .icon(IconName::Search)
                                     .clearable()
                                     .w_fill();
@@ -175,12 +177,55 @@ impl RouteEditorState {
 
                     // Scrollable route list
                     scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
+                        let is_direct_sel = !self.composer_open
+                            && matches!(resolved, ResolvedRouteSelection::DirectModels);
+                        let (_, direct_resp) = ui
+                            .row()
+                            .w_fill()
+                            .px(10.0)
+                            .py(8.0)
+                            .gap(8.0)
+                            .items_center()
+                            .justify_between()
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .when(is_direct_sel, |d| d.bg(c(p.primary_container)))
+                            .when(!is_direct_sel, |d| d.hover(|h| h.bg(hover_bg)))
+                            .children_with_response(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    if is_direct_sel {
+                                        p.on_primary_container
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    "直连模型",
+                                )
+                                .font_weight(weight(500));
+                                subtle_pill(
+                                    ui,
+                                    p,
+                                    format!(
+                                        "{direct_model_enabled_count}/{direct_model_total_count}"
+                                    ),
+                                );
+                            });
+                        pointer_on_hover(ui, &direct_resp);
+                        if direct_resp.clicked() {
+                            clicked_selection = Some("direct".to_string());
+                        }
+
+                        ui.column()
+                            .w_fill()
+                            .py(4.0)
+                            .children(|ui| hairline_h(ui, p));
+
                         ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
                             label(
                                 ui,
                                 type_scale::CAPTION,
                                 p.text_tertiary,
-                                format!("自定义线路（{}）", filtered_custom.len()),
+                                format!("自定义路由（{}）", filtered_custom.len()),
                             )
                             .font_weight(weight(600));
                         });
@@ -192,9 +237,9 @@ impl RouteEditorState {
                                     type_scale::CAPTION,
                                     p.text_tertiary,
                                     if searching {
-                                        "无匹配自定义线路"
+                                        "无匹配自定义路由"
                                     } else {
-                                        "暂无自定义线路"
+                                        "暂无自定义路由"
                                     },
                                 );
                             });
@@ -365,42 +410,6 @@ impl RouteEditorState {
                                 clicked_selection = Some("aliases".to_string());
                             }
                         }
-
-                        ui.column()
-                            .w_fill()
-                            .py(4.0)
-                            .children(|ui| hairline_h(ui, p));
-                        let is_direct_sel = !self.composer_open
-                            && matches!(resolved, ResolvedRouteSelection::DirectModels);
-                        let (_, direct_resp) = ui
-                            .row()
-                            .w_fill()
-                            .px(10.0)
-                            .py(8.0)
-                            .gap(8.0)
-                            .items_center()
-                            .justify_between()
-                            .rounded(size::COMPACT_TRACK_RADIUS)
-                            .when(is_direct_sel, |d| d.bg(c(p.primary_container)))
-                            .when(!is_direct_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                            .children_with_response(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    if is_direct_sel {
-                                        p.on_primary_container
-                                    } else {
-                                        p.text_primary
-                                    },
-                                    "直连模型",
-                                )
-                                .font_weight(weight(500));
-                                subtle_pill(ui, p, direct_model_count);
-                            });
-                        pointer_on_hover(ui, &direct_resp);
-                        if direct_resp.clicked() {
-                            clicked_selection = Some("direct".to_string());
-                        }
                     });
 
                     // Footer: Current default fallback route
@@ -414,7 +423,7 @@ impl RouteEditorState {
                         .gap(6.0)
                         .children(|ui| {
                             ui.column().w_fill().min_w(0.0).gap(1.0).children(|ui| {
-                                label(ui, type_scale::CAPTION, p.text_tertiary, "默认线路");
+                                label(ui, type_scale::CAPTION, p.text_tertiary, "默认路由");
                                 match &snap.router_cfg.default_route {
                                     Some(def) => {
                                         mono_text(ui, p.accent_text(), def)

@@ -292,10 +292,10 @@ impl RouteEditorState {
                             });
                         }
                         if ui
-                            .button("删除线路")
+                            .button("删除路由")
                             .icon(IconName::Trash)
                             .icon_only()
-                            .tooltip("删除线路")
+                            .tooltip("删除路由")
                             .danger()
                             .ghost()
                             .clicked()
