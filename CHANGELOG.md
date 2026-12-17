@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-17
+
 ### Added
 
 - 「路由与转发 · 直连模型」合并为统一分组列表并新增「勾选建组」批量创建模式：移除本地/远程实例双标签切换，工具栏左侧保留搜索框、右侧提供「勾选建组」按钮；进入勾选模式后列表行切换为多选框，点击「创建路线」自动以首个选中模型预填新建表单并默认启用所选候选节点。
@@ -353,7 +355,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...v0.1.0
