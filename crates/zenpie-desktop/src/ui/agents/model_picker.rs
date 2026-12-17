@@ -164,6 +164,8 @@ pub(super) fn build_model_picker_entries_for_router(
     };
 
     let router_routes = extract_router_routes(effective_router);
+    let disabled_direct_models = extract_disabled_direct_models(effective_router);
+    let disabled_route_names = extract_disabled_route_names(effective_router);
     let peer_detailed_by_pair: BTreeMap<(&str, &str), &InferenceModelItem> = detailed_models
         .iter()
         .filter_map(|item| {
@@ -277,6 +279,8 @@ pub(super) fn build_model_picker_entries_for_router(
     for item in detailed_models {
         let raw_id = item.id.trim();
         if raw_id.is_empty()
+            || disabled_route_names.contains(raw_id)
+            || disabled_direct_models.contains(raw_id)
             || crate::agent_sync::is_inference_model_pure_passthrough(item, &passthrough_ids)
         {
             continue;
@@ -495,12 +499,10 @@ pub(super) fn build_model_picker_entries_for_router(
             if seen_provider_models.contains(&(pid.to_owned(), bare.to_owned())) {
                 continue;
             }
-            let collided = bare_provider_count.get(bare).copied().unwrap_or(0) > 1;
-            let candidate_id = if !router_active || collided || seen_ids.contains(bare) {
-                format!("{pid}/{bare}")
-            } else {
-                bare.to_owned()
-            };
+            let candidate_id = format!("{pid}/{bare}");
+            if disabled_direct_models.contains(&candidate_id) {
+                continue;
+            }
             if seen_ids.insert(candidate_id.clone()) {
                 seen_provider_models.insert((pid.to_owned(), bare.to_owned()));
                 let native_ctx = m.limit.as_ref().and_then(|l| l.context);
@@ -596,6 +598,37 @@ struct RouteMeta {
     max_context_tokens: Option<u64>,
 }
 
+fn extract_disabled_direct_models(router_settings: &serde_json::Value) -> BTreeSet<String> {
+    router_settings
+        .get("disabled_direct_models")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extract_disabled_route_names(router_settings: &serde_json::Value) -> BTreeSet<String> {
+    router_settings
+        .get("routes")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|r| r.get("enabled").and_then(serde_json::Value::as_bool) == Some(false))
+                .filter_map(|r| r.get("name").and_then(serde_json::Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String, RouteMeta> {
     let mut routes = BTreeMap::new();
     let Some(arr) = router_settings
@@ -605,6 +638,9 @@ fn extract_router_routes(router_settings: &serde_json::Value) -> BTreeMap<String
         return routes;
     };
     for r in arr {
+        if r.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+            continue;
+        }
         let Some(name) = r
             .get("name")
             .and_then(serde_json::Value::as_str)

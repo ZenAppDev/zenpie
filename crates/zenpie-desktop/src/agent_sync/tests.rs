@@ -414,7 +414,8 @@ fn per_agent_default_model_promotes_or_prepends_and_collects_available_models() 
             "MiniMax-M4".to_string(),
             "claude-sonnet-4".to_string(),
             "remote-claude".to_string(),
-            "gpt-5".to_string(),
+            "openai/gpt-5".to_string(),
+            "openai/MiniMax-M4".to_string(),
         ]
     );
 
@@ -611,7 +612,7 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
         ..Default::default()
     };
     let (_, avail) = available_agent_models(&json!({}), &pm);
-    assert_eq!(avail, vec!["gpt-5".to_string()]);
+    assert_eq!(avail, vec!["openai/gpt-5".to_string()]);
 }
 
 #[test]

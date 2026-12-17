@@ -17,6 +17,7 @@ use crate::ui::key_sheet::effective_extra_pools;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RouteModelOption {
     pub(super) id: String,
+    pub(super) display_name: Option<String>,
     pub(super) protocols: Vec<String>,
     pub(super) reasoning_efforts: Vec<String>,
     pub(super) context_window: Option<u64>,
@@ -38,8 +39,38 @@ pub(super) struct RouteProviderOption {
 pub(super) struct RoutePeerOption {
     pub(super) id: String,
     pub(super) name: String,
+    pub(super) enabled: bool,
     pub(super) model_count: usize,
     pub(super) models: Vec<RouteModelOption>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectModelSource {
+    Provider,
+    Server,
+}
+
+/// Pure non-aggregated direct model/route exposed by a configured provider or enabled remote server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DirectModelEntry {
+    /// Prefixed ID: `{provider_id}/{model_id}` or `{peer_id}/{remote_model_id}`.
+    pub(super) id: String,
+    /// Unprefixed upstream model or remote route ID.
+    pub(super) bare_model_id: String,
+    /// Optional human-readable display name.
+    pub(super) display_name: Option<String>,
+    /// Source category (`Provider` or `Server`).
+    pub(super) source: DirectModelSource,
+    /// Group key (`provider_id` or `peer_id`).
+    pub(super) group_id: String,
+    /// Group title (provider display name or remote server display name).
+    pub(super) group_label: String,
+    /// Single direct candidate targeting this provider or remote server.
+    pub(super) candidate: RouterCandidateDto,
+    /// Context window capacity if known.
+    pub(super) context_window: Option<u64>,
+    /// Canonical reasoning effort levels if known.
+    pub(super) reasoning_efforts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -257,6 +288,7 @@ fn build_peer_model_options(
                     });
                 Some(RouteModelOption {
                     id: model_id,
+                    display_name: None,
                     protocols: m.protocols.clone(),
                     reasoning_efforts,
                     context_window,
@@ -279,6 +311,7 @@ fn build_peer_model_options(
             }
             Some(RouteModelOption {
                 id: model_id,
+                display_name: None,
                 protocols: item.protocols.clone(),
                 reasoning_efforts: zenpie_api::normalize_effort_list(&item.reasoning_efforts),
                 context_window: item
@@ -368,8 +401,14 @@ pub(super) fn build_route_catalog(
                                     .and_then(|l| l.context)
                                     .filter(|&v| v > 0)
                             });
+                        let display_name = {
+                            let trimmed = m.name.trim();
+                            (!trimmed.is_empty() && trimmed != m.id.trim())
+                                .then(|| trimmed.to_string())
+                        };
                         RouteModelOption {
                             id: m.id.clone(),
+                            display_name,
                             protocols: if m.protocols.is_empty() {
                                 default_protocols.clone()
                             } else {
@@ -410,6 +449,7 @@ pub(super) fn build_route_catalog(
             RoutePeerOption {
                 id: pr.id.clone(),
                 name: pr.name.clone(),
+                enabled: pr.enabled,
                 model_count,
                 models,
             }
@@ -422,6 +462,89 @@ pub(super) fn build_route_catalog(
     }
 }
 
+/// Build the pure non-aggregated list of direct models/routes from configured providers
+/// (`{provider_id}/{model_id}`) and enabled remote servers (`{peer_id}/{remote_model_id}`).
+pub(super) fn build_direct_models(catalog: &RouteCatalog) -> Vec<DirectModelEntry> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for opt in catalog.providers.iter().filter(|opt| opt.has_keys) {
+        for m in &opt.models {
+            let bare = m.id.trim();
+            if bare.is_empty() {
+                continue;
+            }
+            let id = format!("{}/{bare}", opt.provider_id);
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let protos = if m.protocols.is_empty() {
+                opt.default_protocols.clone()
+            } else {
+                m.protocols.clone()
+            };
+            out.push(DirectModelEntry {
+                id,
+                bare_model_id: bare.to_string(),
+                display_name: m.display_name.clone(),
+                source: DirectModelSource::Provider,
+                group_id: opt.provider_id.clone(),
+                group_label: opt.name.clone(),
+                candidate: RouterCandidateDto {
+                    enabled: true,
+                    target: Some("provider".to_string()),
+                    plugin: Some(opt.plugin_id.clone()),
+                    provider: Some(opt.provider_id.clone()),
+                    pool: (opt.default_pool != opt.provider_id).then(|| opt.default_pool.clone()),
+                    model: bare.to_string(),
+                    protocol: (protos.len() == 1).then(|| protos[0].clone()),
+                    protocols: if protos.len() > 1 { protos } else { Vec::new() },
+                    ..RouterCandidateDto::default()
+                },
+                context_window: m.context_window,
+                reasoning_efforts: m.reasoning_efforts.clone(),
+            });
+        }
+    }
+
+    for peer in catalog.peers.iter().filter(|pr| pr.enabled) {
+        let peer_label = if peer.name.trim().is_empty() {
+            peer.id.clone()
+        } else {
+            peer.name.clone()
+        };
+        for m in &peer.models {
+            let bare = m.id.trim();
+            if bare.is_empty() {
+                continue;
+            }
+            let id = format!("{}/{bare}", peer.id);
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            out.push(DirectModelEntry {
+                id,
+                bare_model_id: bare.to_string(),
+                display_name: m.display_name.clone(),
+                source: DirectModelSource::Server,
+                group_id: peer.id.clone(),
+                group_label: peer_label.clone(),
+                candidate: RouterCandidateDto {
+                    enabled: true,
+                    target: Some("peer".to_string()),
+                    peer_id: Some(peer.id.clone()),
+                    model: bare.to_string(),
+                    ..RouterCandidateDto::default()
+                },
+                context_window: m.context_window,
+                reasoning_efforts: m.reasoning_efforts.clone(),
+            });
+        }
+    }
+
+    out
+}
+
 pub(super) fn is_legacy_router_only(
     router_config: &RouterConfigDto,
     router_settings: &Value,
@@ -429,12 +552,17 @@ pub(super) fn is_legacy_router_only(
     router_config.routes.is_empty()
         && router_config.aliases.is_empty()
         && router_config.default_route.is_none()
+        && router_config.disabled_direct_models.is_empty()
         && (!router_routes_from_settings(router_settings).is_empty()
             || !router_aliases_from_settings(router_settings).is_empty()
             || router_settings
                 .get("default_route")
                 .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty()))
+                .is_some_and(|s| !s.trim().is_empty())
+            || router_settings
+                .get("disabled_direct_models")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty()))
 }
 
 pub(super) fn router_config_to_legacy_settings(
@@ -445,6 +573,7 @@ pub(super) fn router_config_to_legacy_settings(
         .routes
         .iter()
         .map(|r| RouterRouteDraft {
+            enabled: r.enabled,
             name: r.name.clone(),
             display_name: r.display_name.clone(),
             max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
@@ -482,12 +611,24 @@ pub(super) fn router_config_to_legacy_settings(
                 .collect(),
         })
         .collect();
-    apply_router_settings(
+    let mut val = apply_router_settings(
         base_settings,
         &routes,
         cfg.default_route.as_deref(),
         &cfg.aliases,
-    )
+    );
+    if let Some(obj) = val.as_object_mut() {
+        if cfg.disabled_direct_models.is_empty() {
+            obj.remove("disabled_direct_models");
+        } else {
+            obj.insert(
+                "disabled_direct_models".into(),
+                serde_json::to_value(&cfg.disabled_direct_models)
+                    .unwrap_or_else(|_| serde_json::json!([])),
+            );
+        }
+    }
+    val
 }
 
 pub(super) fn effective_router_config(
@@ -497,12 +638,14 @@ pub(super) fn effective_router_config(
     if !router_config.routes.is_empty()
         || !router_config.aliases.is_empty()
         || router_config.default_route.is_some()
+        || !router_config.disabled_direct_models.is_empty()
     {
         return router_config.clone();
     }
     let routes = router_routes_from_settings(router_settings)
         .into_iter()
         .map(|r| RouterRouteDto {
+            enabled: r.enabled,
             name: r.name,
             display_name: r.display_name,
             max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
@@ -543,10 +686,23 @@ pub(super) fn effective_router_config(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let disabled_direct_models = router_settings
+        .get("disabled_direct_models")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     RouterConfigDto {
         routes,
         aliases,
         default_route,
+        disabled_direct_models,
     }
 }
 

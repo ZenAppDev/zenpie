@@ -1,57 +1,114 @@
-//! Inline expandable route composer card (`surface_container_low`) inside `路由与转发`:
-//! - Route metadata fields (`name`, `strategy`, etc.) rendered
-//!   generically from `router-core`'s `edit_route` `ActionSpec` via `DeclActionFormState`;
-//! - Ordered candidate rows (`#1`, `#2`...) with `供应商 ▾` inline picker (local providers +
-//!   `远程服务器`), `模型 ▾` inline searchable model picker + input, format tags, and `↑ / ↓ / ×`;
+//! New-route composer canvas inside `路由与转发`, aligned with the single-mode Option B
+//! layout (`route_detail.rs` + `route_candidates.rs`):
+//! - Borderless header bar: inline route name input + `新建路线` pill + right-aligned `取消` / `保存路线`
+//! - Ordered borderless key-value property rows (`显示名称`, `别名`, `推理范围`, `上下文长度`, `路由策略`)
+//! - Shared unified candidate chain container (`节点顺序` in `route_candidates.rs`)
 //! - Submits through `router-core`'s `ui-decl#invoke-action` (`validate_route`) before saving.
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 
-use super::route_candidates::render_inline_provider_picker;
-use super::route_catalog::format_efforts_compact;
+use super::route_candidates::{CandidatePickerState, render_unified_candidate_list_with_pickers};
+use super::route_catalog::{DirectModelEntry, parse_context_tokens_input};
 use super::route_editor::{PendingRouterValidationKind, RouteEditorSnapshot, RouteEditorState};
 use super::route_reasoning::{
-    render_composer_candidate_efforts, render_composer_reasoning_section,
+    ContextRowAction, PROPERTY_LABEL_W, ReasoningRowAction, render_context_property_row,
+    render_reasoning_property_row, render_strategy_property_row,
 };
-use super::route_schema::{build_validate_route_call, route_form_initial_values};
+use super::route_schema::build_validate_route_call;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, info_pill, label, mono_text, pointer_on_hover,
-    state_layer_hover, subtle_pill, weight,
-};
+use crate::ui::components::{c, hairline_h, label, mono_text, subtle_pill, weight};
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
-use crate::ui::plugins::decl_action_form::DeclActionFormState;
 
-#[derive(Debug, Clone)]
-pub(super) struct CandidateDraftRow {
-    pub(super) dto: RouterCandidateDto,
+fn unique_copied_route_name(existing_routes: &[RouterRouteDto], preferred: &str) -> String {
+    let base = preferred.trim();
+    if base.is_empty() {
+        return String::new();
+    }
+    let taken = |cand: &str| {
+        existing_routes
+            .iter()
+            .any(|r| !r.auto_discovered && r.name == cand)
+    };
+    if !taken(base) {
+        return base.to_string();
+    }
+    let copy = format!("{base}-copy");
+    if !taken(&copy) {
+        return copy;
+    }
+    for n in 2..=99 {
+        let next = format!("{base}-copy-{n}");
+        if !taken(&next) {
+            return next;
+        }
+    }
+    copy
 }
 
 impl RouteEditorState {
-    pub(super) fn open_new_composer(&mut self, snap: &RouteEditorSnapshot) {
+    pub(super) fn reset_composer_state(&mut self) {
+        self.composer_open = false;
         self.composer_editing_original = None;
-        let initial = route_form_initial_values(&snap.router_schema, None);
-        self.composer_form = DeclActionFormState::from_inputs(
-            &snap.router_schema.edit_route_inputs,
-            &initial,
-            Map::new(),
-        );
+        self.composer_enabled = true;
+        self.composer_name_input.clear();
+        self.composer_display_name_input.clear();
+        self.composer_aliases.clear();
+        self.composer_alias_input.clear();
+        self.composer_strategy.clear();
+        self.composer_max_context_tokens = None;
+        self.composer_context_input.clear();
+        self.composer_context_was_focused = false;
         self.composer_decision = None;
         self.composer_custom_efforts_enabled = false;
         self.composer_reasoning_efforts.clear();
+        self.composer_candidates.clear();
         self.composer_open_provider_picker = None;
         self.composer_open_model_picker = None;
         self.composer_model_filter.clear();
         self.composer_error = None;
-        self.composer_candidates = vec![CandidateDraftRow {
-            dto: snap.catalog.default_candidate_dto(),
-        }];
+    }
+
+    pub(super) fn open_new_composer(&mut self, snap: &RouteEditorSnapshot) {
+        self.reset_composer_state();
+        self.composer_strategy = snap.router_schema.default_strategy();
+        self.composer_candidates = vec![snap.catalog.default_candidate_dto()];
         self.composer_open = true;
+    }
+
+    pub(super) fn open_composer_from_direct_model(
+        &mut self,
+        snap: &RouteEditorSnapshot,
+        direct: &DirectModelEntry,
+    ) {
+        self.reset_composer_state();
+        self.composer_enabled = true;
+        self.composer_name_input =
+            unique_copied_route_name(&snap.router_cfg.routes, &direct.bare_model_id);
+        self.composer_display_name_input = direct.display_name.clone().unwrap_or_default();
+        self.composer_strategy = snap.router_schema.default_strategy();
+        self.composer_candidates = vec![direct.candidate.clone()];
+        self.composer_open = true;
+    }
+
+    fn try_add_composer_alias(&mut self) {
+        let alias = self.composer_alias_input.trim().to_string();
+        if alias.is_empty() {
+            return;
+        }
+        let route_name = self.composer_name_input.trim();
+        if !route_name.is_empty() && alias == route_name {
+            self.composer_error = Some("模型别名不能与路线名称相同".into());
+            return;
+        }
+        if !self.composer_aliases.iter().any(|a| a == &alias) {
+            self.composer_aliases.push(alias);
+        }
+        self.composer_alias_input.clear();
+        self.composer_error = None;
     }
 
     pub(super) fn save_composed_route(
@@ -59,37 +116,55 @@ impl RouteEditorState {
         tx: &UnboundedSender<Command>,
         snap: &RouteEditorSnapshot,
     ) {
-        let values = match self
-            .composer_form
-            .build_values(&snap.router_schema.edit_route_inputs)
-        {
-            Ok(v) => v,
-            Err(err) => {
-                self.composer_error = Some(err);
-                return;
-            }
-        };
-        let name = values
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_string();
+        let name = self.composer_name_input.trim().to_string();
         if name.is_empty() {
             self.composer_error = Some("请填写路线名称".into());
             return;
         }
-        let strategy = values
-            .get("strategy")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| snap.router_schema.default_strategy());
+        let strategy = {
+            let trimmed = self.composer_strategy.trim();
+            if trimmed.is_empty() {
+                snap.router_schema.default_strategy()
+            } else {
+                trimmed.to_string()
+            }
+        };
+
+        let display_name = {
+            let trimmed = self.composer_display_name_input.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+
+        let max_context_tokens = if self.composer_context_input.trim().is_empty() {
+            None
+        } else {
+            match parse_context_tokens_input(&self.composer_context_input) {
+                Ok(parsed) => {
+                    self.composer_max_context_tokens = parsed;
+                    self.composer_context_input =
+                        parsed.map(format_context_tokens).unwrap_or_default();
+                    parsed
+                }
+                Err(err) => {
+                    self.composer_error = Some(err);
+                    return;
+                }
+            }
+        };
+
+        let mut aliases = self.composer_aliases.clone();
+        let pending_alias = self.composer_alias_input.trim().to_string();
+        if !pending_alias.is_empty() && !aliases.iter().any(|a| a == &pending_alias) {
+            aliases.push(pending_alias);
+        }
+        if aliases.iter().any(|a| a == &name) {
+            self.composer_error = Some("模型别名不能与路线名称相同".into());
+            return;
+        }
 
         let mut candidates: Vec<RouterCandidateDto> = Vec::new();
         for row in &self.composer_candidates {
-            let mut dto = row.dto.clone();
+            let mut dto = row.clone();
             dto.model = dto.model.trim().to_string();
             if dto.model.is_empty() {
                 self.composer_error = Some("请为每个节点选择或输入模型名称".into());
@@ -123,9 +198,10 @@ impl RouteEditorState {
         };
 
         let new_route = RouterRouteDto {
+            enabled: self.composer_enabled,
             name: name.clone(),
-            display_name: None,
-            max_context_tokens: None,
+            display_name,
+            max_context_tokens,
             strategy: strategy.clone(),
             allow_protocol_translation: true,
             auto_discovered: false,
@@ -145,6 +221,9 @@ impl RouteEditorState {
             }
         } else {
             next_cfg.routes.retain(|r| r.name != name);
+        }
+        for alias in aliases {
+            next_cfg.aliases.insert(alias, name.clone());
         }
         next_cfg.routes.insert(0, new_route);
         self.composer_error = None;
@@ -171,8 +250,8 @@ impl RouteEditorState {
                 },
             );
         } else {
-            self.composer_open = false;
-            self.composer_editing_original = None;
+            self.selected_item = Some(format!("route::{name}"));
+            self.reset_composer_state();
             self.dispatch_save(tx, snap, next_cfg);
         }
     }
@@ -184,434 +263,251 @@ impl RouteEditorState {
         tx: &UnboundedSender<Command>,
         snap: &RouteEditorSnapshot,
     ) {
-        let hover_bg = state_layer_hover(p, false);
-        let is_edit = self.composer_editing_original.is_some();
         let is_validating = self.is_validating_route();
-        let total_cands = self.composer_candidates.len();
-
-        let mut swap_indices: Option<(usize, usize)> = None;
-        let mut remove_idx: Option<usize> = None;
-        let mut add_cand_clicked = false;
         let mut cancel_clicked = false;
         let mut save_clicked = false;
+        let mut add_alias_submit = false;
+        let mut delete_alias_key: Option<String> = None;
 
-        ui.column()
+        // 1. Header Bar (mirrors `route_detail.rs`: inline route name input + right-aligned actions)
+        let name_placeholder = snap.router_schema.route_name_placeholder();
+        ui.row()
             .w_fill()
-            .p(16.0)
-            .gap(12.0)
-            .rounded(size::CARD_RADIUS)
-            .bg(c(p.surface_container_low))
-            .border(1.0, c(p.border_strong))
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(10.0)
             .children(|ui| {
-                // Header
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .children(|ui| {
-                        let header_title = if is_edit {
-                            snap.router_schema.edit_route_title.clone()
-                        } else {
-                            format!("新建 · {}", snap.router_schema.edit_route_title)
-                        };
-                        label(ui, type_scale::GROUP, p.text_primary, &header_title)
-                            .font_weight(weight(600));
-                        if !snap.router_schema.describe_loaded
-                            && snap.router_schema.plugin_id.is_some()
-                        {
-                            subtle_pill(ui, p, "正在同步路由插件表单…");
-                        }
-                    });
-
-                if let Some(err) = &self.composer_error {
-                    sheet_error_box(ui, p, err);
-                }
-
-                // Generic schema-driven fields from `router-core`'s `edit_route` ActionSpec
-                self.composer_form.render(
-                    ui,
-                    p,
-                    "router-edit-route",
-                    &snap.router_schema.edit_route_inputs,
-                    is_validating,
-                );
-
-                // Candidate rows
-                ui.column().w_fill().gap(8.0).children(|ui| {
-                    for idx in 0..total_cands {
-                        let is_peer = self.composer_candidates[idx].dto.target.as_deref()
-                            == Some("peer")
-                            || self.composer_candidates[idx]
-                                .dto
-                                .peer_id
-                                .as_deref()
-                                .is_some_and(|s| !s.is_empty());
-
-                        let provider_label = if is_peer {
-                            let pid = self.composer_candidates[idx]
-                                .dto
-                                .peer_id
-                                .as_deref()
-                                .unwrap_or_default();
-                            let pname = snap
-                                .catalog
-                                .peers
-                                .iter()
-                                .find(|pr| pr.id == pid)
-                                .map(|pr| pr.name.as_str())
-                                .unwrap_or(pid);
-                            format!("远程服务器：{pname} ▾")
-                        } else {
-                            let found = snap.catalog.providers.iter().find(|opt| {
-                                Some(opt.plugin_id.as_str())
-                                    == self.composer_candidates[idx].dto.plugin.as_deref()
-                                    && Some(opt.provider_id.as_str())
-                                        == self.composer_candidates[idx].dto.provider.as_deref()
-                            });
-                            let name = found
-                                .map(|f| f.name.as_str())
-                                .or(self.composer_candidates[idx].dto.provider.as_deref())
-                                .unwrap_or("选择供应商");
-                            format!("{name} ▾")
-                        };
-
-                        let provider_models = if is_peer {
-                            let pid = self.composer_candidates[idx]
-                                .dto
-                                .peer_id
-                                .as_deref()
-                                .unwrap_or_default();
-                            snap.catalog
-                                .peers
-                                .iter()
-                                .find(|pr| pr.id == pid)
-                                .map_or(&[][..], |pr| pr.models.as_slice())
-                        } else {
-                            snap.catalog
-                                .providers
-                                .iter()
-                                .find(|opt| {
-                                    Some(opt.plugin_id.as_str())
-                                        == self.composer_candidates[idx].dto.plugin.as_deref()
-                                        && Some(opt.provider_id.as_str())
-                                            == self.composer_candidates[idx].dto.provider.as_deref()
-                                })
-                                .map_or(&[][..], |opt| opt.models.as_slice())
-                        };
-
-                        let prov_open = self.composer_open_provider_picker == Some(idx);
-                        let model_open = self.composer_open_model_picker == Some(idx);
-                        let cand_ctx = snap
-                            .catalog
-                            .candidate_context_window(&self.composer_candidates[idx].dto);
-                        let cand_efforts = snap
-                            .catalog
-                            .candidate_reasoning_efforts(&self.composer_candidates[idx].dto);
-
-                        ui.key(idx, |ui| {
-                            ui.column()
-                                .w_fill()
-                                .p(10.0)
-                                .gap(8.0)
-                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                .bg(c(p.surface_container))
-                                .border(1.0, c(p.hairline))
-                                .children(|ui| {
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .flex_wrap()
-                                        .gap(8.0)
-                                        .children(|ui| {
-                                            ui.row()
-                                                .w_fill()
-                                                .min_w(260.0)
-                                                .items_center()
-                                                .flex_wrap()
-                                                .gap(6.0)
-                                                .children(|ui| {
-                                                    if idx == 0 {
-                                                        info_pill(ui, p, "#1");
-                                                    } else {
-                                                        subtle_pill(ui, p, format!("#{}", idx + 1));
-                                                    }
-                                                    if ui
-                                                        .button(&provider_label)
-                                                        .outline()
-                                                        .clicked()
-                                                    {
-                                                        if self.composer_open_provider_picker
-                                                            == Some(idx)
-                                                        {
-                                                            self.composer_open_provider_picker =
-                                                                None;
-                                                        } else {
-                                                            self.composer_open_provider_picker =
-                                                                Some(idx);
-                                                            self.composer_open_model_picker = None;
-                                                        }
-                                                    }
-                                                    ui.row().w_fill().min_w(170.0).children(|ui| {
-                                                        ui.text_input(
-                                                            &mut self.composer_candidates[idx]
-                                                                .dto
-                                                                .model,
-                                                        )
-                                                        .placeholder("选择或输入模型 ID…")
-                                                        .w_fill();
-                                                    });
-                                                    if !provider_models.is_empty()
-                                                        && ui
-                                                            .button(format!(
-                                                                "模型 ({}) ▾",
-                                                                provider_models.len()
-                                                            ))
-                                                            .ghost()
-                                                            .clicked()
-                                                    {
-                                                        if self.composer_open_model_picker
-                                                            == Some(idx)
-                                                        {
-                                                            self.composer_open_model_picker = None;
-                                                        } else {
-                                                            self.composer_open_model_picker =
-                                                                Some(idx);
-                                                            self.composer_open_provider_picker =
-                                                                None;
-                                                            self.composer_model_filter.clear();
-                                                        }
-                                                    }
-                                                });
-
-                                            ui.row().items_center().gap(2.0).children(|ui| {
-                                                if ui
-                                                    .button("↑")
-                                                    .ghost()
-                                                    .disabled(idx == 0)
-                                                    .clicked()
-                                                {
-                                                    swap_indices = Some((idx - 1, idx));
-                                                }
-                                                if ui
-                                                    .button("↓")
-                                                    .ghost()
-                                                    .disabled(idx + 1 >= total_cands)
-                                                    .clicked()
-                                                {
-                                                    swap_indices = Some((idx, idx + 1));
-                                                }
-                                                if ui
-                                                    .button("移除节点")
-                                                    .icon(IconName::Close)
-                                                    .icon_only()
-                                                    .tooltip("移除此候选节点")
-                                                    .danger()
-                                                    .ghost()
-                                                    .disabled(total_cands <= 1)
-                                                    .clicked()
-                                                {
-                                                    remove_idx = Some(idx);
-                                                }
-                                            });
-                                        });
-
-                                    render_composer_candidate_efforts(
-                                        ui,
-                                        p,
-                                        cand_ctx,
-                                        &cand_efforts,
-                                    );
-
-                                    // Inline provider picker panel (same tonal chip style as model picker)
-                                    if prov_open
-                                        && let Some(next_c) = render_inline_provider_picker(
-                                            ui,
-                                            p,
-                                            snap,
-                                            &self.composer_candidates[idx].dto,
-                                        )
-                                    {
-                                        self.composer_candidates[idx].dto = next_c;
-                                        self.composer_open_provider_picker = None;
-                                    }
-
-                                    // Inline searchable model picker panel
-                                    if model_open && !provider_models.is_empty() {
-                                        ui.column().w_fill().pt(4.0).gap(6.0).children(|ui| {
-                                            ui.text_input(&mut self.composer_model_filter)
-                                                .placeholder(if is_peer {
-                                                    "筛选该远程服务器的可用模型…"
-                                                } else {
-                                                    "筛选该供应商的可用模型…"
-                                                })
-                                                .icon(IconName::Search)
-                                                .clearable()
-                                                .w_fill();
-                                            let q = self
-                                                .composer_model_filter
-                                                .trim()
-                                                .to_ascii_lowercase();
-                                            bounded_scroll_box(ui, 180.0).children(|ui| {
-                                                ui.flow().w_fill().gap(5.0).children(|ui| {
-                                                    for m in provider_models
-                                                        .iter()
-                                                        .filter(|m| {
-                                                            q.is_empty()
-                                                                || m.id
-                                                                    .to_ascii_lowercase()
-                                                                    .contains(&q)
-                                                        })
-                                                        .take(60)
-                                                    {
-                                                        let (_, resp) = ui
-                                                            .row()
-                                                            .px(8.0)
-                                                            .py(4.0)
-                                                            .items_center()
-                                                            .gap(6.0)
-                                                            .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                            .bg(c(p.surface_container_high))
-                                                            .hover(|h| h.bg(hover_bg))
-                                                            .children_with_response(|ui| {
-                                                                mono_text(
-                                                                    ui,
-                                                                    p.text_primary,
-                                                                    &m.id,
-                                                                );
-                                                                if let Some(ctx) = m.context_window
-                                                                {
-                                                                    label(
-                                                                        ui,
-                                                                        type_scale::CAPTION,
-                                                                        p.text_tertiary,
-                                                                        format!(
-                                                                            "· {}",
-                                                                            format_context_tokens(
-                                                                                ctx
-                                                                            )
-                                                                        ),
-                                                                    );
-                                                                }
-                                                                if !m.reasoning_efforts.is_empty() {
-                                                                    label(
-                                                                        ui,
-                                                                        type_scale::CAPTION,
-                                                                        p.text_tertiary,
-                                                                        format!(
-                                                                            "· {}",
-                                                                            format_efforts_compact(
-                                                                                &m.reasoning_efforts
-                                                                            )
-                                                                        ),
-                                                                    );
-                                                                }
-                                                            });
-                                                        pointer_on_hover(ui, &resp);
-                                                        if resp.clicked() {
-                                                            let cand =
-                                                                &mut self.composer_candidates[idx];
-                                                            cand.dto.model = m.id.clone();
-                                                            if is_peer {
-                                                                cand.dto.protocol = None;
-                                                                cand.dto.protocols.clear();
-                                                            } else {
-                                                                cand.dto.protocol =
-                                                                    (m.protocols.len() == 1).then(
-                                                                        || m.protocols[0].clone(),
-                                                                    );
-                                                                cand.dto.protocols =
-                                                                    if m.protocols.len() > 1 {
-                                                                        m.protocols.clone()
-                                                                    } else {
-                                                                        Vec::new()
-                                                                    };
-                                                            }
-                                                            self.composer_open_model_picker = None;
-                                                        }
-                                                    }
-                                                });
-                                            });
-                                        });
-                                    }
-                                });
-                        });
+                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                    let mut is_enabled = self.composer_enabled;
+                    if ui.switch(&mut is_enabled, "").changed() && !is_validating {
+                        self.composer_enabled = is_enabled;
+                    }
+                    let resp = ui
+                        .text_input(&mut self.composer_name_input)
+                        .placeholder(&name_placeholder)
+                        .w(200.0)
+                        .response();
+                    if resp.submitted() && !is_validating {
+                        save_clicked = true;
+                    }
+                    subtle_pill(ui, p, "新建路线");
+                    if is_validating {
+                        label(ui, type_scale::CAPTION, p.text_tertiary, "校验中…");
+                    } else if !snap.router_schema.describe_loaded
+                        && snap.router_schema.plugin_id.is_some()
+                    {
+                        subtle_pill(ui, p, "正在同步路由插件表单…");
                     }
                 });
 
-                // Add candidate action
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(10.0)
-                    .children(|ui| {
-                        if ui
-                            .button("+ 添加供应商节点")
-                            .outline()
-                            .disabled(is_validating)
-                            .clicked()
-                        {
-                            add_cand_clicked = true;
-                        }
-                    });
-
-                // Route-level reasoning effort range section
-                render_composer_reasoning_section(self, ui, p, &snap.catalog, is_validating);
-
-                hairline_h(ui, p);
-
-                // Footer save/cancel
-                ui.row()
-                    .w_fill()
-                    .pt(4.0)
-                    .justify_end()
-                    .gap(8.0)
-                    .children(|ui| {
-                        if ui.button("取消").ghost().disabled(is_validating).clicked() {
-                            cancel_clicked = true;
-                        }
-                        if ui
-                            .button(if is_validating {
-                                "校验并保存中…"
-                            } else {
-                                "保存路线"
-                            })
-                            .primary()
-                            .disabled(is_validating)
-                            .clicked()
-                        {
-                            save_clicked = true;
-                        }
-                    });
+                ui.row().items_center().gap(6.0).children(|ui| {
+                    if ui.button("取消").ghost().disabled(is_validating).clicked() {
+                        cancel_clicked = true;
+                    }
+                    if ui
+                        .button(if is_validating {
+                            "校验并保存中…"
+                        } else {
+                            "保存路线"
+                        })
+                        .primary()
+                        .disabled(is_validating)
+                        .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                });
             });
 
-        if let Some((a, b)) = swap_indices
-            && b < self.composer_candidates.len()
-        {
-            self.composer_candidates.swap(a, b);
+        hairline_h(ui, p);
+
+        if let Some(err) = &self.composer_error {
+            sheet_error_box(ui, p, err);
         }
-        if let Some(idx) = remove_idx
-            && self.composer_candidates.len() > 1
-            && idx < self.composer_candidates.len()
-        {
-            self.composer_candidates.remove(idx);
-            self.composer_open_provider_picker = None;
-            self.composer_open_model_picker = None;
+
+        // 2. Borderless Key-Value Property Rows (exact same order & styling as `route_detail.rs`)
+        ui.column().w_fill().gap(0.0).children(|ui| {
+            // Row 1: 显示名称
+            let dn_placeholder = {
+                let n = self.composer_name_input.trim();
+                if n.is_empty() {
+                    "可选，用于列表展示"
+                } else {
+                    n
+                }
+            };
+            ui.row()
+                .w_fill()
+                .py(10.0)
+                .items_center()
+                .flex_wrap()
+                .gap(12.0)
+                .children(|ui| {
+                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "显示名称");
+                    });
+                    ui.text_input(&mut self.composer_display_name_input)
+                        .placeholder(dn_placeholder)
+                        .w(240.0);
+                });
+
+            hairline_h(ui, p);
+
+            // Row 2: 别名
+            ui.row()
+                .w_fill()
+                .py(10.0)
+                .items_center()
+                .flex_wrap()
+                .gap(12.0)
+                .children(|ui| {
+                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, "别名");
+                    });
+                    ui.flow().min_w(0.0).gap(6.0).children(|ui| {
+                        for alias_k in &self.composer_aliases {
+                            ui.key(alias_k, |ui| {
+                                ui.row()
+                                    .px(9.0)
+                                    .py(4.0)
+                                    .gap(5.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .bg(c(p.surface_container_high))
+                                    .items_center()
+                                    .children(|ui| {
+                                        mono_text(ui, p.text_primary, alias_k)
+                                            .font_weight(weight(600));
+                                        if !is_validating
+                                            && ui
+                                                .button("移除别名")
+                                                .icon(IconName::Close)
+                                                .icon_only()
+                                                .tooltip("删除此别名")
+                                                .ghost()
+                                                .clicked()
+                                        {
+                                            delete_alias_key = Some(alias_k.clone());
+                                        }
+                                    });
+                            });
+                        }
+                        if !is_validating {
+                            let resp = ui
+                                .text_input(&mut self.composer_alias_input)
+                                .placeholder("+ 添加别名…")
+                                .w(150.0);
+                            if resp.submitted() && !self.composer_alias_input.trim().is_empty() {
+                                add_alias_submit = true;
+                            }
+                        }
+                    });
+                });
+
+            hairline_h(ui, p);
+
+            // Row 3: 推理范围
+            let auto_efforts = snap
+                .catalog
+                .derive_route_reasoning_efforts(&self.composer_candidates);
+            let explicit_efforts =
+                zenpie_api::normalize_effort_list(&self.composer_reasoning_efforts);
+            match render_reasoning_property_row(
+                ui,
+                p,
+                &auto_efforts,
+                &explicit_efforts,
+                self.composer_custom_efforts_enabled,
+                is_validating,
+                true,
+            ) {
+                ReasoningRowAction::None => {}
+                ReasoningRowAction::SwitchToAuto => {
+                    self.composer_custom_efforts_enabled = false;
+                    self.composer_reasoning_efforts.clear();
+                }
+                ReasoningRowAction::SwitchToCustomEmpty => {
+                    self.composer_custom_efforts_enabled = true;
+                }
+                ReasoningRowAction::SetEfforts(efforts) => {
+                    self.composer_custom_efforts_enabled = true;
+                    self.composer_reasoning_efforts = efforts;
+                }
+            }
+
+            hairline_h(ui, p);
+
+            // Row 4: 上下文长度
+            let auto_ctx = snap
+                .catalog
+                .derive_route_context_window(&self.composer_candidates);
+            let explicit_ctx = self.composer_max_context_tokens.filter(|&v| v > 0);
+            match render_context_property_row(
+                ui,
+                p,
+                auto_ctx,
+                explicit_ctx,
+                &mut self.composer_context_input,
+                &mut self.composer_context_was_focused,
+                is_validating,
+            ) {
+                ContextRowAction::None => {}
+                ContextRowAction::SelectPreset(preset_val) => {
+                    self.composer_max_context_tokens = preset_val;
+                    self.composer_error = None;
+                }
+                ContextRowAction::SubmitInput(raw) => match parse_context_tokens_input(&raw) {
+                    Ok(parsed) => {
+                        self.composer_max_context_tokens = parsed;
+                        self.composer_context_input =
+                            parsed.map(format_context_tokens).unwrap_or_default();
+                        self.composer_error = None;
+                    }
+                    Err(err) => {
+                        self.composer_error = Some(err);
+                    }
+                },
+            }
+
+            hairline_h(ui, p);
+
+            // Row 5: 路由策略
+            if let Some(next_strategy) = render_strategy_property_row(
+                ui,
+                p,
+                &snap.router_schema,
+                &self.composer_strategy,
+                is_validating,
+            ) {
+                self.composer_strategy = next_strategy;
+            }
+        });
+
+        // 3. Shared Unified Candidate Chain Container (节点顺序)
+        if let Some(next_cands) = render_unified_candidate_list_with_pickers(
+            ui,
+            p,
+            snap,
+            &self.composer_strategy,
+            &self.composer_candidates,
+            CandidatePickerState {
+                open_provider_picker: &mut self.composer_open_provider_picker,
+                open_model_picker: &mut self.composer_open_model_picker,
+                model_filter: &mut self.composer_model_filter,
+            },
+            is_validating,
+        ) {
+            self.composer_candidates = next_cands;
         }
-        if add_cand_clicked {
-            self.composer_candidates.push(CandidateDraftRow {
-                dto: snap.catalog.default_candidate_dto(),
-            });
+
+        if let Some(k_del) = delete_alias_key {
+            self.composer_aliases.retain(|a| a != &k_del);
+        }
+        if add_alias_submit {
+            self.try_add_composer_alias();
         }
         if cancel_clicked {
-            self.composer_open = false;
-            self.composer_custom_efforts_enabled = false;
-            self.composer_reasoning_efforts.clear();
-            self.composer_error = None;
+            self.reset_composer_state();
         } else if save_clicked {
             self.save_composed_route(tx, snap);
         }

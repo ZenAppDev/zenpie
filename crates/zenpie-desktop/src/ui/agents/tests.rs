@@ -60,14 +60,7 @@ fn model_picker_formats_kiro_names_without_changing_saved_ids() {
         assert_eq!(entries.len(), 1);
         let entry = &entries[0];
         assert_eq!(entry.inline_label(), "Claude Opus 5.5 · Kiro");
-        assert_eq!(
-            entry.id,
-            if router_active {
-                "claude-opus-5.5"
-            } else {
-                "kiro/claude-opus-5.5"
-            }
-        );
+        assert_eq!(entry.id, "kiro/claude-opus-5.5");
         assert!(entry.matches_model_id("kiro/claude-opus-5.5"));
         assert_eq!(
             resolve_model_entry("claude-opus-5.5", &entries),

@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -148,6 +148,9 @@ impl RouteCandidateConfig {
 /// Named logical model route group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteGroupConfig {
+    /// Whether this route group is enabled for runtime routing and catalog exposure (defaults to `true`).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     /// Logical model name requested by clients/agents.
     pub name: String,
     /// Optional human-facing display name (falls back to `name` / automatic formatting when omitted).
@@ -179,6 +182,7 @@ pub struct RouteGroupConfig {
 impl Default for RouteGroupConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             name: String::new(),
             display_name: None,
             max_context_tokens: None,
@@ -230,12 +234,30 @@ pub struct RouterConfig {
     /// Optional fallback route group name when requested model matches neither a route nor an alias.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_route: Option<String>,
+    /// Disabled direct model IDs (`{provider_id}/{model_id}` or `{peer_id}/{remote_model_id}`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_direct_models: BTreeSet<String>,
 }
 
 impl RouterConfig {
-    /// Whether this router config contains no routes, aliases, or default route.
+    /// Whether this router config contains no routes, aliases, default route, or disabled direct models.
     pub fn is_empty(&self) -> bool {
-        self.routes.is_empty() && self.aliases.is_empty() && self.default_route.is_none()
+        self.routes.is_empty()
+            && self.aliases.is_empty()
+            && self.default_route.is_none()
+            && self.disabled_direct_models.is_empty()
+    }
+
+    /// Whether a direct model ID (`{provider_id}/{model_id}` or `{peer_id}/{remote_model_id}`)
+    /// has been disabled in routing settings.
+    pub fn is_direct_model_disabled(&self, id: &str) -> bool {
+        let trimmed = id.trim();
+        !trimmed.is_empty() && self.disabled_direct_models.contains(trimmed)
+    }
+
+    /// Whether a route with this exact name exists in configuration (regardless of `enabled`).
+    pub fn has_route(&self, name: &str) -> bool {
+        self.routes.iter().any(|r| r.name == name)
     }
 
     /// Parse `router-core` plugin settings JSON (`routes[]`, `aliases{}`, `default_route`).
@@ -273,10 +295,23 @@ impl RouterConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let disabled_direct_models = obj
+            .get("disabled_direct_models")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             routes,
             aliases,
             default_route,
+            disabled_direct_models,
         }
     }
 
@@ -294,11 +329,17 @@ impl RouterConfig {
         if let Some(def) = &self.default_route {
             obj.insert("default_route".into(), json!(def));
         }
+        if !self.disabled_direct_models.is_empty() {
+            obj.insert(
+                "disabled_direct_models".into(),
+                serde_json::to_value(&self.disabled_direct_models).unwrap_or_else(|_| json!([])),
+            );
+        }
         Value::Object(obj)
     }
 
     pub(super) fn find_route(&self, name: &str) -> Option<&RouteGroupConfig> {
-        self.routes.iter().find(|r| r.name == name)
+        self.routes.iter().find(|r| r.enabled && r.name == name)
     }
 
     /// Resolve a route without falling back to `default_route`:
@@ -319,7 +360,11 @@ impl RouterConfig {
                 && !peer.is_empty()
                 && !remote.is_empty()
             {
+                if self.is_direct_model_disabled(target) {
+                    return None;
+                }
                 return Some(RouteGroupConfig {
+                    enabled: true,
                     name: model.to_string(),
                     display_name: None,
                     max_context_tokens: None,
@@ -341,9 +386,12 @@ impl RouterConfig {
             && !provider_prefix.is_empty()
             && !upstream_model.is_empty()
         {
+            if self.is_direct_model_disabled(model) {
+                return None;
+            }
             let mut matched = Vec::new();
             let mut seen = Vec::new();
-            for r in &self.routes {
+            for r in self.routes.iter().filter(|r| r.enabled) {
                 for c in &r.candidates {
                     if !c.is_peer()
                         && c.provider.as_deref() == Some(provider_prefix)
@@ -364,6 +412,7 @@ impl RouterConfig {
             }
             if !matched.is_empty() {
                 return Some(RouteGroupConfig {
+                    enabled: true,
                     name: model.to_string(),
                     display_name: None,
                     max_context_tokens: None,

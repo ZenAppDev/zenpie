@@ -12,14 +12,13 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{ProviderCapabilityInfo, RouterConfigDto, RouterRouteDto};
+use zenpie_api::{ProviderCapabilityInfo, RouterCandidateDto, RouterConfigDto, RouterRouteDto};
 
-use super::route_candidates::candidate_provider_title;
 use super::route_catalog::{
-    RouteCatalog, build_route_catalog, format_efforts_compact, is_legacy_router_only,
-    partition_router_routes, router_config_to_legacy_settings,
+    DirectModelEntry, RouteCatalog, build_direct_models, build_route_catalog,
+    is_legacy_router_only, partition_router_routes, router_config_to_legacy_settings,
 };
-use super::route_composer::CandidateDraftRow;
+use super::route_direct::DirectModelTab;
 use super::route_rail::RouteRailParams;
 use super::route_schema::{
     RouterUiSchema, apply_validated_alias_response, apply_validated_route_response,
@@ -28,13 +27,9 @@ use super::route_schema::{
 use super::routing::{RouterEngineAvailability, resolve_router_engine_availability};
 use crate::hub::{Request, Response};
 use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{
-    c, empty_state_card, hairline_h, info_pill, label, mono_chip, mono_text, scroll_column,
-    subtle_pill, weight,
-};
-use crate::ui::key_sheet::{PendingHubCall, format_context_tokens};
-use crate::ui::plugins::decl_action_form::DeclActionFormState;
+use crate::tokens::Palette;
+use crate::ui::components::{c, empty_state_card, scroll_column};
+use crate::ui::key_sheet::PendingHubCall;
 use crate::ui::state::LiveMatrix;
 
 /// Fixed width of the `路由线路` left master rail (aligned with `PROVIDER_RAIL_W`).
@@ -46,6 +41,7 @@ pub(super) struct RouteEditorSnapshot {
     pub(super) legacy_base: Option<Value>,
     pub(super) caps: Vec<ProviderCapabilityInfo>,
     pub(super) catalog: RouteCatalog,
+    pub(super) direct_models: Vec<DirectModelEntry>,
     pub(super) router_schema: RouterUiSchema,
 }
 
@@ -76,7 +72,7 @@ struct PendingRouterValidation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ResolvedRouteSelection {
     CustomRoute(String),
-    AutoRoute(String),
+    DirectModels,
     StandaloneAliases,
     Empty,
 }
@@ -87,8 +83,11 @@ pub(super) struct RouteEditorState {
     // Master rail selection & search
     pub(super) selected_item: Option<String>,
     pub(super) rail_search_query: String,
-    pub(super) show_auto_routes: bool,
     pub(super) copied_route: Option<(String, Instant)>,
+    // Dedicated `直连模型` page state (`route_direct.rs`)
+    pub(super) direct_tab: DirectModelTab,
+    pub(super) direct_search_query: String,
+    pub(super) selected_direct_model: Option<String>,
     // Single-mode instant detail canvas (`route_detail.rs`)
     pub(super) detail_route_key: Option<String>,
     pub(super) detail_name_input: String,
@@ -102,14 +101,22 @@ pub(super) struct RouteEditorState {
     pub(super) detail_open_model_picker: Option<usize>,
     pub(super) detail_model_filter: String,
     pub(super) detail_custom_efforts_picking: bool,
-    // Inline new-route composer (`route_composer.rs`) driven by `router-core`'s `edit_route` ActionSpec
+    // Inline new-route composer (`route_composer.rs`) using the same borderless layout as `route_detail.rs`
     pub(super) composer_open: bool,
     pub(super) composer_editing_original: Option<String>,
-    pub(super) composer_form: DeclActionFormState,
+    pub(super) composer_enabled: bool,
+    pub(super) composer_name_input: String,
+    pub(super) composer_display_name_input: String,
+    pub(super) composer_aliases: Vec<String>,
+    pub(super) composer_alias_input: String,
+    pub(super) composer_strategy: String,
+    pub(super) composer_max_context_tokens: Option<u64>,
+    pub(super) composer_context_input: String,
+    pub(super) composer_context_was_focused: bool,
     pub(super) composer_decision: Option<Value>,
     pub(super) composer_custom_efforts_enabled: bool,
     pub(super) composer_reasoning_efforts: Vec<String>,
-    pub(super) composer_candidates: Vec<CandidateDraftRow>,
+    pub(super) composer_candidates: Vec<RouterCandidateDto>,
     pub(super) composer_open_provider_picker: Option<usize>,
     pub(super) composer_open_model_picker: Option<usize>,
     pub(super) composer_model_filter: String,
@@ -149,12 +156,14 @@ impl RouteEditorState {
         let describe = active_plugin_id
             .as_deref()
             .and_then(|pid| live.plugin_describe(pid));
+        let direct_models = build_direct_models(&catalog);
         let router_schema = RouterUiSchema::from_describe(active_plugin_id, describe);
         RouteEditorSnapshot {
             router_cfg: router_cfg.clone(),
             legacy_base,
             caps: caps.to_vec(),
             catalog,
+            direct_models,
             router_schema,
         }
     }
@@ -250,11 +259,7 @@ impl RouteEditorState {
                 self.detail_route_key = Some(saved_name.clone());
                 self.detail_name_input = saved_name;
                 self.detail_error = None;
-                self.composer_open = false;
-                self.composer_editing_original = None;
-                self.composer_custom_efforts_enabled = false;
-                self.composer_reasoning_efforts.clear();
-                self.composer_error = None;
+                self.reset_composer_state();
             }
             (PendingRouterValidationKind::Route { .. }, Err(err)) => {
                 if self.composer_open {
@@ -366,7 +371,7 @@ impl RouteEditorState {
     fn resolve_selection(
         &self,
         custom_routes: &[&RouterRouteDto],
-        auto_routes: &[&RouterRouteDto],
+        has_direct_models: bool,
         has_standalone_aliases: bool,
     ) -> ResolvedRouteSelection {
         if let Some(sel) = self.selected_item.as_deref() {
@@ -375,10 +380,8 @@ impl RouteEditorState {
             {
                 return ResolvedRouteSelection::CustomRoute(name.to_string());
             }
-            if let Some(name) = sel.strip_prefix("auto::")
-                && auto_routes.iter().any(|r| r.name == name)
-            {
-                return ResolvedRouteSelection::AutoRoute(name.to_string());
+            if sel == "direct" {
+                return ResolvedRouteSelection::DirectModels;
             }
             if sel == "aliases" && has_standalone_aliases {
                 return ResolvedRouteSelection::StandaloneAliases;
@@ -390,68 +393,10 @@ impl RouteEditorState {
         if has_standalone_aliases {
             return ResolvedRouteSelection::StandaloneAliases;
         }
-        if let Some(first_auto) = auto_routes.first() {
-            return ResolvedRouteSelection::AutoRoute(first_auto.name.clone());
+        if has_direct_models {
+            return ResolvedRouteSelection::DirectModels;
         }
         ResolvedRouteSelection::Empty
-    }
-
-    fn render_readonly_candidates_card(
-        ui: &mut Ui<'_>,
-        snap: &RouteEditorSnapshot,
-        route: &RouterRouteDto,
-        p: &Palette,
-    ) {
-        ui.column()
-            .w_fill()
-            .rounded(size::CARD_RADIUS)
-            .bg(c(p.elevated))
-            .border(1.0, c(p.hairline))
-            .children(|ui| {
-                for (idx, cand) in route.candidates.iter().enumerate() {
-                    if idx > 0 {
-                        hairline_h(ui, p);
-                    }
-                    let prov_title = candidate_provider_title(snap, cand);
-                    let ctx_window = snap.catalog.candidate_context_window(cand);
-                    let cand_efforts = snap.catalog.candidate_reasoning_efforts(cand);
-                    ui.row()
-                        .w_fill()
-                        .px(12.0)
-                        .py(9.0)
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(8.0)
-                        .children(|ui| {
-                            ui.row()
-                                .min_w(0.0)
-                                .items_center()
-                                .flex_wrap()
-                                .gap(8.0)
-                                .children(|ui| {
-                                    if idx == 0 {
-                                        info_pill(ui, p, "#1");
-                                    } else {
-                                        subtle_pill(ui, p, format!("#{}", idx + 1));
-                                    }
-                                    label(ui, type_scale::BODY, p.text_primary, &prov_title)
-                                        .font_weight(weight(600));
-                                    mono_chip(ui, p, &cand.model);
-                                });
-                            if ctx_window.is_some() || !cand_efforts.is_empty() {
-                                ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
-                                    if let Some(ctx) = ctx_window {
-                                        subtle_pill(ui, p, format_context_tokens(ctx));
-                                    }
-                                    if !cand_efforts.is_empty() {
-                                        subtle_pill(ui, p, format_efforts_compact(&cand_efforts));
-                                    }
-                                });
-                            }
-                        });
-                }
-            });
     }
 
     pub(super) fn render(
@@ -475,7 +420,7 @@ impl RouteEditorState {
             self.apply_validation_result(done.kind, res, tx);
         }
 
-        let (custom_routes, auto_routes) = partition_router_routes(&snap.router_cfg.routes);
+        let (custom_routes, _) = partition_router_routes(&snap.router_cfg.routes);
         let custom_names: BTreeSet<&str> = custom_routes.iter().map(|r| r.name.as_str()).collect();
         let standalone_alias_count = snap
             .router_cfg
@@ -483,11 +428,15 @@ impl RouteEditorState {
             .values()
             .filter(|t| !custom_names.contains(t.as_str()))
             .count();
-        let resolved =
-            self.resolve_selection(&custom_routes, &auto_routes, standalone_alias_count > 0);
+        let resolved = self.resolve_selection(
+            &custom_routes,
+            !snap.direct_models.is_empty(),
+            standalone_alias_count > 0,
+        );
 
         let mut set_default: Option<Option<String>> = None;
-        let mut promote_route: Option<RouterRouteDto> = None;
+        let mut toggle_direct_enabled: Option<(String, bool)> = None;
+        let mut copy_direct_to_custom: Option<DirectModelEntry> = None;
         let mut delete_route: Option<String> = None;
         let mut open_new = false;
         let mut next_selection: Option<String> = None;
@@ -505,7 +454,7 @@ impl RouteEditorState {
                     RouteRailParams {
                         snap,
                         custom_routes: &custom_routes,
-                        auto_routes: &auto_routes,
+                        direct_model_count: snap.direct_models.len(),
                         standalone_alias_count,
                         resolved: &resolved,
                         read_only,
@@ -564,64 +513,25 @@ impl RouteEditorState {
                                             }
                                         }
                                     }
-                                    ResolvedRouteSelection::AutoRoute(name) => {
-                                        if let Some(route) =
-                                            auto_routes.iter().copied().find(|r| &r.name == name)
-                                        {
-                                            let is_def = snap.router_cfg.default_route.as_deref()
-                                                == Some(route.name.as_str());
-                                            ui.row()
-                                                .w_fill()
-                                                .items_center()
-                                                .justify_between()
-                                                .flex_wrap()
-                                                .gap(10.0)
-                                                .children(|ui| {
-                                                    ui.row().items_center().gap(8.0).children(
-                                                        |ui| {
-                                                            mono_text(
-                                                                ui,
-                                                                p.text_primary,
-                                                                &route.name,
-                                                            )
-                                                            .text_size(18.0)
-                                                            .font_weight(weight(600));
-                                                            subtle_pill(ui, p, "自动同步");
-                                                            if is_def {
-                                                                info_pill(ui, p, "默认");
-                                                            }
-                                                        },
-                                                    );
-                                                    if !read_only {
-                                                        ui.row().items_center().gap(6.0).children(
-                                                            |ui| {
-                                                                if !is_def
-                                                                    && ui
-                                                                        .button("设为默认")
-                                                                        .ghost()
-                                                                        .clicked()
-                                                                {
-                                                                    set_default = Some(Some(
-                                                                        route.name.clone(),
-                                                                    ));
-                                                                }
-                                                                if ui
-                                                                    .button("转为自定义线路")
-                                                                    .primary()
-                                                                    .clicked()
-                                                                {
-                                                                    promote_route =
-                                                                        Some(route.clone());
-                                                                }
-                                                            },
-                                                        );
-                                                    }
-                                                });
-
-                                            hairline_h(ui, p);
-                                            Self::render_readonly_candidates_card(
-                                                ui, snap, route, p,
-                                            );
+                                    ResolvedRouteSelection::DirectModels => {
+                                        let direct_out =
+                                            self.render_direct_models_page(ui, p, snap, read_only);
+                                        if direct_out.toggle_enabled.is_some() {
+                                            toggle_direct_enabled = direct_out.toggle_enabled;
+                                        }
+                                        if direct_out.set_default.is_some() {
+                                            set_default = direct_out.set_default;
+                                        }
+                                        if direct_out.copy_to_custom.is_some() {
+                                            copy_direct_to_custom = direct_out.copy_to_custom;
+                                        }
+                                        if let Some(ref id) = direct_out.copied_id {
+                                            ui.copy_text(id);
+                                            self.copied_route = Some((
+                                                id.clone(),
+                                                Instant::now() + Duration::from_millis(1500),
+                                            ));
+                                            copied_route = Some(id.clone());
                                         }
                                     }
                                     ResolvedRouteSelection::StandaloneAliases => {
@@ -630,7 +540,7 @@ impl RouteEditorState {
                                             p,
                                             tx,
                                             snap,
-                                            (&custom_routes, &auto_routes),
+                                            (&custom_routes, &snap.direct_models),
                                             read_only,
                                         );
                                     }
@@ -660,6 +570,9 @@ impl RouteEditorState {
             });
 
         if let Some(sel) = next_selection {
+            if sel == "direct" && self.selected_item.as_deref() == Some("direct") {
+                self.selected_direct_model = None;
+            }
             self.selected_item = Some(sel);
             self.composer_open = false;
             self.alias_error = None;
@@ -668,16 +581,22 @@ impl RouteEditorState {
             if open_new {
                 self.open_new_composer(snap);
             }
+            if let Some((direct_id, enabled)) = toggle_direct_enabled {
+                let mut next = snap.router_cfg.clone();
+                if enabled {
+                    next.disabled_direct_models.remove(&direct_id);
+                } else {
+                    next.disabled_direct_models.insert(direct_id);
+                }
+                self.dispatch_save(tx, snap, next);
+            }
             if let Some(def_opt) = set_default {
                 let mut next = snap.router_cfg.clone();
                 next.default_route = def_opt;
                 self.dispatch_save(tx, snap, next);
             }
-            if let Some(mut route) = promote_route {
-                let promoted_name = route.name.clone();
-                route.auto_discovered = false;
-                self.selected_item = Some(format!("route::{promoted_name}"));
-                self.commit_instant_route_update(tx, snap, &promoted_name, route);
+            if let Some(direct) = copy_direct_to_custom {
+                self.open_composer_from_direct_model(snap, &direct);
             }
             if let Some(name) = delete_route {
                 let mut next = snap.router_cfg.clone();

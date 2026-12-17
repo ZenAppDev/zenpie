@@ -42,6 +42,19 @@ pub(super) fn synthesize_detailed_models_for_router(
         }
     };
 
+    let disabled_direct: BTreeSet<String> = router_settings
+        .get("disabled_direct_models")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
     if !router_active {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
@@ -65,7 +78,7 @@ pub(super) fn synthesize_detailed_models_for_router(
                     continue;
                 }
                 let qualified = format!("{}/{}", entry.provider_id, item.id.trim());
-                if !seen.insert(qualified.clone()) {
+                if disabled_direct.contains(&qualified) || !seen.insert(qualified.clone()) {
                     continue;
                 }
                 out.push(InferenceModelItem {

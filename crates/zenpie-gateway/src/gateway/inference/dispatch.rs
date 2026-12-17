@@ -21,10 +21,10 @@ use super::dispatch_peer::dispatch_peer_candidate;
 use super::dispatch_provider::dispatch_provider_candidate;
 use super::reasoning::{body_mentions_reasoning, inspect_inbound};
 use super::route_resolve::{
-    OutcomeSession, RouteCandidate, RouteQuery, collect_forward_headers_with_extra,
-    extract_multipart_model, is_multipart_content_type, is_passthrough_candidate_compatible,
-    ms_since, report_clear_affinity, resolve_matched_route_efforts,
-    resolve_provider_qualified_candidates, resolve_route_candidates, router_needs_message_features,
+    OutcomeSession, RouteQuery, collect_forward_headers_with_extra, extract_multipart_model,
+    is_multipart_content_type, is_passthrough_candidate_compatible, ms_since,
+    report_clear_affinity, resolve_direct_model_candidates, resolve_matched_route_efforts,
+    resolve_route_candidates, router_needs_message_features,
 };
 use super::telemetry::{
     ServedModelSlot, StreamCompletionContext, build_inference_observer_event, summarize_error_text,
@@ -823,39 +823,33 @@ async fn proxy_dispatch_with_guard(
     };
     let matched_exact_route = !candidates.is_empty();
     let mut matched_default_route = false;
+    let direct_target = cfg_snapshot
+        .router
+        .aliases
+        .get(&model)
+        .map(String::as_str)
+        .unwrap_or(model.as_str());
     if candidates.is_empty() {
-        candidates = resolve_provider_qualified_candidates(
+        candidates = resolve_direct_model_candidates(
             &s,
             &cfg_snapshot,
-            &model,
+            direct_target,
             protocol_str,
             &translatable_protocols,
+            !is_passthrough,
         );
-    }
-    if candidates.is_empty()
-        && let Some((peer_id, remote_model)) = model.split_once('/')
-        && cfg_snapshot.peers.iter().any(|p| p.id == peer_id)
-    {
-        candidates.push(RouteCandidate {
-            id: None,
-            target: "peer".into(),
-            plugin: String::new(),
-            provider: String::new(),
-            peer_id: Some(peer_id.to_string()),
-            model: Some(remote_model.to_string()),
-            pool: None,
-            protocol: None,
-            allow_protocol_translation: !is_passthrough,
-        });
     }
     if candidates.is_empty() && has_router_plugin {
         let active_plugins = active_provider_plugins(&s);
-        let matched_known_model = cfg_snapshot.router.resolve_route_exact(&model).is_some()
+        let matched_known_model = cfg_snapshot.router.has_route(&model)
+            || cfg_snapshot.router.is_direct_model_disabled(&model)
+            || cfg_snapshot.router.is_direct_model_disabled(direct_target)
+            || cfg_snapshot.router.resolve_route_exact(&model).is_some()
             || s.provider_models
                 .find_by_provider_qualified_for_active_plugins(
                     &cfg_snapshot,
                     &active_plugins,
-                    &model,
+                    direct_target,
                 )
                 .is_some()
             || s.provider_models
@@ -887,6 +881,20 @@ async fn proxy_dispatch_with_guard(
             )
             .await;
             candidates = default_cands;
+            if candidates.is_empty()
+                && !is_passthrough
+                && let Some(def_name) = cfg_snapshot.router.default_route.as_deref()
+                && !cfg_snapshot.router.has_route(def_name)
+            {
+                candidates = resolve_direct_model_candidates(
+                    &s,
+                    &cfg_snapshot,
+                    def_name,
+                    protocol_str,
+                    &translatable_protocols,
+                    true,
+                );
+            }
             matched_default_route = !candidates.is_empty();
             if decision_trace.is_none() {
                 decision_trace = default_trace;

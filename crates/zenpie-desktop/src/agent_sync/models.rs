@@ -488,6 +488,19 @@ fn evaluate_router_models(
     let mut redundant_aliases = BTreeSet::new();
     let mut active_aliases = Vec::new();
 
+    let disabled_direct_models: BTreeSet<String> = router_settings
+        .get("disabled_direct_models")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
     if let Some(obj) = router_settings.as_object() {
         for route in obj
             .get("routes")
@@ -502,20 +515,25 @@ fn evaluate_router_models(
                 continue;
             }
             all_route_names.insert(name.to_string());
+            let route_enabled = route
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             let auto_discovered = route
                 .get("auto_discovered")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let is_active = match route.get("candidates").and_then(Value::as_array) {
-                Some(cands) if !cands.is_empty() => cands
-                    .iter()
-                    .any(|c| candidate_is_active(c, name, auto_discovered)),
-                _ => {
-                    let route_protos = extract_json_protocols(route);
-                    !is_pure_passthrough_protocols(&route_protos)
-                        && known_model_enabled.get(name).copied().unwrap_or(true)
-                }
-            };
+            let is_active = route_enabled
+                && match route.get("candidates").and_then(Value::as_array) {
+                    Some(cands) if !cands.is_empty() => cands
+                        .iter()
+                        .any(|c| candidate_is_active(c, name, auto_discovered)),
+                    _ => {
+                        let route_protos = extract_json_protocols(route);
+                        !is_pure_passthrough_protocols(&route_protos)
+                            && known_model_enabled.get(name).copied().unwrap_or(true)
+                    }
+                };
             if is_active {
                 active_route_names.insert(name.to_string());
                 active_routes.push(name.to_string());
@@ -558,6 +576,9 @@ fn evaluate_router_models(
     }
 
     let default_is_active = |def: &str| -> bool {
+        if disabled_direct_models.contains(def) {
+            return false;
+        }
         if all_route_names.contains(def) {
             return active_route_names.contains(def);
         }
@@ -602,8 +623,16 @@ fn evaluate_router_models(
                 continue;
             }
             let id = item.id.trim();
-            if !id.is_empty() && !redundant_aliases.contains(id) {
-                push(id);
+            if id.is_empty() {
+                continue;
+            }
+            let qualified = format!("{}/{}", entry.provider_id, id);
+            if disabled_direct_models.contains(&qualified) {
+                inactive_route_names.insert(qualified);
+                continue;
+            }
+            if !redundant_aliases.contains(&qualified) {
+                push(&qualified);
             }
         }
     }

@@ -504,6 +504,7 @@ fn route_b_hub_and_provider_capability_dtos_roundtrip() {
         ],
         aliases: BTreeMap::from([("default".into(), "gpt-4o".into())]),
         default_route: Some("gpt-4o".into()),
+        disabled_direct_models: Default::default(),
     };
     let router_wire = serde_json::to_value(&router).expect("ser router");
     assert_eq!(router_wire["routes"][0]["decision"], decision_cfg);

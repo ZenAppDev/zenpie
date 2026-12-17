@@ -186,7 +186,7 @@ fn available_and_merged_models_filter_disabled_legacy_routes_and_unconfigured_pr
     // Disabled default_route is cleared instead of resurrected.
     assert_eq!(gw_default, None);
     assert!(avail.iter().any(|m| m == "glm-coding-5.4"));
-    assert!(avail.iter().any(|m| m == "glm-5.4"));
+    assert!(avail.iter().any(|m| m == "glm-bigmodel-coding/glm-5.4"));
     assert!(avail.iter().any(|m| m == "anthropic/claude-sonnet-4"));
     assert!(avail.iter().any(|m| m == "remote-peer"));
     assert!(!avail.iter().any(|m| m == "baidu/ernie-x1"));
@@ -605,6 +605,9 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
             "omni-chat-embed".to_string(),
             "legacy-untagged-custom".to_string(),
             "remote-chat".to_string(),
+            "zenmux-builder/claude-sonnet-4".to_string(),
+            "zenmux-builder/omni-chat-embed".to_string(),
+            "zenmux-builder/legacy-untagged-custom".to_string(),
         ]
     );
 
@@ -630,6 +633,9 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
             "omni-chat-embed".to_string(),
             "legacy-untagged-custom".to_string(),
             "remote-chat".to_string(),
+            "zenmux-builder/claude-sonnet-4".to_string(),
+            "zenmux-builder/omni-chat-embed".to_string(),
+            "zenmux-builder/legacy-untagged-custom".to_string(),
         ]
     );
 

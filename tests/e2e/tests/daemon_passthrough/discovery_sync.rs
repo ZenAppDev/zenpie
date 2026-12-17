@@ -110,7 +110,8 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
                 },
             ],
             aliases: BTreeMap::new(),
-            default_route: Some("claude-sonnet-4-5".into()),
+            default_route: Some("zenmux/claude-sonnet-4-5".into()),
+            ..RouterConfigDto::default()
         })
         .await
         .expect("seed router config");
@@ -244,19 +245,16 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     assert!(has_norm_proto("omni-hybrid-v1", "openai_chat"));
     assert!(has_norm_proto("omni-hybrid-v1", "embeddings"));
 
-    // 核验内置路由自愈：auto_discovered == true 的 bge-m3 候选协议已自愈为 ["embeddings"]，
+    // 核验历史遗留 auto_discovered == true 的 bge-m3 路由已被清理，
     // 而 auto_discovered == false 的 my-custom-coder 原样未动。
     let router_after = admin
         .router_config()
         .await
         .expect("router config after sync");
-    let bge_route = router_after
-        .routes
-        .iter()
-        .find(|r| r.name == "bge-m3")
-        .expect("bge-m3 route");
-    assert!(bge_route.auto_discovered);
-    assert_eq!(bge_route.candidates[0].protocols, vec!["embeddings"]);
+    assert!(
+        router_after.routes.iter().all(|r| !r.auto_discovered),
+        "遗留 auto_discovered 路由应被清理，不再向路由表注入裸名聚合条目"
+    );
 
     let custom_route = router_after
         .routes
@@ -267,21 +265,21 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     assert!(custom_route.candidates[0].protocols.is_empty());
     assert!(custom_route.candidates[0].protocol.is_none());
 
-    // 自愈后的 bge-m3 路由不得再接受 /v1/chat/completions
+    // 纯透传模型 zenmux/bge-m3 绝不得接受 /v1/chat/completions
     let probe_key = issue_api_key(&admin, "catalog-probe", None).await;
     let bge_chat = post_bearer_json(
         &format!("{inference_url}/v1/chat/completions"),
         &probe_key,
-        &json!({"model": "bge-m3", "messages": [{"role": "user", "content": "hi"}]}),
+        &json!({"model": "zenmux/bge-m3", "messages": [{"role": "user", "content": "hi"}]}),
     )
     .await;
     assert_eq!(
         bge_chat.status(),
         404,
-        "自愈后的 bge-m3 自动路由绝不得再被当作聊天模型匹配"
+        "纯透传直连模型 zenmux/bge-m3 绝不得再被当作聊天模型匹配"
     );
 
-    // ------------------------------------------------------------------ 2. GET /v1/models 完整列出全部模型并携带准确 protocols，且纯透传模型不标记 translated: true
+    // ------------------------------------------------------------------ 2. GET /v1/models 完整列出自定义线路与带前缀直连模型并携带准确 protocols，且纯透传模型不标记 translated: true
     let v1_models = resp_json(
         http_client()
             .get(format!("{inference_url}/v1/models"))
@@ -300,21 +298,21 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
     };
 
     for expected_all in [
-        "claude-sonnet-4-5",
-        "gpt-5.2",
-        "omni-hybrid-v1",
+        "zenmux/claude-sonnet-4-5",
+        "zenmux/gpt-5.2",
+        "zenmux/omni-hybrid-v1",
         "my-custom-coder",
-        "bge-m3",
-        "rerank-v3.5",
-        "jev-router-v1",
+        "zenmux/bge-m3",
+        "zenmux/rerank-v3.5",
+        "zenmux/jev-router-v1",
     ] {
         let _ = item_of(expected_all);
     }
 
     for (pure_id, expected_proto) in [
-        ("bge-m3", "embeddings"),
-        ("rerank-v3.5", "rerank"),
-        ("jev-router-v1", "systemone"),
+        ("zenmux/bge-m3", "embeddings"),
+        ("zenmux/rerank-v3.5", "rerank"),
+        ("zenmux/jev-router-v1", "systemone"),
     ] {
         let item = item_of(pure_id);
         assert_eq!(
@@ -327,7 +325,7 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
             "纯透传模型 {pure_id} 在 /v1/models 中绝不得标记 translated: true: {item}"
         );
     }
-    let hybrid_protos: Vec<&str> = item_of("omni-hybrid-v1")["protocols"]
+    let hybrid_protos: Vec<&str> = item_of("zenmux/omni-hybrid-v1")["protocols"]
         .as_array()
         .expect("hybrid protocols")
         .iter()
@@ -382,13 +380,13 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
 
     assert_eq!(
         synced_models.first().copied(),
-        Some("claude-sonnet-4-5"),
+        Some("zenmux/claude-sonnet-4-5"),
         "default_route 应置顶"
     );
     for chat_id in [
-        "claude-sonnet-4-5",
-        "gpt-5.2",
-        "omni-hybrid-v1",
+        "zenmux/claude-sonnet-4-5",
+        "zenmux/gpt-5.2",
+        "zenmux/omni-hybrid-v1",
         "my-custom-coder",
     ] {
         assert!(
@@ -400,7 +398,11 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
             "model_details 应包含 {chat_id}: {synced_detail_ids:?}"
         );
     }
-    for pure_passthrough in ["bge-m3", "rerank-v3.5", "jev-router-v1"] {
+    for pure_passthrough in [
+        "zenmux/bge-m3",
+        "zenmux/rerank-v3.5",
+        "zenmux/jev-router-v1",
+    ] {
         assert!(
             !synced_models.contains(&pure_passthrough),
             "纯透传模型 {pure_passthrough} 绝不得污染编程 Agent gateway.models: {synced_models:?}"
@@ -470,6 +472,7 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
             ],
             aliases: BTreeMap::new(),
             default_route: Some("manual-chat".into()),
+            ..RouterConfigDto::default()
         })
         .await
         .expect("put manual router config");

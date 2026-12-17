@@ -15,9 +15,8 @@ use zenpie_x::SingleFlight;
 
 use super::reasoning::{clamp_effort, sanitize_item_schema};
 use super::routes_sync::{
-    apply_initial_catalog_policy, merge_discovered_models_into_router_settings,
-    normalize_provider_models, prune_inactive_plugin_routes, prune_unconfigured_pool_routes,
-    sync_routes_with_config, sync_routes_with_router_for_plugins,
+    apply_initial_catalog_policy, normalize_provider_models, prune_inactive_plugin_routes,
+    prune_unconfigured_pool_routes, sync_routes_with_config, sync_routes_with_router_for_plugins,
 };
 use super::store::{CACHE_FILENAME, ProviderMeta, ProviderModelsStore};
 
@@ -126,53 +125,50 @@ fn swr_cache_persists_recovers_corrupt_and_preserves_models_on_error() {
 }
 
 #[test]
-fn additive_route_sync_appends_only_missing_models_without_touching_existing() {
-    let mut settings = json!({
-        "default_route": "MiniMax-M4",
-        "aliases": { "fast": "MiniMax-M4" },
+fn route_sync_prunes_legacy_auto_discovered_routes_and_migrates_default_and_aliases() {
+    let mut cfg = GatewayConfig::default();
+    let initial_router = json!({
+        "default_route": "MiniMax-M5",
+        "aliases": { "fast": "MiniMax-M5", "custom-alias": "MiniMax-M4" },
         "routes": [
             {
                 "name": "MiniMax-M4",
                 "strategy": "round_robin",
+                "auto_discovered": false,
                 "candidates": [{"plugin": "provider-custom", "provider": "custom", "model": "MiniMax-M4"}]
+            },
+            {
+                "name": "MiniMax-M5",
+                "strategy": "failover",
+                "auto_discovered": true,
+                "candidates": [{"plugin": "provider-minimax", "provider": "minimax-cn", "pool": "minimax-cn", "model": "MiniMax-M5"}]
             }
         ]
     });
-    let discovered = vec![
-        item("MiniMax-M4", &["openai", "anthropic"]),
-        item("fast", &["openai"]),
-        item("MiniMax-M5", &["openai", "anthropic"]),
-    ];
-    let added = merge_discovered_models_into_router_settings(
-        &mut settings,
-        "provider-minimax",
-        "minimax-cn",
-        "minimax-cn",
-        &["openai".into()],
-        &discovered,
+    cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&initial_router);
+
+    let (added, pruned) = sync_routes_with_config(&mut cfg, &[]);
+    assert!(added.is_empty());
+    assert_eq!(pruned, 1);
+    assert_eq!(cfg.router.routes.len(), 1);
+    assert_eq!(cfg.router.routes[0].name, "MiniMax-M4");
+    assert_eq!(cfg.router.routes[0].strategy, "round_robin");
+    assert_eq!(
+        cfg.router.default_route.as_deref(),
+        Some("minimax-cn/MiniMax-M5")
     );
-    assert_eq!(added, vec!["MiniMax-M5"]);
-    let routes = settings["routes"].as_array().expect("routes array");
-    assert_eq!(routes.len(), 2);
-    // 既有用户自定义路由纹丝不动
-    assert_eq!(routes[0]["strategy"], "round_robin");
-    assert_eq!(routes[0]["candidates"][0]["plugin"], "provider-custom");
-    // 新模型以增量方式追加
-    assert_eq!(routes[1]["name"], "MiniMax-M5");
-    assert_eq!(routes[1]["auto_discovered"], true);
-    assert_eq!(routes[1]["candidates"][0]["plugin"], "provider-minimax");
-    assert_eq!(routes[1]["candidates"][0]["pool"], "minimax-cn");
-    // 再次同步严格幂等
-    let second = merge_discovered_models_into_router_settings(
-        &mut settings,
-        "provider-minimax",
-        "minimax-cn",
-        "minimax-cn",
-        &["openai".into()],
-        &discovered,
+    assert_eq!(
+        cfg.router.aliases.get("fast").map(String::as_str),
+        Some("minimax-cn/MiniMax-M5")
     );
-    assert!(second.is_empty());
-    assert_eq!(settings["routes"].as_array().expect("routes").len(), 2);
+    assert_eq!(
+        cfg.router.aliases.get("custom-alias").map(String::as_str),
+        Some("MiniMax-M4")
+    );
+    // Re-running is strictly idempotent.
+    let (added2, pruned2) = sync_routes_with_config(&mut cfg, &[]);
+    assert!(added2.is_empty());
+    assert_eq!(pruned2, 0);
 }
 
 #[tokio::test]
@@ -327,14 +323,15 @@ fn route_sync_prunes_disabled_auto_discovered_routes_but_preserves_user_routes()
         },
     );
     let (added, pruned) = sync_routes_with_config(&mut cfg, &entries);
-    assert_eq!(added, vec!["gpt-5"]);
+    assert!(added.is_empty());
     assert_eq!(pruned, 1);
 
     let names: Vec<&str> = cfg.router.routes.iter().map(|r| r.name.as_str()).collect();
-    // User-created route MUST NEVER be deleted, while auto_discovered gpt-4o-mini WAS pruned!
+    // User-created route MUST NEVER be deleted, while legacy auto_discovered gpt-4o-mini WAS pruned
+    // and discovered provider models are exposed directly with provider prefix instead of bare routes.
     assert!(names.contains(&"user-custom-model"));
     assert!(!names.contains(&"gpt-4o-mini"));
-    assert!(names.contains(&"gpt-5"));
+    assert!(!names.contains(&"gpt-5"));
 }
 
 #[test]
@@ -384,7 +381,7 @@ fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
     }];
 
     let (added, pruned) = sync_routes_with_config(&mut cfg, &entries);
-    assert_eq!(added, vec!["gpt-4o", "gpt-5"]);
+    assert!(added.is_empty());
     assert_eq!(pruned, 0);
 
     let smart = cfg
@@ -400,16 +397,6 @@ fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
         Some("Routine feature work")
     );
     assert_eq!(smart.candidates[0].supports_images, Some(false));
-
-    let auto_gpt5 = cfg
-        .router
-        .routes
-        .iter()
-        .find(|r| r.name == "gpt-5")
-        .expect("gpt-5 auto-discovered");
-    assert_eq!(auto_gpt5.decision, None);
-    assert_eq!(auto_gpt5.candidates[0].id, None);
-    assert_eq!(auto_gpt5.candidates[0].description, None);
 
     // Task 3: route sync MUST NOT write orphaned legacy `plugin_settings` mirrors,
     // while `cfg.router.to_legacy_value()` preserves all fields for live `Slot::Router` views.
@@ -427,13 +414,7 @@ fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
         "Routine feature work"
     );
     assert_eq!(legacy_smart["candidates"][0]["supports_images"], false);
-    let legacy_auto = legacy_routes
-        .iter()
-        .find(|r| r["name"] == "gpt-5")
-        .expect("legacy gpt-5");
-    assert!(legacy_auto.get("decision").is_none());
-    assert!(legacy_auto["candidates"][0].get("id").is_none());
-    assert!(legacy_auto["candidates"][0].get("description").is_none());
+    assert_eq!(legacy_routes.len(), 1);
 }
 
 #[test]
@@ -576,20 +557,17 @@ fn active_plugin_snapshot_and_pool_removal_exclude_unconfigured_providers() {
             .is_some()
     );
 
-    // Route sync only adds enabled models for configured providers, and pool removal prunes auto routes.
+    // Route sync no longer injects bare auto_discovered routes into cfg.router.routes;
+    // direct models are resolved via `{provider_id}/{model_id}` and legacy auto routes can still be pruned.
     let (added, _) =
         sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active_plugins);
-    assert_eq!(added, vec!["glm-5.4"]);
-    assert_eq!(cfg.router.routes.len(), 1);
-    assert_eq!(
-        cfg.router.routes[0].candidates[0].provider.as_deref(),
-        Some("glm-bigmodel-coding")
-    );
+    assert!(added.is_empty());
+    assert!(cfg.router.routes.is_empty());
 
-    // Removing the last key from `glm-bigmodel-coding` evicts cache + auto routes cleanly.
+    // Removing the last key from `glm-bigmodel-coding` evicts cache cleanly.
     let removed_routes =
         prune_unconfigured_pool_routes(&mut cfg, "provider-glm", "glm-bigmodel-coding");
-    assert_eq!(removed_routes, 1);
+    assert_eq!(removed_routes, 0);
     assert!(cfg.router.routes.is_empty());
     assert_eq!(store.remove_pool("provider-glm", "glm-bigmodel-coding"), 1);
     assert!(
@@ -640,7 +618,7 @@ fn supported_apis_responses_promotes_openai_responses_for_tier1_native_routing()
     // Model without `responses` in `supported_apis` is untouched
     assert_eq!(list[4].protocols, vec!["openai"]);
 
-    // Also promotes legacy cached/constructed items during route sync & store snapshot hydration
+    // Also promotes legacy cached/constructed items during store snapshot hydration
     let legacy_item = ProviderModelItem {
         id: "zenmux-gpt-5".into(),
         name: "ZenMux GPT-5".into(),
@@ -649,30 +627,6 @@ fn supported_apis_responses_promotes_openai_responses_for_tier1_native_routing()
         enabled: true,
         ..ProviderModelItem::default()
     };
-    let mut settings = json!({});
-    let added = merge_discovered_models_into_router_settings(
-        &mut settings,
-        "provider-zenmux",
-        "zenmux",
-        "zenmux",
-        &["openai".into()],
-        std::slice::from_ref(&legacy_item),
-    );
-    assert_eq!(added, vec!["zenmux-gpt-5"]);
-    assert_eq!(
-        settings["routes"][0]["candidates"][0]["protocols"],
-        json!(["openai", "openai_responses"])
-    );
-
-    // Verify RouterConfig stores the promoted route with both `openai` and `openai_responses`.
-    let router_cfg = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
-    let route = router_cfg
-        .resolve_route_exact("zenmux-gpt-5")
-        .expect("route resolved");
-    assert_eq!(
-        route.candidates[0].protocols,
-        vec!["openai".to_string(), "openai_responses".to_string()]
-    );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let store = ProviderModelsStore::open(dir.path());
@@ -747,24 +701,7 @@ fn plugin_declared_web_search_and_media_only_models_drive_catalog_without_hardco
     let img = &normalized[2];
     assert!(img.is_media_only_model());
 
-    // 2. Media-only models must NOT generate automatic chat routes
-    let mut router_settings = json!({"routes": []});
-    let added = merge_discovered_models_into_router_settings(
-        &mut router_settings,
-        "provider-std",
-        "openai",
-        "openai",
-        &["openai".into()],
-        &normalized,
-    );
-    assert!(added.iter().any(|i| i == "deepseek-v4.1-flash"));
-    assert!(added.iter().any(|i| i == "plain-chat-model"));
-    assert!(
-        !added.iter().any(|i| i == "gpt-image-1"),
-        "media-only models must be excluded from auto-discovered chat routes"
-    );
-
-    // 3. Generic schema sanitization clamps output <= context without inflating smaller caps
+    // 2. Generic schema sanitization clamps output <= context without inflating smaller caps
     let mut m = ProviderModelItem {
         id: "meta/muse-ember-1.1".into(),
         name: "Muse Ember 1.1".into(),
@@ -873,7 +810,7 @@ fn initial_discovery_uses_allowlist_for_all_new_providers_and_picks_only_latest_
 
     let (added, _) =
         sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active_plugins);
-    assert_eq!(added, vec!["claude-sonnet-4-6".to_string()]);
+    assert!(added.is_empty());
 
     // Existing routes for a provider without explicit `model_visibility` must NOT be overridden.
     let mut legacy_cfg = GatewayConfig {
@@ -951,18 +888,8 @@ fn preferred_protocol_prioritizes_synced_route_protocols_and_populates_snapshot(
     );
 
     let (added, _) = sync_routes_with_router_for_plugins(&mut cfg, None, &snap.providers, &active);
-    assert_eq!(added, vec!["gpt-5".to_string()]);
-    let route = cfg
-        .router
-        .routes
-        .iter()
-        .find(|r| r.name == "gpt-5")
-        .expect("gpt-5 route");
-    assert_eq!(
-        route.candidates[0].protocols.first().map(String::as_str),
-        Some("openai_responses"),
-        "preferred_protocol must be prioritized first on synced route candidates"
-    );
+    assert!(added.is_empty());
+    assert!(cfg.router.routes.is_empty());
 }
 
 #[test]

@@ -11,7 +11,6 @@ use zenpie_decl::{
 
 use super::catalog::effective_provider_capabilities;
 use super::route_catalog::effective_router_config;
-use super::route_composer::CandidateDraftRow;
 use super::route_editor::{PendingRouterValidationKind, RouteEditorState};
 use super::route_schema::{RouterUiSchema, build_validate_alias_call, build_validate_route_call};
 use super::routing::{RouterEngineAvailability, resolve_router_engine_availability};
@@ -190,6 +189,7 @@ fn missing_router_plugin_always_shows_install_card_even_with_saved_routes() {
             }],
             ..RouterRouteDto::default()
         }],
+        disabled_direct_models: Default::default(),
     };
 
     assert_eq!(
@@ -310,14 +310,8 @@ fn router_schema_drives_edit_route_edit_alias_and_triggers_describe_load() {
     };
     shell.models_ui.route_editor.open_new_composer(&snap);
     assert_eq!(
-        shell
-            .models_ui
-            .route_editor
-            .composer_form
-            .select
-            .get("strategy")
-            .map(String::as_str),
-        Some("failover")
+        shell.models_ui.route_editor.composer_strategy.as_str(),
+        "failover"
     );
     let _ = render_routing_offscreen(&mut shell, true);
 }
@@ -340,6 +334,7 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
             }],
             ..RouterRouteDto::default()
         }],
+        disabled_direct_models: Default::default(),
     };
     let caps = effective_provider_capabilities(&live);
     let cfg = effective_router_config(&live.router_config, &live.router_settings);
@@ -347,22 +342,17 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
 
     let mut editor = RouteEditorState::default();
     editor.open_new_composer(&snap);
-    editor
-        .composer_form
-        .text
-        .insert("name".into(), " coding-new ".into());
-    editor
-        .composer_form
-        .select
-        .insert("strategy".into(), "random".into());
-    editor.composer_candidates = vec![CandidateDraftRow {
-        dto: RouterCandidateDto {
-            target: Some("provider".into()),
-            plugin: Some("provider-openai".into()),
-            provider: Some("openai".into()),
-            model: "gpt-5".into(),
-            ..RouterCandidateDto::default()
-        },
+    editor.composer_name_input = " coding-new ".into();
+    editor.composer_display_name_input = "编程主力".into();
+    editor.composer_aliases = vec!["code".into()];
+    editor.composer_context_input = "256K".into();
+    editor.composer_strategy = "random".into();
+    editor.composer_candidates = vec![RouterCandidateDto {
+        target: Some("provider".into()),
+        plugin: Some("provider-openai".into()),
+        provider: Some("openai".into()),
+        model: "gpt-5".into(),
+        ..RouterCandidateDto::default()
     }];
 
     // 1. Submitting dispatches `validate_route` plugin action (does NOT save directly yet).
@@ -406,10 +396,15 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
 
     // 3. Plugin validation success applies normalized values and dispatches SaveRouterConfig.
     let mut staged_cfg = snap.router_cfg.clone();
+    staged_cfg
+        .aliases
+        .insert("code".into(), "coding-new".into());
     staged_cfg.routes.insert(
         0,
         RouterRouteDto {
             name: "coding-new".into(),
+            display_name: Some("编程主力".into()),
+            max_context_tokens: Some(256_000),
             strategy: "failover".into(),
             ..RouterRouteDto::default()
         },
@@ -433,7 +428,13 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
     match rx.try_recv().expect("save router config") {
         Command::SaveRouterConfig(saved) => {
             assert_eq!(saved.routes[0].name, "coding-normalized");
+            assert_eq!(saved.routes[0].display_name.as_deref(), Some("编程主力"));
+            assert_eq!(saved.routes[0].max_context_tokens, Some(256_000));
             assert_eq!(saved.routes[0].strategy, "random");
+            assert_eq!(
+                saved.aliases.get("code").map(String::as_str),
+                Some("coding-normalized")
+            );
         }
         other => panic!("expected Command::SaveRouterConfig, got {other:?}"),
     }
@@ -565,6 +566,7 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
                 ..RouterRouteDto::default()
             },
         ],
+        disabled_direct_models: Default::default(),
     };
 
     let protos = ["openai_chat", "openai_responses", "anthropic", "gemini"];

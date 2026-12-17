@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use zenpie_api::{RouterCandidateDto, RouterConfigDto, RouterRouteDto};
 use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
 
@@ -160,6 +160,12 @@ impl RouterUiSchema {
         }
     }
 
+    /// Placeholder for the route name input declared by `edit_route`'s `name` field.
+    pub(super) fn route_name_placeholder(&self) -> String {
+        let field = self.edit_route_inputs.iter().find(|f| f.key == "name");
+        field_placeholder_or(field, "例如 fast、coding 或 gpt-5")
+    }
+
     /// Strategy select options declared by `edit_route`'s `strategy` field.
     pub(super) fn strategy_options(&self) -> &[SelectOption] {
         self.edit_route_inputs
@@ -214,30 +220,6 @@ impl RouterUiSchema {
             .find(|f| f.key == key)
             .and_then(crate::ui::plugins::decl_action_form::field_description)
     }
-}
-
-/// Build the initial form value map for `edit_route` from an existing route (or defaults for new).
-pub(super) fn route_form_initial_values(
-    schema: &RouterUiSchema,
-    route: Option<&RouterRouteDto>,
-) -> Map<String, Value> {
-    let mut map = Map::new();
-    match route {
-        Some(r) => {
-            let strat = if r.strategy.trim().is_empty() {
-                schema.default_strategy()
-            } else {
-                r.strategy.clone()
-            };
-            map.insert("name".into(), Value::String(r.name.clone()));
-            map.insert("strategy".into(), Value::String(strat));
-        }
-        None => {
-            map.insert("name".into(), Value::String(String::new()));
-            map.insert("strategy".into(), Value::String(schema.default_strategy()));
-        }
-    }
-    map
 }
 
 /// Build `router-core`'s `ui-decl#invoke-action` payload for `validate_route`.
@@ -342,6 +324,12 @@ pub(super) fn apply_validated_route_response(
                 if target == orig {
                     *target = norm_name.clone();
                 }
+            }
+        }
+    } else if fallback_name != norm_name {
+        for target in next_cfg.aliases.values_mut() {
+            if target == fallback_name {
+                *target = norm_name.clone();
             }
         }
     }

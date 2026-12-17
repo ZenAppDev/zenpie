@@ -200,6 +200,7 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
             ],
             aliases: Default::default(),
             default_route: Some("glm-5.4".into()),
+            disabled_direct_models: Default::default(),
         },
     )
     .send()
@@ -294,10 +295,14 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
         .iter()
         .filter_map(|m| m["id"].as_str())
         .collect();
-    assert_eq!(ids, vec!["glm-5.4", "anthropic/claude-sonnet-4"]);
-    assert!(
-        !ids.contains(&"glm-bigmodel-coding/glm-5.4"),
-        "single configured GLM provider must not duplicate into bare + prefixed entries"
+    assert_eq!(
+        ids,
+        vec![
+            "glm-5.4",
+            "anthropic/claude-sonnet-4",
+            "glm-bigmodel-coding/glm-5.4",
+            "zenmux-builder/anthropic/claude-sonnet-4",
+        ]
     );
     assert!(!ids.contains(&"baidu/ernie-x1"));
     assert!(!ids.contains(&"qwen/qwen3-coder"));
@@ -347,7 +352,13 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
         .iter()
         .filter_map(|m| m["id"].as_str())
         .collect();
-    assert_eq!(ids_after, vec!["anthropic/claude-sonnet-4"]);
+    assert_eq!(
+        ids_after,
+        vec![
+            "anthropic/claude-sonnet-4",
+            "zenmux-builder/anthropic/claude-sonnet-4",
+        ]
+    );
 
     gw.shutdown();
     gw.wait().await;

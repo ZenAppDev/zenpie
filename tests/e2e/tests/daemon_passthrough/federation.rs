@@ -274,6 +274,7 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
             ],
             aliases: BTreeMap::new(),
             default_route: None,
+            ..RouterConfigDto::default()
         })
         .await
         .expect("node_b router config");
@@ -304,6 +305,7 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
             }],
             aliases: BTreeMap::new(),
             default_route: None,
+            ..RouterConfigDto::default()
         })
         .await
         .expect("node_c router config");
@@ -399,6 +401,7 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
                 ("alias-sys1".into(), "corp-b/corp-sys1".into()),
             ]),
             default_route: None,
+            ..RouterConfigDto::default()
         })
         .await
         .expect("node_a router config");

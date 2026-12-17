@@ -13,30 +13,19 @@ use std::time::Instant;
 use cpui::Ui;
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{EFFORT_ORDER, RouterConfigDto, RouterRouteDto};
+use zenpie_api::{RouterConfigDto, RouterRouteDto};
 
-use super::route_catalog::{matches_context_preset, parse_context_tokens_input};
+use super::route_catalog::parse_context_tokens_input;
 use super::route_editor::{PendingRouterValidationKind, RouteEditorSnapshot, RouteEditorState};
+use super::route_reasoning::{
+    ContextRowAction, PROPERTY_LABEL_W, ReasoningRowAction, render_context_property_row,
+    render_reasoning_property_row, render_strategy_property_row,
+};
 use super::route_schema::build_validate_route_call;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
-use crate::ui::agents::{effort_display_label, inline_choice_pill};
-use crate::ui::components::{
-    c, hairline_h, info_pill, label, mono_chip, mono_text, segmented_control, subtle_pill, weight,
-};
+use crate::ui::components::{c, hairline_h, info_pill, label, mono_text, subtle_pill, weight};
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
-
-/// Fixed left label column width for the borderless key-value property rows.
-const PROPERTY_LABEL_W: f32 = 84.0;
-
-const ROUTE_CONTEXT_PRESETS: &[(Option<u64>, &str)] = &[
-    (None, "自动"),
-    (Some(128_000), "128K"),
-    (Some(200_000), "200K"),
-    (Some(256_000), "256K"),
-    (Some(512_000), "512K"),
-    (Some(1_000_000), "1M"),
-];
 
 pub(super) struct DetailRenderOutcome {
     pub(super) set_default: Option<Option<String>>,
@@ -92,11 +81,6 @@ fn replace_route_in_config(
         }
     }
     next
-}
-
-fn has_both_off_and_none(efforts: &[String]) -> bool {
-    efforts.iter().any(|e| e.eq_ignore_ascii_case("off"))
-        && efforts.iter().any(|e| e.eq_ignore_ascii_case("none"))
 }
 
 impl RouteEditorState {
@@ -237,10 +221,21 @@ impl RouteEditorState {
             .gap(10.0)
             .children(|ui| {
                 ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                    if !read_only {
+                        let mut is_enabled = route.enabled;
+                        if ui.switch(&mut is_enabled, "").changed() {
+                            let mut updated = route.clone();
+                            updated.enabled = is_enabled;
+                            next_route_mutation = Some(updated);
+                        }
+                    }
                     if read_only {
                         mono_text(ui, p.text_primary, &route.name)
                             .text_size(18.0)
                             .font_weight(weight(600));
+                        if !route.enabled {
+                            subtle_pill(ui, p, "已停用");
+                        }
                     } else {
                         let resp = ui
                             .text_input(&mut self.detail_name_input)
@@ -430,203 +425,70 @@ impl RouteEditorState {
             if !explicit_efforts.is_empty() {
                 self.detail_custom_efforts_picking = false;
             }
-
-            ui.row()
-                .w_fill()
-                .py(10.0)
-                .items_center()
-                .flex_wrap()
-                .gap(12.0)
-                .children(|ui| {
-                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "推理范围");
-                    });
-                    ui.row()
-                        .min_w(0.0)
-                        .items_center()
-                        .flex_wrap()
-                        .gap(6.0)
-                        .children(|ui| {
-                            if !read_only {
-                                if let Some(tab) = segmented_control(
-                                    ui,
-                                    p,
-                                    &["自动", "自定义"],
-                                    usize::from(is_custom),
-                                ) {
-                                    let want_custom = tab == 1;
-                                    if !want_custom {
-                                        self.detail_custom_efforts_picking = false;
-                                        if !route.reasoning_efforts.is_empty() {
-                                            let mut updated = route.clone();
-                                            updated.reasoning_efforts.clear();
-                                            next_route_mutation = Some(updated);
-                                        }
-                                    } else if !is_custom {
-                                        if !auto_efforts.is_empty() {
-                                            let mut updated = route.clone();
-                                            updated.reasoning_efforts = auto_efforts.clone();
-                                            next_route_mutation = Some(updated);
-                                        } else {
-                                            self.detail_custom_efforts_picking = true;
-                                        }
-                                    }
-                                }
-                            } else if is_custom {
-                                info_pill(ui, p, "自定义");
-                            } else {
-                                subtle_pill(ui, p, "自动");
-                            }
-
-                            if !is_custom {
-                                if auto_efforts.is_empty() {
-                                    label(ui, type_scale::CAPTION, p.text_tertiary, "—");
-                                } else {
-                                    let has_both = has_both_off_and_none(&auto_efforts);
-                                    for lv in &auto_efforts {
-                                        mono_chip(ui, p, effort_display_label(lv, has_both));
-                                    }
-                                }
-                            } else if read_only {
-                                let has_both = has_both_off_and_none(&explicit_efforts);
-                                for lv in &explicit_efforts {
-                                    mono_chip(ui, p, effort_display_label(lv, has_both));
-                                }
-                            } else {
-                                for &level in EFFORT_ORDER {
-                                    let selected = explicit_efforts
-                                        .iter()
-                                        .any(|e| e.eq_ignore_ascii_case(level));
-                                    let pill_lbl = effort_display_label(level, true);
-                                    if inline_choice_pill(ui, p, &pill_lbl, selected, false) {
-                                        let mut next_list = explicit_efforts.clone();
-                                        if selected {
-                                            if next_list.len() > 1 {
-                                                next_list
-                                                    .retain(|e| !e.eq_ignore_ascii_case(level));
-                                                let mut updated = route.clone();
-                                                updated.reasoning_efforts =
-                                                    zenpie_api::normalize_effort_list(&next_list);
-                                                next_route_mutation = Some(updated);
-                                            }
-                                        } else {
-                                            next_list.push(level.to_string());
-                                            self.detail_custom_efforts_picking = false;
-                                            let mut updated = route.clone();
-                                            updated.reasoning_efforts =
-                                                zenpie_api::normalize_effort_list(&next_list);
-                                            next_route_mutation = Some(updated);
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                });
+            match render_reasoning_property_row(
+                ui,
+                p,
+                &auto_efforts,
+                &explicit_efforts,
+                is_custom,
+                read_only,
+                false,
+            ) {
+                ReasoningRowAction::None => {}
+                ReasoningRowAction::SwitchToAuto => {
+                    self.detail_custom_efforts_picking = false;
+                    if !route.reasoning_efforts.is_empty() {
+                        let mut updated = route.clone();
+                        updated.reasoning_efforts.clear();
+                        next_route_mutation = Some(updated);
+                    }
+                }
+                ReasoningRowAction::SwitchToCustomEmpty => {
+                    self.detail_custom_efforts_picking = true;
+                }
+                ReasoningRowAction::SetEfforts(efforts) => {
+                    self.detail_custom_efforts_picking = false;
+                    let mut updated = route.clone();
+                    updated.reasoning_efforts = efforts;
+                    next_route_mutation = Some(updated);
+                }
+            }
 
             hairline_h(ui, p);
 
             // Row 4: 上下文长度
             let auto_ctx = snap.catalog.derive_route_context_window(&route.candidates);
             let explicit_ctx = route.max_context_tokens.filter(|&v| v > 0);
-            ui.row()
-                .w_fill()
-                .py(10.0)
-                .items_center()
-                .flex_wrap()
-                .gap(12.0)
-                .children(|ui| {
-                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "上下文长度");
-                    });
-                    ui.row()
-                        .min_w(0.0)
-                        .items_center()
-                        .flex_wrap()
-                        .gap(6.0)
-                        .children(|ui| {
-                            if read_only {
-                                let display = explicit_ctx
-                                    .or(auto_ctx)
-                                    .map(format_context_tokens)
-                                    .unwrap_or_else(|| "—".into());
-                                mono_chip(ui, p, display);
-                            } else {
-                                for &(preset_val, preset_lbl) in ROUTE_CONTEXT_PRESETS {
-                                    let active = matches_context_preset(explicit_ctx, preset_val);
-                                    if inline_choice_pill(ui, p, preset_lbl, active, false)
-                                        && explicit_ctx != preset_val
-                                    {
-                                        self.detail_context_input = preset_val
-                                            .map(format_context_tokens)
-                                            .unwrap_or_default();
-                                        let mut updated = route.clone();
-                                        updated.max_context_tokens = preset_val;
-                                        next_route_mutation = Some(updated);
-                                    }
-                                }
-                                let ctx_placeholder = auto_ctx
-                                    .map(|v| format!("自动 ({})", format_context_tokens(v)))
-                                    .unwrap_or_else(|| "自定义，如 1M".into());
-                                let resp = ui
-                                    .text_input(&mut self.detail_context_input)
-                                    .placeholder(&ctx_placeholder)
-                                    .w(124.0)
-                                    .response();
-                                let focused_now = resp.focused();
-                                let blurred = self.detail_context_was_focused && !focused_now;
-                                self.detail_context_was_focused = focused_now;
-                                if resp.submitted() || blurred {
-                                    context_submit = Some(self.detail_context_input.clone());
-                                }
-                            }
-                        });
-                });
+            match render_context_property_row(
+                ui,
+                p,
+                auto_ctx,
+                explicit_ctx,
+                &mut self.detail_context_input,
+                &mut self.detail_context_was_focused,
+                read_only,
+            ) {
+                ContextRowAction::None => {}
+                ContextRowAction::SelectPreset(preset_val) => {
+                    let mut updated = route.clone();
+                    updated.max_context_tokens = preset_val;
+                    next_route_mutation = Some(updated);
+                }
+                ContextRowAction::SubmitInput(raw) => {
+                    context_submit = Some(raw);
+                }
+            }
 
             hairline_h(ui, p);
 
             // Row 5: 路由策略
-            let strategy_opts = snap.router_schema.strategy_options();
-            let strat_values: Vec<String> = if strategy_opts.is_empty() {
-                vec!["failover".into(), "round_robin".into(), "random".into()]
-            } else {
-                strategy_opts.iter().map(|o| o.value.clone()).collect()
-            };
-            let strat_labels: Vec<String> = if strategy_opts.is_empty() {
-                vec!["顺序".into(), "轮询".into(), "随机".into()]
-            } else {
-                strategy_opts
-                    .iter()
-                    .map(|o| short_strategy_label(&o.value, &o.label))
-                    .collect()
-            };
-            let strat_refs: Vec<&str> = strat_labels.iter().map(String::as_str).collect();
-            let active_strat_idx = strat_values
-                .iter()
-                .position(|v| v.eq_ignore_ascii_case(&route.strategy))
-                .unwrap_or(0);
-
-            ui.row()
-                .w_fill()
-                .py(10.0)
-                .items_center()
-                .flex_wrap()
-                .gap(12.0)
-                .children(|ui| {
-                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "路由策略");
-                    });
-                    if read_only {
-                        info_pill(ui, p, strat_refs[active_strat_idx]);
-                    } else if let Some(next_idx) =
-                        segmented_control(ui, p, &strat_refs, active_strat_idx)
-                        && let Some(next_val) = strat_values.get(next_idx)
-                        && !next_val.eq_ignore_ascii_case(&route.strategy)
-                    {
-                        let mut updated = route.clone();
-                        updated.strategy = next_val.clone();
-                        next_route_mutation = Some(updated);
-                    }
-                });
+            if let Some(next_strategy) =
+                render_strategy_property_row(ui, p, &snap.router_schema, &route.strategy, read_only)
+            {
+                let mut updated = route.clone();
+                updated.strategy = next_strategy;
+                next_route_mutation = Some(updated);
+            }
         });
 
         // 3. Unified Candidate Chain Container (节点顺序)

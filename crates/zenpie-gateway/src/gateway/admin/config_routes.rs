@@ -731,6 +731,7 @@ pub(super) fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
             .routes
             .iter()
             .map(|r| RouterRouteDto {
+                enabled: r.enabled,
                 name: r.name.clone(),
                 display_name: r.display_name.clone(),
                 max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
@@ -762,6 +763,7 @@ pub(super) fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
             .collect(),
         aliases: cfg.aliases.clone(),
         default_route: cfg.default_route.clone(),
+        disabled_direct_models: cfg.disabled_direct_models.clone(),
     }
 }
 
@@ -771,6 +773,7 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
             .routes
             .into_iter()
             .map(|r| RouteGroupConfig {
+                enabled: r.enabled,
                 name: r.name,
                 display_name: r
                     .display_name
@@ -805,6 +808,12 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
             .collect(),
         aliases: dto.aliases,
         default_route: dto.default_route,
+        disabled_direct_models: dto
+            .disabled_direct_models
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
     }
 }
 

@@ -6,6 +6,7 @@ use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::RouterRouteDto;
 
+use super::route_catalog::DirectModelEntry;
 use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -26,7 +27,7 @@ impl RouteEditorState {
         p: &Palette,
         tx: &UnboundedSender<crate::session::Command>,
         snap: &RouteEditorSnapshot,
-        (custom_routes, auto_routes): (&[&RouterRouteDto], &[&RouterRouteDto]),
+        (custom_routes, direct_models): (&[&RouterRouteDto], &[DirectModelEntry]),
         read_only: bool,
     ) {
         let hover_bg = state_layer_hover(p, false);
@@ -36,7 +37,7 @@ impl RouteEditorState {
             .map(|r| r.name.clone())
             .collect();
         if quick_targets.is_empty() {
-            quick_targets.extend(auto_routes.iter().take(4).map(|r| r.name.clone()));
+            quick_targets.extend(direct_models.iter().take(4).map(|d| d.id.clone()));
         }
 
         let is_editing_alias = self.editing_alias_original.is_some();

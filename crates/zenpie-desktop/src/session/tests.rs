@@ -161,7 +161,7 @@ fn synthesize_detailed_models_applies_policy_disambiguation_and_efforts() {
     assert_eq!(ids[0], "claude-sonnet-4");
     assert!(ids.contains(&"anthropic/claude-sonnet-4"));
     assert!(ids.contains(&"copilot/claude-sonnet-4"));
-    assert!(ids.contains(&"gpt-4o-mini"));
+    assert!(ids.contains(&"copilot/gpt-4o-mini"));
 
     let bare = items
         .iter()
@@ -174,7 +174,10 @@ fn synthesize_detailed_models_applies_policy_disambiguation_and_efforts() {
     );
     assert_eq!(bare.limit.as_ref().and_then(|l| l.context), Some(524_288));
 
-    let mini = items.iter().find(|i| i.id == "gpt-4o-mini").expect("mini");
+    let mini = items
+        .iter()
+        .find(|i| i.id == "copilot/gpt-4o-mini")
+        .expect("mini");
     assert_eq!(mini.limit.as_ref().and_then(|l| l.context), Some(128_000));
     assert!(mini.reasoning_efforts.is_empty());
 }
@@ -394,10 +397,13 @@ fn synthesize_detailed_models_excludes_disabled_legacy_routes_and_unconfigured_p
 
     let items = synthesize_detailed_models(&pm, &router, &ModelPolicyDto::default());
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(ids, vec!["glm-5.4", "anthropic/claude-sonnet-4"]);
-    assert!(
-        !ids.contains(&"glm-bigmodel-coding/glm-5.4"),
-        "single configured GLM provider must not duplicate into bare + qualified"
+    assert_eq!(
+        ids,
+        vec![
+            "glm-5.4",
+            "glm-bigmodel-coding/glm-5.4",
+            "zenmux-builder/anthropic/claude-sonnet-4",
+        ]
     );
     let glm = items.iter().find(|i| i.id == "glm-5.4").expect("glm-5.4");
     assert_eq!(glm.providers.len(), 1);

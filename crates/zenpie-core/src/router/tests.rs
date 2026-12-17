@@ -416,3 +416,46 @@ fn route_candidate_enabled_defaults_true_and_persists_false() {
     assert!(back["routes"][0]["candidates"][0].get("enabled").is_none());
     assert_eq!(back["routes"][0]["candidates"][1]["enabled"], json!(false));
 }
+
+#[test]
+fn route_enabled_and_disabled_direct_models_roundtrip_and_block_resolution() {
+    let legacy = json!({
+        "default_route": "paused-route",
+        "disabled_direct_models": ["openai/gpt-5", "cloud-hk/o3-remote"],
+        "routes": [
+            {
+                "name": "active-route",
+                "candidates": [{"provider": "anthropic", "model": "claude-sonnet-4"}]
+            },
+            {
+                "name": "paused-route",
+                "enabled": false,
+                "candidates": [{"provider": "openai", "model": "gpt-5"}]
+            }
+        ],
+        "aliases": {
+            "paused-alias": "paused-route",
+            "disabled-peer": "cloud-hk/o3-remote"
+        }
+    });
+    let cfg = RouterConfig::from_legacy_value(&legacy);
+    assert!(cfg.routes[0].enabled);
+    assert!(!cfg.routes[1].enabled);
+    assert!(cfg.has_route("paused-route"));
+    assert!(cfg.resolve_route_exact("active-route").is_some());
+    assert!(cfg.resolve_route_exact("paused-route").is_none());
+    assert!(cfg.resolve_route_exact("paused-alias").is_none());
+    assert!(cfg.resolve_route_exact("disabled-peer").is_none());
+    assert!(cfg.resolve_route("unknown-model").is_none());
+    assert!(cfg.is_direct_model_disabled("openai/gpt-5"));
+    assert!(cfg.is_direct_model_disabled("cloud-hk/o3-remote"));
+    assert!(!cfg.is_direct_model_disabled("anthropic/claude-sonnet-4"));
+
+    let back = cfg.to_legacy_value();
+    assert!(back["routes"][0].get("enabled").is_none());
+    assert_eq!(back["routes"][1]["enabled"], json!(false));
+    assert_eq!(
+        back["disabled_direct_models"],
+        json!(["cloud-hk/o3-remote", "openai/gpt-5"])
+    );
+}
