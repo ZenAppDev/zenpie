@@ -824,12 +824,17 @@ pub(super) async fn put_router(
 ) -> AdminResult<Value> {
     validate_router_dto(&req)?;
     let router_cfg = router_from_dto(req);
+    let active_router = s.bus.active(Slot::Router);
     s.mutate_config("router.updated", |cfg| {
-        cfg.router = router_cfg;
+        provider_models::store_router_config(
+            cfg,
+            active_router.as_ref().map(|r| r.plugin_id.as_str()),
+            router_cfg,
+        );
         Ok(())
     })?;
     s.emit("router.changed", json!({"source": "admin"}));
-    if let Some(active_router) = s.bus.active(Slot::Router) {
+    if let Some(active_router) = active_router {
         s.emit(
             "plugin.settings_changed",
             json!({"id": active_router.plugin_id, "module": "default"}),

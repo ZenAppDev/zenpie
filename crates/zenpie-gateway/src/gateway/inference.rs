@@ -19,6 +19,8 @@ mod tests_reasoning;
 #[cfg(test)]
 mod tests_route_reasoning;
 #[cfg(test)]
+mod tests_stale_routes;
+#[cfg(test)]
 mod tests_tools_limits;
 mod web_search;
 

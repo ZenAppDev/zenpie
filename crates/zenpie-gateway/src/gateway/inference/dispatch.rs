@@ -22,7 +22,7 @@ use super::route_resolve::{
     OutcomeSession, RouteQuery, collect_forward_headers_with_extra, extract_multipart_model,
     is_multipart_content_type, is_passthrough_candidate_compatible, ms_since,
     report_clear_affinity, resolve_direct_model_candidates, resolve_matched_route_efforts,
-    resolve_route_candidates, router_needs_message_features,
+    resolve_route_candidates, retain_active_provider_candidates, router_needs_message_features,
 };
 use super::telemetry::{
     ServedModelSlot, StreamCompletionContext, build_inference_observer_event, summarize_error_text,
@@ -800,6 +800,7 @@ async fn proxy_dispatch_with_guard(
     } else {
         (Vec::new(), None)
     };
+    candidates = retain_active_provider_candidates(&s, tb, candidates);
     let matched_exact_route = !candidates.is_empty();
     let mut matched_default_route = false;
     let direct_target = cfg_snapshot
@@ -859,7 +860,7 @@ async fn proxy_dispatch_with_guard(
                 },
             )
             .await;
-            candidates = default_cands;
+            candidates = retain_active_provider_candidates(&s, tb, default_cands);
             if candidates.is_empty()
                 && !is_passthrough
                 && let Some(def_name) = cfg_snapshot.router.default_route.as_deref()
