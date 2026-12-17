@@ -20,7 +20,7 @@ pub(crate) const PROVIDER_MODELS_TTL_SECS: u64 = 30 * 60;
 pub(crate) const AUTO_REFRESH_INITIAL_DELAY: Duration = Duration::from_secs(3);
 pub(crate) const AUTO_REFRESH_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub(super) const PROVIDER_LIST_BUDGET: Duration = Duration::from_secs(10);
-pub(super) const PROVIDER_MODELS_BUDGET: Duration = Duration::from_secs(15);
+pub(super) const PROVIDER_MODELS_BUDGET: Duration = Duration::from_secs(25);
 const CACHE_SCHEMA_VERSION: u32 = 1;
 pub(super) const CACHE_FILENAME: &str = "provider-models.json";
 

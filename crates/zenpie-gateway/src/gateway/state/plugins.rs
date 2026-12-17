@@ -576,6 +576,7 @@ impl Shared {
             | "plugin.settings_changed" => {
                 self.models_wake.notify_one();
                 self.quota_cache.notify_activity();
+                self.provider_oauth.notify_wake();
             }
             "storage.changed" => {
                 self.models_wake.notify_one();
@@ -590,11 +591,13 @@ impl Shared {
                 Some("plugin.enabled") => {
                     self.models_wake.notify_one();
                     self.quota_cache.notify_activity();
+                    self.provider_oauth.notify_wake();
                 }
                 Some("sync.imported") => {
                     self.peer_wake.notify_one();
                     self.models_wake.notify_one();
                     self.quota_cache.notify_activity();
+                    self.provider_oauth.notify_wake();
                 }
                 _ => {}
             },

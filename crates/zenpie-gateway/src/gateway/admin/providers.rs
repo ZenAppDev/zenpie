@@ -781,6 +781,9 @@ pub(super) async fn fetch_providers_quota(
                             }
                         };
                         let pool = desc.quota_pool.clone().unwrap_or_else(|| desc.id.clone());
+                        s.provider_oauth
+                            .ensure_pool_fresh_before_call(&s, &plugin_id, &desc.id, &pool)
+                            .await;
                         let args = serde_json::to_vec(&json!({
                             "provider-id": desc.id,
                             "cred": {"pool": pool},

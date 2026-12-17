@@ -507,6 +507,9 @@ async fn start_inner(
     tasks.push(tokio::spawn(admin::background_quota_refresh_loop(
         Arc::clone(&shared),
     )));
+    tasks.push(tokio::spawn(admin::background_oauth_keepalive_loop(
+        Arc::clone(&shared),
+    )));
     if !zenpie_x::logging::is_runtime_log_bridge_active() {
         shared.logs.record_gateway(
             "info",

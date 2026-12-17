@@ -198,6 +198,9 @@ pub(super) async fn dispatch_provider_candidate(
         .pool
         .clone()
         .unwrap_or_else(|| candidate.provider.clone());
+    s.provider_oauth
+        .ensure_pool_fresh_before_call(s, eff_plugin_id, &candidate.provider, &pool)
+        .await;
     let provider_ctx = ctx.clone().with_proxy_override(s.proxy_for_scope(
         zenpie_x::proxy::ProxyScope::Inference {
             agent_id: effective_agent,
