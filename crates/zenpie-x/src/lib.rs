@@ -12,6 +12,7 @@
 //! - [`process`]：跨平台子进程辅助（Windows `CREATE_NO_WINDOW` 静默拉起）；
 //! - [`protocol`]：全工作区统一的推理协议规范 ID 归一化与 `supported_apis` 映射；
 //! - [`proxy`]：统一单机代理配置（`config/network.toml`）、跨平台系统代理探测与连通性测试；
+//! - [`shell_wrapper`]：三平台 Shell 配置文件发现、SHA-256 受管区块编辑、固定模板与无递归二进制查找；
 //! - [`single_flight`]：基于 `tokio::sync::watch` 的同键并发请求去重器；
 //! - [`tls`]：纯 Rust `rustls-graviola` 客户端 TLS 配置原语。
 
@@ -28,6 +29,7 @@ pub mod ota;
 pub mod process;
 pub mod protocol;
 pub mod proxy;
+pub mod shell_wrapper;
 pub mod single_flight;
 pub mod sync;
 pub mod tls;

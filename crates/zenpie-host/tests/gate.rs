@@ -137,6 +137,7 @@ fn capability_expansion_lists_only_new_items() {
             agent_paths: vec![],
             local_import_paths: vec![],
             probe_binaries: vec![],
+            shell_wrapper: false,
         })]
     );
 }
@@ -182,6 +183,26 @@ fn local_http_and_stdio_expansion_require_reconfirmation_and_legacy_delta_deseri
     .expect("legacy CapabilityDelta deserializes");
     assert!(!legacy.allow_local_http);
     assert!(!legacy.mcp_stdio);
+    assert!(!legacy.shell_wrapper);
+}
+
+#[test]
+fn shell_wrapper_expansion_requires_reconfirmation_and_shrink_does_not() {
+    let c = candidate("agent-acme", "agent");
+    let ledger = trusted(&[&c]);
+    let mut grown = c.clone();
+    grown.manifest.capabilities.shell_wrapper = true;
+
+    assert_eq!(
+        ledger.evaluate(&grown),
+        vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
+            shell_wrapper: true,
+            ..CapabilityDelta::default()
+        })]
+    );
+
+    let trusted_with_wrapper = trusted(&[&grown]);
+    assert!(trusted_with_wrapper.evaluate(&c).is_empty());
 }
 
 #[test]
