@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.2-rc.4] - 2026-12-17
+
 ### Added
 
 - AI 工具同步升级为引用式技能同步与增量引擎：技能正文不再经由插件 JSON 全量搬运，改为在宿主侧基于受管技能库目录按需校验复制（完整兼容现有 1.0 工具插件、静态技能、按需动态技能与二进制资源），同步快照改为轻量摘要加内容寻址备份并兼容还原旧版快照；多工具后台同步复用单次元数据与网关上下文，大幅降低多技能同步耗时与内存占用。
@@ -337,7 +339,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2-rc.4...HEAD
+[0.1.2-rc.4]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2-rc.3...v0.1.2-rc.4
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...v0.1.0
 [0.0.9]: https://github.com/ZenAppDev/zenpie/compare/v0.0.8...v0.0.9
