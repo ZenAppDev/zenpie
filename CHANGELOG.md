@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-17
+
 ### Added
 
 - 「路由与转发」新增独立的「直连模型」页面及线路级启停开关：直连模型按「本地实例 / 远程实例」分标签展示，右侧提供搜索筛选，并以 `{provider_id}/{model_id}` 与 `{peer_id}/{model_id}` 前缀直接暴露已启用供应商与远程服务器的模型及线路；列表与详情页支持单条启停（持久化至 `disabled_direct_models`），详情页对齐自定义线路只读布局（含只读模型 ID 输入框、5 行属性行、只读节点顺序容器与「复制线路」按钮）；自定义线路详情与新建路线顶栏模型 ID 输入框前同步新增启停开关（停用线路不参与运行时选路、`/v1/models` 暴露与 AI 工具同步）。
@@ -342,7 +344,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...v0.1.0
 [0.0.9]: https://github.com/ZenAppDev/zenpie/compare/v0.0.8...v0.0.9
