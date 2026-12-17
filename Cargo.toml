@@ -134,15 +134,23 @@ opt-level = 3
 
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 panic = "abort"
 strip = "symbols"
+
+# 桌面 UI 布局组装代码体量大（占全仓过半）但非 CPU 渲染热路径（光栅化/排版在 cpui，插件在 wasmi，TLS 在 graviola），
+# 单独以 opt-level = "s" 编译可显著提速并抵消 thin LTO + 多 CGU 带来的体积膨胀，同时保持热路径 opt-level = 3。
+[profile.release.package.zenpie-desktop]
+opt-level = "s"
 
 [profile.dist]
 inherits = "release"
 
-# 兼容别名：RC 预发布与正式版统一采用 dist（opt-level=3 + fat LTO + codegen-units=1），
-# 保持最佳运行性能与产物一致，避免 thin LTO + codegen-units=16 带来约 +10MB 体积膨胀。
+[profile.dist.package.zenpie-desktop]
+opt-level = "s"
+
+# 兼容别名：RC 预发布与正式版统一采用 dist（全局 opt-level=3 + thin LTO + codegen-units=16，zenpie-desktop 单独 opt-level="s"），
+# 保持预发布与正式版产物一致，同时把发版 CI 编译从单核 fat LTO 瓶颈解放为多核并行。
 [profile.dist-rc]
 inherits = "dist"

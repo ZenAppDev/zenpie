@@ -29,7 +29,7 @@ PR 上跑一组轻量检查：格式、依赖与许可证、核心与网关在�
 
 正式版在规划阶段必须通过 `CHANGELOG.md` 非空检查，目标版本没有真实条目就直接失败；`-rc.N` 预发布不强制填写 `CHANGELOG.md`，为空时不改写 `CHANGELOG.md`，直接用提交记录生成发布说明。
 
-阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-image-tags` → `release-image-latest`（仅正式版）→ `release-cleanup`。正式版与 `-rc.N` 预发布统一使用 `[profile.dist]`（`opt-level = 3`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`，见根目录 [`Cargo.toml`](../../Cargo.toml)），保证预发布与正式版具备一致的最高运行性能与产物体积。细节在 [`scripts/release/`](../../scripts/release/)，编排回归测试是 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)。
+阶段是 `release-plan` → `release-build` / `release-image` → `release-publish` → `release-image-tags` → `release-image-latest`（仅正式版）→ `release-cleanup`。正式版与 `-rc.N` 预发布统一使用 `[profile.dist]`（全局 `opt-level = 3`、`lto = "thin"`、`codegen-units = 16`、`panic = "abort"`、`strip = "symbols"`，`zenpie-desktop` 单独设 `opt-level = "s"`，见根目录 [`Cargo.toml`](../../Cargo.toml)），保证预发布与正式版产物一致，同时保留核心热路径优化并缩短发版编译耗时。细节在 [`scripts/release/`](../../scripts/release/)，编排回归测试是 [`tests/e2e/release_pipeline.py`](../../tests/e2e/release_pipeline.py)。
 
 ## 各平台发什么
 

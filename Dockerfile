@@ -5,13 +5,14 @@
 
 FROM rust:1-slim-bookworm AS builder
 
-ARG RUST_TOOLCHAIN=nightly
+ARG RUST_TOOLCHAIN=nightly-2026-12-17
 ARG CARGO_PROFILE=dist
 ARG TARGETARCH
 WORKDIR /src
 
-# ADR-0021（原 ADR-0012）：zenpie-gateway / zenpie-host / zenpie-core 保持零 C 编译；无头 zenpie 仅在入口经审计白名单编译 mimalloc（libmimalloc-sys），
-# 使用 rust:1-slim-bookworm 内置的 gcc 编译 static.c；正式版与 RC 预发布统一采用 [profile.dist]（opt-level=3 + fat LTO + codegen-units=1）。
+# ADR-0021（原 ADR-0012）：zenpie-gateway / zenpie-host / zenpie-core 保持零 C 编译（已由 PR 门禁 gateway-zero-c 与 tests/deps 强制守门）；
+# 无头 zenpie 仅在入口经审计白名单编译 mimalloc（libmimalloc-sys），使用 rust:1-slim-bookworm 内置的 gcc 编译 static.c；
+# 正式版与 RC 预发布统一采用 [profile.dist]（opt-level=3 + thin LTO + codegen-units=16）。
 ENV CARGO_TERM_COLOR=never
 
 RUN rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal \
@@ -22,13 +23,12 @@ COPY crates ./crates
 COPY tests ./tests
 COPY tools ./tools
 
-# 先断言核心/宿主/网关库零 C 编译，再经审计白名单构建无头 zenpie（--no-default-features），不得用 `|| true` 吞错；
+# 仅构建无头 zenpie（--no-default-features），避免与核心库分别构建导致不同特性集重复编译；
 # 使用 BuildKit cache mount 持久化 Cargo 索引、git 依赖与目标构建产物，避免改动源码时全量重编依赖。
 RUN --mount=type=cache,id=zenpie-cargo-reg-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=zenpie-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=zenpie-cargo-target-${TARGETARCH}-${CARGO_PROFILE},target=/src/target,sharing=locked \
-    CC=/usr/bin/false CXX=/usr/bin/false cargo build --profile "${CARGO_PROFILE}" --locked -p zenpie-gateway -p zenpie-host -p zenpie-core \
-    && cargo build --profile "${CARGO_PROFILE}" --locked -p zenpie --no-default-features --bin zenpie \
+    --mount=type=cache,id=zenpie-cargo-target-${TARGETARCH}-${CARGO_PROFILE}-thin,target=/src/target,sharing=locked \
+    cargo build --profile "${CARGO_PROFILE}" --locked -p zenpie --no-default-features --bin zenpie \
     && cp "/src/target/${CARGO_PROFILE}/zenpie" /tmp/zenpie
 
 FROM debian:bookworm-slim AS runtime
