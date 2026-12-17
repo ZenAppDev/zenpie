@@ -84,13 +84,41 @@ impl RouteEditorState {
         snap: &RouteEditorSnapshot,
         direct: &DirectModelEntry,
     ) {
+        self.open_composer_from_direct_models(snap, std::slice::from_ref(direct));
+    }
+
+    pub(super) fn open_composer_from_direct_models(
+        &mut self,
+        snap: &RouteEditorSnapshot,
+        directs: &[DirectModelEntry],
+    ) {
+        let Some(first) = directs.first() else {
+            return;
+        };
         self.reset_composer_state();
         self.composer_enabled = true;
         self.composer_name_input =
-            unique_copied_route_name(&snap.router_cfg.routes, &direct.bare_model_id);
-        self.composer_display_name_input = direct.display_name.clone().unwrap_or_default();
-        self.composer_strategy = snap.router_schema.default_strategy();
-        self.composer_candidates = vec![direct.candidate.clone()];
+            unique_copied_route_name(&snap.router_cfg.routes, &first.bare_model_id);
+        self.composer_display_name_input = first.display_name.clone().unwrap_or_default();
+        self.composer_custom_efforts_enabled = false;
+        self.composer_reasoning_efforts.clear();
+        self.composer_max_context_tokens = None;
+        self.composer_context_input.clear();
+        self.composer_strategy = snap
+            .router_schema
+            .strategy_options()
+            .iter()
+            .find(|o| o.value.eq_ignore_ascii_case("failover"))
+            .map(|o| o.value.clone())
+            .unwrap_or_else(|| "failover".into());
+        self.composer_candidates = directs
+            .iter()
+            .map(|direct| {
+                let mut cand = direct.candidate.clone();
+                cand.enabled = true;
+                cand
+            })
+            .collect();
         self.composer_open = true;
     }
 

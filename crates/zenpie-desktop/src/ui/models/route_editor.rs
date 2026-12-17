@@ -18,7 +18,6 @@ use super::route_catalog::{
     DirectModelEntry, RouteCatalog, build_direct_models, build_route_catalog,
     is_legacy_router_only, partition_router_routes, router_config_to_legacy_settings,
 };
-use super::route_direct::DirectModelTab;
 use super::route_rail::RouteRailParams;
 use super::route_schema::{
     RouterUiSchema, apply_validated_alias_response, apply_validated_route_response,
@@ -85,9 +84,10 @@ pub(super) struct RouteEditorState {
     pub(super) rail_search_query: String,
     pub(super) copied_route: Option<(String, Instant)>,
     // Dedicated `直连模型` page state (`route_direct.rs`)
-    pub(super) direct_tab: DirectModelTab,
     pub(super) direct_search_query: String,
     pub(super) selected_direct_model: Option<String>,
+    pub(super) direct_select_mode: bool,
+    pub(super) direct_selected_ids: Vec<String>,
     // Single-mode instant detail canvas (`route_detail.rs`)
     pub(super) detail_route_key: Option<String>,
     pub(super) detail_name_input: String,
@@ -409,6 +409,8 @@ impl RouteEditorState {
     ) -> Option<String> {
         if read_only {
             self.composer_open = false;
+            self.direct_select_mode = false;
+            self.direct_selected_ids.clear();
             self.editing_alias_original = None;
             self.detail_open_provider_picker = None;
             self.detail_open_model_picker = None;
@@ -437,6 +439,7 @@ impl RouteEditorState {
         let mut set_default: Option<Option<String>> = None;
         let mut toggle_direct_enabled: Option<(String, bool)> = None;
         let mut copy_direct_to_custom: Option<DirectModelEntry> = None;
+        let mut create_route_from_selected: Option<Vec<DirectModelEntry>> = None;
         let mut delete_route: Option<String> = None;
         let mut open_new = false;
         let mut next_selection: Option<String> = None;
@@ -525,6 +528,10 @@ impl RouteEditorState {
                                         if direct_out.copy_to_custom.is_some() {
                                             copy_direct_to_custom = direct_out.copy_to_custom;
                                         }
+                                        if direct_out.create_route_from_selected.is_some() {
+                                            create_route_from_selected =
+                                                direct_out.create_route_from_selected;
+                                        }
                                         if let Some(ref id) = direct_out.copied_id {
                                             ui.copy_text(id);
                                             self.copied_route = Some((
@@ -575,10 +582,14 @@ impl RouteEditorState {
             }
             self.selected_item = Some(sel);
             self.composer_open = false;
+            self.direct_select_mode = false;
+            self.direct_selected_ids.clear();
             self.alias_error = None;
         }
         if !read_only {
             if open_new {
+                self.direct_select_mode = false;
+                self.direct_selected_ids.clear();
                 self.open_new_composer(snap);
             }
             if let Some((direct_id, enabled)) = toggle_direct_enabled {
@@ -597,6 +608,9 @@ impl RouteEditorState {
             }
             if let Some(direct) = copy_direct_to_custom {
                 self.open_composer_from_direct_model(snap, &direct);
+            }
+            if let Some(selected) = create_route_from_selected {
+                self.open_composer_from_direct_models(snap, &selected);
             }
             if let Some(name) = delete_route {
                 let mut next = snap.router_cfg.clone();
