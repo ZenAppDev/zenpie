@@ -435,7 +435,13 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         .route_editor
         .save_composed_route(&tx, &no_plugin_snap);
     assert!(shell.models_ui.route_editor.composer_error.is_none());
-    match rx.try_recv().expect("expected SaveRouterConfig command") {
+    let save_cmd = loop {
+        let cmd = rx.try_recv().expect("expected SaveRouterConfig command");
+        if !matches!(cmd, Command::SaveDesktopPrefs(_)) {
+            break cmd;
+        }
+    };
+    match save_cmd {
         Command::SaveRouterConfig(cfg) => {
             assert_eq!(cfg.routes[0].name, "coding-new");
             assert!(cfg.routes[0].enabled);
