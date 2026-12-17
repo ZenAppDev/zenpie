@@ -1,12 +1,3 @@
-//! 基于 `cargo tree --target <triple>` 的零 C 判定（ADR-0021，取代原 ADR-0012）。
-//!
-//! 为什么不用 `cargo metadata`：metadata 的特性是**跨全部目标平台统一**计算的，即使加了
-//! `--filter-platform` 也一样。若某个依赖在 wasm 等非构建目标上引入了 `ring` 等特性，
-//! 会让 macOS / Linux / Windows 的元数据产生假阳性。
-//! `cargo tree --target` 走 resolver v2，和该平台真实构建一致。
-//!
-//! 输入是 `cargo tree --prefix depth -f "{p}"` 的输出：每行 `<深度><包名> v<版本> [(路径)] [(*)]`。
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
@@ -14,16 +5,12 @@ use crate::{
     GATEWAY_AUDITED_CC_CONSUMERS, GRAPHICS_CRATES, Violation,
 };
 
-/// 一棵依赖树：出现过的包与父子关系（按包名，版本差异不影响零 C 判定）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TreeGraph {
-    /// 出现过的包名。
     pub nodes: BTreeSet<String>,
-    /// 父 → 直接子。
     pub children: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// 解析 `cargo tree --prefix depth -f "{p}"` 的输出。
 pub fn parse(output: &str) -> TreeGraph {
     let mut graph = TreeGraph::default();
     let mut stack: Vec<String> = Vec::new();
@@ -53,7 +40,6 @@ pub fn parse(output: &str) -> TreeGraph {
 }
 
 impl TreeGraph {
-    /// 直接拉到 `cc` / `cmake` / `bindgen` 的包。
     pub fn cc_consumers(&self) -> BTreeSet<&str> {
         self.children
             .iter()
@@ -66,18 +52,13 @@ impl TreeGraph {
     }
 }
 
-/// 零 C 判定范围（ADR-0021）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeScope {
-    /// 核心、宿主与网关库（`zenpie-gateway` / `zenpie-host` / `zenpie-core`）：零豁免，严禁任何 C 源码与构建工具使用者。
     CoreZeroC,
-    /// 无头网关可执行入口（`zenpie --no-default-features`）：严禁 `BANNED_FFI_CRATES`，仅放行 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`、`embed-resource`、`vswhom-sys`）。
     GatewayBin,
-    /// 全工作区（含桌面端）：按 `os` 套用桌面豁免与 [`AUDITED_CC_CONSUMERS`]。
     Workspace,
 }
 
-/// 校验无头依赖树不包含任何图形框架 crate（用于 `zenpie --no-default-features` 与 `zenpie-gateway`）。
 pub fn check_headless(tree: &TreeGraph, os: &str, root: &str) -> Vec<Violation> {
     tree.nodes
         .iter()
@@ -89,7 +70,6 @@ pub fn check_headless(tree: &TreeGraph, os: &str, root: &str) -> Vec<Violation> 
         .collect()
 }
 
-/// 零 C 判定（兼容入口：`gateway = true` 对应 [`TreeScope::CoreZeroC`]，`false` 对应 [`TreeScope::Workspace`]）。
 pub fn check_zero_c(tree: &TreeGraph, os: &str, gateway: bool) -> Vec<Violation> {
     check_zero_c_scope(
         tree,
@@ -102,7 +82,6 @@ pub fn check_zero_c(tree: &TreeGraph, os: &str, gateway: bool) -> Vec<Violation>
     )
 }
 
-/// 按分层范围执行零 C 判定（ADR-0021）。
 pub fn check_zero_c_scope(tree: &TreeGraph, os: &str, scope_kind: TreeScope) -> Vec<Violation> {
     let mut out = Vec::new();
     let (scope, strict_rule) = match scope_kind {
@@ -213,8 +192,8 @@ mod tests {
         let g = parse(SAMPLE);
         let v = check_zero_c(&g, "linux", true);
         assert!(v.iter().all(|v| v.rule == "gateway-zero-c"));
-        assert_eq!(v.len(), 2, "{v:?}"); // embed-resource + wayland-backend
-        assert_eq!(check_headless(&g, "linux", "zenpie").len(), 2); // cpui + winit
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(check_headless(&g, "linux", "zenpie").len(), 2);
 
         let audited_gateway_tree = parse(
             "\

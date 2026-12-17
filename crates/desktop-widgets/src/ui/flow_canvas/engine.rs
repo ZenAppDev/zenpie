@@ -1,11 +1,11 @@
-use std::collections::VecDeque;
-use zenpie_api::{InFlightRequest, RequestPhase};
 use super::snapshot::{canonical_agent_key, canonical_provider_key, short_model_label};
 use super::{
     COMPLETION_EXIT_SECS, HUB_RIPPLE_SECS, LIVE_PULSE_CYCLE_SECS, MAX_CONCURRENT_FLIGHTS,
     ease_in_out_cubic, ease_out_cubic,
 };
 use crate::ui::state::usage_state::{TerminalFlight, clean_mcp_tool_name, is_mcp_noise_inflight};
+use std::collections::VecDeque;
+use zenpie_api::{InFlightRequest, RequestPhase};
 
 pub const MAX_ACTIVE_FLIGHT_AGE_MS: u64 = 15 * 60 * 1_000;
 
@@ -13,15 +13,12 @@ pub const FAST_TERMINAL_PULSE_WINDOW_MS: u64 = 2_000;
 
 pub const SEEN_TERMINAL_CAP: usize = 128;
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowDirection {
-    
     Forward,
-    
+
     Reverse,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RippleKind {
@@ -30,17 +27,14 @@ pub enum RippleKind {
     Error,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnimationCadence {
-    
     ActiveLive,
-    
+
     Exiting,
-    
+
     Idle,
 }
-
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlowFlight {
@@ -54,7 +48,7 @@ pub struct FlowFlight {
     pub is_error: bool,
     pub spawned_at: f64,
     pub phase_since_secs: f64,
-    
+
     pub completed_at: Option<f64>,
 }
 
@@ -80,7 +74,6 @@ impl FlowFlight {
         self.is_active() || self.is_exiting(now_secs)
     }
 
-    
     pub fn opacity(&self, now_secs: f64) -> f32 {
         let Some(done) = self.completed_at else {
             return 1.0;
@@ -90,12 +83,10 @@ impl FlowFlight {
         (1.0 - ease_out_cubic(prog)).clamp(0.0, 1.0)
     }
 
-    
     pub fn phase_elapsed_secs(&self, now_secs: f64) -> u64 {
         (now_secs - self.phase_since_secs).max(0.0).floor() as u64
     }
 
-    
     pub fn thinking_breath(&self, now_secs: f64) -> f32 {
         if !self.is_active() || self.phase != RequestPhase::Thinking {
             return 0.0;
@@ -104,13 +95,11 @@ impl FlowFlight {
         0.72 + 0.28 * (age * std::f32::consts::TAU / 1.8).sin()
     }
 
-    
     pub fn cycle_t(&self, now_secs: f64) -> f32 {
         let age = (now_secs - self.spawned_at).max(0.0) as f32;
         (age % LIVE_PULSE_CYCLE_SECS) / LIVE_PULSE_CYCLE_SECS
     }
 
-    
     pub fn routing_ingress_t(&self, now_secs: f64) -> Option<f32> {
         if !self.is_active() || self.phase != RequestPhase::Routing {
             return None;
@@ -119,7 +108,6 @@ impl FlowFlight {
         (u <= 0.50).then(|| ease_in_out_cubic(u / 0.50))
     }
 
-    
     pub fn routing_egress_t(&self, now_secs: f64) -> Option<f32> {
         if !self.is_active() || self.phase != RequestPhase::Routing {
             return None;
@@ -128,7 +116,6 @@ impl FlowFlight {
         (u > 0.50).then(|| ease_in_out_cubic((u - 0.50) / 0.50))
     }
 
-    
     pub fn tool_egress_t(&self, now_secs: f64) -> Option<f32> {
         if !self.is_active() || self.phase != RequestPhase::ToolCalling {
             return None;
@@ -141,7 +128,6 @@ impl FlowFlight {
         }
     }
 
-    
     pub fn answering_egress_t(&self, now_secs: f64) -> Option<f32> {
         if !self.is_active() || self.phase != RequestPhase::Answering {
             return None;
@@ -150,7 +136,6 @@ impl FlowFlight {
         (u <= 0.50).then(|| 1.0 - ease_in_out_cubic(u / 0.50))
     }
 
-    
     pub fn answering_ingress_t(&self, now_secs: f64) -> Option<f32> {
         if !self.is_active() || self.phase != RequestPhase::Answering {
             return None;
@@ -159,7 +144,6 @@ impl FlowFlight {
         (u > 0.50).then(|| 1.0 - ease_in_out_cubic((u - 0.50) / 0.50))
     }
 
-    
     pub fn phase_badge(&self, now_secs: f64) -> String {
         if self.is_cancelled() {
             return "已取消".into();
@@ -201,7 +185,6 @@ impl FlowFlight {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HubRipple {
     pub spawned_at: f64,
@@ -216,7 +199,6 @@ impl HubRipple {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NodeVisualState {
     pub active_intensity: f32,
@@ -228,7 +210,6 @@ pub struct NodeVisualState {
     pub is_live: bool,
     pub phase_badge: Option<String>,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SocketFlashState {
@@ -294,7 +275,6 @@ pub fn clean_flight_active_tool(item: &InFlightRequest) -> Option<String> {
     }
 }
 
-
 #[derive(Debug, Default)]
 pub struct FlowEngine {
     pub flights: Vec<FlowFlight>,
@@ -319,7 +299,6 @@ impl FlowEngine {
         }
     }
 
-    
     pub fn sync_inflight(
         &mut self,
         inflight: &[InFlightRequest],
@@ -327,7 +306,6 @@ impl FlowEngine {
         now_secs: f64,
         now_unix_ms: u64,
     ) {
-        
         let mut newly_finished: Vec<String> = Vec::new();
         for existing in &mut self.flights {
             if existing.completed_at.is_some() {
@@ -382,7 +360,6 @@ impl FlowEngine {
             self.record_seen_terminal(&id);
         }
 
-        
         for item in inflight {
             if item.request_id.trim().is_empty()
                 || item.phase.is_terminal()
@@ -466,8 +443,6 @@ impl FlowEngine {
             }
         }
 
-        
-        
         for term in recent_terminal {
             let req = &term.req;
             if req.request_id.trim().is_empty()
@@ -536,7 +511,6 @@ impl FlowEngine {
         }
     }
 
-    
     pub fn advance(&mut self, now_secs: f64) {
         let dt = self
             .last_tick_secs
@@ -663,10 +637,7 @@ pub fn provider_state_from_flights(
     st
 }
 
-pub fn socket_flashes_from_flights(
-    flights: &[FlowFlight],
-    now_secs: f64,
-) -> SocketFlashState {
+pub fn socket_flashes_from_flights(flights: &[FlowFlight], now_secs: f64) -> SocketFlashState {
     let mut s = SocketFlashState::default();
     for f in flights {
         if !f.is_alive(now_secs) {

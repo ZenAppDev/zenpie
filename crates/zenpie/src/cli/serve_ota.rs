@@ -1,5 +1,3 @@
-//! `zenpie serve` 网关启动引导与单二进制 OTA 更新流程。
-
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -27,10 +25,6 @@ pub(super) fn serve(
         Ok(d) => d,
         Err(e) => return fail(e),
     };
-    // Managed daemons spawned by `daemonctl` redirect stderr to `zenpie-boot.log` (for pre-tracing
-    // startup failures only), while runtime gateway tracing flows into the single redacted
-    // `zenpie-YYYY-MM-DD.jsonl` via `RuntimeLogBridgeLayer`. Direct CLI / container `zenpie serve`
-    // invocations still echo tracing lines to stderr.
     let also_stderr = std::env::var_os("ZENPIE_DAEMON_MANAGED").is_none();
     let _log_guard = zenpie_x::logging::init_bridge_logging(also_stderr);
     if !zenpie_x::ota::is_update_disabled()
@@ -42,8 +36,6 @@ pub(super) fn serve(
             &d.data,
             env!("CARGO_PKG_VERSION"),
             |manifest_path, manifest| {
-                // 保留本次 `zenpie serve` 的全部命令行参数（如 --home / 端口 / --headless），
-                // 确保替换器重拉起时不会因缺少 `serve` 子命令直接退出
                 let mut updated = manifest.clone();
                 updated.relaunch_args = std::env::args().skip(1).collect();
                 if let Ok(bytes) = serde_json::to_vec_pretty(&updated) {
@@ -105,7 +97,6 @@ pub(super) fn serve(
             eprintln!("{banner}");
             let _ = std::io::Write::flush(&mut std::io::stderr());
         }
-        // 机器可读的就绪行：daemonctl / e2e 读取 stdout 首行 JSON 获取实际端口与不可变节点身份
         println!(
             "{}",
             serde_json::json!({
@@ -137,8 +128,6 @@ pub(super) fn serve(
         zenpie_x::logging::set_runtime_log_sink(None);
         ExitCode::SUCCESS
     });
-    // Bounded runtime teardown so lingering blocking tasks can never hang process exit and keep
-    // `zenpie.exe` locked during Quit All or OTA replacement.
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
     code
 }
@@ -154,7 +143,6 @@ fn load_stored_update_channel(home: Option<&PathBuf>) -> zenpie_x::ota::UpdateCh
     zenpie_x::ota::UpdatePreferences::load_from_dirs(&d).channel
 }
 
-/// 探测本机桌面端（`zenpie --gui`）单实例 IPC 是否在线（发送非激活 `ping`，绝不唤起或抢焦点）。
 pub(crate) async fn is_desktop_gui_running(runtime_dir: &Path) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, "zenpie-gui");
     zenpie_x::ipc::call_with_timeout(&ep, br#"{"cmd":"ping"}"#, std::time::Duration::from_secs(1))
@@ -162,11 +150,6 @@ pub(crate) async fn is_desktop_gui_running(runtime_dir: &Path) -> bool {
         .is_ok()
 }
 
-/// 无头 `zenpie serve` 后台空闲自动更新循环。
-///
-/// - 若本机桌面端 `zenpie --gui` 在线（`ping` 应答），完全交由桌面端统筹单二进制替换，避免双进程锁冲突；
-/// - 否则每小时命中 6 小时 ETag 缓存检查新版本，发现后后台四重校验暂存，待网关无在途请求且连续空闲
-///   [`zenpie_x::ota::DEFAULT_IDLE_AUTO_UPDATE_SECS`] 秒时，保留全部原始 `serve` 参数装弹并优雅停机重拉起。
 async fn run_headless_idle_ota_loop(
     shared: std::sync::Arc<zenpie_gateway::gateway::Shared>,
     dirs: zenpie_x::dirs::Dirs,
@@ -218,7 +201,6 @@ async fn run_headless_idle_ota_loop(
     let mut staged: Option<PreparedUpdate> = None;
     let mut idle_deadline: Option<tokio::time::Instant> = None;
 
-    // 启动后先等待一个宽限窗口，避免刚启动立即拉网或重装。
     tokio::select! {
         () = wait_for_shutdown(&mut shutdown_rx) => return,
         () = tokio::time::sleep(INITIAL_DELAY) => {}
@@ -356,7 +338,6 @@ async fn run_headless_idle_ota_loop(
                         Some(tokio::time::Instant::now() + remaining_idle_wait(&shared, grace));
                     continue;
                 }
-                // 停机前二次复核桌面端在线态与网关连续空闲态，防止并发锁冲突与打断新请求。
                 if is_desktop_gui_running(&dirs.runtime).await {
                     continue;
                 }
@@ -617,7 +598,6 @@ struct RunningDaemonAddresses {
     admin_addr: Option<String>,
 }
 
-/// 经本机 IPC 读取运行中本地服务的监听地址与 PID、下发 `stop` 并轮询等待 IPC 端点、回环端口与 PID 完全退出。
 fn stop_running_daemon_and_wait(
     home: Option<&PathBuf>,
     deadline: std::time::Duration,
@@ -808,8 +788,6 @@ async fn try_http_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&st
         .is_ok_and(|r| r.status().is_success())
 }
 
-/// `--zenpie-apply-update` 替换前的兜底停服：从 `<root>/data/update/manifest.json` 推导 `<root>/run`，
-/// 若仍有残留的本地 `zenpie serve` 进程运行则经 IPC/HTTP 兜底并等待其停止。
 pub(crate) fn drain_daemon_for_manifest(manifest_path: &Path) {
     let Some(runtime_dir) = manifest_path
         .parent()

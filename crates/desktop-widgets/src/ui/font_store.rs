@@ -1,32 +1,28 @@
+use crate::tokens::fonts::{self, FontScheme};
+use cpui::FontSpec;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use cpui::FontSpec;
-use crate::tokens::fonts::{self, FontScheme};
 
 pub const MAX_FONT_BYTES: usize = 30 * 1024 * 1024;
 
-
 pub const FONT_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90);
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DownloadableFont {
-    
     pub family: &'static str,
-    
+
     pub label: &'static str,
-    
+
     pub file_name: &'static str,
-    
+
     pub urls: &'static [&'static str],
-    
+
     pub license: &'static str,
-    
+
     pub approx_size: &'static str,
 }
-
 
 pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
     DownloadableFont {
@@ -97,22 +93,18 @@ pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
     },
 ];
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontAvailability {
-    
     Installed,
-    
+
     Downloadable(&'static DownloadableFont),
-    
+
     Unavailable,
 }
-
 
 pub fn normalize_family(family: &str) -> String {
     family.trim().to_ascii_lowercase()
 }
-
 
 pub fn installed_font_set(names: &[String]) -> BTreeSet<String> {
     names
@@ -121,11 +113,6 @@ pub fn installed_font_set(names: &[String]) -> BTreeSet<String> {
         .filter(|n| !n.is_empty())
         .collect()
 }
-
-
-
-
-
 
 pub fn probe_curated_system_fonts() -> BTreeSet<String> {
     let mut candidates = BTreeSet::new();
@@ -165,12 +152,10 @@ pub fn probe_curated_system_fonts() -> BTreeSet<String> {
     available
 }
 
-
 pub fn is_font_installed(installed: &BTreeSet<String>, family: &str) -> bool {
     let trimmed = family.trim();
     trimmed.is_empty() || installed.contains(&trimmed.to_ascii_lowercase())
 }
-
 
 pub fn find_downloadable(family: &str) -> Option<&'static DownloadableFont> {
     let needle = family.trim();
@@ -182,7 +167,6 @@ pub fn find_downloadable(family: &str) -> Option<&'static DownloadableFont> {
         .find(|spec| spec.family.eq_ignore_ascii_case(needle))
 }
 
-
 pub fn font_availability(installed: &BTreeSet<String>, family: &str) -> FontAvailability {
     if is_font_installed(installed, family) {
         return FontAvailability::Installed;
@@ -192,7 +176,6 @@ pub fn font_availability(installed: &BTreeSet<String>, family: &str) -> FontAvai
         None => FontAvailability::Unavailable,
     }
 }
-
 
 pub fn filter_visible_presets<'a>(
     presets: &'a [(&'a str, &'a str)],
@@ -210,11 +193,6 @@ pub fn filter_visible_presets<'a>(
         })
         .collect()
 }
-
-
-
-
-
 
 pub fn missing_downloadables_for_scheme(
     scheme: FontScheme,
@@ -247,7 +225,6 @@ pub fn missing_downloadables_for_scheme(
     }
 }
 
-
 pub fn is_valid_font_bytes(bytes: &[u8]) -> bool {
     if bytes.len() < 12 || bytes.len() > MAX_FONT_BYTES {
         return false;
@@ -257,7 +234,6 @@ pub fn is_valid_font_bytes(bytes: &[u8]) -> bool {
         [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"ttcf" | b"true"
     )
 }
-
 
 pub fn sanitize_font_filename(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -291,20 +267,17 @@ pub fn sanitize_font_filename(raw: &str) -> Option<String> {
         }
         Some(cleaned)
     } else if cleaned.contains('.') {
-        
         None
     } else {
         Some(format!("{cleaned}.ttf"))
     }
 }
 
-
 pub fn fonts_dir() -> Option<PathBuf> {
     zenpie_x::dirs::Dirs::resolve(None)
         .ok()
         .map(|d| d.data.join("fonts"))
 }
-
 
 pub fn read_cached_font_files(dir: &Path) -> Vec<Vec<u8>> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -345,11 +318,6 @@ pub fn read_cached_font_files(dir: &Path) -> Vec<Vec<u8>> {
     out
 }
 
-
-
-
-
-
 pub fn download_font_blocking(
     spec: &'static DownloadableFont,
     dir: &Path,
@@ -358,7 +326,6 @@ pub fn download_font_blocking(
         .ok_or_else(|| format!("字体文件名不合法：{}", spec.file_name))?;
     let dest = dir.join(&safe_name);
 
-    
     if let Ok(existing) = fs::read(&dest)
         && is_valid_font_bytes(&existing)
     {
@@ -459,7 +426,6 @@ mod tests {
         apple.extend_from_slice(&[0u8; 16]);
         assert!(is_valid_font_bytes(&apple));
 
-        
         assert!(!is_valid_font_bytes(&[]));
         assert!(!is_valid_font_bytes(&[0x00, 0x01, 0x00, 0x00]));
         assert!(!is_valid_font_bytes(b"<!DOCTYPE html><html>404</html>"));
@@ -519,7 +485,6 @@ mod tests {
             matches!(visible[3].2, FontAvailability::Downloadable(s) if s.family == "LXGW WenKai")
         );
 
-        
         let mut with_misans = installed.clone();
         with_misans.insert("misans".into());
         assert_eq!(
@@ -600,7 +565,6 @@ mod tests {
         assert_eq!(loaded[0], good_ttf);
         assert_eq!(loaded[1], good_otf);
 
-        
         for spec in DOWNLOADABLE_FONTS {
             assert!(sanitize_font_filename(spec.file_name).is_some());
             assert!(!spec.urls.is_empty());

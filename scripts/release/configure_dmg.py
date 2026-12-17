@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-"""Write and verify the Finder layout of the mounted ZenPie installer."""
 
 import argparse
 from pathlib import Path
@@ -13,7 +11,6 @@ ICON_LOCATIONS = {'ZenPie.app': (192, 245), 'Applications': (576, 245)}
 
 
 def write_layout(volume):
-    # Finder resolves this alias using the mounted image's own volume and file IDs.
     alias = Alias.for_file(str(volume / BACKGROUND))
     with DSStore.open(str(volume / '.DS_Store'), 'w+') as store:
         root = store['.']

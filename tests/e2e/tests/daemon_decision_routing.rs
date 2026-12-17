@@ -1,7 +1,3 @@
-//! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方 `router-core 1.2.0` + `protocol-bridge` + `provider-custom` + 本地假上游，
-//! 完整端到端验收动态选模路由（`crates/zenpie-gateway/src/gateway/routing.rs`）全部场景 `E2E-DECISION-001` ~ `008`
-//! 及 `zenpie-plugin::testing` 合规检查。
-
 #![forbid(unsafe_code)]
 
 mod daemon_decision_routing {
@@ -132,7 +128,6 @@ impl Env {
         pool_key(&admin, "router-core", "jev-main", "sk-jev-decision-test").await;
         pool_key(&admin, "router-core", "oai-main", "sk-oai-decision-test").await;
 
-        // 默认所有推理上游返回正常 200 JSON，单测可按需用 once() 覆写失败/SSE
         up.always(
             "POST",
             "/an-sonnet/v1/messages",
@@ -311,13 +306,11 @@ pub(crate) fn standard_anthropic_candidates() -> Value {
     ])
 }
 
-/// E2E-DECISION-001：未开启决策零额外开销、单候选免决策、流式直通与静态选路延迟断言。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
     let env = Env::start(true).await;
     let base = env.up.base_url();
 
-    // 若静态或单候选组误调用假决策服务，600ms 延迟会立刻暴露额外开销
     env.up.always(
         "POST",
         "/jev/v1/systemone",
@@ -373,7 +366,6 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
         .await
         .expect("router-core settings");
 
-    // 1. 普通静态路由组（含 SSE 流式直通）
     env.up.once(
         "POST",
         "/an-sonnet/v1/messages",
@@ -400,8 +392,6 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
         t_static.decision
     );
 
-    // 2. 非决策路由组选路开销断言：对真实编译的 router-core.wasm 做热身后 5 次静态 select-candidates 调用
-    //    （剥离 provider-custom 与 loopback HTTP 干扰），同时在真实 zenpie 网关上确认静态组零 decision 追踪、零假决策命中。
     let wasm_bytes = std::fs::read(plugins_repo().join("core/router-core/plugin.wasm"))
         .expect("read router-core plugin.wasm");
     let manifest_text =
@@ -451,7 +441,6 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
         }
     }))
     .expect("args");
-    // 预热 1 次消除首次线性内存页初始化抖动
     let _ = plugin
         .call(
             &zenpie_host::bus::CallContext::host(),
@@ -487,14 +476,11 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
     eprintln!(
         "[E2E-DECISION-001] router-core.wasm static select-candidates debug samples={static_select_ms:?}ms (min={min_select_ms}ms)"
     );
-    // debug 模式 wasmi 解释器比 release 慢约 30x，这里用宽松简单上界防止 CI 波动，
-    // 同时远低于任何外部 HTTP/决策延迟（600ms）
     assert!(
         min_select_ms < 300,
         "未开启决策的静态路由组选路耗时异常偏高：samples={static_select_ms:?}ms"
     );
 
-    // 3. 真实 zenpie 网关静态路由组零 decision 追踪验证
     for i in 0..3 {
         let (st, rid, _) = env
             .post_messages(
@@ -507,7 +493,6 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
         assert!(tr.decision.is_none());
     }
 
-    // 4. 过滤后仅剩 1 个兼容候选的决策组：直接免决策返回 single_candidate，且不调假决策服务
     let (st2, rid2, _) = env
         .post_messages(
             Some("sess-single"),
@@ -533,7 +518,6 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
     );
 }
 
-/// E2E-DECISION-002：Jev（`systemone`）与 OpenAI 兼容（`openai_chat`）双协议选模成功。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_002_jev_and_openai_chat_protocols_select_successfully() {
     let env = Env::start(true).await;
@@ -605,7 +589,6 @@ async fn e2e_decision_002_jev_and_openai_chat_protocols_select_successfully() {
         oai_decision_reply("oa-deep", 0.85),
     );
 
-    // 1. Jev 协议
     let (st1, rid1, body1) = env
         .post_messages(
             Some("sess-jev-1"),
@@ -642,7 +625,6 @@ async fn e2e_decision_002_jev_and_openai_chat_protocols_select_successfully() {
     assert_eq!(d1.chosen_candidate.as_deref(), Some("opus-deep"));
     assert!((d1.confidence.expect("confidence") - 0.89).abs() < 1e-6);
 
-    // 2. OpenAI 兼容协议
     let (st2, rid2, body2) = env
         .post_chat(
             Some("sess-oai-1"),
@@ -675,7 +657,6 @@ async fn e2e_decision_002_jev_and_openai_chat_protocols_select_successfully() {
     assert!((d2.confidence.expect("confidence") - 0.85).abs() < 1e-6);
 }
 
-/// E2E-DECISION-003：同会话连续 5 轮亲和锁定（含 tool 回传与故意命中他模型描述的追问）与 `/api/v1/router/status` 指标。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_003_session_affinity_5_turns_with_tool_turn_and_status_metrics() {
     let env = Env::start(true).await;
@@ -705,7 +686,6 @@ async fn e2e_decision_003_session_affinity_5_turns_with_tool_turn_and_status_met
         .await
         .expect("settings");
 
-    // 仅给第 1 轮排队 1 次 Jev 响应；若后 4 轮再调 Jev 会收到 404 或增加命中数
     env.up
         .once("POST", "/jev/v1/systemone", jev_reply("opus-deep", 0.92));
 
@@ -775,7 +755,6 @@ async fn e2e_decision_003_session_affinity_5_turns_with_tool_turn_and_status_met
     );
 }
 
-/// E2E-DECISION-004：目标故障自动换绑且旧目标恢复后不回切。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_004_target_failover_rebinds_and_never_switches_back() {
     let env = Env::start(true).await;
@@ -804,7 +783,6 @@ async fn e2e_decision_004_target_failover_rebinds_and_never_switches_back() {
         .await
         .expect("settings");
 
-    // 第 1 轮选定候选 A（sonnet-default）
     env.up.once(
         "POST",
         "/jev/v1/systemone",
@@ -822,7 +800,6 @@ async fn e2e_decision_004_target_failover_rebinds_and_never_switches_back() {
     assert_eq!(env.up.hits("/an-sonnet/v1/messages").len(), 1);
     assert_eq!(env.up.hits("/an-opus/v1/messages").len(), 0);
 
-    // 第 2 轮：候选 A 持续返回 502（覆盖 #62 瞬态 2 次重试），网关顺延到候选 B（opus-deep）返回 200 并换绑亲和到 B
     for _ in 0..3 {
         env.up.once(
             "POST",
@@ -837,7 +814,6 @@ async fn e2e_decision_004_target_failover_rebinds_and_never_switches_back() {
     assert_eq!(sonnet_hits_after_turn2, 4);
     assert_eq!(env.up.hits("/an-opus/v1/messages").len(), 1);
 
-    // 第 3 轮：候选 A 已恢复 200（always），同会话继续走 B，不回切到 A
     let (s3, rid3, b3) = env.post_messages(Some("sess-rebind"), &body_req).await;
     assert_eq!(s3, 200);
     assert!(String::from_utf8_lossy(&b3).contains("opus-ok"));

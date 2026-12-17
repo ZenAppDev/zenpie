@@ -1,5 +1,3 @@
-
-
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{ProviderModelFetchStatus, ProviderModelsResponse, RefreshProviderModelsRequest};
 use zenpie_x::ota::UpdateState;
@@ -645,7 +643,7 @@ pub async fn dispatch_ops_command(
             if !rt.active_workspace.is_local() {
                 return CommandFlow::Continue;
             }
-            
+
             let has_changes = Box::pin(crate::agent_sync::probe_agent_sync_has_changes(
                 &rt.local_admin,
                 &rt.host,

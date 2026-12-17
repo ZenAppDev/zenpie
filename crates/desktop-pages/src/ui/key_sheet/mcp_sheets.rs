@@ -4,7 +4,6 @@ pub use desktop_widgets::ui::key_sheet::mcp_sheets::*;
 #[path = "mcp_sheets_tests.rs"]
 mod tests;
 
-
 use cpui::{Key, Ui};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
@@ -16,8 +15,7 @@ use super::mcp_oauth_fields::{
     render_oauth_client_secret_section,
 };
 use super::{
-    field_label, labeled_input, sheet_cancel_save, sheet_error_box, sheet_info_bar,
-    sheet_ok_box,
+    field_label, labeled_input, sheet_cancel_save, sheet_error_box, sheet_info_bar, sheet_ok_box,
 };
 use crate::hub::{PreparedMcpSecret, Request, Response};
 use crate::session::Command;
@@ -30,19 +28,15 @@ use crate::ui::components::{
 use crate::ui::motion::motion_for;
 use crate::ui::plugins::decl_action_form::find_action;
 
-
 impl ShellView {
-    
     pub fn open_secret_add_sheet(&mut self, plugin: String, pool: String, title: String) {
         self.models_ui.key_sheets.open_add_key(plugin, pool, title);
     }
 
-    
     pub fn open_secret_edit_sheet(&mut self, plugin: String, pool: String, key: PoolKeyStatus) {
         self.models_ui.key_sheets.open_edit_key(plugin, pool, key);
     }
 
-    
     pub fn open_mcp_server_editor(&mut self, server: McpServerInfo) {
         let mcp_active = self.live.as_ref().is_some_and(|live| {
             live.mcp_enabled
@@ -68,7 +62,6 @@ impl ShellView {
             .open_mcp_edit(server, describe.as_ref());
     }
 
-    
     pub fn render_key_sheets_overlay(&mut self, ui: &mut Ui<'_>) {
         let p = *self.palette();
         let reduce_motion = self.reduce_motion();

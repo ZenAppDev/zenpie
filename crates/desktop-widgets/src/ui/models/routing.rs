@@ -1,24 +1,22 @@
-use zenpie_api::RouterStatus;
 use crate::plugins::{LocalPluginsSnapshot, PluginHost};
+use zenpie_api::RouterStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouterEngineAvailability {
-    
     Active(String),
-    
+
     Loading,
-    
+
     Disabled {
         id: String,
         host: PluginHost,
         needs_confirm: bool,
     },
-    
+
     Uninstalled,
 }
 
 impl RouterEngineAvailability {
-    
     pub fn is_blocked(&self) -> bool {
         matches!(self, Self::Disabled { .. } | Self::Uninstalled)
     }

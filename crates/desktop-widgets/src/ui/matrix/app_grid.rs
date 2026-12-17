@@ -1,8 +1,3 @@
-use std::collections::BTreeSet;
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{McpServerInfo, PeerHealth, ReflectedToolInfo};
-use zenpie_decl::{Assignment, LoadMode};
 use super::skill_meta::cached_skill_meta;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{
@@ -14,6 +9,11 @@ use crate::matrix::{
 use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::components::{c, empty_state_card, label, scroll_column, tonal_section, weight};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::collections::BTreeSet;
+use zenpie_api::{McpServerInfo, PeerHealth, ReflectedToolInfo};
+use zenpie_decl::{Assignment, LoadMode};
 
 pub const AGENT_COL_W: f32 = 108.0;
 pub const TABLE_LOAD_MODE_COL_W: f32 = 96.0;

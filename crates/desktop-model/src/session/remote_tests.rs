@@ -148,8 +148,6 @@ fn build_workspace_summaries_merges_managed_and_inference_only_peers() {
     assert_eq!(list[1].online, Some(true));
     assert_eq!(list[1].latency_ms, Some(45));
 
-    
-    
     let probing_peers = vec![
         PeerInfo {
             health: PeerHealth::Probing,
@@ -189,7 +187,6 @@ fn apply_desktop_node_update_preserves_admin_key_and_upgrades_peer_when_key_adde
         })
         .expect("seed node");
 
-    
     let (touched, list, saved) = apply_desktop_node_update(
         &store,
         &UpdateRemoteServerRequest {
@@ -220,7 +217,6 @@ fn apply_desktop_node_update_preserves_admin_key_and_upgrades_peer_when_key_adde
     );
     assert_eq!(saved.admin_key.as_deref(), Some("zpa_existing_secret"));
 
-    
     let (touched_peer, list_peer, saved_peer) = apply_desktop_node_update(
         &store,
         &UpdateRemoteServerRequest {
@@ -242,7 +238,6 @@ fn apply_desktop_node_update_preserves_admin_key_and_upgrades_peer_when_key_adde
     assert_eq!(list_peer.len(), 1);
     assert!(saved_peer.is_none());
 
-    
     let (touched_upgrade, list_upgrade, saved_upgrade) = apply_desktop_node_update(
         &store,
         &UpdateRemoteServerRequest {

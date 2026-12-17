@@ -11,8 +11,8 @@ body:
     id: context
     attributes:
       label: 背景与问题
-      description: 为什么要讨论这件事？关联哪个架构章节或痛点？
-      placeholder: 例如：docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节 ...
+      description: 为什么要讨论这件事？当前痛点或背景是什么？
+      placeholder: 例如：现有流程在某个场景下存在什么问题 ...
     validations:
       required: true
   - type: textarea

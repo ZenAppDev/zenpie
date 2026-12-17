@@ -17,13 +17,6 @@ mod state;
 mod theme_sync;
 mod usage;
 
-
-
-
-
-
-
-
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock, mpsc};
 use std::time::{Duration, Instant};
@@ -39,10 +32,8 @@ use crate::tokens::{
     WindowBackdrop, sidebar_collapsed, size,
 };
 
-
 use components::{c_alpha, gradient_from_spec};
 use state::{FontDownloadOutcome, LiveMatrix};
-
 
 pub use state::APPLIED_NOTICE_AUTO_DISMISS;
 
@@ -65,20 +56,17 @@ const BRAND_ICON_LIGHT_PNG: &[u8] =
 const BRAND_ICON_DARK_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-64.png");
 
-
 pub fn brand_icon_light() -> Option<Bitmap> {
     static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
     ICON.get_or_init(|| Bitmap::from_png(BRAND_ICON_LIGHT_PNG).ok())
         .clone()
 }
 
-
 pub fn brand_icon_dark() -> Option<Bitmap> {
     static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
     ICON.get_or_init(|| Bitmap::from_png(BRAND_ICON_DARK_PNG).ok())
         .clone()
 }
-
 
 pub struct ShellView {
     mode: ThemeMode,
@@ -159,7 +147,6 @@ impl std::fmt::Debug for ShellView {
 }
 
 impl ShellView {
-    
     pub fn new(page: PageId, mode: ThemeMode, drawer: bool) -> Self {
         let capabilities = Vec::new();
         let nav = NavModel::build(&capabilities);
@@ -256,34 +243,28 @@ impl ShellView {
         view
     }
 
-    
     pub fn set_ota_hint(&mut self, hint: Option<String>) {
         let is_applied = hint.as_deref().is_some_and(state::is_applied_update_hint);
         self.ota_hint = hint;
         self.ota_hint_deadline = is_applied.then(|| Instant::now() + APPLIED_NOTICE_AUTO_DISMISS);
     }
 
-    
     pub fn hide_accounts(&self) -> bool {
         self.hide_accounts
     }
 
-    
     pub fn reduce_motion(&self) -> bool {
         self.reduce_motion
     }
 
-    
     pub fn close_to_tray(&self) -> bool {
         self.close_to_tray
     }
 
-    
     pub fn palette(&self) -> &Palette {
         &self.palette
     }
 
-    
     pub(super) fn clear_inactive_page_views(&mut self) {
         if self.page != PageId::Plugins {
             self.clear_plugin_inspector();
@@ -298,7 +279,6 @@ impl ShellView {
         self.models_ui.key_sheets.clear_all();
     }
 
-    
     pub(super) fn drop_window_subviews(&mut self) {
         self.clear_plugin_inspector();
         self.clear_plugin_sources_drawer();
@@ -363,8 +343,6 @@ impl ShellView {
         }
     }
 
-    
-    
     pub(crate) fn is_ui_busy(&self) -> bool {
         if self.palette_open
             || self.remote_sheet_open
@@ -393,7 +371,6 @@ impl ShellView {
             .store(self.is_ui_busy(), std::sync::atomic::Ordering::Release);
     }
 
-    
     pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
         if !self.waker_attached {
             self.waker_attached = true;
@@ -416,8 +393,6 @@ impl ShellView {
         let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(width);
         let active_ui_font = self.active_ui_font_kind();
 
-        
-        
         ui.column()
             .fill()
             .font(active_ui_font)
@@ -433,7 +408,6 @@ impl ShellView {
                 ui.row().fill().children(|ui| {
                     self.sidebar(ui, effective_collapsed);
 
-                    
                     ui.row().fill().pr(10.0).pb(10.0).children(|ui| {
                         let sheet_border_alpha = if p.is_translucent() { 0.82 } else { 0.90 };
                         ui.column()
@@ -454,7 +428,6 @@ impl ShellView {
                 });
             });
 
-        
         self.command_palette_overlay(ui);
         self.remote_pairing_sheet_overlay(ui);
         self.flush_toasts(ui);

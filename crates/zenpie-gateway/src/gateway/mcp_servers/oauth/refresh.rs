@@ -1,5 +1,3 @@
-//! Per-server single-flight OAuth 2.1 proactive & reactive 401 token refresh coordinator.
-
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -75,7 +73,6 @@ fn report_oauth_pool_unauthorized(s: &Shared, plugin_id: &str, pool: &str) {
     }
 }
 
-/// Parses `PluginError` emitted by an OAuth MCP server on HTTP 401 (`mcp_oauth_401:<id>[:<hash>]`).
 pub(crate) fn parse_oauth_401_signal(err: &PluginError) -> Option<(String, Option<String>)> {
     if err.code != ErrorCode::AuthExpired {
         return None;
@@ -282,7 +279,6 @@ async fn refresh_server_single_flight(
     }
 }
 
-/// Proactively refreshes any soon-to-expire OAuth MCP token before a downstream RPC.
 pub(crate) async fn ensure_oauth_ready(s: &Shared, server_id: Option<&str>) {
     let Some(plugin_id) = active_mcp_plugin_id(s) else {
         return;
@@ -308,8 +304,6 @@ pub(crate) async fn ensure_oauth_ready(s: &Shared, server_id: Option<&str>) {
     }
 }
 
-/// Reactively refreshes a server's OAuth token under per-server single-flight mutex after HTTP 401.
-/// Returns `true` if a fresh (or already-rotated) access token is ready for a single retry.
 pub(crate) async fn try_refresh_after_401(
     s: &Shared,
     server_id: &str,
@@ -321,8 +315,6 @@ pub(crate) async fn try_refresh_after_401(
     refresh_server_single_flight(s, &plugin_id, server_id, stale_access_hash, true).await
 }
 
-/// Marks an OAuth MCP server permanently dead (`oauth.dead = true` + `KeyOutcome::Unauthorized`)
-/// when a post-refresh retry still returns HTTP 401.
 pub(crate) async fn mark_oauth_rejected_dead(s: &Shared, server_id: &str) {
     let Some(plugin_id) = active_mcp_plugin_id(s) else {
         return;

@@ -1,6 +1,3 @@
-use cpui::{Align, Side, Ui};
-use cpui_icons::IconName;
-use zenpie_api::{ProtocolCapabilities, ProtocolConfig};
 use super::keys_zones::outlined_card;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
@@ -11,6 +8,9 @@ use crate::ui::protocol::{
     MatrixCell, ProtocolAction, ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel,
     protocol_spec, render_compat_policy_controls,
 };
+use cpui::{Align, Side, Ui};
+use cpui_icons::IconName;
+use zenpie_api::{ProtocolCapabilities, ProtocolConfig};
 
 pub struct BottomMatrixPolicyCtx<'a> {
     pub two_col: bool,
@@ -68,11 +68,11 @@ pub fn render_compat_policy_card(
             hairline_h(ui, p);
             render_compat_policy_controls(ui, p, cfg, state, matrix, actions);
         });
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     super::gateway::LAST_GATEWAY_PROBE.with(|slot| {
         slot.borrow_mut().policy_card_rect = Some(policy_resp.rect());
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = policy_resp;
 }
 
@@ -238,7 +238,6 @@ pub fn render_compact_protocol_matrix_card(
                 return;
             }
 
-            
             ui.column()
                 .w_fill()
                 .rounded(size::COMPACT_TRACK_RADIUS)
@@ -305,11 +304,11 @@ pub fn render_compact_protocol_matrix_card(
                 .unwrap_or("协议相同时优先直接转发，协议不同时自动互转请求与流式响应。");
             label(ui, type_scale::CAPTION, p.text_tertiary, note).w_fill();
         });
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     super::gateway::LAST_GATEWAY_PROBE.with(|slot| {
         slot.borrow_mut().matrix_card_rect = Some(matrix_resp.rect());
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = matrix_resp;
 }
 

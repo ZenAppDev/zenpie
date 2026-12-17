@@ -1,7 +1,5 @@
 use crate::ui::agents::detail::AgentDetailTab;
 
-
-
 use cpui::{App, Bitmap, ClipboardImage, Context, Locale, Offscreen, Theme, Ui};
 use zenpie_api::{
     InferenceModelItem, McpServerInfo, ModelPolicyDto, ProviderModelItem, ProviderModelLimit,
@@ -70,7 +68,7 @@ fn agent_model_sheet_renders_200_models_without_collapsing_offscreen() {
 
     let mut off = Offscreen::new(560.0, 720.0, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
-    
+
     ctx.frame(&mut off, &mut harness);
     ctx.frame(&mut off, &mut harness);
 
@@ -630,7 +628,6 @@ fn tiered_preview_drawer_renders_core_configs_and_collapsed_skills_cleanly_offsc
         ),
     ];
 
-    
     let skill_specs = [
         ("pdf-toolkit", true, false, true, 4, 48_200u64),
         ("ui-audit", true, true, true, 3, 21_400u64),
@@ -743,7 +740,6 @@ fn tiered_preview_drawer_renders_core_configs_and_collapsed_skills_cleanly_offsc
         "collapsed skills must not render inner file rows"
     );
 
-    
     let target_file = "~/.pi/agent/skills/zenpie-skills/.skills/pdf-toolkit/SKILL.md";
     if let Some(live) = shell.live.as_mut()
         && let Some(st) = live.agent_preview.as_mut()
@@ -879,7 +875,7 @@ fn keep_existing_model_config_disables_controls_and_hugs_three_rows_offscreen() 
         ctx_row.h > 40.0,
         "context row rect must have non-zero height: {ctx_row:?}"
     );
-    
+
     assert_eq!(last_row, ctx_row);
     let bottom_gap = (subcard.y + subcard.h) - (last_row.y + last_row.h);
     assert!(

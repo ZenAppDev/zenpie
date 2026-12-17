@@ -12,9 +12,6 @@ mod search;
 mod sources_sheet;
 mod test_driver;
 
-use cpui::Ui;
-use cpui_icons::IconName;
-use search::{clear_debug_bounds, pump_test_tap, record_debug_bounds, with_plugins_ui_mut};
 use super::ShellView;
 use super::components::{
     label, padded_page, page_header_bar, pointer_on_hover, scroll_column, segmented_control,
@@ -25,9 +22,11 @@ use crate::plugins::PluginHost;
 use crate::session::Command;
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{size, type_scale};
+use cpui::Ui;
+use cpui_icons::IconName;
+use search::{clear_debug_bounds, pump_test_tap, record_debug_bounds, with_plugins_ui_mut};
 
 impl ShellView {
-    
     pub(super) fn start_plugin_update(&mut self, id: String, host: PluginHost) {
         let Some(live) = &mut self.live else {
             return;
@@ -48,8 +47,6 @@ impl ShellView {
         live.message = Some(format!("正在准备更新 {id}…"));
     }
 
-    
-    
     pub fn open_plugin_inspector(&mut self, plugin_id: String) {
         self.clear_plugin_sources_drawer();
         self.inspected_plugin_id = Some(plugin_id.clone());
@@ -74,7 +71,6 @@ impl ShellView {
         }
     }
 
-    
     pub fn clear_plugin_inspector(&mut self) {
         self.inspected_plugin_id = None;
         with_plugins_ui_mut(self, |st| {
@@ -83,7 +79,6 @@ impl ShellView {
         });
     }
 
-    
     pub(super) fn live_plugins(&mut self, ui: &mut Ui<'_>) {
         clear_debug_bounds(self);
         let p = *self.palette();
@@ -249,7 +244,6 @@ impl ShellView {
 
         ui.column().fill().overflow_hidden().children(|ui| {
             padded_page(ui).gap(12.0).children(|ui| {
-                
                 ui.row()
                     .w_fill()
                     .pb(6.0)
@@ -294,7 +288,6 @@ impl ShellView {
                         });
                     });
 
-                
                 let (_, row1_resp) = ui
                     .row()
                     .w_fill()
@@ -375,7 +368,6 @@ impl ShellView {
                     self.render_source_filter_strip(ui, live, source_filter.as_deref());
                 }
 
-                
                 let (_, row2_resp) = ui
                     .row()
                     .w_fill()
@@ -441,7 +433,6 @@ impl ShellView {
                     self.render_installed_update_banner(ui);
                 }
 
-                
                 let inspected_id_copy = self.inspected_plugin_id.clone();
                 ui.key(plugin_scroll_id(section, active_category), |ui| {
                     scroll_column(ui).children(|ui| match section {
@@ -469,7 +460,6 @@ impl ShellView {
                 });
             });
 
-            
             if let Some(idx) = next_section_idx {
                 let next = if idx == 1 {
                     PluginSection::Marketplace
@@ -532,7 +522,6 @@ impl ShellView {
                 }
             }
 
-            
             let current_inspected_row = self.inspected_plugin_id().and_then(|id| {
                 self.live
                     .as_ref()
@@ -544,7 +533,6 @@ impl ShellView {
             self.render_plugin_sources_drawer(ui, &tx_clone);
         });
 
-        
         let approval_opt = self.live.as_ref().and_then(|l| l.approval.clone());
         let pending_remove_opt = self.live.as_ref().and_then(|l| l.pending_remove.clone());
         if let Some(modal) = approval_opt.as_ref() {
@@ -554,7 +542,6 @@ impl ShellView {
             self.render_remove_confirm_modal(ui, rm);
         }
 
-        
         pump_test_tap(self);
     }
 }
@@ -568,7 +555,9 @@ mod tests {
 
     use super::*;
     use crate::pages::Status;
-    use crate::plugins::{InstalledPluginRow, PluginHost, PluginUpdateDiagnostic, RemoteCatalogSnapshot};
+    use crate::plugins::{
+        InstalledPluginRow, PluginHost, PluginUpdateDiagnostic, RemoteCatalogSnapshot,
+    };
     use installed::{resolve_installed_update_presentation, should_report_source_unavailable};
 
     const CANONICAL_NINE_SLOTS: [&str; 9] = [
@@ -659,7 +648,6 @@ mod tests {
             PluginCategory::Observer
         );
 
-        
         let rows = vec![
             sample_row("tools-model-catalog", &["tools"], "运行中"),
             sample_row("tools-git-sync", &["tools"], "运行中"),
@@ -741,14 +729,12 @@ mod tests {
             reason: "来源订阅源不可用".into(),
         });
 
-        
         assert!(!should_report_source_unavailable(None, false));
         let (badge_cold, hint_cold) =
             resolve_installed_update_presentation(&row, None, None, false);
         assert!(badge_cold.is_none());
         assert!(hint_cold.is_none());
 
-        
         let remote = RemoteCatalogSnapshot::default();
         assert!(!should_report_source_unavailable(Some(&remote), true));
         let (badge_sync, hint_sync) =
@@ -756,7 +742,6 @@ mod tests {
         assert!(badge_sync.is_none());
         assert!(hint_sync.is_none());
 
-        
         assert!(should_report_source_unavailable(Some(&remote), false));
         let (badge_post, hint_post) =
             resolve_installed_update_presentation(&row, None, Some(&remote), false);
@@ -766,7 +751,6 @@ mod tests {
             Some((Status::Warn, "来源订阅源不可用".to_string()))
         );
 
-        
         let diag = PluginUpdateDiagnostic {
             replacement_id: Some("protocol-bridge".into()),
             replacement_name: Some("协议转换引擎".into()),

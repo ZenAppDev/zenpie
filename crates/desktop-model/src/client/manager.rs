@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -14,56 +5,50 @@ use zenpie_api::{LogEntry, NetworkZone, PeerInfo, PluginInfo, PoolStatus, Reques
 
 use super::{AdminClient, ClientError};
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeAccessMode {
-    
     Managed,
-    
+
     InferenceOnly,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceConfig {
-    
     pub id: String,
-    
+
     pub name: String,
-    
+
     pub zone: NetworkZone,
-    
+
     pub env: Option<String>,
-    
+
     pub inference_url: String,
-    
+
     pub admin_url: Option<String>,
-    
+
     pub is_local: bool,
 }
 
-
 #[derive(Debug, Clone)]
 pub struct InstanceSnapshot {
-    
     pub config: InstanceConfig,
-    
+
     pub access: NodeAccessMode,
-    
+
     pub online: bool,
-    
+
     pub latency_ms: Option<u64>,
-    
+
     pub status: Option<Status>,
-    
+
     pub plugins: Vec<PluginInfo>,
-    
+
     pub keypools: Vec<PoolStatus>,
-    
+
     pub peers: Vec<PeerInfo>,
-    
+
     pub logs: Vec<LogEntry>,
-    
+
     pub error: Option<String>,
 }
 
@@ -84,16 +69,14 @@ impl InstanceSnapshot {
     }
 }
 
-
 #[derive(Debug, Clone)]
 pub struct NodeTrace {
-    
     pub node_id: String,
-    
+
     pub node_name: String,
-    
+
     pub zone: NetworkZone,
-    
+
     pub trace: RequestTrace,
 }
 
@@ -105,19 +88,16 @@ struct ManagedEntry {
     snapshot: InstanceSnapshot,
 }
 
-
 #[derive(Debug, Default)]
 pub struct InstanceManager {
     nodes: BTreeMap<String, ManagedEntry>,
 }
 
 impl InstanceManager {
-    
     pub fn new() -> Self {
         Self::default()
     }
 
-    
     pub fn register_managed(&mut self, config: InstanceConfig, client: AdminClient) {
         let id = config.id.clone();
         let snap = InstanceSnapshot::offline(config.clone(), NodeAccessMode::Managed, None);
@@ -132,7 +112,6 @@ impl InstanceManager {
         );
     }
 
-    
     pub fn register_inference_only(&mut self, config: InstanceConfig) {
         let id = config.id.clone();
         let snap = InstanceSnapshot::offline(
@@ -151,27 +130,22 @@ impl InstanceManager {
         );
     }
 
-    
     pub fn unregister(&mut self, id: &str) -> bool {
         self.nodes.remove(id).is_some()
     }
 
-    
     pub fn client(&self, id: &str) -> Option<&AdminClient> {
         self.nodes.get(id).and_then(|e| e.client.as_ref())
     }
 
-    
     pub fn snapshot(&self, id: &str) -> Option<&InstanceSnapshot> {
         self.nodes.get(id).map(|e| &e.snapshot)
     }
 
-    
     pub fn snapshots(&self) -> Vec<InstanceSnapshot> {
         self.nodes.values().map(|e| e.snapshot.clone()).collect()
     }
 
-    
     pub async fn refresh_node(&mut self, id: &str) -> Result<InstanceSnapshot, ClientError> {
         let (cfg, access, client) = match self.nodes.get(id) {
             Some(entry) => (entry.config.clone(), entry.access, entry.client.clone()),
@@ -202,7 +176,6 @@ impl InstanceManager {
         Ok(snap)
     }
 
-    
     pub async fn refresh_all(&mut self) -> Vec<InstanceSnapshot> {
         let mut set = tokio::task::JoinSet::new();
         for (id, entry) in &self.nodes {
@@ -232,9 +205,6 @@ impl InstanceManager {
         self.snapshots()
     }
 
-    
-    
-    
     pub async fn trace_request(&self, request_id: &str) -> Vec<NodeTrace> {
         let mut out = Vec::new();
         for entry in self.nodes.values() {

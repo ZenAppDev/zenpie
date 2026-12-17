@@ -1,5 +1,3 @@
-
-
 use cpui::{Bitmap, ClipboardImage, Context, Locale, Offscreen, Snapshot};
 use serde_json::json;
 use zenpie_api::{
@@ -361,7 +359,6 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
     ctx.set_locale(Locale::zh_cn());
     let mut off = Offscreen::with_fonts(1440.0, 900.0, 1.0, &fonts).expect("offscreen");
 
-    
     ctx.frame(&mut off, &mut app);
     ctx.frame(&mut off, &mut app);
 
@@ -418,7 +415,6 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         "right-side 复制编号 button must be removed in favor of inline compact copy icon"
     );
 
-    
     assert!(
         endpoint_rect.h >= 44.0,
         "gateway node strip must not collapse (endpoint={endpoint_rect:?})"
@@ -446,7 +442,6 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         );
     }
 
-    
     click_point(
         &mut ctx,
         &mut off,
@@ -502,7 +497,6 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         );
     }
 
-    
     let engine_btn = find_bounds_containing(&ctx, "管理引擎").expect("engine drawer button");
     click_point(
         &mut ctx,
@@ -528,7 +522,6 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
     app.models_ui.protocol_ui.matrix_drawer_open = false;
     ctx.frame(&mut off, &mut app);
 
-    
     click_point(
         &mut ctx,
         &mut off,
@@ -561,7 +554,6 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         );
     }
 
-    
     let adv_btn = find_bounds_containing(&ctx, "高级设置").expect("advanced policy toggle");
     click_point(
         &mut ctx,
@@ -618,7 +610,6 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         "selecting 阻止本次请求 must persist FailClosed policy"
     );
 
-    
     let flush_all_rect = find_bounds_containing(&ctx, "全部立即保存").expect("flush all button");
     click_point(
         &mut ctx,
@@ -647,7 +638,6 @@ fn gateway_compact_viewports_stack_full_width_without_squeezing_or_clipping() {
     let dump_dir = std::env::var("ZENPIE_DUMP_GATEWAY_SHOTS").ok();
 
     for &(vw, vh, tag) in &[(1080.0_f32, 920.0_f32, "1080"), (960.0, 860.0, "960")] {
-        
         let (mut empty_app, _rx_empty) = rich_gateway_shell();
         if let Some(live) = empty_app.live.as_mut() {
             live.issued_key = None;
@@ -723,7 +713,6 @@ fn gateway_compact_viewports_stack_full_width_without_squeezing_or_clipping() {
             "[{tag}] admin key row must keep label and '保留最后一把' pill horizontally aligned without wrapping/clipping (desktop={desktop_rect:?}, pill={keep_last_rect:?})"
         );
 
-        
         let (mut rich_app, _rx_rich) = rich_gateway_shell();
         ctx.frame(&mut off, &mut rich_app);
         ctx.frame(&mut off, &mut rich_app);
@@ -840,7 +829,6 @@ fn gateway_zone_label_reports_remote_when_managing_remote_instance() {
         "远程"
     );
 
-    
     let (mut remote_app, _rx) = rich_gateway_shell();
     if let Some(live) = remote_app.live.as_mut() {
         live.active_workspace = WorkspaceTarget::Remote("corp-gpu".into());
@@ -858,7 +846,6 @@ fn gateway_zone_label_reports_remote_when_managing_remote_instance() {
         "remote workspace must not display local restart/stop icon buttons in 网关实例 card"
     );
 
-    
     let (mut app, _rx) = rich_gateway_shell();
     if let Some(live) = app.live.as_mut() {
         live.active_workspace = WorkspaceTarget::Remote("vm-us-0-5".into());

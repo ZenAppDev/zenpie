@@ -78,7 +78,6 @@ fn update_pool_key_rotates_secret_and_updates_metadata() {
     assert!(cfg.has_pool_keys("provider-minimax", "minimax-cn"));
     assert!(!cfg.has_pool_keys("provider-minimax", "minimax-global"));
 
-    // Metadata-only update keeps secret untouched.
     let rotated = cfg
         .update_pool_key(
             &key,
@@ -88,7 +87,7 @@ fn update_pool_key_rotates_secret_and_updates_metadata() {
             UpdatePoolKey {
                 label: Some("cn-renamed"),
                 secret: None,
-                weight: Some(0), // clamped to 1
+                weight: Some(0),
                 priority: Some(3),
             },
         )
@@ -102,7 +101,6 @@ fn update_pool_key_rotates_secret_and_updates_metadata() {
     assert_eq!(keys[0].weight, 1);
     assert_eq!(keys[0].priority, 3);
 
-    // Secret rotation re-seals under the same key_id and never leaks plaintext on disk.
     let rotated = cfg
         .update_pool_key(
             &key,
@@ -131,7 +129,6 @@ fn update_pool_key_rotates_secret_and_updates_metadata() {
     assert_eq!(keys[0].weight, 4);
     assert_eq!(keys[0].priority, 3);
 
-    // Missing pool / key returns Ok(None).
     assert_eq!(
         cfg.update_pool_key(
             &key,
@@ -144,7 +141,6 @@ fn update_pool_key_rotates_secret_and_updates_metadata() {
         None
     );
 
-    // Removing the last pool cleans up the empty plugin entry too.
     assert!(cfg.remove_pool("provider-minimax", "minimax-cn"));
     assert!(!cfg.remove_pool("provider-minimax", "minimax-cn"));
     assert!(!cfg.has_pool_keys("provider-minimax", "minimax-cn"));
@@ -351,7 +347,6 @@ fn model_visibility_all_and_allowlist_modes_roundtrip() {
     assert!(cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "anthropic/claude-4"));
     assert!(!cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "  "));
 
-    // All mode: everything enabled except disabled list.
     cfg.set_model_selection(
         "provider-std",
         "openai",
@@ -364,7 +359,6 @@ fn model_visibility_all_and_allowlist_modes_roundtrip() {
     assert!(cfg.is_model_enabled("provider-std", "openai", "gpt-5"));
     assert!(!cfg.is_model_enabled("provider-std", "openai", "gpt-4o-mini"));
 
-    // Allowlist mode: only explicitly enabled models are active.
     cfg.set_model_selection(
         "provider-zenmux",
         "zenmux-builder",
@@ -381,11 +375,9 @@ fn model_visibility_all_and_allowlist_modes_roundtrip() {
     ));
     assert!(!cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "openai/gpt-5"));
 
-    // Resetting back to default removes map key.
     cfg.set_model_selection("provider-std", "openai", ProviderModelSelection::default());
     assert!(!cfg.model_visibility.contains_key("provider-std/openai"));
 
-    // JSON roundtrip preserves visibility.
     let wire = serde_json::to_string(&cfg).expect("ser");
     let back: GatewayConfig = serde_json::from_str(&wire).expect("de");
     assert_eq!(back.model_visibility, cfg.model_visibility);
@@ -414,19 +406,16 @@ fn model_policy_caps_context_without_inflating_and_resolves_per_agent_overrides(
     assert_eq!(policy.effective_context_cap(Some("claude")), Some(200_000));
     assert_eq!(policy.effective_context_cap(Some("codex")), Some(1_000_000));
 
-    // Capping 1M model to 512k globally and 200k for claude.
     assert_eq!(policy.cap_context(None, Some(1_048_576)), Some(524_288));
     assert_eq!(
         policy.cap_context(Some("claude"), Some(1_048_576)),
         Some(200_000)
     );
-    // Never inflates smaller models!
     assert_eq!(policy.cap_context(None, Some(128_000)), Some(128_000));
     assert_eq!(
         policy.cap_context(Some("codex"), Some(128_000)),
         Some(128_000)
     );
-    // Never fabricates a limit for unknown native context.
     assert_eq!(policy.cap_context(None, None), None);
     assert_eq!(policy.cap_context(Some("claude"), None), None);
 
@@ -454,7 +443,6 @@ fn provider_preferred_protocol_precedence_and_auto_clear_roundtrip() {
         None
     );
 
-    // Plugin-level fallback applies to providers under that plugin.
     cfg.set_provider_preferred_protocol("provider-std", "", Some("anthropic"));
     assert_eq!(
         cfg.provider_preferred_protocol("provider-std", "openai")
@@ -462,7 +450,6 @@ fn provider_preferred_protocol_precedence_and_auto_clear_roundtrip() {
         Some("anthropic")
     );
 
-    // Composite `plugin/provider` takes precedence over plugin-level override.
     cfg.set_provider_preferred_protocol("provider-std", "openai", Some("  OpenAI_Responses  "));
     assert_eq!(
         cfg.provider_preferred_protocol("provider-std", "openai")
@@ -484,7 +471,6 @@ fn provider_preferred_protocol_precedence_and_auto_clear_roundtrip() {
         Some("openai_responses")
     );
 
-    // `"auto"` clears the composite override cleanly.
     loaded.set_provider_preferred_protocol("provider-std", "openai", Some("auto"));
     assert!(
         !loaded

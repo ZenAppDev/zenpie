@@ -2,32 +2,21 @@ pub use view::FlowCanvasView;
 
 pub const CANVAS_STAGE_HEIGHT_PX: f32 = 224.0;
 
-
 pub const MAX_AGENT_NODES: usize = 5;
-
 
 pub const MAX_PROVIDER_NODES: usize = 5;
 
-
 pub const LIVE_TPS_WINDOW_MS: u64 = 90_000;
-
 
 pub const COMPLETION_EXIT_SECS: f32 = 0.8;
 
-
 pub const LIVE_PULSE_CYCLE_SECS: f32 = 1.15;
-
 
 pub const HUB_RIPPLE_SECS: f32 = 1.05;
 
-
 pub const METER_TICK_COUNT: usize = 12;
 
-
 pub const MAX_CONCURRENT_FLIGHTS: usize = 18;
-
-
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Vec2 {
@@ -54,7 +43,6 @@ impl Vec2 {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CubicBezier {
     pub p0: Vec2,
@@ -64,7 +52,6 @@ pub struct CubicBezier {
 }
 
 impl CubicBezier {
-    
     pub fn agent_to_hub(agent_port: Vec2, ingress: Vec2) -> Self {
         let dx = (ingress.x - agent_port.x).max(24.0);
         Self {
@@ -75,7 +62,6 @@ impl CubicBezier {
         }
     }
 
-    
     pub fn hub_to_provider(egress: Vec2, provider_port: Vec2) -> Self {
         let dx = (provider_port.x - egress.x).max(24.0);
         Self {
@@ -86,7 +72,6 @@ impl CubicBezier {
         }
     }
 
-    
     #[inline]
     pub fn point_at(&self, t: f32) -> Vec2 {
         let t = t.clamp(0.0, 1.0);
@@ -103,8 +88,7 @@ impl CubicBezier {
         )
     }
 
-    
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     #[inline]
     pub fn tangent_at(&self, t: f32) -> Vec2 {
         let t = t.clamp(0.0, 1.0);
@@ -122,7 +106,6 @@ impl CubicBezier {
         )
     }
 
-    
     pub fn sample_range(&self, t_start: f32, t_end: f32, steps: usize) -> Vec<Vec2> {
         let a = t_start.clamp(0.0, 1.0);
         let b = t_end.clamp(0.0, 1.0);
@@ -137,7 +120,6 @@ impl CubicBezier {
     }
 }
 
-
 #[inline]
 pub fn ease_in_out_cubic(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -149,25 +131,20 @@ pub fn ease_in_out_cubic(t: f32) -> f32 {
     }
 }
 
-
 #[inline]
 pub fn ease_out_cubic(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
     1.0 - u * u * u
 }
 
-
-
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodePosition {
     pub key: String,
-    
+
     pub port: Vec2,
-    
+
     pub pill_bounds: (f32, f32, f32, f32),
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoverTarget {
@@ -175,7 +152,6 @@ pub enum HoverTarget {
     Provider(String),
     Hub,
 }
-
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlowLayout {
@@ -188,7 +164,7 @@ pub struct FlowLayout {
     pub egress: Vec2,
     pub agents: Vec<NodePosition>,
     pub providers: Vec<NodePosition>,
-    
+
     pub standby_agent_pill: (f32, f32, f32, f32),
     pub standby_provider_pill: (f32, f32, f32, f32),
 }
@@ -210,8 +186,6 @@ pub fn lane_y_positions(count: usize, height: f32, pill_h: f32) -> Vec<f32> {
 }
 
 impl FlowLayout {
-    
-    
     pub fn compute<S: AsRef<str>>(
         width: f32,
         height: f32,
@@ -240,7 +214,7 @@ impl FlowLayout {
         let mut agents = Vec::with_capacity(agent_keys.len());
         for (i, key) in agent_keys.iter().enumerate() {
             let cy = agent_ys[i];
-            
+
             let norm = if agent_keys.len() <= 1 {
                 0.0
             } else {
@@ -316,7 +290,6 @@ impl FlowLayout {
         }
     }
 
-    
     pub fn hit_test(&self, local: Vec2) -> Option<HoverTarget> {
         for a in &self.agents {
             let (l, t, r, b) = a.pill_bounds;

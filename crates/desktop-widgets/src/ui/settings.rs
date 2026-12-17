@@ -1,10 +1,8 @@
-use cpui::Ui;
+pub use super::hub_drawer::open_external_url;
 pub use crate::federation::{normalize_http_url, zone_label as network_zone_text};
 use crate::tokens::Palette;
-use crate::ui::components::{
-    c_alpha, mono_text,
-};
-pub use super::hub_drawer::open_external_url;
+use crate::ui::components::{c_alpha, mono_text};
+use cpui::Ui;
 
 pub const DEFAULT_PROXY_TEST_URL: &str = "https://api.github.com";
 pub const ZENPIE_HOMEPAGE_URL: &str = "https://zenappdev.com/";
@@ -70,12 +68,12 @@ pub fn split_csv(raw: &str) -> Vec<String> {
 }
 
 pub mod about_notes;
+pub mod gateway;
 pub mod gateway_quickstart_cards;
+pub mod keys_zones;
+pub mod network;
 pub mod network_routing;
 pub mod remote_peers;
 pub mod sheets_keys;
 pub mod sync;
-pub mod gateway;
-pub mod keys_zones;
-pub mod network;
 pub use gateway::GatewayTab;

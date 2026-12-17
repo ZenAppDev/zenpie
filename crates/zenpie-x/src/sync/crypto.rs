@@ -1,8 +1,3 @@
-//! 端到端加密凭据协议（`enc:sync:v1:`，docs/architecture/11-cross-device-sync.md 的「规则」一节）。
-//!
-//! 100% 复用工作区统一纯 Rust 密码学原语（[`crate::crypto`]，基于 `graviola` + `subtle`），
-//! 与各设备本机 `MasterKey` 物理隔离，支持强字段 AAD 绑定与“未变零 Diff”幂等导出。
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -17,11 +12,8 @@ use crate::crypto::{
     hex_lower, hkdf_sha256_32, hmac_sha256, random_bytes,
 };
 
-/// 密文前缀（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
 pub const SYNC_ENVELOPE_PREFIX: &str = "enc:sync:v1:";
-/// 恢复口令前缀（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
 pub const SYNC_KEY_PREFIX: &str = "zp-sync-v1-";
-/// `secrets/secrets.enc.json` 格式版本。
 pub const SECRETS_ENVELOPE_SCHEMA_VERSION: u32 = 1;
 
 const HKDF_SALT: &[u8] = b"zenpie-sync";
@@ -30,38 +22,21 @@ const FP_KEY_INFO: &[u8] = b"fp:sync:v1";
 const FP_MSG: &[u8] = b"zenpie-sync-v1";
 const NONCE_LEN: usize = AES_GCM_NONCE_LEN;
 
-/// 凭据加解密错误（严格 fail-closed）。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SyncCryptoError {
-    /// 随机数生成失败。
     #[error("生成随机字节失败：{0}")]
     Random(String),
-    /// 恢复口令格式不合法。
     #[error("SyncKey 恢复口令格式错误：{0}")]
     InvalidKey(String),
-    /// 密钥指纹不匹配。
     #[error("SyncKey 指纹不匹配（远端要求 `{expected}`，当前为 `{actual}`）")]
-    FingerprintMismatch {
-        /// 远端 `manifest.json` 声明的指纹。
-        expected: String,
-        /// 当前 `SyncKey` 计算的指纹。
-        actual: String,
-    },
-    /// 密文格式或认证失败（篡改、密钥错误或 AAD 条目路径不匹配）。
+    FingerprintMismatch { expected: String, actual: String },
     #[error("密文 `{path}` 解密失败：{reason}")]
-    Decrypt {
-        /// 条目逻辑路径。
-        path: String,
-        /// 原因。
-        reason: String,
-    },
-    /// 文件读写错误。
+    Decrypt { path: String, reason: String },
     #[error("读写 SyncKey 文件失败：{0}")]
     Io(String),
 }
 
-/// 独立 256 位跨设备同步主密钥（与本机 `MasterKey` 完全隔离）。
 #[derive(Clone)]
 pub struct SyncKey([u8; 32]);
 
@@ -82,24 +57,20 @@ impl PartialEq for SyncKey {
 impl Eq for SyncKey {}
 
 impl SyncKey {
-    /// 生成一把全新的随机 256 位 `SyncKey`。
     pub fn generate() -> Result<Self, SyncCryptoError> {
         let mut raw = [0u8; 32];
         random_bytes(&mut raw).map_err(|e| SyncCryptoError::Random(e.to_string()))?;
         Ok(Self(raw))
     }
 
-    /// 从 32 字节原始材料构造（测试用）。
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
-    /// 编码为一次性恢复口令 `zp-sync-v1-<base32>`（小写无填充 RFC 4648 base32）。
     pub fn to_recovery_phrase(&self) -> String {
         format!("{SYNC_KEY_PREFIX}{}", base32_encode(&self.0))
     }
 
-    /// 解析恢复口令 `zp-sync-v1-<base32>`（忽略首尾空白与连字符分隔）。
     pub fn from_recovery_phrase(phrase: &str) -> Result<Self, SyncCryptoError> {
         let trimmed = phrase.trim();
         let rest = trimmed.strip_prefix(SYNC_KEY_PREFIX).ok_or_else(|| {
@@ -116,7 +87,6 @@ impl SyncKey {
         Ok(Self(arr))
     }
 
-    /// 优先从 `ZENPIE_SYNC_KEY` 环境变量加载，其次从 `path`（`0600`）文件加载。
     pub fn load_from_env_or_file(path: &Path) -> Result<Option<Self>, SyncCryptoError> {
         if let Ok(env_val) = std::env::var("ZENPIE_SYNC_KEY")
             && !env_val.trim().is_empty()
@@ -131,7 +101,6 @@ impl SyncKey {
         }
     }
 
-    /// 原子保存恢复口令到 `0600` 文件。
     pub fn save_to_file(&self, path: &Path) -> Result<(), SyncCryptoError> {
         let mut text = self.to_recovery_phrase();
         text.push('\n');
@@ -143,14 +112,12 @@ impl SyncKey {
         hkdf_sha256_32(Some(HKDF_SALT), &self.0, info)
     }
 
-    /// 计算不可逆密钥指纹：`hex(HMAC-SHA256(fp_key, "zenpie-sync-v1"))[0..16]`（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
     pub fn fingerprint(&self) -> String {
         let fp_key = self.derive_subkey(FP_KEY_INFO);
         let tag = hmac_sha256(&fp_key, FP_MSG);
         hex_lower(&tag[..8])
     }
 
-    /// 校验与远端 `manifest.json` 的 `sync_key_fingerprint` 是否一致。
     pub fn verify_fingerprint(&self, expected: &str) -> Result<(), SyncCryptoError> {
         let actual = self.fingerprint();
         if constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
@@ -163,7 +130,6 @@ impl SyncKey {
         }
     }
 
-    /// 使用 `AAD = "enc:sync:v1|" + item_path` 与全新随机 96 位 nonce 加密单条凭据。
     pub fn seal_entry(&self, item_path: &str, plaintext: &[u8]) -> Result<String, SyncCryptoError> {
         let enc_key = self.derive_subkey(ENC_KEY_INFO);
         let mut nonce_bytes = [0u8; NONCE_LEN];
@@ -177,7 +143,6 @@ impl SyncKey {
         Ok(format!("{SYNC_ENVELOPE_PREFIX}{b64}"))
     }
 
-    /// 解密单条凭据；校验前缀、长度、认证标签及 AAD 条目路径绑定。
     pub fn open_entry(&self, item_path: &str, sealed: &str) -> Result<Vec<u8>, SyncCryptoError> {
         let rest =
             sealed
@@ -211,8 +176,6 @@ impl SyncKey {
         })
     }
 
-    /// 未变零 Diff 加密（docs/architecture/11-cross-device-sync.md 的「规则」一节）：若仓库内已有同路径密文且常量时间比对明文未变化，
-    /// 原样保留旧密文（0 行 Git Diff）；否则用新随机 nonce 重加密。
     pub fn seal_entry_idempotent(
         &self,
         item_path: &str,
@@ -230,16 +193,11 @@ impl SyncKey {
     }
 }
 
-/// `secrets/secrets.enc.json` 规范信封结构（docs/architecture/11-cross-device-sync.md 的「规则」一节）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretsEnvelope {
-    /// 格式版本（固定 1）。
     pub schema_version: u32,
-    /// 算法名（`aes-256-gcm`）。
     pub algorithm: String,
-    /// 密钥派生算法（`hkdf-sha256`）。
     pub kdf: String,
-    /// 按逻辑路径升序排列的密文条目。
     #[serde(default)]
     pub entries: BTreeMap<String, String>,
 }
@@ -256,7 +214,6 @@ impl Default for SecretsEnvelope {
 }
 
 impl SecretsEnvelope {
-    /// 导出加密信封（对照已有信封实现未变条目零 Diff）。
     pub fn seal_map(
         key: &SyncKey,
         plains: &BTreeMap<String, String>,
@@ -276,7 +233,6 @@ impl SecretsEnvelope {
         })
     }
 
-    /// 整体解密全部条目；任一条目失败则整份 fail-closed 返回错误。
     pub fn open_map(&self, key: &SyncKey) -> Result<BTreeMap<String, String>, SyncCryptoError> {
         if self.schema_version != SECRETS_ENVELOPE_SCHEMA_VERSION {
             return Err(SyncCryptoError::Decrypt {
@@ -374,11 +330,9 @@ mod tests {
         assert!(
             env1.entries["keypools/provider-std/openai/key-1"].starts_with(SYNC_ENVELOPE_PREFIX)
         );
-        // 相同明文二次导出必须产生 0 Diff（完全相等密文）
         let env2 = SecretsEnvelope::seal_map(&k1, &plains, Some(&env1)).expect("seal2");
         assert_eq!(env1, env2, "未变凭据二次导出必须保留原密文实现 0 Diff");
 
-        // 修改其中一条明文后仅该条重加密，另一条保持原密文
         let mut plains2 = plains.clone();
         plains2.insert("peers/cloud-hk/api_key".into(), "zpk_peer_new".into());
         let env3 = SecretsEnvelope::seal_map(&k1, &plains2, Some(&env2)).expect("seal3");
@@ -391,12 +345,9 @@ mod tests {
             env2.entries["peers/cloud-hk/api_key"]
         );
 
-        // 正确密钥解密还原
         assert_eq!(env3.open_map(&k2).expect("open"), plains2);
-        // 错误密钥 fail-closed
         assert!(env3.open_map(&wrong).is_err());
 
-        // 置换条目路径（AAD 不匹配）必须 fail-closed
         let mut swapped = env1.clone();
         let a = swapped.entries["keypools/provider-std/openai/key-1"].clone();
         let b = swapped.entries["peers/cloud-hk/api_key"].clone();

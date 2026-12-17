@@ -1,9 +1,3 @@
-
-
-
-
-
-
 use serde::{Deserialize, Serialize};
 
 mod accents;
@@ -21,90 +15,78 @@ use surfaces::{
     SURFACE_GRAPHITE_DARK, SURFACE_GRAPHITE_LIGHT, compose_palette, surface_for_preset,
 };
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WindowBackdrop {
-    
     #[default]
     Opaque,
-    
-    
+
     Transparent,
-    
+
     Mica,
-    
+
     MicaAlt,
-    
+
     Blurred,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientSpec {
-    
     pub angle_deg: f32,
-    
+
     pub start_rgb: u32,
-    
+
     pub start_alpha: f32,
-    
+
     pub end_rgb: u32,
-    
+
     pub end_alpha: f32,
 }
 
-
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShadowLayerSpec {
-    
     pub offset_y: f32,
-    
+
     pub blur: f32,
-    
+
     pub spread: f32,
-    
+
     pub alpha: f32,
 }
-
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
-    
     #[default]
     GraphiteLight,
-    
+
     GraphiteDark,
-    
+
     GoogleLight,
-    
+
     GoogleDark,
-    
+
     WarmPaper,
-    
+
     EspressoDark,
-    
+
     NordicFrost,
-    
+
     MidnightNord,
-    
+
     FrostedLight,
-    
+
     FrostedObsidian,
-    
+
     AuroraGlass,
-    
+
     MistGradient,
-    
+
     SunsetGlass,
-    
+
     SakuraGlass,
 }
 
 impl ThemePreset {
-    
     pub const ALL: &'static [Self] = &[
         Self::GraphiteLight,
         Self::GraphiteDark,
@@ -122,7 +104,6 @@ impl ThemePreset {
         Self::SakuraGlass,
     ];
 
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::GraphiteLight => "graphite_light",
@@ -142,7 +123,6 @@ impl ThemePreset {
         }
     }
 
-    
     pub fn parse(key: &str) -> Option<Self> {
         match key {
             "graphite_light" | "light" => Some(Self::GraphiteLight),
@@ -163,7 +143,6 @@ impl ThemePreset {
         }
     }
 
-    
     pub const fn label(self) -> &'static str {
         match self {
             Self::GraphiteLight => "纯净石墨浅色",
@@ -183,7 +162,6 @@ impl ThemePreset {
         }
     }
 
-    
     pub const fn subtitle(self) -> &'static str {
         match self {
             Self::GraphiteLight => "Pure Graphite Light",
@@ -203,7 +181,6 @@ impl ThemePreset {
         }
     }
 
-    
     pub const fn is_dark(self) -> bool {
         matches!(
             self,
@@ -215,7 +192,6 @@ impl ThemePreset {
         )
     }
 
-    
     pub const fn is_translucent(self) -> bool {
         matches!(
             self,
@@ -228,7 +204,6 @@ impl ThemePreset {
         )
     }
 
-    
     pub const fn is_gradient(self) -> bool {
         matches!(
             self,
@@ -236,8 +211,6 @@ impl ThemePreset {
         )
     }
 
-    
-    
     pub const fn fixed_appearance_mode(self) -> Option<AppearanceMode> {
         if self.is_gradient() {
             None
@@ -248,7 +221,6 @@ impl ThemePreset {
         }
     }
 
-    
     pub const fn with_polarity(self, dark: bool) -> Self {
         match (self, dark) {
             (Self::GraphiteLight | Self::GraphiteDark, true) => Self::GraphiteDark,
@@ -268,7 +240,6 @@ impl ThemePreset {
         }
     }
 
-    
     pub const fn preview_colors(self, dark_override: bool) -> (u32, u32, u32) {
         match self {
             Self::GraphiteLight => (0xF4F4F6, 0xFFFFFF, 0xE6E6EB),
@@ -312,7 +283,6 @@ impl ThemePreset {
         }
     }
 
-    
     pub const fn preview_gradient(self, dark_override: bool) -> Option<GradientSpec> {
         let dark = if self.is_gradient() {
             dark_override
@@ -323,24 +293,20 @@ impl ThemePreset {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppearanceMode {
-    
     System,
-    
+
     #[default]
     Light,
-    
+
     Dark,
 }
 
 impl AppearanceMode {
-    
     pub const ALL: &'static [Self] = &[Self::System, Self::Light, Self::Dark];
 
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -349,7 +315,6 @@ impl AppearanceMode {
         }
     }
 
-    
     pub const fn label(self) -> &'static str {
         match self {
             Self::System => "跟随系统",
@@ -358,7 +323,6 @@ impl AppearanceMode {
         }
     }
 
-    
     pub const fn resolve_dark(self, preset: ThemePreset, system_is_dark: bool) -> bool {
         match self {
             Self::Light => false,
@@ -371,144 +335,128 @@ impl AppearanceMode {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
-    
     pub canvas: u32,
-    
+
     pub sidebar: u32,
-    
+
     pub elevated: u32,
-    
+
     pub surface_container_low: u32,
-    
+
     pub surface_container: u32,
-    
+
     pub surface_container_high: u32,
-    
+
     pub segment_track: u32,
-    
+
     pub segment_thumb: u32,
-    
+
     pub hover: u32,
-    
+
     pub hairline: u32,
-    
+
     pub border_strong: u32,
-    
+
     pub text_primary: u32,
-    
+
     pub text_secondary: u32,
-    
+
     pub text_tertiary: u32,
-    
+
     pub accent: u32,
-    
+
     pub accent_hover: u32,
-    
+
     pub accent_active: u32,
-    
+
     pub on_primary: u32,
-    
+
     pub accent_text: u32,
-    
+
     pub primary_container: u32,
-    
+
     pub on_primary_container: u32,
-    
+
     pub ok: u32,
-    
+
     pub ok_soft: u32,
-    
+
     pub warn: u32,
-    
+
     pub warn_soft: u32,
-    
+
     pub error: u32,
-    
+
     pub error_soft: u32,
-    
+
     pub info: u32,
-    
+
     pub info_soft: u32,
-    
+
     pub dark: bool,
-    
+
     pub backdrop: WindowBackdrop,
-    
+
     pub shell_alpha: f32,
-    
+
     pub canvas_alpha: f32,
-    
+
     pub elevated_alpha: f32,
-    
+
     pub shell_gradient: Option<GradientSpec>,
 }
 
-
 pub const LIGHT: Palette = compose_palette(SURFACE_GRAPHITE_LIGHT, AccentPreset::Graphite);
-
 
 pub const DARK: Palette = compose_palette(SURFACE_GRAPHITE_DARK, AccentPreset::Graphite);
 
 impl Palette {
-    
     pub const fn for_preset(preset: ThemePreset, accent: AccentPreset) -> Self {
         Self::resolve(preset, accent, preset.is_dark())
     }
 
-    
     pub const fn resolve(preset: ThemePreset, accent: AccentPreset, dark: bool) -> Self {
         compose_palette(surface_for_preset(preset, dark), accent)
     }
 
-    
     pub const fn is_dark(&self) -> bool {
         self.dark
     }
 
-    
     pub const fn is_translucent(&self) -> bool {
         !matches!(self.backdrop, WindowBackdrop::Opaque)
     }
 
-    
     pub const fn surface_container_high(&self) -> u32 {
         self.surface_container_high
     }
 
-    
     pub const fn outline_variant(&self) -> u32 {
         self.hairline
     }
 
-    
     pub const fn primary(&self) -> u32 {
         self.accent
     }
 
-    
     pub const fn primary_container(&self) -> u32 {
         self.primary_container
     }
 
-    
     pub const fn on_primary_container(&self) -> u32 {
         self.on_primary_container
     }
 
-    
     pub const fn accent_text(&self) -> u32 {
         self.accent_text
     }
 
-    
     pub const fn text_tertiary(&self) -> u32 {
         self.text_tertiary
     }
 
-    
     pub const fn shadow_thumb_spec(&self) -> [ShadowLayerSpec; 2] {
         if self.dark {
             [
@@ -543,7 +491,6 @@ impl Palette {
         }
     }
 
-    
     pub const fn shadow_card_hover_spec(&self) -> ShadowLayerSpec {
         ShadowLayerSpec {
             offset_y: 4.0,
@@ -553,7 +500,6 @@ impl Palette {
         }
     }
 
-    
     pub const fn shadow_overlay_spec(&self) -> ShadowLayerSpec {
         ShadowLayerSpec {
             offset_y: 12.0,
@@ -564,18 +510,15 @@ impl Palette {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
-    
     #[default]
     Light,
-    
+
     Dark,
 }
 
 impl ThemeMode {
-    
     pub const fn palette(self) -> &'static Palette {
         match self {
             ThemeMode::Light => &LIGHT,
@@ -583,7 +526,6 @@ impl ThemeMode {
         }
     }
 
-    
     pub const fn default_preset(self) -> ThemePreset {
         match self {
             ThemeMode::Light => ThemePreset::GraphiteLight,
@@ -591,7 +533,6 @@ impl ThemeMode {
         }
     }
 
-    
     pub const fn appearance_mode(self) -> AppearanceMode {
         match self {
             ThemeMode::Light => AppearanceMode::Light,

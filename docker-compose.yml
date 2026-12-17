@@ -3,63 +3,15 @@ services:
     image: ghcr.io/zenappdev/zenpie:latest
     container_name: zenpie
     restart: unless-stopped
-    # Comment out `ports` below when exposing ZenPie through the optional Caddy reverse proxy.
     ports:
-      - "3625:3625" # AI inference & /mcp
-      - "3626:3626" # Admin API
+      - "3625:3625"
+      - "3626:3626"
     environment:
       ZENPIE_LOG: info
-      # Optional: set your server IP or domain for the generated pairing URI.
-      # ZENPIE_PUBLIC_HOST: ai.example.com
-      # Optional: provide a fixed master key; otherwise /data/master.key is generated on first start.
-      # ZENPIE_MASTER_KEY: ""
     volumes:
       - zenpie-data:/data
 
-  # Optional: Caddy reverse proxy with automatic HTTPS for both ZenPie ports.
-  # To enable:
-  #   1. Replace `ai.example.com` in `configs.caddyfile` below with your domain.
-  #   2. Uncomment the `caddy` service, `caddy-*` volumes, and `configs` block below.
-  #   3. Comment out `zenpie.ports` above so 3625/3626 are only reachable via Caddy.
-  #   4. Generate a pairing URI: `docker exec zenpie zenpie key pair --url https://ai.example.com`
-  #
-  # caddy:
-  #   image: caddy:2-alpine
-  #   container_name: zenpie-caddy
-  #   restart: unless-stopped
-  #   depends_on:
-  #     - zenpie
-  #   ports:
-  #     - "80:80"
-  #     - "443:443"
-  #     - "443:443/udp"
-  #   configs:
-  #     - source: caddyfile
-  #       target: /etc/caddy/Caddyfile
-  #   volumes:
-  #     - caddy-data:/data
-  #     - caddy-config:/config
 
 volumes:
   zenpie-data:
-  # caddy-data:
-  # caddy-config:
 
-# Inline Caddyfile for the optional `caddy` service above (requires Docker Compose >= 2.23.1).
-# Routes Admin API (`/api/v1/*`) to `zenpie:3626` and AI inference & `/mcp` to `zenpie:3625` on one domain.
-# If you prefer separate domains, split into two site blocks pointing to `zenpie:3625` and `zenpie:3626`.
-# configs:
-#   caddyfile:
-#     content: |
-#       ai.example.com {
-#         handle /api/v1/* {
-#           reverse_proxy zenpie:3626 {
-#             flush_interval -1
-#           }
-#         }
-#         handle {
-#           reverse_proxy zenpie:3625 {
-#             flush_interval -1
-#           }
-#         }
-#       }

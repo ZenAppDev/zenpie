@@ -1,11 +1,3 @@
-
-
-
-
-
-
-
-
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -19,11 +11,9 @@ use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
 use super::CatalogPluginRow;
 
-
 pub const MAX_PLUGIN_ICON_BYTES: usize = 32 * 1024;
 const ICON_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const ICON_FETCH_CONCURRENCY: usize = 6;
-
 
 pub fn validate_plugin_icon_svg(svg: &str) -> bool {
     let trimmed = svg.trim();
@@ -162,7 +152,6 @@ fn is_safe_repo_rel_path(rel: &str) -> bool {
     has_normal
 }
 
-
 pub fn catalog_icon_url(index_url: &str, entry_path: &str) -> Option<String> {
     let url = index_url.trim();
     let allowed_scheme = url.starts_with("https://") || url.starts_with("http://");
@@ -196,7 +185,6 @@ fn icon_cache_paths(
 fn cache_stamp(item: &CatalogPluginRow) -> String {
     format!("{}:{}", item.entry.version, item.entry.sha256)
 }
-
 
 pub fn load_cached_catalog_icons(
     cache_dir: &Path,
@@ -257,9 +245,6 @@ async fn fetch_svg_text(client: &HttpClient, url: &str) -> Option<String> {
     let text = String::from_utf8(buf).ok()?;
     validate_plugin_icon_svg(&text).then_some(text)
 }
-
-
-
 
 pub async fn sync_missing_catalog_icons(
     cache_dir: &Path,

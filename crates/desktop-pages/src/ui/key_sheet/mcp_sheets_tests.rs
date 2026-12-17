@@ -117,12 +117,10 @@ fn plugin_driven_stdio_edit_sheet_handles_visible_when_and_encrypted_env_crud() 
     host.open_mcp_edit(sample_stdio_server(), Some(&desc));
     let st = host.mcp_edit.as_mut().expect("opened");
 
-    
     assert!(!st.form.is_visible(&inputs[1], inputs));
     assert!(st.form.is_visible(&inputs[2], inputs));
     assert!(st.form.is_visible(&inputs[3], inputs));
 
-    
     st.form
         .text
         .insert("label".into(), "Computer Use v2".into());
@@ -147,7 +145,6 @@ fn plugin_driven_stdio_edit_sheet_handles_visible_when_and_encrypted_env_crud() 
     assert_eq!(secrets[0].secret, None);
     assert_eq!(secrets[0].metadata_json()["keep_existing"], json!(true));
 
-    
     st.secrets[0].secret = "rotated secret value".into();
     let (_, rotated) = build_mcp_prepare_payload(st, inputs).expect("rotate");
     assert_eq!(rotated[0].secret.as_deref(), Some("rotated secret value"));
@@ -156,7 +153,6 @@ fn plugin_driven_stdio_edit_sheet_handles_visible_when_and_encrypted_env_crud() 
     assert!(!dbg.contains("rotated secret value"));
     assert!(dbg.contains("<redacted>"));
 
-    
     let next_name = next_default_env_name(&st.secrets);
     assert_eq!(next_name, "API_KEY_2");
     st.secrets.push(SecretRowDraft {
@@ -168,13 +164,11 @@ fn plugin_driven_stdio_edit_sheet_handles_visible_when_and_encrypted_env_crud() 
     });
     assert!(build_mcp_prepare_payload(st, inputs).is_err());
 
-    
     st.secrets.truncate(1);
     st.secrets[0].secret.clear();
     st.secrets[0].existing_mask = None;
     assert!(build_mcp_prepare_payload(st, inputs).is_err());
 
-    
     st.secrets.clear();
     let (_, cleared) = build_mcp_prepare_payload(st, inputs).expect("clear env");
     assert!(cleared.is_empty());

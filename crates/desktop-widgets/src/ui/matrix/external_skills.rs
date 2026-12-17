@@ -1,10 +1,3 @@
-use std::path::PathBuf;
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_agent::{
-    AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptMode, ExternalSkill, ExternalSkillStatus,
-};
-use zenpie_decl::{LoadMode, Targets};
 use super::{MatrixWorkbenchState, WorkbenchProps};
 use crate::pages::Status;
 use crate::session::Command;
@@ -13,6 +6,13 @@ use crate::ui::components::{
     c, hairline_h, label, pointer_on_hover, state_layer_hover, status_pill, tonal_section, weight,
 };
 use crate::ui::state::format_bytes;
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::path::PathBuf;
+use zenpie_agent::{
+    AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptMode, ExternalSkill, ExternalSkillStatus,
+};
+use zenpie_decl::{LoadMode, Targets};
 
 pub fn build_adopt_request(
     skill: &ExternalSkill,
@@ -60,7 +60,7 @@ impl MatrixWorkbenchState {
             .border(1.0, c(p.hairline))
             .gap(10.0)
             .children(|ui| {
-                
+
                 let hover_bg = state_layer_hover(p, false);
                 ui.row()
                     .w_fill()
@@ -140,7 +140,7 @@ impl MatrixWorkbenchState {
                     return;
                 }
 
-                
+
                 ui.column()
                     .w_fill()
                     .rounded(size::CONTROL_RADIUS)
@@ -178,7 +178,7 @@ impl MatrixWorkbenchState {
                                     .gap(12.0)
                                     .children(|ui| {
                                         ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
-                                            
+
                                             ui.row()
                                                 .w_fill()
                                                 .flex_wrap()
@@ -243,7 +243,7 @@ impl MatrixWorkbenchState {
                                             .w_fill()
                                             .line_clamp(2);
 
-                                            
+
                                             ui.row()
                                                 .w_fill()
                                                 .flex_wrap()
@@ -290,7 +290,7 @@ impl MatrixWorkbenchState {
                                                 });
                                         });
 
-                                        
+
                                         let confirm_key = skill.primary_path.display().to_string();
                                         let confirming_delete = self
                                             .pending_delete_external_skill

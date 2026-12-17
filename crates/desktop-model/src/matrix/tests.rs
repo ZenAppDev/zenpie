@@ -156,13 +156,11 @@ fn per_agent_cell_toggle_and_column_bulk_operations_preserve_other_columns() {
     assert!(is_agent_enabled_on_assignment(&global, "agent-claude"));
     assert!(!assignment_is_unassigned(&global, &cols));
 
-    
     let without_codex = toggle_agent_on_assignment(&global, "codex", &cols);
     assert!(is_agent_enabled_on_assignment(&without_codex, "claude"));
     assert!(!is_agent_enabled_on_assignment(&without_codex, "codex"));
     assert!(is_agent_enabled_on_assignment(&without_codex, "zed"));
 
-    
     let disabled = Assignment {
         enabled: false,
         ..global.clone()
@@ -173,7 +171,6 @@ fn per_agent_cell_toggle_and_column_bulk_operations_preserve_other_columns() {
     assert!(is_agent_enabled_on_assignment(&single_on, "claude"));
     assert!(!is_agent_enabled_on_assignment(&single_on, "codex"));
 
-    
     let r1 = MatrixRow {
         capability: Capability::Mcp,
         plugin_id: "mcp-hub".into(),

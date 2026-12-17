@@ -11,7 +11,6 @@ use super::{
 };
 
 impl GatewayConfig {
-    /// 读取；文件不存在时返回默认配置。所有 KeyPool 凭据会被试解密一遍（fail-closed）。
     pub fn load(path: &Path, key: &MasterKey) -> Result<Self, ConfigError> {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -34,7 +33,6 @@ impl GatewayConfig {
         Ok(cfg)
     }
 
-    /// 原子写回（`0600`）。
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         let io = |e: std::io::Error| ConfigError::Io {
             path: path.display().to_string(),
@@ -47,7 +45,6 @@ impl GatewayConfig {
         zenpie_x::atomic_write_restricted(path, &text).map_err(io)
     }
 
-    /// 解密某个池的全部 Key。
     pub fn pool_keys(
         &self,
         key: &MasterKey,
@@ -88,7 +85,6 @@ impl GatewayConfig {
         Ok(())
     }
 
-    /// 加密并写入或更新一条 Peer 的推理 API Key（明文不落盘）。
     pub fn seal_peer_api_key(
         key: &MasterKey,
         peer_id: &str,
@@ -99,7 +95,6 @@ impl GatewayConfig {
             .map_err(|source| ConfigError::Crypto { context, source })
     }
 
-    /// 解密某个 Peer 的推理 API Key 明文。
     pub fn peer_api_key(&self, key: &MasterKey, peer_id: &str) -> Result<String, ConfigError> {
         let Some(peer) = self.peers.iter().find(|p| p.id == peer_id) else {
             return Err(ConfigError::Parse {
@@ -115,7 +110,6 @@ impl GatewayConfig {
             .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
     }
 
-    /// 往池里加一把 Key（明文在这里加密），返回分配的 id。
     pub fn add_pool_key(
         &mut self,
         key: &MasterKey,
@@ -150,10 +144,6 @@ impl GatewayConfig {
         Ok(id)
     }
 
-    /// 原地更新池内一把 Key（支持仅改备注/权重/优先级，或同时轮换加密明文）。
-    ///
-    /// 返回 `Ok(Some(true))` 表示凭据明文已轮换，`Ok(Some(false))` 表示仅更新了元数据，
-    /// `Ok(None)` 表示池或 Key 不存在。
     pub fn update_pool_key(
         &mut self,
         key: &MasterKey,
@@ -191,7 +181,6 @@ impl GatewayConfig {
         Ok(Some(secret_rotated))
     }
 
-    /// 删除整个 KeyPool（并在该插件下无剩余池时一并清理空表），返回池是否存在。
     pub fn remove_pool(&mut self, plugin_id: &str, pool_id: &str) -> bool {
         let Some(pools) = self.keypools.get_mut(plugin_id) else {
             return false;
@@ -203,7 +192,6 @@ impl GatewayConfig {
         removed
     }
 
-    /// 判断指定插件的指定 KeyPool 是否至少配置了一把 Key。
     pub fn has_pool_keys(&self, plugin_id: &str, pool_id: &str) -> bool {
         self.keypools
             .get(plugin_id)
@@ -211,7 +199,6 @@ impl GatewayConfig {
             .is_some_and(|spec| !spec.keys.is_empty())
     }
 
-    /// 某个插件某个模块的设置（没有时为空对象）。
     pub fn settings(&self, plugin_id: &str, module_id: &str) -> Value {
         self.plugin_settings
             .get(plugin_id)
@@ -220,19 +207,16 @@ impl GatewayConfig {
             .unwrap_or_else(|| Value::Object(Default::default()))
     }
 
-    /// Whether an explicit model visibility rule has been persisted for `(plugin_id, provider_id)`.
     pub fn has_model_selection(&self, plugin_id: &str, provider_id: &str) -> bool {
         let key = model_visibility_key(plugin_id, provider_id);
         self.model_visibility.contains_key(&key)
     }
 
-    /// Return the configured model selection for `(plugin_id, provider_id)` (defaults to `All`).
     pub fn model_selection(&self, plugin_id: &str, provider_id: &str) -> ProviderModelSelection {
         let key = model_visibility_key(plugin_id, provider_id);
         self.model_visibility.get(&key).cloned().unwrap_or_default()
     }
 
-    /// Check whether `model_id` is enabled for `(plugin_id, provider_id)`.
     pub fn is_model_enabled(&self, plugin_id: &str, provider_id: &str, model_id: &str) -> bool {
         let key = model_visibility_key(plugin_id, provider_id);
         match self.model_visibility.get(&key) {
@@ -241,7 +225,6 @@ impl GatewayConfig {
         }
     }
 
-    /// Update per-provider model visibility selection (removes default entries to keep JSON minimal).
     pub fn set_model_selection(
         &mut self,
         plugin_id: &str,
@@ -257,8 +240,6 @@ impl GatewayConfig {
         }
     }
 
-    /// Resolve effective inference [`WebSearchMode`] for `(plugin_id, provider_id)`:
-    /// checks `"{plugin_id}/{provider_id}"`, then `"{provider_id}"`, then global `web_search_mode`.
     pub fn effective_web_search_mode(&self, plugin_id: &str, provider_id: &str) -> WebSearchMode {
         let qualified = model_visibility_key(plugin_id, provider_id);
         if let Some(&mode) = self.provider_web_search_modes.get(&qualified) {

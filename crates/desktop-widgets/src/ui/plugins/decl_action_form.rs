@@ -1,25 +1,20 @@
-use std::collections::BTreeMap;
-use cpui::Ui;
-use cpui_icons::IconName;
-use serde_json::{Map, Value};
-use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
 use super::decl_form::{DeclChipStyle, decl_option_chip};
 use super::decl_merge::is_field_visible;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{c, label, pointer_on_hover, weight};
+use cpui::Ui;
+use cpui_icons::IconName;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
 
-pub fn find_action<'a>(
-    describe: &'a PluginUiDescribe,
-    action_id: &str,
-) -> Option<&'a ActionSpec> {
+pub fn find_action<'a>(describe: &'a PluginUiDescribe, action_id: &str) -> Option<&'a ActionSpec> {
     describe.actions.iter().find(|a| a.id == action_id)
 }
-
 
 pub fn find_input<'a>(action: &'a ActionSpec, key: &str) -> Option<&'a FieldSpec> {
     action.inputs.iter().find(|f| f.key == key)
 }
-
 
 pub fn field_display_label(field: &FieldSpec) -> &str {
     let trimmed = field.label.trim();
@@ -30,11 +25,9 @@ pub fn field_display_label(field: &FieldSpec) -> &str {
     }
 }
 
-
 pub fn field_placeholder(field: &FieldSpec) -> &str {
     field.placeholder.as_deref().unwrap_or("")
 }
-
 
 pub fn field_description(field: &FieldSpec) -> Option<&str> {
     field
@@ -43,7 +36,6 @@ pub fn field_description(field: &FieldSpec) -> Option<&str> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
-
 
 pub fn select_options(field: &FieldSpec) -> &[SelectOption] {
     match &field.kind {
@@ -69,20 +61,17 @@ pub fn value_to_string(value: &Value, kind: &FieldKind) -> String {
     }
 }
 
-
 #[derive(Debug, Clone, Default)]
 pub struct DeclActionFormState {
     pub text: BTreeMap<String, String>,
     pub select: BTreeMap<String, String>,
     pub bools: BTreeMap<String, bool>,
-    
-    
+
     pub context: Map<String, Value>,
     pub show_advanced: bool,
 }
 
 impl DeclActionFormState {
-    
     pub fn from_inputs(
         inputs: &[FieldSpec],
         initial: &Map<String, Value>,
@@ -122,8 +111,6 @@ impl DeclActionFormState {
         state
     }
 
-    
-    
     pub fn sync_defaults(&mut self, inputs: &[FieldSpec]) {
         for field in inputs {
             match &field.kind {
@@ -161,7 +148,6 @@ impl DeclActionFormState {
         }
     }
 
-    
     pub fn preview_values(&self, inputs: &[FieldSpec]) -> Map<String, Value> {
         let mut preview = self.context.clone();
         for field in inputs {
@@ -226,13 +212,11 @@ impl DeclActionFormState {
         preview
     }
 
-    
     pub fn is_visible(&self, field: &FieldSpec, inputs: &[FieldSpec]) -> bool {
         let preview = self.preview_values(inputs);
         is_field_visible(field, &preview)
     }
 
-    
     pub fn render(
         &mut self,
         ui: &mut Ui<'_>,
@@ -414,11 +398,7 @@ impl DeclActionFormState {
         );
     }
 
-    
-    pub fn build_values(
-        &self,
-        inputs: &[FieldSpec],
-    ) -> Result<Map<String, Value>, String> {
+    pub fn build_values(&self, inputs: &[FieldSpec]) -> Result<Map<String, Value>, String> {
         let preview = self.preview_values(inputs);
         let mut map = self.context.clone();
         for field in inputs {
@@ -658,7 +638,6 @@ mod tests {
         assert_eq!(alpha_vals["alpha_target"], json!("hello"));
         assert!(!alpha_vals.contains_key("beta_items"));
 
-        
         form.select.insert("mode".into(), "beta".into());
         assert!(!form.is_visible(&inputs[1], &inputs));
         assert!(form.is_visible(&inputs[2], &inputs));

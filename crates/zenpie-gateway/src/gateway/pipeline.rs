@@ -1,12 +1,3 @@
-//! 中间件洋葱拦截链与异步只读观察者执行管线（10-middleware-and-observer.md）。
-//!
-//! - **中间件链（`middleware.*`）**：按 `gateway.json` 中 `pipeline.middlewares` 显式顺序，
-//!   请求阶段正序（`M1 → M2 → … → Mk`）、响应阶段逆序（`Mk → … → M2 → M1`）执行；
-//!   支持零拷贝透传、`short-circuit` 洋葱对称回溯、`BodyHandle` 流式管道串联、`fail_open` / `fail_closed`
-//!   故障隔离以及受保护联邦头 / `EffectiveScope` 越权强拦截。
-//! - **观察者总线（`observer.*`）**：独立有界 `mpsc` 队列 + 非阻塞 `try_send`（`drop_newest`）
-//!   + 强制宿主凭据脱敏守门 + 独立熔断自愈（5 次连续失败熔断 30s）+ 周期/手动/停机排空 `flush()`。
-
 mod middleware;
 mod observer;
 pub(crate) mod usage_plugin;
@@ -36,7 +27,6 @@ use zenpie_x::now_unix_ms;
 use self::observer::{ObserverMetrics, ObserverTarget, ObserverWorker};
 use super::{Shared, lock};
 
-/// 中间件严禁伪造或篡改的联邦与安全边界头（10-middleware-and-observer.md）。
 pub(crate) const PROTECTED_HEADERS: &[&str] = &[
     federation_headers::VIA,
     federation_headers::HOPS_REMAINING,
@@ -45,10 +35,8 @@ pub(crate) const PROTECTED_HEADERS: &[&str] = &[
     federation_headers::AGENT,
 ];
 
-/// 基础敏感鉴权头（协议专属鉴权头由 `CompiledProtocolTable::all_auth_headers` 动态叠加，不在此硬编码）。
 const SENSITIVE_REQUEST_HEADERS: &[&str] = &["authorization", "x-api-key", "x-zenpie-admin-key"];
 
-/// 响应回传给客户端时需剥离的逐跳头。
 pub(crate) const DROP_RESPONSE_HEADERS: &[&str] = &[
     "content-length",
     "transfer-encoding",
@@ -57,21 +45,16 @@ pub(crate) const DROP_RESPONSE_HEADERS: &[&str] = &[
     "set-cookie",
 ];
 
-/// 单次请求/响应头改写总字节数上限（64 KiB，10-middleware-and-observer.md）。
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-/// 单个中间件 `meta` JSON 上限（64 KiB，10-middleware-and-observer.md）。
 const MAX_META_BYTES: usize = 64 * 1024;
-/// 中间件改写请求体字节数上限（16 MiB，与 axum 入口一致）。
 const MAX_REWRITTEN_REQUEST_BYTES: usize = 16 << 20;
 
-/// 观察者停用 / 热重载 / 优雅停机排空与最终 `flush()` 预算（5 秒，10-middleware-and-observer.md）。
 pub(crate) const OBSERVER_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
 pub(crate) fn b64(v: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(v)
 }
 
-/// 零堆分配测量 `serde_json::Value` 序列化后的紧凑 JSON 字节数（替代 `serde_json::to_vec` 仅用于测长度）。
 pub(crate) fn json_byte_len(v: &Value) -> usize {
     struct CountingWriter(usize);
     impl std::io::Write for CountingWriter {
@@ -91,7 +74,6 @@ pub(crate) fn json_byte_len(v: &Value) -> usize {
     }
 }
 
-/// 统一将 Wasm 线缆格式头数组（`[{"name": ..., "value": "<b64>"}]`）解码为 `HeaderMap`（按谓词筛选保留头）。
 pub(crate) fn decode_wire_headers_where(
     raw: Option<&Value>,
     keep: impl Fn(&str) -> bool,
@@ -123,7 +105,6 @@ pub(crate) fn decode_wire_headers_where(
     out
 }
 
-/// 统一将 Wasm 线缆格式头数组（`[{"name": ..., "value": "<b64>"}]`）解码为 `HeaderMap`，按 `drop_headers` 大小写不敏感过滤。
 pub(crate) fn decode_wire_headers_filtered(
     raw: Option<&Value>,
     drop_headers: &[&str],
@@ -162,7 +143,6 @@ pub(crate) fn header_map_to_wire(
         .collect()
 }
 
-/// 解析中间件返回的头列表，校验总字节上限（64 KiB）。
 fn parse_wire_headers(list: &[Value]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::with_capacity(list.len());
     let mut total_bytes: usize = 0;
@@ -189,7 +169,6 @@ fn parse_wire_headers(list: &[Value]) -> Result<Vec<(String, Vec<u8>)>, String> 
     Ok(out)
 }
 
-/// 检查中间件输出的头列表是否试图新增、篡改或伪造受保护联邦/安全头（10-middleware-and-observer.md）。
 fn check_protected_headers_unchanged(
     original: &HeaderMap,
     rewritten: &[(String, Vec<u8>)],
@@ -210,9 +189,6 @@ fn check_protected_headers_unchanged(
     Ok(())
 }
 
-// ------------------------------------------------------------------ 强制宿主脱敏守门（10-middleware-and-observer.md）
-
-/// 宿主侧强制脱敏（KeyPool 明文 + 额外传入密钥 + 常见静态凭据前缀 + URL 内联认证口令）。
 pub(crate) fn redact_observer_text(
     keypools: &HostKeyPools,
     extra_secrets: &[&str],
@@ -247,7 +223,6 @@ fn redact_observer_cow<'a>(
     cur
 }
 
-/// 递归就地脱敏 JSON `Value` 中的所有字符串叶子（避免整棵树 `to_string` -> `from_str` 往返解析；无命中的叶子零分配）。
 pub(crate) fn redact_value_in_place(
     keypools: &HostKeyPools,
     extra_secrets: &[&str],
@@ -288,8 +263,6 @@ fn is_enc_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'.' | b'_' | b'-' | b':')
 }
 
-/// 统一零正则词法扫描脱敏：`Bearer <token>`、`enc:sync:v1:`、`enc:v1:`、
-/// `zpk_` / `zpa_` / `sk-` / `vela_ctrl_` / `ghp_` / `github_pat_` / `tvly-`。
 pub(crate) fn redact_static_secrets(input: &str) -> String {
     redact_static_secrets_cow(input).into_owned()
 }
@@ -303,7 +276,6 @@ fn redact_static_secrets_cow(input: &str) -> std::borrow::Cow<'_, str> {
     while i < len {
         let prev_is_token = i > 0 && is_token_char(bytes[i - 1]);
         if !prev_is_token {
-            // 1. 匹配 "Bearer "（大小写不敏感；按字节切片比较，避免多字节 UTF-8 边界 panic）
             if i + 7 < len
                 && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
                 && matches!(bytes[i + 6], b' ' | b'\t')
@@ -326,7 +298,6 @@ fn redact_static_secrets_cow(input: &str) -> std::borrow::Cow<'_, str> {
                 }
             }
             let rest = &input[i..];
-            // 2. 匹配 enc:sync:v1: / enc:v1:
             let enc_prefix_len = if rest.starts_with("enc:sync:v1:") {
                 Some("enc:sync:v1:".len())
             } else if rest.starts_with("enc:v1:") {
@@ -349,7 +320,6 @@ fn redact_static_secrets_cow(input: &str) -> std::borrow::Cow<'_, str> {
                     continue;
                 }
             }
-            // 3. 匹配常见 API key / token 前缀
             let matched_prefix = if rest.starts_with("github_pat_") {
                 Some(11)
             } else if rest.starts_with("vela_ctrl_") {
@@ -393,7 +363,6 @@ fn redact_static_secrets_cow(input: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// 遮盖文本中 URL 内联认证口令（`scheme://user:pass@host`）。
 fn redact_inline_url_credentials_cow(text: &str) -> std::borrow::Cow<'_, str> {
     if !(text.contains("://") && text.contains('@')) {
         return std::borrow::Cow::Borrowed(text);
@@ -434,9 +403,6 @@ fn redact_inline_url_credentials_cow(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-// ------------------------------------------------------------------ 管线请求与响应载体
-
-/// 进入中间件链的请求快照。
 #[derive(Debug, Clone)]
 pub(crate) struct PipelineRequest {
     pub(crate) method: String,
@@ -445,19 +411,15 @@ pub(crate) struct PipelineRequest {
     pub(crate) body: Bytes,
 }
 
-/// 流经中间件 `on-response` 链的响应载体（保留 `Body` 流、`CallOutput` 与独占租约生命周期）。
 pub(crate) struct PipelineResponse {
     pub(crate) status: StatusCode,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Body,
-    /// 维持上游 provider 或流式改写中间件的 `BodyTable` 生命周期，直到响应流结束或被取消。
     pub(crate) hold: Vec<CallOutput>,
-    /// 维持独占槽位（如 `Slot::Protocol`）的数据面租约，直到流式响应完全结束再释放给 `Retired::drain`。
     pub(crate) leases: Vec<zenpie_host::bus::ExclusiveLease>,
 }
 
 impl PipelineResponse {
-    /// 从 axum `Response` 构造管线响应：已知小体积（`<= 4 MiB`）直接零任务缓冲为 `Body::Bytes`，大/未知体积再走通道流。
     pub(crate) async fn from_axum(resp: Response) -> Self {
         use axum::body::HttpBody as _;
         const FAST_BUFFER_LIMIT: usize = 4 * 1024 * 1024;
@@ -509,7 +471,6 @@ impl PipelineResponse {
         }
     }
 
-    /// 构造非流式字节响应（支持 `fail_open` 零成本回退）。
     pub(crate) fn from_bytes(status: StatusCode, headers: HeaderMap, bytes: Bytes) -> Self {
         Self {
             status,
@@ -520,7 +481,6 @@ impl PipelineResponse {
         }
     }
 
-    /// 转为发回客户端的 axum `Response`（就地清理逐跳头；单块内存响应零流封装直出）。
     pub(crate) fn into_axum(mut self) -> Response {
         for name in DROP_RESPONSE_HEADERS {
             self.headers.remove(*name);
@@ -566,7 +526,6 @@ impl PipelineResponse {
     }
 }
 
-/// 中间件执行上下文（10-middleware-and-observer.md，每次调用以 JSON 传入 `ctx`）。
 #[derive(Debug, Clone)]
 pub(crate) struct MiddlewareContext {
     pub(crate) request_id: String,
@@ -597,7 +556,6 @@ impl MiddlewareContext {
     }
 }
 
-/// 已通过 `on-request` 的单个中间件句柄（用于逆序执行 `on-response`）。
 pub(crate) struct PassedMiddleware {
     pub(crate) plugin_id: String,
     pub(crate) on_error: MiddlewareErrorPolicy,
@@ -606,28 +564,27 @@ pub(crate) struct PassedMiddleware {
     pub(crate) metrics: Arc<MiddlewareMetrics>,
 }
 
-/// `on-request` 链执行结果。
 pub(crate) enum OnRequestOutcome {
-    /// 全部中间件通过，继续路由与上游调用。
     Continue {
         req: PipelineRequest,
         ctx: MiddlewareContext,
         passed: Vec<PassedMiddleware>,
     },
-    /// 某中间件短路响应，仅需对已通过的外层前缀逆序执行 `on-response`。
     ShortCircuit {
         resp: PipelineResponse,
         ctx: MiddlewareContext,
         passed: Vec<PassedMiddleware>,
         by: String,
     },
-    /// 某个 `fail_closed` 中间件出错，立即中止并返回 `503 Service Unavailable`。
-    FailClosed { plugin_id: String, message: String },
-    /// 中间件试图伪造受保护头或越权改写 URL / 模型范围，宿主强制 `403 Forbidden`。
-    ScopeViolation { plugin_id: String, message: String },
+    FailClosed {
+        plugin_id: String,
+        message: String,
+    },
+    ScopeViolation {
+        plugin_id: String,
+        message: String,
+    },
 }
-
-// ------------------------------------------------------------------ 指标与管线管理器
 
 #[derive(Debug, Default)]
 pub(crate) struct MiddlewareMetrics {
@@ -644,7 +601,6 @@ impl MiddlewareMetrics {
     }
 }
 
-/// 中间件与观察者执行管线管理器（挂载于 `Shared`）。
 pub(crate) struct PipelineManager {
     mw_metrics: Mutex<BTreeMap<String, Arc<MiddlewareMetrics>>>,
     obs_metrics: Mutex<BTreeMap<String, Arc<ObserverMetrics>>>,
@@ -695,7 +651,6 @@ impl PipelineManager {
         Arc::clone(map.entry(plugin_id.to_string()).or_default())
     }
 
-    /// 零开销检查：当前 `surface` 是否有至少一个已激活且启用的中间件。
     pub(crate) fn has_active_middlewares(&self, s: &Shared, surface: PipelineSurface) -> bool {
         let cfg = s.config();
         let surface_str = surface.as_str();
@@ -706,7 +661,6 @@ impl PipelineManager {
         })
     }
 
-    /// 构造 `GET /api/v1/pipeline` 运行态快照。
     pub(crate) fn status(&self, s: &Shared) -> PipelineStatus {
         let cfg = s.config();
         let now = now_unix_ms();
@@ -801,7 +755,6 @@ pub(crate) fn scope_violation_response(plugin_id: &str, message: &str) -> Pipeli
     middleware_error_response(StatusCode::FORBIDDEN, "scope_violation", plugin_id, message)
 }
 
-/// 将 `zenpie_api::PipelineConfig` 转为落盘记录 `PipelineConfigRecord`。
 pub(crate) fn api_to_record(cfg: &PipelineConfig) -> PipelineConfigRecord {
     PipelineConfigRecord {
         middlewares: cfg
@@ -845,7 +798,6 @@ mod tests {
         assert!(!out.contains("sk-openai987654"), "上游 sk- 凭据必须打码");
         assert!(out.contains(r#""ok":true"#));
 
-        // 含中文多字节 UTF-8 与混合凭据文本不得 panic 且必须准确脱敏
         let zh = "需要管理 Key：上游拒绝了 Bearer tok_zh_12345 与 vela_ctrl_abcdef1234（请检查 KeyPool）";
         let zh_out = redact_observer_text(&pools, &[], zh);
         assert!(zh_out.contains("需要管理 Key："));

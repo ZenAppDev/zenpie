@@ -1,5 +1,3 @@
-
-
 mod agent_autosync;
 #[cfg(test)]
 mod autosync_tests;
@@ -50,24 +48,22 @@ use crate::plugins::{
     PluginHost, RemoteCatalogSnapshot,
 };
 use crate::prefs::DesktopPrefs;
-use crate::shell::CapabilityPlugin;
 use crate::protocol_meta::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
+use crate::shell::CapabilityPlugin;
 use crate::updater::UpdatePreferences;
 use crate::win_install::InstallInfo;
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InstanceConnectionState {
-    
     #[default]
     Connecting,
-    
+
     Running,
-    
+
     SafeMode,
-    
+
     Stopped,
-    
+
     Disconnected,
 }
 
@@ -103,7 +99,6 @@ impl InstanceConnectionState {
         }
     }
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum WorkspaceTarget {
@@ -149,7 +144,6 @@ impl WorkspaceTarget {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceServerSummary {
     pub id: String,
@@ -158,14 +152,13 @@ pub struct WorkspaceServerSummary {
     pub env: Option<String>,
     pub inference_url: String,
     pub admin_url: Option<String>,
-    
+
     pub manageable: bool,
     pub online: Option<bool>,
     pub latency_ms: Option<u64>,
     pub version: Option<String>,
     pub last_error: Option<String>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteProbeReport {
@@ -177,7 +170,6 @@ pub struct RemoteProbeReport {
     pub model_count: usize,
     pub latency_ms: u64,
 }
-
 
 #[derive(Clone)]
 pub struct ConnectRemoteRequest {
@@ -209,7 +201,6 @@ impl std::fmt::Debug for ConnectRemoteRequest {
             .finish()
     }
 }
-
 
 #[derive(Clone)]
 pub struct UpdateRemoteServerRequest {
@@ -283,14 +274,12 @@ pub struct OtaSnapshot {
     pub auto_disabled: bool,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPreviewIntent {
-    
     StartTakeover { policy: AgentSyncPolicy },
-    
+
     SyncUpdate { policy: AgentSyncPolicy },
-    
+
     StopTakeover,
 }
 
@@ -304,24 +293,23 @@ impl Default for AgentPreviewIntent {
 
 #[derive(Debug)]
 pub enum Command {
-    
     SelectWorkspaceScope(WorkspaceTarget),
-    
+
     RefreshWorkspaceServers,
-    
+
     ProbeManagedServer {
         id: String,
     },
-    
+
     ProbeRemoteServer {
         admin_url: String,
         admin_key: String,
     },
-    
+
     ConnectRemoteServer(ConnectRemoteRequest),
-    
+
     UpdateRemoteServer(UpdateRemoteServerRequest),
-    
+
     RemoveRemoteServer {
         id: String,
     },
@@ -344,9 +332,9 @@ pub enum Command {
         reply: tokio::sync::oneshot::Sender<Option<String>>,
     },
     RefreshProviderQuotas,
-    
+
     EnsureProviderQuotasFresh,
-    
+
     EnsureProviderModelsFresh,
     SyncPlugins {
         force: bool,
@@ -369,7 +357,7 @@ pub enum Command {
     ConfirmApply {
         dialog: ApprovalDialogModel,
         confirmed_sha256: String,
-        
+
         enable_after_install: bool,
     },
     Rollback {
@@ -412,17 +400,17 @@ pub enum Command {
         request: Box<PluginDrawerRequest>,
         reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
     },
-    
+
     LoadTraceDetail {
         request_id: String,
     },
-    
+
     LoadTracePreview {
         request_id: String,
         kind: Option<String>,
         item_name: Option<String>,
     },
-    
+
     ClearUsageHistory,
     ProbePeer {
         id: String,
@@ -494,7 +482,7 @@ pub enum Command {
     PlanAgentUnsync {
         plugin_id: String,
     },
-    
+
     LoadAgentPreviewFileDiff {
         digest: String,
         change: FileChange,
@@ -759,7 +747,6 @@ pub enum Update {
     Error(String),
 }
 
-
 pub type SessionWakeSlot = std::sync::Arc<std::sync::RwLock<Option<cpui::Waker>>>;
 
 pub fn notify_wake_slot(slot: &SessionWakeSlot) {
@@ -769,7 +756,6 @@ pub fn notify_wake_slot(slot: &SessionWakeSlot) {
         waker.wake();
     }
 }
-
 
 pub type UiBusyFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 

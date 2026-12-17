@@ -1,9 +1,4 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use super::components::{
-    c, label, pointer_on_hover,
-    state_layer_hover, weight,
-};
+use super::components::{c, label, pointer_on_hover, state_layer_hover, weight};
 use super::svg_icon::render_plugin_icon;
 use crate::pages::Status;
 use crate::plugins::{
@@ -12,6 +7,8 @@ use crate::plugins::{
 };
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{Palette, type_scale};
+use cpui::Ui;
+use cpui_icons::IconName;
 
 pub fn plugin_scroll_id(section: PluginSection, category: PluginCategory) -> String {
     format!("live-plugins-scroll-{}-{}", section.key(), category.key())
@@ -71,11 +68,9 @@ pub fn plugin_icon_tile(
         });
 }
 
-
 pub fn is_plugin_quarantined_or_rejected(state_label: &str) -> bool {
     state_label.contains("拒绝") || state_label.contains("异常停用") || state_label.contains("隔离")
 }
-
 
 pub fn friendly_plugin_status(row: &InstalledPluginRow) -> (Status, &'static str) {
     if !row.pending_reasons.is_empty() {
@@ -96,11 +91,7 @@ pub fn friendly_plugin_status(row: &InstalledPluginRow) -> (Status, &'static str
     }
 }
 
-pub fn installed_matches_search(
-    row: &InstalledPluginRow,
-    description: &str,
-    query: &str,
-) -> bool {
+pub fn installed_matches_search(row: &InstalledPluginRow, description: &str, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
@@ -183,8 +174,6 @@ pub fn pill_tab_bar<S: AsRef<str>>(
     picked
 }
 
-
-
 pub enum Row1Action {
     ToggleAutoUpdate(bool),
     ToggleSourceMenu,
@@ -194,6 +183,6 @@ pub enum Row1Action {
 }
 
 pub mod decl_action_form;
+pub mod decl_form;
 pub mod decl_merge;
 pub mod marketplace_model;
-pub mod decl_form;

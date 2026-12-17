@@ -1,50 +1,41 @@
-
-
-
 use std::net::IpAddr;
 
 use thiserror::Error;
 use zenpie_api::NetworkZone;
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RemoteUriError {
-    
     #[error("请输入远程服务器配对串（zenpie://connect?...）或服务器地址")]
     EmptyInput,
-    
+
     #[error("不支持的配对链接格式：{0}（应为 zenpie://connect?url=...&key=...）")]
     UnsupportedAction(String),
-    
+
     #[error("配对串缺少服务器地址参数（url=...）")]
     MissingUrl,
-    
+
     #[error("服务器地址格式不正确：{0}（请使用 http:// 或 https:// 开头）")]
     InvalidServerUrl(String),
 }
 
-
-
-
 #[derive(Clone, PartialEq, Eq)]
 pub struct ParsedRemoteConnect {
-    
     pub id: String,
-    
+
     pub name: String,
-    
+
     pub zone: NetworkZone,
-    
+
     pub admin_url: String,
-    
+
     pub inference_url: String,
-    
+
     pub admin_key: Option<String>,
-    
+
     pub api_key: Option<String>,
-    
+
     pub allow_insecure_http: bool,
-    
+
     pub from_pairing_uri: bool,
 }
 
@@ -67,8 +58,6 @@ impl std::fmt::Debug for ParsedRemoteConnect {
     }
 }
 
-
-
 pub fn extract_pairing_uri_token(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -87,7 +76,6 @@ pub fn extract_pairing_uri_token(raw: &str) -> Option<&str> {
     (candidate.len() > "zenpie://".len()).then_some(candidate)
 }
 
-
 pub fn looks_like_pairing_uri(input: &str) -> bool {
     let Some(token) = extract_pairing_uri_token(input) else {
         return false;
@@ -97,8 +85,6 @@ pub fn looks_like_pairing_uri(input: &str) -> bool {
     let action = &rest[..action_end];
     action.eq_ignore_ascii_case("connect") || action.eq_ignore_ascii_case("pair")
 }
-
-
 
 pub fn normalize_http_url(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -112,7 +98,6 @@ pub fn normalize_http_url(raw: &str) -> String {
     }
 }
 
-
 pub fn compact_host_port(url: &str) -> String {
     url.trim()
         .trim_start_matches("https://")
@@ -120,7 +105,6 @@ pub fn compact_host_port(url: &str) -> String {
         .trim_end_matches('/')
         .to_string()
 }
-
 
 pub fn mask_secret_preview(secret: &str) -> String {
     let s = secret.trim();
@@ -152,8 +136,6 @@ pub fn mask_secret_preview(secret: &str) -> String {
     format!("{head}••••{tail}")
 }
 
-
-
 pub fn sanitize_server_id(raw: &str) -> String {
     let mut out = String::new();
     let mut prev_sep = false;
@@ -184,7 +166,6 @@ pub fn sanitize_server_id(raw: &str) -> String {
         out
     }
 }
-
 
 pub fn percent_decode(raw: &str) -> String {
     let bytes = raw.as_bytes();
@@ -266,7 +247,7 @@ fn parse_http_url(raw: &str) -> Result<SplitHttpUrl, RemoteUriError> {
     if authority.is_empty() {
         return Err(RemoteUriError::InvalidServerUrl(trimmed.into()));
     }
-    
+
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
 
     let (host, bracketed_host, port) = if let Some(rest) = host_port.strip_prefix('[') {
@@ -319,7 +300,6 @@ fn parse_http_url(raw: &str) -> Result<SplitHttpUrl, RemoteUriError> {
     })
 }
 
-
 pub fn infer_network_zone(url: &str) -> NetworkZone {
     let Ok(parsed) = parse_http_url(url) else {
         return NetworkZone::External;
@@ -335,7 +315,6 @@ fn parse_zone_param(raw: &str) -> Option<NetworkZone> {
         _ => None,
     }
 }
-
 
 pub fn derive_endpoints(
     primary_url: &str,
@@ -357,8 +336,6 @@ pub fn derive_endpoints(
             (full.clone(), full)
         }
         None => {
-            
-            
             if base.scheme == "http" && base.path.is_empty() {
                 (
                     base.format_with_port(Some(3626)),
@@ -387,7 +364,6 @@ pub fn derive_endpoints(
     };
     Ok((admin_url, inference_url))
 }
-
 
 pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriError> {
     let token = extract_pairing_uri_token(raw).ok_or_else(|| {
@@ -462,8 +438,6 @@ pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriErro
     let parsed_host = parse_http_url(&admin_url)?.host;
     let zone = zone_param.unwrap_or_else(|| NetworkZone::classify_host(&parsed_host));
 
-    
-    
     let (admin_key, api_key) = match (admin_key_param, key_param, api_key_param) {
         (Some(adm), _, api) => (Some(adm), api),
         (None, Some(k), None) if k.starts_with("zpk_") => (None, Some(k)),
@@ -497,7 +471,6 @@ pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriErro
         from_pairing_uri: true,
     })
 }
-
 
 pub fn parse_connect_input(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriError> {
     let trimmed = raw.trim();
@@ -570,13 +543,11 @@ mod tests {
         assert_eq!(parsed.api_key.as_deref(), Some("zpk_call5678"));
         assert!(parsed.allow_insecure_http);
 
-        
         let dbg = format!("{parsed:?}");
         assert!(!dbg.contains("zpa_secret1234"));
         assert!(!dbg.contains("zpk_call5678"));
         assert!(dbg.contains("zpa_••••1234"));
 
-        
         let api_only =
             parse_connect_input("zenpie://connect?url=http://192.168.1.50:3626&key=zpk_only9999")
                 .expect("api-only pairing uri");

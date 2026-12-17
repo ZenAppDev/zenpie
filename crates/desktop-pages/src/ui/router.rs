@@ -1,5 +1,3 @@
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 

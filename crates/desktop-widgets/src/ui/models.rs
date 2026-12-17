@@ -1,12 +1,10 @@
-use std::collections::BTreeMap;
-use crate::ui::models::catalog::{
-    ProviderBrandGroup, auth_supports_api_key, login_methods,
-};
+use super::key_sheet::KeySheetHost;
+use super::protocol::ProtocolWorkspaceState;
+use crate::ui::models::catalog::{ProviderBrandGroup, auth_supports_api_key, login_methods};
 use crate::ui::models::custom_std::ProviderStdOverlayState;
 use crate::ui::models::login_sheet::{LoginTargetSpec, ProviderLoginOverlayState};
 use crate::ui::models::route_editor::RouteEditorState;
-use super::key_sheet::KeySheetHost;
-use super::protocol::ProtocolWorkspaceState;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProviderDetailTab {
@@ -15,8 +13,6 @@ pub enum ProviderDetailTab {
     Models,
     PluginConfig,
 }
-
-
 
 #[derive(Debug, Default)]
 pub struct ModelsWindowState {
@@ -28,8 +24,7 @@ pub struct ModelsWindowState {
     pub provider_tab: ProviderDetailTab,
     pub selected_plan_by_group: BTreeMap<String, String>,
     pub pending_delete_std_instance: Option<String>,
-    
-    
+
     pub pending_open_key_input: Option<String>,
     pub keys_tab: ProviderKeysTabState,
     pub models_tab: ProviderModelsTabState,
@@ -42,8 +37,6 @@ pub struct ModelsWindowState {
 }
 
 impl ModelsWindowState {
-    
-    
     pub fn focus_provider_for_key_setup(&mut self, plugin_id: String) {
         self.provider_search_query.clear();
         self.location_filter = 0;
@@ -52,9 +45,6 @@ impl ModelsWindowState {
         self.pending_open_key_input = Some(plugin_id);
     }
 
-    
-    
-    
     pub fn maybe_consume_pending_key_input(
         &mut self,
         group: &ProviderBrandGroup,
@@ -99,10 +89,14 @@ impl ModelsWindowState {
 pub mod capabilities;
 pub mod catalog;
 pub mod custom_std;
+pub mod keys_tab;
 pub mod login_sheet;
+pub mod models_tab;
 pub mod plugin_fields;
+pub mod plugin_tab;
 pub mod pool_card;
 pub mod rail;
+pub mod remote_peer_detail;
 pub mod route_aliases;
 pub mod route_candidates;
 pub mod route_catalog;
@@ -114,12 +108,8 @@ pub mod route_rail;
 pub mod route_reasoning;
 pub mod route_schema;
 pub mod routing;
-pub mod keys_tab;
-pub mod models_tab;
-pub mod plugin_tab;
-pub mod remote_peer_detail;
 
-pub use keys_tab::{ProviderKeysTabState, KeysTabSnapshot};
+pub use keys_tab::{KeysTabSnapshot, ProviderKeysTabState};
 pub use models_tab::ProviderModelsTabState;
 pub use plugin_tab::ProviderPluginTabState;
 pub use remote_peer_detail::RemotePeerDetailState;

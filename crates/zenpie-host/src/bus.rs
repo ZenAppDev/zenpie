@@ -1,20 +1,3 @@
-//! 能力槽位总线（03-plugin-abi.md 的「槽位与跨插件调用」一节；`ArcSwap` 原子切流是本文件的实现取舍）。
-//!
-//! 插件之间不直接链接，一切跨插件协作都经 `bus-invoke(slot, method, payload)`：
-//!
-//! 1. **白名单授权**：调用方必须在 `[capabilities].use_slots` 中声明目标槽位，否则 `capability-denied`；
-//!    授权检查先于一切，未授权的调用方连目标槽位是否启用都探测不到。
-//! 2. **后端透明**：总线只认 [`SlotHandler`]，不关心目标是 Wasm 还是 `rust-dylib`。
-//! 3. **防环、跳数上限与超时透传**：调用链出现重复插件或超过最大跳数立即 `invalid-input`；
-//!    截止时间逐跳原样透传，下游只能缩短不能延长。
-//!
-//! 独占槽位的切换用 `ArcSwap` 原子替换路由指针：新请求立刻落到新代，旧代以 [`Retired`] 交还
-//! 调用方排空。懒加载插件首次命中时 single-flight 实例化。
-//!
-//! **多例寻址**：除独占槽位外，总线支持以 `<slot>:<plugin_id>` 形态（如 `provider:provider-std`）
-//! 寻址已激活的多例槽位插件，同样严格受调用方 `[capabilities].use_slots` 槽位级白名单、防环、
-//! 跳数上限与截止时间透传约束；未带 `:<plugin_id>` 的裸多例槽位名仍返回 [`BusError::MultiSlotNotRoutable`]。
-
 mod context;
 mod entity;
 mod error;
@@ -36,14 +19,10 @@ pub use route::{BoxFuture, ExclusiveLease, HandlerFactory, Retired, SlotHandler}
 use crate::{Cardinality, Slot};
 use route::Route;
 
-/// 某个独占槽位当前生效的路由快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveRoute {
-    /// 插件 id。
     pub plugin_id: String,
-    /// 代数，每次激活（含同一插件热重载）单调递增。
     pub generation: u64,
-    /// 是否已经实例化（懒加载插件首次命中前为 `false`）。
     pub instantiated: bool,
 }
 
@@ -59,7 +38,6 @@ const fn exclusive_slot_index(slot: Slot) -> Option<usize> {
     }
 }
 
-/// 能力槽位总线。
 pub struct SlotBus {
     routes: [ArcSwapOption<Route>; EXCLUSIVE_SLOTS.len()],
     multi_routes: RwLock<BTreeMap<Slot, BTreeMap<String, Arc<Route>>>>,
@@ -89,12 +67,10 @@ impl Default for SlotBus {
 }
 
 impl SlotBus {
-    /// 默认最大跳数的总线。
     pub fn new() -> Self {
         Self::with_max_hops(DEFAULT_MAX_HOPS)
     }
 
-    /// 指定最大跳数的总线。
     pub fn with_max_hops(max_hops: usize) -> Self {
         Self {
             routes: std::array::from_fn(|_| ArcSwapOption::empty()),
@@ -106,19 +82,16 @@ impl SlotBus {
         }
     }
 
-    /// 登记插件可调用的槽位（来自已确认清单的 `[capabilities].use_slots`），覆盖旧值。
     pub fn grant(&self, plugin_id: &str, use_slots: &[Slot]) {
         let mut grants = self.grants.write().unwrap_or_else(PoisonError::into_inner);
         grants.insert(plugin_id.to_string(), use_slots.iter().copied().collect());
     }
 
-    /// 收回插件的全部总线授权。
     pub fn revoke(&self, plugin_id: &str) {
         let mut grants = self.grants.write().unwrap_or_else(PoisonError::into_inner);
         grants.remove(plugin_id);
     }
 
-    /// 把独占槽位原子切到一个已实例化的处理器，返回被换下的旧代（如有）。
     pub fn activate(
         &self,
         slot: Slot,
@@ -130,7 +103,6 @@ impl SlotBus {
         })
     }
 
-    /// 把独占槽位原子切到一个懒加载插件：首次命中时才调用 `factory` 实例化。
     pub fn activate_lazy(
         &self,
         slot: Slot,
@@ -142,12 +114,10 @@ impl SlotBus {
         })
     }
 
-    /// 停用独占槽位，返回被换下的旧代（如有）。
     pub fn deactivate(&self, slot: Slot) -> Result<Option<Retired>, BusError> {
         Ok(self.route_cell(slot)?.swap(None).map(Retired::new))
     }
 
-    /// 把多例槽位下的指定插件登记到总线（支持 `<slot>:<plugin_id>` 寻址），返回被换下的旧代（如有）。
     pub fn activate_multi(
         &self,
         slot: Slot,
@@ -159,7 +129,6 @@ impl SlotBus {
         })
     }
 
-    /// 把多例槽位下的懒加载插件登记到总线：首次经 `<slot>:<plugin_id>` 命中时才调用 `factory` 实例化。
     pub fn activate_multi_lazy(
         &self,
         slot: Slot,
@@ -171,7 +140,6 @@ impl SlotBus {
         })
     }
 
-    /// 停用多例槽位下的指定插件路由，返回被换下的旧代（如有）。
     pub fn deactivate_multi(
         &self,
         slot: Slot,
@@ -199,7 +167,6 @@ impl SlotBus {
         Ok(removed.map(Retired::new))
     }
 
-    /// 某个独占槽位当前生效的路由。
     pub fn active(&self, slot: Slot) -> Option<ActiveRoute> {
         let cell = self.routes.get(exclusive_slot_index(slot)?)?;
         let route = cell.load_full()?;
@@ -210,7 +177,6 @@ impl SlotBus {
         })
     }
 
-    /// 某个多例槽位当前已登记到总线的全部 `plugin_id` 列表（按字典序）。
     pub fn active_multi(&self, slot: Slot) -> Vec<String> {
         let multi = self
             .multi_routes
@@ -222,16 +188,10 @@ impl SlotBus {
             .unwrap_or_default()
     }
 
-    /// 多例槽位的实体 id 归属表。
     pub fn entities(&self) -> &EntityRegistry {
         &self.entities
     }
 
-    /// 原子获取独占槽位当前生效代的数据面租约（12-protocol-translation.md 的「一个请求怎么被转换」一节）。
-    ///
-    /// 与 [`SlotBus::invoke`] 共用 `ArcSwap` 原子读取、`OnceCell` single-flight 懒实例化与
-    /// `InflightGuard` 在途计数；调用方持有返回的 [`ExclusiveLease`] 直到流式传输结束，
-    /// 热切换/停用期间 [`Retired::drain`] 会自动等待在途流排空。
     pub async fn acquire_exclusive(&self, slot: Slot) -> Result<ExclusiveLease, BusError> {
         let cell = self.route_cell(slot)?;
         let (route, guard) = loop {
@@ -254,9 +214,6 @@ impl SlotBus {
         ))
     }
 
-    /// `bus-invoke` 的宿主侧入口：槽位以字符串传入（来自插件）。
-    ///
-    /// 支持独占槽位名（如 `"mcp"`）以及多例槽位定向寻址 `<slot>:<plugin_id>`（如 `"provider:provider-std"`）。
     pub async fn invoke_raw(
         &self,
         ctx: &CallContext,
@@ -279,7 +236,6 @@ impl SlotBus {
         self.invoke(ctx, slot, method, payload).await
     }
 
-    /// 调用多例槽位下指定 `plugin_id` 的插件（同样受 `[capabilities].use_slots` 授权、防环、跳数与超时约束）。
     pub async fn invoke_multi(
         &self,
         ctx: &CallContext,
@@ -316,7 +272,6 @@ impl SlotBus {
         self.dispatch_route(ctx, route, method, payload).await
     }
 
-    /// 调用独占槽位当前生效的插件。
     pub async fn invoke(
         &self,
         ctx: &CallContext,
@@ -336,8 +291,6 @@ impl SlotBus {
             if Option::as_ref(&*current).is_some_and(|cur| Arc::ptr_eq(cur, &route)) {
                 break (route, guard);
             }
-            // 切流恰好发生在「取路由」与「计入在途」之间：放弃旧代重新取，
-            // 保证旧代一旦被判定排空，就不会再有新请求落上去。
         };
 
         self.dispatch_route(ctx, route, method, payload).await

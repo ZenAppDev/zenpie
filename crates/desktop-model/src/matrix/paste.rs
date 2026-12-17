@@ -1,9 +1,3 @@
-
-
-
-
-
-
 use std::fmt;
 
 use serde::Deserialize;
@@ -11,19 +5,17 @@ use serde_json::Value;
 
 use super::Capability;
 
-
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedMcpSecret {
-    
     #[serde(default = "default_secret_kind")]
     pub kind: String,
-    
+
     #[serde(default)]
     pub name: String,
-    
+
     #[serde(default)]
     pub bearer: bool,
-    
+
     #[serde(default)]
     pub value: String,
 }
@@ -43,46 +35,41 @@ impl fmt::Debug for ParsedMcpSecret {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedMcpServerItem {
-    
     #[serde(default)]
     pub id: String,
-    
+
     #[serde(default)]
     pub label: String,
-    
+
     #[serde(default)]
     pub transport: String,
-    
+
     #[serde(default)]
     pub url: String,
-    
+
     #[serde(default)]
     pub command: String,
-    
+
     #[serde(default)]
     pub args: Vec<String>,
-    
+
     #[serde(default)]
     pub secrets: Vec<ParsedMcpSecret>,
 }
 
 impl ParsedMcpServerItem {
-    
     pub fn id_opt(&self) -> Option<&str> {
         let s = self.id.trim();
         (!s.is_empty()).then_some(s)
     }
 
-    
     pub fn command_opt(&self) -> Option<&str> {
         let s = self.command.trim();
         (!s.is_empty()).then_some(s)
     }
 
-    
     pub fn endpoint(&self) -> String {
         if let Some(cmd) = self.command_opt() {
             std::iter::once(cmd.to_string())
@@ -95,30 +82,25 @@ impl ParsedMcpServerItem {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedMcpImportResponse {
-    
     #[serde(default)]
     pub scrubbed_text: String,
-    
+
     #[serde(default)]
     pub had_inline_secrets: bool,
-    
+
     #[serde(default)]
     pub servers: Vec<ParsedMcpServerItem>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedSkillImportResponse {
-    
     pub repository: String,
-    
+
     #[serde(default)]
     pub skill: Option<String>,
 }
-
 
 pub fn decode_mcp_import_response(value: &Value) -> Result<ParsedMcpImportResponse, String> {
     let mut parsed: ParsedMcpImportResponse =
@@ -132,7 +114,6 @@ pub fn decode_mcp_import_response(value: &Value) -> Result<ParsedMcpImportRespon
     Ok(parsed)
 }
 
-
 pub fn decode_skill_import_response(value: &Value) -> Result<ParsedSkillImportResponse, String> {
     let parsed: ParsedSkillImportResponse =
         serde_json::from_value(value.clone()).map_err(|e| format!("解析插件返回格式无效：{e}"))?;
@@ -141,7 +122,6 @@ pub fn decode_skill_import_response(value: &Value) -> Result<ParsedSkillImportRe
     }
     Ok(parsed)
 }
-
 
 pub fn looks_like_paste_shortcut(raw: &str, cap: Capability) -> bool {
     let trimmed = raw.trim();

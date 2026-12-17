@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
@@ -143,7 +141,6 @@ pub(super) fn record_debug_bounds_lazy(
     });
 }
 
-
 pub(super) fn pump_test_tap(shell: &ShellView) {
     with_plugins_ui_mut(shell, |st| {
         let Some(bridge) = st.test_tap_bridge.as_mut() else {
@@ -187,7 +184,6 @@ pub(super) fn pump_test_tap(shell: &ShellView) {
 }
 
 impl ShellView {
-    
     pub(super) fn render_plugin_search_bar(&self, ui: &mut Ui<'_>, section: PluginSection) {
         let mut query = with_plugins_ui_mut(self, |st| match section {
             PluginSection::Installed => st.installed_query.clone(),
@@ -220,7 +216,6 @@ impl ShellView {
         });
     }
 
-    
     pub(super) fn render_source_filter_strip(
         &self,
         ui: &mut Ui<'_>,

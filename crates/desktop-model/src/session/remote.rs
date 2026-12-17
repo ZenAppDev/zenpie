@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -30,14 +28,7 @@ pub struct RemoteHealthEntry {
     pub last_error: Option<String>,
 }
 
-
-
-
-
-pub fn resolve_reachable_inference_url(
-    admin_url: &str,
-    reported_inference_addr: &str,
-) -> String {
+pub fn resolve_reachable_inference_url(admin_url: &str, reported_inference_addr: &str) -> String {
     let (normalized_admin, derived_inf) = derive_endpoints(admin_url, None, None)
         .unwrap_or_else(|_| (admin_url.to_string(), admin_url.to_string()));
     let reported = reported_inference_addr.trim().trim_end_matches('/');
@@ -54,7 +45,6 @@ pub fn resolve_reachable_inference_url(
         return reported.to_string();
     }
 
-    
     let reported_port = reported
         .rsplit_once(':')
         .and_then(|(_, p)| p.parse::<u16>().ok());
@@ -91,7 +81,6 @@ fn default_server_name_from_url(url: &str) -> String {
         .unwrap_or(rest)
         .to_string()
 }
-
 
 pub async fn probe_remote_health(
     admin_url: &str,
@@ -157,7 +146,6 @@ pub async fn probe_remote_health(
         },
     }
 }
-
 
 pub async fn probe_remote_server(
     admin_url: &str,
@@ -231,8 +219,6 @@ pub struct ConnectedRemoteOutcome {
     pub forwarding_warning: Option<String>,
 }
 
-
-
 pub async fn connect_remote_server(
     data_dir: &Path,
     local_admin: &AdminClient,
@@ -298,7 +284,6 @@ pub async fn connect_remote_server(
         let api_key_for_peer = if provided_api_key.is_some() || already_exists {
             provided_api_key
         } else {
-            
             let remote_client =
                 local_admin.with_shared_http(probe.admin_url.as_str(), req.admin_key.trim());
             remote_client
@@ -378,9 +363,6 @@ pub struct UpdatedRemoteOutcome {
     pub forwarding_warning: Option<String>,
 }
 
-
-
-
 pub fn apply_desktop_node_update(
     store: &DesktopNodeStore,
     req: &UpdateRemoteServerRequest,
@@ -459,7 +441,6 @@ pub fn apply_desktop_node_update(
 
     Ok((false, list, None))
 }
-
 
 pub async fn update_remote_server(
     data_dir: &Path,
@@ -636,7 +617,6 @@ pub async fn update_remote_server(
     })
 }
 
-
 pub fn build_workspace_summaries(
     managed: &[DesktopNodeRecord],
     local_peers: &[PeerInfo],
@@ -717,7 +697,6 @@ pub fn build_workspace_summaries(
     out
 }
 
-
 pub async fn probe_all_managed_servers(
     managed: &[DesktopNodeRecord],
     http_template: Option<&AdminClient>,
@@ -745,7 +724,6 @@ pub async fn probe_all_managed_servers(
     }
     map
 }
-
 
 pub fn spawn_initial_managed_probes(
     managed: &[DesktopNodeRecord],

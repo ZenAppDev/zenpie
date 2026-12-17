@@ -1,22 +1,21 @@
-use cpui::{Color, Place, Ui};
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{AddPoolKeyRequest, PoolKeyStatus, UpdatePoolKeyRequest};
 use super::PendingHubCall;
 use crate::hub;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{c, hairline_h, label};
 use crate::ui::motion::overlay_shadow;
+use cpui::{Color, Place, Ui};
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{AddPoolKeyRequest, PoolKeyStatus, UpdatePoolKeyRequest};
 
 pub struct PoolKeyModalOutcome {
     pub closed: bool,
     pub notice: Option<String>,
-    
+
     pub added_pool: Option<String>,
-    
+
     pub updated_pool: Option<String>,
 }
-
 
 pub struct PoolKeyModalState {
     pub plugin_id: String,

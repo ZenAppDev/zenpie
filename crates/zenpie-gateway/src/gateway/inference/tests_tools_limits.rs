@@ -1,6 +1,3 @@
-//! Tests for `Slot::Tools` -> `/mcp` reflection, #62 quota-vs-transient 429/502 handling,
-//! and #65/#67/#70 universal `min(requested_or_cap, model_real_limit)` clamping.
-
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -103,7 +100,6 @@ fn quota_exhaustion_detector_separates_billing_quota_from_transient_rate_limit()
 fn available_media_models_includes_multimodal_and_filters_zero_usable_key_pools() {
     let (_tmp, shared, _, _) = make_shared_with_keys();
 
-    // Configure real usable keys for openai + zenmux, and disable xai's only key (0 usable).
     shared
         .mutate_config("test.media_keys", |cfg| {
             let key = shared.key.clone();
@@ -147,7 +143,6 @@ fn available_media_models_includes_multimodal_and_filters_zero_usable_key_pools(
         })
         .expect("mutate_config");
     shared.rebuild_keypools().expect("rebuild_keypools");
-    // Mark xai's only key invalid so `s.keypools` has 0 usable keys for xai.
     let xai_kid = shared
         .keypools
         .snapshot("provider-xai", "xai")
@@ -168,7 +163,6 @@ fn available_media_models_includes_multimodal_and_filters_zero_usable_key_pools(
         1_000,
     );
 
-    // 1) Configured OpenAI with dedicated image model
     shared.provider_models.record_result(
         ProviderMeta {
             plugin_id: "provider-std",
@@ -191,7 +185,6 @@ fn available_media_models_includes_multimodal_and_filters_zero_usable_key_pools(
         5,
         1_000,
     );
-    // 2) Configured ZenMux with multimodal `["text", "image"]` model (`google/gemini-nano-banana-3`)
     shared.provider_models.record_result(
         ProviderMeta {
             plugin_id: "provider-zenmux",
@@ -226,7 +219,6 @@ fn available_media_models_includes_multimodal_and_filters_zero_usable_key_pools(
         5,
         1_000,
     );
-    // 3) Dead-key xAI provider (0 usable keys) -> MUST be filtered out
     shared.provider_models.record_result(
         ProviderMeta {
             plugin_id: "provider-xai",
@@ -245,7 +237,6 @@ fn available_media_models_includes_multimodal_and_filters_zero_usable_key_pools(
         5,
         1_000,
     );
-    // 4) Unconfigured provider (0 keys in cfg + keypools) -> MUST be filtered out
     shared.provider_models.record_result(
         ProviderMeta {
             plugin_id: "provider-volcengine",
@@ -320,7 +311,6 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
         .expect("add openai key");
     shared.rebuild_keypools().expect("rebuild_keypools");
 
-    // Seed two media-only models in provider_models store
     shared.provider_models.record_result(
         ProviderMeta {
             plugin_id: "provider-std",
@@ -432,7 +422,6 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
     let client =
         zenpie_core::net::http_client(&zenpie_core::net::NetConfig::default()).expect("client");
 
-    // 1. tools/list with full key sees BOTH media models in dynamic schema enum (no Slot::Mcp needed!)
     let list_full = client
         .post(format!("{base_url}/mcp"))
         .header("authorization", format!("Bearer {full_key}"))
@@ -453,7 +442,6 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
         json!(["openai/gpt-image-1", "openai/sora-2"])
     );
 
-    // 2. tools/list with scoped key sees ONLY its allowed media model
     let list_scoped = client
         .post(format!("{base_url}/mcp"))
         .header("authorization", format!("Bearer {scoped_key}"))
@@ -469,7 +457,6 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
         json!(["openai/gpt-image-1"])
     );
 
-    // 3. tools/call dispatches directly to tools-media-gen, strips media_blobs, signs URL, and fetches it via GET /v1/media/{id}
     let call_resp = client
         .post(format!("{base_url}/mcp"))
         .header("authorization", format!("Bearer {scoped_key}"))
@@ -509,7 +496,6 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
     use zenpie_api::ModelWebSearchCapability;
     use zenpie_core::config::WebSearchMode;
 
-    // Mode 1: Model-native capability decision carries plugin-declared quirks to Slot::Protocol
     let (_tmp, shared, _, _) = make_shared_with_keys();
     shared.provider_models.record_result(
         ProviderMeta {
@@ -559,7 +545,6 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
         ])
     );
 
-    // Mode 2: mcp-hub built-in 3rd-party API with `now_unix_secs` cache hit & `from_inference`
     struct MockMcpHub {
         upstream_hits: AtomicUsize,
         cache: Mutex<BTreeMap<String, (u64, Value)>>,
@@ -671,7 +656,6 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
     assert_eq!(h1_inner["results"][0]["url"], "https://searx.test/1");
     assert_eq!(h2_inner["results"][0]["title"], "Cached Hit");
 
-    // Mode 3: User-configured 3rd-party MCP server delegation returning raw MCP tool payload
     let hub_delegated = Arc::new(MockMcpHub {
         upstream_hits: AtomicUsize::new(0),
         cache: Mutex::new(BTreeMap::new()),

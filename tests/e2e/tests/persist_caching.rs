@@ -1,7 +1,3 @@
-//! 本地优先持久化与多层 SWR 缓存端到端验收（docs/architecture/09-persistence-and-caching.md、`E2E-PERSIST-001`–`006`）。
-//!
-//! 全部基于本地 `TempDir` 与进程内 HTTPS Fake Registry（测试 CA）：零外网、零宿主机真实目录触碰。
-
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -140,7 +136,6 @@ fn prepare_home_with_ca(home: &Path) {
     cfg.save(&home.join("data/gateway.json")).expect("config");
 }
 
-/// E2E-PERSIST-001: 本地优先零阻塞：远端 Fake Registry 故意挂起或断网时，本地已装插件与上次缓存目录毫秒级返回。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_persist_001_local_first_zero_blocking() {
     let world = E2eWorld::new("E2E-PERSIST-001");
@@ -149,7 +144,6 @@ async fn e2e_persist_001_local_first_zero_blocking() {
     reg.publish(&observer_spec(&reg.repository(), "obs-local", "1.0.0"));
 
     prepare_home_with_ca(world.root());
-    // 预装一个本地插件，保证本地资产非空
     observer_spec(&reg.repository(), "obs-installed", "1.0.0")
         .write_to_dir(&world.root().join("data/plugins/obs-installed"));
 
@@ -161,7 +155,6 @@ async fn e2e_persist_001_local_first_zero_blocking() {
         .await
         .expect("add source");
 
-    // 首次同步写入本地共享缓存
     let synced = admin
         .sync_plugins(&PluginSyncRequest {
             source: None,
@@ -173,7 +166,6 @@ async fn e2e_persist_001_local_first_zero_blocking() {
     assert_eq!(synced.synced, 1);
     assert_eq!(reg.index_hits.load(Ordering::SeqCst), 1);
 
-    // 换上一个会挂起 5s 的慢源，模拟远端网络极慢/不可达
     let slow_up = Upstream::start_tls().await;
     let slow_reg = FakeRegistry::new(&slow_up, "/ZenAppDev/slow", Duration::from_secs(5));
     slow_reg.publish(&observer_spec(&slow_reg.repository(), "obs-slow", "1.0.0"));
@@ -182,8 +174,6 @@ async fn e2e_persist_001_local_first_zero_blocking() {
         .await
         .expect("add slow source");
 
-    // 纯本地读路径：GET /api/v1/plugins、GET /api/v1/plugins/catalog、PluginCenter::local_snapshot + cached_catalog
-    // 必须零阻塞、零外网请求立即返回本地已装插件与缓存目录！
     let center = PluginCenter::new(
         admin.clone(),
         None,
@@ -220,12 +210,10 @@ async fn e2e_persist_001_local_first_zero_blocking() {
     d.stop();
 }
 
-/// E2E-PERSIST-002: Fresh TTL 零网络 + 并发 5 路 Single-Flight 合并为 1 次带 If-None-Match 的 304 请求 + 零回流风暴。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_persist_002_fresh_ttl_single_flight_and_zero_storm() {
     let world = E2eWorld::new("E2E-PERSIST-002");
     let up = Upstream::start_tls().await;
-    // 轻微延迟 200ms 确保 5 路并发确实重叠在途，检验 Single-Flight 合并
     let reg = FakeRegistry::new(&up, "/ZenAppDev/zenpie-plugins", Duration::from_millis(200));
     reg.publish(&observer_spec(&reg.repository(), "obs-sf", "1.0.0"));
 
@@ -238,7 +226,6 @@ async fn e2e_persist_002_fresh_ttl_single_flight_and_zero_storm() {
         .await
         .expect("add source");
 
-    // 第 1 次同步落盘缓存（外网请求 = 1）
     let first = admin
         .sync_plugins(&PluginSyncRequest {
             source: None,
@@ -250,7 +237,6 @@ async fn e2e_persist_002_fresh_ttl_single_flight_and_zero_storm() {
     assert_eq!(first.synced, 1);
     assert_eq!(reg.index_hits.load(Ordering::SeqCst), 1);
 
-    // Fresh TTL（15 分钟）内连续 5 次同步 + 读目录：外网请求数必须严格保持 1（+0）
     for _ in 0..5 {
         let res = admin
             .sync_plugins(&PluginSyncRequest {
@@ -270,7 +256,6 @@ async fn e2e_persist_002_fresh_ttl_single_flight_and_zero_storm() {
         "Fresh TTL 内绝不应发外网请求"
     );
 
-    // 人为将缓存 fetched_at 回拨至 2 小时前模拟过期
     let cache_file = world.root().join("cache/discovery/official.json");
     let mut cache_json: Value =
         serde_json::from_slice(&fs::read(&cache_file).expect("read cache")).expect("json");
@@ -282,7 +267,6 @@ async fn e2e_persist_002_fresh_ttl_single_flight_and_zero_storm() {
     )
     .expect("write stale");
 
-    // 并发 5 路同步同一过期源 → Single-Flight 严格合并为 1 次带 If-None-Match 的请求，收到 304 并刷新 fetched_at
     let mut futs = Vec::new();
     for _ in 0..5 {
         let client = admin.clone();
@@ -306,7 +290,6 @@ async fn e2e_persist_002_fresh_ttl_single_flight_and_zero_storm() {
         2,
         "过期后并发 5 路刷新必须经 Single-Flight 严格合并为 1 次外网请求"
     );
-    // 验证第 2 次请求携带了 If-None-Match 且磁盘 fetched_at 已被 304 更新
     let seen = up.recorded();
     assert_eq!(seen.len(), 2);
     assert!(seen[1].header("if-none-match").is_some());
@@ -317,21 +300,18 @@ async fn e2e_persist_002_fresh_ttl_single_flight_and_zero_storm() {
     d.stop();
 }
 
-/// E2E-PERSIST-003: 跨重启全量持久化：desktop.json、agent-sync-state.json、discovery-seen.json、keypool-health.json、JSONL 日志与索引缓存全部恢复。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_persist_003_cross_restart_full_persistence() {
     let world = E2eWorld::new("E2E-PERSIST-003");
     let dirs = Dirs::under(world.root());
     dirs.ensure().expect("ensure dirs");
 
-    // 1. desktop.json 持久化
     let mut prefs = DesktopPrefs::default();
     prefs.set_theme_mode(ThemeMode::Dark);
     prefs.set_last_page(&PageId::Plugins);
     prefs.plugin_section = PluginSection::Marketplace;
     prefs.save(&dirs.config).expect("save desktop.json");
 
-    // 2. agent-sync-state.json 持久化（通过 LocalHost::apply 落盘）
     let fake_user_home = world.root().join("fake-user");
     fs::create_dir_all(&fake_user_home).expect("user home");
     let agent_host = LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::new(&fake_user_home))
@@ -354,7 +334,6 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         .expect("apply preview");
     drop(agent_host);
 
-    // 3. 准备带 KeyPool 与 Fake Registry 的网关实例
     let up = Upstream::start_tls().await;
     let reg = FakeRegistry::new(&up, "/ZenAppDev/zenpie-plugins", Duration::ZERO);
     reg.publish(&observer_spec(&reg.repository(), "obs-persist", "1.0.0"));
@@ -390,8 +369,6 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         .expect("add k2");
     cfg.save(&dirs.data.join("gateway.json")).expect("save gw");
 
-    // 生成初始 KeyPool 健康态（k1=cooldown 300s, k2=invalid）写入 state/keypool-health.json
-    // 验明文件绝不含明文密钥，再由真实 zenpie serve 进程启动加载、优雅停机刷盘并二次重启复核
     let pools_helper = HostKeyPools::default();
     pools_helper.insert(
         "provider-std",
@@ -433,7 +410,6 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     )
     .expect("write health");
 
-    // 启动真实 zenpie serve 进程 #1：同步索引并标记已读，产生 JSONL 启动日志，优雅停机刷盘
     {
         let d1 = Daemon::start(world.root(), &DaemonOptions::default());
         let admin1 = d1.admin_client();
@@ -453,20 +429,16 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         d1.stop();
     }
 
-    // 核查 zenpie 网关停机刷盘后的 keypool-health.json 绝不含明文密钥且保留冷却/失效记录
     let health_raw = fs::read_to_string(dirs.keypool_health_path()).expect("read health");
     assert!(!health_raw.contains("sk-live-secret-key"));
     assert!(health_raw.contains("cooldown") && health_raw.contains("invalid"));
 
-    // --- 模拟全部重启 ---
-    // A. desktop.json 完整恢复
     let (loaded_prefs, q) = DesktopPrefs::load(&dirs.config);
     assert!(q.is_none());
     assert_eq!(loaded_prefs.theme_mode(), ThemeMode::Dark);
     assert_eq!(loaded_prefs.resolve_page(&[]), PageId::Plugins);
     assert_eq!(loaded_prefs.plugin_section, PluginSection::Marketplace);
 
-    // B. agent-sync-state.json 完整恢复
     let agent_host2 = LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::new(&fake_user_home))
         .expect("reopen local host");
     let restored_sync = agent_host2
@@ -474,7 +446,6 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         .expect("restored agent sync state");
     assert_eq!(restored_sync.last_snapshot_id, snap_id);
 
-    // C. 重启真实 zenpie serve 进程 #2：恢复 KeyPool 冷却/失效、JSONL 历史日志、索引缓存与已读基线
     let d2 = Daemon::start(world.root(), &DaemonOptions::default());
     let client2 = d2.admin_client();
 
@@ -520,7 +491,6 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     d2.stop();
 }
 
-/// E2E-PERSIST-004: L1 扫描快检命中毫秒级完成；任意篡改 plugin.wasm 或 assets/ 字节仍被准确拦截为 PendingConfirmation。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_persist_004_scan_index_fast_path_and_tamper_detection() {
     let world = E2eWorld::new("E2E-PERSIST-004");
@@ -536,7 +506,6 @@ async fn e2e_persist_004_scan_index_fast_path_and_tamper_detection() {
         .insert("note.txt".into(), b"hello-asset-v1".to_vec());
     spec.write_to_dir(&plugin_dir);
 
-    // 1. 验证 ScanIndex 快检命中性能与正确性
     let scan_path = world.root().join("cache/scan-index.json");
     let manifest =
         Manifest::parse(&fs::read_to_string(plugin_dir.join("plugin.toml")).expect("toml"))
@@ -553,7 +522,6 @@ async fn e2e_persist_004_scan_index_fast_path_and_tamper_detection() {
     assert_eq!(sha1, sha2);
     assert!(t0.elapsed() < Duration::from_millis(50));
 
-    // 2. 启动网关，确认并激活插件
     let d = Daemon::start(world.root(), &DaemonOptions::default());
     let admin = d.admin_client();
     let real_sha = digest_dir(&plugin_dir, &manifest).expect("real sha");
@@ -569,7 +537,6 @@ async fn e2e_persist_004_scan_index_fast_path_and_tamper_detection() {
     ));
     d.stop();
 
-    // 3. 篡改 assets/note.txt 同长度字节后重启网关：快检必须失效并重新算哈希，Stage 2 拦截为 PendingConfirmation
     std::thread::sleep(Duration::from_millis(20));
     fs::write(plugin_dir.join("assets/note.txt"), b"hello-asset-v2").expect("tamper asset");
 
@@ -588,7 +555,6 @@ async fn e2e_persist_004_scan_index_fast_path_and_tamper_detection() {
     d2.stop();
 }
 
-/// E2E-PERSIST-005: 内容寻址归档缓存命中零下载；缓存包被破坏后自动清理并安全重新下载校验。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_persist_005_package_cache_hit_and_corrupt_self_heal() {
     let world = E2eWorld::new("E2E-PERSIST-005");
@@ -605,7 +571,6 @@ async fn e2e_persist_005_package_cache_hit_and_corrupt_self_heal() {
         .await
         .expect("add source");
 
-    // 第 1 次 preview：回源下载并写入 cache/packages/<sha256>.zenpie-plugin
     let diff1 = admin
         .install_preview("obs-pkg", Some("official"))
         .await
@@ -617,7 +582,6 @@ async fn e2e_persist_005_package_cache_hit_and_corrupt_self_heal() {
         .join(format!("cache/packages/{pkg_sha}.zenpie-plugin"));
     assert!(cached_pkg.is_file());
 
-    // 第 2 次 preview：直接命中内容寻址归档缓存（下载计数保持 1，+0 下载）
     let diff2 = admin
         .install_preview("obs-pkg", Some("official"))
         .await
@@ -629,7 +593,6 @@ async fn e2e_persist_005_package_cache_hit_and_corrupt_self_heal() {
         "同 SHA-256 二次预览必须直接命中 cache/packages/ 零下载"
     );
 
-    // 人为破坏本地归档缓存字节 → 第 3 次 preview 自动检测哈希不匹配、删除坏缓存并安全重新下载校验
     fs::write(&cached_pkg, b"corrupted archive bytes").expect("corrupt cache pkg");
     let diff3 = admin
         .install_preview("obs-pkg", Some("official"))
@@ -644,14 +607,12 @@ async fn e2e_persist_005_package_cache_hit_and_corrupt_self_heal() {
     d.stop();
 }
 
-/// E2E-PERSIST-006: 分级损坏自愈（cache 静默重建 / desktop.json 备份回退 / gateway.json 严格 fail-closed）与清理缓存安全性。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
     let world = E2eWorld::new("E2E-PERSIST-006");
     let dirs = Dirs::under(world.root());
     dirs.ensure().expect("ensure");
 
-    // 1. cache/ 损坏静默删除重建
     let bad_cache = dirs.cache.join("discovery/official.json");
     zenpie_x::atomic_write(&bad_cache, b"{corrupt cache json").expect("write bad cache");
     let bad_scan = dirs.scan_index_path();
@@ -659,7 +620,6 @@ async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
     assert!(ScanIndex::load(&bad_scan).entries.is_empty());
     assert!(!bad_scan.exists(), "损坏的 scan-index.json 应被静默删除");
 
-    // 2. config/desktop.json 损坏备份 .corrupt.<ts> 并回退安全默认
     let desktop_cfg = dirs.desktop_config_path();
     fs::write(&desktop_cfg, b"{broken desktop prefs").expect("write bad desktop");
     let (prefs, backup) = DesktopPrefs::load(&dirs.config);
@@ -668,7 +628,6 @@ async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
     assert_eq!(prefs.theme_mode(), ThemeMode::Light);
     assert_eq!(prefs.plugin_section, PluginSection::Installed);
 
-    // 3. data/gateway.json 密文损坏必须严格 fail-closed
     let master = test_master_key();
     let bad_gw_path = world.root().join("bad-gateway.json");
     let mut cfg = GatewayConfig::default();
@@ -694,7 +653,6 @@ async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
         "data/gateway.json 密文损坏必须严格 fail-closed 拒绝加载"
     );
 
-    // 4. 一键清理缓存：仅清空 cache/，严格保留已装插件、凭据、desktop.json 与 state/discovery-seen.json
     let up = Upstream::start_tls().await;
     let reg = FakeRegistry::new(&up, "/ZenAppDev/zenpie-plugins", Duration::ZERO);
     reg.publish(&observer_spec(&reg.repository(), "obs-keep", "1.0.0"));
@@ -719,7 +677,6 @@ async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
         })
         .await
         .expect("sync");
-    // 再写入一个归档缓存确保 cache_bytes > 0
     zenpie_x::atomic_write(
         &dirs.packages_cache_dir().join("dummy.zenpie-plugin"),
         &[b'z'; 4096],
@@ -735,13 +692,11 @@ async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
     let after = admin.storage_stats().await.expect("stats after");
     assert_eq!(after.cache_bytes, 0);
 
-    // 验证真源与已读基线毫发无损
     assert!(dirs.plugins().join("obs-keep/plugin.toml").is_file());
     assert!(dirs.data.join("gateway.json").is_file());
     assert!(dirs.desktop_config_path().is_file());
     assert!(dirs.discovery_seen_path().is_file());
 
-    // 重新同步后，已读基线依然有效（obs-keep 已安装且已在 discovery-seen.json，不重弹新上架）
     let synced = admin
         .sync_plugins(&PluginSyncRequest {
             source: None,

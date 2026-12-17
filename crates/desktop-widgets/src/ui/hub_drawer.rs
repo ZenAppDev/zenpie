@@ -1,19 +1,17 @@
-use std::sync::mpsc;
-use cpui::Waker;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+pub use super::state::format_synced_ago;
 use crate::hub::{Request, Response};
 use crate::session::Command;
-pub use super::state::format_synced_ago;
+use cpui::Waker;
+use std::sync::mpsc;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 pub type HubStreamEvent = (bool, Result<Response, String>);
-
 
 pub struct HubStream {
     pub rx: mpsc::Receiver<HubStreamEvent>,
 }
 
 impl HubStream {
-    
     pub fn send(
         tx: &UnboundedSender<Command>,
         waker: Waker,
@@ -41,7 +39,6 @@ impl HubStream {
         Ok(Self { rx: std_rx })
     }
 
-    
     pub fn drain(&self) -> (Vec<HubStreamEvent>, bool) {
         let mut events = Vec::new();
         loop {
@@ -53,7 +50,6 @@ impl HubStream {
         }
     }
 }
-
 
 pub fn open_external_url(url: &str) {
     let trimmed = url.trim();

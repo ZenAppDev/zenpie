@@ -1,14 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
-use cpui::Ui;
-use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{
-    AddPoolKeyRequest, KeyPoolSpec, PoolKeyStatus, PoolStatus, ProviderModelFetchStatus,
-    UpdatePoolKeyRequest,
-};
-use super::catalog::{
-    auth_supports_api_key, login_methods, pool_health_status,
-};
+use super::catalog::{auth_supports_api_key, login_methods, pool_health_status};
 use super::login_sheet::LoginTargetSpec;
 use super::pool_card::PoolCardSpec;
 use crate::hub::{Request, Response};
@@ -21,6 +11,14 @@ use crate::ui::components::{
 use crate::ui::key_sheet::{
     PendingHubCall, format_extra_pool_subtitle, secret_placeholder_for_prefixes, sheet_error_box,
     sheet_ok_box,
+};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::collections::{BTreeMap, BTreeSet};
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{
+    AddPoolKeyRequest, KeyPoolSpec, PoolKeyStatus, PoolStatus, ProviderModelFetchStatus,
+    UpdatePoolKeyRequest,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,12 +173,7 @@ impl ProviderKeysTabState {
         self.active_form = Some(InlineKeyForm::Add { pool, prefixes });
     }
 
-    pub fn open_edit_form(
-        &mut self,
-        pool: String,
-        key: PoolKeyStatus,
-        pool_key_count: usize,
-    ) {
+    pub fn open_edit_form(&mut self, pool: String, key: PoolKeyStatus, pool_key_count: usize) {
         self.form_error = None;
         self.confirm_delete_in_modal = false;
         self.show_advanced = key.weight != 1 || key.priority != 0 || pool_key_count >= 2;
@@ -201,11 +194,7 @@ impl ProviderKeysTabState {
         }
     }
 
-    pub fn submit_inline_form(
-        &mut self,
-        tx: &UnboundedSender<Command>,
-        snap: &KeysTabSnapshot,
-    ) {
+    pub fn submit_inline_form(&mut self, tx: &UnboundedSender<Command>, snap: &KeysTabSnapshot) {
         let Some(form) = self.active_form.clone() else {
             return;
         };
@@ -282,7 +271,7 @@ impl ProviderKeysTabState {
         let mut action: Option<KeysTabAction> = None;
 
         scroll_column(ui).px(24.0).py(18.0).gap(16.0).children(|ui| {
-            
+
             let oauth_methods = login_methods(&snap.active_auth);
             let supports_key = auth_supports_api_key(&snap.active_auth);
             if !oauth_methods.is_empty() {
@@ -334,7 +323,7 @@ impl ProviderKeysTabState {
                 sheet_ok_box(ui, p, ok);
             }
 
-            
+
             let primary_key_summary = snap.primary_pool.as_ref().and_then(|kp| {
                 let total = kp.keys.len();
                 if total == 0 {
@@ -363,7 +352,7 @@ impl ProviderKeysTabState {
                 },
             );
 
-            
+
             if !snap.extra_specs.is_empty() {
                 let configured_extras = snap
                     .extra_specs

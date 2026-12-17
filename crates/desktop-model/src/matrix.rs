@@ -1,14 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
 pub mod catalog;
 pub mod paste;
 pub mod skills_catalog;
@@ -34,20 +23,16 @@ use zenpie_agent::LocalHost;
 use zenpie_api::{PeerHealth, PeerInfo, ReflectedToolInfo, RemoteSkillsResponse};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
-
 pub const MODULE: &str = "default";
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
-    
     Mcp,
-    
+
     Skills,
 }
 
 impl Capability {
-    
     pub fn slot(self) -> &'static str {
         match self {
             Capability::Mcp => "mcp",
@@ -55,7 +40,6 @@ impl Capability {
         }
     }
 
-    
     pub fn page_title(self) -> &'static str {
         match self {
             Capability::Mcp => "MCPs",
@@ -64,52 +48,44 @@ impl Capability {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatrixRow {
-    
     pub capability: Capability,
-    
+
     pub plugin_id: String,
-    
+
     pub assignment: Assignment,
 }
-
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum MatrixError {
-    
     #[error("尚未启用 {0} 核心组件")]
     NoHub(&'static str),
-    
+
     #[error("条目 {0} 不存在")]
     UnknownEntry(String),
-    
+
     #[error("服务请求失败：{0}")]
     Api(String),
-    
+
     #[error("本机插件运行异常：{0}")]
     Local(String),
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MatrixFilter {
-    
     #[default]
     All,
-    
+
     Unhealthy,
-    
+
     Unassigned,
 }
 
 impl MatrixFilter {
-    
     pub const ALL: [Self; 3] = [Self::All, Self::Unhealthy, Self::Unassigned];
 
-    
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "全部",
@@ -118,7 +94,6 @@ impl MatrixFilter {
         }
     }
 
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::All => "all",
@@ -138,8 +113,6 @@ pub fn default_assignment(id: &str, label: &str) -> Assignment {
     }
 }
 
-
-
 pub fn unassigned(id: &str, label: &str) -> Assignment {
     if id.starts_with(TOOL_PREFIX) || id.starts_with(PEER_PREFIX) {
         Assignment {
@@ -151,7 +124,6 @@ pub fn unassigned(id: &str, label: &str) -> Assignment {
     }
 }
 
-
 pub fn canonical_agent_id(raw: &str) -> String {
     let trimmed = raw.trim();
     trimmed
@@ -159,7 +131,6 @@ pub fn canonical_agent_id(raw: &str) -> String {
         .unwrap_or(trimmed)
         .to_ascii_lowercase()
 }
-
 
 pub fn is_agent_enabled_on_assignment(assignment: &Assignment, agent_id: &str) -> bool {
     if !assignment.enabled {
@@ -175,7 +146,6 @@ pub fn is_agent_enabled_on_assignment(assignment: &Assignment, agent_id: &str) -
         _ => false,
     }
 }
-
 
 pub fn assignment_is_unassigned(assignment: &Assignment, known_agents: &[String]) -> bool {
     if !assignment.enabled {
@@ -198,11 +168,6 @@ pub fn assignment_is_unassigned(assignment: &Assignment, known_agents: &[String]
     }
 }
 
-
-
-
-
-
 pub fn toggle_agent_on_assignment(
     assignment: &Assignment,
     agent_id: &str,
@@ -215,7 +180,6 @@ pub fn toggle_agent_on_assignment(
     let currently_on = is_agent_enabled_on_assignment(assignment, &target_norm);
     set_agent_on_assignment(assignment, &target_norm, column_agents, !currently_on)
 }
-
 
 pub fn set_agent_on_assignment(
     assignment: &Assignment,
@@ -265,13 +229,11 @@ pub fn set_agent_on_assignment(
     next
 }
 
-
 pub fn column_enabled_count(rows: &[&MatrixRow], agent_id: &str) -> usize {
     rows.iter()
         .filter(|r| is_agent_enabled_on_assignment(&r.assignment, agent_id))
         .count()
 }
-
 
 pub fn apply_column_bulk_toggle(
     rows: &[MatrixRow],
@@ -292,13 +254,9 @@ pub fn apply_column_bulk_toggle(
     changed
 }
 
-
 pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec<MatrixRow> {
     rows_with_peers_and_tools(capability, plugin_id, settings, &[], &[])
 }
-
-
-
 
 pub fn rows_with_peers(
     capability: Capability,
@@ -308,10 +266,6 @@ pub fn rows_with_peers(
 ) -> Vec<MatrixRow> {
     rows_with_peers_and_tools(capability, plugin_id, settings, peers, &[])
 }
-
-
-
-
 
 pub fn rows_with_peers_and_tools(
     capability: Capability,
@@ -383,8 +337,6 @@ pub fn rows_with_peers_and_tools(
             });
         }
 
-        
-        
         let mut detached_plugins: Vec<String> = Vec::new();
         for a in &assigned {
             if let Some(t_pid) = tool_plugin_id(&a.id)
@@ -479,8 +431,7 @@ pub fn rows_with_peers_and_tools(
                 });
             }
         }
-        
-        
+
         for a in &assigned {
             let Some((peer_id, service_id)) = parse_peer_service_assignment_id(&a.id) else {
                 continue;
@@ -547,14 +498,9 @@ pub fn rows_with_peers_and_tools(
         .collect()
 }
 
-
-
-
-
 pub fn remove_assignment(settings: &Value, entry_id: &str) -> Value {
     remove_assignment_with_tools(settings, entry_id, &[], &[])
 }
-
 
 pub fn remove_assignment_with_tools(
     settings: &Value,
@@ -594,11 +540,9 @@ pub fn remove_assignment_with_tools(
     out
 }
 
-
 pub fn upsert(settings: &Value, assignment: &Assignment) -> Value {
     upsert_with_tools(settings, assignment, &[], &[])
 }
-
 
 pub fn upsert_with_tools(
     settings: &Value,
@@ -644,7 +588,6 @@ pub fn upsert_with_tools(
     out
 }
 
-
 pub fn rows_from_remote_skills(plugin_id: &str, resp: &RemoteSkillsResponse) -> Vec<MatrixRow> {
     resp.skills
         .iter()
@@ -671,7 +614,6 @@ pub fn rows_from_remote_skills(plugin_id: &str, resp: &RemoteSkillsResponse) -> 
         .collect()
 }
 
-
 pub fn merge_remote_skill_assignments(
     current: &[Assignment],
     updates: &[Assignment],
@@ -686,7 +628,6 @@ pub fn merge_remote_skill_assignments(
     next
 }
 
-
 #[derive(Debug, Clone)]
 pub struct Matrix {
     admin: AdminClient,
@@ -694,7 +635,6 @@ pub struct Matrix {
 }
 
 impl Matrix {
-    
     pub fn new(admin: AdminClient, agent: Option<Arc<LocalHost>>) -> Self {
         Self { admin, agent }
     }
@@ -734,12 +674,10 @@ impl Matrix {
         }
     }
 
-    
     async fn peers(&self) -> Vec<PeerInfo> {
         self.admin.peers().await.unwrap_or_default()
     }
 
-    
     async fn reflected_tools(&self) -> Vec<ReflectedToolInfo> {
         self.admin
             .mcp_tools()
@@ -758,7 +696,6 @@ impl Matrix {
         }
     }
 
-    
     pub async fn rows_and_reflected_tools(
         &self,
     ) -> Result<(Vec<MatrixRow>, Vec<ReflectedToolInfo>), MatrixError> {
@@ -815,12 +752,10 @@ impl Matrix {
         Ok((out, tools))
     }
 
-    
     pub async fn rows(&self) -> Result<Vec<MatrixRow>, MatrixError> {
         Ok(self.rows_and_reflected_tools().await?.0)
     }
 
-    
     pub async fn remove(&self, c: Capability, entry_id: &str) -> Result<Value, MatrixError> {
         if c == Capability::Skills && self.agent.is_none() {
             let current = self
@@ -876,12 +811,10 @@ impl Matrix {
         Ok(next)
     }
 
-    
     pub async fn set(&self, c: Capability, assignment: Assignment) -> Result<Value, MatrixError> {
         self.set_batch(c, &[assignment]).await
     }
 
-    
     pub async fn set_batch(
         &self,
         c: Capability,

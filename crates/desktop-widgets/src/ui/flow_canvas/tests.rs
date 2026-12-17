@@ -1,8 +1,3 @@
-use std::collections::VecDeque;
-use zenpie_api::{
-    FlowMetricsDto, InFlightRequest, PoolKeyStatus, PoolStatus, ProviderDescriptorInfo,
-    RequestPhase, Status as GatewayStatus,
-};
 use super::engine::{
     AnimationCadence, FlowEngine, RippleKind, agent_state_from_flights, hub_charge_from_flights,
     provider_state_from_flights, socket_flashes_from_flights,
@@ -16,6 +11,11 @@ use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
 use crate::federation::TraceRow;
 use crate::session::{LiveAgentRow, LiveOverview};
 use crate::ui::state::usage_state::TerminalFlight;
+use std::collections::VecDeque;
+use zenpie_api::{
+    FlowMetricsDto, InFlightRequest, PoolKeyStatus, PoolStatus, ProviderDescriptorInfo,
+    RequestPhase, Status as GatewayStatus,
+};
 
 pub fn sample_trace(
     id: &str,
@@ -223,7 +223,6 @@ pub fn telemetry_computes_real_tps_ttft_latency_and_prefers_flow_metrics() {
     assert_eq!(tel.requests_last_min, 2);
     assert_eq!(tel.configured_providers, 2);
 
-    
     let fm = FlowMetricsDto {
         available: true,
         tok_per_sec: 84.5,
@@ -323,7 +322,6 @@ pub fn snapshot_only_shows_live_flights_and_returns_to_standby_when_idle() {
         ..Default::default()
     }];
 
-    
     let finished_trace = sample_trace(
         "done_1",
         now_ms - 2_000,
@@ -348,7 +346,6 @@ pub fn snapshot_only_shows_live_flights_and_returns_to_standby_when_idle() {
     assert!(standby.providers.is_empty());
     assert_eq!(standby.telemetry.detected_agents, 1);
 
-    
     let mut engine = FlowEngine::new();
     let live = vec![sample_inflight(
         "req_live_1",
@@ -389,14 +386,12 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
     let mut engine = FlowEngine::new();
     let empty_term = VecDeque::new();
 
-    
     engine.sync_inflight(&[], &empty_term, 0.0, now_ms);
     engine.advance(0.0);
     assert!(!engine.has_live_flights());
     assert_eq!(engine.repaint_cadence(0.0), AnimationCadence::Idle);
     assert_eq!(engine.halo_angle_deg(), 0.0);
 
-    
     let mut req = sample_inflight(
         "live_1",
         "opencode",
@@ -419,7 +414,6 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
     assert!(engine.halo_angle_deg() > 0.0);
     assert!(engine.flights()[0].routing_ingress_t(1.2).is_some());
 
-    
     req.phase = RequestPhase::Thinking;
     req.phase_since_ms = now_ms + 2_000;
     engine.sync_inflight(std::slice::from_ref(&req), &empty_term, 2.0, now_ms + 2_000);
@@ -433,7 +427,6 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
             .is_some_and(|b| b.contains("思考中"))
     );
 
-    
     req.phase = RequestPhase::ToolCalling;
     req.active_tool = Some("read_file".into());
     req.phase_since_ms = now_ms + 4_000;
@@ -444,7 +437,6 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
     assert!(prov_tool.tool_intensity > 0.8);
     assert_eq!(prov_tool.phase_badge.as_deref(), Some("调用 read_file"));
 
-    
     req.phase = RequestPhase::Answering;
     req.active_tool = None;
     req.output_tokens_est = Some(240);
@@ -462,7 +454,6 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
     let flashes = socket_flashes_from_flights(engine.flights(), 5.2);
     assert!(flashes.ingress_return > 0.5);
 
-    
     engine.sync_inflight(&[], &empty_term, 6.0, now_ms + 6_000);
     engine.advance(6.4);
     assert!(!engine.has_live_flights());
@@ -474,7 +465,6 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
         AnimationCadence::Exiting | AnimationCadence::ActiveLive
     ));
 
-    
     engine.advance(7.0);
     assert!(engine.flights().is_empty());
     assert_eq!(engine.repaint_cadence(7.0), AnimationCadence::Idle);
@@ -515,7 +505,6 @@ pub fn error_flight_emits_error_ripple_and_exits_in_800ms() {
     assert!(engine.ripples().iter().any(|r| r.kind == RippleKind::Error));
     assert!(agent_state_from_flights(engine.flights(), "codex", 1.7).error_intensity > 0.2);
 
-    
     engine.advance(2.7);
     assert!(engine.flights().is_empty());
     assert_eq!(engine.repaint_cadence(2.7), AnimationCadence::Idle);
@@ -542,7 +531,6 @@ pub fn cpui_offscreen_flow_canvas_renders_standby_and_live_phase_flights() {
 
     let now_ms = zenpie_x::now_unix_ms();
 
-    
     let (live_standby, _rx1) = LiveMatrix::new_for_test();
     let mut app = Harness {
         view: FlowCanvasView::default(),
@@ -556,7 +544,6 @@ pub fn cpui_offscreen_flow_canvas_renders_standby_and_live_phase_flights() {
     let standby_pixels = target.snapshot().pixels.clone();
     assert!(!standby_pixels.is_empty());
 
-    
     let (mut live_active, _rx2) = LiveMatrix::new_for_test();
     live_active.usage.inflight = vec![
         sample_inflight(
@@ -611,7 +598,6 @@ pub fn unresolved_routing_flight_never_creates_phantom_provider_node() {
         ..Default::default()
     }];
 
-    
     let mut engine = FlowEngine::new();
     let pre_route = InFlightRequest {
         request_id: "req_route_only".into(),
@@ -647,7 +633,6 @@ pub fn unresolved_routing_flight_never_creates_phantom_provider_node() {
     assert_eq!(snap_pre.ticker.len(), 1);
     assert_eq!(snap_pre.ticker[0].provider_label, "路由中");
 
-    
     let thinking = InFlightRequest {
         request_id: "req_think_resolved".into(),
         kind: "inference".into(),
@@ -734,7 +719,6 @@ pub fn fast_mcp_tool_call_pulses_cleanly_while_mcp_noise_is_excluded() {
         })
         .collect();
 
-    
     let mut term = VecDeque::new();
     term.push_back(TerminalFlight {
         req: InFlightRequest {
@@ -848,7 +832,6 @@ pub fn fast_mcp_tool_call_pulses_cleanly_while_mcp_noise_is_excluded() {
     assert_eq!(snap.ticker[1].target_label, "web_search");
     assert_eq!(snap.ticker[1].provider_label, "MCPs");
 
-    
     engine.advance(11.2);
     engine.sync_inflight(&[], &term, 11.2, now_ms + 1_200);
     assert!(engine.flights().is_empty());
@@ -885,7 +868,6 @@ pub fn compute_telemetry_hardens_tps_against_collapsed_ttft_and_evicts_stale_fli
         tel.tok_per_sec
     );
 
-    
     let mut engine = FlowEngine::new();
     let stale = InFlightRequest {
         request_id: "stale_routing".into(),
@@ -1004,7 +986,6 @@ pub fn cancelled_flight_exits_promptly_as_cancelled_without_error_ripple_or_stal
         t0_ms,
     );
 
-    
     let empty_term = VecDeque::new();
     engine.sync_inflight(
         std::slice::from_ref(&routing_req),
@@ -1017,8 +998,6 @@ pub fn cancelled_flight_exits_promptly_as_cancelled_without_error_ripple_or_stal
     assert_eq!(engine.flights().len(), 1);
     assert_eq!(engine.flights()[0].phase_badge(1.0), "连接中");
 
-    
-    
     let mut cancelled_req = routing_req.clone();
     cancelled_req.phase = RequestPhase::Cancelled;
     let mut recent_term = VecDeque::new();
@@ -1047,7 +1026,6 @@ pub fn cancelled_flight_exits_promptly_as_cancelled_without_error_ripple_or_stal
         "client cancel must not emit red error ripple"
     );
 
-    
     let cancel_trace = sample_trace(
         "req_esc_499_hist",
         t0_ms,
@@ -1071,7 +1049,6 @@ pub fn cancelled_flight_exits_promptly_as_cancelled_without_error_ripple_or_stal
     assert!(snap.ticker[0].is_cancelled && !snap.ticker[0].is_error);
     assert!(snap.ticker[1].is_cancelled && !snap.ticker[1].is_error);
 
-    
     engine.advance(1.3 + f64::from(COMPLETION_EXIT_SECS) + 0.05);
     assert!(engine.flights().is_empty());
     assert_eq!(

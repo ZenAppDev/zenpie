@@ -52,15 +52,12 @@ interface host {
         http-request, http-response, plugin-error,
     };
 
-    // 基础诊断、配置读取、事件发布与受控休眠
     log:      func(level: u8, target: string, message: string, fields: json-bytes);
     settings: func(module-id: string, scope-id: option<string>) -> result<json-bytes, plugin-error>;
     emit:     func(module-id: string, event: json-bytes);
     sleep-ms: func(ms: u64);
 
-    // 经宿主纯 Rust reqwest 发送，强制校验 http_allow_hosts 白名单、代理与凭据打码
     http-send:        func(req: http-request) -> result<http-response, plugin-error>;
-    // 经宿主执行协议无关的 stdio JSON 行步骤交换；仅声明 mcp_stdio 的 mcp 槽位可用
     mcp-stdio-call:   func(req: json-bytes) -> result<json-bytes, plugin-error>;
     body-from-bytes:  func(data: list<u8>) -> body-handle;
     body-read-chunk:  func(body: body-handle, max-bytes: u32) -> result<option<list<u8>>, plugin-error>;
@@ -69,20 +66,16 @@ interface host {
     body-finish:      func(writer: body-writer-handle, err: option<plugin-error>);
     body-drop:        func(body: body-handle);
 
-    // 宿主通用 KeyPool 调度原语（random / round_robin / failover + 自动冷却）
     keypool-acquire: func(pool-id: string) -> result<json-bytes, plugin-error>;
     keypool-report:  func(pool-id: string, key-id: string, outcome: json-bytes);
 
-    // 跨插件能力总线（仅允许调用 [capabilities].use_slots 中声明并获批的槽位）
     bus-invoke: func(slot: string, method: string, payload: json-bytes) -> result<json-bytes, plugin-error>;
 
-    // 插件专属隔离 KV 存储（仅 capabilities.storage = true 时开放）
     storage-read:   func(key: string) -> result<option<list<u8>>, plugin-error>;
     storage-write:  func(key: string, data: list<u8>) -> result<_, plugin-error>;
     storage-delete: func(key: string) -> result<_, plugin-error>;
 }
 
-// 仅 zenpie-agent 本地加载器向 local 槽位插件提供；无写入能力，受 agent_paths / probe_binaries 严格白名单约束
 interface host-local-probe {
     use types.{json-bytes, plugin-error};
 
@@ -92,7 +85,6 @@ interface host-local-probe {
     probe-binary:   func(binary-name: string) -> result<option<json-bytes>, plugin-error>;
 }
 
-// 声明式 UI 契约（所有具 UI 插件共用，载荷遵循 zenpie-decl JSON Schema）
 interface ui-decl {
     use types.{json-bytes, plugin-error};
 
@@ -123,7 +115,6 @@ interface router {
 interface mcp-hub {
     use types.{json-bytes, plugin-error};
 
-    // 按目标 Agent 与用户在界面勾选的静态/动态模式返回对应目录视图（含 web_search / fetch 等反射工具）
     discover-catalog: func(ctx: json-bytes) -> result<json-bytes, plugin-error>;
     load-tool-schema: func(ctx: json-bytes, tool-id: string) -> result<json-bytes, plugin-error>;
     call-tool:        func(ctx: json-bytes, tool-id: string, args: json-bytes) -> result<json-bytes, plugin-error>;
@@ -132,7 +123,6 @@ interface mcp-hub {
 interface skills-hub {
     use types.{json-bytes, plugin-error};
 
-    // 按目标 Agent 与静/动态模式返回 L1 轻索引、L2 正文与 L3 附属资产
     list-index: func(scope: json-bytes) -> result<json-bytes, plugin-error>;
     load-skill: func(skill-id: string) -> result<json-bytes, plugin-error>;
     load-asset: func(skill-id: string, rel-path: string) -> result<list<u8>, plugin-error>;
@@ -194,7 +184,6 @@ interface tools {
     call-tool:        func(tool: string, arguments: json-bytes, ctx: json-bytes) -> result<json-bytes, plugin-error>;
 }
 
-// ---------- Worlds 声明 ----------
 
 world gateway-base {
     import host;

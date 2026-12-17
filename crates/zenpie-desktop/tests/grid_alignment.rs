@@ -1,10 +1,3 @@
-//! Offscreen CPUI geometry regression tests for equal-height card grid alignment (Task 2).
-//!
-//! Asserts that multi-column card grids built with `ui.grid_cols(cols).w_fill().items_stretch()`
-//! align same-row cards strictly along their top edge (`rect.y` delta <= 0.5px), bottom edge /
-//! height (`rect.h` delta <= 0.5px), and column width (`rect.w` delta <= 0.5px) even when sibling
-//! cards contain drastically different amounts of text and badges.
-
 use std::collections::BTreeMap;
 
 use cpui::{App, Context, Locale, Offscreen, Rect, Ui};

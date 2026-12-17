@@ -1,20 +1,10 @@
-//! Plugin-boundary, frozen Core ABI, and gateway module architectural gates.
-//!
-//! Added per `.agents/skills/correct/SKILL.md` so recurring core/plugin boundary
-//! violations (PR #120 hardcoded agent tool names, PR #121 MCP protocol details
-//! leaking into `zenpie-host`, PR #123 `gateway/browser/*` + unreviewed ABI 1.2
-//! + `browser-*` host imports) fail fast in CI via `cargo test -p zenpie-deps-guard`.
-
 use std::collections::BTreeSet;
 
 use crate::Violation;
 use crate::hygiene::{detect_raw_string_start, has_n_hashes};
 
-/// Frozen Core WIT package declaration. Bumping the ABI version requires an ADR
-/// per `AGENTS.md` and an explicit update here.
 pub const APPROVED_WIT_PACKAGE: &str = "zenpie:plugin@1.1.0";
 
-/// Approved business-agnostic host imports inside `interface host` of `wit/zenpie-plugin.wit`.
 pub const APPROVED_HOST_IMPORTS: &[&str] = &[
     "log",
     "settings",
@@ -36,7 +26,6 @@ pub const APPROVED_HOST_IMPORTS: &[&str] = &[
     "storage-delete",
 ];
 
-/// Approved generic top-level modules directly under `crates/zenpie-gateway/src/gateway/`.
 pub const APPROVED_GATEWAY_MODULES: &[&str] = &[
     "admin.rs",
     "discovery.rs",
@@ -58,7 +47,6 @@ pub const APPROVED_GATEWAY_MODULES: &[&str] = &[
     "trace.rs",
 ];
 
-/// Single-plugin / browser-extension coupling markers forbidden in core production code.
 pub const FORBIDDEN_CORE_PLUGIN_MARKERS: &[&str] = &[
     "\"tools-browser\"",
     "\"chrome-extension://\"",
@@ -69,7 +57,6 @@ pub const FORBIDDEN_CORE_PLUGIN_MARKERS: &[&str] = &[
     "\"/api/v1/browser\"",
 ];
 
-/// MCP protocol markers forbidden inside `crates/zenpie-host/src/wasm/` production code.
 pub const FORBIDDEN_HOST_WASM_MCP_MARKERS: &[&str] = &[
     "\"zenpie-mcp-hub\"",
     "\"protocolVersion\"",
@@ -77,11 +64,8 @@ pub const FORBIDDEN_HOST_WASM_MCP_MARKERS: &[&str] = &[
     "\"2025-06-18\"",
 ];
 
-/// Agent-specific single-plugin markers forbidden across all `crates/*/src/**/*.rs` production code
-/// once agent metadata decoupling is merged.
 pub const FORBIDDEN_AGENT_PLUGIN_MARKERS: &[&str] = &["\"agent-omp\"", "\"oh-my-pi\""];
 
-/// Hardcoded agent tool names forbidden inside core production code.
 pub const FORBIDDEN_AGENT_TOOL_LITERALS: &[&str] = &[
     "\"omp\"",
     "\"pi\"",
@@ -92,7 +76,6 @@ pub const FORBIDDEN_AGENT_TOOL_LITERALS: &[&str] = &[
     "\"dsh\"",
 ];
 
-/// Core & UI crate source prefixes subject to Rule A4 (`plugin-boundary-official-id-hardcoding`).
 pub const CORE_NON_UI_CRATE_PREFIXES: &[&str] = &[
     "crates/zenpie-gateway/src/",
     "crates/zenpie-host/src/",
@@ -107,7 +90,6 @@ pub const CORE_NON_UI_CRATE_PREFIXES: &[&str] = &[
     "crates/zenpie-api/src/",
 ];
 
-/// Hardcoded official plugin IDs and vendor catalog markers forbidden in production code.
 pub const FORBIDDEN_OFFICIAL_PLUGIN_MARKERS: &[&str] = &[
     "\"router-core\"",
     "\"protocol-bridge\"",
@@ -124,7 +106,6 @@ pub const FORBIDDEN_OFFICIAL_PLUGIN_MARKERS: &[&str] = &[
     "\"skills_sh\"",
 ];
 
-/// Returns `true` when `rel_path` is a production Rust source file under `crates/*/src/`.
 pub fn is_core_production_rust(rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/");
     if !norm.starts_with("crates/") || !norm.ends_with(".rs") || !norm.contains("/src/") {
@@ -140,15 +121,11 @@ pub fn is_core_production_rust(rel_path: &str) -> bool {
         || norm.contains("/preview_fixture/"))
 }
 
-/// Blank out Rust `//` and `/* ... */` comments while preserving string literals and `\n`
-/// line numbers, and blank out `#[cfg(test)]`-annotated items (both `mod tests;` declarations
-/// and `mod tests { ... }` / helper items) while keeping production code after `mod tests;` intact.
 pub fn production_rust_code(src: &str) -> String {
     let no_comments = strip_rust_comments_keep_strings(src);
     strip_cfg_test_items(&no_comments)
 }
 
-/// Rule A1: Forbid single-plugin / browser-extension coupling markers in core production code.
 pub fn check_core_plugin_coupling(rel_path: &str, src: &str) -> Vec<Violation> {
     if !is_core_production_rust(rel_path) {
         return Vec::new();
@@ -172,7 +149,6 @@ pub fn check_core_plugin_coupling(rel_path: &str, src: &str) -> Vec<Violation> {
     out
 }
 
-/// Rule A2: Forbid MCP protocol details leaking into `crates/zenpie-host/src/wasm/` production code.
 pub fn check_host_wasm_protocol_leak(rel_path: &str, src: &str) -> Vec<Violation> {
     let norm = rel_path.replace('\\', "/");
     if !is_core_production_rust(&norm) || !norm.starts_with("crates/zenpie-host/src/wasm/") {
@@ -196,10 +172,6 @@ pub fn check_host_wasm_protocol_leak(rel_path: &str, src: &str) -> Vec<Violation
     out
 }
 
-/// Rule A3: Forbid hardcoded agent plugin IDs and per-agent tool name tables in core production code.
-///
-/// Covers PR #120 regressions (`"agent-omp"` / `"oh-my-pi"` anywhere in `crates/*/src/` and
-/// hardcoded tool name tables in `local_probe.rs` / `skills_external.rs`).
 pub fn check_agent_hardcoding(rel_path: &str, src: &str) -> Vec<Violation> {
     let norm = rel_path.replace('\\', "/");
     if !is_core_production_rust(&norm) {
@@ -251,10 +223,6 @@ pub fn check_agent_hardcoding(rel_path: &str, src: &str) -> Vec<Violation> {
     out
 }
 
-/// Rule A4: Forbid hardcoded official plugin IDs and `"models.dev"` in core non-UI production Rust files.
-///
-/// Exempts `crates/zenpie-abi/src/core.rs` for the frozen WIT export interface identifiers `"mcp-hub"`
-/// and `"skills-hub"` declared in `wit/zenpie-plugin.wit`.
 pub fn check_official_id_hardcoding(rel_path: &str, src: &str) -> Vec<Violation> {
     let norm = rel_path.replace('\\', "/");
     if !is_core_production_rust(&norm)
@@ -287,7 +255,6 @@ pub fn check_official_id_hardcoding(rel_path: &str, src: &str) -> Vec<Violation>
     out
 }
 
-/// Rule B: Enforce frozen Core WIT package version and `interface host` import allowlist.
 pub fn check_wit_contract(wit_src: &str) -> Vec<Violation> {
     let mut out = Vec::new();
     let cleaned = strip_wit_comments(wit_src);
@@ -336,7 +303,6 @@ pub fn check_wit_contract(wit_src: &str) -> Vec<Violation> {
     out
 }
 
-/// Rule C: Enforce frozen top-level module allowlist under `crates/zenpie-gateway/src/gateway/`.
 pub fn check_gateway_modules(top_level_files: &[&str]) -> Vec<Violation> {
     let approved: BTreeSet<&str> = APPROVED_GATEWAY_MODULES.iter().copied().collect();
     let mut out = Vec::new();
@@ -414,7 +380,6 @@ fn extract_wit_interface_funcs(body: &str) -> Vec<String> {
     funcs
 }
 
-/// Strip Rust `//` and nested `/* ... */` comments while leaving string/char literals intact.
 fn strip_rust_comments_keep_strings(src: &str) -> String {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -654,7 +619,6 @@ fn detect_char_literal(bytes: &[u8], start: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
-    /// PR #120 regression: hardcoded `"omp"` / `"agent-omp"` in `local_probe.rs`, `skills_external.rs`, and desktop.
     #[test]
     fn regression_pr120_flags_agent_tool_hardcoding() {
         let local_probe_bad = r#"
@@ -698,7 +662,6 @@ fn label(id: &str) -> &str {
         let v3 = check_agent_hardcoding("crates/zenpie-desktop/src/ui/agents.rs", desktop_bad);
         assert_eq!(v3.len(), 1, "{v3:?}");
 
-        // Comments and #[cfg(test)] blocks must not false-positive.
         let clean = r#"
 // Previously matched "omp" and "agent-omp" here.
 fn probe(binary: &str) -> String { format!(".{binary}/bin") }
@@ -715,7 +678,6 @@ mod tests {
         );
     }
 
-    /// PR #121 regression: MCP protocol details (`protocolVersion`, `zenpie-mcp-hub`, etc.) in `mcp_stdio.rs`.
     #[test]
     fn regression_pr121_flags_mcp_protocol_leak_in_host_wasm() {
         let bad = r#"
@@ -728,7 +690,6 @@ fn handshake() {
         assert!(v.iter().all(|x| x.rule == "plugin-boundary-host-protocol"));
         assert!(v[0].detail.contains("core/mcp-hub"));
 
-        // Comments & test fixtures do not trigger.
         let clean = r#"
 //! Does not hardcode "protocolVersion" or "zenpie-mcp-hub".
 fn step_exchange() {}
@@ -744,8 +705,6 @@ mod tests {
         );
     }
 
-    /// PR #123 regression: `gateway/browser.rs`, unreviewed ABI 1.2 + `browser-*` host imports,
-    /// and `"tools-browser"` / `"chrome-extension://"` / `"/api/v1/browser"` in core production code.
     #[test]
     fn regression_pr123_flags_browser_module_abi_bump_and_coupling_markers() {
         let gw_v = check_gateway_modules(&["admin.rs", "browser.rs", "tests_api.rs"]);
@@ -835,7 +794,6 @@ const IDS: &[&str] = &[
             assert_eq!(v.len(), 9, "expected 9 hits for {path}: {v:?}");
         }
 
-        // `zenpie-abi/src/core.rs` permits WIT interface names `"mcp-hub"` / `"skills-hub"` but still rejects plugin IDs.
         let abi_src = r#"
 pub const MCP_NAME: &str = "mcp-hub";
 pub const SKILLS_NAME: &str = "skills-hub";
@@ -845,11 +803,9 @@ pub const BAD_ID: &str = "tools-model-catalog";
         assert_eq!(v_abi.len(), 1, "{v_abi:?}");
         assert!(v_abi[0].detail.contains("\"tools-model-catalog\""));
 
-        // Desktop UI production code (`zenpie-desktop`) is also enforced by Rule A4.
         let v_desktop = check_official_id_hardcoding("crates/zenpie-desktop/src/app.rs", gw_bad);
         assert_eq!(v_desktop.len(), 2, "{v_desktop:?}");
 
-        // Test files, comments, and #[cfg(test)] blocks are excluded.
         assert!(
             check_official_id_hardcoding("crates/zenpie-gateway/src/gateway/tests_api.rs", gw_bad)
                 .is_empty()
@@ -868,7 +824,6 @@ mod tests {
                 .is_empty()
         );
 
-        // Out-of-line `#[cfg(test)] mod tests;` at the top must not hide production code below it.
         let out_of_line_mod = r#"
 #[cfg(test)]
 mod tests;

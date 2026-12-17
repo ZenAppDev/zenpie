@@ -1,5 +1,3 @@
-//! `E2E-PROTO-003`..`004`：有损模式（`best_effort` vs `strict`）、错误体规范化、异构 Failover 与 Trap 故障隔离。
-
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -14,7 +12,6 @@ use crate::{
     start_four_protocol_upstream, wait_requests,
 };
 
-/// E2E-PROTO-003：`best_effort`（Trace + 告警头）vs `strict`（400 unsupported_feature）与非 2xx 错误体规范化。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_proto_003_lossy_modes_and_error_envelope_normalization() {
     let (up, hits) = start_four_protocol_upstream().await;
@@ -78,7 +75,6 @@ async fn e2e_proto_003_lossy_modes_and_error_envelope_normalization() {
         .expect("router");
     let key = issue_api_key(&admin, "proto-003").await;
 
-    // 1. best_effort（默认 expose_warning_header = true）：透传成功并附带告警头 + Trace 记录
     let resp = send_protocol_request(
         &d.inference_url(),
         &key,
@@ -110,7 +106,6 @@ async fn e2e_proto_003_lossy_modes_and_error_envelope_normalization() {
             .any(|w| w == "dropped:logprobs")
     );
 
-    // 2. 切换至 strict 模式：同样请求直接返回 400 unsupported_feature 且不打上游
     let before_hits = hits.load(Ordering::SeqCst);
     admin
         .put_protocol(&ProtocolConfig {
@@ -138,7 +133,6 @@ async fn e2e_proto_003_lossy_modes_and_error_envelope_normalization() {
         "strict 拒绝后不应请求上游"
     );
 
-    // 3. 切回 best_effort 且关闭 expose_warning_header：成功但响应头不暴露警告
     admin
         .put_protocol(&ProtocolConfig {
             lossy_mode: ProtocolLossyMode::BestEffort,
@@ -164,7 +158,6 @@ async fn e2e_proto_003_lossy_modes_and_error_envelope_normalization() {
             .is_none()
     );
 
-    // 4. 非 2xx 上游错误体规范化：Anthropic 400 -> OpenAI Chat / Gemini 错误结构
     let r_oa_err = send_protocol_request(
         &d.inference_url(),
         &key,
@@ -204,7 +197,6 @@ async fn e2e_proto_003_lossy_modes_and_error_envelope_normalization() {
     );
 }
 
-/// E2E-PROTO-004：异构 Failover（Anthropic 429 → OpenAI Chat 200）与转换插件 Trap 故障隔离。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
     let (up, _) = start_four_protocol_upstream().await;
@@ -268,7 +260,6 @@ async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
         .expect("router");
     let key = issue_api_key(&admin, "proto-004").await;
 
-    // 1. 异构 Failover：入站 openai_responses → 主候选 anthropic 返回 429 → 自动基于原始请求回退到备候选 openai_chat 返回 200
     let r_fo = send_protocol_request(
         &d.inference_url(),
         &key,
@@ -289,7 +280,6 @@ async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
     assert_eq!(traces[0].hops[0].status, Some(429));
     assert_eq!(traces[0].hops[1].status, Some(200));
 
-    // 2. 注入 trap_request：两候选均需转换时干净返回 502 translation_failed，同协议直通候选不受转换故障影响
     admin
         .put_settings("e2e-protocol", "default", &json!({"mode": "trap_request"}))
         .await
@@ -318,7 +308,6 @@ async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
     let trap_err = resp_json(r_trap_all).await;
     assert_eq!(trap_err["error"]["code"], "translation_failed");
 
-    // 3. 注入 trap_response_header：响应头未发出前 Trap 同样干净返回 502 translation_failed
     admin
         .put_settings(
             "e2e-protocol",
@@ -338,7 +327,6 @@ async fn e2e_proto_004_heterogeneous_failover_and_fault_isolation() {
     .await;
     assert_eq!(r_trap_hdr.status(), 502);
 
-    // 4. 注入 trap_response_stream：响应头已发出后中途 Trap，流干净中止且不泄漏 BodyHandle
     admin
         .put_settings(
             "e2e-protocol",

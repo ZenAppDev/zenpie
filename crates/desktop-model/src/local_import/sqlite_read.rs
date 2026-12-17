@@ -1,9 +1,3 @@
-
-
-
-
-
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
@@ -19,7 +13,6 @@ const WAL_MAGIC_BE: u32 = 0x377f_0683;
 const WAL_FORMAT_VERSION: u32 = 3_007_000;
 const MAX_BTREE_DEPTH: usize = 64;
 const MAX_OVERFLOW_PAGES: usize = 4_096;
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqliteKvQuery<'a> {
@@ -187,7 +180,6 @@ impl SqliteImage {
         let cell_count = usize::from(u16::from_be_bytes([hdr[3], hdr[4]]));
 
         match page_type {
-            
             0x05 => {
                 if hdr.len() < 12 {
                     return Err("Interior table 页头不完整".into());
@@ -212,7 +204,7 @@ impl SqliteImage {
                     }
                 }
             }
-            
+
             0x0D => {
                 let ptr_start = hdr_off + 8;
                 for i in 0..cell_count {
@@ -240,7 +232,7 @@ impl SqliteImage {
                     }
                 }
             }
-            
+
             0x02 => {
                 if hdr.len() < 12 {
                     return Err("Interior index 页头不完整".into());
@@ -284,7 +276,7 @@ impl SqliteImage {
                     return Ok(ControlFlow::Break(()));
                 }
             }
-            
+
             0x0A => {
                 let ptr_start = hdr_off + 8;
                 for i in 0..cell_count {
@@ -621,7 +613,6 @@ fn parse_record(payload: &[u8], text_encoding: u32) -> Result<Vec<CellValue>, St
     Ok(values)
 }
 
-
 pub fn read_sqlite_kv(
     db_path: &Path,
     query: &SqliteKvQuery<'_>,
@@ -684,7 +675,6 @@ fn read_sqlite_kv_once(
     }
     let image = SqliteImage::open(db_path, query.max_db_bytes)?;
 
-    
     let mut target_root: Option<u32> = None;
     let mut target_sql: Option<String> = None;
     image.scan_btree(1, 256 * 1024, &mut |_rowid, fields| {
@@ -708,8 +698,6 @@ fn read_sqlite_kv_once(
     let ddl = target_sql.ok_or_else(|| format!("表 `{}` 缺少建表定义", query.table))?;
     let parsed = parse_create_table_columns(&ddl)?;
 
-    
-    
     let physical_cols: Vec<String> = if parsed.without_rowid && !parsed.primary_key_cols.is_empty()
     {
         let mut cols = parsed.primary_key_cols.clone();

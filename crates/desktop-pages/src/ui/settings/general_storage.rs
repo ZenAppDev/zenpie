@@ -1,8 +1,3 @@
-
-
-
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -17,7 +12,6 @@ use crate::ui::components::dot;
 use crate::ui::components::{hairline_h, label, section_heading, status_pill, tonal_section};
 
 impl ShellView {
-    
     pub(super) fn settings_startup_tray_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
@@ -95,7 +89,6 @@ impl ShellView {
         }
     }
 
-    
     pub(super) fn settings_cli_install_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
@@ -301,7 +294,6 @@ impl ShellView {
         }
     }
 
-    
     #[cfg(target_os = "windows")]
     pub(super) fn settings_windows_install_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
@@ -433,7 +425,6 @@ impl ShellView {
         }
     }
 
-    
     pub(super) fn settings_local_service_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {

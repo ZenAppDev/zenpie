@@ -1,5 +1,3 @@
-
-
 #[derive(Debug, Clone)]
 pub struct ParsedColumns {
     pub names: Vec<String>,

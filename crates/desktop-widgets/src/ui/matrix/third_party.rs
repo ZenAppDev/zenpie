@@ -1,6 +1,6 @@
+use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use serde_json::Map;
 use zenpie_decl::ActionSpec;
-use crate::ui::plugins::decl_action_form::DeclActionFormState;
 
 pub struct ThirdPartyPendingAction {
     pub plugin_id: String,

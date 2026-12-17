@@ -1,9 +1,11 @@
-use zenpie_api::{McpOAuthAuthorizeRequest, McpOAuthFinishRequest, McpServerInfo, McpServerOAuthInfo};
 use crate::hub::{Request, Response};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::ui::key_sheet::PendingHubCall;
 use cpui::{Bitmap, ClipboardImage, Context, Offscreen, Theme};
+use zenpie_api::{
+    McpOAuthAuthorizeRequest, McpOAuthFinishRequest, McpServerInfo, McpServerOAuthInfo,
+};
 use zenpie_api::{McpOAuthFinishResponse, PoolKeyStatus};
 use zenpie_decl::{Assignment, LoadMode, PageLayout, Targets};
 
@@ -188,7 +190,6 @@ fn mcp_oauth_ui_renders_offscreen_clears_state_on_error_and_auto_tests_on_succes
     ctx.frame(&mut off, &mut shell);
     dump_shot_if_requested("mcp_oauth_inspector.png", off.snapshot());
 
-    
     let mut sheet = McpOAuthSheetState::open(linear.clone());
     sheet.pending_start = false;
     sheet.pending_host_grant = Some(PendingHostGrant::Authorize {
@@ -207,7 +208,6 @@ fn mcp_oauth_ui_renders_offscreen_clears_state_on_error_and_auto_tests_on_succes
     }
     dump_shot_if_requested("mcp_oauth_modal.png", off.snapshot());
 
-    
     while rx.try_recv().is_ok() {}
     let finish_tx = shell.live.as_ref().expect("live matrix").tx.clone();
     let mut err_sheet = McpOAuthSheetState::open(linear.clone());
@@ -243,7 +243,6 @@ fn mcp_oauth_ui_renders_offscreen_clears_state_on_error_and_auto_tests_on_succes
     assert!(after_err.callback_listener.is_none());
     assert_eq!(after_err.error_msg.as_deref(), Some("state mismatch"));
 
-    
     while rx.try_recv().is_ok() {}
     let mut finish_sheet = McpOAuthSheetState::open(linear);
     finish_sheet.pending_start = false;

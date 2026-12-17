@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
@@ -17,18 +10,13 @@ use super::{
     rows_with_peers_and_tools, unassigned,
 };
 
-
 pub const PEER_PREFIX: &str = "peer:";
-
 
 pub const TOOL_PREFIX: &str = "tool:";
 
-
 pub const DETACHED_PLUGIN_SUFFIX: &str = "（插件未启用）";
 
-
 pub const REMOVED_PEER_SUFFIX: &str = "（已移除）";
-
 
 pub fn strip_removed_peer_suffix(label: &str) -> &str {
     let mut s = label.trim();
@@ -38,9 +26,6 @@ pub fn strip_removed_peer_suffix(label: &str) -> &str {
     s
 }
 
-
-
-
 pub fn parse_peer_service_assignment_id(id: &str) -> Option<(&str, &str)> {
     let rest = id.trim().strip_prefix(PEER_PREFIX)?;
     let (peer_id, service_id) = rest.split_once('/')?;
@@ -49,11 +34,9 @@ pub fn parse_peer_service_assignment_id(id: &str) -> Option<(&str, &str)> {
     (!peer_id.is_empty() && !service_id.is_empty()).then_some((peer_id, service_id))
 }
 
-
 pub fn peer_service_assignment_id(peer_id: &str, service_id: &str) -> String {
     format!("{PEER_PREFIX}{}/{}", peer_id.trim(), service_id.trim())
 }
-
 
 pub fn peer_display_name(peer: &PeerInfo) -> &str {
     let trimmed = peer.name.trim();
@@ -63,7 +46,6 @@ pub fn peer_display_name(peer: &PeerInfo) -> &str {
         trimmed
     }
 }
-
 
 pub fn find_peer_service<'a>(
     peers: &'a [PeerInfo],
@@ -75,19 +57,16 @@ pub fn find_peer_service<'a>(
     Some((peer, svc))
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveMcpCapability {
-    
     pub id: String,
-    
+
     pub label: String,
-    
+
     pub detail: String,
-    
+
     pub is_tool_plugin: bool,
 }
-
 
 pub fn strip_detached_plugin_suffix(label: &str) -> &str {
     let mut s = label.trim();
@@ -97,7 +76,6 @@ pub fn strip_detached_plugin_suffix(label: &str) -> &str {
     s
 }
 
-
 pub fn tool_plugin_id(assignment_id: &str) -> Option<&str> {
     let rest = assignment_id.trim().strip_prefix(TOOL_PREFIX)?;
     rest.split("::")
@@ -106,11 +84,9 @@ pub fn tool_plugin_id(assignment_id: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-
 pub fn unified_tool_assignment_id(plugin_id: &str) -> String {
     format!("{TOOL_PREFIX}{}", plugin_id.trim())
 }
-
 
 pub fn reflected_tool_plugin_id(tool: &ReflectedToolInfo) -> &str {
     let trimmed = tool.plugin_id.trim();
@@ -120,7 +96,6 @@ pub fn reflected_tool_plugin_id(tool: &ReflectedToolInfo) -> &str {
         trimmed
     }
 }
-
 
 pub fn legacy_bare_names_for_plugin_tools(
     plugin_id: &str,
@@ -143,7 +118,6 @@ pub fn legacy_bare_names_for_plugin_tools(
     names
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct NormalizedToolGroup {
     pub id: String,
@@ -159,7 +133,6 @@ pub struct NormalizedToolGroup {
     pub legacy_ids: Vec<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct NormalizedToolGroupsReply {
     #[serde(default)]
@@ -167,7 +140,6 @@ pub struct NormalizedToolGroupsReply {
     #[serde(default)]
     pub normalized_assignments: Vec<Assignment>,
 }
-
 
 pub fn build_tool_groups_normalize_call(
     settings: &Value,
@@ -204,7 +176,6 @@ pub fn build_tool_groups_normalize_call(
     call
 }
 
-
 pub fn parse_tool_groups_normalize_response(val: &Value) -> Option<NormalizedToolGroupsReply> {
     let reply: NormalizedToolGroupsReply = serde_json::from_value(val.clone()).ok()?;
     if reply.groups.is_empty() && reply.normalized_assignments.is_empty() {
@@ -221,7 +192,6 @@ fn friendly_single_tool_name(tool: &ReflectedToolInfo) -> String {
         .unwrap_or_else(|| tool.name.trim())
         .to_string()
 }
-
 
 pub fn friendly_tool_plugin_label(
     plugin_id: &str,
@@ -255,7 +225,6 @@ pub fn friendly_tool_plugin_label(
         .to_string()
 }
 
-
 pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) -> String {
     if tools.is_empty() {
         return "所属扩展工具插件当前未启用，可在右侧详情中打开插件配置或移除旧条目".to_string();
@@ -286,12 +255,6 @@ pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) ->
         }
     }
 }
-
-
-
-
-
-
 
 pub fn merge_tool_assignments(
     canonical_id: &str,
@@ -397,8 +360,6 @@ pub fn merge_tool_assignments(
     }
 }
 
-
-
 pub fn mcp_rows_with_servers(
     mcp_hub_id: &str,
     mcp_settings: &Value,
@@ -440,11 +401,6 @@ pub fn mcp_rows_with_servers(
     rows
 }
 
-
-
-
-
-
 pub fn active_mcp_capabilities(
     mcp_hub_id: &str,
     mcp_settings: &Value,
@@ -479,7 +435,6 @@ pub fn active_mcp_capabilities(
                 .filter(|t| reflected_tool_plugin_id(t) == t_pid)
                 .collect();
             if plugin_tools.is_empty() {
-                
                 continue;
             }
             let plugin_name = plugin_tools
@@ -632,7 +587,6 @@ mod tests {
         assert_eq!(rows[1].assignment.label, "图像与视频生成");
         assert!(rows[2].assignment.label.contains("插件未启用"));
 
-        
         let saved = upsert(&s, &rows[0].assignment);
         let saved_ids: Vec<String> = assignments_of(&saved).into_iter().map(|a| a.id).collect();
         assert_eq!(
@@ -640,7 +594,6 @@ mod tests {
             ["tool:tools-removed::legacy_tool", "tool:tools-web-search"]
         );
 
-        
         let saved_detached = upsert(&saved, &rows[2].assignment);
         let detached_saved_lbl = assignments_of(&saved_detached)
             .into_iter()
@@ -649,7 +602,6 @@ mod tests {
             .label;
         assert!(!detached_saved_lbl.contains(DETACHED_PLUGIN_SUFFIX));
 
-        
         let bare_settings = json!({
             "assignments": [
                 {"id": "web_search", "enabled": true, "targets": {"mode": "specific", "agents": ["zed"]}}
@@ -672,8 +624,6 @@ mod tests {
             .collect();
         assert_eq!(migrated_ids, ["tool:tools-web-search"]);
 
-        
-        
         let coexisting = json!({
             "servers": [{"id": "context7", "label": "Context7"}],
             "assignments": [

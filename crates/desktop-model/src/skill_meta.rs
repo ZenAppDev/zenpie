@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, RwLock};
@@ -205,7 +203,6 @@ pub fn parse_skills_metadata_from_json(
     out
 }
 
-
 pub fn refresh_skill_meta_cache(data_dir: &Path, plugin_id: &str) {
     let lock_json = std::fs::read(data_dir.join("skills-lock.json"))
         .ok()
@@ -220,7 +217,6 @@ pub fn refresh_skill_meta_cache(data_dir: &Path, plugin_id: &str) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *cache = entries;
 }
-
 
 pub fn refresh_remote_skill_meta_cache(resp: &zenpie_api::RemoteSkillsResponse) {
     let mut entries = BTreeMap::new();
@@ -253,7 +249,6 @@ pub fn refresh_remote_skill_meta_cache(resp: &zenpie_api::RemoteSkillsResponse) 
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *cache = entries;
 }
-
 
 pub fn cached_skill_meta(_plugin_id: &str, skill_id: &str) -> SkillOriginMeta {
     if let Ok(cache) = SKILL_META_CACHE.read()

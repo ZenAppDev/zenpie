@@ -1,8 +1,8 @@
+use cpui::Waker;
+use serde_json::Value;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
-use cpui::Waker;
-use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 
@@ -41,7 +41,6 @@ pub struct LocalCallbackTarget {
 }
 
 impl LocalCallbackTarget {
-    
     pub fn for_loopback(use_localhost: bool, port: u16, path: &str) -> Self {
         let host = if use_localhost {
             "localhost"
@@ -207,7 +206,7 @@ pub struct LocalCallbackListener {
 }
 
 impl LocalCallbackListener {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     pub fn start(target: &LocalCallbackTarget) -> Result<Self, String> {
         Self::start_with_timeout_and_waker(target, CALLBACK_TIMEOUT, None)
     }
@@ -219,7 +218,7 @@ impl LocalCallbackListener {
         Self::start_with_timeout_and_waker(target, CALLBACK_TIMEOUT, waker)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     pub fn start_with_timeout(
         target: &LocalCallbackTarget,
         timeout: Duration,

@@ -1,14 +1,8 @@
-//! `plugin.toml` 与 Stage 0/1 的外部验收测试。
-//!
-//! 用例对应 `zenpie-host/src/manifest.rs` 的清单规则，包括那份完整的
-//! `mcp-hub` 示例清单——如果我们的解析器装不下这份示例，就是实现错了。
-
 use zenpie_host::{
     Activation, Cardinality, HostPolicy, Manifest, ManifestError, NavSlot, PluginKind, Slot,
     combine_sha256, scan_dir,
 };
 
-/// 完整的 `mcp-hub` 示例清单，原样照抄。
 const MCP_HUB: &str = r#"
 schema_version = 1
 id = "mcp-hub"
@@ -46,7 +40,6 @@ call_timeout_ms = 15000
 idle_reclaim_secs = 300
 "#;
 
-/// 本地 Agent 插件形态的示例清单。
 const AGENT_CODEX: &str = r#"
 schema_version = 1
 id = "agent-codex"
@@ -79,8 +72,6 @@ fn parse_ok(text: &str) -> Manifest {
     m
 }
 
-// ---------- 规范原文示例 ----------
-
 #[test]
 fn parses_the_spec_example_verbatim() {
     let m = parse_ok(MCP_HUB);
@@ -107,8 +98,6 @@ fn parses_local_agent_example() {
     assert_eq!(m.capabilities.agent_paths, vec!["$HOME/.codex/**"]);
     assert_eq!(m.capabilities.probe_binaries, vec!["codex"]);
 }
-
-// ---------- 槽位与基数 ----------
 
 #[test]
 fn slot_cardinality_is_a_host_rule() {
@@ -192,7 +181,6 @@ storage = true
 
 #[test]
 fn rejects_lying_about_cardinality() {
-    // 清单伪报：独占槽位声明成 multi，必须拒绝（清单 `cardinality` 一致性，规则在 `manifest.rs`）。
     let text = MCP_HUB.replace(r#"cardinality = "exclusive""#, r#"cardinality = "multi""#);
     let m = Manifest::parse(&text).expect("语法仍合法");
     let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
@@ -208,8 +196,6 @@ fn local_slots_do_not_run_in_gateway() {
     assert!(Slot::Protocol.runs_in_gateway());
     assert!(Slot::Tools.runs_in_gateway());
 }
-
-// ---------- 版本兼容 ----------
 
 #[test]
 fn rejects_wrong_schema_version() {
@@ -232,7 +218,6 @@ fn with_abi(abi: &str) -> Manifest {
 
 #[test]
 fn accepts_current_and_legacy_1_0_abi() {
-    // 1.1 是当前代，1.0 是同主版本兼容代；预发布 0.1 已退役（ADR-0011）。
     for abi in ["1.1", "1.0"] {
         with_abi(abi)
             .validate(&HostPolicy::default())
@@ -242,7 +227,6 @@ fn accepts_current_and_legacy_1_0_abi() {
 
 #[test]
 fn rejects_unsupported_abi() {
-    // 预发布 0.1 已退役；1.x 次版本高于宿主、主版本不同、格式不对：一律拒绝
     for abi in [
         "0.1", "0.0.1", "1.2", "2.0", "0.9", "0.2", "1.0.0", "x.y", "",
     ] {
@@ -280,8 +264,6 @@ fn version_matching_follows_semver_from_1_0() {
     assert!(!version_supported("0.2", &host));
     assert!(version_supported("1", &host), "缺省次版本视为 0");
 }
-
-// ---------- 字段校验 ----------
 
 #[test]
 fn rejects_bad_plugin_ids() {
@@ -363,11 +345,8 @@ cardinality = "exclusive""#,
     ));
 }
 
-// ---------- 导航槽位防膨胀 ----------
-
 #[test]
 fn multi_slot_plugin_cannot_enter_capability_sidebar() {
-    // 02-layout.md 的「侧栏不随插件数量变长」一节：多例插件不得直插主侧边栏。
     let text = AGENT_CODEX.replace(r#"nav_slot = "none""#, r#"nav_slot = "capability""#);
     let m = Manifest::parse(&text).expect("语法合法");
     assert!(matches!(
@@ -383,8 +362,6 @@ fn capability_plugin_must_declare_a_layout() {
     let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
     assert!(matches!(err, ManifestError::InvalidField { field, .. } if field == "ui.layout"));
 }
-
-// ---------- 最小权限 ----------
 
 #[test]
 fn capabilities_default_to_nothing() {
@@ -541,11 +518,8 @@ fn accepts_plain_hostnames() {
     parse_ok(MCP_HUB);
 }
 
-// ---------- 宿主策略 ----------
-
 #[test]
 fn headless_host_rejects_dylib_plugins() {
-    // 03-plugin-abi.md 的「加载器的七个阶段」一节，准入阶段：远端无头默认 --allow-dylib-plugins=false。
     let text = MCP_HUB.replace(r#"kind = "wasm""#, r#"kind = "rust-dylib""#);
     let m = Manifest::parse(&text).expect("语法合法");
     assert!(
@@ -555,8 +529,6 @@ fn headless_host_rejects_dylib_plugins() {
     m.validate(&HostPolicy::default())
         .expect("桌面宿主允许 dylib");
 }
-
-// ---------- Stage 0/1 扫描 ----------
 
 fn write_plugin(dir: &std::path::Path, manifest: &str, files: &[&str]) {
     std::fs::create_dir_all(dir).expect("建目录");
@@ -608,7 +580,6 @@ fn scan_does_not_require_icon_when_ui_absent() {
 
 #[test]
 fn scan_root_is_isolated_per_plugin() {
-    // 一个坏插件不能拖垮整次扫描。
     let tmp = tempfile::tempdir().expect("临时目录");
     write_plugin(
         &tmp.path().join("mcp-hub"),
@@ -694,7 +665,6 @@ agent_paths = ["$ZENPIE_SKILLS/**"]
 "#;
     parse_ok(skills_manifest);
 
-    // agent 槽位不得声明 $ZENPIE_SKILLS/
     let agent_with_skills_root = AGENT_CODEX.replace(
         r#"agent_paths = ["$HOME/.codex/**"]"#,
         r#"agent_paths = ["$HOME/.codex/**", "$ZENPIE_SKILLS/**"]"#,

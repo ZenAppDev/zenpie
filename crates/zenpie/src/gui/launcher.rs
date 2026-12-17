@@ -1,11 +1,8 @@
-//! CPUI window `Options` builders for the main ZenPie desktop shell and system tray popups.
-
 use cpui::{Locale, Options, TextScale};
 use zenpie_desktop::prefs::{DesktopPrefs, WindowPrefs};
 use zenpie_desktop::tokens::{clamp_text_scale, size};
 use zenpie_desktop::ui::{brand_icon_light, build_font_set, cpui_appearance, theme_pair_for};
 
-/// Build CPUI [`Options`] for the main desktop window from saved [`DesktopPrefs`] and geometry.
 pub(super) fn build_main_window_options(
     prefs: &DesktopPrefs,
     win_prefs: &WindowPrefs,
@@ -32,9 +29,6 @@ pub(super) fn build_main_window_options(
         .focused(visible);
 
     if cfg!(target_os = "macos") {
-        // Keep per-pixel alpha enabled on macOS so switching between opaque and frosted/glass
-        // themes takes effect immediately at runtime without recreating the NSWindow; opaque
-        // themes still paint 100% alpha and `macos_backdrop` restores `setOpaque(YES)` + shadow.
         opts = opts.integrated_title_bar(true).transparent(true);
     } else {
         opts = opts.decorations(false);
@@ -53,7 +47,6 @@ pub(super) fn build_main_window_options(
     opts
 }
 
-/// Build CPUI [`Options`] for a borderless, floating system-tray popup window (`popover` or `quick menu`).
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn build_tray_popup_options(
     title: &str,

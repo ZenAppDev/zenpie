@@ -1,8 +1,8 @@
-use zenpie_api::{AddPeerRequest, NetworkZone, PeerInfo};
 use crate::federation::{infer_network_zone, looks_like_pairing_uri, parse_connect_input};
 use crate::session::{
     Command, ConnectRemoteRequest, UpdateRemoteServerRequest, WorkspaceServerSummary,
 };
+use zenpie_api::{AddPeerRequest, NetworkZone, PeerInfo};
 
 pub const REMOTE_SERVERS_PAGE_STATE_KEY: &str = "settings-remote-servers-page-state";
 
@@ -152,7 +152,6 @@ impl PeerFormState {
         };
     }
 
-    
     pub fn apply_pairing_input(&mut self) {
         let raw = self.pairing_input.trim().to_string();
         if raw.is_empty() {

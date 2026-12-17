@@ -1,9 +1,3 @@
-
-
-
-
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,7 +11,6 @@ use super::views::live_agent_rows;
 use super::worker::WorkspaceRuntime;
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy, SharedAgentSyncContext};
 use crate::client::AdminClient;
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AutoResyncScope {
@@ -77,7 +70,6 @@ impl AutoResyncScope {
         !self.models && !self.mcp && !self.skills && !self.rules
     }
 
-    
     pub fn for_sse_event(event: &str) -> Option<Self> {
         match event {
             "hello"
@@ -103,7 +95,6 @@ impl AutoResyncScope {
         }
     }
 
-    
     pub fn for_hub_request(request: &crate::hub::Request) -> Option<Self> {
         use crate::hub::Request;
         match request {
@@ -127,7 +118,6 @@ impl AutoResyncScope {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoResyncCandidate {
     pub plugin_id: String,
@@ -135,13 +125,11 @@ pub struct AutoResyncCandidate {
     pub policy: AgentSyncPolicy,
 }
 
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct AutoResyncReport {
     pub synced_names: Vec<String>,
     pub failed_count: usize,
 }
-
 
 #[derive(Clone)]
 pub struct AutoResyncContext {
@@ -170,7 +158,6 @@ fn target_matches_plugin(targets: &zenpie_decl::Targets, plugin_id: &str) -> boo
         zenpie_decl::Targets::Global | _ => true,
     }
 }
-
 
 pub fn select_auto_resync_candidates(
     plugins: &[LocalPlugin],
@@ -204,7 +191,6 @@ pub fn select_auto_resync_candidates(
         })
         .collect()
 }
-
 
 pub async fn auto_resync_local_agents(
     ctx: &AutoResyncContext,
@@ -285,7 +271,6 @@ pub async fn auto_resync_local_agents(
         };
         match plan_res {
             Ok(preview) => {
-                
                 let preview = preview.without_keychain();
                 if preview.is_empty() {
                     continue;
@@ -349,7 +334,6 @@ pub async fn auto_resync_local_agents(
     report
 }
 
-
 pub fn spawn_auto_resync_local_agents(
     ctx: AutoResyncContext,
     scope: AutoResyncScope,
@@ -362,7 +346,6 @@ pub fn spawn_auto_resync_local_agents(
         let _ = auto_resync_local_agents(&ctx, scope, only_plugin_id.as_deref(), None).await;
     });
 }
-
 
 pub fn handle_load_agent_preview_file_diff(
     rt: &WorkspaceRuntime,
@@ -400,7 +383,6 @@ pub fn handle_load_agent_preview_file_diff(
         });
     });
 }
-
 
 pub async fn handle_plan_agent_sync(
     rt: &mut WorkspaceRuntime,
@@ -451,7 +433,6 @@ pub async fn handle_plan_agent_sync(
     }
 }
 
-
 pub async fn handle_plan_agent_unsync(
     rt: &mut WorkspaceRuntime,
     plugin_id: String,
@@ -479,7 +460,6 @@ pub async fn handle_plan_agent_unsync(
         }
     }
 }
-
 
 pub async fn handle_apply_agent_sync(
     rt: &mut WorkspaceRuntime,

@@ -1,10 +1,3 @@
-//! Layer B/C（`daemon` + `desktop`）：非对话推理协议（`embeddings`、`rerank`、`systemone`）
-//! 同协议透传端到端验收（`docs/architecture/12-protocol-translation.md`，`E2E-PASS-001`..`005`）。
-//!
-//! 全部基于真实 `zenpie serve` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游 +
-//! 仓内真实编译的 Core Wasm 夹具（`GuestVariant::Gateway` / `GuestVariant::Protocol` / `GuestVariant::Local`）：
-//! 零公网请求、零宿主真实用户目录污染。
-
 #![forbid(unsafe_code)]
 
 mod daemon_passthrough {
@@ -159,7 +152,6 @@ pub(crate) fn provider_candidate(
     }
 }
 
-/// E2E-PASS-001: 三端点同协议直通与零字段污染（同名零重序列化字节/浮点无损快路径、别名仅改写 `model`、禁注入 `reasoning_effort`、`Slot::Protocol` 零调用）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_pollution() {
     let up = Upstream::start().await;
@@ -234,9 +226,6 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
         .await
         .expect("provider settings");
 
-    // 同时配置：
-    // 1) 同名直通路由（eff_model == model -> 触发零重序列化快路径）；
-    // 2) 逻辑别名路由（eff_model != model -> 触发仅改写顶层 model 字段），并验证协议别名归一化。
     admin
         .put_router_config(&RouterConfigDto {
             routes: vec![
@@ -308,7 +297,6 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
         .await
         .expect("put router config");
 
-    // 开启全局 Agent 默认 reasoning_effort = "high"（透传协议绝不注入 reasoning_effort / thinking）
     admin
         .put_model_policy(&ModelPolicyDto {
             per_agent_reasoning_effort: BTreeMap::from([("rag-agent".into(), "high".into())]),
@@ -321,8 +309,6 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
     let bearer = format!("Bearer {key}");
     let inf = d.inference_url();
 
-    // ------------------------------------------------------------------ 1. 同名零重序列化快路径（字节与浮点表示逐字节无损）
-    // 刻意放入特殊空白、键序与高精度科学计数法浮点字面量：一旦经过 JSON 重序列化，字节序列必然变化。
     let raw_emb = br#"{  "model" : "text-embedding-3-large" , "input" : ["zenpie", "wasmi"] , "dimensions" : 1024 , "encoding_format" : "float" , "user" : "idx-worker" , "vendor_scale" : 1.0000000000000002e-5 }"#.to_vec();
     let r_emb_fast = post_raw(
         &format!("{inf}/v1/embeddings"),
@@ -350,7 +336,6 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
     let b_rrk_fast = resp_json(r_rrk_fast).await;
     assert_eq!(b_rrk_fast["results"][0]["relevance_score"], json!(0.991));
 
-    // 同时验证 x-api-key 入站鉴权在 /v1/systemone 上可用
     let raw_sys1 = br#"{ "model" : "jev-judge-v1" , "state" : {"turn": 3, "prior": 7.5000e-1} , "questions" : [{"id": "route_tier", "options": ["fast", "deep"]}] }"#.to_vec();
     let r_sys1_fast = post_raw(
         &format!("{inf}/v1/systemone"),
@@ -394,7 +379,6 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
     );
     assert!(sys1_hits[0].json().get("reasoning_effort").is_none());
 
-    // ------------------------------------------------------------------ 2. 逻辑别名仅改写顶层 model 字段，保留全部厂商扩展字段且零污染
     let r_emb_alias = post_bearer_json(
         &format!("{inf}/v1/embeddings"),
         &key,
@@ -475,7 +459,6 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
     assert_eq!(sys1_alias_json["temperature"], json!(0.0));
     assert!(sys1_alias_json.get("reasoning_effort").is_none());
 
-    // ------------------------------------------------------------------ 3. Slot::Protocol 转换计数恒为 0，RequestTrace 不记录转换或思考强度
     let proto_st = admin.protocol().await.expect("protocol status");
     assert_eq!(proto_st.active_plugin.as_deref(), Some("e2e-protocol"));
     assert_eq!(
@@ -498,7 +481,6 @@ async fn e2e_pass_001_three_endpoint_same_protocol_passthrough_and_zero_field_po
     }
 }
 
-/// E2E-PASS-002: 跨协议严格隔离、`default_route` 防串台、`/v1beta/models` 纯透传零暴露，以及外部 `router` 异协议候选跳过与禁摘要重入。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_crosstalk() {
     let up = Upstream::start().await;
@@ -560,8 +542,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
         .await
         .expect("provider settings");
 
-    // 内置路由：default_route 指向聊天模型 chat-default（含无协议标签的 legacy 默认 openai_chat 候选与 anthropic 候选），
-    // 并注册三个纯透传路由 only-embed / only-rerank / only-sys1。
     admin
         .put_router_config(&RouterConfigDto {
             routes: vec![
@@ -614,7 +594,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
     let key = issue_api_key(&admin, "pass-002", None).await;
     let inf = d.inference_url();
 
-    // 0. 确认聊天请求本身命中 default_route 正常工作
     let chat_ok = post_bearer_json(
         &format!("{inf}/v1/chat/completions"),
         &key,
@@ -623,7 +602,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
     .await;
     assert_eq!(chat_ok.status(), 200);
 
-    // 1. 向对话模型（chat-default）或未注册模型发送三类透传请求：绝不误触发 default_route 或跨协议转换，一律 404 model_not_found
     for (endpoint, sample_payload) in [
         ("/v1/embeddings", json!({"input": "hello world"})),
         (
@@ -652,7 +630,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
         }
     }
 
-    // 透传协议之间也严格隔离（如向 rerank 模型发 embeddings 请求必须 404）
     let cross_pass = post_bearer_json(
         &format!("{inf}/v1/embeddings"),
         &key,
@@ -665,7 +642,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
         "model_not_found"
     );
 
-    // 2. 向纯透传模型发送 /v1/chat/completions（以及 /v1/responses、/v1/messages）同样返回 404
     for pure_model in ["only-embed", "only-rerank", "only-sys1"] {
         let r_chat = post_bearer_json(
             &format!("{inf}/v1/chat/completions"),
@@ -682,7 +658,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
         assert_eq!(err_json["error"]["code"], "model_not_found");
     }
 
-    // 3. GET /v1beta/models 仅包含可从 gemini 到达的对话模型，绝不列出任何纯透传模型
     let gem_models = resp_json(
         http_client()
             .get(format!("{inf}/v1beta/models"))
@@ -709,7 +684,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
         );
     }
 
-    // 4. 外部自定义 router 插件守门验证（异协议候选直接跳过不调 protocol 插件；need_prompt_digest 不构造摘要不重入）
     admin
         .put_settings(
             "ext-router",
@@ -730,8 +704,6 @@ async fn e2e_pass_002_strict_cross_protocol_isolation_and_default_route_anti_cro
     .await;
     assert_eq!(mis_resp.status(), 404);
 
-    // 切到 decision_fixture 模式：对 two-step-decision 首次返回 {"need_prompt_digest": true}，
-    // 宿主对 /v1/systemone 绝不二次重入，也不外呼 decision_url。
     admin
         .put_settings(
             "ext-router",

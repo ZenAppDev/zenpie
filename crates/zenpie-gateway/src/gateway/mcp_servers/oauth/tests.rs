@@ -230,7 +230,6 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
         )
         .expect("activate mock-mcp");
 
-    // 1. Authorize -> needs_host_grant for AS host
     let Json(resp1): Json<McpOAuthAuthorizeResponse> = oauth_authorize(
         State(Arc::clone(&shared)),
         Path("srv1".into()),
@@ -244,7 +243,6 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
     assert_eq!(resp1.status, "needs_host_grant");
     assert_eq!(resp1.hosts, vec!["127.0.0.1".to_string()]);
 
-    // Grant AS host -> authorize succeeds with CSPRNG S256 PKCE
     shared
         .mutate_config("grant", |cfg| {
             cfg.granted_hosts
@@ -276,7 +274,6 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
     );
     *as_state.expected_code_challenge.lock().expect("pkce lock") = q.get("code_challenge").cloned();
 
-    // 2. Finish -> exchanges code + verifier, encrypts into KeyPool (enc:v1:), zero plaintext in settings
     let cb_url = format!("http://127.0.0.1:54321/callback?code=auth-code-123&state={auth_id}");
     let Json(fin): Json<McpOAuthFinishResponse> = oauth_finish(
         State(Arc::clone(&shared)),
@@ -310,7 +307,6 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
     assert!(!settings_str.contains("refresh_1"));
     assert!(!settings_str.contains("dcr-secret-1"));
 
-    // One-time claim: reusing auth_id must fail
     assert!(
         oauth_finish(
             State(Arc::clone(&shared)),
@@ -324,7 +320,6 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
         .is_err()
     );
 
-    // 3. test_server succeeds with access_1
     let Json(test_res): Json<McpServerTestResult> =
         super::super::test_server(State(Arc::clone(&shared)), Path("srv1".into()))
             .await
@@ -332,7 +327,6 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
     assert!(test_res.ok);
     assert_eq!(test_res.tool_count, Some(1));
 
-    // 4. Expire access_1 -> 3 concurrent /mcp tools/call trigger EXACTLY ONE /token refresh!
     *mcp_state.accepted_token.lock().expect("token lock") = "access_2".into();
     let inf_listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -380,7 +374,6 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
         "rotating refresh_token must be exchanged exactly once across concurrent 401s"
     );
 
-    // 5. Permanent expiry (invalid_grant) marks oauth.dead = true + KeyPool invalid
     *mcp_state.accepted_token.lock().expect("token lock") = "access_never".into();
     *as_state
         .refresh_fail_invalid_grant
@@ -398,7 +391,6 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
         "invalid"
     );
 
-    // 6. Logout wipes KeyPool while preserving oauth.enabled
     let Json(out): Json<McpOAuthLogoutResponse> =
         oauth_logout(State(Arc::clone(&shared)), Path("srv1".into()))
             .await
@@ -563,7 +555,6 @@ fn attach_pkce_params_strips_plugin_supplied_redirect_and_pkce_and_maps_oauth_er
     assert_eq!(map.get("scope").map(String::as_str), Some("mcp:read"));
     assert_eq!(map.get("access_type").map(String::as_str), Some("offline"));
 
-    // Verify map_action_err status codes for StateMismatch (400) and NeedsReauth (502)
     use axum::response::IntoResponse;
     let st_resp = map_action_err(PluginError::new(ErrorCode::StateMismatch, "state mismatch"))
         .into_response();
@@ -602,7 +593,6 @@ async fn oauth_finish_rejects_url_mismatch_and_refresh_discards_stale_logout_or_
         )
         .expect("activate mock-mcp");
 
-    // 1. Authorize on Server A, mutate URL to Server B before finish -> must reject and NOT commit
     let Json(auth) = oauth_authorize(
         State(Arc::clone(&shared)),
         Path("srv1".into()),
@@ -640,7 +630,6 @@ async fn oauth_finish_rejects_url_mismatch_and_refresh_discards_stale_logout_or_
     );
     assert!(!shared.config().has_pool_keys("mock-mcp", "mcp-srv1-oauth"));
 
-    // 2. Restore URL A, sign in cleanly, then simulate stale refresh commit after logout / URL change
     shared
         .mutate_config("restore_url", |cfg| {
             let mut s = cfg.settings("mock-mcp", MODULE);
@@ -676,8 +665,6 @@ async fn oauth_finish_rejects_url_mismatch_and_refresh_discards_stale_logout_or_
     assert_eq!(fin2.status, "ok");
     let expected_url = normalize_server_url(&mcp_url);
 
-    // Run concurrent refresh + logout serialized by server_refresh_lock: after both settle,
-    // logout's wipe wins or refresh sees logged-out state and NEVER resurrects KeyPool!
     let shared_r = Arc::clone(&shared);
     let shared_l = Arc::clone(&shared);
     let _ = tokio::join!(
@@ -688,7 +675,6 @@ async fn oauth_finish_rejects_url_mismatch_and_refresh_discards_stale_logout_or_
             let _ = oauth_logout(State(shared_l), Path("srv1".into())).await;
         }
     );
-    // Explicitly test the ActiveSession guard directly after logout: stale refresh commit is rejected
     let stale_after_logout = commit_oauth_credential_and_meta(
         &shared,
         OAuthCommit {
@@ -713,7 +699,6 @@ async fn oauth_finish_rejects_url_mismatch_and_refresh_discards_stale_logout_or_
         "logged-out server must not have resurrected KeyPool"
     );
 
-    // Test ActiveSession guard after URL change: stale refresh for Server A cannot attach to Server B
     shared
         .mutate_config("set_url_b_with_pool", |cfg| {
             let mut s = cfg.settings("mock-mcp", MODULE);
@@ -747,7 +732,6 @@ async fn oauth_finish_rejects_url_mismatch_and_refresh_discards_stale_logout_or_
     );
     assert!(!shared.config().has_pool_keys("mock-mcp", "mcp-srv1-oauth"));
 
-    // Verify purge_pending_oauth_flows and remove_server_refresh_lock clean up state
     let _ = server_refresh_lock(&shared, "mock-mcp", "srv1");
     assert!(lock(&shared.mcp_oauth_refresh_locks).contains_key("mock-mcp:srv1"));
     remove_server_refresh_lock(&shared, "mock-mcp", "srv1");

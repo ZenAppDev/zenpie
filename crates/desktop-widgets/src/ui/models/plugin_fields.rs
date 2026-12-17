@@ -1,8 +1,3 @@
-use cpui::{Container, Ui};
-use cpui_icons::IconName;
-use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_decl::{FieldKind, FieldSpec};
 use super::plugin_tab::{PluginTabAction, PluginTabSnapshot, ProviderPluginTabState};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
@@ -11,6 +6,11 @@ use crate::ui::components::{
     subtle_pill, weight,
 };
 use crate::ui::key_sheet::format_protocols_line;
+use cpui::{Container, Ui};
+use cpui_icons::IconName;
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_decl::{FieldKind, FieldSpec};
 
 pub const FORM_LABEL_COL_W: f32 = 176.0;
 
@@ -49,9 +49,7 @@ pub fn normalize_selectable_protocol(raw: &str) -> &'static str {
     }
 }
 
-pub fn selectable_provider_protocols(
-    protocols: &[String],
-) -> Vec<(&'static str, &'static str)> {
+pub fn selectable_provider_protocols(protocols: &[String]) -> Vec<(&'static str, &'static str)> {
     let mut out: Vec<(&'static str, &'static str)> = Vec::new();
     for raw in protocols {
         let item = match raw.trim().to_ascii_lowercase().as_str() {
@@ -80,7 +78,7 @@ pub fn render_protocol_card(
 ) -> Option<PluginTabAction> {
     let choices = selectable_provider_protocols(&snap.active_protocols);
     if choices.len() < 2 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         LAST_PROTOCOL_PILLS.with(|slot| slot.borrow_mut().clear());
         return None;
     }
@@ -94,7 +92,7 @@ pub fn render_protocol_card(
     let hover_bg = state_layer_hover(p, false);
     let chip_bg = card_chip_bg(p);
     let mut action: Option<PluginTabAction> = None;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     let mut rendered_pills: Vec<(String, cpui::Rect)> = Vec::new();
 
     soft_card(ui, p).p(20.0).gap(12.0).children(|ui| {
@@ -151,7 +149,7 @@ pub fn render_protocol_card(
                                 500
                             }));
                         });
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-probes"))]
                     rendered_pills.push((title.to_string(), resp.rect()));
                     pointer_on_hover(ui, &resp);
                     if resp.clicked() && !active {
@@ -170,7 +168,7 @@ pub fn render_protocol_card(
         });
     });
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     LAST_PROTOCOL_PILLS.with(|slot| *slot.borrow_mut() = rendered_pills);
     action
 }
@@ -523,7 +521,6 @@ impl ProviderPluginTabState {
                 hairline_h(ui, p);
             }
 
-            
             ui.row().w_fill().items_start().gap(16.0).children(|ui| {
                 ui.column()
                     .w(FORM_LABEL_COL_W)
@@ -621,7 +618,6 @@ impl ProviderPluginTabState {
                 });
             });
 
-            
             if !advanced_fields.is_empty() {
                 hairline_h(ui, p);
                 ui.column().w_fill().gap(14.0).children(|ui| {
@@ -659,7 +655,6 @@ impl ProviderPluginTabState {
                 });
             }
 
-            
             hairline_h(ui, p);
             ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
                 if ui.button("恢复默认").outline().disabled(saving).clicked() {

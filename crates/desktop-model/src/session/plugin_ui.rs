@@ -1,5 +1,3 @@
-
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -224,7 +222,6 @@ pub fn spawn_load_custom_provider_presets(
     });
 }
 
-
 pub fn spawn_load_plugin_ui(
     admin: AdminClient,
     local_host: Option<Arc<LocalHost>>,
@@ -255,7 +252,6 @@ pub fn spawn_load_plugin_ui(
         });
     });
 }
-
 
 pub fn spawn_invoke_plugin_action(
     admin: AdminClient,
@@ -332,7 +328,6 @@ pub fn spawn_invoke_plugin_action(
         }
     });
 }
-
 
 pub async fn handle_plugin_drawer_action(
     rt: &mut WorkspaceRuntime,

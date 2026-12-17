@@ -1,6 +1,3 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 use super::route_catalog::{
     RouteModelOption, format_efforts_compact, resolve_provider_display_name,
 };
@@ -12,6 +9,9 @@ use crate::ui::components::{
 };
 use crate::ui::key_sheet::format_context_tokens;
 use crate::ui::svg_icon::render_plugin_icon;
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 
 pub const CANDIDATE_MODEL_TRIGGER_MAX_W: f32 = 240.0;
 
@@ -23,10 +23,7 @@ pub fn strategy_micro_hint(strategy: &str) -> &'static str {
     }
 }
 
-pub fn candidate_provider_title(
-    snap: &RouteEditorSnapshot,
-    cand: &RouterCandidateDto,
-) -> String {
+pub fn candidate_provider_title(snap: &RouteEditorSnapshot, cand: &RouterCandidateDto) -> String {
     let is_peer = cand.target.as_deref() == Some("peer")
         || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
     if is_peer {
@@ -396,9 +393,6 @@ pub struct CandidatePickerState<'a> {
     pub model_filter: &'a mut String,
 }
 
-
-
-
 pub fn render_unified_candidate_list_with_pickers(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -423,7 +417,7 @@ pub fn render_unified_candidate_list_with_pickers(
     let mut picked_model: Option<(usize, String, Option<Vec<String>>)> = None;
 
     ui.column().w_fill().pt(6.0).gap(8.0).children(|ui| {
-        
+
         ui.row()
             .w_fill()
             .items_center()
@@ -439,7 +433,7 @@ pub fn render_unified_candidate_list_with_pickers(
                 );
             });
 
-        
+
         ui.column()
             .w_fill()
             .p(1.0)
@@ -467,7 +461,7 @@ pub fn render_unified_candidate_list_with_pickers(
                             .py(9.0)
                             .gap(8.0)
                             .children(|ui| {
-                                
+
                                 ui.row()
                                     .w_fill()
                                     .items_center()
@@ -475,7 +469,7 @@ pub fn render_unified_candidate_list_with_pickers(
                                     .flex_wrap()
                                     .gap(8.0)
                                     .children(|ui| {
-                                        
+
                                         ui.row()
                                             .min_w(0.0)
                                             .items_center()
@@ -627,7 +621,7 @@ pub fn render_unified_candidate_list_with_pickers(
                                                 }
                                             });
 
-                                        
+
                                         ui.row().items_center().flex_wrap().gap(6.0).children(
                                             |ui| {
                                                 if let Some(ctx) = ctx_window {
@@ -710,7 +704,7 @@ pub fn render_unified_candidate_list_with_pickers(
                     });
                 }
 
-                
+
                 if !read_only {
                     hairline_h(ui, p);
                     ui.row()
@@ -789,7 +783,6 @@ pub fn render_unified_candidate_list_with_pickers(
 }
 
 impl RouteEditorState {
-    
     pub fn render_unified_candidate_list(
         &mut self,
         ui: &mut Ui<'_>,

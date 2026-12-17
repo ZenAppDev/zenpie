@@ -1,5 +1,3 @@
-//! `zenpie` 统一可执行文件子系统与 CLI 控制台输出回归测试。
-
 use std::process::{Command, Stdio};
 
 fn zenpie_bin() -> &'static str {
@@ -26,7 +24,6 @@ fn pe_subsystem(bytes: &[u8]) -> u16 {
         magic == 0x010b || magic == 0x020b,
         "不支持的 PE Optional Header magic: 0x{magic:04x}"
     );
-    // Optional Header 偏移 68 处为 Subsystem 字段（PE32 与 PE32+ 一致）
     u16::from_le_bytes(
         bytes[opt_offset + 68..opt_offset + 70]
             .try_into()
@@ -95,7 +92,6 @@ fn cli_error_preserves_redirected_stderr_file() {
         let log_path = tmp.path().join(format!("stderr-{label}.log"));
         let log_file = std::fs::File::create(&log_path).expect("创建 stderr 日志文件");
 
-        // 模拟 desktop-smoke.ps1（仅重定向 stderr 到文件，stdout 保持继承或丢弃）
         let mut cmd = Command::new(zenpie_bin());
         cmd.arg("--definitely-invalid-flag")
             .stdin(Stdio::null())

@@ -1,5 +1,3 @@
-
-
 mod batch;
 mod progressive;
 mod skills;
@@ -41,35 +39,32 @@ use super::protocols::{
 };
 use super::{AgentModelDetail, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy};
 
-
 #[derive(Debug, Clone, Copy)]
 pub struct AgentSyncInputSpec<'a> {
-    
     pub base_url: &'a str,
-    
+
     pub api_key: Option<&'a str>,
-    
+
     pub models: &'a [String],
-    
+
     pub model_details: &'a [AgentModelDetail],
-    
+
     pub reasoning_effort: Option<&'a str>,
-    
+
     pub mcp_description: Option<&'a str>,
-    
+
     pub rules: Option<&'a str>,
-    
+
     pub skills: &'a [Value],
-    
+
     pub dynamic_skills: &'a [Value],
-    
+
     pub remove_skills: &'a [String],
-    
+
     pub prune_files: &'a [String],
-    
+
     pub policy: &'a AgentSyncPolicy,
 }
-
 
 pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
     let mut gateway = Map::new();
@@ -166,7 +161,6 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
     Value::Object(root)
 }
 
-
 pub fn build_agent_sync_input(
     base_url: &str,
     api_key: Option<&str>,
@@ -190,7 +184,6 @@ pub fn build_agent_sync_input(
         policy: &policy,
     })
 }
-
 
 #[expect(
     clippy::too_many_arguments,
@@ -221,8 +214,6 @@ pub fn build_agent_sync_input_with_policy(
         policy,
     })
 }
-
-
 
 #[expect(
     clippy::too_many_arguments,
@@ -255,7 +246,6 @@ pub fn build_agent_sync_input_with_details(
         policy,
     })
 }
-
 
 pub fn build_agent_unsync_input(scope: &str, skill_names: &[String]) -> Value {
     let mut root = Map::new();
@@ -333,7 +323,6 @@ fn format_host_plan_error(err: zenpie_agent::HostError) -> String {
     }
 }
 
-
 pub async fn plan_agent_unsync(
     host: &LocalHost,
     plugin_id: &str,
@@ -354,8 +343,6 @@ pub async fn plan_agent_unsync(
         .map_err(format_host_plan_error)
 }
 
-
-
 pub async fn plan_agent_stop_takeover(
     host: &LocalHost,
     data_dir: &Path,
@@ -371,31 +358,26 @@ pub async fn plan_agent_stop_takeover(
     }
 }
 
-
 #[derive(Debug, Clone, Copy)]
 pub struct AgentSyncPlanSpec<'a> {
-    
     pub admin: &'a AdminClient,
-    
+
     pub host: &'a LocalHost,
-    
+
     pub config_dir: &'a Path,
-    
+
     pub store: &'a AgentKeyStore,
-    
+
     pub inference_url: &'a str,
-    
+
     pub plugin_id: &'a str,
-    
+
     pub policy: &'a AgentSyncPolicy,
-    
+
     pub user_home: Option<&'a Path>,
-    
+
     pub os_config_dir: Option<&'a Path>,
 }
-
-
-
 
 pub const DEFERRED_AGENT_KEY_PLACEHOLDER: &str = "<将在确认应用时自动创建专属密钥>";
 
@@ -406,12 +388,9 @@ enum AgentKeyPlanMode<'a> {
     Placeholder(&'a str),
 }
 
-
 pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview, String> {
     plan_agent_sync_inner(spec, AgentKeyPlanMode::EnsureKey, None).await
 }
-
-
 
 pub async fn plan_agent_sync_preview(
     admin: &AdminClient,
@@ -455,11 +434,6 @@ pub async fn plan_agent_sync_preview(
     Ok((preview, needs_new_key))
 }
 
-
-
-
-
-
 pub async fn plan_agent_sync_unattended(
     admin: &AdminClient,
     host: &LocalHost,
@@ -485,8 +459,6 @@ pub async fn plan_agent_sync_unattended(
     )
     .await
 }
-
-
 
 pub async fn plan_agent_sync_unattended_with_context(
     shared: &SharedAgentSyncContext,
@@ -553,11 +525,6 @@ async fn plan_agent_sync_unattended_inner(
     )
     .await
 }
-
-
-
-
-
 
 pub async fn probe_agent_sync_has_changes(
     admin: &AdminClient,
@@ -724,8 +691,7 @@ async fn plan_agent_sync_inner(
                     }
                     return None;
                 }
-                
-                
+
                 if let Some((prefix, _)) = trimmed.split_once('/') {
                     let active_direct_provider = provider_models.is_some_and(|pm| {
                         pm.providers.iter().any(|e| {
@@ -836,7 +802,6 @@ async fn plan_agent_sync_inner(
     res.map_err(format_host_plan_error)
 }
 
-
 pub async fn plan_agent_sync(
     admin: &AdminClient,
     host: &LocalHost,
@@ -856,7 +821,6 @@ pub async fn plan_agent_sync(
     )
     .await
 }
-
 
 pub async fn plan_agent_sync_with_options(
     admin: &AdminClient,
@@ -880,7 +844,6 @@ pub async fn plan_agent_sync_with_options(
     .await
 }
 
-
 pub async fn plan_agent_sync_with_store(
     admin: &AdminClient,
     host: &LocalHost,
@@ -900,7 +863,6 @@ pub async fn plan_agent_sync_with_store(
     )
     .await
 }
-
 
 pub async fn plan_agent_sync_with_policy(
     admin: &AdminClient,
@@ -928,7 +890,6 @@ pub async fn plan_agent_sync_with_policy(
     .await
 }
 
-
 pub async fn plan_agent_sync_with_store_options(
     admin: &AdminClient,
     host: &LocalHost,
@@ -955,7 +916,6 @@ pub async fn plan_agent_sync_with_store_options(
     })
     .await
 }
-
 
 #[expect(
     clippy::too_many_arguments,

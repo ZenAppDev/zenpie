@@ -1,9 +1,3 @@
-use std::borrow::Cow;
-use std::f32::consts::FRAC_PI_2;
-use cpui::{Key, Response, Ui};
-use cpui_icons::IconName;
-use zenpie_api::{McpServerInfo, McpServerToolInfo, PoolKeyStatus, ReflectedToolInfo};
-use zenpie_decl::Targets;
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::{MatrixRow, tool_plugin_id};
 use crate::pages::Status;
@@ -14,6 +8,12 @@ use crate::ui::components::{
     pointer_on_hover, state_layer_hover, status_color, subtle_pill, tonal_section, weight,
 };
 use crate::ui::motion::motion_for;
+use cpui::{Key, Response, Ui};
+use cpui_icons::IconName;
+use std::borrow::Cow;
+use std::f32::consts::FRAC_PI_2;
+use zenpie_api::{McpServerInfo, McpServerToolInfo, PoolKeyStatus, ReflectedToolInfo};
+use zenpie_decl::Targets;
 
 pub fn friendly_category_label(cat: &str) -> &'static str {
     match cat.trim().to_ascii_lowercase().as_str() {
@@ -70,7 +70,6 @@ pub fn friendly_capability_item(tool: &ReflectedToolInfo) -> (Cow<'_, str>, Cow<
         }
     }
 }
-
 
 pub fn summarize_tool_preview<'a>(
     mut names: impl Iterator<Item = &'a str>,
@@ -159,9 +158,6 @@ pub fn render_reflected_tool_rows(ui: &mut Ui<'_>, p: &Palette, tools: &[&Reflec
 }
 
 impl MatrixWorkbenchState {
-    
-    
-    
     #[expect(
         clippy::too_many_arguments,
         reason = "Disclosure helper encapsulates key, count, preview, motion, and lazy body renderer"
@@ -182,9 +178,9 @@ impl MatrixWorkbenchState {
         let arrow_active_col = c(p.text_primary);
 
         let mut next_expanded = expanded;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         let mut probe_header_rect = None;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         let mut probe_chevron_rect = None;
 
         ui.key(("mcp-tools-disclosure", entry_key), |ui| {
@@ -222,8 +218,6 @@ impl MatrixWorkbenchState {
                                 .items_center()
                                 .gap(6.0)
                                 .children(|ui| -> Response {
-                                    
-                                    
                                     let resp = ui
                                         .canvas(16.0, 16.0)
                                         .rounded(4.0)
@@ -277,7 +271,7 @@ impl MatrixWorkbenchState {
                         });
                     pointer_on_hover(ui, &header_resp);
 
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-probes"))]
                     {
                         probe_header_rect = Some(header_resp.rect());
                         probe_chevron_rect = Some(chevron_resp.rect());
@@ -314,7 +308,7 @@ impl MatrixWorkbenchState {
             self.set_mcp_tools_expanded(entry_key, next_expanded);
         }
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         {
             self.test_probes.mcp_tools_disclosure_header_rect = probe_header_rect;
             self.test_probes.mcp_tools_disclosure_chevron_rect = probe_chevron_rect;
@@ -347,7 +341,6 @@ impl MatrixWorkbenchState {
         );
     }
 
-    
     pub fn render_inspector_reflected_tool_card(
         &mut self,
         ui: &mut Ui<'_>,
@@ -493,7 +486,6 @@ impl MatrixWorkbenchState {
         removed_close
     }
 
-    
     pub fn render_inspector_mcp_server_card(
         &mut self,
         ui: &mut Ui<'_>,

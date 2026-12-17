@@ -1,6 +1,3 @@
-
-
-
 use cpui::{Context, Offscreen, Theme};
 use zenpie_api::{
     LogEntry, LogFileInfo, ObserverCircuitState, ObserverRuntimeStatus, ProviderQuotaEntry,
@@ -777,7 +774,6 @@ fn trace_drawer_renders_full_translated_protocol_and_filters_mcp_noise_rows() {
         ..TraceRow::default()
     };
 
-    
     let (mut live_only_noise, _rx1) = LiveMatrix::new_for_test();
     live_only_noise.traces = vec![noise_row.clone()];
     let mut shell_empty = ShellView::new(PageId::Requests, ThemeMode::Light, false);
@@ -799,7 +795,6 @@ fn trace_drawer_renders_full_translated_protocol_and_filters_mcp_noise_rows() {
         "Requests page with only legacy MCP handshake noise rows must match clean empty state"
     );
 
-    
     for text_scale in [1.0f32, crate::tokens::MAX_TEXT_SCALE] {
         let (mut live_drawer, _rx2) = LiveMatrix::new_for_test();
         live_drawer.traces = vec![noise_row.clone(), translated_row.clone()];
@@ -899,7 +894,6 @@ fn format_token_count_supports_k_m_b_and_clean_carry_boundaries() {
         (282_000, "282K"),
         (337_300, "337.3K"),
         (999_949, "999.9K"),
-        
         (999_950, "1M"),
         (999_999, "1M"),
         (1_000_000, "1M"),
@@ -909,7 +903,6 @@ fn format_token_count_supports_k_m_b_and_clean_carry_boundaries() {
         (890_500_000, "890.5M"),
         (999_900_000, "999.9M"),
         (999_994_999, "999.99M"),
-        
         (999_995_000, "1B"),
         (999_999_999, "1B"),
         (1_000_000_000, "1B"),
@@ -949,13 +942,11 @@ fn inflight_snapshot_eviction_blocks_stale_cancelled_resurrection_and_499_render
     });
     assert_eq!(usage.inflight.len(), 1);
 
-    
     usage.set_inflight_snapshot(Vec::new());
     assert!(usage.inflight.is_empty());
     assert_eq!(usage.recent_terminal.len(), 1);
     assert_eq!(usage.recent_terminal[0].req.request_id, "req_esc_cancel");
 
-    
     usage.apply_phase_event(InFlightRequest {
         request_id: "req_esc_cancel".into(),
         kind: "inference".into(),
@@ -970,7 +961,6 @@ fn inflight_snapshot_eviction_blocks_stale_cancelled_resurrection_and_499_render
         "late SSE frame must not resurrect a vanished/cancelled in-flight request"
     );
 
-    
     usage.apply_phase_event(InFlightRequest {
         request_id: "req_esc_sse".into(),
         kind: "inference".into(),
@@ -1002,7 +992,6 @@ fn inflight_snapshot_eviction_blocks_stale_cancelled_resurrection_and_499_render
     );
     assert_eq!(sse_term.req.provider.as_deref(), Some("zenmux"));
 
-    
     usage.apply_phase_event(InFlightRequest {
         request_id: "req_esc_trace".into(),
         kind: "inference".into(),
@@ -1027,7 +1016,6 @@ fn inflight_snapshot_eviction_blocks_stale_cancelled_resurrection_and_499_render
     assert_eq!(trace_term.req.phase, RequestPhase::Cancelled);
     assert!(!trace_term.is_error);
 
-    
     let cancelled_trace = TraceRow {
         request_id: "req_esc_cancel".into(),
         started_at_ms: zenpie_x::now_unix_ms().saturating_sub(1_000),

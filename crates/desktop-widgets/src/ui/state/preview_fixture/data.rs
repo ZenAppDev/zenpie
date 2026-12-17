@@ -1,3 +1,8 @@
+use crate::federation::TraceRow;
+use crate::plugins::{
+    CatalogPluginRow, ExclusiveSlotRow, InstalledPluginRow, LocalPluginsSnapshot, PluginHost,
+    RemoteCatalogSnapshot,
+};
 use std::collections::BTreeMap;
 use zenpie_api::{
     InferenceModelItem, LogEntry, LogFileInfo, MiddlewareRuntimeStatus, ModelProviderOrigin,
@@ -9,11 +14,6 @@ use zenpie_api::{
     SourceSyncInfo, StatusItem, StatusView,
 };
 use zenpie_decl::StatusTone;
-use crate::federation::TraceRow;
-use crate::plugins::{
-    CatalogPluginRow, ExclusiveSlotRow, InstalledPluginRow, LocalPluginsSnapshot, PluginHost,
-    RemoteCatalogSnapshot,
-};
 
 pub const PREVIEW_NOW_SECS: u64 = 1_765_440_000;
 
@@ -328,8 +328,6 @@ pub fn preview_router_and_protocol() -> (RouterConfigDto, ProtocolStatus, Pipeli
 }
 
 pub fn preview_telemetry() -> PreviewTelemetry {
-    
-    
     let live_now_ms = zenpie_x::now_unix_ms();
     let traces = vec![
         TraceRow {

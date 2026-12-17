@@ -1,5 +1,3 @@
-//! `E2E-DECISION-007`..`008` 与 `router-core 1.2.0` 合规套件：动态超时收紧、高延迟熔断恢复、安全回落脱敏、零原文落盘与 UI/Manifest 校验。
-
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -25,7 +23,6 @@ fn walk_files(root: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// E2E-DECISION-007：动态超时收紧（800ms→200ms）、`p50 > 400ms` 延迟过高熔断、0ms 短路与冷却 30s 单探测恢复。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_007_dynamic_timeout_tightening_p50_breaker_and_half_open_recovery() {
     let env = Env::start(true).await;
@@ -71,7 +68,6 @@ async fn e2e_decision_007_dynamic_timeout_tightening_p50_breaker_and_half_open_r
         .await
         .expect("settings");
 
-    // ── 步骤 ①：12 次 80ms 正常假决策建立窗口，将 effective_timeout_ms 从 800ms 收紧到 ~200ms，再注入 450ms 慢响应
     for _ in 0..12 {
         env.up.once(
             "POST",
@@ -107,7 +103,6 @@ async fn e2e_decision_007_dynamic_timeout_tightening_p50_breaker_and_half_open_r
     );
     let tightened_timeout = g_tighten.effective_timeout_ms;
 
-    // 注入 1 次 450ms 慢响应：必须在收紧后的 effective_timeout_ms 左右即超时回落，而不等满 800ms
     env.up.once(
         "POST",
         "/jev-tighten/v1/systemone",
@@ -143,8 +138,6 @@ async fn e2e_decision_007_dynamic_timeout_tightening_p50_breaker_and_half_open_r
         d_slow.latency_ms
     );
 
-    // ── 步骤 ②：独立决策组冷启动（上限 800ms）持续注入 10 次 500ms 慢响应（全部成功、连续失败=0），
-    // 严格由 p50 > 400ms 触发熔断
     for _ in 0..10 {
         env.up.once(
             "POST",
@@ -183,7 +176,6 @@ async fn e2e_decision_007_dynamic_timeout_tightening_p50_breaker_and_half_open_r
     assert_eq!(g_p50.breaker_state, "open", "p50 > 400ms 必须打开熔断");
     assert!(g_p50.cooldown_remaining_ms > 0);
 
-    // 冷却期内新请求：0ms 跳过决策，假决策命中数不变
     let hits_before_skip = env.up.hits("/jev-p50/v1/systemone").len();
     let (st_skip, rid_skip, body_skip) = env
         .post_messages(
@@ -208,7 +200,6 @@ async fn e2e_decision_007_dynamic_timeout_tightening_p50_breaker_and_half_open_r
         d_skip.latency_ms
     );
 
-    // ── 步骤 ③：通过开发态时钟推进 30 秒后恢复 80ms 假决策发探测请求，成功即关闭熔断并清空旧慢样本
     let _ = env.daemon.advance_clock(Duration::from_secs(30)).await;
     env.up.once(
         "POST",
@@ -242,7 +233,6 @@ async fn e2e_decision_007_dynamic_timeout_tightening_p50_breaker_and_half_open_r
     assert_eq!(g_rec.cooldown_remaining_ms, 0);
 }
 
-/// E2E-DECISION-008：低置信度、`__none__`、非法 JSON、未授权域名回落、密钥打码与全实例零原文落盘。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
     let env = Env::start(true).await;
@@ -297,7 +287,6 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
         })
     };
 
-    // 1. 低置信度 0.3
     env.up
         .once("POST", "/jev/v1/systemone", jev_reply("opus-deep", 0.3));
     let (s1, rid1, b1) = env
@@ -309,7 +298,6 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
     assert_eq!(d1.status, "fallback");
     assert_eq!(d1.fallback_reason.as_deref(), Some("low_confidence"));
 
-    // 2. __none__
     env.up
         .once("POST", "/jev/v1/systemone", jev_reply("__none__", 0.95));
     let (s2, rid2, b2) = env
@@ -321,7 +309,6 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
     assert_eq!(d2.status, "fallback");
     assert_eq!(d2.fallback_reason.as_deref(), Some("none_matched"));
 
-    // 3. 非法 JSON（故意在响应体中回显 marker，验证日志绝不落盘原文）
     env.up.once(
         "POST",
         "/jev/v1/systemone",
@@ -336,7 +323,6 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
     assert_eq!(d3.status, "fallback");
     assert_eq!(d3.fallback_reason.as_deref(), Some("invalid_output"));
 
-    // 4. 未授权域名（不发任何外网流量，直接 capability-denied -> host_not_granted）
     let (s4, rid4, b4) = env
         .post_messages(
             Some("sess-fb-host"),
@@ -353,7 +339,6 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
     assert_eq!(d4.status, "fallback");
     assert_eq!(d4.fallback_reason.as_deref(), Some("host_not_granted"));
 
-    // 以上 4 类场景均不得误触发熔断
     let rstatus = env.admin.router_status().await.expect("status");
     for g in &rstatus.groups {
         assert_eq!(
@@ -363,7 +348,6 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
         );
     }
 
-    // 发往假决策服务的摘要已将密钥打码为 ••••
     let jev_hits = env.up.hits("/jev/v1/systemone");
     assert_eq!(jev_hits.len(), 3);
     for hit in &jev_hits {
@@ -375,7 +359,6 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
         );
     }
 
-    // 遍历 /api/v1/requests、/api/v1/logs 与实例目录全部文件均搜不到 PROMPT_RAW_CHECK_9941 与明文密钥
     let reqs_json = serde_json::to_string(&env.admin.requests(None, 100).await.expect("requests"))
         .expect("serialize requests");
     assert!(
@@ -409,7 +392,6 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
     }
 }
 
-/// 联合验收 `router-core 1.2.0` 实机 `describe()` 6 列表格与 `zenpie_plugin::testing::ConformanceSuite` 7/7 合规。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
     let env = Env::start(true).await;

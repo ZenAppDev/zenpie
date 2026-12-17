@@ -1,5 +1,3 @@
-//! Gemini 原生协议端到端验收：非流式 + 工具调用/Thinking + SSE 流式 + 分块 JSON 流式 + 斜杠模型名 + 故障回退 + 错误映射 + `/v1beta/models` + 三协议原生 `User-Agent` 透传。
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -78,7 +76,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
     let key = api_key(&admin, Some("opencode")).await;
     let inf = d.inference_url();
 
-    // 1. 非流式 Gemini（x-goog-api-key 鉴权 + 工具调用 + Thinking + 原生 User-Agent 透传）
     up.once(
         "POST",
         "/gm/v1beta/models/gemini-2.5-pro:generateContent",
@@ -157,7 +154,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
         1024
     );
 
-    // 追踪记录必须标明 protocol = "gemini"
     let mut traces = Vec::new();
     for _ in 0..80 {
         traces = admin.requests(None, 5).await.expect("traces");
@@ -170,7 +166,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
     assert_eq!(traces[0].protocol.as_deref(), Some("gemini"));
     assert_eq!(traces[0].model.as_deref(), Some("gemini-pro"));
 
-    // 2. 流式 SSE（?alt=sse + ?key= 鉴权参数必须剥离，且逐块流式直通）
     up.once(
         "POST",
         "/gm/v1beta/models/gemini-2.5-pro:streamGenerateContent",
@@ -218,7 +213,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
         Some("ai-sdk-google/2.0.0")
     );
 
-    // 3. 非 SSE 分块 JSON 流 + /v1/models/{publisher}/{model} + /v1/publishers/{pub}/models/{model} + %2F 编码斜杠
     let chunked_json = Reply {
         status: 200,
         headers: vec![("content-type".into(), "application/json".into())],
@@ -300,7 +294,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
         .expect("enc");
     assert_eq!(enc_resp.status(), 200);
 
-    // 4. 跨源故障回退：主候选 429 → 自动切到备用候选 gemini-backup（重写模型为 gemini-2.5-flash）
     up.once(
         "POST",
         "/gm/v1beta/models/gemini-2.5-pro:generateContent",
@@ -337,7 +330,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
         Some("AIza-backup-2")
     );
 
-    // 5. 错误格式与协议隔离
     let unauth = http_client()
         .post(format!("{inf}/v1beta/models/gemini-pro:generateContent"))
         .header("content-type", "application/json")
@@ -364,7 +356,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
         "INVALID_ARGUMENT"
     );
 
-    // 协议隔离：OpenAI 专属路由拒绝 Gemini 请求，Gemini 专属路由拒绝 OpenAI 请求
     let wrong_proto = http_client()
         .post(format!("{inf}/v1beta/models/gpt:generateContent"))
         .header("x-goog-api-key", &key)
@@ -387,7 +378,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
     .await;
     assert_eq!(oa_on_gemini_only.status(), 404);
 
-    // 6. GET /v1beta/models（先验证未激活 protocol-bridge 时仅列原生 Gemini 路由，激活后列出 4x4 可互转路由）与 /v1/federation/catalog
     let gm_models_native = http_client()
         .get(format!("{inf}/v1beta/models"))
         .header("x-goog-api-key", &key)
@@ -451,7 +441,6 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
         .expect("gemini-pro in catalog");
     assert_eq!(gemini_cat["protocols"], json!(["gemini"]));
 
-    // 7. 回归验证 OpenAI / Anthropic 同样完整透传原生 Agent 的 User-Agent
     up.once(
         "POST",
         "/oa/v1/chat/completions",

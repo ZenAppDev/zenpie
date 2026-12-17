@@ -1,10 +1,3 @@
-use std::borrow::Cow;
-use cpui::{Key, Ui};
-use cpui_icons::IconName;
-use tokio::sync::oneshot;
-use zenpie_agent::skills_discovery as skills;
-use zenpie_api::PeerHealth;
-use zenpie_decl::{LoadMode, Targets};
 use super::app_grid::tools_for_plugin;
 use super::skill_meta::{SkillOriginKind, SkillOriginMeta, cached_skill_meta, friendly_tool_label};
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
@@ -23,6 +16,13 @@ use crate::ui::components::{
     subtle_pill, tonal_section, weight,
 };
 use crate::ui::hub_drawer::open_external_url;
+use cpui::{Key, Ui};
+use cpui_icons::IconName;
+use std::borrow::Cow;
+use tokio::sync::oneshot;
+use zenpie_agent::skills_discovery as skills;
+use zenpie_api::PeerHealth;
+use zenpie_decl::{LoadMode, Targets};
 
 pub const SKILL_MD_PAGE_BYTES: usize = 8_000;
 
@@ -202,7 +202,6 @@ impl MatrixWorkbenchState {
                 && id_chip_text.as_ref() != display_title.as_ref();
             let show_header_subline = is_tool_plugin || show_header_id_chip;
 
-            
             ui.row()
                 .w_fill()
                 .px(20.0)
@@ -264,7 +263,6 @@ impl MatrixWorkbenchState {
                 });
             hairline_h(ui, p);
 
-            
             scroll_column(ui)
                 .px(20.0)
                 .pt(14.0)
@@ -325,7 +323,7 @@ impl MatrixWorkbenchState {
                     }
 
                     if !remote_mcp_workspace {
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "test-probes"))]
                         {
                             self.test_probes.inspector_targets_card_rendered = true;
                             self.test_probes.inspector_load_mode_card_rendered = true;
@@ -441,7 +439,7 @@ impl MatrixWorkbenchState {
                     mono_text(ui, p.text_primary, &meta.display_path).selectable();
                 });
 
-            
+
             let md_loaded = self
                 .skill_md_loaded_key
                 .as_ref()
@@ -839,8 +837,6 @@ pub fn render_inspector_targets_card(
         }
     });
 }
-
-
 
 pub fn render_agent_toggle_chip(
     ui: &mut Ui<'_>,

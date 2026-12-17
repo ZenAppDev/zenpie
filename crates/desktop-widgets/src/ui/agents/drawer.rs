@@ -1,6 +1,3 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_agent::{ChangeKind, KeychainChange};
 use super::{AgentUiAction, friendly_tool_name};
 use crate::agent_sync::AgentOwnershipMode;
 use crate::session::AgentPreviewIntent;
@@ -15,6 +12,9 @@ use crate::ui::state::preview_cache::{
     DIFF_PREVIEW_EXPANDED_MAX_LINES, FileDiffLoadState, SkillBundlePreviewItem,
     SkillFilePreviewItem, format_change_size_summary,
 };
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_agent::{ChangeKind, KeychainChange};
 
 #[derive(Debug, Clone, Default)]
 pub struct PreviewDrawerProbe {
@@ -31,7 +31,6 @@ std::thread_local! {
         std::cell::RefCell::new(PreviewDrawerProbe::default());
 }
 
-
 pub fn render_agent_preview_drawer(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -39,7 +38,7 @@ pub fn render_agent_preview_drawer(
     state: &AgentPreviewState,
     actions: &mut Vec<AgentUiAction>,
 ) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     LAST_PREVIEW_DRAWER_PROBE.with(|slot| *slot.borrow_mut() = PreviewDrawerProbe::default());
 
     let pid = state.plugin_id.as_str();
@@ -65,7 +64,6 @@ pub fn render_agent_preview_drawer(
         .min_w(0.0)
         .overflow_hidden()
         .children(|ui| {
-            
             let (_, header_resp) = ui
                 .row()
                 .w_fill()
@@ -90,16 +88,15 @@ pub fn render_agent_preview_drawer(
                         actions.push(AgentUiAction::ClosePreview);
                     }
                 });
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-probes"))]
             LAST_PREVIEW_DRAWER_PROBE.with(|slot| {
                 slot.borrow_mut().header_rect = Some(header_resp.rect());
             });
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-probes")))]
             let _ = header_resp;
 
             hairline_h(ui, p);
 
-            
             scroll_column(ui)
                 .min_w(0.0)
                 .px(20.0)
@@ -172,7 +169,6 @@ pub fn render_agent_preview_drawer(
 
             hairline_h(ui, p);
 
-            
             let hover_bg = state_layer_hover(p, false);
             let active_takeover_mode = match &state.intent {
                 AgentPreviewIntent::StartTakeover { policy }
@@ -267,11 +263,11 @@ pub fn render_agent_preview_drawer(
                         }
                     });
                 });
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-probes"))]
             LAST_PREVIEW_DRAWER_PROBE.with(|slot| {
                 slot.borrow_mut().footer_rect = Some(footer_resp.rect());
             });
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-probes")))]
             let _ = footer_resp;
         });
 }
@@ -513,7 +509,6 @@ pub fn render_skill_bundle_card(
                 .p(10.0)
                 .gap(6.0)
                 .children_with_response(|ui| {
-                    
                     let (_, hdr_resp) = ui
                         .row()
                         .w_fill()
@@ -573,13 +568,13 @@ pub fn render_skill_bundle_card(
                             });
                     }
                 });
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-probes"))]
             LAST_PREVIEW_DRAWER_PROBE.with(|slot| {
                 slot.borrow_mut()
                     .skill_card_rects
                     .insert(bundle.key.clone(), card_resp.rect());
             });
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-probes")))]
             let _ = card_resp;
         },
     );
@@ -637,7 +632,7 @@ pub fn render_skill_file_row(
                     });
                 });
             pointer_on_hover(ui, &row_resp);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-probes"))]
             LAST_PREVIEW_DRAWER_PROBE.with(|slot| {
                 slot.borrow_mut()
                     .skill_file_rects
@@ -724,7 +719,7 @@ pub fn render_cached_diff_body(
         DIFF_PREVIEW_COLLAPSED_LINES
     };
     for dl in cached.lines.iter().take(limit) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         {
             let (_, resp) = ui
                 .column()
@@ -740,7 +735,7 @@ pub fn render_cached_diff_body(
                 probe.max_diff_row_h = probe.max_diff_row_h.max(r.h);
             });
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-probes")))]
         diff_line_row(ui, p, dl.kind, &dl.text);
     }
 

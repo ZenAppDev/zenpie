@@ -1,16 +1,3 @@
-//! CPUI `Offscreen` visual rendering, theme variation, tray geometry, and layout alignment
-//! regression tests.
-//!
-//! Covers:
-//! - All 17 stable `PageId` keys rendered headlessly via `cpui::Offscreen` + `cpui::Context`
-//!   with non-blank pixel & valid PNG verification;
-//! - Light / Dark / Translucent Glass (`SakuraGlass` / `FrostedObsidian`) theme pixel divergence
-//!   and luminance ordering;
-//! - Responsive sidebar collapse geometry & design-token alignment invariants (including the
-//!   `24 + 14 + 1 = 39px` 2D allocation matrix header indent contract);
-//! - Multi-DPI Windows / macOS tray popover (`440×392`) and quick menu (`248×252`) placement
-//!   geometry and transparent rounded-corner offscreen rendering.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -136,7 +123,6 @@ fn all_18_stable_pages_render_non_blank_pngs_in_cpui_offscreen() {
         rendered_pages.push((page.as_key(), snap.pixels.clone()));
     }
 
-    // All 17 live pages under the same theme must render distinct frames (no fallback stub collisions).
     for i in 0..rendered_pages.len() {
         for j in (i + 1)..rendered_pages.len() {
             assert_ne!(
@@ -193,7 +179,6 @@ fn theme_presets_light_dark_and_glass_produce_distinct_visual_renders() {
         rendered.push((name, snap.pixels.clone(), luma));
     }
 
-    // Light themes must be noticeably brighter than dark themes.
     assert!(
         rendered[0].2 > rendered[1].2 + 60.0,
         "light luma {:.1} should exceed dark luma {:.1}",
@@ -207,7 +192,6 @@ fn theme_presets_light_dark_and_glass_produce_distinct_visual_renders() {
         rendered[3].2
     );
 
-    // All four themes must produce distinct pixel buffers.
     for i in 0..rendered.len() {
         for j in (i + 1)..rendered.len() {
             assert_ne!(
@@ -221,7 +205,6 @@ fn theme_presets_light_dark_and_glass_produce_distinct_visual_renders() {
 
 #[core::prelude::v1::test]
 fn layout_constants_and_responsive_sidebar_collapse_align_strictly() {
-    // Core shell geometry & concentric radius invariants.
     assert_eq!(size::SIDEBAR_W, 228.0);
     assert_eq!(size::SIDEBAR_COLLAPSED_W, 64.0);
     assert_eq!(size::TOPBAR_H, 46.0);
@@ -238,8 +221,6 @@ fn layout_constants_and_responsive_sidebar_collapse_align_strictly() {
     assert!(sidebar_collapsed(960.0));
     assert!(!sidebar_collapsed(1240.0));
 
-    // 2D tool allocation matrix header horizontal indent invariant:
-    // outer matrix sheet padding (24px = CONTENT_PAD.0) + row card inner padding (14px) + 1px border = 39px.
     let matrix_row_card_pad_x = 14.0_f32;
     let matrix_row_card_border = 1.0_f32;
     assert_eq!(
@@ -247,7 +228,6 @@ fn layout_constants_and_responsive_sidebar_collapse_align_strictly() {
         39.0
     );
 
-    // Render wide (expanded sidebar) vs narrow (collapsed icon rail) in CPUI Offscreen.
     let fonts = build_font_set(None, None);
     let palette = Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite);
     let theme = palette_to_cpui_theme(&palette, true);
@@ -299,7 +279,6 @@ impl App for MenuApp {
 
 #[core::prelude::v1::test]
 fn tray_geometry_placement_and_offscreen_renders_align_across_dpi_and_platforms() {
-    // 1. Windows bottom taskbar near right edge across 1.0x / 1.5x / 2.0x DPI.
     for scale in [1.0_f32, 1.5, 2.0] {
         let work_area = RectF::new(0.0, 0.0, 1920.0 / scale, 1040.0 / scale);
         let anchor = TrayAnchor {
@@ -340,7 +319,6 @@ fn tray_geometry_placement_and_offscreen_renders_align_across_dpi_and_platforms(
         assert!(menu.bounds.right() <= work_area.right() - POPOVER_SCREEN_MARGIN + 0.5);
     }
 
-    // 2. macOS top menu bar Retina anchor.
     let mac_work = RectF::new(0.0, 25.0, 1512.0, 957.0);
     let mac_anchor = TrayAnchor {
         anchor_rect: RectF::new(1240.0, 0.0, 26.0, 25.0),
@@ -353,7 +331,6 @@ fn tray_geometry_placement_and_offscreen_renders_align_across_dpi_and_platforms(
     assert_eq!(mac_pop.edge, PopoverAnchorEdge::Top);
     assert!(mac_pop.bounds.y >= mac_work.y);
 
-    // 3. Glass backdrop contracts for translucent themes.
     let sakura = Palette::resolve(ThemePreset::SakuraGlass, AccentPreset::Graphite, false);
     let obsidian = Palette::resolve(ThemePreset::FrostedObsidian, AccentPreset::Graphite, true);
     assert_eq!(
@@ -373,7 +350,6 @@ fn tray_geometry_placement_and_offscreen_renders_align_across_dpi_and_platforms(
         WindowBackdrop::MicaAlt
     );
 
-    // 4. Transparent Offscreen rendering + PNG validation for both tray windows.
     let fonts = build_font_set(None, None);
     let prefs = DesktopPrefs {
         theme_preset: ThemePreset::SakuraGlass,
@@ -427,7 +403,6 @@ fn appearance_dynamic_font_switch_changes_rendered_pixels_without_recreating_ren
     let mut ctx = Context::new(theme);
     ctx.set_locale(Locale::zh_cn());
 
-    // Frame 1: System Default
     let mut default_view = ShellView::new(
         PageId::Settings(SettingsSection::Appearance),
         ThemeMode::Light,
@@ -444,7 +419,6 @@ fn appearance_dynamic_font_switch_changes_rendered_pixels_without_recreating_ren
     ctx.frame(&mut target, &mut default_view);
     let default_pixels = target.snapshot().pixels.clone();
 
-    // Frame 2: Switch dynamically on the SAME Offscreen renderer (no renderer recreation!)
     let mut cjk_view = ShellView::new(
         PageId::Settings(SettingsSection::Appearance),
         ThemeMode::Light,

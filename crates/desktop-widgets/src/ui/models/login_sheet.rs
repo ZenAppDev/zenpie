@@ -1,10 +1,3 @@
-use std::collections::BTreeMap;
-use std::sync::mpsc::TryRecvError;
-use std::time::{Duration, Instant};
-use cpui::Ui;
-use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::ProviderFinishRequest;
 use self::callback::{LocalCallbackListener, extract_localhost_callback_target};
 use crate::hub::{Request, Response};
 use crate::local_import::{ProbedLocalImport, probe_local_import};
@@ -16,6 +9,13 @@ use crate::ui::components::{
 use crate::ui::key_sheet::{
     PendingHubCall, field_label, open_external_url, sheet_error_box, sheet_ok_box,
 };
+use cpui::Ui;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::mpsc::TryRecvError;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::ProviderFinishRequest;
 
 pub const LOGIN_DIALOG_KEY: &str = "provider-oauth-login-modal";
 pub const MAX_POLL_ATTEMPTS: u32 = 60;
@@ -65,7 +65,6 @@ pub struct PendingProviderHostGrant {
     pub req: ProviderFinishRequest,
     pub host: String,
 }
-
 
 #[derive(Debug, Default)]
 pub struct ProviderLoginOverlayState {
@@ -189,7 +188,11 @@ impl ProviderLoginOverlayState {
         })
     }
 
-    pub fn finish_with_input(&mut self, tx: &UnboundedSender<Command>, input_override: Option<String>) {
+    pub fn finish_with_input(
+        &mut self,
+        tx: &UnboundedSender<Command>,
+        input_override: Option<String>,
+    ) {
         if let Some(grant) = self.pending_host_grant.take() {
             self.error = None;
             self.status_text = Some(format!("正在授权 {} 并完成导入…", grant.host));
@@ -241,7 +244,6 @@ impl ProviderLoginOverlayState {
     }
 
     pub fn poll_async(&mut self, ui: &mut Ui<'_>, tx: &UnboundedSender<Command>) -> Option<String> {
-        
         if let Some(call) = self.pending_authorize.as_mut()
             && let Some(res) = call.poll(ui)
         {
@@ -374,7 +376,6 @@ impl ProviderLoginOverlayState {
             }
         }
 
-        
         if let Some(call) = self.pending_finish.as_mut()
             && let Some(res) = call.poll(ui)
         {
@@ -410,7 +411,6 @@ impl ProviderLoginOverlayState {
             }
         }
 
-        
         if let Some(call) = self.pending_poll_finish.as_mut()
             && let Some(res) = call.poll(ui)
         {
@@ -454,7 +454,6 @@ impl ProviderLoginOverlayState {
             }
         }
 
-        
         if let Some(listener) = self.callback_listener.as_ref() {
             match listener.try_recv() {
                 Ok(captured_url) => {
@@ -471,7 +470,6 @@ impl ProviderLoginOverlayState {
             }
         }
 
-        
         if self.polling
             && self.is_open
             && self.done.is_none()

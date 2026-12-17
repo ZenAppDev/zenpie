@@ -25,7 +25,6 @@ pub struct ProtocolCatalogItem {
     pub full_url: Option<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct ProtocolCatalogMeta {
     #[serde(default)]
@@ -42,7 +41,6 @@ pub struct ProtocolCatalogMeta {
     pub strict_note: String,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ProtocolSnippetItem {
     pub protocol_id: String,
@@ -56,7 +54,6 @@ pub struct ProtocolSnippetItem {
     pub python_sdk: String,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct ProtocolSnippetsMeta {
     #[serde(default)]
@@ -65,10 +62,7 @@ pub struct ProtocolSnippetsMeta {
     pub snippets: Vec<ProtocolSnippetItem>,
 }
 
-
-pub fn parse_protocol_catalog_meta(
-    value: &serde_json::Value,
-) -> Option<ProtocolCatalogMeta> {
+pub fn parse_protocol_catalog_meta(value: &serde_json::Value) -> Option<ProtocolCatalogMeta> {
     if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
         return None;
     }
@@ -81,10 +75,7 @@ pub fn parse_protocol_catalog_meta(
     Some(cat)
 }
 
-
-pub fn parse_protocol_snippets_meta(
-    value: &serde_json::Value,
-) -> Option<ProtocolSnippetsMeta> {
+pub fn parse_protocol_snippets_meta(value: &serde_json::Value) -> Option<ProtocolSnippetsMeta> {
     if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
         return None;
     }

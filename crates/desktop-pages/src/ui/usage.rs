@@ -8,14 +8,13 @@ mod tests;
 #[cfg(test)]
 mod tests_mismatch;
 
+use super::ShellView;
+use crate::shell::PageId;
 use cpui::Ui;
 pub(in crate::ui) use overview::{observer_has_network_destination, resolve_observer_display_name};
 pub(in crate::ui) use requests::trace_model_window_and_reasoning;
-use super::ShellView;
-use crate::shell::PageId;
 
 impl ShellView {
-    
     pub(in crate::ui) fn select_trace(&mut self, trace_id: Option<String>) {
         if let Some(live) = &mut self.live {
             match &trace_id {
@@ -26,7 +25,6 @@ impl ShellView {
         }
     }
 
-    
     pub(super) fn live_usage(&mut self, ui: &mut Ui<'_>) {
         match self.page {
             PageId::Requests => self.live_requests_page(ui),

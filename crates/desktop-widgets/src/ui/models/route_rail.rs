@@ -1,7 +1,3 @@
-use std::time::{Duration, Instant};
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::RouterRouteDto;
 use super::route_detail::short_strategy_label;
 use super::route_editor::{
     ROUTE_RAIL_W, ResolvedRouteSelection, RouteEditorSnapshot, RouteEditorState,
@@ -11,6 +7,10 @@ use crate::ui::components::{
     c, hairline_h, hairline_v, info_pill, label, mono_text, pointer_on_hover, scroll_column,
     state_layer_hover, subtle_pill, weight,
 };
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::time::{Duration, Instant};
+use zenpie_api::RouterRouteDto;
 
 pub const COPIED_BADGE_DURATION: Duration = Duration::from_millis(1500);
 
@@ -56,7 +56,7 @@ pub fn route_copy_icon_button(
             .size(12.5)
             .text_color(c(icon_color));
         });
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().push((name.to_string(), resp.rect())));
     ui.tooltip(&resp, &tip);
     pointer_on_hover(ui, &resp);
@@ -103,7 +103,7 @@ impl RouteEditorState {
         let mut clicked_new = false;
         let mut clear_default = false;
         let mut copied_route: Option<String> = None;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         {
             LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().clear());
             LAST_CUSTOM_ROUTE_ROWS.with(|slot| slot.borrow_mut().clear());
@@ -145,7 +145,7 @@ impl RouteEditorState {
                 .h_fill()
                 .bg(c(p.surface_container))
                 .children(|ui| {
-                    
+
                     ui.row()
                         .w_fill()
                         .p(10.0)
@@ -165,7 +165,7 @@ impl RouteEditorState {
                         });
                     hairline_h(ui, p);
 
-                    
+
                     scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
                         let is_direct_sel = !self.composer_open
                             && matches!(resolved, ResolvedRouteSelection::DirectModels);
@@ -289,8 +289,8 @@ impl RouteEditorState {
                                     .when(is_sel, |d| d.bg(c(p.primary_container)))
                                     .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
                                     .children_with_response(|ui| {
-                                        
-                                        
+
+
                                         ui.column()
                                             .w_fill()
                                             .min_w(0.0)
@@ -350,7 +350,7 @@ impl RouteEditorState {
                                             copy_clicked = true;
                                         }
                                     });
-                                #[cfg(test)]
+                                #[cfg(any(test, feature = "test-probes"))]
                                 LAST_CUSTOM_ROUTE_ROWS.with(|slot| {
                                     slot.borrow_mut().push((route.name.clone(), resp.rect()));
                                 });
@@ -402,7 +402,7 @@ impl RouteEditorState {
                         }
                     });
 
-                    
+
                     hairline_h(ui, p);
                     ui.row()
                         .w_fill()

@@ -1,55 +1,48 @@
-
-
 use serde::{Deserialize, Serialize};
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccentPreset {
-    
     #[default]
     Graphite,
-    
+
     GoogleBlue,
-    
+
     Ocean,
-    
+
     Indigo,
-    
+
     Violet,
-    
+
     Teal,
-    
+
     Emerald,
-    
+
     Amber,
-    
+
     Terracotta,
-    
+
     Rose,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccentRoles {
-    
     pub primary: u32,
-    
+
     pub primary_hover: u32,
-    
+
     pub primary_active: u32,
-    
+
     pub on_primary: u32,
-    
+
     pub primary_container: u32,
-    
+
     pub on_primary_container: u32,
-    
+
     pub accent_text: u32,
 }
 
 impl AccentPreset {
-    
     pub const ALL: &'static [Self] = &[
         Self::Graphite,
         Self::GoogleBlue,
@@ -63,7 +56,6 @@ impl AccentPreset {
         Self::Rose,
     ];
 
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::Graphite => "graphite",
@@ -79,7 +71,6 @@ impl AccentPreset {
         }
     }
 
-    
     pub const fn label(self) -> &'static str {
         match self {
             Self::Graphite => "石墨中性",
@@ -95,7 +86,6 @@ impl AccentPreset {
         }
     }
 
-    
     pub const fn swatch(self) -> u32 {
         match self {
             Self::Graphite => 0x3A3A44,
@@ -111,7 +101,6 @@ impl AccentPreset {
         }
     }
 
-    
     pub const fn roles(self, dark: bool) -> AccentRoles {
         match (self, dark) {
             (Self::Graphite, false) => AccentRoles {

@@ -1,5 +1,3 @@
-//! Windows brand window icons (`WM_SETICON`) and pure-Rust COM `.lnk` shortcuts / known folders.
-
 #![expect(
     unsafe_code,
     reason = "Windows 任务栏/窗口图标（CreateIconFromResourceEx + WM_SETICON）与快捷方式/已知目录（IShellLinkW/IPersistFile/SHGetKnownFolderPath）调用系统 Win32/COM API，零 powershell 弹窗且零 C 依赖"
@@ -52,7 +50,6 @@ unsafe extern "system" {
     fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
 }
 
-/// 从标准 `.ico` 二进制中挑选最接近目标边长的帧数据切片（兼容 PNG 与 DIB 帧）。
 fn pick_ico_frame(ico: &[u8], target: u32) -> Option<(&[u8], i32)> {
     if ico.len() < 6 {
         return None;
@@ -109,8 +106,6 @@ unsafe extern "system" fn enum_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
 
 static CACHED_ICONS: OnceLock<(isize, isize)> = OnceLock::new();
 
-/// 为当前进程的所有顶层窗口应用 ZenPie 品牌大小图标（任务栏、Alt-Tab 与窗口标题栏）。
-/// 复用已创建的 `HICON` 句柄，避免托盘反复重建主窗口时泄漏 USER 图标对象。
 pub(super) fn apply_process_window_icons() {
     let &(big, small) = CACHED_ICONS.get_or_init(|| {
         let create = |target: u32| -> isize {
@@ -149,7 +144,6 @@ impl ComGuard {
                 should_uninit: true,
             })
         } else if hr == RPC_E_CHANGED_MODE {
-            // Current thread is already initialized in MTA; COM calls still work without uninit.
             Ok(Self {
                 should_uninit: false,
             })

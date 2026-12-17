@@ -1,19 +1,13 @@
-
-
-
 use cpui::Ui;
 use zenpie_api::{SyncConflictItem, SyncResolutionChoice};
 
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
-use crate::ui::components::{
-    c, c_alpha, hairline_h, label, mono_text,
-};
+use crate::ui::components::{c, c_alpha, hairline_h, label, mono_text};
 use crate::ui::settings::truncate_preview;
 
 impl ShellView {
-    
     pub(super) fn render_sync_conflicts_box(
         &self,
         ui: &mut Ui<'_>,

@@ -1,5 +1,3 @@
-//! 联邦对等节点（`target = "peer"`）单跳候选转发、安全域门禁与跨协议兜底转换。
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -102,7 +100,6 @@ pub(super) async fn dispatch_peer_candidate(
         zone: local_zone.as_str().to_string(),
         ..DispatchMeta::default()
     };
-    // 单跳非传递硬门禁（06-multi-instance-federation.md）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
     if fed.no_peer_forward {
         return CandidateStep::done(
             pipeline_error_for(
@@ -176,7 +173,6 @@ pub(super) async fn dispatch_peer_candidate(
     let crossing_zone = *attempted_private_zone && peer_zone == NetworkZone::External;
     let is_private_peer = matches!(peer_zone, NetworkZone::Local | NetworkZone::Intranet);
     let rt = s.peers.runtime(peer_id);
-    // 0 ms 快速失败（06-multi-instance-federation.md）：已判定 Unreachable 或已停用的 Peer 绝不白等 TCP 超时
     if !rec.enabled || rt.health == PeerHealth::Unreachable {
         *had_target_failure = true;
         *had_affinity_breaking_failure = true;
@@ -595,7 +591,6 @@ pub(super) async fn dispatch_peer_candidate(
         builder = builder.header(hn, hv);
     }
     if crossing_zone {
-        // 本机/内网候选失败后回退到远端节点：日志与追踪里明确标注
         tb.trace.cross_zone_fallback = true;
         tracing::warn!(peer = %peer_id, req_id = %fed.request_id, "触发跨安全域回退：本机/内网候选失败后转发到远端节点");
     }

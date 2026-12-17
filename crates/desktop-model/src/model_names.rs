@@ -1,5 +1,3 @@
-
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -13,7 +11,6 @@ pub fn bare_id<'a>(id: &'a str, provider: &str) -> &'a str {
         .filter(|rest| !rest.is_empty())
         .unwrap_or(id)
 }
-
 
 fn same_spelling(name: &str, canonical: &str) -> bool {
     let separator = |c: char| c.is_whitespace() || matches!(c, '-' | '_');
@@ -33,14 +30,11 @@ fn same_spelling(name: &str, canonical: &str) -> bool {
             })
 }
 
-
 fn id_like(name: &str) -> bool {
     !name.bytes().any(|b| b.is_ascii_uppercase()) && !name.contains(char::is_whitespace)
 }
 
 fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, str> {
-    
-    
     let name = Some(name.trim())
         .filter(|name| !name.contains(": "))
         .unwrap_or_default();
@@ -53,7 +47,7 @@ fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, st
     if !placeholder {
         return Cow::Borrowed(name);
     }
-    
+
     let fallback = if name.is_empty() { id } else { name };
     guess_title(id).map_or(Cow::Borrowed(fallback), Cow::Owned)
 }
@@ -76,7 +70,6 @@ pub fn matches_search(item: &ProviderModelItem, query: &str) -> bool {
         || item_title(item).to_ascii_lowercase().contains(query)
 }
 
-
 pub fn agent_title(id: &str, item: Option<&ProviderModelItem>, label: &str) -> String {
     let item = item.filter(|m| m.id.trim() == id);
     let name = item.map_or("", |m| m.name.trim());
@@ -92,7 +85,6 @@ pub fn agent_title(id: &str, item: Option<&ProviderModelItem>, label: &str) -> S
     title(id, name, item.and_then(catalog_name)).into_owned()
 }
 
-
 pub fn agent_display_name(
     model_id: &str,
     provider_id: Option<&str>,
@@ -104,7 +96,6 @@ pub fn agent_display_name(
     let title = agent_title(base, item, label);
     Some(format!("{title} ({label})"))
 }
-
 
 pub fn disambiguate_duplicate_names(details: &mut [AgentModelDetail]) {
     let mut names = BTreeMap::new();
@@ -133,7 +124,6 @@ fn capitalized(word: &str) -> Option<String> {
         .then(|| first.to_ascii_uppercase() + rest)
 }
 
-
 fn guess_title(id: &str) -> Option<String> {
     let id = id.rsplit_once('/').map_or(id, |(_, bare)| bare);
     if let Some(rest) = id.strip_prefix("claude-") {
@@ -160,7 +150,6 @@ fn guess_title(id: &str) -> Option<String> {
     for word in variant.split('-').skip(1) {
         title.push(' ');
         match word {
-            
             "mini" | "nano" => title.push_str(word),
             _ => title.push_str(&capitalized(word)?),
         }

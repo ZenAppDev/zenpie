@@ -1,15 +1,14 @@
+use self::path::{PathData, PathSeg, parse_path_d, parse_points_list};
+use super::components::c;
+use crate::plugins::icons::validate_plugin_icon_svg;
+use cpui::{Color, FillRule, LineCap, LineJoin, Path, StrokeStyle, Ui};
+use cpui_icons::IconName;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock, RwLock};
-use cpui::{Color, FillRule, LineCap, LineJoin, Path, StrokeStyle, Ui};
-use cpui_icons::IconName;
-use self::path::{PathData, PathSeg, parse_path_d, parse_points_list};
-use super::components::c;
-use crate::plugins::icons::validate_plugin_icon_svg;
 
 pub const SVG_CACHE_CAPACITY: usize = 256;
-
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Affine2D {
@@ -91,7 +90,6 @@ impl Affine2D {
         )
     }
 
-    
     pub fn avg_scale(self) -> f32 {
         let sq = 0.5 * (self.a * self.a + self.b * self.b + self.c * self.c + self.d * self.d);
         sq.max(0.0).sqrt()
@@ -142,7 +140,6 @@ pub struct SvgShape {
     pub style: SvgStyle,
 }
 
-
 #[derive(Debug, Clone)]
 pub struct ParsedSvgIcon {
     pub view_box: (f32, f32, f32, f32),
@@ -150,7 +147,12 @@ pub struct ParsedSvgIcon {
 }
 
 impl ParsedSvgIcon {
-    pub fn paint_into(&self, painter: &mut cpui::Painter<'_>, target_size: f32, current_color: Color) {
+    pub fn paint_into(
+        &self,
+        painter: &mut cpui::Painter<'_>,
+        target_size: f32,
+        current_color: Color,
+    ) {
         let (pw, ph) = painter.size();
         let (w, h) = if pw > 0.0 && ph > 0.0 {
             (pw, ph)
@@ -250,9 +252,6 @@ pub fn resolve_paint(paint: SvgPaint, current_color: Color, opacity: f32) -> Opt
     }
 }
 
-
-
-
 pub fn parse_svg_icon(svg: &str) -> Option<Arc<ParsedSvgIcon>> {
     if svg.is_empty() {
         return None;
@@ -284,7 +283,6 @@ pub fn parse_svg_icon(svg: &str) -> Option<Arc<ParsedSvgIcon>> {
     parsed
 }
 
-
 pub fn render_parsed_plugin_icon(
     ui: &mut Ui<'_>,
     parsed: Option<Arc<ParsedSvgIcon>>,
@@ -304,13 +302,7 @@ pub fn render_parsed_plugin_icon(
     ui.icon(fallback).size(icon_size).text_color(fg);
 }
 
-
-pub fn render_svg_icon(
-    ui: &mut Ui<'_>,
-    svg: &str,
-    icon_size: f32,
-    color: u32,
-) -> bool {
+pub fn render_svg_icon(ui: &mut Ui<'_>, svg: &str, icon_size: f32, color: u32) -> bool {
     let Some(parsed) = parse_svg_icon(svg) else {
         return false;
     };
@@ -322,7 +314,6 @@ pub fn render_svg_icon(
         });
     true
 }
-
 
 pub fn render_plugin_icon(
     ui: &mut Ui<'_>,
@@ -338,7 +329,6 @@ pub fn render_plugin_icon(
     }
     ui.icon(fallback).size(icon_size).text_color(c(color));
 }
-
 
 pub fn plugin_icon_badge(
     ui: &mut Ui<'_>,
@@ -358,8 +348,6 @@ pub fn plugin_icon_badge(
             render_plugin_icon(ui, svg, fallback, icon_size, p.text_primary);
         });
 }
-
-
 
 #[derive(Debug)]
 pub enum XmlToken<'a> {
@@ -413,7 +401,7 @@ pub fn tokenize_xml(input: &str) -> Vec<XmlToken<'_>> {
             break;
         }
 
-        i += 1; 
+        i += 1;
         while i < len && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -505,7 +493,6 @@ pub fn tokenize_xml(input: &str) -> Vec<XmlToken<'_>> {
                     }
                 }
             } else if attr_name.is_empty() {
-                
                 i += 1;
             }
         }
@@ -559,7 +546,7 @@ pub fn parse_svg_document(svg: &str) -> Option<ParsedSvgIcon> {
 
                 let parent_style = style_stack.last().map(|(_, s)| *s).unwrap_or_default();
                 let mut cur_style = parent_style;
-                
+
                 apply_style_attrs(&mut cur_style, &attrs);
 
                 let tag = name.to_ascii_lowercase();

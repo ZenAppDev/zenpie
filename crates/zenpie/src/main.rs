@@ -1,17 +1,3 @@
-//! ZenPie 统一可执行入口（单二进制多模式：默认 CLI/无头网关，`--gui` 启动桌面壳并自动拉起本地网关）。
-//!
-//! ```text
-//! zenpie serve [--inference-addr 127.0.0.1:3625] [--admin-addr 127.0.0.1:3626] [--headless]
-//! zenpie stop | status | mcp | plugins ... | peers ... | sync ... | update ... | safe-mode ...
-//! zenpie --gui [--minimized] [--demo] [--page ...] [--theme light|dark] [--drawer] [--size WxH]
-//! ```
-//!
-//! - Windows 默认构建（启用 `gui` feature）使用 `WINDOWS_GUI` 子系统，避免快捷方式、自启、双击或
-//!   OTA 重拉起时弹出黑色控制台窗口；从终端调用 CLI 命令或查询参数时挂接父终端并保留已重定向的
-//!   标准句柄（`zenpie mcp` 严禁挂接控制台以保证 stdio JSON-RPC 管道纯净）。
-//! - `--no-default-features` 无头构建（Linux / Docker 官方发行版）零 CPUI/winit/X11/Wayland
-//!   依赖，Windows 下使用原生 `console` 子系统。
-
 #![cfg_attr(
     all(target_os = "windows", feature = "gui", not(test)),
     windows_subsystem = "windows"
@@ -63,7 +49,6 @@ pub(crate) mod win_console {
         fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
     }
 
-    /// 清除标准句柄的 `HANDLE_FLAG_INHERIT`，防止脱离 OTA helper 或重拉起进程继承调用方管道导致挂起。
     pub(crate) fn clear_std_handle_inheritance() {
         for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             let handle = unsafe { GetStdHandle(kind) };
@@ -85,15 +70,12 @@ pub(crate) mod win_console {
         Some(handle)
     }
 
-    /// 尝试挂接父进程控制台以便 CLI 参数输出可见，同时完整保留已被管道或文件重定向的标准句柄。
-    /// 双击或无终端拉起时静默返回，绝不创建新的黑色控制台窗口。
     #[cfg(feature = "gui")]
     pub(crate) fn attach_parent_console() {
         let saved_in = valid_std_handle(STD_INPUT_HANDLE);
         let saved_out = valid_std_handle(STD_OUTPUT_HANDLE);
         let saved_err = valid_std_handle(STD_ERROR_HANDLE);
 
-        // stdout 与 stderr 均已重定向（例如 Command::output() 或 shell 管道/文件重定向）时无需挂接控制台
         if saved_out.is_some() && saved_err.is_some() {
             return;
         }
@@ -111,13 +93,9 @@ pub(crate) mod win_console {
         }
     }
 
-    /// 无头构建在 Windows 上已是原生 `console` 子系统，无需挂接父终端。
     #[cfg(not(feature = "gui"))]
     pub(crate) fn attach_parent_console() {}
 
-    /// 识别 Windows Explorer 双击启动：
-    /// 仅当零命令行参数、无任何重定向标准句柄且父进程无控制台时返回 `true`（启动桌面 GUI）；
-    /// 若父进程拥有控制台（cmd/PowerShell/Windows Terminal）则顺势挂接并返回 `false`（打印 CLI 帮助）。
     #[cfg(feature = "gui")]
     pub(crate) fn probe_explorer_launch_or_attach_console() -> bool {
         let saved_in = valid_std_handle(STD_INPUT_HANDLE);
@@ -133,7 +111,6 @@ pub(crate) mod win_console {
     }
 }
 
-/// ZenPie 统一命令行入口：默认命令行模式，`--gui` 启动桌面应用。
 #[derive(Debug, Parser)]
 #[command(
     name = "zenpie",
@@ -142,39 +119,30 @@ pub(crate) mod win_console {
     long_about = None
 )]
 struct Cli {
-    /// 数据与配置目录（默认 ~/.zenpie）。
     #[arg(long, global = true, env = "ZENPIE_HOME")]
     home: Option<PathBuf>,
 
-    /// 启动桌面应用并自动运行本地服务。
     #[arg(long)]
     gui: bool,
 
-    /// 配合 --gui 启动到系统托盘（不弹出主窗口，后台运行本地服务）。
     #[arg(long, requires = "gui")]
     minimized: bool,
 
-    /// 配合 --gui 使用内置演示数据（不连接本地服务）。
     #[arg(long, requires = "gui")]
     demo: bool,
 
-    /// 桌面应用初始页面（overview|models|agents|mcp|skills|plugins|usage|settings）。
     #[arg(long, requires = "gui", value_name = "PAGE")]
     page: Option<String>,
 
-    /// 桌面应用初始主题（light|dark）。
     #[arg(long, requires = "gui", value_name = "light|dark")]
     theme: Option<String>,
 
-    /// 启动桌面应用时展开侧边抽屉。
     #[arg(long, requires = "gui")]
     drawer: bool,
 
-    /// 桌面应用初始窗口尺寸（如 1400x880）。
     #[arg(long, requires = "gui", value_name = "WxH")]
     size: Option<String>,
 
-    /// 桌面应用渲染指定毫秒后自动退出（用于窗口冒烟测试与截图）。
     #[arg(long, requires = "gui", value_name = "MS")]
     exit_after_ms: Option<u64>,
 
@@ -182,7 +150,6 @@ struct Cli {
     command: Option<cli::Command>,
 }
 
-/// 解析 `ZENPIE_GUI` 环境变量三态：`Some(true)` 强制 GUI，`Some(false)` 强制 CLI，`None` 未设置。
 fn parse_gui_env_override(raw: Option<&str>) -> Option<bool> {
     let v = raw?.trim().to_ascii_lowercase();
     if v.is_empty() {
@@ -195,7 +162,6 @@ fn parse_gui_env_override(raw: Option<&str>) -> Option<bool> {
     }
 }
 
-/// 过滤 macOS LaunchServices 注入的 `-psn_*` 进程序列号参数。
 fn filter_platform_args<I>(args: I) -> Vec<OsString>
 where
     I: IntoIterator<Item = OsString>,
@@ -218,10 +184,6 @@ fn attach_console_for_cli() {
     win_console::attach_parent_console();
 }
 
-/// 在任何后台线程启动前，为 Unix 桌面启动器（如 macOS `ZenPie.app` / LaunchAgent）补齐缺失的标准 `PATH` 目录。
-///
-/// 纯静态零子进程：只把磁盘上真实存在且尚未包含的标准目录（Homebrew、`/etc/paths.d/*`、常见用户与版本管理器目录）
-/// 追加到现有 `PATH` 末尾，绝不覆盖用户终端原有优先级。
 #[cfg(unix)]
 #[expect(
     unsafe_code,
@@ -229,7 +191,6 @@ fn attach_console_for_cli() {
 )]
 pub(crate) fn apply_standard_unix_path_env() {
     if let Some(augmented) = zenpie_x::process::augment_unix_path_env_for_current_user() {
-        // SAFETY: called on the main thread before spawning worker threads or tokio runtimes.
         unsafe { std::env::set_var("PATH", augmented) };
     }
 }
@@ -249,12 +210,10 @@ fn detect_implicit_gui() -> bool {
 }
 
 fn main() -> ExitCode {
-    // docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
     match zenpie_x::ota::replace::parse_apply_args_os(std::env::args_os()) {
         Ok(Some(apply)) => {
             #[cfg(windows)]
             win_console::clear_std_handle_inheritance();
-            // Windows 下先等待父进程 stdin 管道 EOF（抗 PID 复用屏障），再在重启前兜底停止残留本地服务
             if cfg!(windows) {
                 let mut sink = Vec::new();
                 let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
@@ -280,9 +239,6 @@ fn main() -> ExitCode {
 
     let raw_args = filter_platform_args(std::env::args_os());
 
-    // 零参数隐式 GUI 入口：
-    // 1. macOS `ZenPie.app/Contents/Info.plist` 通过 `LSEnvironment` 注入 `ZENPIE_GUI=1`；
-    // 2. Windows GUI 构建在 Explorer 双击启动时无命令行参数、无父终端且无重定向管道。
     if raw_args.len() <= 1 {
         let gui_env = parse_gui_env_override(std::env::var("ZENPIE_GUI").ok().as_deref());
         let implicit_gui = gui_env.unwrap_or_else(detect_implicit_gui);
@@ -348,7 +304,6 @@ fn main() -> ExitCode {
 
     match parsed.command {
         Some(cmd) => {
-            // `zenpie mcp` 使用纯净 stdio JSON-RPC 管道，严禁挂接父控制台
             if !matches!(cmd, cli::Command::Mcp { .. }) {
                 attach_console_for_cli();
             }

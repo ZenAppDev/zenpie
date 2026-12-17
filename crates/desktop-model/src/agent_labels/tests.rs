@@ -81,7 +81,6 @@ fn authority_precedence_prefers_list_agents_over_display_name_and_catalog() {
     assert_eq!(reg.resolve_short_label("comet"), "CMT");
     assert_eq!(reg.canonical_key("comet-pro"), "comet");
 
-    
     reg.register_plugin_name("agent-comet", "Old Catalog Name", AgentLabelSource::Catalog);
     assert_eq!(reg.resolve_label("comet"), "Comet Pro");
     assert_eq!(reg.resolve_short_label("comet"), "CMT");

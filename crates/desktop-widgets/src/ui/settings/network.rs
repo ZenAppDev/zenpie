@@ -1,15 +1,15 @@
-use std::collections::BTreeMap;
-use zenpie_api::{
-    NetworkConfigDto, NetworkScopeRoutesDto, NetworkTestResultDto, ProxyProfileDto, ProxyTargetDto,
-};
-use super::network_routing::NetworkRoutingTab;
 use super::DEFAULT_PROXY_TEST_URL;
+use super::network_routing::NetworkRoutingTab;
 use crate::agent_labels::{
     canonical_agent_key, resolve_agent_label, resolve_agent_label_with_fallback,
 };
-use crate::ui::state::LiveMatrix;
 pub use crate::agent_labels::{
     is_raw_ascii_slug, split_trailing_paren, strip_prefix_ci, strip_suffix_ci,
+};
+use crate::ui::state::LiveMatrix;
+use std::collections::BTreeMap;
+use zenpie_api::{
+    NetworkConfigDto, NetworkScopeRoutesDto, NetworkTestResultDto, ProxyProfileDto, ProxyTargetDto,
 };
 
 #[derive(Default)]
@@ -49,7 +49,6 @@ pub struct NetworkPageState {
 }
 
 impl NetworkPageState {
-    
     pub fn sync_from_live(&mut self, live: &LiveMatrix) {
         if !self.initialized {
             self.initialized = true;

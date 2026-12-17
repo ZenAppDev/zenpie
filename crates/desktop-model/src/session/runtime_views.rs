@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -16,15 +14,11 @@ use super::{LiveOverview, Update};
 use crate::client::{AdminClient, InstanceConfig, InstanceManager};
 use crate::federation::{DesktopNodeRecord, TraceRow, trace_row};
 
-
 const TRACE_ROWS: usize = 60;
 
 const TRACE_LINK_LOOKUPS: usize = 20;
 
-pub async fn federated_traces(
-    admin: &AdminClient,
-    nodes: &[DesktopNodeRecord],
-) -> Vec<TraceRow> {
+pub async fn federated_traces(admin: &AdminClient, nodes: &[DesktopNodeRecord]) -> Vec<TraceRow> {
     let entries: Vec<_> = admin
         .requests(None, TRACE_ROWS * 2)
         .await
@@ -137,7 +131,6 @@ pub async fn push_runtime_views(
     data_dir: &Path,
     tx: &UnboundedSender<Update>,
 ) {
-    
     let (
         (pools_res, peers_res, logs_res, plugins_res, status_res, caps_res, pm_res),
         (
@@ -600,9 +593,6 @@ pub async fn push_monitor_views(
     active_ids
 }
 
-
-
-
 pub async fn reconcile_inflight_snapshot(
     admin: &AdminClient,
     active_ids: &mut std::collections::BTreeSet<String>,
@@ -620,10 +610,7 @@ pub async fn reconcile_inflight_snapshot(
     }
 }
 
-pub fn spawn_external_skills_scan(
-    host: &std::sync::Arc<LocalHost>,
-    tx: &UnboundedSender<Update>,
-) {
+pub fn spawn_external_skills_scan(host: &std::sync::Arc<LocalHost>, tx: &UnboundedSender<Update>) {
     let host = std::sync::Arc::clone(host);
     let tx = tx.clone();
     let _ = tx.send(Update::ExternalSkillsLoading(true));
@@ -669,18 +656,15 @@ mod tests {
             idle_secs: 0,
         };
 
-        
         let ov_disabled = build_live_overview(base_status(false), None, false, &[]);
         assert!(
             !ov_disabled.status.skills_enabled,
             "remote server without skills plugin must not force skills_enabled = true"
         );
 
-        
         let ov_plugin = build_live_overview(base_status(false), None, true, &[]);
         assert!(ov_plugin.status.skills_enabled);
 
-        
         let ov_status = build_live_overview(base_status(true), None, false, &[]);
         assert!(ov_status.status.skills_enabled);
     }

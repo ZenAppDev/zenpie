@@ -1,8 +1,3 @@
-//! 推理强度（Reasoning Effort）快速字节预筛、Tier 4 HTTP 400 自适应钳制缓存与 `Slot::Protocol` 委托辅助。
-//!
-//! 四协议入站解析、推理参数注入、Token 上限钳制与 HTTP 400 拒绝文本解析均归属独占 `Slot::Protocol` 插件
-//! （`core/protocol-bridge`），宿主仅保留零分配预筛、内存钳制缓存与安全降级警告判定。
-
 use axum::body::Bytes;
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
@@ -16,8 +11,6 @@ use crate::gateway::protocol::InboundProtocol;
 use crate::gateway::provider_models::{clamp_effort, is_canonical_effort, normalize_effort_list};
 use crate::gateway::routing::InboundRoutingFeatures;
 
-/// Zero-allocation fast pre-scan on raw inbound bytes driven by `ProtocolCapabilities::reasoning_markers`
-/// (with a minimal protocol-agnostic fallback when no markers are declared).
 pub(super) fn body_mentions_reasoning(raw: &[u8], markers: &[String]) -> bool {
     if !markers.is_empty() {
         return markers
@@ -31,8 +24,6 @@ pub(super) fn body_mentions_reasoning(raw: &[u8], markers: &[String]) -> bool {
         || contains_subslice(raw, b"enable_thinking")
 }
 
-/// Protocol-agnostic fallback extracting explicit inbound reasoning effort from an already-parsed
-/// JSON request envelope when `Slot::Protocol` is absent or did not populate `reasoning_effort`.
 pub(super) fn extract_fallback_inbound_effort(req: &Value) -> Option<String> {
     let clean = |v: Option<&Value>| -> Option<String> {
         v.and_then(Value::as_str)
@@ -162,7 +153,6 @@ pub(super) fn extract_fallback_inbound_effort(req: &Value) -> Option<String> {
     None
 }
 
-/// Whether a model's `capabilities` JSON explicitly marks reasoning as unsupported (`reasoning: false`).
 pub(super) fn model_capabilities_disable_reasoning(capabilities: Option<&Value>) -> bool {
     capabilities
         .and_then(|c| c.get("reasoning"))
@@ -170,18 +160,13 @@ pub(super) fn model_capabilities_disable_reasoning(capabilities: Option<&Value>)
         == Some(false)
 }
 
-/// Candidate-level reasoning effort decision separating wire injection, sent effort, and trace display.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct ResolvedCandidateEffort {
-    /// Effort override passed to `Slot::Protocol` to inject/rewrite into the outbound payload.
     pub(super) inject: Option<String>,
-    /// Effort actually sent on the wire (eligible for Tier 4 HTTP 400 effort-refusal clamping).
     pub(super) sent: Option<String>,
-    /// Effective reasoning effort recorded on `RequestTrace.reasoning_effort` and `request.completed`.
     pub(super) trace: Option<String>,
 }
 
-/// Inputs for candidate-level reasoning effort resolution.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct CandidateEffortInput<'a> {
     pub(super) inbound_effort: Option<&'a str>,
@@ -200,8 +185,6 @@ fn effort_token_matches(a: &str, b: &str) -> bool {
     la == lb || (matches!(la.as_str(), "off" | "none") && matches!(lb.as_str(), "off" | "none"))
 }
 
-/// Intersect explicit route-level `route_efforts` with candidate capabilities (`candidate_efforts`),
-/// treating `"off"`/`"none"` as equivalent while preserving candidate spelling for upstream wire tokens.
 pub(super) fn effective_effort_pool(
     route_efforts: &[String],
     candidate_efforts: &[String],
@@ -247,15 +230,10 @@ fn clamp_with_route_and_candidate(
     if !overlap.is_empty() {
         return clamp_against_pool(desired, &overlap, true);
     }
-    // Disjoint pools: constrain to route range first, then clamp to candidate capability
-    // so the final sent effort is always accepted by the upstream candidate.
     let route_clamped = clamp_against_pool(desired, route_norm, true)?;
     clamp_effort(&route_clamped, candidate_pool)
 }
 
-/// Resolve the effective `(inject, sent, trace)` reasoning effort for a candidate model from
-/// inbound request effort, `ModelPolicy`, catalog capabilities/defaults, Tier 4 clamp cache,
-/// and optional explicit route-level `reasoning_efforts`.
 pub(super) fn resolve_candidate_reasoning_effort(
     input: CandidateEffortInput<'_>,
 ) -> ResolvedCandidateEffort {
@@ -325,7 +303,6 @@ pub(super) fn resolve_candidate_reasoning_effort(
     }
 }
 
-/// Summary extracted once per inbound request via `Slot::Protocol::translate-request(op="inspect-inbound")`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct InboundInspection {
     pub(super) reasoning_effort: Option<String>,
@@ -335,15 +312,12 @@ pub(super) struct InboundInspection {
     pub(super) preview_sections: Option<Value>,
 }
 
-/// Optional context-breakdown & redacted preview flags passed to `Slot::Protocol::inspect-inbound`.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct InspectOptions {
     pub(super) include_context: bool,
     pub(super) include_preview: bool,
 }
 
-/// Delegate inbound reasoning effort, native `web_search`, routing features, and optional
-/// 8-part context breakdown / redacted prompt preview to the active `Slot::Protocol` plugin.
 pub(super) async fn inspect_inbound(
     s: &Shared,
     ctx: &CallContext,
@@ -410,8 +384,6 @@ pub(super) async fn inspect_inbound(
     }
 }
 
-/// Safety-disable warning codes emitted by `protocol.translate-request` when target-protocol
-/// invariants forbid enabling extended thinking on the translated payload.
 const PROTOCOL_THINKING_SAFETY_DISABLE_WARNINGS: &[&str] = &[
     "disabled:thinking_with_forced_tool_choice",
     "disabled:thinking_missing_history_signature",
@@ -441,7 +413,6 @@ pub(super) fn should_skip_post_translation_effort(warnings: &[String], effort: &
     has_protocol_thinking_safety_disable(warnings) && is_enabling_reasoning_effort(effort)
 }
 
-/// Maximum number of `(provider_id, model)` entries held in the Tier 4 HTTP 400 effort clamp cache.
 const MAX_EFFORT_CLAMP_ENTRIES: usize = 512;
 
 pub(super) fn effort_clamp_get(
@@ -473,7 +444,6 @@ pub(super) fn effort_clamp_put(
     cache.insert((provider_id.to_string(), model_id.to_string()), accepted);
 }
 
-/// Delegate Tier 4 HTTP 400 effort-refusal parsing to `Slot::Protocol::translate-response(op="parse-effort-refusal")`.
 pub(super) async fn parse_effort_refusal_accepted(
     s: &Shared,
     ctx: &CallContext,
@@ -560,8 +530,6 @@ mod tests {
             None
         );
 
-        // Extended OpenAI-compat / vendor extension shapes (`thinking.effort`, `enable_thinking`,
-        // `extra_body.*`, `chat_template_kwargs`, `extra_body.google.thinking_config`).
         assert_eq!(
             extract_fallback_inbound_effort(
                 &json!({"model": "m", "thinking": {"type": "enabled", "effort": "MAX"}})
@@ -693,7 +661,6 @@ mod tests {
             })
         };
 
-        // 1. Explicit inbound already supported -> sent & trace without rewrite.
         assert_eq!(
             run(Some("high"), Some("low"), true, false, &lhm, None, None),
             ResolvedCandidateEffort {
@@ -703,7 +670,6 @@ mod tests {
             }
         );
 
-        // 2. Explicit inbound clamped to supported pool -> inject + sent + trace updated.
         assert_eq!(
             run(Some("xhigh"), None, true, false, &lmh, None, None),
             ResolvedCandidateEffort {
@@ -713,7 +679,6 @@ mod tests {
             }
         );
 
-        // 3. No inbound effort + ModelPolicy on reasoning model -> clamped (tie goes up) & traced.
         assert_eq!(
             run(None, Some("medium"), true, false, &lhm, None, None),
             ResolvedCandidateEffort {
@@ -723,7 +688,6 @@ mod tests {
             }
         );
 
-        // 4. No inbound effort + ModelPolicy on uncached/custom model -> applied & traced.
         assert_eq!(
             run(None, Some("high"), false, false, &[], None, None),
             ResolvedCandidateEffort {
@@ -733,7 +697,6 @@ mod tests {
             }
         );
 
-        // 5. Known non-reasoning model (`capabilities.reasoning == false`) -> no wire injection, trace = "off".
         assert_eq!(
             run(None, Some("high"), true, true, &[], None, None),
             ResolvedCandidateEffort {
@@ -743,7 +706,6 @@ mod tests {
             }
         );
 
-        // 6. Model catalog `default_reasoning_effort` surfaces in trace when no inbound or policy override exists.
         assert_eq!(
             run(None, None, true, false, &lmh, Some("medium"), None),
             ResolvedCandidateEffort {
@@ -753,8 +715,6 @@ mod tests {
             }
         );
 
-        // 7. Known levelless model (`reasoning_efforts` empty, `disables_reasoning` false) leaves trace `None`
-        // so response telemetry (`reasoning_observed`) can distinguish always-thinking vs non-thinking.
         assert_eq!(
             run(None, Some("high"), true, false, &[], None, None),
             ResolvedCandidateEffort {
@@ -902,9 +862,6 @@ mod tests {
         );
         let req_val: Value = serde_json::from_slice(&raw_body).expect("json");
 
-        // Case A: Cross-protocol `OpenAI Chat -> Anthropic Messages` with `disabled:thinking_missing_history_signature`:
-        // clears `sent_effort` and leaves `tb.trace.reasoning_effort = None` when `t.warnings` carries
-        // `disabled:thinking_*` so `trace_drawer` renders `已自动关闭（协议兼容保护）`.
         let mut tb = TraceBuilder::new_at("inst_test", "inference", 1_000);
         tb.trace.agent = Some("tool_a".into());
         tb.trace.model = Some("deepseek-v4.1-flash".into());
@@ -966,9 +923,6 @@ mod tests {
         assert_eq!(prepared_cross.sent_effort, None);
         assert_eq!(tb.trace.reasoning_effort, None);
 
-        // Case B: Same-protocol with `inbound_effort = None` + `per_agent_reasoning_effort` + empty `candidate.plugin`
-        // resolves `sent_effort = Some("high")`, writes `tb.trace.reasoning_effort = Some("high")`,
-        // and propagates `"reasoning_effort": "high"` into `request.completed` observer event!
         let mut tb2 = TraceBuilder::new_at("inst_test", "inference", 2_000);
         let mut state2 = DispatchState {
             s: Arc::clone(&shared),

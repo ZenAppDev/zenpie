@@ -1,12 +1,12 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{ProtocolConfig, ProtocolLossyMode, protocol_headers};
 use super::matrix_view::ProtocolAction;
 use super::{MatrixCell, ProtocolEngineState, ProtocolMatrixModel};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, segmented_control, subtle_pill, weight,
 };
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_api::{ProtocolConfig, ProtocolLossyMode, protocol_headers};
 
 pub fn render_target_mapping_chip(
     ui: &mut Ui<'_>,
@@ -43,8 +43,6 @@ pub fn render_target_mapping_chip(
             label(ui, type_scale::CAPTION, fg, format!("· {mode_text}"));
         });
 }
-
-
 
 pub fn render_compat_policy_controls(
     ui: &mut Ui<'_>,

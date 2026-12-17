@@ -1,8 +1,3 @@
-//! 声明式响应遥测解释器：流式 SSE 与非流式 JSON 零缓冲遥测追踪（热路径零 Wasm 调用）。
-//!
-//! 规则表由激活的 `Slot::Protocol` 插件在 `capabilities()` 中声明并按插件代际缓存；
-//! 未安装协议插件时退回到极简通用 `usage` 兜底，保证同协议直通仍可提取基础用量与模型名。
-
 mod eval;
 mod stream;
 
@@ -31,11 +26,8 @@ use super::route_resolve::ms_since;
 use crate::gateway::protocol::{InputNormalization, TelemetrySpec, ToolCallRule, WebSearchRule};
 use crate::gateway::trace::TraceTelemetry;
 
-/// SSE 单行缓冲上限，避免畸形超长行导致内存膨胀。
 const MAX_SSE_LINE_BYTES: usize = 512 * 1024;
-/// 非流式 JSON 响应遥测缓冲上限（超出后继续原样转发，但停止缓存解析）。
 pub(super) const MAX_JSON_TELEMETRY_BYTES: usize = 4 * 1024 * 1024;
-/// 无协议规则表时的通用上游返回模型名 JSON Pointer 兜底路径。
 pub(super) const FALLBACK_MODEL_PATHS: &[&str] = &[
     "/model",
     "/response/model",
@@ -53,7 +45,6 @@ pub(super) enum TelemetryMode {
     Json,
 }
 
-/// 零延迟透传遥测跟踪器：边转发响应块边依声明式规则提取 TTFT、Token、Cache 与工具调用。
 pub(super) struct StreamTelemetryTracker {
     spec: Option<Arc<TelemetrySpec>>,
     pub(super) mode: TelemetryMode,
@@ -141,7 +132,6 @@ impl StreamTelemetryTracker {
         }
     }
 
-    /// 显式声明本次请求是否期望流式响应（用于区分非流式 JSON 与 Gemini 非 SSE JSON 数组流）。
     pub(super) fn with_expect_stream(mut self, expect_stream: bool) -> Self {
         self.expect_stream = expect_stream;
         self
@@ -153,20 +143,14 @@ impl StreamTelemetryTracker {
         })
     }
 
-    /// Whether the stream has already observed an explicit protocol-level completion signal
-    /// (terminal `stop_reason` / `finish_reason`, `data: [DONE]`, `message_stop`, or
-    /// `response.completed` / `response.incomplete` / `response.done` / `response.failed`).
     pub(super) fn has_sse_completion(&self) -> bool {
         self.saw_stream_done || self.saw_terminal_finish
     }
 
-    /// Whether a complete, syntactically valid JSON response body has already been buffered
-    /// (covering non-stream JSON over `Body::Channel` and Gemini JSON-array streams).
     pub(super) fn is_complete_json_body(&self) -> bool {
         self.is_complete_json_prefix(self.json_buf.len())
     }
 
-    /// Whether the first `len` bytes of `json_buf` already form a complete valid JSON document.
     pub(super) fn is_complete_json_prefix(&self, len: usize) -> bool {
         if self.mode != TelemetryMode::Json
             || self.json_overflow
@@ -216,7 +200,6 @@ impl StreamTelemetryTracker {
         self.feed_at(chunk, ms_since(self.req_t0))
     }
 
-    /// 喂入一段原始响应字节；若本块首次观测到真实首字（TTFT 从 `None` 变为 `Some`）则返回 `true`。
     pub(super) fn feed_at(&mut self, chunk: &[u8], now_ms: u64) -> bool {
         if chunk.is_empty() {
             return false;
@@ -302,8 +285,6 @@ impl StreamTelemetryTracker {
             self.saw_stream_done = true;
             return;
         }
-        // 已完成首字与模型采集且已处于稳定 Answering（或无 phase_rules）后，按预编译键集合快筛：
-        // 纯文本增量块零 JSON DOM 解析，同时持续估算输出 Token。
         if self.ttft_ms.is_some()
             && self.served_model.is_some()
             && let Some(spec) = self.spec.as_deref()
@@ -477,8 +458,6 @@ impl StreamTelemetryTracker {
         }
     }
 
-    /// 无协议插件时的通用 `usage` 与阶段兜底：覆盖 OpenAI Chat / Responses / Anthropic / Gemini
-    /// 常见流式字段，避免未加载 `protocol-bridge` 时流转图长期停留在「连接中」。
     fn inspect_generic_fallback(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
         if detect_ttft && let Some((phase, tool)) = stream::detect_fallback_phase(val) {
             if self.ttft_ms.is_none() {

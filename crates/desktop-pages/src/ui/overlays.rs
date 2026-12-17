@@ -3,17 +3,12 @@ mod palette;
 mod visual_tests;
 mod workspace_popover;
 
-
-
-
 use cpui::{Edges, ToastPosition, Ui};
 
 use super::{ShellView, TOAST_AUTO_DISMISS};
 use crate::tokens::size;
 
 impl ShellView {
-    
-    
     pub(in crate::ui) fn flush_toasts(&mut self, ui: &mut Ui<'_>) {
         ui.set_toast_position(ToastPosition::TopRight);
         ui.set_toast_insets(Edges {

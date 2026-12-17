@@ -10,7 +10,6 @@ fn updates_scalar_preserving_comments_bom_and_crlf() {
         edited,
         source.replace("openai/gpt-5", "zenpie/claude-sonnet")
     );
-    // 幂等
     assert_eq!(
         edit_yaml(&edited, &keys, Some(&json!("zenpie/claude-sonnet"))).expect("repeat"),
         edited
@@ -54,13 +53,11 @@ fn creates_nested_models_yml_and_preserves_siblings() {
     assert!(edited.contains("      - id: claude-sonnet-4\n"));
     assert!(edited.contains("        contextWindow: 200000\n"));
 
-    // 幂等再写
     assert_eq!(
         edit_yaml(&edited, &keys, Some(&provider)).expect("idempotent"),
         edited
     );
 
-    // 删除 zenpie 后完整恢复原文件
     let removed = edit_yaml(&edited, &keys, None).expect("remove zenpie");
     assert_eq!(removed, source);
 }
@@ -76,7 +73,6 @@ fn deleting_last_child_keeps_parent_as_empty_mapping_and_re_inserts() {
     let removed = edit_yaml(&created, &keys, None).expect("remove");
     assert_eq!(removed, "providers: {}\n");
 
-    // 从 `providers: {}` 再次写入也能正常升级回块映射
     let recreated = edit_yaml(&removed, &keys, Some(&val)).expect("recreate");
     assert_eq!(recreated, created);
 }
@@ -140,7 +136,6 @@ fn edits_json_formatted_yaml_cleanly() {
     assert!(edited.contains("\"smol\": \"openai/gpt-4o-mini\""));
     assert!(edited.contains("\"default\": \"zenpie/gpt-5\""));
 
-    // 含 YAML 注释的根级 `{}`、跨行流式父映射与 `...` 字面量转义
     let commented_empty = "# header\n{}\n";
     let from_empty =
         edit_yaml(commented_empty, &keys, Some(&json!("..."))).expect("commented empty");
@@ -160,21 +155,18 @@ fn handles_empty_bom_crlf_and_whitespace_only_files() {
     let keys = ["providers".into(), "zenpie".into(), "url".into()];
     let val = json!("http://127.0.0.1:3625/v1");
 
-    // 空文件删除为空操作
     assert_eq!(edit_yaml("", &keys, None).expect("delete empty"), "");
     assert_eq!(
         edit_yaml("\u{feff}\r\n", &keys, None).expect("delete bom crlf"),
         "\u{feff}\r\n"
     );
 
-    // 仅含 BOM 的空文件写入后保留 BOM
     let from_bom = edit_yaml("\u{feff}", &keys, Some(&val)).expect("bom empty");
     assert_eq!(
         from_bom,
         "\u{feff}providers:\n  zenpie:\n    url: http://127.0.0.1:3625/v1\n"
     );
 
-    // 仅含 BOM + CRLF 空白的文件写入后保留 BOM 与 CRLF，不留多余空行
     let from_bom_crlf = edit_yaml("\u{feff}\r\n", &keys, Some(&val)).expect("bom crlf");
     assert_eq!(
         from_bom_crlf,
@@ -184,7 +176,6 @@ fn handles_empty_bom_crlf_and_whitespace_only_files() {
 
 #[test]
 fn handles_root_and_nested_flow_mappings_and_url_fragments() {
-    // 根级空 `{}`
     assert_eq!(
         edit_yaml("{}\n", &["a".into()], Some(&json!(1))).expect("root empty flow"),
         "a: 1\n"
@@ -194,7 +185,6 @@ fn handles_root_and_nested_flow_mappings_and_url_fragments() {
         "{}\n"
     );
 
-    // 根级非 JSON 流式映射 `{a: 1}` 与跨行流式映射
     let added = edit_yaml("{a: 1}\n", &["b".into()], Some(&json!(2))).expect("root flow add");
     assert_eq!(added, "a: 1\nb: 2\n");
     let updated = edit_yaml("{a: 1}\n", &["a".into()], Some(&json!(9))).expect("root flow update");
@@ -203,7 +193,6 @@ fn handles_root_and_nested_flow_mappings_and_url_fragments() {
     let del_b = edit_yaml(multi_root, &["b".into()], None).expect("multiline root flow del");
     assert_eq!(del_b, "---\na: 1\n...\n");
 
-    // URL 中的 `#` 片段不得误判为行尾注释
     let with_frag = "endpoints: { docs: https://example.com#section }\n";
     let frag_edited = edit_yaml(
         with_frag,
@@ -216,7 +205,6 @@ fn handles_root_and_nested_flow_mappings_and_url_fragments() {
         "endpoints:\n  docs: https://example.com#section\n  api: https://api.example.com\n"
     );
 
-    // 嵌套流式映射删除唯一子键写回 `{}` 并保留行尾注释
     let flow_last = "providers: { zenpie: 1 }  # keep note\n";
     let emptied = edit_yaml(flow_last, &["providers".into(), "zenpie".into()], None)
         .expect("delete last key in flow parent");
@@ -225,7 +213,6 @@ fn handles_root_and_nested_flow_mappings_and_url_fragments() {
 
 #[test]
 fn rejects_sibling_and_flow_duplicates_and_malformed_flow_collections() {
-    // 同级非目标键重复也必须被拒绝
     assert!(matches!(
         edit_yaml(
             "foo: 1\nfoo: 2\nbar: 3\n",
@@ -235,7 +222,6 @@ fn rejects_sibling_and_flow_duplicates_and_malformed_flow_collections() {
         Err(YamlEditError::DuplicateKey(k)) if k == "foo"
     ));
 
-    // 流式映射内重复键（根级与嵌套级）
     assert!(matches!(
         edit_yaml("{a: 1, a: 2}\n", &["b".into()], Some(&json!(3))),
         Err(YamlEditError::DuplicateKey(k)) if k == "a"
@@ -249,7 +235,6 @@ fn rejects_sibling_and_flow_duplicates_and_malformed_flow_collections() {
         Err(YamlEditError::DuplicateKey(k)) if k == "a"
     ));
 
-    // JSON 形态 YAML 的重复键与类型冲突保持准确错误变体
     assert!(matches!(
         edit_yaml(r#"{"a": 1, "a": 2}"#, &["a".into()], Some(&json!(3))),
         Err(YamlEditError::DuplicateKey(k)) if k == "a"
@@ -263,7 +248,6 @@ fn rejects_sibling_and_flow_duplicates_and_malformed_flow_collections() {
         Err(YamlEditError::Conflict(k)) if k == "a"
     ));
 
-    // 未闭合流式集合、括号错配、根级流式映射后的多余内容均返回 Parse 错误
     for bad in [
         "{a: 1\n",
         "{a: 1}\nextra: 2\n",

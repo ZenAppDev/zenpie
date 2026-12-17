@@ -1,33 +1,32 @@
-use std::collections::{BTreeMap, BTreeSet};
-use zenpie_api::{
-    InferenceModelItem, ModelPolicyDto, PeerInfo, PoolStatus, ProviderModelsResponse,
-};
 use super::canonical_agent_id;
 use crate::agent_sync::{
     AgentSyncPolicy, is_provider_entry_configured, reconcile_effort_for_model,
 };
 use crate::model_names::{agent_title, bare_id};
+use std::collections::{BTreeMap, BTreeSet};
+use zenpie_api::{
+    InferenceModelItem, ModelPolicyDto, PeerInfo, PoolStatus, ProviderModelsResponse,
+};
 
 pub const CUSTOM_ROUTE_FILTER_ID: &str = "route:custom";
 pub const CUSTOM_ROUTE_LABEL: &str = "自定义路由";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelPickerEntry {
-    
     pub id: String,
-    
+
     pub display_model: String,
-    
+
     pub provider_id: String,
-    
+
     pub provider_label: String,
-    
+
     pub native_context: Option<u64>,
-    
+
     pub effective_context: Option<u64>,
-    
+
     pub context_capped: bool,
-    
+
     pub reasoning_efforts: Vec<String>,
 }
 
@@ -48,7 +47,6 @@ impl ModelPickerEntry {
         self.provider_id == CUSTOM_ROUTE_FILTER_ID
     }
 
-    
     pub fn matches_model_id(&self, raw: &str) -> bool {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -75,9 +73,6 @@ pub struct ModelPickerInput<'a> {
     pub router_active: bool,
 }
 
-
-
-
 pub fn build_model_picker_entries_with_keypools(
     detailed_models: &[InferenceModelItem],
     provider_models: &ProviderModelsResponse,
@@ -98,11 +93,7 @@ pub fn build_model_picker_entries_with_keypools(
     })
 }
 
-
-
-pub fn build_model_picker_entries_for_router(
-    input: ModelPickerInput<'_>,
-) -> Vec<ModelPickerEntry> {
+pub fn build_model_picker_entries_for_router(input: ModelPickerInput<'_>) -> Vec<ModelPickerEntry> {
     let ModelPickerInput {
         detailed_models,
         provider_models,
@@ -338,8 +329,6 @@ pub fn build_model_picker_entries_for_router(
             continue;
         }
 
-        
-        
         if let Some(peer) = item.owned_by.strip_prefix("peer:") {
             let bare = bare_id(raw_id, peer);
             if bare.is_empty()
@@ -589,7 +578,6 @@ pub fn build_model_picker_entries_for_router(
         }
     }
 
-    
     for peer in peers.iter().filter(|p| p.enabled) {
         let peer_id = peer.id.trim();
         if peer_id.is_empty() {
@@ -627,8 +615,6 @@ pub fn build_model_picker_entries_for_router(
         }
     }
 
-    
-    
     if router_active {
         for route_name in router_route_order {
             if seen_ids.contains(&route_name) {
@@ -823,7 +809,6 @@ pub fn extract_router_routes(
     (order, routes)
 }
 
-
 pub fn resolve_model_entry<'a>(
     model_id: &str,
     entries: &'a [ModelPickerEntry],
@@ -839,17 +824,14 @@ pub fn resolve_model_entry<'a>(
         .or_else(|| entries.iter().find(|e| e.bare_model_id() == trimmed))
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentModelChoice {
-    
     KeepExisting,
-    
+
     FollowGatewayDefault,
-    
+
     Model(String),
 }
-
 
 pub fn apply_agent_model_choice(
     plugin_id: &str,

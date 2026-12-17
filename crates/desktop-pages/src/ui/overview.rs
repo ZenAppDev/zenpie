@@ -1,6 +1,3 @@
-
-
-
 use cpui::{Align, Key, Ui};
 use cpui_icons::IconName;
 use zenpie_api::PeerHealth;
@@ -31,7 +28,6 @@ impl TodaySummary {
     }
 }
 
-
 fn summarize_today_traces(traces: &[TraceRow], now_ms: u64) -> TodaySummary {
     const DAY_MS: u64 = 24 * 60 * 60 * 1000;
     let cutoff = now_ms.saturating_sub(DAY_MS);
@@ -58,7 +54,6 @@ fn summarize_today_traces(traces: &[TraceRow], now_ms: u64) -> TodaySummary {
 
 use super::usage::format_token_count;
 
-
 fn format_trace_ago(started_at_ms: u64, now_ms: u64) -> String {
     let diff_secs = now_ms.saturating_sub(started_at_ms) / 1000;
     if diff_secs < 60 {
@@ -81,7 +76,6 @@ fn friendly_agent_name(raw: &str) -> String {
     }
 }
 
-
 fn count_detected_agents(agent_rows: &[LiveAgentRow]) -> (usize, usize) {
     let detected_active = agent_rows.iter().filter(|r| r.active && r.detected).count();
     let synced_detected = agent_rows
@@ -98,8 +92,6 @@ fn count_detected_agents(agent_rows: &[LiveAgentRow]) -> (usize, usize) {
 }
 
 impl ShellView {
-    
-    
     pub(super) fn live_overview(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let hide_accounts = self.hide_accounts();
@@ -116,7 +108,6 @@ impl ShellView {
             });
         let gw_online = active_conn.is_online();
 
-        
         let has_selected = self
             .live
             .as_ref()
@@ -142,7 +133,6 @@ impl ShellView {
             .filter(|tr| !super::usage::trace_drawer::is_mcp_noise_trace(tr))
             .collect();
 
-        
         let req_sub = match (today.succeeded * 100).checked_div(today.requests) {
             Some(rate) => format!("近 24 小时 · 成功率 {rate}%"),
             None if visible_traces.is_empty() => "等待首次请求".to_string(),
@@ -305,7 +295,7 @@ impl ShellView {
             });
 
             scroll_column(ui).gap(16.0).children(|ui| {
-                
+
                 tonal_section(ui, &p).children(|ui| {
                     ui.grid_cols(4).w_fill().items_stretch().children(|ui| {
                         for (idx, (key, title, value, sub, target)) in
@@ -378,14 +368,14 @@ impl ShellView {
                     });
                 });
 
-                
+
                 if let Some(ticker_req) =
                     flow_canvas.render(ui, p, reduce_motion, live, gw_online)
                 {
                     next_selected = Some(Some(ticker_req));
                 }
 
-                
+
                 tonal_section(ui, &p).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -548,7 +538,7 @@ impl ShellView {
                                                     });
                                             });
 
-                                        
+
                                         ui.row().items_center().gap(12.0).children(|ui| {
                                             ui.row().min_w(78.0).justify_end().children(|ui| {
                                                 let (tok_col, tok_val) = if tok_text.is_empty() {
@@ -611,7 +601,7 @@ impl ShellView {
                     }
                 });
 
-                
+
                 if !live.peers.is_empty() {
                     tonal_section(ui, &p).children(|ui| {
                         ui.row()
@@ -726,7 +716,7 @@ impl ShellView {
             });
             });
 
-            
+
             if let (Some(trace), Some(drawer_card_state)) = (selected_trace, card_state.as_mut()) {
                 let drawer = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
                     super::usage::trace_drawer::render_trace_drawer(

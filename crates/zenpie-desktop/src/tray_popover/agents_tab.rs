@@ -1,5 +1,3 @@
-//! `AI 工具` tab and inline single-row context-cap preset bar inside [`TrayPopoverView`].
-
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -106,7 +104,6 @@ impl TrayPopoverView {
                 }
             });
 
-            // Bottom meta row: count + inline pager + jump link
             ui.row()
                 .w_fill()
                 .h(22.0)
@@ -296,8 +293,6 @@ impl TrayPopoverView {
         action
     }
 
-    /// Compact single-row (`34px`) inline context preset bar that fits inside the fixed `392px`
-    /// popover headroom with zero scrollbars and zero window height change.
     fn render_agent_context_bar(
         ui: &mut Ui<'_>,
         p: &Palette,

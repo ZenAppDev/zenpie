@@ -1,19 +1,16 @@
+use super::helpers::{DiffKind, DiffLine, format_bytes, unified_diff_lines};
+use crate::session::AgentPreviewIntent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use zenpie_agent::{
     ChangeGroup, ChangeKind, DYNAMIC_SKILLS_ROUTER_NAME, FileChange, LoadedFileDiff, Preview,
 };
-use super::helpers::{DiffKind, DiffLine, format_bytes, unified_diff_lines};
-use crate::session::AgentPreviewIntent;
 
 pub type SkillBundleKey = (String, bool);
 
-
 pub const DIFF_PREVIEW_COLLAPSED_LINES: usize = 80;
 
-
 pub const DIFF_PREVIEW_EXPANDED_MAX_LINES: usize = 2_000;
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedFileDiff {
@@ -68,7 +65,6 @@ impl CachedFileDiff {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum FileDiffLoadState {
     #[default]
@@ -77,7 +73,6 @@ pub enum FileDiffLoadState {
     Ready(CachedFileDiff),
     Error(String),
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigPreviewItem {
@@ -88,7 +83,6 @@ pub struct ConfigPreviewItem {
     pub after_bytes: u64,
     pub diff: FileDiffLoadState,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillFilePreviewItem {
@@ -102,7 +96,6 @@ pub struct SkillFilePreviewItem {
     pub has_inline_diff: bool,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillBundlePreviewItem {
     pub key: SkillBundleKey,
@@ -114,7 +107,6 @@ pub struct SkillBundlePreviewItem {
     pub total_after_bytes: u64,
     pub files: Vec<SkillFilePreviewItem>,
 }
-
 
 #[derive(Debug, Clone)]
 pub struct AgentPreviewState {
@@ -131,17 +123,11 @@ pub struct AgentPreviewState {
 }
 
 impl AgentPreviewState {
-    
     pub fn new(plugin_id: String, preview: Preview) -> Self {
         Self::with_intent(plugin_id, preview, AgentPreviewIntent::default())
     }
 
-    
-    pub fn with_intent(
-        plugin_id: String,
-        preview: Preview,
-        intent: AgentPreviewIntent,
-    ) -> Self {
+    pub fn with_intent(plugin_id: String, preview: Preview, intent: AgentPreviewIntent) -> Self {
         let mut config_items = Vec::new();
         for idx in preview.config_change_indices() {
             let ch = &preview.changes[idx];
@@ -178,8 +164,6 @@ impl AgentPreviewState {
 
         let mut skill_bundles = Vec::with_capacity(raw_summaries.len());
         for summary in raw_summaries {
-            
-            
             let is_router_manifest_only = summary.skill == DYNAMIC_SKILLS_ROUTER_NAME
                 && summary.dynamic
                 && summary.change_indices.is_empty();
@@ -266,9 +250,6 @@ impl AgentPreviewState {
         }
     }
 
-    
-    
-    
     pub fn toggle_skill_file(&mut self, path: &str) -> Option<(String, FileChange)> {
         if self.expanded_files.remove(path) {
             return None;
@@ -277,7 +258,6 @@ impl AgentPreviewState {
         self.ensure_skill_file_diff(path, false)
     }
 
-    
     pub fn retry_file_diff(&mut self, path: &str) -> Option<(String, FileChange)> {
         if let Some(cfg) = self.config_items.iter_mut().find(|c| c.path == path) {
             let ch = self.preview.changes.get(cfg.change_index)?.clone();
@@ -288,11 +268,7 @@ impl AgentPreviewState {
         self.ensure_skill_file_diff(path, true)
     }
 
-    
-    pub fn request_config_file_diff(
-        &mut self,
-        path: &str,
-    ) -> Option<(String, FileChange)> {
+    pub fn request_config_file_diff(&mut self, path: &str) -> Option<(String, FileChange)> {
         let cfg = self.config_items.iter_mut().find(|c| c.path == path)?;
         if matches!(
             cfg.diff,
@@ -345,14 +321,12 @@ impl AgentPreviewState {
         Some((self.preview.digest.clone(), ch.clone()))
     }
 
-    
     pub fn toggle_full_diff(&mut self, path: &str) {
         if !self.full_diff_paths.remove(path) {
             self.full_diff_paths.insert(path.to_string());
         }
     }
 
-    
     pub fn apply_loaded_file_diff(
         &mut self,
         digest: &str,
@@ -388,20 +362,12 @@ impl AgentPreviewState {
         true
     }
 
-    pub fn diff_state_for_skill_file(
-        &self,
-        path: &str,
-    ) -> Option<&FileDiffLoadState> {
+    pub fn diff_state_for_skill_file(&self, path: &str) -> Option<&FileDiffLoadState> {
         self.skill_file_diffs.get(path)
     }
 }
 
-
-pub fn format_change_size_summary(
-    kind: ChangeKind,
-    before_bytes: u64,
-    after_bytes: u64,
-) -> String {
+pub fn format_change_size_summary(kind: ChangeKind, before_bytes: u64, after_bytes: u64) -> String {
     match kind {
         ChangeKind::Create => format_bytes(after_bytes),
         ChangeKind::Delete => format!("释放 {}", format_bytes(before_bytes)),

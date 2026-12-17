@@ -1,8 +1,8 @@
-use cpui::{Color, Font, FontWeight, Painter, Rect};
 use super::context_card::ContextPartDto;
 use crate::pages::Status;
 use crate::tokens::Palette;
 use crate::ui::components::{c, c_alpha};
+use cpui::{Color, Font, FontWeight, Painter, Rect};
 
 pub const TREEMAP_EASE_EXP: f32 = 0.35;
 
@@ -12,7 +12,6 @@ pub const WAFFLE_CELLS: usize = WAFFLE_COLS * WAFFLE_ROWS;
 pub const WAFFLE_GAP_PX: f32 = 3.0;
 
 pub const HATCH_STEP_PX: f32 = 8.0;
-
 
 pub fn part_meta(kind: &str, dark: bool) -> (&'static str, u32) {
     match kind {
@@ -28,7 +27,6 @@ pub fn part_meta(kind: &str, dark: bool) -> (&'static str, u32) {
         _ => ("其他", if dark { 0x94A3B8 } else { 0x64748B }),
     }
 }
-
 
 pub fn context_health(used: u64, window: u64) -> (Status, &'static str, f32) {
     if window == 0 {
@@ -48,7 +46,6 @@ pub fn context_health(used: u64, window: u64) -> (Status, &'static str, f32) {
     (status, text, ratio)
 }
 
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreemapTile {
     pub kind: String,
@@ -57,7 +54,6 @@ pub struct TreemapTile {
     pub rect: Rect,
     pub is_free: bool,
 }
-
 
 pub fn layout_squarified_treemap(
     bounds: Rect,
@@ -228,8 +224,6 @@ pub fn squarify_into(
     }
 }
 
-
-
 pub fn compute_waffle_grid(
     parts: &[ContextPartDto],
     used_tokens: u64,
@@ -262,7 +256,6 @@ pub fn compute_waffle_grid(
             })
             .collect()
     } else {
-        
         let rem_cells = occupied_cells.saturating_sub(positive.len());
         let excess: Vec<f64> = exact_shares.iter().map(|&e| (e - 1.0).max(0.0)).collect();
         let excess_sum: f64 = excess.iter().sum();
@@ -312,7 +305,6 @@ pub fn compute_waffle_grid(
     }
     cells
 }
-
 
 pub fn paint_hatched_rect(painter: &mut Painter<'_>, rect: Rect, stroke: Color) {
     let x0 = rect.x + 1.0;
@@ -575,7 +567,6 @@ mod tests {
         assert!(cells.iter().any(|c| c == "files"));
         assert!(cells.iter().any(|c| c == "chat"));
 
-        
         let tiny_parts = vec![
             ContextPartDto {
                 kind: "system".into(),
@@ -607,7 +598,6 @@ mod tests {
             );
         }
 
-        
         let canvas = Rect::new(10.0, 20.0, 500.0, 248.0);
         let (cell, grid_w, _, ox, oy) = waffle_geometry(canvas);
         assert!(cell >= 20.0, "expected large readable cells, got {cell}");

@@ -1,10 +1,5 @@
 pub use desktop_widgets::ui::models::remote_peer_detail::*;
 
-
-
-
-
-
 #[cfg(test)]
 mod tests {
     use cpui::{Context, Offscreen, Theme};
@@ -57,7 +52,6 @@ mod tests {
         assert_eq!(rows[1].health, "degraded");
         assert_eq!(rows[1].upstream_summary.as_deref(), Some("2/3 Key"));
 
-        
         let legacy_peer = PeerInfo {
             id: "home-nas".into(),
             name: "家里 NAS".into(),

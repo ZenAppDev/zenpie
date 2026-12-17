@@ -1,21 +1,11 @@
-//! Structured execution telemetry extraction for `Slot::Tools` MCP tool calls.
-//!
-//! `Slot::Tools` plugins may attach an internal `_meta["zenpie/telemetry"]` object reporting which
-//! upstream provider plugin, model, API protocol, HTTP status, finish reason, and optional token
-//! usage fulfilled the call. The gateway strips this internal block before sending the MCP response
-//! to the client and records it on [`zenpie_api::RequestTrace`] with a two-hop forwarding chain
-//! (`tools` plugin -> upstream `provider`).
-
 use serde_json::Value;
 use zenpie_api::TraceHop;
 
 use super::CatalogEntry;
 use crate::gateway::trace::{TraceBuilder, hop};
 
-/// Internal `_meta` key emitted by `Slot::Tools` plugins and stripped by the gateway before returning.
 pub(super) const META_TELEMETRY: &str = "zenpie/telemetry";
 
-/// Parsed execution telemetry extracted from a `Slot::Tools` `call-tool` response.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ToolTelemetry {
     pub(super) provider_plugin_id: Option<String>,
@@ -43,14 +33,12 @@ fn opt_u64(obj: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
 }
 
 impl ToolTelemetry {
-    /// Resolve the cleanest model label to show as `actual_model` on the trace.
     pub(super) fn resolved_actual_model(&self) -> Option<String> {
         self.upstream_model
             .clone()
             .or_else(|| self.actual_model.clone())
     }
 
-    /// True when the plugin reported a real upstream provider or model invocation.
     pub(super) fn has_upstream_model_hop(&self) -> bool {
         self.provider_id.is_some()
             || self.provider_plugin_id.is_some()
@@ -59,8 +47,6 @@ impl ToolTelemetry {
     }
 }
 
-/// Extract `_meta["zenpie/telemetry"]` from a `call-tool` response and strip it before returning
-/// the MCP payload to external clients.
 pub(super) fn extract_and_strip_tool_telemetry(result: &mut Value) -> Option<ToolTelemetry> {
     let root = result.as_object_mut()?;
     let raw_tel = {
@@ -87,8 +73,6 @@ pub(super) fn extract_and_strip_tool_telemetry(result: &mut Value) -> Option<Too
     (tel != ToolTelemetry::default()).then_some(tel)
 }
 
-/// Enrich an MCP [`TraceBuilder`] with extracted tool telemetry (two-hop chain, resolved model,
-/// served model, protocol, stop reason, optional tokens, and error summary).
 pub(super) fn apply_tool_telemetry_to_trace(
     tb: &mut TraceBuilder,
     entry: &CatalogEntry,
@@ -117,7 +101,6 @@ pub(super) fn apply_tool_telemetry_to_trace(
         tb.trace.output_tokens = tel.output_tokens;
 
         if tel.has_upstream_model_hop() {
-            // Hop 1: local tools plugin dispatch
             if let Some((plugin_id, _)) = &entry.plugin_tool {
                 let mut tool_hop = TraceHop {
                     plugin: Some(plugin_id.clone()),
@@ -128,7 +111,6 @@ pub(super) fn apply_tool_telemetry_to_trace(
                 tool_hop.latency_ms = tool_ms;
                 tb.hop(tool_hop);
             }
-            // Hop 2: resolved upstream model provider invocation (becomes the winning hop in trace_row)
             let mut prov_hop = TraceHop {
                 plugin: tel.provider_plugin_id.clone(),
                 provider: tel.provider_id.clone(),

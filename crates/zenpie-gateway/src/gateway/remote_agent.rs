@@ -1,9 +1,3 @@
-//! 远程管理面受管 Agent 规则（`AGENTS.md`）、Agent 同步策略与技能库接口。
-//!
-//! 仅操作 `<config>/AGENTS.md`、`<config>/agent-sync-policies.json`、
-//! `<data>/skills/**`、`<data>/skills-lock.json` 与 `<data>/agent-settings.json`，
-//! 绝不触碰宿主机 `~/.claude` / `~/.codex` 等原生工具目录。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,7 +33,6 @@ fn io_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 挂载至管理面 `/api/v1/*` 鉴权路由的远程 Agent 与技能端点。
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
     Router::new()
         .route(
@@ -277,7 +270,6 @@ pub(crate) fn resolve_skills_plugin_id(
         .map(|p| p.manifest.id)
 }
 
-/// 读取本机 `agent-settings.json` 并解析当前 `Slot::Skills` 插件 ID（供同步等模块复用）。
 pub(crate) fn resolve_skills_plugin_id_from_disk(s: &Shared) -> Option<String> {
     let settings_map = read_agent_settings_map(s).unwrap_or_default();
     resolve_skills_plugin_id(s, &settings_map)
@@ -373,7 +365,6 @@ fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminErro
         }
     }
 
-    // 补充扫描磁盘上存在但尚未写入 agent-settings.json 的 local/<id> 目录
     if let Ok(entries) = fs::read_dir(skills_local_dir(s)) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -632,7 +623,6 @@ async fn delete_skill(
         }
     }
 
-    // 若存在于 skills-lock.json 中，同时清理锁条目及对应受限目录
     let lock_path = skills_lock_path(&s);
     if let Ok(raw) = fs::read_to_string(&lock_path)
         && let Ok(mut lock_val) = serde_json::from_str::<Value>(&raw)
@@ -746,7 +736,6 @@ mod tests {
         let client = shared.http_client();
         let addr = spawn_test_router(crate::gateway::admin::router(shared)).await;
 
-        // 1. AGENTS.md read/write
         let (st, v) = json_call(&client, addr, Method::GET, paths::AGENT_RULES, None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["exists"], false);
@@ -766,7 +755,6 @@ mod tests {
             "# Remote\n- Be concise\n"
         );
 
-        // 2. agent-sync-policies.json read/write + validation
         let (st, _) = json_call(
             &client,
             addr,
@@ -798,7 +786,6 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["policies"]["agent-claude"]["default_model"], "smart");
 
-        // 3. Skills install, path traversal rejection, assignments, and delete
         let (st, _) = json_call(
             &client,
             addr,

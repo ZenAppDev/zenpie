@@ -1,11 +1,3 @@
-//! 纯 Rust 安全 `.tar.gz` 打包与解压原语（供 `zenpie-x::ota` 与 `zenpie-host::package` 共用）。
-//!
-//! 统一守门：
-//! - 拒绝绝对路径、`..` 路径穿越、反斜杠、盘符冒号、NUL 字节与非 UTF-8 路径；
-//! - 拒绝符号链接、硬链接及任何非普通文件/目录条目；
-//! - 按**实际写入字节数**强制校验单文件与总字节上限（防压缩炸弹），超限时先释放句柄再删除残留文件；
-//! - 流式计算每个已写入文件的 SHA-256，零整包内存驻留。
-
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -18,104 +10,55 @@ use thiserror::Error;
 use crate::crypto::Sha256Hasher;
 pub use crate::crypto::hex_lower;
 
-/// 流式读写与哈希缓冲区大小（64 KiB）。
 pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
-/// 归档校验与解压错误。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ArchiveError {
-    /// 文件系统 IO 失败。
     #[error("归档 IO 失败：{0}")]
     Io(String),
-    /// 归档结构损坏或无法解析。
     #[error("归档损坏：{0}")]
     Corrupt(String),
-    /// 条目路径不安全（穿越、绝对路径、禁止字符、非 UTF-8 或为空）。
     #[error("归档路径 `{path}` 不安全：{reason}")]
-    UnsafePath {
-        /// 原始条目路径。
-        path: String,
-        /// 拒绝原因。
-        reason: String,
-    },
-    /// 条目类型不安全（符号链接、硬链接或非普通文件）。
+    UnsafePath { path: String, reason: String },
     #[error("归档条目 `{path}` 为禁止类型（{kind}）")]
-    UnsafeEntryType {
-        /// 原始条目路径。
-        path: String,
-        /// 条目类型说明。
-        kind: &'static str,
-    },
-    /// 写入文件数超过上限。
+    UnsafeEntryType { path: String, kind: &'static str },
     #[error("归档文件数超过上限（{limit}）")]
-    TooManyFiles {
-        /// 允许的最大文件数。
-        limit: usize,
-    },
-    /// 实际解压字节数超过上限。
+    TooManyFiles { limit: usize },
     #[error("归档条目 `{path}` 解压超过上限（{limit} 字节）")]
-    SizeLimitExceeded {
-        /// 触发超限的条目路径。
-        path: String,
-        /// 触发的字节上限。
-        limit: u64,
-    },
-    /// 调用方策略拒绝的条目（如禁止目录前缀或重复目标文件）。
+    SizeLimitExceeded { path: String, limit: u64 },
     #[error("{reason}")]
-    Rejected {
-        /// 触发拒绝的条目路径。
-        path: String,
-        /// 拒绝说明。
-        reason: String,
-    },
+    Rejected { path: String, reason: String },
 }
 
-/// `.tar.gz` 安全解压选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TarGzExtractOptions {
-    /// 最多提取的普通文件数；`None` 表示不限制。
     pub max_files: Option<usize>,
-    /// 单个文件解压后最大字节数；`None` 表示不限制。
     pub max_file_bytes: Option<u64>,
-    /// 全部提取文件累计解压最大字节数；`None` 表示不限制。
     pub max_total_bytes: Option<u64>,
-    /// 写入完成后是否对每个文件调用 `sync_all`。
     pub sync_files: bool,
 }
 
-/// 调用方对单个归档文件条目的落盘决策。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtractTarget {
-    /// 忽略此条目，不落盘且不计入文件数与字节数。
     Skip,
-    /// 提取到此目标路径。
     Write(PathBuf),
 }
 
-/// 单个成功提取的普通文件元数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedFile {
-    /// 规范化后的归档相对路径。
     pub rel_path: PathBuf,
-    /// 实际写入的磁盘路径。
     pub dest_path: PathBuf,
-    /// 实际写入字节数。
     pub bytes: u64,
-    /// 64 位小写十六进制 SHA-256。
     pub sha256: String,
 }
 
-/// 一次 `.tar.gz` 解压的结果摘要。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExtractSummary {
-    /// 按归档遍历顺序记录的已提取文件。
     pub files: Vec<ExtractedFile>,
-    /// 累计实际写入字节数。
     pub total_bytes: u64,
 }
 
-/// 校验归档内的相对文件路径，拒绝越界与危险字符，返回规范化 `PathBuf`。
 pub fn validate_relative_path(raw: &str) -> Result<PathBuf, ArchiveError> {
     if raw.is_empty() {
         return Err(ArchiveError::UnsafePath {
@@ -157,7 +100,6 @@ pub fn validate_relative_path(raw: &str) -> Result<PathBuf, ArchiveError> {
     Ok(normalized)
 }
 
-/// 校验归档内的目录路径条目（允许 `./` 或空尾部斜杠根目录，但同样拒绝越界与禁止字符）。
 pub fn validate_dir_path(raw: &str) -> Result<(), ArchiveError> {
     if raw.starts_with('/') {
         return Err(ArchiveError::UnsafePath {
@@ -179,7 +121,6 @@ pub fn validate_dir_path(raw: &str) -> Result<(), ArchiveError> {
     Ok(())
 }
 
-/// 流式拷贝到磁盘，同时计算 SHA-256 并强制校验单文件与累计字节上限（防压缩炸弹）。
 pub fn copy_limited_with_sha256(
     mut reader: impl Read,
     dest: &Path,
@@ -212,7 +153,6 @@ pub fn copy_limited_with_sha256(
         if let Some(limit) = max_file_bytes
             && written > limit
         {
-            // Windows 上必须先释放文件句柄，否则 remove_file 会因共享锁失败
             drop(writer);
             let _ = fs::remove_file(dest);
             return Err(ArchiveError::SizeLimitExceeded {
@@ -249,7 +189,6 @@ pub fn copy_limited_with_sha256(
     Ok((hasher.finalize_hex(), written))
 }
 
-/// 从 `.tar.gz` 流中按调用方选择策略安全提取条目。
 pub fn extract_tar_gz_with<R, F>(
     reader: R,
     options: &TarGzExtractOptions,
@@ -356,9 +295,6 @@ where
     Ok(summary)
 }
 
-/// 将有序文件条目确定性地打成 `.tar.gz` 归档（`mtime / uid / gid` 归零，gzip 头不含时间戳）。
-///
-/// 每个条目为 `(rel_path, bytes, unix_mode)`；调用方须保证路径已按字节序排序以获得完全确定性输出。
 pub fn pack_tar_gz_deterministic<'a, I>(entries: I) -> Result<Vec<u8>, ArchiveError>
 where
     I: IntoIterator<Item = (&'a str, &'a [u8], u32)>,
@@ -384,7 +320,6 @@ where
         .map_err(|e| ArchiveError::Io(e.to_string()))
 }
 
-/// 将 `.tar.gz` 流中的所有安全普通文件按原始相对路径解压到 `dest_dir`。
 pub fn extract_tar_gz_to_dir<R: Read>(
     reader: R,
     dest_dir: &Path,
@@ -508,7 +443,6 @@ mod tests {
     fn enforces_per_file_total_bytes_and_file_count_limits() {
         let tmp = tempfile::tempdir().expect("tempdir");
 
-        // 单文件字节上限，且超限后不留残留文件
         let big = vec![b'A'; 4096];
         let bytes = raw_tar_gz(&[("bomb.bin", &big, tar::EntryType::Regular)]);
         let err = extract_tar_gz_to_dir(
@@ -526,7 +460,6 @@ mod tests {
         ));
         assert!(!tmp.path().join("bomb.bin").exists());
 
-        // 累计总字节上限
         let bytes = raw_tar_gz(&[
             ("one.bin", &[b'1'; 600], tar::EntryType::Regular),
             ("two.bin", &[b'2'; 600], tar::EntryType::Regular),
@@ -546,7 +479,6 @@ mod tests {
         ));
         assert!(!tmp.path().join("two.bin").exists());
 
-        // 最大文件数上限
         let err = extract_tar_gz_to_dir(
             bytes.as_slice(),
             tmp.path(),

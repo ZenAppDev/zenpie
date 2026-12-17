@@ -1,4 +1,3 @@
-"""发布前核对所有平台的归档、安装镜像与 sidecar。"""
 import argparse
 from pathlib import Path
 from package import FAMILIES, TARGETS, archive_name, sha256_file

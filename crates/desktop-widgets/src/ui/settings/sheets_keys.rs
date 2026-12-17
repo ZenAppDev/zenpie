@@ -1,6 +1,3 @@
-use cpui::{Key, Ui};
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{NetworkZone, NewKeyRequest, ZoneProfile};
 use super::split_csv;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
@@ -8,6 +5,9 @@ use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer, hairline_h, label, mono_text, scroll_column,
 };
 use crate::ui::motion::motion_for;
+use cpui::{Key, Ui};
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{NetworkZone, NewKeyRequest, ZoneProfile};
 
 #[derive(Debug, Default)]
 pub struct ApiKeyFormState {
@@ -42,7 +42,6 @@ pub struct ZoneProfileFormState {
     pub allowed_envs: String,
     pub error: Option<String>,
 }
-
 
 #[derive(Debug, Default)]
 pub struct KeysZonesSheetsState {

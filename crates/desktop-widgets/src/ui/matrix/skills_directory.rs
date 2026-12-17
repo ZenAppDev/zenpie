@@ -1,9 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, mpsc};
-use std::time::Instant;
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_agent::skills_discovery as skills;
 use super::mcp_directory::{directory_card, directory_grid_metrics};
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::hub::{Request, Response};
@@ -20,6 +14,12 @@ use crate::ui::components::{
 };
 use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
+use zenpie_agent::skills_discovery as skills;
 
 pub struct RepoSelectionModalState {
     pub repository: String,
@@ -349,7 +349,6 @@ impl MatrixWorkbenchState {
         let mut open_repo_group: Option<(String, Vec<SkillCatalogEntry>)> = None;
         let mut jump_manage_id: Option<String> = None;
 
-        
         let (cols, card_w) = directory_grid_metrics(ui);
 
         let installed = SkillsDirectoryState::installed_skill_ids(props);
@@ -374,7 +373,7 @@ impl MatrixWorkbenchState {
         };
         let grouped_cards = filter_and_group_skills(&enriched, topic_code, &local_q);
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         {
             self.test_probes.skills_dir_card_count = grouped_cards.len();
         }

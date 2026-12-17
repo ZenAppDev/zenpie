@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeMap;
 
 use cpui::{Context, Offscreen, Theme};
@@ -76,7 +74,6 @@ fn route_rail_copy_icons_copy_custom_and_auto_names_without_changing_selection()
         ctx.frame(off, shell);
     };
 
-    
     click_copy(&mut ctx, &mut off, &mut shell, "fast-backup");
     assert_eq!(
         shell.models_ui.route_editor.selected_item.as_deref(),
@@ -182,7 +179,6 @@ fn custom_route_rail_items_render_visible_name_and_select_on_click() {
         );
     }
 
-    
     let target = rows
         .iter()
         .find_map(|(n, r)| (n == long_name).then_some(*r))
@@ -300,7 +296,6 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
     );
     assert_eq!(catalog.peers[1].models[0].context_window, Some(128_000));
 
-    
     let (mut live, _rx) = LiveMatrix::new_for_test();
     live.local_plugins = Some(LocalPluginsSnapshot {
         installed: vec![InstalledPluginRow {
@@ -408,8 +403,6 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
         "candidate list must not display model protocol pills, got {texts:?}"
     );
 
-    
-    
     assert!(super::route_candidates::candidate_matches_peer(
         &snap.router_cfg.routes[0].candidates[0],
         "cloud-hk"
@@ -462,8 +455,6 @@ fn route_composer_offers_remote_peer_model_picker_and_hides_protocol_pills() {
         live.router_config.routes[0].candidates[0].model = "gpt-5".into();
     }
 
-    
-    
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let route = snap.router_cfg.routes[0].clone();
     shell

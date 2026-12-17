@@ -1,17 +1,12 @@
-use serde_json::json;
-use zenpie_api::{
-    McpServerInfo,
-    ReflectedToolInfo,
-};
-use zenpie_decl::{Assignment, LoadMode, Targets};
-use crate::ui::state::preview_fixture::data::{
-    s, sv,
-};
 use crate::agent_sync::{
     AgentOwnershipMode, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy,
 };
 use crate::matrix::{Capability, MatrixRow};
 use crate::session::LiveAgentRow;
+use crate::ui::state::preview_fixture::data::{s, sv};
+use serde_json::json;
+use zenpie_api::{McpServerInfo, ReflectedToolInfo};
+use zenpie_decl::{Assignment, LoadMode, Targets};
 
 pub struct AgentSeed {
     pub plugin_id: &'static str,

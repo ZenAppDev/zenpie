@@ -15,17 +15,6 @@ mod routing;
 #[cfg(test)]
 mod visual_tests;
 
-pub(in crate::ui) use self::routing::resolve_router_engine_availability;
-use std::collections::BTreeSet;
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::PeerInfo;
-use desktop_widgets::ui::models::catalog::{
-    ProviderBrandGroup, ProviderGroupContext, build_provider_groups,
-    custom_instances_plugin_id, effective_provider_capabilities, is_model_provider_plugin,
-    live_installed_plugins, resolve_active_workspace_key,
-};
-use desktop_widgets::ui::models::custom_std::CustomStdOutcome;
 use self::header::{
     HeaderAction, InactiveDetailAction, ProviderHeaderParams, ProviderPluginToggle,
     render_inactive_provider_detail, render_provider_header,
@@ -33,19 +22,29 @@ use self::header::{
 use self::keys_tab::{KeysTabAction, build_keys_tab_snapshot};
 use self::models_tab::{ModelsTabAction, build_models_tab_snapshot};
 use self::plugin_tab::{PluginTabAction, build_plugin_tab_snapshot};
-use desktop_widgets::ui::models::rail::{ProviderRailParams, RailAction, render_provider_left_rail};
-use self::remote_peer_detail::{
-    RemotePeerDetailAction, render_remote_peer_detail,
-};
+use self::remote_peer_detail::{RemotePeerDetailAction, render_remote_peer_detail};
+pub(in crate::ui) use self::routing::resolve_router_engine_availability;
 use super::ShellView;
 use super::components::{c, empty_state_card, hairline_h, scroll_column};
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory, PluginSection};
+use cpui::Ui;
+use cpui_icons::IconName;
+use desktop_widgets::ui::models::catalog::{
+    ProviderBrandGroup, ProviderGroupContext, build_provider_groups, custom_instances_plugin_id,
+    effective_provider_capabilities, is_model_provider_plugin, live_installed_plugins,
+    resolve_active_workspace_key,
+};
+use desktop_widgets::ui::models::custom_std::CustomStdOutcome;
+use desktop_widgets::ui::models::rail::{
+    ProviderRailParams, RailAction, render_provider_left_rail,
+};
+use std::collections::BTreeSet;
+use zenpie_api::PeerInfo;
 
 impl ShellView {
-    
     pub(super) fn live_models(&mut self, ui: &mut Ui<'_>) {
         let is_routing =
             self.page == PageId::Routing || self.live.as_ref().is_some_and(|l| l.models_tab == 1);
@@ -153,7 +152,6 @@ impl ShellView {
         let mut remote_peer_action: Option<RemotePeerDetailAction> = None;
         let mut inactive_action: Option<InactiveDetailAction> = None;
 
-        
         let selected_peer = active_key
             .strip_prefix("peer::")
             .and_then(|pid| filtered_peers.iter().find(|pr| pr.id == pid))
@@ -211,10 +209,9 @@ impl ShellView {
             .remote_peer_detail
             .sync_and_poll(ui, selected_peer.as_ref().map(|p| p.id.as_str()));
 
-        
         let detailed_models = live.detailed_models.clone();
         ui.row().fill().bg(c(p.canvas)).overflow_hidden().children(|ui| {
-            
+
             rail_action = render_provider_left_rail(
                 ui,
                 &p,
@@ -231,7 +228,7 @@ impl ShellView {
                 },
             );
 
-            
+
             ui.column().fill().children(|ui| {
                 if let Some(peer) = &selected_peer {
                     let is_probing = live.probing_servers.contains(&peer.id);
@@ -284,7 +281,7 @@ impl ShellView {
                     );
                     hairline_h(ui, &p);
 
-                    
+
                     ui.column().fill().children(|ui| {
                         if let Some((keys_snap, models_snap, plugin_snap)) = &tab_snapshots {
                             if let Some(snap) = keys_snap {
@@ -337,7 +334,6 @@ impl ShellView {
             });
         });
 
-        
         if let Some(login_done) = self.models_ui.login_overlay.render(ui, &p, &tx) {
             self.push_toast(login_done, false);
         }
@@ -378,7 +374,6 @@ impl ShellView {
             }
         }
 
-        
         if let Some(act) = rail_action {
             match act {
                 RailAction::SelectKey(k) => {
@@ -745,14 +740,12 @@ mod tests {
             Some(InlineKeyForm::Add { ref pool, .. }) if pool == "mimo"
         ));
 
-        
         state.keys_tab.sync_target(&empty_snap);
         assert!(matches!(
             state.keys_tab.active_form,
             Some(InlineKeyForm::Add { ref pool, .. }) if pool == "mimo"
         ));
 
-        
         let mut keyed_state = ModelsWindowState::default();
         keyed_state.focus_provider_for_key_setup("provider-mimo".into());
         let mut keyed_snap = empty_snap;

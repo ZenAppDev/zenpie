@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Stdio;
@@ -17,66 +15,51 @@ use super::lifecycle::{
     stop_daemon_on_endpoint, wait_for_endpoint_released,
 };
 
-
 const BINARY_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-
-
 
 static UPGRADE_ATTEMPTS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VersionAlignmentDecision {
-    
     SkipCheck,
-    
+
     AttachMatches,
-    
-    
+
     RestartToUpgrade {
-        
         running: String,
-        
+
         expected: String,
     },
-    
-    
+
     AttachBinaryMismatch {
-        
         running: String,
-        
+
         expected: String,
-        
+
         binary: Option<String>,
     },
-    
-    
+
     AttachLoopGuardTriggered {
-        
         running: String,
-        
+
         expected: String,
     },
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlignOutcome {
-    
     NotRunning,
-    
+
     UpToDate,
-    
+
     DrainedStale {
-        
         from_version: String,
-        
+
         to_version: String,
     },
-    
+
     Skipped(VersionAlignmentDecision),
 }
-
 
 pub fn normalize_version(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
@@ -91,7 +74,6 @@ pub fn normalize_version(raw: &str) -> Option<&str> {
         Some(stripped)
     }
 }
-
 
 pub fn parse_daemon_version_output(stdout: &str) -> Option<String> {
     let trimmed = stdout.trim();
@@ -128,7 +110,6 @@ pub fn parse_daemon_version_output(stdout: &str) -> Option<String> {
         None
     }
 }
-
 
 pub fn decide_version_alignment(
     running_version: Option<&str>,
@@ -191,9 +172,6 @@ pub fn mark_upgrade_attempted(endpoint: &Endpoint, expected_version: &str) {
         .insert(key);
 }
 
-
-
-
 pub async fn probe_binary_version(bin: &Path) -> Option<String> {
     if !bin.is_file() {
         return None;
@@ -237,11 +215,6 @@ pub async fn evaluate_version_alignment(
     let bin_ver = probe_binary_version(bin).await;
     decide_version_alignment(Some(running), Some(expected), bin_ver.as_deref(), false)
 }
-
-
-
-
-
 
 pub async fn align_running_daemon_version(
     dirs: &Dirs,
@@ -326,8 +299,6 @@ pub async fn align_running_daemon_version(
         VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches
             if is_legacy_endpoint =>
         {
-            
-            
             let expected_norm = normalize_version(expected_version)
                 .unwrap_or(expected_version)
                 .to_string();
@@ -364,7 +335,6 @@ pub async fn align_running_daemon_version(
         }
     }
 }
-
 
 pub fn align_running_daemon_version_blocking(
     dirs: &Dirs,

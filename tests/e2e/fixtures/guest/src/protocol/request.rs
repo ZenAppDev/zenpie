@@ -1,4 +1,3 @@
-//! 协议转换夹具：Canonical IR 请求解码与编码。
 
 use serde_json::{Map, Value, json};
 use zenpie_plugin::PluginError;

@@ -1,8 +1,5 @@
 pub use desktop_widgets::ui::protocol::matrix_view::*;
 
-
-
-
 use crate::plugins::PluginHost;
 use crate::session::Command;
 use crate::shell::PageId;
@@ -10,7 +7,6 @@ use crate::ui::ShellView;
 use crate::ui::settings::GatewayTab;
 
 impl ShellView {
-    
     pub fn open_protocol_details(&mut self) {
         self.gateway_tab = GatewayTab::QuickStart;
         self.goto(PageId::Gateway);

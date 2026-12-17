@@ -87,8 +87,6 @@ fn sync_names_distinguish_kiro_ids_and_keep_route_aliases() {
 
 #[test]
 fn available_and_merged_models_filter_disabled_legacy_routes_and_unconfigured_providers() {
-    
-    
     let router = json!({
         "default_route": "baidu/ernie-x1",
         "routes": [
@@ -183,7 +181,7 @@ fn available_and_merged_models_filter_disabled_legacy_routes_and_unconfigured_pr
     };
 
     let (gw_default, avail) = available_agent_models(&router, &pm);
-    
+
     assert_eq!(gw_default, None);
     assert!(avail.iter().any(|m| m == "glm-coding-5.4"));
     assert!(avail.iter().any(|m| m == "glm-bigmodel-coding/glm-5.4"));
@@ -194,15 +192,12 @@ fn available_and_merged_models_filter_disabled_legacy_routes_and_unconfigured_pr
     assert!(!avail.iter().any(|m| m == "baidu-alias"));
     assert!(!avail.iter().any(|m| m == "glm-4.5"));
 
-    
     let merged = merge_gateway_models(&["glm-5.4".into()], Some(&router));
     assert_eq!(merged, vec!["glm-5.4".to_string()]);
 
-    
     let empty_live = merge_live_or_fallback_models(Some(&[]), Some(&router), Some(&pm));
     assert!(empty_live.is_empty());
 
-    
     let fallback = merge_live_or_fallback_models(None, Some(&router), Some(&pm));
     assert!(!fallback.iter().any(|m| m == "baidu/ernie-x1"));
     assert!(!fallback.iter().any(|m| m == "deepseek/deepseek-r1"));
@@ -213,7 +208,6 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
     let to_vec =
         |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
 
-    
     assert_eq!(highest_supported_effort(&[]), None);
     assert_eq!(highest_supported_effort(&to_vec(&["off", "none"])), None);
     assert_eq!(
@@ -237,7 +231,6 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         Some("ultra")
     );
 
-    
     let gpt5 = to_vec(&["low", "medium", "high", "xhigh"]);
     let claude46 = to_vec(&["low", "medium", "high", "max"]);
     let with_off = to_vec(&["off", "low", "medium", "high"]);
@@ -252,12 +245,12 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         reconcile_effort_for_model(Some("default"), &gpt5).as_deref(),
         Some("xhigh")
     );
-    
+
     assert_eq!(
         reconcile_effort_for_model(Some("max"), &gpt5).as_deref(),
         Some("xhigh")
     );
-    
+
     assert_eq!(
         reconcile_effort_for_model(Some("MEDIUM"), &gpt5).as_deref(),
         Some("medium")
@@ -267,7 +260,6 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         Some("off")
     );
 
-    
     let non_reasoning_details = vec![AgentModelDetail {
         id: "gpt-4o".into(),
         reasoning_efforts: vec![],
@@ -283,7 +275,6 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         .per_agent_reasoning_effort
         .insert("opencode".into(), "medium".into());
 
-    
     let policy_with_high = AgentSyncPolicy {
         reasoning_effort: Some("high".into()),
         ..AgentSyncPolicy::default()
@@ -315,7 +306,6 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
             .is_none()
     );
 
-    
     let unset_policy = AgentSyncPolicy::default();
     let default_eff =
         resolve_sync_reasoning_effort(&reasoning_details, &unset_policy, None, "opencode");
@@ -334,7 +324,6 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
     );
     assert_eq!(default_sync_input["gateway"]["reasoning_effort"], "max");
 
-    
     assert_eq!(
         resolve_sync_reasoning_effort(
             &reasoning_details,
@@ -355,8 +344,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         .as_deref(),
         Some("medium")
     );
-    
-    
+
     let glm = to_vec(&["low", "high", "max"]);
     let with_none = to_vec(&["none", "high"]);
     assert_eq!(
@@ -388,7 +376,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
     unsupported_gw
         .per_agent_reasoning_effort
         .insert("opencode".into(), "minimal".into());
-    
+
     assert_eq!(
         resolve_sync_reasoning_effort(
             &reasoning_details,
@@ -399,7 +387,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         .as_deref(),
         Some("max")
     );
-    
+
     assert_eq!(
         resolve_sync_reasoning_effort(
             &reasoning_details,
@@ -464,7 +452,6 @@ fn protocol_normalization_and_pure_passthrough_classification_match_spec() {
     assert!(!is_chat_protocol("custom_proto"));
     assert!(is_pure_passthrough_protocols(&["custom_proto"]));
 
-    
     let empty: Vec<&str> = vec![];
     assert!(!is_pure_passthrough_protocols(&empty));
     assert!(!is_pure_passthrough_protocols(&["  "]));
@@ -476,7 +463,6 @@ fn protocol_normalization_and_pure_passthrough_classification_match_spec() {
         "embeddings"
     ]));
 
-    
     assert!(is_pure_passthrough_protocols(&["embeddings"]));
     assert!(is_pure_passthrough_protocols(&["openai-embeddings"]));
     assert!(is_pure_passthrough_protocols(&["cohere_rerank"]));
@@ -574,7 +560,7 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
                 },
                 ProviderModelItem {
                     id: "bge-reranker-v2-m3".into(),
-                    
+
                     protocols: vec!["openai".into()],
                     supported_apis: vec!["/v1/rerank".into()],
                     enabled: true,
@@ -592,7 +578,6 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
         ..ProviderModelsResponse::default()
     };
 
-    
     let (gw_default, avail) = available_agent_models_with_keypools(&router, &pm, None);
     assert_eq!(
         gw_default, None,
@@ -611,8 +596,6 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
         ]
     );
 
-    
-    
     let router_only = merge_live_or_fallback_models(None, Some(&router), None);
     assert_eq!(
         router_only,
@@ -624,7 +607,7 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
             "rerank-direct".to_string(),
         ]
     );
-    
+
     let with_catalog_fallback = merge_live_or_fallback_models(None, Some(&router), Some(&pm));
     assert_eq!(
         with_catalog_fallback,
@@ -639,8 +622,6 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
         ]
     );
 
-    
-    
     let live_items = vec![
         InferenceModelItem {
             id: "claude-sonnet-4".into(),
@@ -702,7 +683,6 @@ fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_mod
         ]
     );
 
-    
     let passthrough_only_live = vec![InferenceModelItem {
         id: "text-embedding-3-large".into(),
         protocols: vec!["embeddings".into()],
@@ -727,8 +707,6 @@ fn cap_model_limits_always_takes_minimum_never_inflates_and_clamps_output_to_con
         .per_agent_max_context_tokens
         .insert("tight".into(), 65_536);
 
-    
-    
     assert_eq!(
         cap_model_limits(Some(&policy), Some("pi"), Some(1_048_576), Some(524_288)),
         (Some(262_144), Some(262_144))
@@ -738,32 +716,26 @@ fn cap_model_limits_always_takes_minimum_never_inflates_and_clamps_output_to_con
         (Some(262_144), Some(262_144))
     );
 
-    
     assert_eq!(
         cap_model_limits(Some(&policy), Some("pi"), Some(1_048_576), Some(131_072)),
         (Some(262_144), Some(131_072))
     );
 
-    
-    
     assert_eq!(
         cap_model_limits(Some(&policy), None, Some(128_000), Some(32_768)),
         (Some(128_000), Some(32_768))
     );
 
-    
     assert_eq!(
         cap_model_limits(Some(&policy), None, Some(128_000), Some(200_000)),
         (Some(128_000), Some(128_000))
     );
 
-    
     assert_eq!(
         cap_model_limits(Some(&policy), Some("tight"), Some(1_048_576), Some(131_072)),
         (Some(65_536), Some(65_536))
     );
 
-    
     assert_eq!(
         cap_model_limits(Some(&policy), Some("pi"), None, Some(328_000)),
         (None, Some(262_144))
@@ -782,8 +754,6 @@ fn build_agent_model_details_clamps_live_and_catalog_limits_and_preserves_real_e
         .per_agent_max_context_tokens
         .insert("pi".into(), 262_144);
 
-    
-    
     let live_items = vec![
         InferenceModelItem {
             id: "meta/muse-ember-1.1".into(),
@@ -860,7 +830,7 @@ fn build_agent_model_details_clamps_live_and_catalog_limits_and_preserves_real_e
         details[0].reasoning_efforts,
         vec!["minimal", "low", "medium", "high", "xhigh", "max"]
     );
-    
+
     assert_eq!(details[1].max_tokens, Some(262_144));
     assert_eq!(details[1].max_output_tokens, Some(131_072));
     assert_eq!(details[1].reasoning_efforts, vec!["none", "high"]);
@@ -940,8 +910,6 @@ fn orphaned_routes_from_uninstalled_or_disabled_provider_plugins_are_excluded_fr
         ..Default::default()
     };
 
-    
-    
     let (gw_default, avail) = available_agent_models_with_keypools(&router, &pm, None);
     assert_eq!(gw_default, None);
     assert!(!avail.iter().any(|m| m == "mimo-v2.6-pro"));
@@ -953,8 +921,6 @@ fn orphaned_routes_from_uninstalled_or_disabled_provider_plugins_are_excluded_fr
     assert!(avail.iter().any(|m| m == "office-llama"));
     assert!(avail.iter().any(|m| m == "remote-peer"));
 
-    
-    
     let active_plugins =
         BTreeSet::from(["provider-zenmux".to_string(), "provider-glm".to_string()]);
     let leaked_live = vec![
@@ -980,8 +946,6 @@ fn orphaned_routes_from_uninstalled_or_disabled_provider_plugins_are_excluded_fr
         ]
     );
 
-    
-    
     let empty_pm = ProviderModelsResponse::default();
     let empty_active = BTreeSet::new();
     let fallback_none = merge_live_or_fallback_models_with_plugins(
@@ -999,7 +963,6 @@ fn orphaned_routes_from_uninstalled_or_disabled_provider_plugins_are_excluded_fr
     );
     assert!(fallback_none.iter().any(|m| m == "office-llama"));
 
-    
     let details = build_agent_model_details(
         &leaked_live,
         &[],

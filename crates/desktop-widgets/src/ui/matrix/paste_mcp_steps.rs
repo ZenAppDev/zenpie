@@ -1,13 +1,13 @@
-use cpui::Ui;
-use serde_json::Value;
-use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput};
-use zenpie_decl::ActionSpec;
 use super::WorkbenchProps;
 use super::paste_import::PasteImportState;
 use crate::hub::{PreparedMcpSecret, Request, find_installed_mcp_server};
 use crate::matrix::Capability;
 use crate::tokens::type_scale;
 use crate::ui::components::{label, tonal_section};
+use cpui::Ui;
+use serde_json::Value;
+use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput};
+use zenpie_decl::ActionSpec;
 
 impl PasteImportState {
     pub fn render_parsed_mcp_preview(

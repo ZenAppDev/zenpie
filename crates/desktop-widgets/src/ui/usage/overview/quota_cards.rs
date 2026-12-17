@@ -1,8 +1,3 @@
-use cpui::{Rect, Sizing, Ui};
-use cpui_icons::IconName;
-use zenpie_api::{
-    ProviderQuotaEntry, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
-};
 use super::{
     QuotaDisplayAction, QuotaSetupAction, UsageOverviewActions, compute_usage_grid_cols,
     record_test_bound,
@@ -22,6 +17,11 @@ use crate::ui::usage::{
     actionable_unconfigured_quotas, format_quota_balance, format_quota_money, format_quota_number,
     format_quota_remaining, format_quota_reset_countdown, format_quota_window_detail,
     primary_quota_max_ratio, quota_window_ratio, visible_quota_entries,
+};
+use cpui::{Rect, Sizing, Ui};
+use cpui_icons::IconName;
+use zenpie_api::{
+    ProviderQuotaEntry, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
 };
 
 pub fn quota_snapshot_status_and_tier(
@@ -45,10 +45,6 @@ pub fn quota_snapshot_status_and_tier(
         .map(|t| mask_account(t, hide_accounts));
     (st, tier)
 }
-
-
-
-
 
 pub fn format_quota_window_compact(
     win: &ProviderQuotaWindow,
@@ -102,14 +98,12 @@ pub fn format_quota_window_compact(
     (headline, sub)
 }
 
-
 pub struct QuotaSectionCtx {
     pub sidebar_pref_collapsed: bool,
     pub hide_accounts: bool,
     pub manage_mode: bool,
     pub now_secs: u64,
 }
-
 
 pub fn render_provider_quota_section(
     ui: &mut Ui<'_>,
@@ -232,7 +226,7 @@ pub fn render_provider_quota_section(
     let cols = compute_usage_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
 
     ui.column().w_fill().gap(12.0).children(|ui| {
-        
+
         section_heading(ui, p, IconName::Diagram, heading_title, |ui| {
             ui.row()
                 .items_center()
@@ -412,9 +406,7 @@ pub fn render_quota_card(
             .when(is_hidden, |card| card.opacity(0.62))
             .justify_between()
             .children_with_response(|ui| {
-                
                 ui.column().w_fill().min_w(0.0).gap(12.0).children(|ui| {
-                    
                     ui.row()
                         .w_fill()
                         .min_w(0.0)
@@ -453,7 +445,6 @@ pub fn render_quota_card(
                                     });
                                 });
 
-                            
                             ui.row().items_center().gap(6.0).children(|ui| {
                                 if is_hidden {
                                     status_pill(ui, p, Status::Idle, "已隐藏");
@@ -494,7 +485,6 @@ pub fn render_quota_card(
                             });
                         });
 
-                    
                     match entry.status {
                         ProviderQuotaStatus::Ok => {
                             if let Some(snap) = &entry.quota {
@@ -531,7 +521,6 @@ pub fn render_quota_card(
                     }
                 });
 
-                
                 ui.column().w_fill().min_w(0.0).gap(10.0).children(|ui| {
                     hairline_h(ui, p);
                     ui.row()
@@ -715,7 +704,6 @@ pub fn render_quota_card_window(
     };
 
     ui.column().w_fill().min_w(0.0).gap(5.0).children(|ui| {
-        
         ui.row()
             .w_fill()
             .min_w(0.0)
@@ -731,7 +719,6 @@ pub fn render_quota_card_window(
                     .tabular_nums(true);
             });
 
-        
         if let Some(r) = ratio {
             let bar_color = c(if r >= 0.95 {
                 p.error
@@ -752,7 +739,6 @@ pub fn render_quota_card_window(
             });
         }
 
-        
         if sub_detail.is_some() || reset.is_some() {
             ui.row()
                 .w_fill()

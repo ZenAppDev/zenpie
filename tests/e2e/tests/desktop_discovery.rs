@@ -1,9 +1,3 @@
-//! Layer C（`zenpie-desktop`，无头）：桌面端插件中心索引自发现、原生权限 Diff 审批弹窗、
-//! 网关 `zenpie` 与本机 `zenpie-agent` 双宿主不断流热更新与一键回退
-//! （docs/architecture/03-plugin-abi.md 的「插件包与清单」与「加载器的七个阶段」两节、用例 `E2E-DISCOVERY-002`）。
-//!
-//! 全部对接本地 HTTPS Fake Registry（测试 CA 签发）：零公网、零宿主机真实目录触碰。
-
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -178,15 +172,11 @@ impl FakeRegistry {
     }
 }
 
-/// E2E-DISCOVERY-002：插件中心素净展示 `新上架` 与双宿主更新计数；原生权限 Diff 确认模型
-/// 展示双 SHA-256 与逐项权限变化（权限扩张琥珀色独立确认，绝不混入一键批量更新）；
-/// 确认后 `zenpie` 网关与 `zenpie-agent` 双宿主保留 `data/` 不断流热更新并支持一键回退。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback() {
     let up = Upstream::start_tls().await;
     let reg = FakeRegistry::new(&up, "/ZenAppDev/zenpie-plugins");
 
-    // 1. 初始索引：1 个网关插件 + 1 个本机独占 skills 插件
     reg.publish_gateway_observer("observer-a", "0.1.0", None);
     reg.publish_skills_hub("0.1.0", None);
 
@@ -215,7 +205,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
     let ctl = DaemonCtl::start(&opts).await.expect("start zenpie serve");
     let admin = ctl.admin().clone();
 
-    // 将默认官方源切换至本地 HTTPS Fake Registry
     let _ = admin.remove_source("official").await;
     admin
         .add_source("official", &reg.repository(), Some(&reg.index_url()))
@@ -241,13 +230,11 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         ctl.dirs().cache.clone(),
     );
 
-    // 2. 首次自发现：两个插件均标为 NewInRegistry，绝不自动安装
     let initial = center.snapshot(false).await.expect("initial snapshot");
     assert_eq!(initial.new_count, 2);
     assert_eq!(initial.update_count, 0);
     assert!(initial.installed.is_empty(), "自发现绝不自动安装");
 
-    // 3. 经原生确认框分别安装网关插件与本机 skills-hub，并启用激活
     let gw_install = center
         .preview_install("observer-a", Some("official"), PluginHost::Gateway)
         .await
@@ -282,7 +269,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         Some(LocalState::Active)
     );
 
-    // 给两个插件各自写入 data/ 用户数据，验证升级与回滚全程保留
     for id in ["observer-a", "skills-hub"] {
         let data_dir = home.join("data/plugins").join(id).join("data");
         fs::create_dir_all(&data_dir).expect("data dir");
@@ -297,10 +283,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         .expect("skills settings");
     let _ = center.snapshot(true).await.expect("mark seen");
 
-    // 4. 索引升级至新修订版：
-    //    - 新上架 agent-claude（NewInRegistry）
-    //    - observer-a 0.1.1（权限未扩张）
-    //    - skills-hub 0.1.1（权限扩张：新增本地探测路径 $HOME/.claude）
     reg.publish_agent_plugin("agents/claude", "0.1.0");
     reg.publish_gateway_observer("observer-a", "0.1.1", None);
     reg.publish_skills_hub("0.1.1", Some("$HOME/.claude"));
@@ -314,7 +296,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
     );
     assert_eq!(snap.update_count, 2, "双宿主共检出 2 个可升级插件");
 
-    // 5. 一键批量更新：只放行权限未扩张的 observer-a，权限扩张的 skills-hub 强制拦截并要求独立确认
     let batch = center.batch_update_unchanged().await.expect("batch");
     assert_eq!(batch.applied.len(), 1);
     assert_eq!(batch.applied[0].id.as_deref(), Some("observer-a"));
@@ -342,7 +323,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
                 != Some(skills_dialog.new_combined_sha256.as_str())
     );
 
-    // TOCTOU 防护：回传错误摘要立即拒绝
     assert!(matches!(
         center
             .confirm_and_apply(skills_dialog, &"0".repeat(64))
@@ -350,7 +330,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         Err(PluginCenterError::ConfirmMismatch)
     ));
 
-    // 6. 独立确认本机 skills-hub 更新：热重载不断流、保留 data/、立即响应调用
     let applied_local = center
         .confirm_and_apply(skills_dialog, &skills_dialog.new_combined_sha256)
         .await
@@ -363,7 +342,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         .expect("skills-hub callable after hot-reload");
     assert_eq!(idx["skills"].as_array().map(Vec::len), Some(1));
 
-    // 验证双宿主 data/ 完好保留且均记录有回退快照
     for id in ["observer-a", "skills-hub"] {
         let content = fs::read_to_string(home.join("data/plugins").join(id).join("data/user.json"))
             .expect("data preserved");
@@ -378,7 +356,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
             .all(|p| p.version == "0.1.1" && p.can_rollback && p.active)
     );
 
-    // 7. 双宿主一键回退至 v0.1.0（无需联网），继续保持激活与 data/ 完整
     assert_eq!(
         center
             .rollback("observer-a", PluginHost::Gateway)
@@ -404,7 +381,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         assert_eq!(content, format!(r#"{{"owner":"{id}"}}"#));
     }
 
-    // 8. 双宿主启停、安装本机 agent 插件与彻底卸载闭环（含磁盘/状态/目录缓存即时同步）
     center
         .set_enabled("observer-a", PluginHost::Gateway, false)
         .await
@@ -421,7 +397,6 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         .await
         .expect("re-enable observer-a");
 
-    // 校验双宿主 Pin / Unpin、热重载、订阅源查询及权限与模块设置读写
     let sources = center.sources().await.expect("list sources");
     assert!(sources.iter().any(|s| s.id == "official"));
 

@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, HashSet};
-use zenpie_api::{FlowMetricsDto, PoolStatus, ProviderDescriptorInfo};
 use super::engine::FlowFlight;
 use super::{LIVE_TPS_WINDOW_MS, MAX_AGENT_NODES, MAX_PROVIDER_NODES, METER_TICK_COUNT};
 use crate::agent_labels::{canonical_agent_key as registry_canonical_agent_key, snapshot_registry};
@@ -8,6 +6,8 @@ use crate::session::{LiveAgentRow, LiveOverview};
 use crate::ui::state::LiveMatrix;
 use crate::ui::state::usage_state::{clean_mcp_tool_name, is_mcp_noise_trace_row};
 use crate::ui::usage::{effective_gen_ms, format_timestamp_hms};
+use std::collections::{BTreeMap, HashSet};
+use zenpie_api::{FlowMetricsDto, PoolStatus, ProviderDescriptorInfo};
 
 #[inline]
 pub fn trace_activity_at_ms(tr: &TraceRow) -> u64 {
@@ -16,8 +16,6 @@ pub fn trace_activity_at_ms(tr: &TraceRow) -> u64 {
     }
     tr.started_at_ms.saturating_add(tr.total_ms)
 }
-
-
 
 pub fn resolve_trace_provider_key(tr: &TraceRow) -> String {
     if tr.kind == "mcp" {
@@ -38,7 +36,6 @@ pub fn resolve_trace_provider_key(tr: &TraceRow) -> String {
     canonical_provider_key(&tr.provider)
 }
 
-
 pub fn resolve_trace_model_label(tr: &TraceRow) -> Option<String> {
     let actual_clean = tr
         .actual_model
@@ -54,7 +51,6 @@ pub fn resolve_trace_model_label(tr: &TraceRow) -> Option<String> {
     short_model_label(&tr.target)
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentNode {
     pub key: String,
@@ -62,7 +58,6 @@ pub struct AgentNode {
     pub detected: bool,
     pub recent_requests: usize,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderNode {
@@ -73,7 +68,6 @@ pub struct ProviderNode {
     pub total_keys: usize,
     pub recent_requests: usize,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TickerItem {
@@ -86,7 +80,6 @@ pub struct TickerItem {
     pub is_error: bool,
     pub is_cancelled: bool,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FlowTelemetry {
@@ -102,7 +95,6 @@ pub struct FlowTelemetry {
     pub configured_providers: usize,
 }
 
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlowSnapshot {
     pub gateway_online: bool,
@@ -110,25 +102,22 @@ pub struct FlowSnapshot {
     pub providers: Vec<ProviderNode>,
     pub telemetry: FlowTelemetry,
     pub ticker: Vec<TickerItem>,
-    
+
     pub recent_edges: Vec<(String, String)>,
 }
 
 impl FlowSnapshot {
-    
     pub fn is_standby(&self) -> bool {
         self.agents.is_empty() && self.providers.is_empty()
     }
 }
-
 
 pub fn canonical_agent_key(raw: &str) -> String {
     let key = registry_canonical_agent_key(raw);
     if key.is_empty() { "direct".into() } else { key }
 }
 
-
-#[cfg(test)]
+#[cfg(any(test, feature = "test-probes"))]
 pub fn friendly_agent_label(raw: &str) -> String {
     if canonical_agent_key(raw) == "direct" {
         return "直接调用".into();
@@ -140,8 +129,6 @@ pub fn friendly_agent_label(raw: &str) -> String {
         resolved
     }
 }
-
-
 
 pub fn canonical_provider_key(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -157,8 +144,6 @@ pub fn canonical_provider_key(raw: &str) -> String {
     }
     lower
 }
-
-
 
 pub fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> String {
     if key == "mcp" {
@@ -176,7 +161,6 @@ pub fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> String {
         None => "模型供应商".into(),
     }
 }
-
 
 pub fn short_model_label(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -198,7 +182,6 @@ pub fn short_model_label(raw: &str) -> Option<String> {
     }
 }
 
-
 pub fn format_duration_ms_compact(ms: u64) -> String {
     if ms >= 60_000 {
         format!("{}m{}s", ms / 60_000, (ms % 60_000) / 1_000)
@@ -209,7 +192,6 @@ pub fn format_duration_ms_compact(ms: u64) -> String {
         format!("{ms}ms")
     }
 }
-
 
 pub fn format_duration_ms_hud(ms: u64) -> String {
     if ms >= 60_000 {
@@ -222,7 +204,6 @@ pub fn format_duration_ms_hud(ms: u64) -> String {
     }
 }
 
-
 pub fn meter_fill_ratio(tok_per_sec: f64) -> f32 {
     if !tok_per_sec.is_finite() || tok_per_sec <= 0.0 {
         return 0.0;
@@ -233,7 +214,6 @@ pub fn meter_fill_ratio(tok_per_sec: f64) -> f32 {
     ratio.clamp(0.0, 1.0) as f32
 }
 
-
 pub fn lit_tick_count(tok_per_sec: f64, total_ticks: usize) -> usize {
     if total_ticks == 0 || !tok_per_sec.is_finite() || tok_per_sec <= 0.0 {
         return 0;
@@ -241,7 +221,6 @@ pub fn lit_tick_count(tok_per_sec: f64, total_ticks: usize) -> usize {
     let ratio = meter_fill_ratio(tok_per_sec);
     ((ratio * total_ticks as f32).round() as usize).clamp(1, total_ticks)
 }
-
 
 pub fn compute_telemetry(
     traces: &[TraceRow],
@@ -337,7 +316,6 @@ pub fn compute_telemetry(
     }
 }
 
-
 pub struct FlowSnapshotInput<'a> {
     pub traces: &'a [TraceRow],
     pub active_flights: &'a [FlowFlight],
@@ -349,7 +327,6 @@ pub struct FlowSnapshotInput<'a> {
     pub gateway_online: bool,
     pub now_ms: u64,
 }
-
 
 pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
     let FlowSnapshotInput {
@@ -476,8 +453,7 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
 
     for fl in active_flights {
         let pkey = fl.provider_key.clone();
-        
-        
+
         if pkey == "upstream" {
             continue;
         }

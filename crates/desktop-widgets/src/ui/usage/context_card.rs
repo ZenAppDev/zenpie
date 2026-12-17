@@ -1,9 +1,3 @@
-use std::cmp::Reverse;
-use cpui::{CursorIcon, Rect, Sizing, Ui};
-use cpui_icons::IconName;
-pub use zenpie_api::{
-    ContextBreakdownDto, ContextItemDto, ContextPartDto, ContextPreviewSectionDto,
-};
 use super::context_card_viz::{
     compute_waffle_grid, context_health, hit_test_waffle, layout_squarified_treemap,
     paint_treemap_canvas, paint_waffle_canvas, part_meta,
@@ -14,8 +8,14 @@ use crate::ui::components::{
     c, c_alpha, hairline_h, label, mono_chip, mono_text, pointer_on_hover, segmented_control,
     state_layer_hover, status_pill, tonal_section, weight,
 };
+use cpui::{CursorIcon, Rect, Sizing, Ui};
+use cpui_icons::IconName;
+use std::cmp::Reverse;
+pub use zenpie_api::{
+    ContextBreakdownDto, ContextItemDto, ContextPartDto, ContextPreviewSectionDto,
+};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-probes"))]
 std::thread_local! {
     static TEST_ITEM_ROW_BOUNDS: std::cell::RefCell<std::collections::BTreeMap<(String, String), Rect>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
@@ -23,11 +23,9 @@ std::thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-
 pub const TREEMAP_HEIGHT_PX: f32 = 196.0;
 
 pub const WAFFLE_HEIGHT_PX: f32 = 256.0;
-
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum ContextPreviewState {
@@ -38,14 +36,12 @@ pub enum ContextPreviewState {
     Loaded(Vec<ContextPreviewSectionDto>),
 }
 
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ContextVizMode {
     #[default]
     Treemap,
     Waffle,
 }
-
 
 #[derive(Debug, Clone, Default)]
 pub struct ContextCardState {
@@ -69,13 +65,10 @@ impl ContextCardState {
     }
 }
 
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextCardOutcome {
-    
     pub fetch_preview: Option<(String, Option<String>, Option<String>)>,
 }
-
 
 pub struct ContextCardInput<'a> {
     pub request_id: &'a str,
@@ -261,7 +254,7 @@ pub fn render_expanded_preview(
                                 format!("[加密思考块 · {} 字节]", pc.size),
                             );
                         } else {
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "test-probes"))]
                             TEST_RENDERED_PREVIEW
                                 .with(|slot| slot.borrow_mut().push(pc.text.clone()));
                             mono_text(ui, p.text_primary, &pc.text)
@@ -271,7 +264,7 @@ pub fn render_expanded_preview(
                     }
                 }
                 if !matched_any {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-probes"))]
                     TEST_RENDERED_PREVIEW
                         .with(|slot| slot.borrow_mut().push("<empty_preview>".into()));
                     label(
@@ -284,7 +277,6 @@ pub fn render_expanded_preview(
             }
         });
 }
-
 
 pub fn render_context_card(
     ui: &mut Ui<'_>,
@@ -322,7 +314,6 @@ pub fn render_context_card(
     let mut next_viz_mode = viz_mode;
 
     tonal_section(ui, p).p(14.0).gap(12.0).children(|ui| {
-        
         ui.row()
             .w_fill()
             .items_center()
@@ -355,7 +346,6 @@ pub fn render_context_card(
                 }
             });
 
-        
         ui.row()
             .w_fill()
             .flex_wrap()
@@ -391,7 +381,6 @@ pub fn render_context_card(
                 }
             });
 
-        
         if has_cache {
             hairline_h(ui, p);
             render_prompt_cache_bar(
@@ -403,7 +392,6 @@ pub fn render_context_card(
             );
         }
 
-        
         let canvas_h = match next_viz_mode {
             ContextVizMode::Treemap => TREEMAP_HEIGHT_PX,
             ContextVizMode::Waffle => WAFFLE_HEIGHT_PX,
@@ -456,7 +444,6 @@ pub fn render_context_card(
                 canvas_clicked = resp.clicked();
             });
 
-        
         let focus_kind = hovered_copy.as_deref().or(selected_copy.as_deref());
         if let Some(part) = focus_kind.and_then(|fk| parts.iter().find(|pt| pt.kind == fk)) {
             let (name_zh, hex) = part_meta(&part.kind, dark);
@@ -493,7 +480,6 @@ pub fn render_context_card(
             );
         }
 
-        
         let hover_bg = state_layer_hover(p, false);
         ui.row()
             .w_fill()
@@ -573,7 +559,6 @@ pub fn render_context_card(
                 }
             });
 
-        
         let mut flat_items: Vec<(&str, &ContextItemDto, u64)> = Vec::new();
         for part in parts {
             if let Some(ref filter_kind) = state.selected_kind
@@ -693,7 +678,7 @@ pub fn render_context_card(
                             });
                         });
                     pointer_on_hover(ui, &row_resp);
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-probes"))]
                     TEST_ITEM_ROW_BOUNDS.with(|slot| {
                         slot.borrow_mut()
                             .insert((kind.to_string(), item.name.clone()), row_resp.rect());
@@ -705,9 +690,7 @@ pub fn render_context_card(
                             state.expanded_item = Some((kind.to_string(), item.name.clone()));
                             if matches!(state.preview, ContextPreviewState::Idle) {
                                 state.preview = ContextPreviewState::Loading;
-                                
-                                
-                                
+
                                 outcome.fetch_preview =
                                     Some((input.request_id.to_string(), None, None));
                             }
@@ -724,7 +707,6 @@ pub fn render_context_card(
 
     state.viz_mode = next_viz_mode;
 
-    
     let hit_kind = if canvas_hovered
         && canvas_rect.w > 2.0
         && canvas_rect.h > 2.0
@@ -877,8 +859,6 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
 
-        
-        
         click_item_row(&mut ctx, &mut target, &mut app, "chat", "第 1 轮");
         assert_eq!(
             app.captured_fetches,
@@ -890,7 +870,6 @@ mod tests {
         );
         assert_eq!(app.usage.context_card.preview, ContextPreviewState::Loading);
 
-        
         app.usage.apply_trace_preview(
             "req_multi_turn",
             Ok(TracePreviewDto {
@@ -932,8 +911,6 @@ mod tests {
             "turn 1 must render its preview snippet without empty placeholder"
         );
 
-        
-        
         click_item_row(&mut ctx, &mut target, &mut app, "chat", "第 2 轮");
         assert_eq!(
             app.captured_fetches.len(),

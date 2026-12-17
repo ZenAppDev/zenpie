@@ -48,7 +48,6 @@ async fn remove_plugin_cleans_config_pipeline_grants_and_staging() {
         .expect("apply_staged");
     gw.shared.set_enabled(id, true).await.expect("enable");
 
-    // 构造关联配置项、plugin_settings、回滚快照与暂存目录，同时放一个前缀相近的其它插件暂存目录验证不被误删
     gw.shared
         .mutate_config("test.seed", |cfg| {
             cfg.pipeline.ensure_observer(id);
@@ -130,7 +129,6 @@ async fn remove_router_core_cleans_plugin_settings_and_preserves_router_config()
     opts.ipc = false;
     let gw = start(opts).await.expect("start gateway");
 
-    // First install of exclusive core slot (router) auto-enables when slot is unoccupied.
     let diff = gw.shared.preview_dev(dev.path()).expect("preview_dev");
     gw.shared
         .apply_staged(id, &diff.new_combined_sha256)
@@ -223,7 +221,6 @@ async fn delete_plugin_http_endpoint_removes_readonly_and_noncanonical_dir() {
     opts.ipc = false;
     let gw = start(opts).await.expect("start gateway");
 
-    // 放到目录名 != id 且带只读文件的目录中，验证 HTTP DELETE 彻底清理且刷新后不复活
     let id = "provider-custom";
     let noncanonical = gw.shared.dirs.plugins().join("custom-folder-name");
     let data_dir = noncanonical.join("data");
@@ -295,10 +292,8 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
     let dir = tempfile::tempdir().expect("tempdir");
     let dirs = Dirs::under(dir.path());
     dirs.ensure().expect("ensure dirs");
-    // Direct mode ensures local loopback index requests bypass any host proxy env vars.
     std::fs::write(dirs.network_config_path(), "mode = \"direct\"\n").expect("network.toml");
 
-    // Build deterministic 1.0.2 archive for provider-zenmux (declarative so Stage 3 activates cleanly)
     let pkg_v2_src = tempfile::tempdir().expect("pkg v2");
     std::fs::write(
         pkg_v2_src.path().join("plugin.toml"),
@@ -380,7 +375,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
     })
     .to_string();
 
-    // Local HTTP server serving both registry.json documents
     let off_clone = official_index_body.clone();
     let evil_clone = evil_index_body.clone();
     let app = Router::new()
@@ -429,7 +423,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
         .save(&dirs.plugin_sources_path())
         .expect("save sources");
 
-    // Pre-populate shared discovery cache for both sources
     let now = zenpie_x::now_unix_secs();
     for (sid, body, rev) in [
         (OFFICIAL_SOURCE_ID, &official_index_body, 14u64),
@@ -449,7 +442,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
         .expect("write discovery cache");
     }
 
-    // Seed a stale v1 update-summary.json that recorded provider-zenmux as local_only
     let stale_v1 = serde_json::json!({
         "schema_version": 1,
         "fingerprint": "stale-v1",
@@ -462,7 +454,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
     )
     .expect("write stale v1");
 
-    // Install legacy provider-zenmux 0.1.0 (NO plugin-state/provider-zenmux.json!) + runtime data/
     let zenmux_dir = dirs.plugins().join("provider-zenmux");
     std::fs::create_dir_all(zenmux_dir.join("data")).expect("mkdir zenmux");
     std::fs::write(
@@ -472,7 +463,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
     .expect("write zenmux 0.1.0");
     std::fs::write(zenmux_dir.join("data/state.json"), r#"{"keep":true}"#).expect("keep data");
 
-    // Install legacy foreign plugin (NO plugin-state, repo does NOT match official or evil)
     let foreign_dir = dirs.plugins().join("provider-foreign");
     std::fs::create_dir_all(&foreign_dir).expect("mkdir foreign");
     std::fs::write(
@@ -494,8 +484,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
     opts.ipc = false;
     let gw = start(opts).await.expect("start gateway");
 
-    // 1. updates_local must bypass stale v1 cache, detect 0.1.0 -> 1.0.2 from official (NOT evil 9.9.9),
-    //    and keep foreign plugin strictly LocalOnly!
     let updates = gw.shared.updates_local().expect("updates_local");
     assert!(
         updates.iter().any(|u| matches!(
@@ -512,7 +500,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
         )),
         "foreign legacy plugin must NOT be hijacked by evil source: {updates:?}"
     );
-    // Verify update-summary.json was upgraded to v2 on disk
     let persisted_summary: UpdateSummaryCache = serde_json::from_slice(
         &std::fs::read(dirs.cache.join("discovery/update-summary.json")).expect("read summary"),
     )
@@ -522,7 +509,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
         UpdateSummaryCache::SCHEMA_VERSION
     );
 
-    // 2. Cross-repo preview MUST be rejected for both foreign plugin and explicit evil source override
     assert!(
         gw.shared.preview("provider-foreign", None).await.is_err(),
         "foreign legacy plugin must be rejected from index preview"
@@ -535,7 +521,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
         "explicit cross-source override must be rejected"
     );
 
-    // 3. Preview, apply, and rollback legacy provider-zenmux 0.1.0 -> 1.0.2 -> 0.1.0
     let diff = gw
         .shared
         .preview("provider-zenmux", None)
@@ -572,7 +557,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
         if id == "provider-zenmux" && installed == "1.0.2"
     )));
 
-    // Rollback reverts to 0.1.0 and removes the newly created plugin-state file
     let rolled = gw
         .shared
         .rollback_plugin("provider-zenmux")
@@ -581,7 +565,6 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
     assert_eq!(rolled, "0.1.0");
     assert!(InstallState::load(&dirs.data, "provider-zenmux").is_none());
 
-    // 4. Pinning a legacy plugin without plugin-state succeeds and immediately invalidates update cache
     gw.shared
         .set_pinned("provider-zenmux", true)
         .expect("pin legacy plugin");
@@ -699,7 +682,6 @@ cardinality = "multi"
     )
     .expect("write discovery cache");
 
-    // Install legacy 0.1.0 with ABI 0.1 inside a NON-CANONICAL directory name (`legacy-demo`)
     let non_canonical = dirs.plugins().join("legacy-demo");
     std::fs::create_dir_all(non_canonical.join("data")).expect("mkdir legacy");
     std::fs::write(
@@ -733,7 +715,6 @@ cardinality = "multi"
     opts.ipc = false;
     let gw = start(opts).await.expect("start gateway");
 
-    // 1. ABI 0.1 plugin MUST appear in plugin_infos() as Rejected (never silently dropped)
     let infos = gw.shared.plugin_infos();
     let legacy_info = infos
         .iter()
@@ -745,7 +726,6 @@ cardinality = "multi"
         zenpie_api::PluginState::Rejected { .. }
     ));
 
-    // 2. Catalog marks it installed by manifest.id, and updates_local detects 0.1.0 -> 1.0.2
     let cat = gw.shared.catalog_local(None, false).expect("catalog_local");
     assert!(
         cat.plugins
@@ -760,7 +740,6 @@ cardinality = "multi"
         if id == "provider-legacy-demo" && installed == "0.1.0" && latest == "1.0.2"
     )));
 
-    // 3. Preview + apply upgrades cleanly to canonical directory, keeps data/, cleans old folder
     let diff = gw
         .shared
         .preview("provider-legacy-demo", None)
@@ -883,7 +862,6 @@ async fn updates_local_cold_cache_with_enabled_official_source_never_emits_or_pe
     opts.ipc = false;
     let gw = start(opts).await.expect("start gateway");
 
-    // Cache is cold (`cache/discovery/official.json` does not exist yet)
     let updates = gw.shared.updates_local().expect("updates_local");
     assert!(
         updates.iter().any(|u| matches!(

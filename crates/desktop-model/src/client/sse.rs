@@ -1,11 +1,8 @@
-
-
 use zenpie_api::{ADMIN_HEADER, Event, paths};
 
 use super::{AdminClient, ClientError, http_err};
 
 impl AdminClient {
-    
     pub async fn events(&self) -> Result<EventStream, ClientError> {
         let resp = self
             .http
@@ -29,7 +26,6 @@ impl AdminClient {
     }
 }
 
-
 #[derive(Debug)]
 pub struct EventStream {
     resp: reqwest::Response,
@@ -37,7 +33,6 @@ pub struct EventStream {
 }
 
 impl EventStream {
-    
     pub async fn next(&mut self) -> Option<Result<Event, ClientError>> {
         loop {
             if let Some(pos) = find_frame_end(&self.buf) {

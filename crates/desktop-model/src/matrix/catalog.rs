@@ -1,5 +1,3 @@
-
-
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -10,7 +8,6 @@ pub use super::skills_catalog::{
     SkillTopicRules, SkillsCuratedCatalogMeta, default_curated_skill_hits, enrich_skill_hit,
     filter_and_group_skills,
 };
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpSourceMeta {
@@ -28,13 +25,11 @@ pub struct McpSourceMeta {
     pub attribution: Option<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpCategoryMeta {
     pub code: String,
     pub label: String,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCategoryRule {
@@ -43,7 +38,6 @@ pub struct McpCategoryRule {
     pub keywords: Vec<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCategoryRules {
     #[serde(default)]
@@ -51,7 +45,6 @@ pub struct McpCategoryRules {
     #[serde(default)]
     pub rules: Vec<McpCategoryRule>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpAuthBadgeRules {
@@ -84,7 +77,6 @@ impl Default for McpAuthBadgeRules {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCuratedHeaderMeta {
     pub name: String,
@@ -97,7 +89,6 @@ pub struct McpCuratedHeaderMeta {
     #[serde(default)]
     pub console_url: Option<String>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCuratedEntryMeta {
@@ -129,7 +120,6 @@ pub struct McpCuratedEntryMeta {
     #[serde(default)]
     pub headers: Vec<McpCuratedHeaderMeta>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpCuratedCatalogMeta {
@@ -180,7 +170,6 @@ impl Default for McpCuratedCatalogMeta {
 }
 
 impl McpCuratedCatalogMeta {
-    
     pub fn sources_or_default(&self) -> &[McpSourceMeta] {
         if self.sources.is_empty() {
             NEUTRAL_MCP_SOURCES.as_slice()
@@ -189,7 +178,6 @@ impl McpCuratedCatalogMeta {
         }
     }
 
-    
     pub fn categories_or_default(&self) -> &[McpCategoryMeta] {
         if self.categories.is_empty() {
             NEUTRAL_MCP_CATEGORIES.as_slice()
@@ -198,7 +186,6 @@ impl McpCuratedCatalogMeta {
         }
     }
 
-    
     pub fn find_source(&self, id: &str) -> &McpSourceMeta {
         let list = self.sources_or_default();
         list.iter()
@@ -206,14 +193,12 @@ impl McpCuratedCatalogMeta {
             .unwrap_or(&list[0])
     }
 
-    
     pub fn has_category(&self, code: &str) -> bool {
         self.categories_or_default()
             .iter()
             .any(|c| c.code.eq_ignore_ascii_case(code.trim()))
     }
 
-    
     pub fn category_label<'a>(&'a self, code: &'a str) -> &'a str {
         let trimmed = code.trim();
         if let Some(found) = self
@@ -231,20 +216,14 @@ impl McpCuratedCatalogMeta {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpAuthBadge {
-    
-    Keyless {
-        
-        optional_key_available: bool,
-    },
-    
+    Keyless { optional_key_available: bool },
+
     RequiredKey,
 }
 
 impl McpAuthBadge {
-    
     pub fn pill_label(self, rules: &McpAuthBadgeRules) -> &str {
         match self {
             Self::Keyless { .. } => {
@@ -258,7 +237,6 @@ impl McpAuthBadge {
         }
     }
 
-    
     pub const fn requires_secret(self) -> bool {
         matches!(self, Self::RequiredKey)
     }
@@ -278,7 +256,6 @@ fn lookup_curated_entry<'a>(
                 && (e.host.eq_ignore_ascii_case(&h) || e.title.eq_ignore_ascii_case(&h)))
     })
 }
-
 
 pub fn resolve_mcp_category(
     meta: &McpCuratedCatalogMeta,
@@ -323,7 +300,6 @@ pub fn resolve_mcp_category(
         fallback.to_string()
     }
 }
-
 
 pub fn resolve_mcp_auth_badge(
     meta: &McpCuratedCatalogMeta,
@@ -370,7 +346,6 @@ pub fn resolve_mcp_auth_badge(
         }
     }
 }
-
 
 pub fn resolve_header_console_url(
     meta: &McpCuratedCatalogMeta,
@@ -419,7 +394,6 @@ fn is_safe_http_url(raw: &str) -> bool {
     valid_scheme && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-
 pub fn mcp_source_badge<'a>(
     meta: &'a McpCuratedCatalogMeta,
     source: Option<&'a str>,
@@ -437,7 +411,6 @@ pub fn mcp_source_badge<'a>(
     }
     Some(key)
 }
-
 
 pub fn attribution_display_and_url(raw: &str) -> Option<(String, Option<String>)> {
     let trimmed = raw.trim();
@@ -465,7 +438,6 @@ pub fn attribution_display_and_url(raw: &str) -> Option<(String, Option<String>)
     }
     Some((trimmed.to_string(), None))
 }
-
 
 pub fn filter_mcp_listings(
     meta: &McpCuratedCatalogMeta,

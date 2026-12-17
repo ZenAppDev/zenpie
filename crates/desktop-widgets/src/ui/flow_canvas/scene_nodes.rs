@@ -1,5 +1,3 @@
-use std::f32::consts::FRAC_PI_2;
-use cpui::{Color, Painter};
 use super::engine::{
     NodeVisualState, RippleKind, agent_state_from_flights, hub_charge_from_flights,
     provider_state_from_flights, socket_flashes_from_flights,
@@ -12,6 +10,8 @@ use super::paint::{
 use super::scene::FlowSceneArgs;
 use super::{HoverTarget, Vec2};
 use crate::ui::components::{c, weight};
+use cpui::{Color, Painter};
+use std::f32::consts::FRAC_PI_2;
 
 pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
     let p = scene.palette;
@@ -40,7 +40,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         c(0xFFFFFF).alpha(if p.is_translucent() { 0.88 } else { 0.98 })
     };
 
-    
     let hub_hovered = matches!(scene.hovered, Some(HoverTarget::Hub));
     let (hub_out_charge, hub_ret_charge) = hub_charge_from_flights(flights, now_secs);
     let any_transit = flights.iter().any(|f| f.is_active());
@@ -80,7 +79,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         (signal.outbound_halo, signal.outbound_line)
     };
 
-    
     paint_radial_glow(
         painter,
         Vec2::new(layout.hub_center.x, layout.hub_center.y + 5.0),
@@ -101,7 +99,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         );
     }
 
-    
     if any_transit {
         let start = scene.halo_angle_deg.to_radians();
         paint_arc_stroke(
@@ -185,7 +182,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         },
     );
 
-    
     let flashes = socket_flashes_from_flights(flights, now_secs);
     for (socket_pt, out_f, ret_f) in [
         (
@@ -239,7 +235,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         );
     }
 
-    
     if snapshot.is_standby() {
         let ghost_fill = if dark {
             c(p.surface_container_high()).alpha(0.42)
@@ -292,7 +287,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         return;
     }
 
-    
     let hovered_agent = match scene.hovered {
         Some(HoverTarget::Agent(k)) => Some(k.as_str()),
         _ => None,
@@ -391,7 +385,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
             },
         );
 
-        
         paint_disc(
             painter,
             pos.port,
@@ -406,7 +399,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         );
     }
 
-    
     for (idx, pos) in layout.providers.iter().enumerate() {
         let Some(prov) = snapshot.providers.get(idx) else {
             continue;
@@ -478,7 +470,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
             );
         }
 
-        
         let mut right_reserve = 10.0;
         if let Some(badge) = state.phase_badge.as_deref() {
             let tw = paint_canvas_label(
@@ -566,7 +557,6 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
             );
         }
 
-        
         paint_disc(
             painter,
             pos.port,

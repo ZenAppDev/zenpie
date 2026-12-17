@@ -1,5 +1,3 @@
-
-
 use std::hash::{Hash, Hasher};
 
 use super::sheets::{clear_agent_sheet_states, open_agent_model_sheet_state};
@@ -348,7 +346,6 @@ impl ShellView {
     }
 }
 
-
 pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let aid = canonical_agent_id(&row.plugin_id);
@@ -427,7 +424,6 @@ pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u
     h.finish()
 }
 
-
 pub(super) fn resolve_agent_has_pending_changes(live: &LiveMatrix, row: &LiveAgentRow) -> bool {
     if row.policy.mode == AgentOwnershipMode::Private {
         return false;
@@ -435,8 +431,7 @@ pub(super) fn resolve_agent_has_pending_changes(live: &LiveMatrix, row: &LiveAge
     if let Some(&(_, has_changes)) = live.agent_pending_changes.get(&row.plugin_id) {
         return has_changes;
     }
-    
-    
+
     let sel_synced = row.last_snapshot.is_some()
         || row.private_state.has_managed_rules
         || !row.private_state.managed_skill_names.is_empty();

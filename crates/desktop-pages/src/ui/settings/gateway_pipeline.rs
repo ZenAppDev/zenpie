@@ -1,6 +1,3 @@
-
-
-
 use std::collections::BTreeSet;
 
 use cpui::Ui;
@@ -44,7 +41,6 @@ fn observer_is_remote_destination(live: &LiveMatrix, plugin_id: &str) -> bool {
 }
 
 impl ShellView {
-    
     pub(super) fn gateway_pipeline_tab(
         &mut self,
         ui: &mut Ui<'_>,
@@ -76,10 +72,8 @@ impl ShellView {
         let mut open_plugins_cat: Option<(PluginSection, PluginCategory)> = None;
         let mut inspect_plugin: Option<(PluginCategory, String)> = None;
 
-        
         render_pipeline_topology_strip(ui, &p, &pipeline, &mw_names);
 
-        
         let mw_len = pipeline.middlewares.len();
         outlined_card(ui, &p).p(18.0).gap(12.0).children(|ui| {
             ui.row()
@@ -174,7 +168,7 @@ impl ShellView {
                                         .items_center()
                                         .gap(12.0)
                                         .children(|ui| {
-                                            
+
                                             ui.row()
                                                 .size(28.0, 28.0)
                                                 .rounded(size::COMPACT_CONTROL_RADIUS)
@@ -371,7 +365,6 @@ impl ShellView {
             }
         });
 
-        
         let obs_len = pipeline.observers.len();
         outlined_card(ui, &p).p(18.0).gap(12.0).children(|ui| {
             ui.row()
@@ -581,7 +574,6 @@ fn render_pipeline_topology_strip(
         .justify_between()
         .gap(12.0)
         .children(|ui| {
-            
             ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                 topology_endpoint_pill(ui, p, "AI 工具请求");
                 if active_mws.is_empty() {
@@ -614,7 +606,6 @@ fn render_pipeline_topology_strip(
                 topology_endpoint_pill(ui, p, "模型服务商");
             });
 
-            
             ui.row().items_center().gap(10.0).children(|ui| {
                 ui.row().w(1.0).h(18.0).bg(c(p.hairline));
                 ui.row()

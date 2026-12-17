@@ -1,18 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[cfg(test)]
 mod tests;
 
@@ -27,38 +12,33 @@ use zenpie_x::dirs::Dirs;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
-
 pub const UNIX_CLI_NAME: &str = "zenpie";
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliInstallStatus {
-    
     Installed,
-    
+
     NeedsUpdate,
-    
+
     NotInstalled,
-    
+
     Conflict,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliInstallInfo {
-    
     pub status: CliInstallStatus,
-    
+
     pub executable_path: Option<PathBuf>,
-    
+
     pub install_path: Option<PathBuf>,
-    
+
     pub existing_target: Option<PathBuf>,
-    
+
     pub dir_in_path: bool,
-    
+
     pub can_uninstall: bool,
-    
+
     pub requires_elevation: bool,
 }
 
@@ -75,7 +55,6 @@ impl Default for CliInstallInfo {
         }
     }
 }
-
 
 pub fn inspect(dirs: &Dirs) -> CliInstallInfo {
     #[cfg(target_os = "windows")]
@@ -96,7 +75,6 @@ pub fn inspect(dirs: &Dirs) -> CliInstallInfo {
         )
     }
 }
-
 
 pub fn install(dirs: &Dirs) -> Result<CliInstallInfo, String> {
     #[cfg(target_os = "windows")]
@@ -123,7 +101,6 @@ pub fn install(dirs: &Dirs) -> Result<CliInstallInfo, String> {
     }
 }
 
-
 pub fn uninstall(dirs: &Dirs) -> Result<CliInstallInfo, String> {
     #[cfg(target_os = "windows")]
     {
@@ -147,8 +124,6 @@ pub fn uninstall(dirs: &Dirs) -> Result<CliInstallInfo, String> {
         )
     }
 }
-
-
 
 #[cfg(unix)]
 pub fn default_unix_candidate_dirs(home: Option<&Path>) -> Vec<PathBuf> {
@@ -202,8 +177,6 @@ fn resolve_symlink_target(link_path: &Path, raw_target: PathBuf) -> PathBuf {
     }
 }
 
-
-
 #[cfg(unix)]
 fn unix_dir_likely_user_writable(dir: &Path) -> bool {
     let Ok(meta) = fs::metadata(dir) else {
@@ -213,7 +186,7 @@ fn unix_dir_likely_user_writable(dir: &Path) -> bool {
         return false;
     }
     let mode = meta.mode();
-    
+
     if (mode & 0o002) != 0 {
         return true;
     }
@@ -223,15 +196,12 @@ fn unix_dir_likely_user_writable(dir: &Path) -> bool {
 #[cfg(unix)]
 fn pick_preferred_unix_install_dir(candidates: &[PathBuf], is_macos: bool) -> Option<PathBuf> {
     if is_macos {
-        
-        
         candidates
             .iter()
             .find(|d| d.as_path() == Path::new("/usr/local/bin"))
             .or_else(|| candidates.first())
             .cloned()
     } else {
-        
         for dir in candidates {
             if dir.as_path() == Path::new("/usr/local/bin") && unix_dir_likely_user_writable(dir) {
                 return Some(dir.clone());
@@ -244,7 +214,6 @@ fn pick_preferred_unix_install_dir(candidates: &[PathBuf], is_macos: bool) -> Op
             .cloned()
     }
 }
-
 
 #[cfg(unix)]
 pub fn inspect_unix_with(
@@ -286,7 +255,6 @@ pub fn inspect_unix_with(
         } else if let Some(exe) = current_exe
             && paths_refer_to_same_file(&link_path, exe)
         {
-            
             return CliInstallInfo {
                 status: CliInstallStatus::Installed,
                 executable_path: exe_buf,
@@ -317,8 +285,6 @@ pub fn inspect_unix_with(
 
     let preferred_dir = pick_preferred_unix_install_dir(candidates, is_macos);
     if let Some(conflict_path) = conflict {
-        
-        
         let preferred_link = preferred_dir.as_ref().map(|d| d.join(UNIX_CLI_NAME));
         if preferred_link.as_ref() == Some(&conflict_path) || preferred_dir.is_none() {
             let dir = conflict_path.parent().unwrap_or_else(|| Path::new("/"));
@@ -357,11 +323,8 @@ pub fn inspect_unix_with(
 
 #[cfg(unix)]
 fn is_standard_macos_path(dir: &Path, is_macos: bool) -> bool {
-    
-    
     is_macos && dir == Path::new("/usr/local/bin")
 }
-
 
 #[cfg(unix)]
 pub fn install_unix_with<F>(
@@ -421,7 +384,6 @@ where
         Err(err) => Err(format!("无法在 {} 创建软链：{err}", target_link.display())),
     }
 }
-
 
 #[cfg(unix)]
 pub fn uninstall_unix_with<F>(
@@ -519,7 +481,7 @@ pub fn build_privileged_install_script(
     let exe_q = posix_shell_quote(&exe.to_string_lossy())?;
     let dir_q = posix_shell_quote(&target_dir.to_string_lossy())?;
     let link_q = posix_shell_quote(&target_link.to_string_lossy())?;
-    
+
     Ok(format!(
         "mkdir -p {dir_q} && {{ [ ! -e {link_q} ] || [ -L {link_q} ]; }} && ln -sf {exe_q} {link_q}"
     ))
@@ -556,9 +518,6 @@ fn run_macos_privileged_shell(script: &str) -> Result<(), String> {
     }
 }
 
-
-
-
 #[cfg(any(target_os = "windows", test))]
 pub fn parse_windows_reg_path_output(stdout: &str) -> Option<String> {
     for line in stdout.lines() {
@@ -588,7 +547,6 @@ pub fn parse_windows_reg_path_output(stdout: &str) -> Option<String> {
     None
 }
 
-
 #[cfg(any(target_os = "windows", test))]
 pub fn windows_path_contains(raw_path: &str, dir: &Path) -> bool {
     let needle = crate::win_install::normalize_windows_path(dir);
@@ -601,7 +559,6 @@ pub fn windows_path_contains(raw_path: &str, dir: &Path) -> bool {
             && crate::win_install::normalize_windows_path(Path::new(trimmed)) == needle
     })
 }
-
 
 #[cfg(any(target_os = "windows", test))]
 pub fn windows_path_append(raw_path: &str, dir: &Path) -> String {
@@ -617,7 +574,6 @@ pub fn windows_path_append(raw_path: &str, dir: &Path) -> String {
         format!("{trimmed};{dir_str}")
     }
 }
-
 
 #[cfg(any(target_os = "windows", test))]
 pub fn windows_path_remove(raw_path: &str, dir: &Path) -> String {
@@ -663,7 +619,6 @@ fn read_windows_user_path() -> Result<String, String> {
         .output()
         .map_err(|e| format!("无法查询用户 PATH：{e}"))?;
     if !output.status.success() {
-        
         return Ok(String::new());
     }
     let stdout = String::from_utf8_lossy(&output.stdout);

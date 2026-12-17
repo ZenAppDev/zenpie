@@ -1,18 +1,10 @@
-
-
-
-
 pub const TEXT_SCALE_STEPS: [f32; 5] = [0.90, 1.00, 1.10, 1.15, 1.25];
-
 
 pub const DEFAULT_TEXT_SCALE: f32 = 1.0;
 
-
 pub const MIN_TEXT_SCALE: f32 = 0.90;
 
-
 pub const MAX_TEXT_SCALE: f32 = 1.25;
-
 
 pub fn clamp_text_scale(scale: f32) -> f32 {
     if !scale.is_finite() {
@@ -20,7 +12,6 @@ pub fn clamp_text_scale(scale: f32) -> f32 {
     }
     scale.clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE)
 }
-
 
 pub fn step_text_scale(current: f32, delta: i8) -> f32 {
     let clamped = clamp_text_scale(current);
@@ -39,32 +30,26 @@ pub fn step_text_scale(current: f32, delta: i8) -> f32 {
     TEXT_SCALE_STEPS[next]
 }
 
-
 pub fn format_text_scale(scale: f32) -> String {
     format!("{}%", (clamp_text_scale(scale) * 100.0).round() as u32)
 }
 
-
-
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontScheme {
-    
     SystemDefault,
-    
+
     CjkModern,
-    
+
     CleanSans,
-    
+
     Developer,
-    
+
     PlexPro,
-    
+
     WenKai,
 }
 
 impl FontScheme {
-    
     pub const ALL: &'static [Self] = &[
         Self::SystemDefault,
         Self::CjkModern,
@@ -74,7 +59,6 @@ impl FontScheme {
         Self::WenKai,
     ];
 
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::SystemDefault => "system_default",
@@ -86,7 +70,6 @@ impl FontScheme {
         }
     }
 
-    
     pub const fn label(self) -> &'static str {
         match self {
             Self::SystemDefault => "系统默认",
@@ -98,13 +81,10 @@ impl FontScheme {
         }
     }
 
-    
-    
     pub const fn is_downloadable_scheme(self) -> bool {
         matches!(self, Self::Developer | Self::PlexPro | Self::WenKai)
     }
 
-    
     pub const fn subtitle(self) -> &'static str {
         match self {
             Self::SystemDefault => {
@@ -155,7 +135,6 @@ impl FontScheme {
         }
     }
 
-    
     pub const fn ui_font(self) -> Option<&'static str> {
         match self {
             Self::SystemDefault => None,
@@ -193,7 +172,6 @@ impl FontScheme {
         }
     }
 
-    
     pub const fn mono_font(self) -> Option<&'static str> {
         match self {
             Self::SystemDefault => None,
@@ -217,7 +195,6 @@ impl FontScheme {
         }
     }
 
-    
     pub const fn resolved_ui_font(self) -> &'static str {
         match self.ui_font() {
             Some(f) => f,
@@ -225,7 +202,6 @@ impl FontScheme {
         }
     }
 
-    
     pub const fn resolved_mono_font(self) -> &'static str {
         match self.mono_font() {
             Some(f) => f,
@@ -233,7 +209,6 @@ impl FontScheme {
         }
     }
 
-    
     pub fn matches(self, ui_font: Option<&str>, mono_font: Option<&str>) -> bool {
         fn norm(opt: Option<&str>) -> Option<&str> {
             opt.map(str::trim).filter(|s| !s.is_empty())
@@ -249,7 +224,6 @@ impl FontScheme {
     }
 }
 
-
 #[cfg(target_os = "windows")]
 pub const UI_PRESETS: &[(&str, &str)] = &[
     ("", "系统默认"),
@@ -263,7 +237,6 @@ pub const UI_PRESETS: &[(&str, &str)] = &[
     ("HarmonyOS Sans SC", "鸿蒙黑体"),
     ("MiSans", "小米兰亭"),
 ];
-
 
 #[cfg(target_os = "macos")]
 pub const UI_PRESETS: &[(&str, &str)] = &[
@@ -279,7 +252,6 @@ pub const UI_PRESETS: &[(&str, &str)] = &[
     ("MiSans", "小米兰亭"),
 ];
 
-
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub const UI_PRESETS: &[(&str, &str)] = &[
     ("", "系统默认"),
@@ -292,7 +264,6 @@ pub const UI_PRESETS: &[(&str, &str)] = &[
     ("HarmonyOS Sans SC", "鸿蒙黑体"),
     ("MiSans", "小米兰亭"),
 ];
-
 
 #[cfg(target_os = "windows")]
 pub const MONO_PRESETS: &[(&str, &str)] = &[
@@ -307,7 +278,6 @@ pub const MONO_PRESETS: &[(&str, &str)] = &[
     ("Sarasa Mono SC", "更纱黑体等宽"),
 ];
 
-
 #[cfg(target_os = "macos")]
 pub const MONO_PRESETS: &[(&str, &str)] = &[
     ("", "系统默认"),
@@ -319,7 +289,6 @@ pub const MONO_PRESETS: &[(&str, &str)] = &[
     ("Maple Mono", "Maple Mono"),
     ("Sarasa Mono SC", "更纱黑体等宽"),
 ];
-
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub const MONO_PRESETS: &[(&str, &str)] = &[
@@ -333,7 +302,6 @@ pub const MONO_PRESETS: &[(&str, &str)] = &[
     ("Maple Mono", "Maple Mono"),
     ("Sarasa Mono SC", "更纱黑体等宽"),
 ];
-
 
 pub const fn default_ui_font() -> &'static str {
     #[cfg(target_os = "windows")]
@@ -350,7 +318,6 @@ pub const fn default_ui_font() -> &'static str {
     }
 }
 
-
 pub const fn default_mono_font() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -365,7 +332,6 @@ pub const fn default_mono_font() -> &'static str {
         "JetBrains Mono"
     }
 }
-
 
 pub const fn classic_mono_font() -> &'static str {
     #[cfg(target_os = "windows")]
@@ -382,7 +348,6 @@ pub const fn classic_mono_font() -> &'static str {
     }
 }
 
-
 pub fn resolve_ui_font(custom: Option<&str>) -> String {
     custom
         .map(str::trim)
@@ -391,7 +356,6 @@ pub fn resolve_ui_font(custom: Option<&str>) -> String {
         .to_string()
 }
 
-
 pub fn resolve_mono_font(custom: Option<&str>) -> String {
     custom
         .map(str::trim)
@@ -399,7 +363,6 @@ pub fn resolve_mono_font(custom: Option<&str>) -> String {
         .unwrap_or(default_mono_font())
         .to_string()
 }
-
 
 pub fn display_ui_font(custom: Option<&str>) -> String {
     match custom.map(str::trim).filter(|s| !s.is_empty()) {
@@ -411,7 +374,6 @@ pub fn display_ui_font(custom: Option<&str>) -> String {
     }
 }
 
-
 pub fn display_mono_font(custom: Option<&str>) -> String {
     match custom.map(str::trim).filter(|s| !s.is_empty()) {
         None => "系统默认".to_string(),
@@ -422,81 +384,75 @@ pub fn display_mono_font(custom: Option<&str>) -> String {
     }
 }
 
-
 pub mod size {
-    
+
     pub const TOPBAR_H: f32 = 46.0;
-    
+
     pub const SIDEBAR_W: f32 = 228.0;
-    
+
     pub const SIDEBAR_COLLAPSED_W: f32 = 64.0;
-    
+
     pub const COLLAPSE_BELOW: f32 = 1080.0;
-    
+
     pub const MIN_WINDOW: (f32, f32) = (960.0, 640.0);
-    
+
     pub const DEFAULT_WINDOW: (f32, f32) = (1560.0, 960.0);
-    
+
     pub const MACOS_TRAFFIC_LIGHTS: f32 = 76.0;
-    
+
     pub const COMMAND_BAR_W: (f32, f32) = (320.0, 420.0);
-    
+
     pub const TRACK_RADIUS: f32 = 10.0;
-    
+
     pub const CONTROL_RADIUS: f32 = 7.0;
-    
+
     pub const COMPACT_TRACK_RADIUS: f32 = 8.0;
-    
+
     pub const COMPACT_CONTROL_RADIUS: f32 = 5.0;
-    
+
     pub const TRACK_PADDING: f32 = 3.0;
-    
+
     pub const CARD_RADIUS: f32 = 10.0;
-    
+
     pub const SHEET_RADIUS: f32 = 16.0;
-    
+
     pub const REMOTE_SHEET_W: f32 = 480.0;
-    
+
     pub const WORKSPACE_POPOVER_W: f32 = 280.0;
-    
+
     pub const REMOTE_BANNER_H: f32 = 28.0;
-    
+
     pub const CONTENT_MAX_W: f32 = 1360.0;
-    
+
     pub const CONTENT_PAD: (f32, f32) = (24.0, 32.0);
-    
+
     pub const MASTER_LIST_W: f32 = 280.0;
-    
+
     pub const GRID_GAP: f32 = 16.0;
-    
+
     pub const MIN_CARD_W: f32 = 260.0;
-    
+
     pub const DRAWER_W: f32 = 520.0;
-    
+
     pub const FORM_MAX_W: f32 = 720.0;
 }
 
-
-
-
-
 pub mod type_scale {
-    
+
     pub const H1: (f32, u16, f32) = (20.0, 600, 28.0);
-    
+
     pub const BODY: (f32, u16, f32) = (14.0, 400, 21.0);
-    
+
     pub const GROUP: (f32, u16, f32) = (14.0, 600, 21.0);
-    
+
     pub const SUB: (f32, u16, f32) = (13.0, 400, 19.0);
-    
+
     pub const CAPTION: (f32, u16, f32) = (12.0, 400, 17.0);
-    
+
     pub const CODE: (f32, u16, f32) = (12.0, 400, 18.0);
-    
+
     pub const METRIC: (f32, u16, f32) = (24.0, 600, 30.0);
 
-    
     pub fn scaled(base: (f32, u16, f32), scale: f32) -> (f32, u16, f32) {
         let s = super::clamp_text_scale(scale);
         (
@@ -507,16 +463,13 @@ pub mod type_scale {
     }
 }
 
-
 pub const fn grid_columns(window_width: f32) -> usize {
     if window_width >= 1280.0 { 3 } else { 2 }
 }
 
-
 pub const fn sidebar_collapsed(window_width: f32) -> bool {
     window_width < size::COLLAPSE_BELOW
 }
-
 
 pub fn contrast_ratio(fg: u32, bg: u32) -> f64 {
     fn lum(c: u32) -> f64 {

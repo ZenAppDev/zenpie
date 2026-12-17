@@ -1,7 +1,5 @@
 pub use desktop_widgets::ui::state::helpers::*;
 
-
-
 use std::time::{Duration, Instant};
 
 use cpui::Ui;
@@ -44,7 +42,6 @@ impl ShellView {
         (url, status)
     }
 
-    
     pub fn copy_gateway_endpoint(&mut self, ui: &mut Ui<'_>) {
         let (url, _) = self.gateway_endpoint_and_status();
         ui.copy_text(&url);
@@ -71,8 +68,6 @@ impl ShellView {
 }
 
 const APPLIED_UPDATE_HINT_PREFIX: &str = "已更新到 v";
-
-
 
 pub(in crate::ui) fn is_applied_update_hint(hint: &str) -> bool {
     hint.starts_with(APPLIED_UPDATE_HINT_PREFIX)

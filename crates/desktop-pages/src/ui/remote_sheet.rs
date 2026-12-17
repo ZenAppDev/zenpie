@@ -1,5 +1,3 @@
-
-
 use cpui::{Color, Key, Place, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
@@ -17,7 +15,6 @@ use crate::ui::components::{
     c, c_alpha, hairline_h, info_pill, label, mono_text, pointer_on_hover, status_pill, weight,
 };
 use crate::ui::motion::{motion_for, mount_gated_shimmer, overlay_shadow};
-
 
 #[derive(Debug)]
 pub(super) struct RemotePairingSheetState {
@@ -51,7 +48,6 @@ impl Default for RemotePairingSheetState {
 }
 
 impl RemotePairingSheetState {
-    
     pub(super) fn apply_prefill(&mut self, raw: &str, tx: Option<&UnboundedSender<Command>>) {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -71,7 +67,6 @@ impl RemotePairingSheetState {
         }
     }
 
-    
     pub(super) fn ingest_pairing_text(&mut self, raw: &str, tx: Option<&UnboundedSender<Command>>) {
         match parse_pairing_uri(raw) {
             Ok(parsed) => {
@@ -100,7 +95,6 @@ impl RemotePairingSheetState {
                 }
             }
             Err(err) => {
-                
                 if raw.contains("key=") {
                     self.hero_input.clear();
                 }
@@ -109,7 +103,6 @@ impl RemotePairingSheetState {
         }
     }
 
-    
     pub(super) fn build_probe_command(&mut self) -> Option<Command> {
         let raw_addr = self.hero_input.trim().to_string();
         let admin_key = self.admin_key_input.trim().to_string();
@@ -139,7 +132,6 @@ impl RemotePairingSheetState {
         })
     }
 
-    
     pub(super) fn build_connect_command(&mut self) -> Option<Command> {
         let raw_addr = self.hero_input.trim().to_string();
         let admin_key_input = self.admin_key_input.trim().to_string();
@@ -181,7 +173,6 @@ impl RemotePairingSheetState {
             };
             (Some(parsed.id), final_name, final_inf)
         } else {
-            
             (None, name_input, custom_inf)
         };
         let admin_url = parsed.admin_url;
@@ -293,7 +284,6 @@ fn render_probe_status_strip(
 }
 
 impl ShellView {
-    
     pub(super) fn open_remote_pairing_sheet(&mut self, prefill: Option<String>) {
         if self.is_remote_workspace() {
             return;
@@ -313,7 +303,6 @@ impl ShellView {
         self.pending_pairing_prefill = None;
     }
 
-    
     pub(super) fn remote_pairing_sheet_overlay(&mut self, ui: &mut Ui<'_>) {
         let shown = ui.animate_with(
             "remote-pairing-presence",
@@ -369,7 +358,7 @@ impl ShellView {
             .bg(Color::hex(0x000000).alpha(scrim_alpha))
             .items_center()
             .children_with_response(|ui| {
-                
+
                 let _ = ui
                     .column()
                     .w(size::REMOTE_SHEET_W)
@@ -381,7 +370,7 @@ impl ShellView {
                     .shadow(sh_blur, sh_off, sh_col)
                     .opacity(shown)
                     .children_with_response(|ui| {
-                        
+
                         ui.row()
                             .w_fill()
                             .items_center()
@@ -404,7 +393,7 @@ impl ShellView {
                                 }
                             });
 
-                        
+
                         ui.column().w_fill().gap(5.0).children(|ui| {
                             ui.row()
                                 .w_fill()
@@ -472,7 +461,7 @@ impl ShellView {
                             );
                         });
 
-                        
+
                         if let Some(err) = &state.parse_error {
                             ui.row()
                                 .w_fill()
@@ -486,7 +475,7 @@ impl ShellView {
                                 });
                         }
 
-                        
+
                         ui.row().w_fill().gap(10.0).children(|ui| {
                             ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "显示名称（选填）");
@@ -514,13 +503,13 @@ impl ShellView {
                             });
                         });
 
-                        
+
                         ui.checkbox(
                             &mut state.allow_local_forwarding,
                             "同时允许本机直接调用这台服务器的 AI 模型",
                         );
 
-                        
+
                         ui.column().w_fill().gap(8.0).children(|ui| {
                             let (_, adv_resp) = ui
                                 .row()
@@ -569,7 +558,7 @@ impl ShellView {
                             }
                         });
 
-                        
+
                         render_probe_status_strip(
                             ui,
                             &p,
@@ -580,7 +569,7 @@ impl ShellView {
 
                         hairline_h(ui, &p);
 
-                        
+
                         ui.row()
                             .w_fill()
                             .flex_wrap()

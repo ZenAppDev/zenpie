@@ -1,10 +1,3 @@
-//! 本机 IPC 命令（ 01-architecture.md CLI 经平台安全 IPC 委托运行中的 `zenpie serve`，保证数据目录唯一写入者）。
-//!
-//! IPC 端点只有同一用户能连（Unix `0600` 套接字 / 本机命名管道），因此它是本机的信任根：
-//! 首次启动没有任何管理 Key 时，桌面端 daemonctl 与 CLI 经 IPC 签发第一把。
-//!
-//! 请求：`{"cmd": "...", ...}`；响应：`{"ok": <结果>}` 或 `{"err": "<原因>"}`。
-
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -333,22 +326,15 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
     }
 }
 
-/// 首次空库启动自动签发的初始管理密钥与 AI 调用密钥。
 #[derive(Debug, Clone)]
 pub struct InitialBootstrap {
-    /// 初始管理密钥（`label = "initial-admin"`，明文仅首次返回）。
     pub admin_key: zenpie_api::NewKeyResponse,
-    /// 初始 AI 调用密钥（`label = "initial-api"`，明文仅首次返回）。
     pub api_key: zenpie_api::NewKeyResponse,
-    /// 本节点网络范围（`local` / `intranet` / `external`）。
     pub zone: String,
-    /// 可选节点环境标签。
     pub env: Option<String>,
 }
 
 impl Shared {
-    /// 当且仅当当前没有任何管理密钥且没有任何 AI 调用密钥时，
-    /// 自动签发一把初始管理密钥（`initial-admin`）和一把初始 AI 调用密钥（`initial-api`）。
     pub fn bootstrap_initial_keys_if_empty(
         &self,
     ) -> Result<Option<InitialBootstrap>, super::GatewayError> {

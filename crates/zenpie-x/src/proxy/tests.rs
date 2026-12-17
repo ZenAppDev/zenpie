@@ -448,7 +448,6 @@ fn multi_proxy_table_toml_roundtrip_validation_and_scope_precedence() {
     let loaded = load_network_config(&dirs).expect("reload multi-proxy network.toml");
     assert_eq!(loaded, cfg.normalized());
 
-    // Precedence: Inference (agent > plugin/provider > plugin > provider > default_target)
     let r_agent = loaded.resolve_for_scope(ProxyScope::Inference {
         agent_id: Some("claude-code"),
         plugin_id: "provider-std",
@@ -498,7 +497,6 @@ fn multi_proxy_table_toml_roundtrip_validation_and_scope_precedence() {
             .is_some_and(|np| np.contains(".corp.internal") && np.contains("127.0.0.1"))
     );
 
-    // Scopes: GitSync (plugin_routes > scopes.git_sync), OTA, PluginRegistry, McpAndTools
     let r_sync_override = loaded.resolve_for_scope(ProxyScope::GitSync {
         plugin_id: Some("tools-git-sync"),
     });
@@ -520,7 +518,6 @@ fn multi_proxy_table_toml_roundtrip_validation_and_scope_precedence() {
     });
     assert_eq!(r_mcp.source, "profile:corp");
 
-    // Validation errors: duplicate id, invalid id, dangling profile ref
     let dup = NetworkConfig {
         proxies: vec![
             ProxyProfile {

@@ -1,8 +1,5 @@
 pub const PROTOCOL_ENDPOINT_COPY_COL_W: f32 = 118.0;
 pub const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 204.0;
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{ProtocolCapabilities, ProtocolConfig};
 use super::{ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, normalize_protocol_id};
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
@@ -13,6 +10,9 @@ use crate::ui::components::{
 };
 use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::render_plugin_icon;
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_api::{ProtocolCapabilities, ProtocolConfig};
 
 #[derive(Debug, Default)]
 pub struct ProtocolWorkspaceState {

@@ -56,7 +56,6 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
         Some(DEFAULT_PROXY_TEST_URL)
     );
 
-    
     state.proxies.push(zenpie_api::ProxyProfileDto {
         id: "local".into(),
         name: "Local Proxy".into(),
@@ -77,7 +76,6 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
     assert_eq!(draft.proxies[0].url, "http://127.0.0.1:7897");
     assert_eq!(draft.no_proxy, "localhost,127.0.0.1");
 
-    
     state.save_requested_at_seq = Some(state.seen_config_seq);
     live.network_test_result = Some(Ok(NetworkTestResultDto {
         test_url: "https://example.com/healthz".into(),
@@ -94,7 +92,6 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
     );
     assert!(matches!(state.test_result, Some(Ok(_))));
 
-    
     live.network_config = NetworkConfigDto {
         default_target: zenpie_api::ProxyTargetDto::Profile("local".into()),
         proxies: vec![zenpie_api::ProxyProfileDto {
@@ -115,7 +112,6 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
     assert!(state.save_requested_at_seq.is_none());
     assert_eq!(state.test_url, "https://example.com/healthz");
 
-    
     state.default_target = zenpie_api::ProxyTargetDto::Direct;
     state.dirty = true;
     state.reset_to_saved();
@@ -126,7 +122,6 @@ fn network_page_state_confirmed_save_and_reset_seq_tracking() {
     );
     assert_eq!(state.proxies[0].url, "http://127.0.0.1:7897");
 
-    
     let mut proxies = vec![zenpie_api::ProxyProfileDto {
         id: "corp".into(),
         name: "Corp".into(),
@@ -168,7 +163,6 @@ fn remote_pairing_sheet_ingests_uri_scrubs_secret_and_derives_bare_ip() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut sheet = RemotePairingSheetState::default();
 
-    
     let uri = "zenpie://connect?url=http%3A%2F%2F192.168.1.50%3A3626&key=zp_adm_secret12345678&name=HomeNAS";
     sheet.apply_prefill(uri, Some(&tx));
 
@@ -189,18 +183,15 @@ fn remote_pairing_sheet_ingests_uri_scrubs_secret_and_derives_bare_ip() {
             if admin_url == "http://192.168.1.50:3626" && admin_key == "zp_adm_secret12345678"
     ));
 
-    
     let mut bare = RemotePairingSheetState::default();
     bare.apply_prefill("10.0.0.88", Some(&tx));
     assert_eq!(bare.hero_input, "http://10.0.0.88:3626");
     assert_eq!(bare.inference_url_input, "http://10.0.0.88:3625");
     assert!(bare.allow_insecure_http);
 
-    
     assert!(bare.build_connect_command().is_none());
     assert!(bare.parse_error.is_some());
 
-    
     bare.admin_key_input = "zp_adm_lan999".into();
     bare.name_input = "LAN Docker".into();
     let connect_cmd = bare
@@ -448,7 +439,6 @@ fn offscreen_renders_all_settings_sections_gateway_and_remote_sheet() {
         );
     }
 
-    
     let mut app = ShellView::new(
         PageId::Settings(SettingsSection::RemoteServers),
         ThemeMode::Light,
@@ -511,7 +501,7 @@ fn provider_and_agent_routing_rows_strip_internal_ids_sort_custom_first_and_filt
             ..Default::default()
         },
     ];
-    
+
     live.providers = vec![
         ProviderDescriptorInfo {
             plugin_id: "provider-opendesign".into(),
@@ -540,7 +530,6 @@ fn provider_and_agent_routing_rows_strip_internal_ids_sort_custom_first_and_filt
     let rows = build_provider_route_rows(&live, &provider_routes);
     assert_eq!(rows.len(), 7);
 
-    
     for row in &rows {
         assert!(
             !row.title.contains("provider-") && !row.title.contains('/'),
@@ -556,14 +545,12 @@ fn provider_and_agent_routing_rows_strip_internal_ids_sort_custom_first_and_filt
         }
     }
 
-    
     assert!(!rows[0].target.is_inherit());
     assert!(!rows[1].target.is_inherit());
     assert!(rows[2..].iter().all(|r| r.target.is_inherit()));
     assert_eq!(rows[0].title, "302.AI");
     assert_eq!(rows[1].title, "小米 MiMo");
 
-    
     let minimax_cn = rows
         .iter()
         .find(|r| r.route_key == "provider-minimax/minimax-cn")
@@ -585,7 +572,6 @@ fn provider_and_agent_routing_rows_strip_internal_ids_sort_custom_first_and_filt
     assert_eq!(opendesign.title, "OpenDesign");
     assert_eq!(opendesign.variant_badge, None);
 
-    
     let only_custom = filter_provider_route_rows(&rows, "", true);
     assert_eq!(only_custom.len(), 2);
     let cn_hits = filter_provider_route_rows(&rows, "国内站", false);
@@ -594,7 +580,6 @@ fn provider_and_agent_routing_rows_strip_internal_ids_sort_custom_first_and_filt
     let qianfan_hits = filter_provider_route_rows(&rows, "千帆", false);
     assert_eq!(qianfan_hits.len(), 2);
 
-    
     live.agent_rows = vec![
         LiveAgentRow {
             plugin_id: "agent-claude".into(),
@@ -726,7 +711,7 @@ impl App for RoutingGeometryHarness {
 #[core::prelude::v1::test]
 fn proxy_target_pills_align_flush_right_and_three_routing_tabs_render_cleanly() {
     let mut live = populated_live_matrix();
-    
+
     live.providers = (0..40)
         .map(|i| ProviderDescriptorInfo {
             plugin_id: format!("provider-vendor-{i}"),
@@ -774,7 +759,6 @@ fn proxy_target_pills_align_flush_right_and_three_routing_tabs_render_cleanly() 
     let left_rect = harness.left_rect.expect("left column rect");
     let pills_rect = harness.pills_rect.expect("pills rect");
 
-    
     let row_right = row_rect.x + row_rect.w;
     let pills_right = pills_rect.x + pills_rect.w;
     assert!(
@@ -790,7 +774,6 @@ fn proxy_target_pills_align_flush_right_and_three_routing_tabs_render_cleanly() 
         "left title column must not overlap right-aligned pills"
     );
 
-    
     let click_x = pills_right - 20.0;
     let click_y = pills_rect.y + pills_rect.h * 0.5;
     ctx.input.pointer = Some((click_x, click_y));
@@ -806,7 +789,6 @@ fn proxy_target_pills_align_flush_right_and_three_routing_tabs_render_cleanly() 
     assert_eq!(harness.probe_target, ProxyTargetDto::Profile("hk".into()));
     assert!(harness.dirty);
 
-    
     for n in 2..=6 {
         harness.proxies.push(ProxyProfileDto {
             id: format!("gw-{n}"),
@@ -929,7 +911,6 @@ fn about_page_renders_disconnected_available_and_ready_update_notes() {
     let mut ctx = Context::new(crate::ui::palette_to_cpui_theme(&LIGHT, true));
     ctx.set_locale(cpui::Locale::zh_cn());
 
-    
     let mut disconnected = ShellView::new(
         PageId::Settings(SettingsSection::About),
         ThemeMode::Light,
@@ -940,7 +921,6 @@ fn about_page_renders_disconnected_available_and_ready_update_notes() {
     ctx.frame(&mut off, &mut disconnected);
     assert!(!off.snapshot().pixels.is_empty());
 
-    
     let mut up_to_date_app = ShellView::new(
         PageId::Settings(SettingsSection::About),
         ThemeMode::Light,
@@ -989,14 +969,12 @@ fn about_page_renders_disconnected_available_and_ready_update_notes() {
     );
     dump_about_shot_if_requested("after-settings-about-update-available.png", off.snapshot());
 
-    
     let mut tall_off = Offscreen::with_fonts(1440.0, 1480.0, 1.0, &fonts).expect("tall offscreen");
     ctx.frame(&mut tall_off, &mut up_to_date_app);
     ctx.frame(&mut tall_off, &mut up_to_date_app);
     assert!(!tall_off.snapshot().pixels.is_empty());
     dump_about_shot_if_requested("after-settings-about-full-light.png", tall_off.snapshot());
 
-    
     let mut ready_app = ShellView::new(
         PageId::Settings(SettingsSection::About),
         ThemeMode::Dark,

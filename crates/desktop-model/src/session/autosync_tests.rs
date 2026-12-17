@@ -53,17 +53,16 @@ fn plugin_model_refresh_target_scopes_provider_and_tools_slots_and_skips_inactiv
         icons: BTreeMap::new(),
     };
 
-    
     assert_eq!(
         plugin_model_refresh_target(&local, &["provider-glm"]),
         Some((Some("provider-glm".into()), None))
     );
-    
+
     assert_eq!(
         plugin_model_refresh_target(&local, &["provider-glm", "provider-glm", "observer-usage"]),
         Some((Some("provider-glm".into()), None))
     );
-    
+
     assert_eq!(
         plugin_model_refresh_target(&local, &["provider-disabled"]),
         None
@@ -76,7 +75,7 @@ fn plugin_model_refresh_target_scopes_provider_and_tools_slots_and_skips_inactiv
         plugin_model_refresh_target(&local, &["agent-pi", "observer-usage"]),
         None
     );
-    
+
     assert_eq!(
         plugin_model_refresh_target(&local, &["tools-catalog"]),
         Some((None, None))
@@ -85,13 +84,12 @@ fn plugin_model_refresh_target_scopes_provider_and_tools_slots_and_skips_inactiv
         plugin_model_refresh_target(&local, &["provider-glm", "tools-catalog"]),
         Some((None, None))
     );
-    
+
     assert_eq!(
         plugin_model_refresh_target(&local, &["provider-glm", "provider-openai"]),
         Some((None, None))
     );
 
-    
     let std_req = crate::hub::Request::SaveProviderStdInstance {
         plugin_id: "provider-std".into(),
         id: "ollama-lan".into(),
@@ -104,7 +102,6 @@ fn plugin_model_refresh_target_scopes_provider_and_tools_slots_and_skips_inactiv
         Some((Some("provider-std".into()), Some("ollama-lan".into())))
     );
 
-    
     let finish_req = zenpie_api::ProviderFinishRequest {
         auth_id: "auth-local".into(),
         input: String::new(),
@@ -186,7 +183,6 @@ fn post_install_activation_plan_respects_install_only_and_install_and_enable() {
         icons: BTreeMap::new(),
     };
 
-    
     assert_eq!(
         plan_post_install_activation(&local, "provider-openai", false),
         PostInstallActivationPlan::Disable
@@ -204,7 +200,6 @@ fn post_install_activation_plan_respects_install_only_and_install_and_enable() {
         PostInstallActivationPlan::Noop { is_provider: false }
     );
 
-    
     assert_eq!(
         plan_post_install_activation(&local, "provider-openai", true),
         PostInstallActivationPlan::Noop { is_provider: true }
@@ -282,7 +277,7 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_and_skip_private_or_unsync
     ] {
         detections.insert(id.to_string(), (true, Some(format!("/bin/{id}"))));
     }
-    
+
     let synced_ids: BTreeSet<String> = ["agent-pi", "agent-zed", "agent-codex", "agent-disabled"]
         .into_iter()
         .map(str::to_string)
@@ -464,7 +459,6 @@ fn models_fresh_throttle_and_periodic_ota_check_gates_work() {
         },
     };
 
-    
     assert!(should_run_periodic_ota_check(
         false,
         true,
@@ -490,7 +484,6 @@ fn models_fresh_throttle_and_periodic_ota_check_gates_work() {
         &UpdateState::Failed("network".into())
     ));
 
-    
     assert!(!should_run_periodic_ota_check(
         true,
         true,

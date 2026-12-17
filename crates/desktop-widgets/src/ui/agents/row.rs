@@ -1,6 +1,6 @@
-use cpui::Ui;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{c, c_alpha, label, pointer_on_hover, state_layer_hover, weight};
+use cpui::Ui;
 
 pub fn inline_choice_pill(
     ui: &mut Ui<'_>,

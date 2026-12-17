@@ -1,9 +1,7 @@
+use crate::tokens::{Palette, size};
+use crate::ui::components::{c, c_alpha};
 use cpui::Ui;
 use zenpie_api::KeySummary;
-use crate::tokens::{Palette, size};
-use crate::ui::components::{
-    c, c_alpha,
-};
 
 pub fn format_api_key_display(key: &KeySummary) -> (String, Option<&'static str>) {
     let raw = key.label.trim();

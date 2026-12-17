@@ -1,5 +1,3 @@
-
-
 use serde_json::{Value, json};
 use zenpie_api::{
     AddPeerRequest, AgentPoliciesDto, AgentRulesDto, ApplyUpdateResult, CacheMode,
@@ -16,17 +14,14 @@ use zenpie_api::{
 use super::{AdminClient, ClientError, encode_query};
 
 impl AdminClient {
-    
     pub async fn router_status(&self) -> Result<RouterStatus, ClientError> {
         self.get(paths::ROUTER_STATUS).await
     }
 
-    
     pub async fn zone_profiles(&self) -> Result<Vec<ZoneProfile>, ClientError> {
         self.get(paths::ZONE_PROFILES).await
     }
 
-    
     pub async fn add_zone_profile(
         &self,
         profile: &ZoneProfile,
@@ -34,7 +29,6 @@ impl AdminClient {
         self.post(paths::ZONE_PROFILES, profile).await
     }
 
-    
     pub async fn update_zone_profile(
         &self,
         profile: &ZoneProfile,
@@ -42,47 +36,38 @@ impl AdminClient {
         self.put(&paths::zone_profile(&profile.id), profile).await
     }
 
-    
     pub async fn remove_zone_profile(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&paths::zone_profile(id)).await
     }
 
-    
     pub async fn pipeline(&self) -> Result<PipelineStatus, ClientError> {
         self.get(paths::PIPELINE).await
     }
 
-    
     pub async fn put_pipeline(&self, cfg: &PipelineConfig) -> Result<PipelineStatus, ClientError> {
         self.put(paths::PIPELINE, cfg).await
     }
 
-    
     pub async fn protocol(&self) -> Result<ProtocolStatus, ClientError> {
         self.get(paths::PROTOCOL).await
     }
 
-    
     pub async fn put_protocol(&self, cfg: &ProtocolConfig) -> Result<ProtocolStatus, ClientError> {
         self.put(paths::PROTOCOL, cfg).await
     }
 
-    
     pub async fn flush_observer(&self, id: &str) -> Result<ObserverFlushResult, ClientError> {
         self.post(&paths::observer_flush(id), &json!({})).await
     }
 
-    
     pub async fn shutdown(&self) -> Result<Value, ClientError> {
         self.post(paths::SHUTDOWN, &json!({})).await
     }
 
-    
     pub async fn sources(&self) -> Result<SourcesList, ClientError> {
         self.get(paths::SOURCES).await
     }
 
-    
     pub async fn add_source(
         &self,
         id: &str,
@@ -96,12 +81,10 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn remove_source(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&format!("{}/{id}", paths::SOURCES)).await
     }
 
-    
     pub async fn plugin_catalog(
         &self,
         source: Option<&str>,
@@ -122,12 +105,10 @@ impl AdminClient {
         self.get(&path).await
     }
 
-    
     pub async fn plugin_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
         self.get(paths::PLUGIN_UPDATES).await
     }
 
-    
     pub async fn sync_plugins(
         &self,
         req: &PluginSyncRequest,
@@ -135,7 +116,6 @@ impl AdminClient {
         self.post(paths::PLUGIN_SYNC, req).await
     }
 
-    
     pub async fn discover(
         &self,
         source: Option<&str>,
@@ -148,7 +128,6 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn discover_with_mode(
         &self,
         source: Option<&str>,
@@ -162,12 +141,10 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn check_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
         self.post(paths::CHECK_UPDATES, &json!({})).await
     }
 
-    
     pub async fn check_updates_with_mode(
         &self,
         cache_mode: CacheMode,
@@ -176,22 +153,18 @@ impl AdminClient {
             .await
     }
 
-    
     pub async fn storage_stats(&self) -> Result<StorageStats, ClientError> {
         self.get(paths::STORAGE).await
     }
 
-    
     pub async fn clear_cache(&self) -> Result<ClearCacheResult, ClientError> {
         self.post(paths::STORAGE_CLEAR_CACHE, &json!({})).await
     }
 
-    
     pub async fn clear_logs(&self) -> Result<ClearLogsResult, ClientError> {
         self.post(paths::LOGS_CLEAR, &json!({})).await
     }
 
-    
     pub async fn install_preview(
         &self,
         id: &str,
@@ -201,7 +174,6 @@ impl AdminClient {
             .await
     }
 
-    
     pub async fn install_repo_preview(
         &self,
         repository: &str,
@@ -214,23 +186,19 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn activate_exclusive(&self, id: &str) -> Result<Value, ClientError> {
         self.post(&paths::plugin(id, "activate-exclusive"), &json!({}))
             .await
     }
 
-    
     pub async fn peers(&self) -> Result<Vec<PeerInfo>, ClientError> {
         self.get(paths::PEERS).await
     }
 
-    
     pub async fn add_peer(&self, req: &AddPeerRequest) -> Result<PeerInfo, ClientError> {
         self.post(paths::PEERS, req).await
     }
 
-    
     pub async fn update_peer(
         &self,
         id: &str,
@@ -239,23 +207,19 @@ impl AdminClient {
         self.put(&paths::peer(id), req).await
     }
 
-    
     pub async fn remove_peer(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&paths::peer(id)).await
     }
 
-    
     pub async fn probe_peer(&self, id: &str) -> Result<PeerInfo, ClientError> {
         self.post(&paths::peer_probe(id), &json!({})).await
     }
 
-    
     pub async fn update_preview(&self, id: &str) -> Result<PluginUpdateDiff, ClientError> {
         self.post(&paths::plugin(id, "update/preview"), &json!({}))
             .await
     }
 
-    
     pub async fn update_apply(
         &self,
         id: &str,
@@ -265,7 +229,6 @@ impl AdminClient {
             .await
     }
 
-    
     pub async fn update_apply_with_enable(
         &self,
         id: &str,
@@ -279,27 +242,22 @@ impl AdminClient {
         self.post(&paths::plugin(id, "update/apply"), &body).await
     }
 
-    
     pub async fn rollback_plugin(&self, id: &str) -> Result<RollbackResult, ClientError> {
         self.post(&paths::plugin(id, "rollback"), &json!({})).await
     }
 
-    
     pub async fn pin_plugin(&self, id: &str) -> Result<Value, ClientError> {
         self.post(&paths::plugin(id, "pin"), &json!({})).await
     }
 
-    
     pub async fn unpin_plugin(&self, id: &str) -> Result<Value, ClientError> {
         self.post(&paths::plugin(id, "unpin"), &json!({})).await
     }
 
-    
     pub async fn sync_status(&self) -> Result<SyncStatus, ClientError> {
         self.get(paths::SYNC_STATUS).await
     }
 
-    
     pub async fn put_sync_config(
         &self,
         cfg: &SyncConfigDto,
@@ -307,12 +265,10 @@ impl AdminClient {
         self.put(paths::SYNC_CONFIG, cfg).await
     }
 
-    
     pub async fn sync_test(&self, req: &SyncTestRequest) -> Result<SyncTestResult, ClientError> {
         self.post(paths::SYNC_TEST, req).await
     }
 
-    
     pub async fn sync_export(
         &self,
         include_secrets: bool,
@@ -325,7 +281,6 @@ impl AdminClient {
         self.get(&path).await
     }
 
-    
     pub async fn sync_import(
         &self,
         snapshot: &SyncGatewaySnapshot,
@@ -333,18 +288,15 @@ impl AdminClient {
         self.post(paths::SYNC_IMPORT, snapshot).await
     }
 
-    
     pub async fn sync_fetch(&self) -> Result<SyncStatus, ClientError> {
         self.post(paths::SYNC_FETCH, &json!({})).await
     }
 
-    
     pub async fn sync_pull(&self, apply: bool) -> Result<SyncPullResult, ClientError> {
         self.post(paths::SYNC_PULL, &SyncPullRequest { apply })
             .await
     }
 
-    
     pub async fn sync_push(&self, message: Option<&str>) -> Result<SyncPushResult, ClientError> {
         self.post(
             paths::SYNC_PUSH,
@@ -355,7 +307,6 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn sync_resolve(
         &self,
         path: &str,
@@ -371,12 +322,10 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn agent_rules(&self) -> Result<AgentRulesDto, ClientError> {
         self.get(paths::AGENT_RULES).await
     }
 
-    
     pub async fn put_agent_rules(&self, content: &str) -> Result<AgentRulesDto, ClientError> {
         self.put(
             paths::AGENT_RULES,
@@ -388,12 +337,10 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn agent_policies(&self) -> Result<AgentPoliciesDto, ClientError> {
         self.get(paths::AGENT_POLICIES).await
     }
 
-    
     pub async fn put_agent_policies(
         &self,
         policies: &AgentPoliciesDto,
@@ -401,12 +348,10 @@ impl AdminClient {
         self.put(paths::AGENT_POLICIES, policies).await
     }
 
-    
     pub async fn remote_skills(&self) -> Result<RemoteSkillsResponse, ClientError> {
         self.get(paths::SKILLS).await
     }
 
-    
     pub async fn put_remote_skill_assignments(
         &self,
         assignments: Vec<zenpie_api::Assignment>,
@@ -418,7 +363,6 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn install_remote_skill(
         &self,
         req: &InstallRemoteSkillRequest,
@@ -426,12 +370,10 @@ impl AdminClient {
         self.post(paths::SKILLS_INSTALL, req).await
     }
 
-    
     pub async fn delete_remote_skill(&self, id: &str) -> Result<RemoteSkillsResponse, ClientError> {
         self.delete(&paths::skill(id)).await
     }
 
-    
     pub async fn remote_skill_markdown(&self, id: &str) -> Result<Option<String>, ClientError> {
         match self
             .get::<RemoteSkillMarkdownResponse>(&paths::skill_markdown(id))

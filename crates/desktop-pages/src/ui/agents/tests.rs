@@ -167,7 +167,6 @@ fn context_formatter_and_decimal_presets_handle_power_of_two_and_decimal() {
     assert_eq!(format_context_tokens(1_000_000), "1M");
     assert_eq!(format_context_tokens(1_048_576), "1M");
 
-    
     for &(lbl, tokens) in AGENT_CONTEXT_PRESETS {
         assert_eq!(
             parse_context_tokens_input(lbl),
@@ -180,7 +179,7 @@ fn context_formatter_and_decimal_presets_handle_power_of_two_and_decimal() {
         assert_eq!(parse_context_tokens_input(lbl), Ok(val));
         assert!(matches_context_preset(val, val));
     }
-    
+
     assert!(matches_context_preset(Some(131_072), Some(128_000)));
     assert!(matches_context_preset(Some(262_144), Some(256_000)));
     assert!(matches_context_preset(Some(524_288), Some(512_000)));
@@ -772,7 +771,6 @@ fn assigned_matrix_items_filter_per_agent_and_honor_drafts() {
             .collect();
     assert_eq!(pi_skills, vec!["rust-review"]);
 
-    
     let mut draft_off = mcp_global.clone();
     draft_off.assignment.targets = Targets::Specific {
         agents: vec!["zed".into()],
@@ -785,9 +783,6 @@ fn assigned_matrix_items_filter_per_agent_and_honor_drafts() {
             .collect();
     assert_eq!(pi_mcps_after_draft, vec!["联网搜索"]);
 
-    
-    
-    
     let pi_all = detail::all_matrix_items_for_agent(live, Capability::Mcp, "pi");
     assert_eq!(pi_all.len(), 4);
     assert!(!detail::is_following_default_matrix(None, true, &pi_all));
@@ -824,20 +819,17 @@ fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
     };
 
     let fp1 = agent_sync_fingerprint(live, &row);
-    
+
     assert!(!resolve_agent_has_pending_changes(live, &row));
 
-    
     live.agent_pending_changes
         .insert("agent-pi".into(), (fp1, true));
     assert!(resolve_agent_has_pending_changes(live, &row));
 
-    
     live.agent_pending_changes
         .insert("agent-pi".into(), (fp1, false));
     assert!(!resolve_agent_has_pending_changes(live, &row));
 
-    
     row.policy.default_model = Some("deepseek-v4-pro".into());
     let fp2 = agent_sync_fingerprint(live, &row);
     assert_ne!(fp1, fp2);
@@ -870,7 +862,6 @@ fn apply_agent_policy_never_silently_rolls_back_and_stop_takeover_flows_through_
     let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false);
     shell.live = Some(live);
 
-    
     let updated_policy = AgentSyncPolicy {
         mode: AgentOwnershipMode::Merge,
         ..AgentSyncPolicy::default()
@@ -895,7 +886,6 @@ fn apply_agent_policy_never_silently_rolls_back_and_stop_takeover_flows_through_
         "policy updates must not trigger hidden RollbackAgentSync"
     );
 
-    
     shell.handle_agent_action(super::AgentUiAction::PlanUnsync {
         plugin_id: "agent-demo".into(),
     });
@@ -927,7 +917,6 @@ fn apply_agent_policy_never_silently_rolls_back_and_stop_takeover_flows_through_
         } if plugin_id == "agent-demo"
     ));
 
-    
     let start_preview = zenpie_agent::Preview {
         agent: "agent-demo".into(),
         changes: Vec::new(),

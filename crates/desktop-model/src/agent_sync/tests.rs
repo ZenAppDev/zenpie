@@ -55,11 +55,10 @@ fn build_agent_sync_input_matches_official_agent_kit_contract() {
         input["skills"],
         json!([{"name": "codebase-maintenance", "files": {"SKILL.md": "# cleanup\n"}}])
     );
-    
+
     assert!(input.get("gateway_url").is_none());
     assert!(input.get("mcp_url").is_none());
 
-    
     let minimal = build_agent_sync_input("http://127.0.0.1:3625", None, &[], Some("   \n"), &[]);
     assert_eq!(minimal["scope"], "global");
     assert!(minimal["gateway"].get("api_key").is_none());
@@ -90,7 +89,6 @@ fn merge_gateway_models_promotes_default_route_filters_redundant_aliases_and_kee
         }
     });
 
-    
     let merged = merge_gateway_models(
         &[
             "MiniMax-M3".into(),
@@ -113,7 +111,6 @@ fn merge_gateway_models_promotes_default_route_filters_redundant_aliases_and_kee
         ]
     );
 
-    
     let fallback = merge_gateway_models(&[], Some(&settings));
     assert_eq!(fallback, vec!["MiniMax-M4", "MiniMax-M3", "claude-sonnet"]);
 }
@@ -144,7 +141,6 @@ fn read_and_save_global_rules_and_parse_manifest_rules_support() {
         Some("# ZenPie Global Instructions\n\n- Reply concisely.\n")
     );
 
-    
     let plugins_dir = dir.path().join("plugins");
     std::fs::create_dir_all(plugins_dir.join("agent-opencode")).expect("mkdir oc");
     std::fs::write(
@@ -289,7 +285,6 @@ fn agent_sync_policy_persists_and_inspects_private_configs() {
     assert_eq!(inspected.managed_skill_names, vec!["zen-skill"]);
     assert!(inspected.has_any_private());
 
-    
     let parsed_detect = parse_detect_private_mcp_servers(&json!({
         "agent": "opencode",
         "installed": true,
@@ -419,7 +414,6 @@ fn per_agent_default_model_promotes_or_prepends_and_collects_available_models() 
         ]
     );
 
-    
     let legacy: AgentSyncPolicy =
         serde_json::from_str(r#"{"mode":"merge","sync_models":true}"#).expect("legacy policy");
     assert_eq!(legacy.default_model, None);
@@ -479,7 +473,7 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
     );
     assert_eq!(details[0].provider.as_deref(), Some("anthropic"));
     assert_eq!(details[0].provider_label.as_deref(), Some("Anthropic"));
-    
+
     assert_eq!(details[0].max_tokens, Some(200_000));
     assert_eq!(details[0].max_output_tokens, Some(64_000));
     assert_eq!(
@@ -488,15 +482,14 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
     );
 
     assert_eq!(details[1].id, "copilot/claude-sonnet-4");
-    
+
     assert_eq!(
         details[1].display_name.as_deref(),
         Some("Claude Sonnet 4 (GitHub Copilot)")
     );
-    
+
     assert_eq!(details[1].max_tokens, Some(128_000));
 
-    
     let pm_caps = ProviderModelsResponse {
         providers: vec![
             ProviderModelsEntry {
@@ -571,7 +564,7 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
         &[],
         &AgentSyncPolicy::default(),
     );
-    
+
     assert_eq!(
         sync_input["gateway"]["models"],
         json!(["claude-sonnet-4", "copilot/claude-sonnet-4"])
@@ -590,7 +583,6 @@ fn enriched_model_details_cap_context_preserve_provider_labels_and_effort_in_syn
     );
     assert_eq!(sync_input["gateway"]["reasoning_effort"], "high");
 
-    
     let pm = ProviderModelsResponse {
         providers: vec![zenpie_api::ProviderModelsEntry {
             plugin_id: "provider-std".into(),
@@ -767,7 +759,6 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
         "ZenPie MCP: generate_image, generate_video, web_search, fetch, GitHub, Context7"
     );
 
-    
     let empty_desc = build_agent_mcp_description("pi", "mcp-hub", &json!({}), &[], &[], &[]);
     assert_eq!(empty_desc, None);
 
@@ -808,7 +799,6 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
     });
     assert!(payload_no_mcp["gateway"].get("mcp_description").is_none());
 
-    
     let many_servers: Vec<McpServerInfo> = (0..40)
         .map(|i| McpServerInfo {
             id: format!("srv-{i:02}"),
@@ -838,7 +828,6 @@ fn mcp_description_derives_per_agent_capabilities_and_clamps_to_250_chars() {
         "expected overflow suffix: {clamped}"
     );
 
-    
     let raw_huge = format!("  ZenPie\n  MCP:\t{}  ", "x".repeat(300));
     let norm = normalize_and_clamp_mcp_description(&raw_huge, MCP_DESCRIPTION_MAX_CHARS)
         .expect("normalized huge");
@@ -917,7 +906,6 @@ fn dynamic_skills_extraction_disk_loading_and_router_keep_names() {
         ]
     });
 
-    
     let pure_dyn = extract_dynamic_skills(&index);
     assert_eq!(pure_dyn.len(), 3);
     assert_eq!(pure_dyn[0]["name"], "pdf-extract");
@@ -931,8 +919,6 @@ fn dynamic_skills_extraction_disk_loading_and_router_keep_names() {
     assert_eq!(pure_dyn[1]["path"], "sql-tune");
     assert!(pure_dyn[1].get("files").is_none());
 
-    
-    
     let disk_dyn = extract_dynamic_skills_with_root(&index, Some(&skills_root));
     assert_eq!(disk_dyn.len(), 3);
     assert_eq!(
@@ -955,7 +941,6 @@ fn dynamic_skills_extraction_disk_loading_and_router_keep_names() {
             .is_some_and(|p| p.ends_with("/remote-only/SKILL.md"))
     );
 
-    
     let static_skills = extract_static_skills(&index);
     let policy = AgentSyncPolicy::default();
     let payload = build_agent_sync_input_for(AgentSyncInputSpec {
@@ -995,8 +980,6 @@ fn dynamic_skills_extraction_disk_loading_and_router_keep_names() {
     });
     assert!(payload_disabled.get("dynamic_skills").is_none());
 
-    
-    
     let keep_with_dyn = collect_managed_skill_keep_names(&static_skills, &disk_dyn);
     assert!(keep_with_dyn.contains("static-review"));
     assert!(keep_with_dyn.contains(DYNAMIC_SKILLS_ROUTER_NAME));
@@ -1050,8 +1033,6 @@ fn inspect_ignores_nested_empty_skill_dirs_and_stale_router_residue() {
     assert!(inspected.private_skill_names.is_empty(), "{inspected:?}");
     assert!(!inspected.has_any_private());
 
-    
-    
     std::fs::write(skills.join("zenpie-skills/.DS_Store"), b"meta").expect("write ds_store");
     std::fs::create_dir_all(skills.join("user-own")).expect("mkdir user skill");
     std::fs::write(skills.join("user-own/SKILL.md"), "# User\n").expect("write user skill");

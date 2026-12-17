@@ -1,6 +1,3 @@
-
-
-
 use std::collections::BTreeMap;
 
 use cpui::{Context, Offscreen, Theme};
@@ -41,7 +38,6 @@ fn apply_validated_route_response_preserves_reasoning_efforts_when_plugin_omits_
         disabled_direct_models: Default::default(),
     };
 
-    
     let omitted = apply_validated_route_response(
         staged.clone(),
         Some("old-coding"),
@@ -60,7 +56,6 @@ fn apply_validated_route_response_preserves_reasoning_efforts_when_plugin_omits_
     );
     assert_eq!(omitted.default_route.as_deref(), Some("coding-norm"));
 
-    
     let empty_echo = apply_validated_route_response(
         staged.clone(),
         None,
@@ -73,7 +68,6 @@ fn apply_validated_route_response_preserves_reasoning_efforts_when_plugin_omits_
     );
     assert_eq!(empty_echo.routes[0].reasoning_efforts, vec!["low", "high"]);
 
-    
     let echoed = apply_validated_route_response(
         staged,
         None,
@@ -368,7 +362,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "candidate rows must not show protocol pills, got {auto_labels:?}"
     );
 
-    
     shell.models_ui.route_editor.selected_item = Some("route::coding-custom".into());
     let custom_labels = collect_labels(&mut shell);
     assert!(
@@ -380,9 +373,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "custom mode in single-mode detail must expose full selectable effort ladder, got {custom_labels:?}"
     );
 
-    
-    
-    
     let tx = shell.live.as_ref().expect("live").tx.clone();
     shell.models_ui.route_editor.open_new_composer(&snap);
     let composer_labels = collect_labels(&mut shell);
@@ -436,7 +426,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "expected empty custom efforts validation error"
     );
 
-    
     shell.models_ui.route_editor.composer_reasoning_efforts =
         vec!["max".into(), "low".into(), "max".into()];
     let mut no_plugin_snap = snap.clone();
@@ -461,8 +450,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         other => panic!("unexpected command: {other:?}"),
     }
 
-    
-    
     assert!(
         snap.direct_models.iter().any(|d| d.id == "openai/gpt-5"
             && d.source == super::route_catalog::DirectModelSource::Provider),
@@ -526,10 +513,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "direct model subtitle must omit 不进行同名聚合, got {direct_labels:?}"
     );
 
-    
-    
-    
-    
     {
         let click_point =
             |ctx: &mut Context, off: &mut Offscreen, app: &mut ShellView, x: f32, y: f32| {
@@ -555,7 +538,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
             })
         };
 
-        
         if let Some(live) = shell.live.as_mut() {
             live.router_config
                 .disabled_direct_models
@@ -566,7 +548,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         let mut ctx = Context::new(Theme::light());
         ctx.frame(&mut off, &mut shell);
 
-        
         let direct_rail_bounds =
             find_node_bounds(&ctx, "直连模型").expect("expected 直连模型 rail entry");
         let custom_heading_bounds = find_node_bounds(&ctx, "自定义路由（2）")
@@ -580,7 +561,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
             "expected direct models rail badge to show 2/3 when 1 of 3 direct models is disabled"
         );
 
-        
         let search_bounds = ctx
             .accessibility()
             .nodes
@@ -617,7 +597,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
             "expected 0 checkboxes before select mode"
         );
 
-        
         click_point(
             &mut ctx,
             &mut off,
@@ -667,7 +646,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
             "select mode must not show 已停用 tag on disabled direct models"
         );
 
-        
         let cancel_bounds = find_node_bounds(&ctx, "取消").expect("取消 button");
         click_point(
             &mut ctx,
@@ -679,7 +657,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         assert!(!shell.models_ui.route_editor.direct_select_mode);
         assert!(find_node_bounds(&ctx, "勾选建组").is_some());
 
-        
         let group_btn_bounds =
             find_node_bounds(&ctx, "勾选建组").expect("expected 勾选建组 button");
         click_point(
@@ -731,8 +708,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
             (create_bounds.1 + create_bounds.3) * 0.5,
         );
 
-        
-        
         let ed = &shell.models_ui.route_editor;
         assert!(
             ed.composer_open,
@@ -764,14 +739,12 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         assert_eq!(ed.composer_candidates[1].model, "o3-remote");
         assert!(ed.composer_candidates[1].enabled);
 
-        
         shell.models_ui.route_editor.reset_composer_state();
         if let Some(live) = shell.live.as_mut() {
             live.router_config.disabled_direct_models.clear();
         }
     }
 
-    
     shell.models_ui.route_editor.selected_direct_model = Some("openai/gpt-5".into());
     let direct_detail_labels = collect_labels(&mut shell);
     let direct_row_positions: Vec<usize> =
@@ -823,8 +796,6 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "direct model detail header must not render a duplicate 直连模型 tag, got {direct_detail_labels:?}"
     );
 
-    
-    
     let direct_entry = snap
         .direct_models
         .iter()
@@ -843,6 +814,7 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         "gpt-5"
     );
     shell.models_ui.route_editor.composer_enabled = false;
+    while rx.try_recv().is_ok() {}
     shell
         .models_ui
         .route_editor

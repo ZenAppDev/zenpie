@@ -1,14 +1,3 @@
-#!/usr/bin/env python3
-"""三段式 Release 正文（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）。
-
-1. 人工变更摘要（置顶）：CHANGELOG.md 的该版本区段，绝不用 commit 主题覆盖；
-   正式版强制非空，`-rc.N` 预发布为空时跳过本段，直接由下一段承接；
-2. `## What's Changed`：`POST /repos/{repo}/releases/generate-notes`；不可用时降级为 `compare` 接口的提交列表；
-3. `## Fixed issues` + `**Full Changelog**`：GraphQL `closingIssuesReferences` 与提交信息里的
-   `Closes / Fixes / Resolves #N`（过滤跨仓引用、按 URL 去重）。
-
-`--self-test` 用假的 GitHub 客户端回归全部降级分支，不触网。
-"""
 
 from __future__ import annotations
 
@@ -22,7 +11,7 @@ import urllib.request
 from typing import Callable, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from releaselib import ReleaseError, changelog_section, has_real_entries, parse_release_version  # noqa: E402
+from releaselib import ReleaseError, changelog_section, has_real_entries, parse_release_version
 
 CLOSING_RE = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+"
@@ -46,14 +35,13 @@ def github_api(token: str) -> Api:
                 "Content-Type": "application/json",
             },
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - 固定 api.github.com
+        with urllib.request.urlopen(req, timeout=30) as resp:
             return json.load(resp)
 
     return call
 
 
 def closing_refs(message: str, repo: str) -> List[int]:
-    """提交信息里的关闭关键字；跨仓引用（owner/name#N 且不是本仓）一律过滤。"""
     out = []
     for m in CLOSING_RE.finditer(message):
         if m.group("owner") and f"{m.group('owner')}/{m.group('name')}".lower() != repo.lower():
@@ -63,7 +51,6 @@ def closing_refs(message: str, repo: str) -> List[int]:
 
 
 def whats_changed(api: Api, repo: str, tag: str, prev_tag: str, sha: str) -> tuple:
-    """返回 (markdown, commits)；generate-notes 不可用时降级到 compare。"""
     commits: List[dict] = []
     if prev_tag:
         try:
@@ -75,7 +62,6 @@ def whats_changed(api: Api, repo: str, tag: str, prev_tag: str, sha: str) -> tup
         if prev_tag:
             body["previous_tag_name"] = prev_tag
         notes = api("POST", f"/repos/{repo}/releases/generate-notes", body).get("body", "")
-        # generate-notes 自带 Full Changelog 行，这里统一由第 3 段生成
         notes = "\n".join(l for l in notes.splitlines() if not l.startswith("**Full Changelog**")).strip()
         if notes:
             return notes, commits

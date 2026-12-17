@@ -1,9 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-use serde_json::Value;
-use zenpie_api::{
-    KeyPoolSpec, PluginUiDescribe, PoolKeyStatus, PoolStatus, ProviderCapabilityInfo,
-    ProviderDescriptorInfo, ProviderModelsEntry, ProviderQuotaResponse,
-};
 pub use super::capabilities::{
     canonical_provider_protocol_key, push_unique_protocol, resolve_custom_instance_protocols,
 };
@@ -15,6 +9,12 @@ use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::ui::key_sheet::{primary_pools_for_plugin, resolve_extra_pools};
 use crate::ui::state::LiveMatrix;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use zenpie_api::{
+    KeyPoolSpec, PluginUiDescribe, PoolKeyStatus, PoolStatus, ProviderCapabilityInfo,
+    ProviderDescriptorInfo, ProviderModelsEntry, ProviderQuotaResponse,
+};
 
 pub fn auth_supports_api_key(auth: &[String]) -> bool {
     auth.is_empty() || auth.iter().any(|m| m == "api_key")
@@ -32,8 +32,6 @@ pub fn live_installed_plugins(live: &LiveMatrix) -> &[InstalledPluginRow] {
         .as_ref()
         .map_or(&[], |lp| lp.installed.as_slice())
 }
-
-
 
 pub fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<ProviderCapabilityInfo> {
     let installed = live_installed_plugins(live);
@@ -161,7 +159,6 @@ pub fn effective_provider_capabilities(live: &LiveMatrix) -> Vec<ProviderCapabil
     base
 }
 
-
 pub fn custom_std_instances(
     settings: &Value,
     caps: &[ProviderCapabilityInfo],
@@ -180,9 +177,6 @@ pub fn custom_std_instances(
         })
         .collect()
 }
-
-
-
 
 pub fn custom_instances_plugin_id(
     caps: &[ProviderCapabilityInfo],
@@ -272,7 +266,6 @@ pub fn status_sort_rank(status: Status) -> u8 {
     }
 }
 
-
 #[derive(Debug, Clone)]
 pub struct ProviderVariantRow {
     pub cap: ProviderCapabilityInfo,
@@ -283,7 +276,6 @@ pub struct ProviderVariantRow {
     pub enabled_models: usize,
     pub total_models: usize,
 }
-
 
 #[derive(Debug, Clone)]
 pub struct ProviderBrandGroup {
@@ -559,7 +551,6 @@ pub fn provider_matches_search(
     (meta_hit || !matched_models.is_empty(), matched_models)
 }
 
-
 pub struct ProviderGroupContext<'a> {
     pub caps: &'a [ProviderCapabilityInfo],
     pub keypools: &'a [PoolStatus],
@@ -570,8 +561,6 @@ pub struct ProviderGroupContext<'a> {
     pub custom_provider_presets: Option<&'a CustomProviderPresetsMeta>,
     pub search_query: &'a str,
 }
-
-
 
 pub fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<ProviderBrandGroup> {
     let q = ctx.search_query.trim().to_ascii_lowercase();

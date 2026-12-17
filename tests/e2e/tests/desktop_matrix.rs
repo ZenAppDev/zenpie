@@ -1,8 +1,3 @@
-//! Layer C（`zenpie-desktop`，无头）：`daemonctl` 托管真实 `zenpie` 网关，能力中心三维矩阵勾选后
-//! 网关与内嵌 `zenpie-agent` 同步反映最新可见集（用例 `E2E-DESKTOP-002`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
-//!
-//! 外部服务一律是本地 Fake 上游；`$HOME` 为沙箱目录。
-
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
@@ -118,8 +113,6 @@ async fn skill_ids(host: &LocalHost, agent: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// E2E-DESKTOP-002：daemonctl 拉起 / 接管 / 排空网关；矩阵勾选 MCP（含内置 `web_search` / `fetch`）/ Skills 的「加载什么 × 给谁 × 静动态」
-/// 后，`zenpie` 网关广播 `plugin.settings_changed` 且 `/mcp` 按 Agent 立即反映，内嵌 `zenpie-agent` 的 Skills 索引同步更新。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     let up = Upstream::start().await;
@@ -140,7 +133,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         install_official(home, rel);
     }
 
-    // ---- daemonctl：未运行时拉起，经 IPC 签发并保存桌面端管理 Key
     let ctl = DaemonCtl::start(&options(home)).await.expect("start");
     assert!(!ctl.attached());
     assert!(home.join("data").join(ADMIN_KEY_FILE).is_file());
@@ -189,7 +181,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         .await
         .expect("tools-web-search settings");
 
-    // ---- 内嵌 zenpie-agent：与网关共用插件目录，各管各的槽位
     let agent = Arc::new(
         LocalHost::open(
             home.join("data"),
@@ -264,7 +255,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         "搜索工具未分配前谁也看不到：{before:?}"
     );
 
-    // ---- MCP：lab 只给 claude、动态渐进
     let mut events = admin.events().await.expect("events");
     let mut lab = rows[1].assignment.clone();
     lab.targets = Targets::Specific {
@@ -306,7 +296,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         "{codex_tools:?}"
     );
 
-    // ---- MCP：关掉 docs（加载什么）
     let mut docs = rows[0].assignment.clone();
     docs.enabled = false;
     matrix.set(Capability::Mcp, docs).await.expect("set docs");
@@ -317,7 +306,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
             .any(|i: &String| i == "docs__search")
     );
 
-    // ---- MCP 内置搜索工具插件：整行统一授权给 codex（同时包含 web_search 与 fetch）
     let mut ws = rows[2].assignment.clone();
     ws.enabled = true;
     ws.targets = Targets::Specific {
@@ -346,7 +334,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         "{claude_tools:?}"
     );
 
-    // ---- Skills（本机）：pdf 只给 codex 静态；web 动态给全部
     let mut pdf = rows[3].assignment.clone();
     pdf.targets = Targets::Specific {
         agents: vec!["codex".into()],
@@ -381,7 +368,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         "未知条目被拒"
     );
 
-    // 本机设置持久化：重开宿主后仍生效
     drop(matrix);
     drop(agent);
     let reopened = LocalHost::open(
@@ -395,7 +381,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         [("web".to_string(), false)]
     );
 
-    // ---- daemonctl：再次启动只接管、复用管理 Key；排空退出
     let key_before = std::fs::read(home.join("data").join(ADMIN_KEY_FILE)).expect("key");
     let second = DaemonCtl::start(&options(home)).await.expect("attach");
     assert!(second.attached());
@@ -442,8 +427,6 @@ async fn find_tools(inf: &str, key: &str, query: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 验证：1) `web_search` 与 `fetch` 切为 `Dynamic` 时隐藏出顶层 `tools/list`，归入 `zenpie_find_tools` 按需发现；
-/// 2) `/api/v1/mcp/servers` 手动新增、查看掩码密钥、原地轮换密钥、删除并清理 KeyPool。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
     let up = Upstream::start().await;
@@ -463,7 +446,6 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
     activate(&admin, "tools-web-search").await;
 
     let base = up.base_url();
-    // 1. 手动新增带自定义头 CONTEXT7_API_KEY 的远程 MCP 服务
     let created = admin
         .add_mcp_server(&AddMcpServerRequest {
             id: Some("context7".into()),
@@ -486,7 +468,6 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
     assert_eq!(created.auth_headers[0].name, "context7_api_key");
     assert!(created.auth_headers[0].keys[0].masked.ends_with("1234"));
 
-    // 2. 原地轮换密钥并重命名
     let pool_name = created.auth_headers[0].pool.clone();
     let updated = admin
         .update_mcp_server(
@@ -509,7 +490,6 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
     assert_eq!(updated.label, "Context7 Pro");
     assert!(updated.auth_headers[0].keys[0].masked.ends_with("8888"));
 
-    // 3. 在 tools-web-search 配置搜索源并将统一的 tool:tools-web-search 行设为动态渐进（LoadMode::Dynamic）
     admin
         .put_settings(
             "tools-web-search",
@@ -557,7 +537,6 @@ async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
         "zenpie_find_tools(\"web_fetch\") 应命中 fetch：{fetch_hits:?}"
     );
 
-    // 4. 删除 MCP 服务并验证关联凭据池一并清理
     admin.delete_mcp_server("context7").await.expect("delete");
     assert!(admin.mcp_servers().await.expect("list").is_empty());
     assert!(

@@ -1,7 +1,5 @@
 pub use desktop_widgets::ui::settings::keys_zones::*;
 
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{KeySummary, NetworkZone, ZoneProfile};
@@ -23,7 +21,6 @@ const KEY_TOOL_COL_W: f32 = 128.0;
 const KEY_ACTIONS_COL_W: f32 = 76.0;
 
 impl ShellView {
-    
     pub(super) fn settings_keys_and_rules_workspace(
         &mut self,
         ui: &mut Ui<'_>,
@@ -59,7 +56,6 @@ impl ShellView {
             KEY_ACTIONS_COL_W
         };
 
-        
         outlined_card(ui, &p).children(|ui| {
             ui.row()
                 .w_fill()
@@ -95,7 +91,7 @@ impl ShellView {
                     }
                 });
 
-            
+
             if let Some(banner) = &issued {
                 ui.row().w_fill().px(16.0).pb(12.0).children(|ui| {
                     let (copied, dismissed) =
@@ -129,7 +125,7 @@ impl ShellView {
                         .w_fill();
                     });
             } else {
-                
+
                 ui.row().w_fill().px(1.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -176,7 +172,6 @@ impl ShellView {
             }
         });
 
-        
         let mut render_rules_card = |ui: &mut Ui<'_>| -> cpui::Rect {
             let (_, resp) = outlined_card(ui, &p)
                 .min_w(0.0)
@@ -318,7 +313,6 @@ impl ShellView {
         }
     }
 
-    
     fn settings_inline_issued_key_banner(
         &self,
         ui: &mut Ui<'_>,
@@ -432,7 +426,6 @@ impl ShellView {
             .items_center()
             .gap(12.0)
             .children(|ui| {
-                
                 ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -465,7 +458,6 @@ impl ShellView {
                         });
                 });
 
-                
                 ui.row()
                     .w(tool_col_w)
                     .min_w(0.0)
@@ -489,7 +481,6 @@ impl ShellView {
                         }
                     });
 
-                
                 ui.row()
                     .w_fill()
                     .min_w(0.0)
@@ -524,7 +515,6 @@ impl ShellView {
                         }
                     });
 
-                
                 ui.row()
                     .w(act_col_w)
                     .justify_end()

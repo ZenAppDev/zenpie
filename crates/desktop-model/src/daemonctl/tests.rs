@@ -95,7 +95,7 @@ async fn spawn_mock_ipc_daemon(
                 },
             )
             .await;
-        
+
         if !port_release_delay.is_zero() {
             tokio::time::sleep(port_release_delay).await;
         }
@@ -258,7 +258,7 @@ async fn stop_running_daemon_waits_for_ipc_and_tcp_port_release() {
         elapsed >= Duration::from_millis(300),
         "must wait until TCP ports finish draining after IPC closes (elapsed={elapsed:?})"
     );
-    
+
     let rebound = tokio::net::TcpListener::bind(addr)
         .await
         .expect("port must be released before stop_running_daemon returns");
@@ -279,7 +279,6 @@ async fn align_running_daemon_drains_stale_version_and_guards_restart_loop() {
         Some("0.4.4")
     );
 
-    
     let (addr, stopped1, task1) =
         spawn_mock_ipc_daemon(&dirs.runtime, "0.4.3", Duration::from_millis(120)).await;
     let outcome1 = align_running_daemon_version(&dirs, &new_bin, "0.4.4", Duration::from_secs(5))
@@ -299,8 +298,6 @@ async fn align_running_daemon_drains_stale_version_and_guards_restart_loop() {
     drop(rebound);
     let _ = task1.await;
 
-    
-    
     let (_, stopped2, task2) = spawn_mock_ipc_daemon(&dirs.runtime, "0.4.3", Duration::ZERO).await;
     let outcome2 = align_running_daemon_version(&dirs, &new_bin, "0.4.4", Duration::from_secs(5))
         .await
@@ -458,7 +455,6 @@ async fn concurrent_starts_wait_for_starting_daemon_and_attach_without_spawning(
     let dirs = Dirs::under(tmp.path());
     dirs.ensure().expect("ensure dirs");
 
-    
     let secret = "zpa_test_attach_secret";
     std::fs::write(
         dirs.data.join(ADMIN_KEY_FILE),
@@ -468,7 +464,6 @@ async fn concurrent_starts_wait_for_starting_daemon_and_attach_without_spawning(
 
     let (http_addr, http_task) = spawn_mock_status_http_server("inst_mock", 8).await;
 
-    
     let ep = Endpoint::for_runtime(&dirs.runtime);
     let ipc_server = IpcServer::bind(&ep).await.expect("bind mock ipc");
     let ready = Arc::new(AtomicBool::new(false));
@@ -510,8 +505,6 @@ async fn concurrent_starts_wait_for_starting_daemon_and_attach_without_spawning(
         ready_for_flip.store(true, Ordering::SeqCst);
     });
 
-    
-    
     let mut opts = DaemonOptions::new(tmp.path().join("nonexistent-zenpied"));
     opts.home = Some(tmp.path().to_path_buf());
     opts.inference_addr = "127.0.0.1:0".into();
@@ -539,9 +532,6 @@ async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
 
     let (http_addr, http_task) = spawn_mock_status_http_server("inst_recovered", 4).await;
 
-    
-    
-    
     let ep = Endpoint::for_runtime(&dirs.runtime);
     let dead_port = {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -568,8 +558,6 @@ async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
                     let dead_str = dead_str.clone();
                     async move {
                         if c == 0 {
-                            
-                            
                             if let Some(tx) = stop_ref
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -597,7 +585,6 @@ async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
             )
             .await;
 
-        
         tokio::time::sleep(Duration::from_millis(120)).await;
         let fresh_server = IpcServer::bind(&ep_bg).await.expect("bind recovered ipc");
         let healthy_str = http_addr.to_string();
@@ -660,7 +647,6 @@ fn derive_admin_key_paths_and_force_terminate_self_guard() {
     assert_eq!(paths[0], dirs.data.join(ADMIN_KEY_FILE));
     assert_eq!(paths[1], dirs.data.join("admin-key.json"));
 
-    
     assert!(!super::force_terminate_daemon_pid(0));
     assert!(!super::force_terminate_daemon_pid(std::process::id()));
 }
@@ -731,7 +717,7 @@ async fn stop_running_daemon_falls_back_to_http_admin_shutdown_when_ipc_stop_fai
                                 }
                             }))
                             .unwrap_or_default(),
-                            
+
                             Some("stop") => br#"{"err":"ipc stop rejected"}"#.to_vec(),
                             _ => br#"{"err":"unknown"}"#.to_vec(),
                         }
@@ -892,7 +878,6 @@ async fn align_and_stop_drain_legacy_zenpied_ipc_endpoint() {
 
 #[tokio::test]
 async fn start_reclaims_orphaned_same_instance_daemon_and_fast_fails_foreign_port() {
-    
     let tmp_orphan = tempfile::tempdir().expect("tempdir orphan");
     let dirs_orphan = Dirs::under(tmp_orphan.path());
     dirs_orphan.ensure().expect("ensure orphan dirs");
@@ -951,7 +936,6 @@ async fn start_reclaims_orphaned_same_instance_daemon_and_fast_fails_foreign_por
     assert!(err_orphan.to_string().contains("post-reclaim stub"));
     let _ = orphan_task.await;
 
-    
     let tmp_foreign = tempfile::tempdir().expect("tempdir foreign");
     let dirs_foreign = Dirs::under(tmp_foreign.path());
     dirs_foreign.ensure().expect("ensure foreign dirs");

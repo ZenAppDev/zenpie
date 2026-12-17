@@ -1,17 +1,16 @@
-use std::collections::BTreeMap;
-use serde_json::{Value, json};
-use zenpie_api::{RouterCandidateDto, RouterConfigDto, RouterRouteDto};
-use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
 use crate::ui::plugins::decl_action_form::{
     field_display_label, field_placeholder, find_action, find_input, select_options,
 };
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use zenpie_api::{RouterCandidateDto, RouterConfigDto, RouterRouteDto};
+use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
 
 pub const ACTION_EDIT_ROUTE: &str = "edit_route";
 pub const ACTION_EDIT_ALIAS: &str = "edit_alias";
 pub const ACTION_SET_DEFAULT_ROUTE: &str = "set_default_route";
 pub const ACTION_VALIDATE_ROUTE: &str = "validate_route";
 pub const ACTION_VALIDATE_ALIAS: &str = "validate_alias";
-
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RouterUiSchema {
@@ -108,12 +107,7 @@ pub fn field_label_or(field: Option<&FieldSpec>, fallback: &str) -> String {
 }
 
 impl RouterUiSchema {
-    
-    
-    pub fn from_describe(
-        plugin_id: Option<String>,
-        describe: Option<&PluginUiDescribe>,
-    ) -> Self {
+    pub fn from_describe(plugin_id: Option<String>, describe: Option<&PluginUiDescribe>) -> Self {
         let edit_route = describe.and_then(|d| find_action(d, ACTION_EDIT_ROUTE));
         let edit_alias = describe.and_then(|d| find_action(d, ACTION_EDIT_ALIAS));
         let set_default = describe.and_then(|d| find_action(d, ACTION_SET_DEFAULT_ROUTE));
@@ -151,13 +145,11 @@ impl RouterUiSchema {
         }
     }
 
-    
     pub fn route_name_placeholder(&self) -> String {
         let field = self.edit_route_inputs.iter().find(|f| f.key == "name");
         field_placeholder_or(field, "例如 fast、coding 或 gpt-5")
     }
 
-    
     pub fn strategy_options(&self) -> &[SelectOption] {
         self.edit_route_inputs
             .iter()
@@ -166,7 +158,6 @@ impl RouterUiSchema {
             .unwrap_or(&[])
     }
 
-    
     pub fn default_strategy(&self) -> String {
         self.edit_route_inputs
             .iter()
@@ -183,7 +174,6 @@ impl RouterUiSchema {
             .unwrap_or_else(|| "failover".into())
     }
 
-    
     pub fn strategy_label(&self, value: &str) -> String {
         let trimmed = value.trim();
         if let Some(opt) = self
@@ -203,7 +193,6 @@ impl RouterUiSchema {
         }
     }
 
-    
     pub fn route_field_description(&self, key: &str) -> Option<&str> {
         self.edit_route_inputs
             .iter()
@@ -211,7 +200,6 @@ impl RouterUiSchema {
             .and_then(crate::ui::plugins::decl_action_form::field_description)
     }
 }
-
 
 pub fn build_validate_route_call(
     name: &str,
@@ -236,7 +224,6 @@ pub fn build_validate_route_call(
     })
 }
 
-
 pub fn build_validate_alias_call(
     alias: &str,
     target: &str,
@@ -256,7 +243,6 @@ pub fn build_validate_alias_call(
         }
     })
 }
-
 
 pub fn apply_validated_route_response(
     mut next_cfg: RouterConfigDto,
@@ -299,8 +285,7 @@ pub fn apply_validated_route_response(
         if let Some(s) = norm_strategy {
             target.strategy = s;
         }
-        
-        
+
         if let Some(efforts) = norm_efforts {
             target.reasoning_efforts = efforts;
         }
@@ -325,7 +310,6 @@ pub fn apply_validated_route_response(
     }
     next_cfg
 }
-
 
 pub fn apply_validated_alias_response(
     mut next_cfg: RouterConfigDto,

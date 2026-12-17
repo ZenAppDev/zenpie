@@ -1,7 +1,3 @@
-use cpui::{Align, Ui};
-use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{PoolKeyStatus, PoolStatus, UpdatePoolKeyRequest};
 use super::keys_tab::{InlineKeyForm, KeysTabSnapshot, ProviderKeysTabState};
 use crate::hub::Request;
 use crate::pages::Status;
@@ -12,6 +8,10 @@ use crate::ui::components::{
     status_color, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::{PendingHubCall, open_external_url, sheet_error_box};
+use cpui::{Align, Ui};
+use cpui_icons::IconName;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{PoolKeyStatus, PoolStatus, UpdatePoolKeyRequest};
 
 pub const KEY_EDITOR_DIALOG_KEY: &str = "provider-key-editor-modal";
 
@@ -410,7 +410,7 @@ impl ProviderKeysTabState {
 
         ui.key(spec.section_idx, |ui| {
             tonal_section(ui, p).children(|ui| {
-                
+
                 ui.row()
                     .w_fill()
                     .px(16.0)
@@ -514,7 +514,7 @@ impl ProviderKeysTabState {
                         });
                     });
 
-                
+
                 if is_primary && keys.len() >= 3 && self.batch_mode {
                     hairline_h(ui, p);
                     ui.column().w_fill().px(14.0).py(10.0).children(|ui| {
@@ -522,7 +522,7 @@ impl ProviderKeysTabState {
                     });
                 }
 
-                
+
                 if keys.is_empty() {
                     hairline_h(ui, p);
                     ui.row().w_fill().px(16.0).py(14.0).children(|ui| {
@@ -556,7 +556,7 @@ impl ProviderKeysTabState {
                                 .gap(12.0)
                                 .hover(|h| h.bg(hover_bg))
                                 .children(|ui| {
-                                    
+
                                     ui.row()
                                         .w_fill()
                                         .items_center()
@@ -587,13 +587,13 @@ impl ProviderKeysTabState {
                                             }
                                         });
 
-                                    
+
                                     ui.row().items_center().gap(12.0).children(|ui| {
                                         mono_text(ui, p.text_secondary, &display_masked);
                                         subtle_pill(ui, p, &meta_tag);
                                     });
 
-                                    
+
                                     ui.row().items_center().gap(2.0).children(|ui| {
                                         if ui
                                             .button("编辑")

@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-use cpui::{Align, Sizing, Ui};
 use super::engine::{AnimationCadence, FlowEngine, FlowFlight};
 use super::paint::SignalPalette;
 use super::scene::{FlowSceneArgs, paint_scene};
@@ -10,16 +8,12 @@ use crate::ui::components::{
     c, c_alpha, hairline_h, label, pointer_on_hover, state_layer_hover, tonal_section, weight,
 };
 use crate::ui::state::LiveMatrix;
+use cpui::{Align, Sizing, Ui};
+use std::time::{Duration, Instant};
 
 pub fn current_unix_ms() -> u64 {
     zenpie_x::now_unix_ms()
 }
-
-
-
-
-
-
 
 pub type CachedFlowLayout = ((u32, u32), FlowLayout);
 
@@ -96,7 +90,6 @@ impl Default for FlowCanvasView {
 }
 
 impl FlowCanvasView {
-    
     pub fn reset(&mut self) {
         self.engine = FlowEngine::new();
         self.epoch = Instant::now();
@@ -105,9 +98,6 @@ impl FlowCanvasView {
         self.cached_layout = None;
     }
 
-    
-    
-    
     pub fn render(
         &mut self,
         ui: &mut Ui<'_>,
@@ -134,7 +124,6 @@ impl FlowCanvasView {
         let ripples = self.engine.ripples();
         let snapshot = build_snapshot(live, flights, gateway_online, now_ms);
 
-        
         match cadence {
             AnimationCadence::ActiveLive | AnimationCadence::Exiting if !reduce_motion => {
                 ui.request_repaint_after(Duration::from_millis(16));
@@ -163,7 +152,6 @@ impl FlowCanvasView {
         let stage_border = c(palette.outline_variant()).alpha(if dark { 0.42 } else { 0.65 });
 
         tonal_section(ui, &palette).children(|ui| {
-            
             render_header_bar(
                 ui,
                 &palette,
@@ -177,7 +165,6 @@ impl FlowCanvasView {
 
             hairline_h(ui, &palette);
 
-            
             ui.column().w_fill().px(12.0).py(10.0).children(|ui| {
                 ui.column()
                     .w_fill()
@@ -210,7 +197,6 @@ impl FlowCanvasView {
                     });
             });
 
-            
             if !snapshot.ticker.is_empty() {
                 hairline_h(ui, &palette);
                 clicked_trace =
@@ -357,7 +343,6 @@ pub fn render_header_bar(
         .justify_between()
         .gap(12.0)
         .children(|ui| {
-            
             ui.row().items_center().gap(10.0).children(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "实时流转");
                 ui.row()
@@ -380,9 +365,7 @@ pub fn render_header_bar(
                     });
             });
 
-            
             ui.row().items_center().gap(16.0).children(|ui| {
-                
                 ui.row().items_center().gap(8.0).children(|ui| {
                     ui.row().items_baseline().gap(4.0).children(|ui| {
                         ui.text(tps_display)
@@ -445,7 +428,6 @@ pub fn render_header_kv(ui: &mut Ui<'_>, p: &Palette, k: &str, v: &str) {
             .text_color(c(p.text_primary));
     });
 }
-
 
 pub fn render_bottom_flow_strip(
     ui: &mut Ui<'_>,

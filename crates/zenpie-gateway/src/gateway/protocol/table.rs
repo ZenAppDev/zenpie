@@ -1,8 +1,3 @@
-//! 动态推理协议路由表：融合独占 `Slot::Protocol`、`Slot::Provider` 声明端点与通用开放标准直通基线表。
-//!
-//! 预编译为不可变 [`CompiledProtocolTable`] 存于无锁 `ArcSwapOption`，热路径零锁零重编译，
-//! 支持任意插件动态扩展入站路径、别名、鉴权头与预扫描标记。
-
 use std::collections::BTreeMap;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
@@ -41,7 +36,6 @@ pub(crate) fn sanitize_warnings(raw: Option<&Value>) -> Vec<String> {
     out
 }
 
-/// 把转换警告列表编码为 `X-Zenpie-Translation-Warnings` 响应头值（上限 1 KiB）。
 pub(crate) fn format_warning_header(warnings: &[String]) -> Option<HeaderValue> {
     if warnings.is_empty() {
         return None;
@@ -102,7 +96,6 @@ pub(crate) fn config_from_api(cfg: &ProtocolConfig) -> ProtocolConfigRecord {
     }
 }
 
-/// 入站错误信封封装风格（与 `ProtocolEndpointSpec::error_style` 对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ErrorStyle {
     #[default]
@@ -120,26 +113,17 @@ impl ErrorStyle {
     }
 }
 
-/// 动态解析后的入站协议描述符（取代硬编码 `InferenceProtocol` 枚举）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InboundProtocol {
-    /// 规范化协议 ID（如 `openai_chat`、`anthropic`、`gemini`、`embeddings`、`images`、`videos` 或自定义协议）。
     pub(crate) id: String,
-    /// 错误响应封装风格。
     pub(crate) error_style: ErrorStyle,
-    /// 是否属于严格限制同协议直通的非对话协议（不进入跨协议转换、推理强度改写或 WebSearch 模拟）。
     pub(crate) is_passthrough: bool,
-    /// 当请求同时携带 function tools 时，该协议原生是否允许并存原生 `web_search`。
     pub(crate) supports_native_web_search_with_function_tools: bool,
-    /// 该协议声明的额外鉴权请求头（小写，如 `["x-goog-api-key"]`）。
     pub(crate) auth_headers: Vec<String>,
-    /// 该协议是否允许通过 `?key=` 查询参数传递网关 API Key。
     pub(crate) allow_query_api_key: bool,
-    /// 该协议的逻辑模型名是否位于 URL 路径模板而非 JSON 请求体。
     pub(crate) model_in_path: bool,
 }
 
-/// 规范化协议 ID 别名。
 pub(crate) use zenpie_x::protocol::normalize_protocol;
 
 impl InboundProtocol {
@@ -161,12 +145,10 @@ impl InboundProtocol {
         Self::from_id("openai_chat")
     }
 
-    /// 规范化协议 ID 字符串。
     pub(crate) fn as_str(&self) -> &str {
         &self.id
     }
 
-    /// 兼容旧版路由插件的 `route_ctx.protocol` 标识（新版同时读取 `canonical_protocol`）。
     pub(crate) fn router_compat_str(&self) -> &str {
         if self.id == "openai_chat" {
             "openai"
@@ -175,26 +157,18 @@ impl InboundProtocol {
         }
     }
 
-    /// 是否属于严格限制同协议直通的非对话协议。
     pub(crate) fn is_passthrough(&self) -> bool {
         self.is_passthrough
     }
 }
 
-/// 路径模板携带模型名与动作后缀的入站目标（如 `/v1beta/models/{model}:{action}` 或自定义模板）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PathModelTarget {
-    /// 逻辑模型名（可含 `/`，如 `google/gemini-2.5-pro` 或联邦 `<peer_id>/<model>`）。
     pub(crate) model: String,
-    /// 动作名（如 `generateContent`、`streamGenerateContent` 或自定义动作名）。
     pub(crate) action: String,
-    /// 该动作是否代表流式响应。
     pub(crate) is_stream: bool,
-    /// 剥离 `key` 鉴权参数后的查询串（如 `alt=sse`）。
     pub(crate) query: Option<String>,
-    /// 从 `?key=...` 提取的网关 API Key（仅用于入站鉴权，绝不转发或落日志）。
     pub(crate) query_api_key: Option<String>,
-    /// 规范化上游路径模板（如 `"/v1beta/models/{model}:{action}"`）。
     pub(crate) canonical_template: String,
 }
 
@@ -203,7 +177,6 @@ impl PathModelTarget {
         self.is_stream
     }
 
-    /// 构造发往 provider 插件、中间件或对等节点的规范路径（不含 `key` 参数）。
     pub(crate) fn canonical_path(&self, model: &str) -> String {
         let base = if self.canonical_template.is_empty() {
             format!("/{model}:{}", self.action)
@@ -225,22 +198,18 @@ impl PathModelTarget {
     }
 }
 
-/// 动态路由表命中结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EndpointLookup {
-    /// 命中具体协议端点。
     Matched {
         protocol: InboundProtocol,
         canonical_path: String,
         path_target: Option<PathModelTarget>,
     },
-    /// 命中了已知动作前缀路由（如 Gemini），但路径模型或动作非法（鉴权后按该协议错误格式返回 400）。
     InvalidPath {
         protocol: InboundProtocol,
         query_api_key: Option<String>,
         reason: String,
     },
-    /// 未知入站端点（返回 404）。
     NotFound,
 }
 
@@ -290,7 +259,6 @@ fn validate_model_segment(seg: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// 校验路径型模型标识（允许用 `/` 分隔多段，如 `google/gemini-2.5-pro` 或 `<peer_id>/<model>`）。
 pub(crate) fn validate_path_model(model: &str) -> Result<(), &'static str> {
     if model.is_empty() || model.starts_with('/') || model.ends_with('/') {
         return Err("模型名不能为空或以 / 开头结尾");
@@ -301,7 +269,6 @@ pub(crate) fn validate_path_model(model: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// 剥离查询串中的 `key` 鉴权参数，同时保留 `alt=sse` 等其余查询参数。
 pub(crate) fn sanitize_query_api_key(raw_query: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(raw) = raw_query.filter(|q| !q.is_empty()) else {
         return (None, None);
@@ -334,7 +301,6 @@ pub(crate) fn sanitize_query_api_key(raw_query: Option<&str>) -> (Option<String>
     (sanitized, api_key)
 }
 
-/// 从 `ProtocolEndpointSpec` 提取出的通用参数化动作路径模板。
 #[derive(Debug, Clone)]
 pub(crate) struct ActionTemplateInfo {
     pub(crate) non_stream_action: String,
@@ -389,7 +355,6 @@ impl ActionTemplateInfo {
     }
 }
 
-/// 通用动作路径模板解析参数。
 pub(crate) struct ActionParseArgs<'a> {
     pub(crate) publisher: Option<&'a str>,
     pub(crate) rest: &'a str,
@@ -400,7 +365,6 @@ pub(crate) struct ActionParseArgs<'a> {
     pub(crate) query_api_key: Option<String>,
 }
 
-/// 按通用 `{model}:{action}` 规则解析路径尾部与可选 `{publisher}` 前缀段。
 pub(crate) fn parse_action_path_target(
     args: ActionParseArgs<'_>,
 ) -> Result<PathModelTarget, String> {
@@ -480,7 +444,6 @@ fn match_template_prefix<'a>(template: &str, path: &'a str) -> Option<(Option<&'
     path.strip_prefix(before_model).map(|rest| (None, rest))
 }
 
-/// 标准化单条插件声明端点描述。
 pub(crate) fn normalize_endpoint_spec(mut spec: ProtocolEndpointSpec) -> ProtocolEndpointSpec {
     spec.id = normalize_protocol(&spec.id);
     spec.label = spec
@@ -528,7 +491,6 @@ pub(crate) fn normalize_endpoint_spec(mut spec: ProtocolEndpointSpec) -> Protoco
     spec
 }
 
-/// 网关通用开放标准直通基线端点表（不含厂商专有协议；厂商端点由 `Slot::Protocol` / `Slot::Provider` 动态声明）。
 pub(crate) fn baseline_endpoints() -> Vec<ProtocolEndpointSpec> {
     vec![
         ProtocolEndpointSpec {
@@ -641,7 +603,6 @@ fn push_unique_str(dst: &mut Vec<String>, src: impl IntoIterator<Item = String>)
     }
 }
 
-/// 合并动态端点表：优先级为 `Slot::Protocol` 声明 > `Slot::Provider` 声明 > 同协议直通基线。
 pub(crate) fn merge_endpoint_specs(
     protocol_specs: &[ProtocolEndpointSpec],
     provider_specs: &[ProtocolEndpointSpec],
@@ -741,7 +702,6 @@ struct CompiledActionEntry {
     protocol: InboundProtocol,
 }
 
-/// 预编译的不可变动态协议路由表与运行时元数据（存于无锁 `ArcSwapOption`，每次请求零锁零分配读取）。
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledProtocolTable {
     pub(crate) protocol_plugin_id: Option<String>,
@@ -976,7 +936,6 @@ impl CompiledProtocolTable {
     }
 }
 
-/// 在动态端点路由表中匹配 `(method, path, raw_query)`（供单元测试与一次性查表使用）。
 #[cfg(test)]
 pub(crate) fn lookup_endpoint(
     specs: &[ProtocolEndpointSpec],
@@ -994,7 +953,6 @@ pub(crate) fn lookup_endpoint(
     table.lookup(method, path, raw_query)
 }
 
-/// 生成 `GET /` 对外宣称的推理面端点列表。
 pub(crate) fn advertised_endpoints(specs: &[ProtocolEndpointSpec]) -> Vec<String> {
     let mut out = vec![
         "/healthz".to_string(),

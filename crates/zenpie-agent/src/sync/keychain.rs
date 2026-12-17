@@ -1,13 +1,3 @@
-//! `SyncOp::Keychain`：把 Agent 的网关 API Key 写进系统钥匙串。
-//!
-//! 插件只声明期望状态（service = 网关地址、account、value、可信 App），宿主负责：
-//! - 校验：service 必须是 http(s) URL；写入只接受本次传给插件的网关地址（`gateway.base_url`）之下的
-//!   service，不符的条目直接丢弃（文件照常同步），插件不能借此覆盖用户其他站点的凭据；
-//! - 去重：`state/agent-sync-state.json` 记录写入过的条目指纹，未变化的条目不进预览，
-//!   计划里不再出现（或解绑）的已写条目生成删除；
-//! - 落盘：macOS 用 `security add-internet-password`（GPUI / Zed 按 server = API URL 查找），
-//!   其他平台没有后端，预览里不出现钥匙串条目。
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -16,20 +6,14 @@ use zenpie_x::crypto::sha256_hex;
 
 use super::SyncError;
 
-/// 预览里的一条钥匙串变更。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeychainChange {
-    /// 条目服务名（网关 API URL，Internet Password 的 server）。
     pub service: String,
-    /// 条目账号（如 `"Bearer"`）。
     pub account: String,
-    /// 可选环境变量名提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_key: Option<String>,
-    /// 新凭据；`None` 表示删除该条目。
     #[serde(default)]
     pub value: Option<String>,
-    /// 免授权读取该条目的 App bundle id（macOS ACL）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_apps: Vec<String>,
 }
@@ -62,19 +46,14 @@ impl KeychainChange {
     }
 }
 
-/// 已写入系统钥匙串的条目（只存指纹，不存凭据）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeychainRecord {
-    /// 条目服务名。
     pub service: String,
-    /// 条目账号。
     pub account: String,
-    /// 凭据与可信 App 列表的 SHA-256。
     pub sha256: String,
 }
 
 impl KeychainRecord {
-    /// 由一条已落盘的写入变更生成记录；删除变更返回 `None`。
     pub fn written(change: &KeychainChange) -> Option<Self> {
         change.value.as_ref()?;
         Some(Self {
@@ -85,13 +64,10 @@ impl KeychainRecord {
     }
 }
 
-/// 系统钥匙串后端。
 pub trait KeychainStore: Send + Sync + fmt::Debug {
-    /// 写入（`value` 为 `Some`，已存在则更新）或删除（`None`，不存在视为成功）一条凭据。
     fn apply(&self, change: &KeychainChange) -> Result<(), String>;
 }
 
-/// 当前平台的系统钥匙串后端；不支持的平台返回 `None`。
 pub fn os_keychain() -> Option<Arc<dyn KeychainStore>> {
     #[cfg(target_os = "macos")]
     {
@@ -114,7 +90,6 @@ fn http_url(service: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
 }
 
-/// service 是否落在网关地址之下（等于 base，或以 `base/` 开头）。
 fn under_gateway(service: &str, gateway: Option<&str>) -> bool {
     let Some(base) = gateway.map(|g| g.trim_end_matches('/')) else {
         return false;
@@ -132,7 +107,6 @@ fn bundle_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
-/// 校验插件声明的一条钥匙串操作。
 pub(super) fn validate(change: &KeychainChange) -> Result<(), SyncError> {
     let KeychainChange {
         service,
@@ -161,10 +135,6 @@ pub(super) fn validate(change: &KeychainChange) -> Result<(), SyncError> {
     Ok(())
 }
 
-/// 按已写记录收敛计划里的钥匙串条目：
-/// - 写入：只保留网关地址 `gateway` 之下的条目，指纹与记录一致的跳过；
-/// - 删除：只删记录里有的（ZenPie 没写过的条目不动）；
-/// - 记录里有、计划里没有的条目（解绑计划里是全部记录）生成删除。
 pub(super) fn reconcile(
     planned: Vec<KeychainChange>,
     recorded: &[KeychainRecord],
@@ -208,7 +178,6 @@ pub(super) fn reconcile(
     out
 }
 
-/// macOS：Internet Password，server = service、account = account（GPUI 的 `write_credentials` 格式）。
 #[cfg(target_os = "macos")]
 #[derive(Debug)]
 struct MacKeychain;
@@ -216,7 +185,6 @@ struct MacKeychain;
 #[cfg(target_os = "macos")]
 const SECURITY: &str = "/usr/bin/security";
 
-/// 条目不信任 `security`（如 Zed 自己创建的）时 macOS 会弹授权框；用户一直不点就放弃，不让同步线程永久挂起。
 #[cfg(target_os = "macos")]
 const SECURITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -226,7 +194,6 @@ impl KeychainStore for MacKeychain {
         let mut cmd = std::process::Command::new(SECURITY);
         match &change.value {
             Some(value) => {
-                // 信任 security 自身，后续更新条目不再弹授权框；信任目标 App，读取时不弹框
                 cmd.args(["add-internet-password", "-U", "-T", SECURITY]);
                 for app in installed_apps(&change.trusted_apps) {
                     cmd.arg("-T").arg(app);
@@ -267,7 +234,6 @@ impl KeychainStore for MacKeychain {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
-        // 44 = errSecItemNotFound：要删的条目已经不在
         if status.success() || (change.value.is_none() && status.code() == Some(44)) {
             return Ok(());
         }
@@ -283,7 +249,6 @@ impl KeychainStore for MacKeychain {
     }
 }
 
-/// 用 Spotlight 按 bundle id 找已安装的 App；找不到时不加 ACL，App 首次读取会弹一次授权框。
 #[cfg(target_os = "macos")]
 fn installed_apps(bundle_ids: &[String]) -> Vec<String> {
     let mut apps = Vec::new();
@@ -387,7 +352,6 @@ mod tests {
         let changed = reconcile(vec![set(URL, "zpk_new")], recorded, gw, false);
         assert_eq!(changed, vec![set(URL, "zpk_new")]);
 
-        // 网关换端口：新地址写入，旧地址删除
         let moved = reconcile(
             vec![set("http://127.0.0.1:4000/v1", "zpk_old")],
             recorded,
@@ -407,14 +371,11 @@ mod tests {
             (URL, None)
         );
 
-        // 没写过的条目，删除请求不进预览
         let mut del = set(URL, "x");
         del.value = None;
         assert!(reconcile(vec![del], &[], gw, false).is_empty());
     }
 
-    /// 真实登录钥匙串：一次性假地址写入、更新、删除、重复删除。会改本机钥匙串，只手动跑：
-    /// `cargo test -p zenpie-agent mac_keychain_round_trip -- --ignored`
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "writes a throwaway item to the real login keychain"]

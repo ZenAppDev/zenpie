@@ -1,14 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -21,31 +10,26 @@ use super::inspect::strip_jsonc_comments;
 const BASELINES_SUBDIR: &str = "agent-takeover-baselines";
 const BASELINE_SCHEMA_VERSION: u32 = 1;
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineFileEntry {
-    
     pub path: String,
-    
+
     pub real: PathBuf,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineMcpEntry {
-    
     pub path: String,
-    
+
     pub real: PathBuf,
-    
+
     pub keys: Vec<String>,
-    
+
     pub value: Value,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeoverBaseline {
@@ -53,10 +37,10 @@ pub struct TakeoverBaseline {
     pub plugin_id: String,
     #[serde(default)]
     pub captured_at: u64,
-    
+
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, BaselineFileEntry>,
-    
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_mcp_entries: Vec<BaselineMcpEntry>,
 }
@@ -93,7 +77,6 @@ fn baseline_path(data_dir: &Path, plugin_id: &str) -> Option<PathBuf> {
     )
 }
 
-
 pub fn load_takeover_baseline(data_dir: &Path, plugin_id: &str) -> Option<TakeoverBaseline> {
     let path = baseline_path(data_dir, plugin_id)?;
     let raw = std::fs::read_to_string(path).ok()?;
@@ -115,14 +98,11 @@ fn save_takeover_baseline(
         .map_err(|e| format!("写入覆盖前基线 {} 失败：{e}", path.display()))
 }
 
-
 pub fn clear_takeover_baseline(data_dir: &Path, plugin_id: &str) {
     if let Some(path) = baseline_path(data_dir, plugin_id) {
         let _ = zenpie_x::remove_if_exists(&path);
     }
 }
-
-
 
 fn strip_zenpie_managed_blocks(doc: &str) -> Option<String> {
     let mut in_block = false;
@@ -165,7 +145,7 @@ fn is_private_pruned_file(ch: &FileChange) -> bool {
     {
         return false;
     }
-    
+
     let mut ancestor = ch.real.parent();
     for _ in 0..4 {
         let Some(dir) = ancestor else { break };
@@ -209,9 +189,6 @@ fn read_change_before_text(ch: &FileChange) -> Option<String> {
     std::fs::read_to_string(&ch.real).ok()
 }
 
-
-
-
 pub fn capture_takeover_baseline_if_needed(
     data_dir: &Path,
     plugin_id: &str,
@@ -225,7 +202,6 @@ pub fn capture_takeover_baseline_if_needed(
     let mut dirty = false;
 
     for ch in &preview.changes {
-        
         if is_global_rules_path(&ch.path) && !baseline.files.contains_key(&ch.path) {
             let raw_before = read_change_before_text(ch);
             let clean_original = raw_before.as_deref().and_then(strip_zenpie_managed_blocks);
@@ -241,7 +217,6 @@ pub fn capture_takeover_baseline_if_needed(
             continue;
         }
 
-        
         if is_private_pruned_file(ch) && !baseline.files.contains_key(&ch.path) {
             if let Some(original_text) = read_change_before_text(ch) {
                 baseline.files.insert(
@@ -257,7 +232,6 @@ pub fn capture_takeover_baseline_if_needed(
             continue;
         }
 
-        
         if (ch.path.ends_with(".json") || ch.path.ends_with(".jsonc"))
             && let (Some(before_text), Some(after_text)) =
                 (ch.before.as_deref(), ch.after.as_deref())
@@ -304,8 +278,6 @@ pub fn capture_takeover_baseline_if_needed(
     Ok(())
 }
 
-
-
 pub fn merge_takeover_baseline_into_unsync_preview(
     mut preview: Preview,
     baseline: &TakeoverBaseline,
@@ -314,7 +286,6 @@ pub fn merge_takeover_baseline_into_unsync_preview(
         return preview;
     }
 
-    
     for entry in baseline.files.values() {
         let cur_before = std::fs::read_to_string(&entry.real).ok();
         let target_after = entry.original.clone();
@@ -340,7 +311,6 @@ pub fn merge_takeover_baseline_into_unsync_preview(
         }
     }
 
-    
     let mut mcp_by_path: BTreeMap<String, Vec<&BaselineMcpEntry>> = BTreeMap::new();
     for entry in &baseline.removed_mcp_entries {
         mcp_by_path
@@ -434,7 +404,6 @@ mod tests {
 "#;
         std::fs::write(&cfg_real, orig_cfg).expect("write cfg");
 
-        
         let first_preview = Preview {
             agent: "agent-pi".into(),
             changes: vec![
@@ -464,10 +433,9 @@ mod tests {
         capture_takeover_baseline_if_needed(&data_dir, "agent-pi", &first_preview)
             .expect("capture first");
 
-        
         std::fs::write(&rules_real, zen_rules).expect("overwrite rules");
         std::fs::remove_file(&skill_real).expect("delete skill");
-        
+
         let user_edited_cfg = r#"{
   "theme": "light",
   "mcpServers": {
@@ -477,7 +445,6 @@ mod tests {
 "#;
         std::fs::write(&cfg_real, user_edited_cfg).expect("write user edited cfg");
 
-        
         let second_preview = Preview {
             agent: "agent-pi".into(),
             changes: vec![FileChange::inline(
@@ -510,8 +477,6 @@ mod tests {
             vec!["mcpServers", "my-local-mcp"]
         );
 
-        
-        
         let unsync_cfg = r#"{
   "theme": "light",
   "mcpServers": {}

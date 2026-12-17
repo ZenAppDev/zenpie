@@ -1,5 +1,3 @@
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
@@ -9,13 +7,11 @@ use zenpie_agent::skills_discovery as skills;
 const DEFAULT_FALLBACK_SUMMARY_TEMPLATE: &str =
     "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 AI 工具）";
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkillTopicMeta {
     pub code: String,
     pub label: String,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct SkillTopicRule {
@@ -24,7 +20,6 @@ pub struct SkillTopicRule {
     pub keywords: Vec<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct SkillTopicRules {
     #[serde(default)]
@@ -32,7 +27,6 @@ pub struct SkillTopicRules {
     #[serde(default)]
     pub rules: Vec<SkillTopicRule>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct CuratedSkillMeta {
@@ -50,7 +44,6 @@ pub struct CuratedSkillMeta {
     #[serde(default)]
     pub keywords: Vec<String>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkillsCuratedCatalogMeta {
@@ -90,7 +83,6 @@ impl Default for SkillsCuratedCatalogMeta {
 }
 
 impl SkillsCuratedCatalogMeta {
-    
     pub fn topics_or_default(&self) -> &[SkillTopicMeta] {
         if self.topics.is_empty() {
             NEUTRAL_SKILL_TOPICS.as_slice()
@@ -99,14 +91,12 @@ impl SkillsCuratedCatalogMeta {
         }
     }
 
-    
     pub fn has_topic(&self, code: &str) -> bool {
         self.topics_or_default()
             .iter()
             .any(|t| t.code.eq_ignore_ascii_case(code.trim()))
     }
 
-    
     pub fn topic_label(&self, code: &str) -> String {
         let trimmed = code.trim();
         if let Some(found) = self
@@ -124,7 +114,6 @@ impl SkillsCuratedCatalogMeta {
     }
 }
 
-
 pub fn default_curated_skill_hits(meta: &SkillsCuratedCatalogMeta) -> Vec<skills::SearchHit> {
     meta.entries
         .iter()
@@ -140,37 +129,32 @@ pub fn default_curated_skill_hits(meta: &SkillsCuratedCatalogMeta) -> Vec<skills
         .collect()
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillCatalogEntry {
-    
     pub repository: String,
-    
+
     pub skill_id: String,
-    
+
     pub name: String,
-    
+
     pub topic_code: String,
-    
+
     pub topic_label: String,
-    
+
     pub summary_zh: String,
-    
+
     pub is_curated: bool,
-    
+
     pub installed: bool,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillDirectoryCard {
-    
     Single(SkillCatalogEntry),
-    
+
     RepoGroup {
-        
         repository: String,
-        
+
         skills: Vec<SkillCatalogEntry>,
     },
 }
@@ -203,7 +187,6 @@ fn infer_skill_topic(
         fallback.to_string()
     }
 }
-
 
 pub fn enrich_skill_hit(
     meta: &SkillsCuratedCatalogMeta,
@@ -269,7 +252,6 @@ pub fn enrich_skill_hit(
         installed,
     }
 }
-
 
 pub fn filter_and_group_skills(
     entries: &[SkillCatalogEntry],

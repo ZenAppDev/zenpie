@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-use cpui::{Key, Ui};
-use zenpie_api::{AddMcpServerRequest, McpOAuthAppInput, mcp_registry as mcp};
 use super::WorkbenchProps;
 use super::mcp_directory::{McpDirectoryState, McpHubOp};
 use crate::hub::Request;
@@ -12,6 +9,9 @@ use crate::ui::components::{
 };
 use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::motion_for;
+use cpui::{Key, Ui};
+use std::collections::BTreeMap;
+use zenpie_api::{AddMcpServerRequest, McpOAuthAppInput, mcp_registry as mcp};
 
 impl McpDirectoryState {
     pub fn dispatch_confirm(

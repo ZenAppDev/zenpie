@@ -1,8 +1,3 @@
-use serde_json::json;
-use zenpie_api::{
-    InferenceModelItem, ModelPolicyDto, ModelProviderOrigin, ProviderModelFetchStatus,
-    ProviderModelItem, ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse,
-};
 use super::keep_existing_model_label;
 use super::model_picker::{
     AgentModelChoice, CUSTOM_ROUTE_FILTER_ID, CUSTOM_ROUTE_LABEL, ModelPickerEntry,
@@ -11,6 +6,11 @@ use super::model_picker::{
 };
 use super::sheets::{AgentDefaultModelSheetState, ModelPickerFilter, model_option_meta_line};
 use crate::agent_sync::AgentSyncPolicy;
+use serde_json::json;
+use zenpie_api::{
+    InferenceModelItem, ModelPolicyDto, ModelProviderOrigin, ProviderModelFetchStatus,
+    ProviderModelItem, ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse,
+};
 
 pub fn allowlist_provider_models() -> ProviderModelsResponse {
     ProviderModelsResponse {
@@ -178,7 +178,6 @@ pub fn router_fallback_derives_efforts_context_and_provider_label_for_custom_rou
         ..Default::default()
     };
 
-    
     let entries =
         build_model_picker_entries_with_keypools(&[], &pm, &router, &policy, "opencode", None);
 
@@ -214,7 +213,7 @@ pub fn peer_backed_custom_route_fallback_derives_metadata_from_peer_detailed_mod
             ]
         }]
     });
-    
+
     let detailed = vec![InferenceModelItem {
         id: "cloud-hk/o3-remote".into(),
         owned_by: "peer:cloud-hk".into(),
@@ -255,7 +254,6 @@ pub fn peer_backed_custom_route_fallback_derives_metadata_from_peer_detailed_mod
     assert!(remote.context_capped);
     assert_eq!(remote.reasoning_efforts, vec!["medium", "high"]);
 
-    
     let direct_peer =
         resolve_model_entry("cloud-hk/o3-remote", &entries).expect("direct peer model");
     assert_eq!(direct_peer.provider_id, "peer:cloud-hk");
@@ -293,7 +291,6 @@ pub fn model_picker_strictly_scopes_to_enabled_custom_routes_and_enabled_direct_
         ]
     });
     let detailed = vec![
-        
         InferenceModelItem {
             id: "gpt-5".into(),
             owned_by: "openai".into(),

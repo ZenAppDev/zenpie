@@ -1,8 +1,3 @@
-use std::collections::BTreeSet;
-use cpui::{Align, Ui};
-use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem};
 use super::capabilities::{
     ModelCapabilityFilter, model_has_image_gen, model_has_reasoning, model_has_video_gen,
     model_has_vision, model_has_web_search,
@@ -19,6 +14,11 @@ use crate::ui::key_sheet::{
 };
 use crate::ui::motion::mount_gated_shimmer;
 use crate::ui::state::LiveMatrix;
+use cpui::{Align, Ui};
+use cpui_icons::IconName;
+use std::collections::BTreeSet;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem};
 
 #[derive(Clone, PartialEq)]
 pub struct ModelsTabSnapshot {
@@ -114,9 +114,6 @@ impl ProviderModelsTabState {
                 .is_some_and(|o| o.to_ascii_lowercase().contains(q))
     }
 
-    
-    
-    
     pub fn batch_target_indices(&self, models: &[ProviderModelItem]) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
         models
@@ -178,7 +175,7 @@ impl ProviderModelsTabState {
         let mut selection_dirty = false;
 
         ui.column().fill().children(|ui| {
-            
+
             ui.column()
                 .w_fill()
                 .px(24.0)
@@ -186,7 +183,7 @@ impl ProviderModelsTabState {
                 .pb(10.0)
                 .gap(10.0)
                 .children(|ui| {
-                    
+
                     ui.row()
                         .w_fill()
                         .items_center()
@@ -239,7 +236,7 @@ impl ProviderModelsTabState {
                             });
                         });
 
-                    
+
                     ui.row()
                         .w_fill()
                         .items_center()
@@ -343,7 +340,7 @@ impl ProviderModelsTabState {
 
             let filtered = self.filtered_indices(&snap.models);
 
-            
+
             scroll_column(ui).px(24.0).py(14.0).gap(10.0).children(|ui| {
                 if snap.refreshing && snap.models.is_empty() {
                     tonal_section(ui, p).p(20.0).children(|ui| {
@@ -399,8 +396,8 @@ impl ProviderModelsTabState {
                             let has_img_gen = model_has_image_gen(m);
                             let has_vid_gen = model_has_video_gen(m);
                             let has_web = model_has_web_search(m);
-                            
-                            
+
+
                             let distinct_protos: Vec<&'static str> = m
                                 .protocols
                                 .iter()
@@ -423,7 +420,7 @@ impl ProviderModelsTabState {
                                     .justify_between()
                                     .gap(14.0)
                                     .children(|ui| {
-                                        
+
                                         ui.column().w_fill().min_w(140.0).gap(2.0).children(|ui| {
                                             label(
                                                 ui,
@@ -442,7 +439,7 @@ impl ProviderModelsTabState {
                                             }
                                         });
 
-                                        
+
                                         ui.row().items_center().gap(8.0).children(|ui| {
                                             ui.row().min_w(68.0).items_center().children(|ui| {
                                                 if let Some(ctx_str) = &ctx_tag {
@@ -476,7 +473,7 @@ impl ProviderModelsTabState {
                                                 });
                                         });
 
-                                        
+
                                         if ui.switch(&mut is_on, "").changed() {
                                             if is_on {
                                                 self.enabled_set.insert(m.id.clone());

@@ -1,15 +1,7 @@
-//! 基础通用推理协议标识归一化与 `supported_apis` 映射（docs/architecture/12-protocol-translation.md）。
-//!
-//! 仅保留通用开放标准协议与通用形态归一化；厂商专有端点与别名（如 `systemone` / `jev` / `cohere_rerank`）
-//! 全部由 `Slot::Protocol` 与 `Slot::Provider` 插件在运行时动态声明。
-
-/// 标准对话生成协议规范 ID。
 pub const CHAT_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
 
-/// 通用同协议透传协议规范 ID（不含厂商专有协议）。
 pub const PASSTHROUGH_PROTOCOLS: &[&str] = &["embeddings", "rerank", "images", "videos"];
 
-/// 通用标准规范协议 ID（`CHAT_PROTOCOLS` + `PASSTHROUGH_PROTOCOLS`）。
 pub const STANDARD_PROTOCOLS: &[&str] = &[
     "openai_chat",
     "openai_responses",
@@ -21,7 +13,6 @@ pub const STANDARD_PROTOCOLS: &[&str] = &[
     "videos",
 ];
 
-/// 将常见标准协议名归一化为规范协议 ID（去除首尾空白、大小写不敏感；未知/自定义协议保持原小写 ID）。
 pub fn normalize_protocol(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     match lower.as_str() {
@@ -43,18 +34,14 @@ pub fn normalize_protocol(raw: &str) -> String {
     }
 }
 
-/// 判断协议是否属于标准对话生成协议（[`CHAT_PROTOCOLS`]）。
 pub fn is_chat_protocol(raw: &str) -> bool {
     CHAT_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
 }
 
-/// 判断协议是否属于通用非对话同协议透传协议（[`PASSTHROUGH_PROTOCOLS`]）。
 pub fn is_passthrough_only_protocol(raw: &str) -> bool {
     PASSTHROUGH_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
 }
 
-/// 将标准 `supported_apis` 条目（如 `"chat.completions"`、`"/v1/responses"`、`"images/generations"`）
-/// 映射为规范协议 ID；无法识别时返回 `None`（厂商专有别名由协议表动态解析）。
 pub fn protocol_from_supported_api(raw: &str) -> Option<&'static str> {
     let lower = raw.trim().to_ascii_lowercase();
     let stripped = lower

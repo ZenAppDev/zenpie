@@ -1,6 +1,3 @@
-use cpui::{Key, Ui};
-use cpui_icons::IconName;
-use zenpie_api::ModelPolicyDto;
 use super::model_picker::{
     AgentModelChoice, ModelPickerEntry, apply_agent_model_choice, resolve_model_entry,
 };
@@ -11,6 +8,9 @@ use crate::ui::components::{
     bounded_scroll_box, c, floating_page_drawer, hairline_h, label, pointer_on_hover,
     scroll_column, state_layer_hover, weight,
 };
+use cpui::{Key, Ui};
+use cpui_icons::IconName;
+use zenpie_api::ModelPolicyDto;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModelPickerFilter {
@@ -79,7 +79,7 @@ impl AgentDefaultModelSheetState {
             .collect()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     pub fn filtered_entries(&self) -> Vec<&ModelPickerEntry> {
         self.filtered_indices()
             .into_iter()
@@ -153,8 +153,6 @@ pub fn render_drawer_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle:
     close_clicked
 }
 
-
-
 pub fn model_option_meta_line(entry: &ModelPickerEntry) -> String {
     let mut parts = Vec::new();
     if !entry.id.is_empty() && entry.id != entry.display_model {
@@ -165,7 +163,6 @@ pub fn model_option_meta_line(entry: &ModelPickerEntry) -> String {
     }
     parts.join(" · ")
 }
-
 
 pub fn render_agent_model_sheet(
     ui: &mut Ui<'_>,
@@ -237,9 +234,8 @@ pub fn render_agent_model_sheet(
 pub struct ModelPickerBodyOutcome {
     pub picked: Option<AgentModelChoice>,
     pub cancelled: bool,
-        pub first_option_height: f32,
+    pub first_option_height: f32,
 }
-
 
 pub fn render_agent_model_picker_body(
     ui: &mut Ui<'_>,
@@ -248,7 +244,7 @@ pub fn render_agent_model_picker_body(
 ) -> ModelPickerBodyOutcome {
     let mut picked: Option<AgentModelChoice> = None;
     let mut cancelled = false;
-        let mut first_option_height = 0.0_f32;
+    let mut first_option_height = 0.0_f32;
 
     let sync_models = state.policy.sync_models;
     let current = state
@@ -276,7 +272,6 @@ pub fn render_agent_model_picker_body(
         ui.text_input(&mut state.filter)
             .placeholder("搜索模型名称、ID 或供应商/服务器…");
 
-        
         if !state.entries.is_empty() {
             let mut next_filter = state.source_filter;
             ui.row()
@@ -295,7 +290,6 @@ pub fn render_agent_model_picker_body(
             state.source_filter = next_filter;
         }
 
-        
         ui.column()
             .w_fill()
             .max_h(330.0)
@@ -304,7 +298,6 @@ pub fn render_agent_model_picker_body(
             .overflow_hidden()
             .children(|ui| {
                 bounded_scroll_box(ui, 330.0).children(|ui| {
-                    
                     let keep_hover = state_layer_hover(p, keep_existing_selected);
                     let (_, keep_resp) = ui
                         .row()
@@ -355,7 +348,6 @@ pub fn render_agent_model_picker_body(
                         picked = Some(AgentModelChoice::KeepExisting);
                     }
 
-                    
                     if let Some(follow_text) = &follow_label {
                         hairline_h(ui, p);
                         let follow_hover = state_layer_hover(p, follow_selected);
@@ -476,7 +468,6 @@ pub fn render_agent_model_picker_body(
                 });
             });
 
-        
         hairline_h(ui, p);
         ui.column().w_fill().gap(8.0).children(|ui| {
             label(ui, type_scale::SUB, p.text_primary, "或手动指定模型 ID");

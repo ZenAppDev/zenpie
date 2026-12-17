@@ -1,14 +1,3 @@
-//! `zenpie serve`：双端口双平面网关（01-architecture.md）。
-//!
-//! ```text
-//!  推理面 127.0.0.1:3625  /v1/models /v1beta/models /v1/chat/completions /v1/responses /v1/messages /v1beta/models/{m}:(stream)GenerateContent /mcp /healthz  API Key（可绑定 Agent）
-//!  管理面 127.0.0.1:3626  /api/v1/*  /api/v1/events(SSE)  /healthz                                                                              X-Zenpie-Admin-Key
-//!  本机 IPC  <runtime>/zenpie.sock | \\.\pipe\zenpie-*                                                                                           同一用户（0600 / 本机管道）
-//! ```
-//!
-//! 启动顺序：目录 → Stage 7 崩溃对账（安全模式）→ 主密钥（fail-closed）→ 配置（解密全部凭据，fail-closed）
-//! → 管理 Key 引导 → 插件 Stage 0–7 → 绑定双端口与 IPC。
-
 pub(crate) mod admin;
 pub mod discovery;
 pub mod federation;
@@ -51,61 +40,37 @@ use zenpie_x::ipc::{Endpoint, IpcServer};
 pub use state::{Shared, register_allocator_collect_hook};
 pub(crate) use state::{SharedInit, collect_allocator_memory, lock};
 
-/// 网关错误。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum GatewayError {
-    /// 配置、密钥或文件错误（启动期出现即拒绝启动）。
     #[error("配置错误：{0}")]
     Config(String),
-    /// 资源不存在。
     #[error("{0} 不存在")]
     NotFound(String),
-    /// 请求不合法。
     #[error("{0}")]
     Invalid(String),
-    /// 已有实例在运行。
     #[error("已有 zenpie 网关实例在运行（{0}）")]
     AlreadyRunning(String),
-    /// 网络绑定失败。
     #[error("绑定 {addr} 失败：{reason}")]
-    Bind {
-        /// 地址。
-        addr: String,
-        /// 原因。
-        reason: String,
-    },
+    Bind { addr: String, reason: String },
 }
 
-/// 启动选项。
 #[derive(Debug, Clone)]
 pub struct GatewayOptions {
-    /// 实例目录。
     pub dirs: Dirs,
-    /// 推理面监听地址。
     pub inference_addr: SocketAddr,
-    /// 管理面监听地址。
     pub admin_addr: SocketAddr,
-    /// 宿主策略（远端无头默认禁止 `rust-dylib`）。
     pub host_policy: HostPolicy,
-    /// 插件出站策略（测试放宽到本机回环明文）。
     pub http_policy: HttpPolicy,
-    /// 主密钥文件不存在时是否生成（本机首次启动为真；远端无头建议用 `ZENPIE_MASTER_KEY`）。
     pub create_master_key: bool,
-    /// 引导管理 Key：设置时确保其哈希存在（`ZENPIE_ADMIN_KEY`，供 Docker / daemonctl 首次启动）。
     pub bootstrap_admin_key: Option<String>,
-    /// 本节点声明的安全域（`local` / `intranet` / `external`；未指定时沿用配置）。
     pub zone: Option<String>,
-    /// 本节点可选环境标签（如 `公司` / `家里` / `远端云`）。
     pub env: Option<String>,
-    /// 是否监听本机 IPC。
     pub ipc: bool,
-    /// 是否允许 stdio MCP（远程无头启动时默认关闭）。
     pub allow_stdio_mcp: bool,
 }
 
 impl GatewayOptions {
-    /// 本机默认：`127.0.0.1:3625` / `127.0.0.1:3626`。
     pub fn local(dirs: Dirs) -> Self {
         Self {
             dirs,
@@ -123,19 +88,14 @@ impl GatewayOptions {
     }
 }
 
-/// 优雅停机等待 HTTP 与后台任务排空的上限；超时后中止滞留任务以尽快释放监听端口。
 const SHUTDOWN_TASK_DRAIN_BUDGET: Duration = Duration::from_secs(3);
 
-/// 停机最后阶段关闭 IPC 监听任务的等待上限。
 const IPC_SHUTDOWN_BUDGET: Duration = Duration::from_secs(1);
 
-/// 持有单实例锁后遇到瞬态端口占用（如旧进程刚释放）时的短暂重试预算。
 const BIND_RETRY_BUDGET: Duration = Duration::from_secs(2);
 
-/// IPC 在网关尚未完成启动时返回的状态错误（供 daemonctl 识别并等待就绪，而非重复拉起）。
 pub const IPC_ERR_STARTING: &str = "zenpie 网关正在启动中";
 
-/// IPC 在网关正在排空停机时返回的状态错误（供 daemonctl 识别并等待退出，避免误接管濒死进程）。
 pub const IPC_ERR_STOPPING: &str = "zenpie 网关正在排空停止";
 
 #[derive(Debug)]
@@ -145,16 +105,11 @@ enum IpcPhase {
     Stopping,
 }
 
-/// 运行中的网关。
 #[derive(Debug)]
 pub struct RunningGateway {
-    /// 共享状态。
     pub shared: Arc<Shared>,
-    /// 推理面实际地址。
     pub inference_addr: SocketAddr,
-    /// 管理面实际地址。
     pub admin_addr: SocketAddr,
-    /// IPC 端点。
     pub endpoint: Option<Endpoint>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     ipc_phase: Option<Arc<Mutex<IpcPhase>>>,
@@ -163,7 +118,6 @@ pub struct RunningGateway {
 }
 
 impl RunningGateway {
-    /// 触发优雅停机。
     pub fn shutdown(&self) {
         if let Some(phase) = &self.ipc_phase {
             *phase.lock().unwrap_or_else(PoisonError::into_inner) = IpcPhase::Stopping;
@@ -171,7 +125,6 @@ impl RunningGateway {
         self.shared.request_shutdown();
     }
 
-    /// 等待停机信号，排空全部 HTTP / 后台服务与观察者队列、刷盘并清除运行标记，最后释放本机 IPC 单实例端点。
     pub async fn wait(mut self) {
         shutdown_signal(Arc::clone(&self.shared)).await;
         if let Some(phase) = &self.ipc_phase {
@@ -278,7 +231,6 @@ pub(crate) async fn shutdown_signal(shared: Arc<Shared>) {
     let _ = rx.wait_for(|stop| *stop).await;
 }
 
-/// 启动网关。
 pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError> {
     let mut cleanup = StartupCleanup {
         guard: None,
@@ -312,8 +264,6 @@ async fn start_inner(
                 GatewayError::Config(format!("IPC 绑定失败：{e}"))
             }
         })?;
-        // 绑定单实例端点后立即启动 IPC 受理循环（初始为 Starting 状态），
-        // 避免 Windows 命名管道在加载 Wasm 插件期间无人调用 ConnectNamedPipe 导致探测方挂起或 ERROR_PIPE_BUSY。
         let ipc_phase = Arc::new(Mutex::new(IpcPhase::Starting));
         let (ipc_stop_tx, ipc_stop_rx) = tokio::sync::oneshot::channel::<()>();
         let phase_for_task = Arc::clone(&ipc_phase);
@@ -475,9 +425,6 @@ async fn start_inner(
     *lock(&shared.inference_addr) = inference_addr.to_string();
     *lock(&shared.admin_addr) = admin_addr.to_string();
 
-    // 当监听 IPv4 回环（127.0.0.1）时，尽力同端口附加 IPv6 回环（[::1]）监听，
-    // 兼容 Windows / macOS 上将 `localhost` 优先解析为 `::1` 的浏览器与 HTTP 客户端；
-    // 纯 IPv4 环境或 [::1] 端口不可用时静默跳过，绝不阻断启动。
     let bind_ipv6_loopback = |v4: SocketAddr| async move {
         if v4.ip() == std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) {
             let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, v4.port()));
@@ -514,8 +461,6 @@ async fn start_inner(
                 .await;
         }));
     }
-    // Stage 5 事件驱动闲置回收：完全空闲时挂起等待新插件活动（零定时轮询），
-    // 有活跃实例或懒加载模块常驻时精确休眠至最早回收点并在回收后归还 mimalloc 空闲页。
     let s = Arc::clone(&shared);
     tasks.push(tokio::spawn(async move {
         let stop = shutdown_signal(Arc::clone(&s));
@@ -543,28 +488,22 @@ async fn start_inner(
             }
         }
     }));
-    // 联邦对等节点后台轻量探活循环（无 Peer 时零网络请求）
     tasks.push(tokio::spawn(federation::peer_probe_loop(Arc::clone(
         &shared,
     ))));
-    // 结构化 JSONL 日志异步刷盘与滚动清理（09-persistence-and-caching.md）
     tasks.push(tokio::spawn(
         Arc::clone(&shared.logs).run_flusher(shared.shutdown.subscribe()),
     ));
-    // KeyPool 健康状态 1s 防抖异步落盘（09-persistence-and-caching.md）
     tasks.push(tokio::spawn(
         Arc::clone(&shared).run_keypool_health_flusher(shared.shutdown.subscribe()),
     ));
-    // 跨设备同步后台只读 fetch 提醒（默认关闭时零 Git 调用、零网络请求，11-cross-device-sync.md 的「规则」一节）
     tasks.push(tokio::spawn(sync::background_fetch_loop(Arc::clone(
         &shared,
     ))));
-    // 供应商模型目录定时自动刷新循环（仅轮询已绑 Key 且过 30m TTL 的活跃 provider）
     tasks.push(tokio::spawn(provider_models::auto_refresh_loop(
         Arc::clone(&shared),
         Arc::clone(&shared.provider_models),
     )));
-    // 供应商配额 60 秒后台保鲜循环（仅在已有客户端查询过配额且存在已绑 Key 活跃 provider 时刷新）
     tasks.push(tokio::spawn(admin::background_quota_refresh_loop(
         Arc::clone(&shared),
     )));

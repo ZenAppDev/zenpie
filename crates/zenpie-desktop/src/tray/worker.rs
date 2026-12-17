@@ -1,6 +1,3 @@
-//! Lightweight background tray live sync worker: gateway SSE subscription, command dispatch,
-//! quota pulls, pause/resume toggle, per-agent context cap persistence, and graceful quit.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -35,7 +32,6 @@ use super::{
     QuitScope, TrayStore, format_endpoint_url, format_tray_context_cap, should_refresh_tray_quotas,
 };
 
-/// Commands accepted by the background tray sync worker.
 #[derive(Debug)]
 pub(super) enum SyncCommand {
     RefreshAll,
@@ -55,7 +51,6 @@ pub(super) enum SyncCommand {
     },
 }
 
-/// Control handle for the lightweight background tray sync worker.
 pub struct TraySyncHandle {
     tx: UnboundedSender<SyncCommand>,
     idle_flag: Arc<AtomicBool>,
@@ -68,51 +63,37 @@ impl std::fmt::Debug for TraySyncHandle {
 }
 
 impl TraySyncHandle {
-    /// Request an immediate lightweight refresh of gateway status, agents, and usage.
     pub fn refresh_all(&self) {
         let _ = self.tx.send(SyncCommand::RefreshAll);
     }
 
-    /// Ensure provider quotas are loaded from the 60-second cache (fetches only if empty/expired).
     pub fn ensure_quotas_cached(&self) {
         let _ = self.tx.send(SyncCommand::RefreshQuotas { force: false });
     }
 
-    /// Request an explicit manual provider quota refresh, bypassing the 60-second client cache.
     pub fn refresh_quotas(&self) {
         let _ = self.tx.send(SyncCommand::RefreshQuotas { force: true });
     }
 
-    /// Pause a running local gateway or start a paused one.
     pub fn toggle_gateway(&self) {
         let _ = self.tx.send(SyncCommand::ToggleGateway);
     }
 
-    /// Trigger a direct check -> download -> verify -> apply & relaunch update flow (or safe
-    /// ADR-0013 plugin updates when the app itself is already up to date).
     pub fn update_now(&self) {
         let _ = self.tx.send(SyncCommand::UpdateNow);
     }
 
-    /// Persist a per-agent context window cap (`None` = follow global policy) via gateway admin API.
     pub fn set_agent_context_cap(&self, agent_id: String, cap: Option<u64>) {
         let _ = self
             .tx
             .send(SyncCommand::SetAgentContextCap { agent_id, cap });
     }
 
-    /// Notify the sync worker whether the desktop app has entered or exited pure tray-idle mode
-    /// (zero windows open). In idle mode SSE pulls are throttled to minimize background wakeups.
     pub fn set_idle(&self, idle: bool) {
         self.idle_flag.store(idle, Ordering::Release);
         let _ = self.tx.send(SyncCommand::SetIdle(idle));
     }
 
-    /// Gracefully finish the sync worker for app quit according to [`QuitScope`].
-    ///
-    /// - [`QuitScope::UiOnly`]: detaches immediately without stopping `zenpie`.
-    /// - [`QuitScope::All`]: stops local `zenpie` (spawned or attached) cleanly before returning.
-    /// - [`QuitScope::OwnedOnly`]: stops `zenpie` only if desktop spawned it.
     pub fn shutdown_for_quit(&self, scope: QuitScope, timeout: Duration) {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
         if self
@@ -129,8 +110,6 @@ impl TraySyncHandle {
     }
 }
 
-/// Spawn the background tray sync worker with an explicit `on_quit_for_update` callback fired once
-/// a direct tray update has drained local `zenpie` and armed a single `--relaunch` replacer.
 pub fn spawn_tray_sync_worker_with_callbacks(
     store: TrayStore,
     dirs: Dirs,
@@ -173,7 +152,6 @@ pub fn spawn_tray_sync_worker_with_callbacks(
     TraySyncHandle { tx, idle_flag }
 }
 
-/// Cohesive runtime state of the background tray sync loop.
 pub(super) struct SyncWorker {
     pub(super) store: TrayStore,
     pub(super) dirs: Dirs,
@@ -261,8 +239,6 @@ impl SyncWorker {
         (self.on_changed)();
     }
 
-    /// Ensure `self.host` is open and reflects any main-window changes to `agent-active.json`,
-    /// `agent-trust-ledger.toml`, `state/agent-sync-state.json`, or `<data>/plugins`.
     pub(super) async fn ensure_fresh_host(&mut self, force_refresh: bool) {
         let next_stamp = capture_agent_disk_stamp(&self.dirs);
         if self.host.is_none() || next_stamp.state_files != self.host_stamp.state_files {
@@ -298,9 +274,6 @@ impl SyncWorker {
         self.host = open_local_host_refreshed(&self.dirs).await;
         self.host_stamp = capture_agent_disk_stamp(&self.dirs);
 
-        // Initial lightweight cached update check: preserve `DesktopUpdater` only when an update is
-        // actually available or staged so `UpdateNow` reuses the discovered `ReleaseOffer` directly
-        // without re-checking, while keeping zero idle HTTP client pinned when already up to date.
         if !DesktopUpdater::auto_disabled()
             && let Ok(mut u) = DesktopUpdater::for_current_process_dirs(self.dirs.clone())
         {
@@ -313,8 +286,6 @@ impl SyncWorker {
             }
         }
 
-        // When booted directly into headless tray mode (`--minimized`), no main-window `session`
-        // worker is spawned yet, so start local `zenpie` here to preserve autostart semantics.
         if ensure_daemon_on_start && !daemon_preexisting {
             if let Some(conn) = probe_local_admin(&self.dirs).await {
                 self.admin = Some(conn);
@@ -327,9 +298,6 @@ impl SyncWorker {
             }
         }
 
-        // Perform one initial snapshot pull while `host` is populated so agent count & summary are
-        // immediately accurate; keep `LocalHost` warm across tray-idle so opening the tray popover
-        // never drops detected AI tools or incurs a cold wasmi rebuild.
         if self.admin.is_none() && !self.user_paused {
             self.admin = probe_local_admin(&self.dirs).await;
         }
@@ -412,7 +380,6 @@ impl SyncWorker {
                         self.throttle.mark_pulled(Instant::now());
                     }
                 } else if self.host.is_some() {
-                    // Still show locally installed agents even before gateway finishes booting.
                     self.publish_offline_agents();
                 }
             }
@@ -574,9 +541,6 @@ impl SyncWorker {
                     if self.idle_ota_earliest_at.is_some_and(|at| at <= now) {
                         self.idle_ota_earliest_at = None;
                     }
-                    // Keep `LocalHost` warm across tray-idle so opening the tray popup never has to
-                    // cold-rebuild the wasmi engine and re-scan local plugins from disk; only throttle
-                    // background SSE pulls.
                     collect_allocator_memory();
                 } else {
                     let was_idle = self.is_idle();
@@ -775,7 +739,6 @@ impl SyncWorker {
         .await
         {
             Ok(preview) => {
-                // 托盘无人值守切换不触发系统钥匙串弹窗
                 let preview = preview.without_keychain();
                 if preview.is_empty() {
                     return format!(
@@ -938,9 +901,6 @@ impl SyncWorker {
         self.host = None;
         if let Some(u) = self.updater.as_mut() {
             if scope == QuitScope::UiOnly {
-                // Never let an un-restarted background helper try to replace `zenpie.exe`
-                // when the user chose UI-only exit (leaving `zenpie` running). Note that a
-                // `QuitForUpdate` `--relaunch` helper was already detached via `keep_until_exit`.
                 u.cancel_armed_background();
             } else {
                 u.keep_armed_until_exit();
@@ -987,8 +947,6 @@ mod tests {
             "starts idle when both mode and flag are idle"
         );
 
-        // Opening main window / tray popover calls set_idle(false) on the UI thread while the
-        // worker may still be mid-await and hasn't drained `rx` yet.
         handle.set_idle(false);
         assert!(
             !worker.is_idle(),

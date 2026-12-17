@@ -1,5 +1,3 @@
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -30,9 +28,6 @@ pub fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String
         })
         .map(|p| p.id.clone())
 }
-
-
-
 
 pub fn derive_remote_agent_ids(
     rows: &[MatrixRow],
@@ -205,7 +200,6 @@ pub fn merge_log_files(
     out
 }
 
-
 pub async fn load_workspace_log_files(
     admin: &AdminClient,
     local_logs_dir: Option<&Path>,
@@ -284,10 +278,7 @@ fn parse_status_view_owned(
     fallback.cloned()
 }
 
-pub fn build_plugin_action_call(
-    action_id: &str,
-    payload: serde_json::Value,
-) -> serde_json::Value {
+pub fn build_plugin_action_call(action_id: &str, payload: serde_json::Value) -> serde_json::Value {
     match payload {
         serde_json::Value::Object(mut map) => {
             map.insert(
@@ -301,10 +292,7 @@ pub fn build_plugin_action_call(
     }
 }
 
-pub fn resolve_local_ui_fallback_plugin(
-    host: &LocalHost,
-    plugin_id: &str,
-) -> Option<String> {
+pub fn resolve_local_ui_fallback_plugin(host: &LocalHost, plugin_id: &str) -> Option<String> {
     if host.has_plugin(plugin_id) {
         Some(plugin_id.to_string())
     } else if plugin_id == "skills" {
@@ -403,7 +391,6 @@ pub async fn fetch_plugin_ui(
                 Ok(v) => Ok(v),
                 Err(gw_err) => {
                     if plugin_id == "skills" {
-                        
                         Err(gw_err.to_string())
                     } else if let Some(host) = local_host
                         && let Some(fallback_pid) =
@@ -554,9 +541,7 @@ pub fn push_global_rules(config_dir: &Path, tx: &UnboundedSender<Update>) {
     }
 }
 
-pub fn rules_snapshot_from_dto(
-    dto: AgentRulesDto,
-) -> crate::agent_sync::GlobalRulesSnapshot {
+pub fn rules_snapshot_from_dto(dto: AgentRulesDto) -> crate::agent_sync::GlobalRulesSnapshot {
     let bytes = dto.content.len();
     crate::agent_sync::GlobalRulesSnapshot {
         path: PathBuf::from("~/.zenpie/config/AGENTS.md"),
@@ -671,10 +656,7 @@ pub fn session_autostart_config(exe: &Path) -> zenpie_x::autostart::AutostartCon
     crate::win_install::autostart_desktop_config(exe)
 }
 
-pub fn manual_ota_check_feedback(
-    state: &UpdateState,
-    auto_downloading: bool,
-) -> Option<Update> {
+pub fn manual_ota_check_feedback(state: &UpdateState, auto_downloading: bool) -> Option<Update> {
     match state {
         UpdateState::UpToDate => Some(Update::Notice(format!(
             "当前已是最新版本 v{}",

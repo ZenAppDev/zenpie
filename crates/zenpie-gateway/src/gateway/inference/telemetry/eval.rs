@@ -1,6 +1,3 @@
-//! Stateless rule evaluation, token merging, completion classification, and served-model
-//! extraction helpers used by [`super::StreamTelemetryTracker`] and stream taps.
-
 use serde_json::Value;
 
 use super::FALLBACK_MODEL_PATHS;
@@ -9,7 +6,6 @@ use crate::gateway::inference::InboundProtocol;
 use crate::gateway::pipeline::redact_observer_text;
 use crate::gateway::protocol::{JsonMatchRule, MergeMode, TelemetrySpec, TokenExpr, ToolCallRule};
 
-/// 统计入站推理请求 JSON 中向模型声明的可用工具数量（无工具或 0 个时返回 `None`）。
 pub(in crate::gateway::inference) fn count_offered_tools(
     protocol: &InboundProtocol,
     spec: Option<&TelemetrySpec>,
@@ -214,7 +210,6 @@ pub(super) fn merge_max_u64(slot: &mut Option<u64>, v: u64) {
     *slot = Some(slot.map_or(v, |prev| prev.max(v)));
 }
 
-/// 从一组候选解析值中优先返回首个大于 0 的非零值；若全部为 0 则返回 `Some(0)`；全缺失/`null` 返回 `None`。
 pub(super) fn pick_u64_prefer_nonzero(candidates: &[Option<u64>]) -> Option<u64> {
     let mut saw_zero = false;
     for &cand in candidates {
@@ -246,9 +241,6 @@ fn non_empty_str(v: Option<&Value>) -> bool {
     v.and_then(Value::as_str).is_some_and(|s| !s.is_empty())
 }
 
-/// Filter out placeholder / in-progress status strings so intermediate chunks (e.g. Gemini
-/// ProtoJSON `FINISH_REASON_UNSPECIFIED` or OpenAI Responses `in_progress`) neither overwrite
-/// a real `stop_reason` nor falsely mark a stream as completed.
 pub(super) fn is_non_terminal_stop_reason(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
@@ -335,7 +327,6 @@ pub(super) fn extract_served_model_from_sse_line(
     extract_served_model_from_value(&val, spec)
 }
 
-/// 判定首非空白字节是否符合 SSE 帧起始约定（含 `:` 心跳注释与 `id:` / `retry:` 字段）。
 pub(super) fn starts_with_sse_prefix(tail: &[u8]) -> bool {
     tail.starts_with(b"data:")
         || tail.starts_with(b"event:")
@@ -344,7 +335,6 @@ pub(super) fn starts_with_sse_prefix(tail: &[u8]) -> bool {
         || tail.starts_with(b"retry:")
 }
 
-/// 从原始上游响应字节（JSON 对象、JSON 数组或 SSE 帧序列）中提取首个非空上游返回模型名。
 pub(in crate::gateway::inference) fn extract_served_model_from_bytes(
     bytes: &[u8],
     spec: Option<&TelemetrySpec>,
@@ -367,7 +357,6 @@ pub(in crate::gateway::inference) fn extract_served_model_from_bytes(
             other => extract_served_model_from_value(&other, spec),
         };
     }
-    // 兼容流式 JSON 数组（如 Gemini 非 SSE 分块数组）：首个分块以 `[` 开头且尚未闭合 `]`。
     if tail.starts_with(b"[") {
         let trimmed = tail.trim_ascii_end();
         if !trimmed.ends_with(b"]") {

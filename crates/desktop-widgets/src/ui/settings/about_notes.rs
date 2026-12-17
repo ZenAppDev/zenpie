@@ -3,12 +3,10 @@ use std::sync::OnceLock;
 pub const BUNDLED_CHANGELOG: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../CHANGELOG.md"));
 
-
 pub fn current_version_changelog() -> &'static ResolvedCurrentChangelog {
     static CACHE: OnceLock<ResolvedCurrentChangelog> = OnceLock::new();
     CACHE.get_or_init(|| resolve_current_changelog(BUNDLED_CHANGELOG, env!("CARGO_PKG_VERSION")))
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotesSectionKind {
@@ -18,14 +16,12 @@ pub enum NotesSectionKind {
     Other,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotesSection {
     pub kind: NotesSectionKind,
     pub title: String,
     pub items: Vec<String>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParsedReleaseNotes {
@@ -34,17 +30,14 @@ pub struct ParsedReleaseNotes {
 }
 
 impl ParsedReleaseNotes {
-    
     pub fn total_items(&self) -> usize {
         self.sections.iter().map(|s| s.items.len()).sum()
     }
 
-    
     pub fn is_empty(&self) -> bool {
         self.total_items() == 0
     }
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangelogVersion {
@@ -52,7 +45,6 @@ pub struct ChangelogVersion {
     pub date: Option<String>,
     pub notes: ParsedReleaseNotes,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedCurrentChangelog {
@@ -132,14 +124,9 @@ pub fn classify_heading(raw: &str) -> (NotesSectionKind, String) {
     }
 }
 
-
-
-
-
 pub fn clean_inline_markdown(raw: &str) -> String {
     let mut s = raw.trim().to_string();
 
-    
     if let Some(pos) = s.rfind(" in https://github.com/") {
         let tail = &s[pos + 4..];
         if let Some((_, num)) = tail.rsplit_once("/pull/") {
@@ -151,7 +138,6 @@ pub fn clean_inline_markdown(raw: &str) -> String {
         }
     }
 
-    
     let mut unlinked = String::with_capacity(s.len());
     let mut cursor = s.as_str();
     while let Some(open_br) = cursor.find('[') {
@@ -175,14 +161,12 @@ pub fn clean_inline_markdown(raw: &str) -> String {
     }
     unlinked.push_str(cursor);
 
-    
     unlinked
         .replace("**", "")
         .replace('`', "")
         .trim()
         .to_string()
 }
-
 
 pub fn parse_release_notes(markdown: &str) -> ParsedReleaseNotes {
     let cleaned = strip_html_comments(markdown);
@@ -245,7 +229,7 @@ pub fn parse_release_notes(markdown: &str) -> ParsedReleaseNotes {
             push_item(&mut sections, &mut pending_heading, text);
             continue;
         }
-        
+
         let text = clean_inline_markdown(trimmed);
         if is_placeholder_item(&text) {
             continue;
@@ -283,7 +267,6 @@ pub fn parse_changelog_heading(line: &str) -> Option<(String, Option<String>)> {
     Some((version, date))
 }
 
-
 pub fn parse_changelog(md: &str) -> Vec<ChangelogVersion> {
     let mut raw_sections: Vec<(String, Option<String>, Vec<&str>)> = Vec::new();
     for line in md.lines() {
@@ -308,12 +291,7 @@ pub fn parse_changelog(md: &str) -> Vec<ChangelogVersion> {
         .collect()
 }
 
-
-
-pub fn resolve_current_changelog(
-    md: &str,
-    current_version: &str,
-) -> ResolvedCurrentChangelog {
+pub fn resolve_current_changelog(md: &str, current_version: &str) -> ResolvedCurrentChangelog {
     let cur = current_version.trim().trim_start_matches('v');
     let parsed = parse_changelog(md);
 
@@ -335,7 +313,6 @@ pub fn resolve_current_changelog(
             .collect()
     };
 
-    
     if let Some(exact) = find_non_empty(cur) {
         return ResolvedCurrentChangelog {
             matched_version: exact.version.clone(),
@@ -346,7 +323,6 @@ pub fn resolve_current_changelog(
         };
     }
 
-    
     if let Some((base, _pre)) = cur.split_once('-') {
         if let Some(unreleased) = find_non_empty("Unreleased") {
             return ResolvedCurrentChangelog {
@@ -386,7 +362,6 @@ pub fn resolve_current_changelog(
         }
     }
 
-    
     if let Some(unreleased) = find_non_empty("Unreleased") {
         return ResolvedCurrentChangelog {
             matched_version: cur.to_string(),

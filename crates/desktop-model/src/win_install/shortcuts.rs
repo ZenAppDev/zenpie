@@ -1,6 +1,3 @@
-
-
-
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -11,79 +8,69 @@ use super::{
     is_exe_in_bin_dir, is_no_install_env_active, strip_windows_verbatim,
 };
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutSpec {
-    
     pub link_path: PathBuf,
-    
+
     pub target_path: PathBuf,
-    
+
     pub working_dir: PathBuf,
-    
+
     pub icon_path: PathBuf,
-    
+
     pub icon_index: i32,
-    
+
     pub description: String,
-    
+
     pub arguments: String,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutReport {
-    
     pub desktop_shortcut: Option<PathBuf>,
-    
+
     pub start_menu_shortcut: Option<PathBuf>,
-    
+
     pub target_exe: PathBuf,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallInfo {
-    
     pub bin_dir: PathBuf,
-    
+
     pub installed_exe: PathBuf,
-    
+
     pub current_exe: Option<PathBuf>,
-    
+
     pub running_from_install_dir: bool,
-    
+
     pub installed_exe_exists: bool,
-    
+
     pub desktop_shortcut: Option<PathBuf>,
-    
+
     pub desktop_shortcut_exists: bool,
-    
+
     pub start_menu_shortcut: Option<PathBuf>,
-    
+
     pub start_menu_shortcut_exists: bool,
-    
+
     pub portable_override: bool,
 }
-
 
 pub type ShortcutWriter = fn(&ShortcutSpec) -> Result<(), String>;
 
 pub type KnownDirResolver = fn() -> Option<PathBuf>;
 
-
 #[derive(Debug, Clone, Copy)]
 pub struct InstallBackends {
-    
     pub write_shortcut: ShortcutWriter,
-    
+
     pub desktop_dir: KnownDirResolver,
-    
+
     pub programs_dir: KnownDirResolver,
 }
 
 static INSTALL_BACKENDS: RwLock<Option<InstallBackends>> = RwLock::new(None);
-
 
 pub fn register_install_backends(backends: InstallBackends) {
     if let Ok(mut guard) = INSTALL_BACKENDS.write() {
@@ -95,7 +82,6 @@ fn current_install_backends() -> Option<InstallBackends> {
     INSTALL_BACKENDS.read().ok().and_then(|g| *g)
 }
 
-
 pub fn resolve_desktop_dir() -> Option<PathBuf> {
     if let Some(dir) = current_install_backends().and_then(|b| (b.desktop_dir)()) {
         return Some(strip_windows_verbatim(&dir));
@@ -104,8 +90,6 @@ pub fn resolve_desktop_dir() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(|home| strip_windows_verbatim(&PathBuf::from(home).join("Desktop")))
 }
-
-
 
 pub fn resolve_start_menu_programs_dir() -> Option<PathBuf> {
     if let Some(dir) = current_install_backends().and_then(|b| (b.programs_dir)()) {
@@ -124,16 +108,13 @@ pub fn resolve_start_menu_programs_dir() -> Option<PathBuf> {
         })
 }
 
-
 pub fn desktop_shortcut_path() -> Option<PathBuf> {
     resolve_desktop_dir().map(|d| d.join(SHORTCUT_NAME))
 }
 
-
 pub fn start_menu_shortcut_path() -> Option<PathBuf> {
     resolve_start_menu_programs_dir().map(|d| d.join(SHORTCUT_NAME))
 }
-
 
 pub fn shortcut_specs_for(
     target_exe: &Path,
@@ -169,7 +150,7 @@ fn shortcut_target_exe(dirs: &Dirs) -> PathBuf {
     if canonical.is_file() {
         return canonical;
     }
-    
+
     if let Ok(cur) = std::env::current_exe()
         && cur.is_file()
     {
@@ -177,9 +158,6 @@ fn shortcut_target_exe(dirs: &Dirs) -> PathBuf {
     }
     canonical
 }
-
-
-
 
 pub fn ensure_windows_shortcuts_with<F>(
     target_exe: &Path,
@@ -231,9 +209,6 @@ where
     })
 }
 
-
-
-
 pub fn ensure_windows_shortcuts(dirs: &Dirs) -> Result<ShortcutReport, String> {
     if !cfg!(windows) {
         return Err("Windows shortcuts are only supported on Windows".to_string());
@@ -250,7 +225,6 @@ pub fn ensure_windows_shortcuts(dirs: &Dirs) -> Result<ShortcutReport, String> {
         backends.write_shortcut,
     )
 }
-
 
 pub fn windows_install_info_for(
     dirs: &Dirs,
@@ -282,7 +256,6 @@ pub fn windows_install_info_for(
     }
 }
 
-
 pub fn windows_install_info(dirs: &Dirs) -> InstallInfo {
     let current_exe = std::env::current_exe().ok();
     let (desktop_shortcut, start_menu_shortcut) = if cfg!(windows) {
@@ -299,18 +272,12 @@ pub fn windows_install_info(dirs: &Dirs) -> InstallInfo {
     )
 }
 
-
-
-
-
-
 pub fn autostart_desktop_config(installed_exe: &Path) -> zenpie_x::autostart::AutostartConfig {
     let mut cfg =
         zenpie_x::autostart::AutostartConfig::desktop(strip_windows_verbatim(installed_exe));
     cfg.args = vec![GUI_ARG.to_string(), MINIMIZED_ARG.to_string()];
     cfg
 }
-
 
 pub fn sync_autostart_if_enabled(installed_exe: &Path) -> Result<bool, String> {
     let cfg = autostart_desktop_config(installed_exe);

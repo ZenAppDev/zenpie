@@ -1,7 +1,5 @@
 pub use desktop_widgets::ui::settings::network::*;
 
-
-
 use std::collections::BTreeMap;
 
 use cpui::Ui;
@@ -10,9 +8,7 @@ use zenpie_api::{
     NetworkConfigDto, NetworkScopeRoutesDto, NetworkTestResultDto, ProxyProfileDto, ProxyTargetDto,
 };
 
-use super::network_routing::{
-    render_proxy_target_pills, render_scope_and_entity_routing_card,
-};
+use super::network_routing::{render_proxy_target_pills, render_scope_and_entity_routing_card};
 use super::{DEFAULT_PROXY_TEST_URL, friendly_proxy_source, truncating_mono_chip};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
@@ -25,7 +21,6 @@ use crate::ui::components::{
 const NETWORK_LOCAL_STATE_KEY: &str = "settings-network-page-state";
 
 impl ShellView {
-    
     pub(super) fn live_network_settings_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
@@ -81,7 +76,7 @@ impl ShellView {
             );
 
             scroll_column(ui).gap(16.0).children(|ui| {
-                
+
                 tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
                     let mut next_default_picked: Option<ProxyTargetDto> = None;
                     section_heading(ui, &p, IconName::Globe, "全局默认策略", |ui| {
@@ -129,7 +124,7 @@ impl ShellView {
                             }
                         });
 
-                    
+
                     hairline_h(ui, &p);
                     ui.row().w_fill().flex_wrap().gap(12.0).children(|ui| {
                         ui.column().w_fill().min_w(240.0).gap(5.0).children(|ui| {
@@ -167,7 +162,7 @@ impl ShellView {
                         });
                     });
 
-                    
+
                     hairline_h(ui, &p);
                     ui.row()
                         .w_fill()
@@ -226,7 +221,7 @@ impl ShellView {
                     }
                 });
 
-                
+
                 render_proxy_gateways_card(
                     ui,
                     &p,
@@ -244,7 +239,7 @@ impl ShellView {
                     &mut table_actions,
                 );
 
-                
+
                 render_scope_and_entity_routing_card(
                     ui,
                     &p,
@@ -555,4 +550,3 @@ fn render_proxy_gateways_card(
         *save_requested_at_seq = None;
     }
 }
-

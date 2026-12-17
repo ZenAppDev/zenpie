@@ -1,6 +1,3 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{TraceDetailDto, TraceHop};
 use super::context_card::{ContextCardInput, ContextCardState, render_context_card};
 use super::mismatch::{trace_model_mismatch, trace_route_alias};
 use super::requests::{
@@ -16,6 +13,9 @@ use crate::ui::components::{
     c, c_alpha, dot, hairline_h, label, mask_account, mono_text, scroll_column, status_pill,
     tonal_section, weight,
 };
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_api::{TraceDetailDto, TraceHop};
 
 #[derive(Default)]
 pub struct TraceDrawerOutcome {
@@ -23,7 +23,6 @@ pub struct TraceDrawerOutcome {
     pub copy_request_id: Option<String>,
     pub fetch_preview: Option<(String, Option<String>, Option<String>)>,
 }
-
 
 pub struct TraceDrawerContext<'a> {
     pub detail: Option<&'a TraceDetailDto>,
@@ -39,8 +38,6 @@ pub fn has_disabled_thinking_warning(t: &TraceRow) -> bool {
         .chain(t.hops.iter().flat_map(|h| h.translation_warnings.iter()))
         .any(|w| w.trim().starts_with("disabled:thinking_"))
 }
-
-
 
 pub fn format_translation_warning(raw: &str) -> String {
     let code = raw.trim();
@@ -108,10 +105,7 @@ pub fn format_translation_warning(raw: &str) -> String {
     }
 }
 
-pub fn format_drawer_reasoning_effort(
-    t: &TraceRow,
-    supports_reasoning: Option<bool>,
-) -> String {
+pub fn format_drawer_reasoning_effort(t: &TraceRow, supports_reasoning: Option<bool>) -> String {
     if let Some(e) = t
         .reasoning_effort
         .as_deref()
@@ -197,9 +191,6 @@ pub fn render_mini_tile(ui: &mut Ui<'_>, p: &Palette, title: &str, val: &str, fg
                 .w_fill();
         });
 }
-
-
-
 
 pub fn render_trace_drawer(
     ui: &mut Ui<'_>,
@@ -384,7 +375,7 @@ pub fn render_trace_drawer(
         .h_fill()
         .overflow_hidden()
         .children(|ui| {
-            
+
             ui.column()
                 .w_fill()
                 .px(20.0)
@@ -445,13 +436,13 @@ pub fn render_trace_drawer(
 
             hairline_h(ui, p);
 
-            
+
             scroll_column(ui)
                 .px(20.0)
                 .py(16.0)
                 .gap(14.0)
                 .children(|ui| {
-                    
+
                     tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
                         label(
                             ui,
@@ -614,7 +605,7 @@ pub fn render_trace_drawer(
                         }
                     });
 
-                    
+
                     tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "Token 与性能");
                         ui.grid(104.0).w_fill().gap(8.0).children(|ui| {
@@ -643,7 +634,7 @@ pub fn render_trace_drawer(
                         .tabular_nums(true);
                     });
 
-                    
+
                     if let Some(ctx) = extra.as_mut() {
                         ctx.card_state.reset_for_request(&t.request_id);
                         if let Some(breakdown) = ctx
@@ -676,7 +667,7 @@ pub fn render_trace_drawer(
                         }
                     }
 
-                    
+
                     if has_tool_section {
                         tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, "工具调用");
@@ -812,7 +803,7 @@ pub fn render_trace_drawer(
                         });
                     }
 
-                    
+
                     tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "转发路径");
                         if t.hops.is_empty() {
@@ -832,7 +823,7 @@ pub fn render_trace_drawer(
                         }
                     });
 
-                    
+
                     if t.status >= 400 || t.error_summary.is_some() {
                         let summary = t
                             .error_summary
@@ -911,7 +902,6 @@ pub fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_la
     right_meta.push(format_duration_ms(hop.latency_ms));
 
     ui.row().w_fill().gap(10.0).children(|ui| {
-        
         ui.column().w(12.0).h_fill().items_center().children(|ui| {
             ui.row().mt(6.0).children(|ui| {
                 dot(ui, p, st);
@@ -925,7 +915,6 @@ pub fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_la
             }
         });
 
-        
         ui.column()
             .w_fill()
             .pb(if is_last { 2.0 } else { 12.0 })

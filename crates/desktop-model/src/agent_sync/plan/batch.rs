@@ -1,9 +1,3 @@
-
-
-
-
-
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -21,8 +15,6 @@ use super::skills::SharedSkillsCatalog;
 use super::{AgentSyncPolicy, load_router_settings};
 use crate::agent_sync::inspect::default_os_config_dir;
 use crate::agent_sync::read_global_rules;
-
-
 
 #[derive(Debug, Clone)]
 pub struct SharedAgentSyncContext {
@@ -44,7 +36,6 @@ pub struct SharedAgentSyncContext {
 }
 
 impl SharedAgentSyncContext {
-    
     pub async fn load_for_policies(
         admin: &AdminClient,
         host: &LocalHost,
@@ -159,7 +150,6 @@ impl SharedAgentSyncContext {
         })
     }
 
-    
     pub async fn load_for_current_user(
         admin: &AdminClient,
         host: &LocalHost,

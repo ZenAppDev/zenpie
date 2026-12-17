@@ -1,13 +1,13 @@
-use std::borrow::Cow;
-use std::f32::consts::TAU;
-use cpui::{
-    Color, ColorStop, FillRule, Font, FontWeight, GradientShape, LineCap, LineJoin, Painter, Path,
-    Rect, StrokeStyle,
-};
 use super::engine::FlowDirection;
 use super::{CubicBezier, Vec2};
 use crate::tokens::Palette;
 use crate::ui::components::c;
+use cpui::{
+    Color, ColorStop, FillRule, Font, FontWeight, GradientShape, LineCap, LineJoin, Painter, Path,
+    Rect, StrokeStyle,
+};
+use std::borrow::Cow;
+use std::f32::consts::TAU;
 
 #[derive(Clone, Copy)]
 pub struct SignalChannelStyle {
@@ -16,7 +16,6 @@ pub struct SignalChannelStyle {
     pub core: Color,
     pub dark: bool,
 }
-
 
 #[derive(Clone, Copy)]
 pub struct SignalPalette {
@@ -116,14 +115,12 @@ impl SignalPalette {
     }
 }
 
-
 #[derive(Clone, Copy)]
 pub enum CanvasAlign {
     Left,
     Center,
     Right,
 }
-
 
 #[derive(Clone, Copy)]
 pub struct CanvasLabelStyle {
@@ -148,7 +145,6 @@ impl CanvasLabelStyle {
     }
 }
 
-
 pub fn stroke_round_path(painter: &mut Painter<'_>, path: &Path, width: f32, color: Color) {
     if width <= 0.1 || color.a <= 0.003 {
         return;
@@ -158,10 +154,6 @@ pub fn stroke_round_path(painter: &mut Painter<'_>, path: &Path, width: f32, col
         .join(LineJoin::Round);
     painter.stroke_path(path, style, color);
 }
-
-
-
-
 
 pub fn paint_signal_rail(
     painter: &mut Painter<'_>,
@@ -178,8 +170,6 @@ pub fn paint_signal_rail(
     }
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
 
-    
-    
     let mut path = Path::new();
     if lo == 0.0 && hi == 1.0 {
         path.move_to(curve.p0.x, curve.p0.y).cubic_to(
@@ -243,7 +233,6 @@ pub fn paint_signal_rail(
     }
 }
 
-
 pub fn paint_signal_pulse(
     painter: &mut Painter<'_>,
     curve: CubicBezier,
@@ -301,7 +290,6 @@ pub fn paint_signal_pulse(
     );
 }
 
-
 pub fn paint_bezier_stroke(
     painter: &mut Painter<'_>,
     curve: CubicBezier,
@@ -324,7 +312,6 @@ pub fn paint_bezier_stroke(
     }
     painter.stroke_path(&path, style, color);
 }
-
 
 pub fn paint_arc_stroke(
     painter: &mut Painter<'_>,
@@ -355,7 +342,6 @@ pub fn paint_arc_stroke(
         .join(LineJoin::Round);
     painter.stroke_path(&path, style, color);
 }
-
 
 pub fn paint_circle_stroke(
     painter: &mut Painter<'_>,
@@ -388,7 +374,6 @@ pub fn paint_circle_stroke(
     let style = StrokeStyle::new(width).cap(LineCap::Round).dash(arr, 0.0);
     painter.stroke_path(&path, style, color);
 }
-
 
 pub fn paint_rounded_pill(
     painter: &mut Painter<'_>,
@@ -438,13 +423,7 @@ pub fn paint_rounded_pill(
     }
 }
 
-
-pub fn paint_radial_glow(
-    painter: &mut Painter<'_>,
-    center: Vec2,
-    radius: f32,
-    color: Color,
-) {
+pub fn paint_radial_glow(painter: &mut Painter<'_>, center: Vec2, radius: f32, color: Color) {
     if radius <= 0.5 || color.a <= 0.002 {
         return;
     }
@@ -457,7 +436,6 @@ pub fn paint_radial_glow(
     ];
     painter.fill_gradient(rect, radius, GradientShape::Radial, &stops);
 }
-
 
 pub fn paint_disc(
     painter: &mut Painter<'_>,
@@ -488,13 +466,7 @@ pub fn paint_disc(
     }
 }
 
-
-pub fn paint_zenpie_symbol(
-    painter: &mut Painter<'_>,
-    center: Vec2,
-    height_px: f32,
-    dark: bool,
-) {
+pub fn paint_zenpie_symbol(painter: &mut Painter<'_>, center: Vec2, height_px: f32, dark: bool) {
     const VB_W: f32 = 226.0;
     const VB_H: f32 = 246.05;
     let scale = height_px / VB_H;
@@ -511,7 +483,6 @@ pub fn paint_zenpie_symbol(
         (c(0x64748B), c(0x1E293B))
     };
 
-    
     {
         let mut path = Path::new();
         let (x, y) = pt(169.67, 113.79);
@@ -532,7 +503,6 @@ pub fn paint_zenpie_symbol(
         painter.fill_path(&path, FillRule::NonZero, light_facet);
     }
 
-    
     {
         let mut path = Path::new();
         let (x, y) = pt(220.17, 65.7);
@@ -553,7 +523,6 @@ pub fn paint_zenpie_symbol(
         painter.fill_path(&path, FillRule::NonZero, dark_facet);
     }
 
-    
     {
         let mut path = Path::new();
         let (x, y) = pt(89.75, 160.09);
@@ -574,7 +543,6 @@ pub fn paint_zenpie_symbol(
         painter.fill_path(&path, FillRule::NonZero, light_facet);
     }
 
-    
     {
         let mut path = Path::new();
         let (x, y) = pt(33.5, 196.39);
@@ -599,8 +567,6 @@ pub fn paint_zenpie_symbol(
         painter.fill_path(&path, FillRule::NonZero, dark_facet);
     }
 }
-
-
 
 pub fn truncate_to_width<'a>(
     painter: &Painter<'_>,
@@ -646,7 +612,6 @@ pub fn truncate_to_width<'a>(
     Cow::Owned(out)
 }
 
-
 pub fn paint_canvas_label(
     painter: &mut Painter<'_>,
     anchor: Vec2,
@@ -667,7 +632,6 @@ pub fn paint_canvas_label(
     painter.text(font, (x, y), text, style.color);
     width
 }
-
 
 pub fn paint_clamped_label(
     painter: &mut Painter<'_>,

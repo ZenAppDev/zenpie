@@ -1,5 +1,3 @@
-//! OTA 流式下载、三阶段 SHA-256 校验与 `<data-dir>/update/` 持久化暂存。
-
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -18,14 +16,9 @@ use super::{
     PreparedUpdate, ReleaseOffer, brief, validate_download_url,
 };
 
-/// 进程内下载暂存目录单调序号，避免同进程并发测试/下载同名碰撞。
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
-/// 背压通道容量（32 块，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 const DOWNLOAD_CHANNEL_CAP: usize = 32;
 
-/// 流式下载归档与 `.sha256`、执行第 1/2/3 重校验，并持久化暂存至 `<data-dir>/update/`（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-///
-/// `target_dir` 是当前安装 `zenpie` 二进制所在的目录。
 pub async fn download_and_stage(
     client: &reqwest::Client,
     cfg: &OtaConfig,

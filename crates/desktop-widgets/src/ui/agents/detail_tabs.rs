@@ -1,6 +1,3 @@
-use std::collections::BTreeSet;
-use cpui::Ui;
-use cpui_icons::IconName;
 use super::detail::DetailTabCtx;
 use super::{AgentUiAction, canonical_agent_id, with_agents_ui};
 use crate::agent_sync::AgentOwnershipMode;
@@ -10,6 +7,9 @@ use crate::matrix::{
 use crate::tokens::type_scale;
 use crate::ui::components::{c, hairline_h, label, mono_chip, mono_text, weight};
 use crate::ui::state::{LiveMatrix, row_key};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
 pub struct AgentMatrixItem {
@@ -18,8 +18,6 @@ pub struct AgentMatrixItem {
     pub enabled_for_agent: bool,
     pub globally_enabled: bool,
 }
-
-
 
 pub fn all_matrix_items_for_agent(
     live: &LiveMatrix,
@@ -54,8 +52,6 @@ pub fn all_matrix_items_for_agent(
     }
     out
 }
-
-
 
 pub fn assigned_matrix_items_for_agent(
     live: &LiveMatrix,
@@ -103,11 +99,7 @@ pub fn is_following_default_matrix(
         .any(|item| item.globally_enabled && !item.enabled_for_agent)
 }
 
-pub fn render_mcp_tab(
-    ui: &mut Ui<'_>,
-    ctx: &DetailTabCtx<'_>,
-    actions: &mut Vec<AgentUiAction>,
-) {
+pub fn render_mcp_tab(ui: &mut Ui<'_>, ctx: &DetailTabCtx<'_>, actions: &mut Vec<AgentUiAction>) {
     render_capability_matrix_tab(ui, ctx, Capability::Mcp, actions);
 }
 
@@ -169,7 +161,7 @@ pub fn render_capability_matrix_tab(
         .bg(ctx.sub_card_bg)
         .border(1.0, ctx.sub_card_border)
         .children(|ui| {
-            
+
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -188,7 +180,7 @@ pub fn render_capability_matrix_tab(
                             }
                         });
                         if follow_default {
-                            
+
                             if !policy_sync_enabled {
                                 let mut next = policy.clone();
                                 match cap {
@@ -400,11 +392,7 @@ pub fn render_capability_matrix_tab(
         });
 }
 
-pub fn render_rules_tab(
-    ui: &mut Ui<'_>,
-    ctx: &DetailTabCtx<'_>,
-    actions: &mut Vec<AgentUiAction>,
-) {
+pub fn render_rules_tab(ui: &mut Ui<'_>, ctx: &DetailTabCtx<'_>, actions: &mut Vec<AgentUiAction>) {
     let p = ctx.p;
     let row = ctx.row;
     let pid = row.plugin_id.as_str();

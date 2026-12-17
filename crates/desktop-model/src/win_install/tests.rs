@@ -101,7 +101,7 @@ fn normalizes_windows_paths_case_insensitively_and_strips_verbatim_prefixes() {
         Path::new(r"C:/Users/Alice/.zenpie/bin/zenpie.exe"),
         bin
     ));
-    
+
     assert!(!is_exe_in_bin_dir(
         Path::new(r"C:\Users\Alice\.zenpie\bin-old\zenpie.exe"),
         bin

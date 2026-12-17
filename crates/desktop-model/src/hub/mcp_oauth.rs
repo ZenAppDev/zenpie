@@ -1,6 +1,3 @@
-
-
-
 use serde_json::{Map, Value};
 use zenpie_api::{
     AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput, McpOAuthAppInput,
@@ -72,7 +69,6 @@ fn split_prepared_secrets(
     (headers, env, oauth_client_secret)
 }
 
-
 pub fn add_request_from_prepared(
     plugin_id: &str,
     prepared: &Value,
@@ -119,7 +115,6 @@ pub fn add_request_from_prepared(
     }
 }
 
-
 pub fn update_request_from_prepared(
     plugin_id: &str,
     prepared: &Value,
@@ -161,8 +156,6 @@ pub fn update_request_from_prepared(
         })
     }
 }
-
-
 
 pub fn oauth_input_from_prepared(
     prepared: &Map<String, Value>,
@@ -245,10 +238,7 @@ pub async fn run_grant_hosts_and_finish(
     run_oauth_finish(admin, server_id, req).await
 }
 
-pub async fn run_oauth_logout(
-    admin: &AdminClient,
-    server_id: &str,
-) -> Result<Response, String> {
+pub async fn run_oauth_logout(admin: &AdminClient, server_id: &str) -> Result<Response, String> {
     admin
         .mcp_oauth_logout(server_id)
         .await

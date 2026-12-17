@@ -1,3 +1,11 @@
+use super::conflicts::render_sync_conflict_sheet;
+use crate::session::Command;
+use crate::tokens::{Palette, type_scale};
+use crate::ui::components::{
+    drawer_header_bar, floating_page_drawer_sized, hairline_h, label, scroll_column,
+    segmented_control,
+};
+use crate::ui::motion::motion_for;
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
@@ -7,14 +15,6 @@ use zenpie_api::{
     SyncTestResult,
 };
 use zenpie_x::sync::{format_repo_slug, parse_repo_slug};
-use super::conflicts::render_sync_conflict_sheet;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
-use crate::ui::components::{
-    drawer_header_bar, floating_page_drawer_sized, hairline_h, label, scroll_column,
-    segmented_control,
-};
-use crate::ui::motion::motion_for;
 
 #[derive(Debug, Default)]
 pub struct SyncConfigFormState {
@@ -53,7 +53,6 @@ pub struct SyncSnapshotFormState {
 pub struct SyncConflictModalState {
     pub item: Option<SyncConflictItem>,
 }
-
 
 #[derive(Debug, Default)]
 pub struct SyncSheetsState {
@@ -177,7 +176,6 @@ pub fn render_sync_config_sheet(
         }
     }
 
-    
     if let Some((po, pr)) = parse_repo_slug(&state.owner) {
         state.owner = po;
         state.repo = pr;

@@ -1,5 +1,3 @@
-//! Gemini 路径解析、鉴权提取、透传头清洗、动态工具检索与三协议流式遥测单元测试。
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -211,7 +209,6 @@ fn forward_headers_preserve_native_user_agent_and_strip_credentials_and_hop_head
     );
     h.insert("x-stainless-os", HeaderValue::from_static("Windows"));
     h.insert("originator", HeaderValue::from_static("codex_cli_rs"));
-    // 凭据、逐跳、压缩与内部联邦头不得透传
     h.insert("authorization", HeaderValue::from_static("Bearer zpk_gw"));
     h.insert("x-api-key", HeaderValue::from_static("zpk_gw"));
     h.insert("x-goog-api-key", HeaderValue::from_static("zpk_gw"));
@@ -309,19 +306,16 @@ fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache()
         true,
         Instant::now(),
     );
-    // 首包仅含 role 预热，不应误判为首字 TTFT
     assert!(!tracker.feed_at(
         b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
         120
     ));
     assert_eq!(tracker.ttft_ms, None);
 
-    // 跨分片边界到达的首个真实内容块触发 TTFT
     assert!(!tracker.feed_at(b"data: {\"choices\":[{\"delta\":{\"con", 210));
     assert!(tracker.feed_at(b"tent\":\"Hello\"}}]}\n\n", 260));
     assert_eq!(tracker.ttft_ms, Some(260));
 
-    // 尾包携带 usage + prompt_tokens_details.cached_tokens
     assert!(!tracker.feed_at(
         b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":180,\"prompt_tokens_details\":{\"cached_tokens\":900,\"cache_creation_tokens\":100}}}\n\ndata: [DONE]\n\n",
         1_460
@@ -334,7 +328,6 @@ fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache()
     assert_eq!(tel.cache_read_tokens, Some(900));
     assert_eq!(tel.cache_write_tokens, Some(100));
 
-    // OpenAI Responses API 流式事件
     let mut resp_api = StreamTelemetryTracker::with_spec(
         proto_oai_chat(),
         Some(test_telemetry_spec("openai_chat")),
@@ -356,7 +349,6 @@ fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache()
     assert_eq!(rtel.output_tokens, Some(90));
     assert_eq!(rtel.cache_read_tokens, Some(400));
 
-    // 非流式 JSON（含 DeepSeek prompt_cache_hit_tokens 变体）
     let mut non_stream = StreamTelemetryTracker::with_spec(
         proto_oai_chat(),
         Some(test_telemetry_spec("openai_chat")),
@@ -383,19 +375,16 @@ fn telemetry_anthropic_streaming_and_non_streaming_normalizes_cache_tokens() {
         true,
         Instant::now(),
     );
-    // message_start 仅含元数据和初始 input/cache usage，不应触发 TTFT
     assert!(!tracker.feed_at(
         b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":50,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":750,\"output_tokens\":1}}}\n\n",
         140
     ));
     assert_eq!(tracker.ttft_ms, None);
 
-    // content_block_delta 首个文本块触发 TTFT
     assert!(tracker.feed_at(
         b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
         320
     ));
-    // message_delta 回传最终累计 output_tokens
     assert!(!tracker.feed_at(
         b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":160}}\n\n",
         1_320
@@ -403,13 +392,11 @@ fn telemetry_anthropic_streaming_and_non_streaming_normalizes_cache_tokens() {
     let tel = tracker.finish_at(1_320);
     assert_eq!(tel.ttft_ms, Some(320));
     assert_eq!(tel.total_ms, Some(1_320));
-    // 统一归一化总输入 Token = 50 + 200 + 750 = 1000
     assert_eq!(tel.input_tokens, Some(1_000));
     assert_eq!(tel.output_tokens, Some(160));
     assert_eq!(tel.cache_read_tokens, Some(750));
     assert_eq!(tel.cache_write_tokens, Some(200));
 
-    // 非流式 /v1/messages JSON
     let mut non_stream = StreamTelemetryTracker::with_spec(
         proto_anthropic(),
         Some(test_telemetry_spec("anthropic")),
@@ -430,7 +417,6 @@ fn telemetry_anthropic_streaming_and_non_streaming_normalizes_cache_tokens() {
 
 #[test]
 fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
-    // 1) ?alt=sse 流式响应
     let mut sse = StreamTelemetryTracker::with_spec(
         proto_gemini(),
         Some(test_telemetry_spec("gemini")),
@@ -451,7 +437,6 @@ fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
     assert_eq!(stel.output_tokens, Some(150));
     assert_eq!(stel.cache_read_tokens, Some(600));
 
-    // 2) 无 ?alt=sse 的 JSON 数组流式响应（expect_stream = true 必须保留首块 TTFT）
     let mut arr = StreamTelemetryTracker::with_spec(
         proto_gemini(),
         Some(test_telemetry_spec("gemini")),
@@ -473,7 +458,6 @@ fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
     assert_eq!(atel.output_tokens, Some(50));
     assert_eq!(atel.cache_read_tokens, Some(250));
 
-    // 3) 非流式 Gemini JSON 响应（expect_stream = false）绝不触发 json_chunk_ttft_markers 或首块兜底
     let mut non_stream_gm = StreamTelemetryTracker::with_spec(
         proto_gemini(),
         Some(test_telemetry_spec("gemini")),
@@ -493,7 +477,6 @@ fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
 
 #[test]
 fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_across_protocols() {
-    // 1) OpenAI Chat streaming with reasoning_content + completion_tokens_details.reasoning_tokens
     let mut oai = StreamTelemetryTracker::with_spec(
         proto_oai_chat(),
         Some(test_telemetry_spec("openai_chat")),
@@ -514,7 +497,6 @@ fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_acr
     assert!(otel.reasoning_observed);
     assert_eq!(otel.stop_reason.as_deref(), Some("stop"));
 
-    // 2) OpenAI Responses API with output_tokens_details.reasoning_tokens
     let mut resp = StreamTelemetryTracker::with_spec(
         proto_oai_resp(),
         Some(test_telemetry_spec("openai_responses")),
@@ -535,7 +517,6 @@ fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_acr
     assert!(rtel.reasoning_observed);
     assert_eq!(rtel.stop_reason.as_deref(), Some("completed"));
 
-    // 3) Anthropic Messages streaming with thinking delta (no separate reasoning token count)
     let mut ant = StreamTelemetryTracker::with_spec(
         proto_anthropic(),
         Some(test_telemetry_spec("anthropic")),
@@ -563,7 +544,6 @@ fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_acr
     assert!(atel.reasoning_observed);
     assert_eq!(atel.stop_reason.as_deref(), Some("end_turn"));
 
-    // 4) Gemini SSE with modelVersion + thoughtsTokenCount + finishReason
     let mut gem = StreamTelemetryTracker::with_spec(
         proto_gemini(),
         Some(test_telemetry_spec("gemini")),
@@ -597,7 +577,6 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
     let ant_spec = test_telemetry_spec("anthropic");
     let gem_spec = test_telemetry_spec("gemini");
 
-    // 0) Inbound tools_offered counting
     assert_eq!(
         count_offered_tools(&proto_oai_chat(), Some(&oai_spec), &json!({})),
         None
@@ -639,7 +618,6 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
         Some(3)
     );
 
-    // 1) OpenAI Chat streaming (dedup by index across chunks) & non-streaming
     let mut oai_sse = StreamTelemetryTracker::with_spec(
         proto_oai_chat(),
         Some(oai_spec.clone()),
@@ -686,7 +664,6 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
         vec![tc("bash", "function", 2)]
     );
 
-    // 2) OpenAI Responses streaming (dedup across added/done/completed) & non-streaming
     let mut resp_sse = StreamTelemetryTracker::with_spec(
         proto_oai_resp(),
         Some(resp_spec.clone()),
@@ -729,7 +706,6 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
         vec![tc("edit", "function", 1), tc("patch", "custom", 1)]
     );
 
-    // 3) Anthropic streaming & non-streaming (tool_use + server_tool_use)
     let mut ant_sse = StreamTelemetryTracker::with_spec(
         proto_anthropic(),
         Some(ant_spec.clone()),
@@ -767,7 +743,6 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
         vec![tc("grep", "function", 2), tc("web_search", "server", 1)]
     );
 
-    // 4) Gemini streaming & non-streaming
     let mut gem_sse = StreamTelemetryTracker::with_spec(
         proto_gemini(),
         Some(gem_spec.clone()),
@@ -803,7 +778,6 @@ fn telemetry_extracts_tool_calls_across_all_four_protocols_and_counts_offered_to
 
 #[test]
 fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normalization() {
-    // 1) OpenAI Chat with protocol-bridge prompt_tokens_details.cache_write_tokens + trailing 0 chunk
     let mut oai_chat = StreamTelemetryTracker::with_spec(
         proto_oai_chat(),
         Some(test_telemetry_spec("openai_chat")),
@@ -826,7 +800,6 @@ fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normaliza
     assert_eq!(t1.cache_read_tokens, Some(600));
     assert_eq!(t1.cache_write_tokens, Some(250));
 
-    // 2) OpenAI Responses with input_tokens_details.cache_write_tokens & uncached-only input_tokens normalization
     let mut oai_resp = StreamTelemetryTracker::with_spec(
         proto_oai_resp(),
         Some(test_telemetry_spec("openai_responses")),
@@ -838,12 +811,10 @@ fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normaliza
         100,
     );
     let t2 = oai_resp.finish_at(150);
-    // 120 < (800 + 300), so normalized total input = 120 + 800 + 300 = 1220
     assert_eq!(t2.input_tokens, Some(1220));
     assert_eq!(t2.cache_read_tokens, Some(800));
     assert_eq!(t2.cache_write_tokens, Some(300));
 
-    // 3) Anthropic message_start with ephemeral_5m + ephemeral_1h cache_creation, followed by message_delta with 0s
     let mut ant = StreamTelemetryTracker::with_spec(
         proto_anthropic(),
         Some(test_telemetry_spec("anthropic")),
@@ -866,7 +837,6 @@ fn telemetry_cache_read_write_aliases_monotonic_merge_and_openai_input_normaliza
     assert_eq!(t3.input_tokens, Some(950));
     assert_eq!(t3.output_tokens, Some(88));
 
-    // 4) JSON null short-circuit and zero-shadowing must NOT hide real non-zero fallback fields
     let mut oai_null_zero = StreamTelemetryTracker::with_spec(
         proto_oai_chat(),
         Some(test_telemetry_spec("openai_chat")),
@@ -905,7 +875,6 @@ async fn telemetry_generic_fallback_and_protocol_manager_spec_cache_work_end_to_
     use zenpie_host::Slot;
     use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
 
-    // 1) Generic fallback without any protocol plugin captures standard usage, model & finish_reason
     let mut generic = StreamTelemetryTracker::new(proto_oai_chat(), true, Instant::now());
     generic.feed_at(
         br#"data: {"model":"gpt-5","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":15}}}"#,
@@ -920,7 +889,6 @@ async fn telemetry_generic_fallback_and_protocol_manager_spec_cache_work_end_to_
     assert_eq!(gtel.output_tokens, Some(10));
     assert_eq!(gtel.cache_read_tokens, Some(15));
 
-    // 2) ProtocolManager caches declarative telemetry_specs per plugin generation (1 call total)
     struct CapsOnlyProto(Arc<AtomicUsize>);
     impl SlotHandler for CapsOnlyProto {
         fn invoke<'a>(
@@ -1059,7 +1027,6 @@ fn telemetry_auto_mode_detects_sse_keepalive_comment_prefix() {
     )
     .with_expect_stream(true);
 
-    // Leading SSE comment keepalive must switch Auto -> Sse without triggering TTFT.
     assert!(!tracker.feed_at(b": OPENROUTER PROCESSING\n\n", 50));
     assert_eq!(tracker.ttft_ms, None);
 

@@ -1,24 +1,14 @@
-//! 纯 Rust `rustls` + `rustls-graviola` 客户端 TLS 构造原语（零 C 编译，ADR-0021，取代原 ADR-0012）。
-//!
-//! 供 `zenpie-x::ota` 与 `zenpie-core::net` 共用，统一：
-//! - 注入纯 Rust `rustls_graviola::default_provider()`（杜绝 `ring` / `aws-lc-rs` / `openssl-sys`）；
-//! - 加载内置 `webpki-roots` 与自定义企业 CA PEM 根证书；
-//! - 配置安全的默认 TLS 协议版本及 `h2` / `http/1.1` ALPN。
-
 use std::sync::{Arc, OnceLock};
 
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use thiserror::Error;
 
-/// TLS 客户端配置错误。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum TlsError {
-    /// 根证书 PEM 无法解析或不被接受。
     #[error("根证书不合法：{0}")]
     RootCert(String),
-    /// TLS 配置构建失败。
     #[error("TLS 配置失败：{0}")]
     Config(String),
 }
@@ -34,21 +24,16 @@ static WEBPKI_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>>
 static NATIVE_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
 static FULL_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
 
-/// 纯 Rust `CryptoProvider`（`rustls-graviola`，进程内单例共享）。
 pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::clone(CRYPTO_PROVIDER.get_or_init(|| Arc::new(rustls_graviola::default_provider())))
 }
 
-/// 构造包含 Mozilla 内置根证书（`webpki-roots`）的根证书库。
 pub fn webpki_root_store() -> rustls::RootCertStore {
     let mut store = rustls::RootCertStore::empty();
     store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     store
 }
 
-/// 解析 PEM 字节并追加到 `store`，返回成功添加的证书数量。
-///
-/// 当 `require_non_empty` 为 `true` 且 PEM 内没有任何证书时返回 [`TlsError::RootCert`]。
 pub fn add_pem_roots(
     store: &mut rustls::RootCertStore,
     pem: &[u8],
@@ -68,9 +53,6 @@ pub fn add_pem_roots(
     Ok(added)
 }
 
-/// 将系统根证书追加到 `store`。
-///
-/// 容器环境中系统证书库可能为空或读失败，不致命（`webpki-roots` 兜底）。
 pub fn add_native_roots(store: &mut rustls::RootCertStore) {
     let native = rustls_native_certs::load_native_certs();
     for cert in native.certs {
@@ -78,7 +60,6 @@ pub fn add_native_roots(store: &mut rustls::RootCertStore) {
     }
 }
 
-/// 按选项返回进程内共享的 `Arc<rustls::RootCertStore>`，避免重复加载 `webpki-roots` 与系统证书库。
 pub fn shared_root_store(
     include_webpki_roots: bool,
     include_native_roots: bool,
@@ -102,7 +83,6 @@ pub fn shared_root_store(
     }))
 }
 
-/// 按选项组装根证书库。
 pub fn root_store(
     include_webpki_roots: bool,
     include_native_roots: bool,
@@ -116,7 +96,6 @@ pub fn root_store(
     Ok(store)
 }
 
-/// 使用共享根证书库和 `rustls-graviola` provider 构建 `rustls::ClientConfig`（启用 `h2` / `http/1.1` ALPN）。
 pub fn client_config_with_shared_roots(
     roots: Arc<rustls::RootCertStore>,
 ) -> Result<rustls::ClientConfig, TlsError> {
@@ -129,17 +108,12 @@ pub fn client_config_with_shared_roots(
     Ok(tls)
 }
 
-/// 使用给定根证书库和 `rustls-graviola` provider 构建 `rustls::ClientConfig`（启用 `h2` / `http/1.1` ALPN）。
 pub fn client_config_with_roots(
     roots: rustls::RootCertStore,
 ) -> Result<rustls::ClientConfig, TlsError> {
     client_config_with_shared_roots(Arc::new(roots))
 }
 
-/// 返回进程内共享的无额外 PEM 根证书的 `Arc<rustls::ClientConfig>`。
-///
-/// 克隆该配置仅增加底层 `Arc<ServerCertVerifier>`（含 `Arc<RootCertStore>`）与 `Arc<CryptoProvider>` 引用计数，
-/// 不重复拷贝证书库或重新调用系统证书枚举 API。
 pub fn shared_client_config(
     include_webpki_roots: bool,
     include_native_roots: bool,
@@ -162,9 +136,6 @@ pub fn shared_client_config(
     }
 }
 
-/// 按完整选项（`webpki-roots` + 系统根证书 + 企业 PEM）构建纯 Rust `rustls::ClientConfig`。
-///
-/// 无 `extra_roots_pem` 时直接复用进程内共享 [`shared_client_config`]，避免重复分配根证书库与验证器。
 pub fn client_config_with_options(
     include_webpki_roots: bool,
     include_native_roots: bool,
@@ -183,7 +154,6 @@ pub fn client_config_with_options(
     client_config_with_roots(roots)
 }
 
-/// 按选项组装根证书库并构建纯 Rust `rustls::ClientConfig`（不加载系统根证书）。
 pub fn client_config(
     include_webpki_roots: bool,
     extra_roots_pem: &[&[u8]],

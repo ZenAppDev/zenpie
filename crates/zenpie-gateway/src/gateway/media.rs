@@ -1,14 +1,3 @@
-//! Ephemeral signed media disk LRU cache (`<cache>/media/`) and zero-copy video streaming proxy.
-//!
-//! - Media blobs emitted by `Slot::Tools` plugins via `_meta["zenpie/media_blobs"]` are persisted
-//!   under `<cache>/media/` (wiped on boot, 1h TTL, 256 MiB LRU cap), stripped from `_meta`, and
-//!   exposed via signed URLs `GET /v1/media/{id}?t=<exp>.<HMAC-SHA256>` bound to `caller_key_id`.
-//! - Inline MCP `{"type": "image", "data": ..., "mimeType": ...}` content blocks are appended ONLY
-//!   when the decoded payload is `<= 5 MiB` and inline display is allowed.
-//! - Video streams emitted via `_meta["zenpie/video_stream"]` are registered in a bounded in-memory
-//!   LRU table and proxied zero-copy via `GET /v1/videos/{id}/content?t=<exp>.<HMAC-SHA256>` using
-//!   `provider::call` (`Body::Channel` streaming, 0 bytes buffered in Wasm or gateway RAM).
-
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -32,17 +21,11 @@ use super::Shared;
 use super::inference::REQUEST_BUDGET;
 use super::pipeline::decode_wire_headers_where;
 
-/// Ephemeral media cache TTL (1 hour).
 pub(crate) const MEDIA_TTL_SECS: u64 = 60 * 60;
-/// Ephemeral media disk LRU cap (256 MiB).
 pub(crate) const MEDIA_MAX_BYTES: u64 = 256 * 1024 * 1024;
-/// Maximum decoded image size eligible for inline MCP `image` content blocks (5 MiB).
 pub(crate) const INLINE_IMAGE_MAX_BYTES: usize = 5 * 1024 * 1024;
-/// Maximum active video stream route entries retained in memory.
 const MAX_VIDEO_ROUTES: usize = 512;
-/// Streaming chunk size for disk media responses (64 KiB).
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
-/// Strict sandbox CSP applied to SVG responses to prevent script execution.
 const SVG_SANDBOX_CSP: &str =
     "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
 
@@ -80,7 +63,6 @@ struct MediaIndex {
     access_seq: u64,
 }
 
-/// Registration payload for a zero-copy video streaming route.
 #[derive(Debug, Clone)]
 pub(crate) struct VideoStreamSpec {
     pub(crate) id: String,
@@ -91,7 +73,6 @@ pub(crate) struct VideoStreamSpec {
     pub(crate) mime_type: String,
 }
 
-/// Ephemeral media store & HMAC signer.
 #[derive(Debug)]
 pub(crate) struct MediaStore {
     root: PathBuf,
@@ -158,7 +139,6 @@ fn generate_random_hex(len_bytes: usize) -> String {
 }
 
 impl MediaStore {
-    /// Open ephemeral media cache under `<cache_dir>/media/`, wiping any stale files from prior runs.
     pub(crate) fn open(cache_dir: &Path) -> Self {
         Self::open_with_limits(
             cache_dir,
@@ -213,7 +193,6 @@ impl MediaStore {
         crate::gateway::lock(&self.index)
     }
 
-    /// 清空全部内存媒体索引与视频流路由，并删除磁盘残留文件（供管理面 `clear_cache` 保持一致性）。
     pub(crate) fn clear(&self) {
         let mut idx = self.lock_index();
         idx.blobs.clear();
@@ -271,7 +250,6 @@ impl MediaStore {
         to_remove
     }
 
-    /// Persist a decoded media blob under `<cache>/media/` and mint a signed token bound to `caller_key_id`.
     pub(crate) fn store_blob(
         &self,
         data: &[u8],
@@ -335,7 +313,6 @@ impl MediaStore {
         Ok((id, token, clean_mime))
     }
 
-    /// Register a zero-copy video streaming route and mint a signed token bound to `caller_key_id`.
     pub(crate) fn register_video_stream(
         &self,
         spec: VideoStreamSpec,
@@ -464,9 +441,6 @@ fn resolve_pool_for_provider(s: &Shared, plugin_id: &str, provider_id: &str) -> 
         .unwrap_or_else(|| provider_id.to_string())
 }
 
-/// Rewrite `_meta["zenpie/media_blobs"]` and `_meta["zenpie/video_stream"]` on a `Slot::Tools`
-/// `call-tool` result into ephemeral signed URLs, inline MCP `image` blocks (`<= 5 MiB`), and
-/// `_meta["zenpie/files"]`, stripping raw blobs and internal stream routing metadata.
 pub(crate) fn rewrite_tool_media_result(
     s: &Shared,
     caller_key_id: &str,
@@ -721,7 +695,6 @@ fn parse_byte_range(raw: &str, total: u64) -> ByteRange {
     else {
         return ByteRange::Full;
     };
-    // Multiple ranges are rejected in favor of first single-range semantics or unsatisfiable.
     if spec.contains(',') {
         return ByteRange::Unsatisfiable;
     }
@@ -907,8 +880,6 @@ async fn get_media(
     }
 }
 
-/// Zero-copy streaming video proxy: calls `provider::call` (`GET <upstream_content_path>`) and
-/// pipes the `Body::Channel` chunks straight to the HTTP response without buffering in Wasm or RAM.
 async fn get_video_content(
     State(s): State<Arc<Shared>>,
     UrlPath(id): UrlPath<String>,
@@ -1030,7 +1001,6 @@ async fn get_video_content(
     (status, resp_headers, AxumBody::from_stream(body_stream)).into_response()
 }
 
-/// Inference-surface routes for signed ephemeral media and zero-copy video streaming.
 pub(crate) fn routes() -> Router<Arc<Shared>> {
     Router::new()
         .route("/v1/media/{id}", get(get_media))

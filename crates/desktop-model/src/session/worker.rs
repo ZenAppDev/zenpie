@@ -1,5 +1,3 @@
-
-
 mod ota_bg;
 mod startup;
 
@@ -23,9 +21,7 @@ use ota_bg::{
 use startup::drain_pending_shutdown_commands;
 #[cfg(test)]
 pub use startup::wait_startup_retry_backoff_with_opener;
-pub use startup::{
-    StartupBackoffOutcome, startup_retry_delay_secs, wait_startup_retry_backoff,
-};
+pub use startup::{StartupBackoffOutcome, startup_retry_delay_secs, wait_startup_retry_backoff};
 
 use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
 use super::commands::{CommandFlow, dispatch_command};
@@ -52,14 +48,9 @@ use crate::plugins::PluginCenter;
 use crate::prefs::DesktopPrefs;
 use crate::updater::{DesktopUpdater, IdleAutoUpdateGuard, UpdatePreferences};
 
-
 pub const PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-
 pub const PERIODIC_PLUGIN_SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
-
-
-
 
 pub fn should_run_periodic_ota_check(
     auto_disabled: bool,
@@ -171,8 +162,7 @@ pub struct WorkspaceRuntime {
     pub models_fresh_in_flight: Arc<AtomicBool>,
     pub last_models_fresh_check: ModelsFreshStamp,
     pub agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
-    pub deferred_agent_sync_plans:
-        BTreeMap<String, (String, crate::agent_sync::AgentSyncPolicy)>,
+    pub deferred_agent_sync_plans: BTreeMap<String, (String, crate::agent_sync::AgentSyncPolicy)>,
     pub stream: Option<EventStream>,
     pub sse_reconnect_at: Option<tokio::time::Instant>,
 }
@@ -198,9 +188,6 @@ impl WorkspaceRuntime {
         }
     }
 
-    
-    
-    
     pub fn ui_host_for_plugin(&self, plugin_id: &str) -> Option<Arc<LocalHost>> {
         if self.active_workspace.is_local() || plugin_id == "skills" {
             Some(Arc::clone(&self.host))
@@ -231,10 +218,7 @@ impl WorkspaceRuntime {
         }
     }
 
-    pub fn make_auto_resync_ctx(
-        &self,
-        tx: &UnboundedSender<Update>,
-    ) -> Option<AutoResyncContext> {
+    pub fn make_auto_resync_ctx(&self, tx: &UnboundedSender<Update>) -> Option<AutoResyncContext> {
         self.active_workspace.is_local().then(|| AutoResyncContext {
             admin: self.local_admin.clone(),
             host: Arc::clone(&self.host),
@@ -294,7 +278,6 @@ impl WorkspaceRuntime {
         }
     }
 
-    
     pub async fn switch_workspace(
         &mut self,
         target: WorkspaceTarget,
@@ -633,7 +616,6 @@ pub async fn run(
         sse_reconnect_at: None,
     };
 
-    
     rt.emit_workspace_state(tx);
     push_global_rules(&rt.config_dir, tx);
     crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
@@ -661,15 +643,12 @@ pub async fn run(
         let _ = tx.send(Update::Notice("本地服务已就绪".into()));
     }
 
-    
     if !initial_scope.is_local()
         && let Err(err) = rt.switch_workspace(initial_scope, false, tx).await
     {
         let _ = tx.send(Update::Notice(format!("{err}，已自动切回本机服务")));
     }
 
-    
-    
     let mut startup_deferred_at = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
     let (probe_tx, mut probe_rx) = unbounded_channel::<(String, RemoteHealthEntry)>();
     if !rt.managed_nodes.is_empty() {
@@ -713,8 +692,7 @@ pub async fn run(
                         });
                     }
                     let _ = tx.send(Update::SseConnected(true));
-                    
-                    
+
                     super::runtime_views::reconcile_inflight_snapshot(
                         &rt.admin,
                         &mut active_inflight_ids,
@@ -871,8 +849,8 @@ pub async fn run(
                         {
                             active_inflight_ids = ids;
                         }
-                        
-                        
+
+
                         spawn_quota_refresh(
                             rt.admin.clone(),
                             tx.clone(),

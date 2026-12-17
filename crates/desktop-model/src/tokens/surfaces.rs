@@ -1,6 +1,3 @@
-
-
-
 use super::{AccentPreset, GradientSpec, Palette, ThemePreset, WindowBackdrop};
 
 #[derive(Debug, Clone, Copy)]

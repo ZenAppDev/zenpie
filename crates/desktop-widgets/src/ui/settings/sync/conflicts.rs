@@ -1,13 +1,12 @@
-use cpui::{Key, Ui};
-use zenpie_api::SyncResolutionChoice;
 use super::sheets::{SyncConflictModalState, SyncDrawerCtx};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_text,
-    scroll_column,
+    c, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_text, scroll_column,
 };
 use crate::ui::motion::motion_for;
+use cpui::{Key, Ui};
+use zenpie_api::SyncResolutionChoice;
 
 pub fn render_sync_conflict_sheet(
     ui: &mut Ui<'_>,

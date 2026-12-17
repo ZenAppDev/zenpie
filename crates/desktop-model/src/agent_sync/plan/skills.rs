@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -23,7 +13,6 @@ use super::progressive::{
 
 const MAX_SKILL_DIR_DEPTH: usize = 8;
 const FRONTMATTER_HEAD_BYTES: usize = 8 * 1024;
-
 
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedAgentSkills {
@@ -62,23 +51,18 @@ enum CatalogMode {
     },
 }
 
-
-
 #[derive(Debug, Clone)]
 pub struct SharedSkillsCatalog {
     mode: CatalogMode,
 }
 
 impl SharedSkillsCatalog {
-    
     pub fn disabled() -> Self {
         Self {
             mode: CatalogMode::Disabled,
         }
     }
 
-    
-    
     pub fn load(host: &LocalHost) -> Self {
         let Some(skills_plugin_id) = host.skills_hub() else {
             return Self {
@@ -182,19 +166,13 @@ impl SharedSkillsCatalog {
         }
     }
 
-    
-    
     #[cfg(test)]
     pub fn is_fast_path(&self) -> bool {
         matches!(self.mode, CatalogMode::SettingsFastPath { .. })
     }
 
-    
     #[cfg(test)]
-    pub fn resolve_fast_path_for_agent(
-        &self,
-        agent_id: &str,
-    ) -> Option<ResolvedAgentSkills> {
+    pub fn resolve_fast_path_for_agent(&self, agent_id: &str) -> Option<ResolvedAgentSkills> {
         let CatalogMode::SettingsFastPath {
             entries,
             assignments,
@@ -269,7 +247,6 @@ impl SharedSkillsCatalog {
         })
     }
 
-    
     pub async fn resolve_for_agent(
         &self,
         host: &LocalHost,
@@ -380,8 +357,6 @@ impl SharedSkillsCatalog {
     }
 }
 
-
-
 pub async fn resolve_skills_from_index(
     host: &LocalHost,
     index: &Value,
@@ -392,8 +367,6 @@ pub async fn resolve_skills_from_index(
         return resolved;
     };
 
-    
-    
     let mut orig_by_sanitized: Vec<(String, String)> = Vec::new();
     let mut seen = BTreeSet::new();
     for skill in items {
@@ -434,11 +407,7 @@ pub async fn resolve_skills_from_index(
     resolved
 }
 
-
-pub fn resolve_skills_from_index_pure(
-    index: &Value,
-    skills_root: &Path,
-) -> ResolvedAgentSkills {
+pub fn resolve_skills_from_index_pure(index: &Value, skills_root: &Path) -> ResolvedAgentSkills {
     let mut skills = Vec::new();
     let mut dynamic_skills = Vec::new();
     let mut refs = SkillRefTable::new();
@@ -625,8 +594,6 @@ fn register_disk_skill_ref(
         frontmatter_desc,
     })
 }
-
-
 
 fn find_skill_entry_rel(dir: &Path) -> Option<String> {
     let skill_md = dir.join("SKILL.md");

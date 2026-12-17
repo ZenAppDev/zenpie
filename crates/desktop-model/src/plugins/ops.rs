@@ -1,12 +1,9 @@
-
-
 use serde_json::Value;
 use zenpie_api::SourceInfo;
 
 use super::{PluginCenter, PluginCenterError, PluginDetailSnapshot, PluginHost};
 
 impl PluginCenter {
-    
     pub fn switch_plugin_to_registry_source(&self, id: &str) -> Result<String, PluginCenterError> {
         let agent = self
             .agent
@@ -17,7 +14,6 @@ impl PluginCenter {
             .map_err(|e| PluginCenterError::Local(e.to_string()))
     }
 
-    
     pub async fn set_enabled(
         &self,
         id: &str,
@@ -45,7 +41,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn switch_exclusive(
         &self,
         id: &str,
@@ -72,7 +67,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn confirm_plugin(
         &self,
         id: &str,
@@ -99,7 +93,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn remove_plugin(&self, id: &str, host: PluginHost) -> Result<(), PluginCenterError> {
         match host {
             PluginHost::Gateway => self
@@ -121,7 +114,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn sources(&self) -> Result<Vec<SourceInfo>, PluginCenterError> {
         self.admin
             .sources()
@@ -130,7 +122,6 @@ impl PluginCenter {
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))
     }
 
-    
     pub async fn add_source(
         &self,
         id: &str,
@@ -143,7 +134,6 @@ impl PluginCenter {
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))
     }
 
-    
     pub async fn remove_source(&self, id: &str) -> Result<(), PluginCenterError> {
         self.admin
             .remove_source(id)
@@ -152,7 +142,6 @@ impl PluginCenter {
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))
     }
 
-    
     pub async fn set_pinned(
         &self,
         id: &str,
@@ -179,7 +168,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn reload_plugin(&self, id: &str, host: PluginHost) -> Result<(), PluginCenterError> {
         match host {
             PluginHost::Gateway => self
@@ -201,7 +189,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn load_plugin_detail(
         &self,
         id: &str,
@@ -243,7 +230,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn save_plugin_detail(
         &self,
         id: &str,
@@ -283,7 +269,6 @@ impl PluginCenter {
         self.load_plugin_detail(id, host, module).await
     }
 
-    
     pub async fn rollback(&self, id: &str, host: PluginHost) -> Result<String, PluginCenterError> {
         match host {
             PluginHost::Gateway => self

@@ -1,6 +1,3 @@
-use std::time::Instant;
-use cpui::Ui;
-use cpui_icons::IconName;
 use super::route_candidates::{CandidatePickerState, render_unified_candidate_list_with_pickers};
 use super::route_catalog::{DirectModelEntry, DirectModelSource, format_efforts_compact};
 use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
@@ -14,6 +11,9 @@ use crate::ui::components::{
     state_layer_hover, subtle_pill, weight,
 };
 use crate::ui::key_sheet::format_context_tokens;
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::time::Instant;
 
 #[derive(Default)]
 pub struct DirectModelsOutcome {
@@ -75,7 +75,6 @@ impl RouteEditorState {
             })
             .collect();
 
-        
         ui.column().w_fill().gap(3.0).children(|ui| {
             ui.row().items_center().gap(8.0).children(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "直连模型").font_weight(weight(600));
@@ -89,7 +88,6 @@ impl RouteEditorState {
             );
         });
 
-        
         let mut enter_select_mode = false;
         let mut cancel_select_mode = false;
         let mut create_route_clicked = false;
@@ -174,7 +172,6 @@ impl RouteEditorState {
             return outcome;
         }
 
-        
         let mut groups: Vec<(DirectModelSource, &str, &str, Vec<&DirectModelEntry>)> = Vec::new();
         for item in filtered {
             if let Some(last) = groups.last_mut()
@@ -375,7 +372,6 @@ impl RouteEditorState {
         outcome
     }
 
-    
     pub fn render_direct_model_detail(
         &mut self,
         ui: &mut Ui<'_>,
@@ -393,14 +389,12 @@ impl RouteEditorState {
             .as_ref()
             .is_some_and(|(n, until)| n == &direct.id && Instant::now() < *until);
 
-        
         ui.row().w_fill().items_center().children(|ui| {
             if ui.button("← 返回").ghost().clicked() {
                 go_back = true;
             }
         });
 
-        
         ui.row()
             .w_fill()
             .items_center()
@@ -467,7 +461,6 @@ impl RouteEditorState {
 
         hairline_h(ui, p);
 
-        
         let single_cand = [direct.candidate.clone()];
         let auto_efforts = if !direct.reasoning_efforts.is_empty() {
             direct.reasoning_efforts.clone()
@@ -479,7 +472,6 @@ impl RouteEditorState {
             .or_else(|| snap.catalog.derive_route_context_window(&single_cand));
 
         ui.column().w_fill().gap(0.0).children(|ui| {
-            
             ui.row()
                 .w_fill()
                 .py(10.0)
@@ -500,7 +492,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             let scoped_aliases: Vec<&str> = snap
                 .router_cfg
                 .aliases
@@ -540,12 +531,10 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             let _ = render_reasoning_property_row(ui, p, &auto_efforts, &[], false, true, false);
 
             hairline_h(ui, p);
 
-            
             let mut dummy_input = String::new();
             let mut dummy_focused = false;
             let _ = render_context_property_row(
@@ -560,11 +549,9 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             let _ = render_strategy_property_row(ui, p, &snap.router_schema, "failover", true);
         });
 
-        
         let mut dummy_prov = None;
         let mut dummy_model = None;
         let mut dummy_filter = String::new();

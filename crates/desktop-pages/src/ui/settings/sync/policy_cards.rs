@@ -1,5 +1,3 @@
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{SyncConflictPolicy, SyncStatus};
@@ -14,7 +12,6 @@ use crate::ui::components::{
 use crate::ui::state::format_bytes;
 
 impl ShellView {
-    
     pub(super) fn render_sync_scope_and_automation_card(
         &self,
         ui: &mut Ui<'_>,
@@ -190,7 +187,6 @@ impl ShellView {
         });
     }
 
-    
     pub(super) fn render_sync_secrets_card(
         &self,
         ui: &mut Ui<'_>,
@@ -295,7 +291,6 @@ impl ShellView {
         });
     }
 
-    
     pub(super) fn render_offline_backup_card(
         &self,
         ui: &mut Ui<'_>,

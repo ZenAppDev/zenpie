@@ -1,8 +1,8 @@
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use serde_json::json;
 use super::callback::LocalCallbackTarget;
 use super::*;
+use serde_json::json;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 
 #[test]
 pub fn extracts_localhost_callback_target_from_explicit_or_query_redirect_uri() {
@@ -46,7 +46,6 @@ pub fn localhost_callback_listener_ignores_favicon_and_captures_oauth_code() {
     let port = listener.port;
     assert!(port > 0);
 
-    
     let mut fav = TcpStream::connect(("127.0.0.1", port)).expect("connect favicon");
     fav.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
         .expect("write favicon");
@@ -54,7 +53,6 @@ pub fn localhost_callback_listener_ignores_favicon_and_captures_oauth_code() {
     let _ = fav.read_to_string(&mut fav_resp);
     assert!(fav_resp.starts_with("HTTP/1.1 404"));
 
-    
     let mut cb = TcpStream::connect(("127.0.0.1", port)).expect("connect callback");
     cb.write_all(
         b"GET /signin/callback?code=code_123&state=st_456 HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -94,7 +92,6 @@ pub fn localhost_callback_listener_expires_and_releases_port() {
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
     ));
 
-    
     let rebound = TcpListener::bind(("127.0.0.1", port));
     assert!(
         rebound.is_ok(),

@@ -1,4 +1,3 @@
-//! 协议转换夹具：非流式响应与错误响应解码/编码。
 
 use serde_json::{Map, Value, json};
 

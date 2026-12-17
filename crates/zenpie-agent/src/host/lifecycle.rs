@@ -1,5 +1,3 @@
-//! 本机插件扫描守门、启用/确认/热重载、Agent 二进制探测与 `SyncPlan` 预览/落盘/回滚。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -23,7 +21,6 @@ use super::{
 };
 
 impl LocalHost {
-    /// 当前启用的 Agent 模块名，供能力分配控件选择。
     pub fn agent_ids(&self) -> Vec<String> {
         lock(&self.records)
             .values()
@@ -37,7 +34,6 @@ impl LocalHost {
             .collect()
     }
 
-    /// 当前已启用且在本机真实检测到可执行二进制的 Agent 模块名。
     pub fn detected_agent_ids(&self) -> Vec<String> {
         let records = lock(&self.records);
         let detections = lock(&self.agent_detections);
@@ -56,7 +52,6 @@ impl LocalHost {
             .collect()
     }
 
-    /// 严格按 `manifest.capabilities.probe_binaries` 执行本机二进制探测（绝不以残留配置文件误判已安装）。
     fn probe_manifest_binary(probe: &FsLocalProbe, manifest: &Manifest) -> (bool, Option<String>) {
         for binary in &manifest.capabilities.probe_binaries {
             if let Ok(Some(val)) = probe.probe_binary(&manifest.capabilities, binary) {
@@ -91,13 +86,10 @@ impl LocalHost {
         out
     }
 
-    /// 返回所有已装 `agent` 槽位插件缓存的本机二进制探测结果 `plugin_id → (detected, binary_path)`。
-    /// 在 [`LocalHost::refresh`] 与 [`LocalHost::redetect_agents`] 时更新，读取零阻塞、零 Wasm 冷启动开销。
     pub fn detect_agents(&self) -> BTreeMap<String, (bool, Option<String>)> {
         lock(&self.agent_detections).clone()
     }
 
-    /// 返回单个 `agent` 插件的本机二进制探测结果 `(detected, binary_path)`。
     pub fn detect_agent_binary(&self, id: &str) -> (bool, Option<String>) {
         lock(&self.agent_detections)
             .get(id)
@@ -105,7 +97,6 @@ impl LocalHost {
             .unwrap_or((false, None))
     }
 
-    /// 立即重新探测所有已装 `agent` 插件声明的本机二进制并刷新缓存（不持锁做文件系统 I/O）。
     pub fn redetect_agents(&self) -> BTreeMap<String, (bool, Option<String>)> {
         let manifests: Vec<(String, Manifest)> = lock(&self.records)
             .iter()
@@ -130,7 +121,6 @@ impl LocalHost {
         out
     }
 
-    /// Stage 0–2 → 上线：扫描、守门、按启用集合激活 / 重载 / 停用（接入 L1 `scan-index.json` 快检）。
     pub async fn refresh(&self) -> Result<(), HostError> {
         let _serial = self.refresh_lock.lock().await;
         let scan = scan_root(&self.plugins_dir(), &HostPolicy::default());
@@ -161,8 +151,6 @@ impl LocalHost {
                     if !hit {
                         scan_index_dirty = true;
                     }
-                    // 当 `plugin-state/<id>.json` 缺失（如同步或迁移）但信任账本已信任相同 sha256 时，
-                    // 复用已信任来源，避免误报 `PendingConfirmation(SourceChanged)`。
                     let source = install_state
                         .as_ref()
                         .map(InstallState::source_label)
@@ -216,8 +204,6 @@ impl LocalHost {
                 }
             }
         }
-        // 保留 ABI / decl 不兼容（如旧版 0.1.0）的本机插件为 Rejected 展示项：
-        // `candidate: None` 保证绝不进入 `gate`/`Loader`，同时让桌面端与更新检查能发现并升级至 1.0.x。
         for (dir, err) in scan.incompatible {
             if records.contains_key(&dir.manifest.id) {
                 continue;
@@ -316,7 +302,6 @@ impl LocalHost {
         Ok(())
     }
 
-    /// 插件概览。
     pub fn plugins(&self) -> Vec<LocalPlugin> {
         let active = lock(&self.active).clone();
         lock(&self.records)
@@ -371,7 +356,6 @@ impl LocalHost {
             .collect()
     }
 
-    /// 插件是否存在本地上一版本回退快照。
     pub fn has_rollback(&self, id: &str) -> bool {
         if discovery::check_plugin_id(id).is_err() {
             return false;
@@ -384,7 +368,6 @@ impl LocalHost {
             .any(|e| e.path().is_dir() && e.path().join("plugin.toml").is_file())
     }
 
-    /// 原子切换独占本机槽位（如 `skills`）：先停用同槽位旧插件再启用新插件，避免独占冲突。
     pub async fn switch_exclusive(&self, slot: &str, activate_id: &str) -> Result<(), HostError> {
         let target_slot = Slot::parse(slot)
             .ok_or_else(|| HostError::InvalidPlan(format!("未知槽位 `{slot}`")))?;
@@ -430,7 +413,6 @@ impl LocalHost {
         self.refresh().await
     }
 
-    /// 热重载本机插件（Wasm 旁路重建新一代并原子切流；未激活或声明式插件执行目录刷新）。
     pub async fn reload_plugin(&self, id: &str) -> Result<(), HostError> {
         let (dir, candidate, state) = {
             let records = lock(&self.records);
@@ -449,7 +431,6 @@ impl LocalHost {
         self.refresh().await
     }
 
-    /// 启用 / 停用（持久化后刷新）。
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), HostError> {
         if !lock(&self.records).contains_key(id) {
             return Err(HostError::NotFound(id.to_string()));
@@ -467,7 +448,6 @@ impl LocalHost {
         self.refresh().await
     }
 
-    /// 用户核对过权限与摘要后确认（写入本机信任账本，确认前强制做真字节联合哈希复核），然后刷新。
     pub async fn confirm(&self, id: &str, expected_sha256: &str) -> Result<(), HostError> {
         let (dir, mut candidate) = {
             let records = lock(&self.records);
@@ -514,7 +494,6 @@ impl LocalHost {
         Ok(c)
     }
 
-    /// 调用 `agent` 接口的任意函数（`list-agents` / `detect` 等只读探测）。
     pub async fn call_agent(
         &self,
         id: &str,
@@ -545,7 +524,6 @@ impl LocalHost {
         refs: Option<&SkillRefTable>,
     ) -> Result<Preview, HostError> {
         let candidate = self.active_agent(id)?;
-        // 钥匙串写入只认宿主自己传给插件的网关地址，插件改不了
         let gateway = input
             .pointer("/gateway/base_url")
             .and_then(Value::as_str)
@@ -555,7 +533,6 @@ impl LocalHost {
             .await?;
         let mut plan: SyncPlan =
             serde_json::from_value(out).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        // 受管区块按所有者隔离：插件不能冒用别的插件的身份改写它们的区块
         if plan.agent != id {
             return Err(HostError::InvalidPlan(format!(
                 "计划声明的所有者 {} 与插件 {id} 不一致",
@@ -582,7 +559,6 @@ impl LocalHost {
         Ok(preview)
     }
 
-    /// `plan-sync` → 预览（不落盘）。
     pub async fn plan_sync(
         &self,
         id: &str,
@@ -592,7 +568,6 @@ impl LocalHost {
         self.plan(id, "plan-sync", agent_id, input, None).await
     }
 
-    /// `plan-sync` → 预览（不落盘），并在宿主侧将 `refs` 签发的占位令牌安全还原为 `SyncOp::SyncSkillRef`。
     pub async fn plan_sync_with_refs(
         &self,
         id: &str,
@@ -604,7 +579,6 @@ impl LocalHost {
             .await
     }
 
-    /// `plan-unsync` → 预览（不落盘）。
     pub async fn plan_unsync(
         &self,
         id: &str,
@@ -614,14 +588,12 @@ impl LocalHost {
         self.plan(id, "plan-unsync", agent_id, input, None).await
     }
 
-    /// 按需读取预览中某条文件变更的前后文本（供桌面端展开技能文件 Diff 时异步调用）。
     pub fn load_change_diff(&self, change: &FileChange) -> Result<LoadedFileDiff, HostError> {
         self.executor
             .load_file_diff(change, DEFAULT_DIFF_MAX_BYTES)
             .map_err(HostError::from)
     }
 
-    /// 用户确认后落盘，返回快照 id，并原子更新 `state/agent-sync-state.json`（11 规范 §3.2）。
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, HostError> {
         let snap_id = self.executor.apply(preview, confirmed_digest)?;
         let bytes = {
@@ -659,7 +631,6 @@ impl LocalHost {
         Ok(snap_id)
     }
 
-    /// 一键回滚，并同步更新 `state/agent-sync-state.json`。
     pub fn rollback(&self, snapshot: &str) -> Result<(), HostError> {
         self.executor.rollback(snapshot)?;
         let bytes = {
@@ -673,12 +644,10 @@ impl LocalHost {
         Ok(())
     }
 
-    /// 查询指定 Agent 插件持久化保存的最近一次同步快照状态。
     pub fn agent_sync_state(&self, plugin_id: &str) -> Option<AgentSyncRecord> {
         lock(&self.sync_state).agents.get(plugin_id).cloned()
     }
 
-    /// 查询全部 Agent 插件的持久化同步快照状态。
     pub fn agent_sync_states(&self) -> BTreeMap<String, AgentSyncRecord> {
         lock(&self.sync_state).agents.clone()
     }
@@ -703,8 +672,6 @@ mod tests {
         )
         .expect("write plugin.toml");
 
-        // Record a tagged registry install state (`<repo>@<tag>` != raw `manifest.repository`),
-        // confirm it into the trust ledger, and enable it.
         let expected_source = format!("https://github.com/example/{plugin_id}@{plugin_id}-v1.0.0");
         InstallState {
             source_id: Some("official".into()),
@@ -732,7 +699,6 @@ mod tests {
             .await
             .expect("enable plugin");
 
-        // Simulate sync/migration losing `plugin-state/<id>.json` while trust ledger still matches sha256.
         let state_path = dirs
             .data
             .join("plugin-state")

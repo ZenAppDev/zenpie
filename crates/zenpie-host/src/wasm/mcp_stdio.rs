@@ -1,12 +1,3 @@
-//! 受 `capabilities.mcp_stdio` 控制的协议无关 stdio JSON 行交换原语。
-//!
-//! 每次调用启动一个短生命周期子进程，按调用方提供的 `steps` 顺序向 stdin 写入单行 JSON，
-//! 并在需要响应的步骤从 stdout 匹配对应 `expect_id` 的 JSON 行：
-//! - 不内置任何上层协议握手（如 MCP `initialize` 等均由插件侧驱动）；
-//! - 不经过 shell；拒绝控制字符与 `..` 路径穿越；
-//! - 清空继承环境并仅透传最小 OS/运行时白名单（严禁继承 `ZENPIE_*` 等宿主密钥），再叠加显式 `env`；
-//! - 正常结束关闭 stdin 后等待 100ms 优雅退出，超时/取消或未退出时异步/后台强制清理整棵进程树并回收子进程。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path};
@@ -31,8 +22,6 @@ const MAX_STEPS: usize = 16;
 const MAX_ENV_NAME_BYTES: usize = 128;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 
-/// 仅透传运行本地运行时（`node`/`npx`/`python`/`uvx`/`cargo` 等）所需的最小无敏感环境变量白名单。
-/// 严禁继承 `ZENPIE_*` 或任意宿主 API/云凭据。
 const SAFE_INHERITED_ENV: &[&str] = &[
     "PATH",
     "PATHEXT",
@@ -93,7 +82,6 @@ const SAFE_INHERITED_ENV: &[&str] = &[
     "HOMEBREW_PREFIX",
 ];
 
-/// 单步 stdio JSON 行交换：向 stdin 写入一个 JSON 对象，并可选等待匹配 `expect_id` 的响应行。
 #[derive(Clone, Deserialize)]
 struct StdioStep {
     write: Value,
@@ -101,7 +89,6 @@ struct StdioStep {
     expect_id: Option<Value>,
 }
 
-/// 插件请求宿主执行的一次协议无关 stdio 步骤交换。
 #[derive(Clone, Deserialize)]
 pub(crate) struct StdioRequest {
     command: String,
@@ -301,8 +288,6 @@ impl Drop for ChildGuard {
             return;
         }
         let child = self.child.take();
-        // 超时或 Future 取消时不可在 tokio worker 线程同步阻塞等待进程树清理；
-        // 先按进程组/进程树（Windows taskkill /T）递归强杀，再杀父句柄，避免先杀父进程导致孙子进程脱管泄漏。
         if let Some(pid) = self.pid {
             let spawn = std::thread::Builder::new()
                 .name("zenpie-stdio-reap".into())
@@ -397,7 +382,6 @@ async fn write_frame(stdin: &mut ChildStdin, value: &Value) -> Result<(), Plugin
 struct LineReader {
     stdout: ChildStdout,
     buf: Vec<u8>,
-    /// 堆分配的 16 KiB 读缓冲，避免进入 async 状态机帧（消除 ~16 KiB future 栈膨胀）。
     chunk: Box<[u8]>,
 }
 
@@ -512,7 +496,6 @@ mod tests {
                     std::process::exit(0);
                 }
                 "handshake" => {
-                    // 先发一条服务端反向请求，验证桥接会自动回 -32601 而不阻塞。
                     writeln!(
                         stdout,
                         "{}",
@@ -695,7 +678,6 @@ mod tests {
             }))
             .is_err()
         );
-        // steps 边界：空数组、超 16 步、非对象 write、非整数/字符串 expect_id 均拒绝
         assert!(
             StdioRequest::parse(&json!({"command": "tool", "steps": []})).is_err(),
             "empty steps"

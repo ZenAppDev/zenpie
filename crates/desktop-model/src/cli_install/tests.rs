@@ -37,14 +37,12 @@ fn unix_install_inspect_update_and_uninstall_roundtrip() {
     let candidates = vec![bin_dir.clone()];
     let path_env = bin_dir.as_os_str();
 
-    
     let initial = inspect_unix_with(Some(&exe_v1), &candidates, Some(path_env), true);
     assert_eq!(initial.status, CliInstallStatus::NotInstalled);
     assert_eq!(initial.install_path, Some(bin_dir.join(UNIX_CLI_NAME)));
     assert!(initial.dir_in_path);
     assert!(!initial.can_uninstall);
 
-    
     let installed = install_unix_with(&exe_v1, &candidates, Some(path_env), true, |_| {
         panic!("direct install into writable dir must not invoke elevation");
     })
@@ -59,14 +57,12 @@ fn unix_install_inspect_update_and_uninstall_roundtrip() {
             .is_symlink()
     );
 
-    
     let stale = inspect_unix_with(Some(&exe_v2), &candidates, Some(path_env), true);
     assert_eq!(stale.status, CliInstallStatus::NeedsUpdate);
     assert_eq!(stale.install_path, Some(bin_dir.join(UNIX_CLI_NAME)));
     assert_eq!(stale.existing_target, Some(exe_v1.clone()));
     assert!(stale.can_uninstall);
 
-    
     let updated = install_unix_with(&exe_v2, &candidates, Some(path_env), true, |_| {
         panic!("updating writable symlink must not invoke elevation");
     })
@@ -77,7 +73,6 @@ fn unix_install_inspect_update_and_uninstall_roundtrip() {
         exe_v2
     );
 
-    
     let removed = uninstall_unix_with(Some(&exe_v2), &candidates, Some(path_env), true, |_| {
         panic!("uninstalling writable symlink must not invoke elevation");
     })
@@ -211,15 +206,12 @@ fn windows_reg_path_parse_append_and_remove_helpers() {
     let target = PathBuf::from(r"C:\Users\alice\.zenpie\bin");
     assert!(windows_path_contains(&parsed, &target));
 
-    
     assert_eq!(windows_path_append(&parsed, &target), parsed);
 
-    
     let removed = windows_path_remove(&parsed, &target);
     assert_eq!(removed, r"%USERPROFILE%\AppData\Local\bin");
     assert!(!windows_path_contains(&removed, &target));
 
-    
     assert_eq!(
         windows_path_append("", &target),
         r"C:\Users\alice\.zenpie\bin"

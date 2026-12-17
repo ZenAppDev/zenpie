@@ -1,4 +1,3 @@
-//! 网关变体 `provider` 导出：直通、流式改写与额度查询模拟。
 
 use serde_json::{Value, json};
 #[cfg(target_arch = "wasm32")]
@@ -135,7 +134,6 @@ fn provider_call(args: Value) -> Option<Value> {
     let mut req = args["req"].clone();
     let provider_id = str_of(&args, "provider-id");
     let cfg = host::settings("default", None).unwrap_or(Value::Null);
-    // 支持通过 settings.providers_map[provider_id]、settings.base_url 或 settings.provider_base 补全相对路径
     let url_str = str_of(&req, "url");
     if url_str.starts_with('/') {
         let mapped = cfg
@@ -201,10 +199,8 @@ fn provider_call(args: Value) -> Option<Value> {
         }
     }
     if provider_id != "rewrite" {
-        // 直通：上游响应体句柄原样交回，字节不进 Wasm 内存（docs/architecture/03-plugin-abi.md 的「宿主与插件之间怎么传数据」一节）
         return result(Ok(resp));
     }
-    // 改写：先提前返回响应头 + 管道读端，再逐块把 `data: X` 改写成 `data: X!`
     let upstream = resp["body"].as_u64().unwrap_or(0) as u32;
     let (reader, writer) = host::body_new_pipe();
     host::early_return(&json!({"ok": {"status": 200, "headers": [], "body": reader}}));

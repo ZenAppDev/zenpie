@@ -1,11 +1,3 @@
-//! 无头 CPUI 通用插件配置持久化与快捷动作回归测试（Task 1A）：
-//! 1. 首次打开抽屉 `describe` 先于 `LoadDetail` 到达时，`LoadDetail` 返回后必须覆盖默认值并水合所有表单字段；
-//! 2. 底部固定保存栏位于滚动区外（sticky），含未保存脏状态提示、`AllowHosts` 规范化、保存后刷新 `LoadPluginUi`；
-//! 3. 关闭抽屉再重开后，保存过的 `FieldKind::Text`（如 `default_image_model = "google/gemini-nano-banana-3"`）与布尔开关完整回显；
-//! 4. 非 `"default"` `schema.module` 晚到时自动重拉对应模块配置并正确水合；
-//! 5. 执行 `ActionSpec` 前自动保存脏草稿（保存失败即中止且不误发动作），提交强类型 JSON，执行后通用渲染 `PluginActionResult`；
-//! 6. 任何入口调用 `open_plugin_inspector` 均统一派发 `LoadPluginUi`。
-
 use cpui::{Context, Offscreen, Theme};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -169,7 +161,6 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
         },
         None,
     );
-    // Pre-seed describe BEFORE opening drawer to trigger the classic first-frame `{}` race.
     h.shell
         .set_plugin_test_ui("tools-media-gen", Some(media_gen_describe()), None, None);
 
@@ -190,7 +181,6 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
             if id == "tools-media-gen" && module == "default"
     ));
 
-    // Sticky save bar must sit strictly OUTSIDE (below) the scrollable inspector body.
     let body_rect = h
         .shell
         .plugin_debug_bounds("inspector-body")
@@ -210,7 +200,6 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
         "sticky save bar must report loading gate before LoadDetail completes"
     );
 
-    // Deliver persisted settings: MUST hydrate over first-frame defaults!
     load_reply
         .send(detail_reply(
             "tools-media-gen",
@@ -238,7 +227,6 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
     );
     assert!(!h.shell.plugin_inspector_has_unsaved_changes());
 
-    // Edit text model, toggle bool, and enter URL-formatted host to test normalization.
     h.shell
         .set_plugin_inspector_text_field("default_image_model", "google/gemini-nano-banana-3");
     h.shell
@@ -255,7 +243,6 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
         "sticky save bar must show unsaved dirty indicator when draft differs from saved state"
     );
 
-    // Click sticky save button.
     let _ = drain_events(&mut tap);
     h.click_bounds("inspector-save-schema");
     let mut save_events = drain_events(&mut tap);
@@ -302,7 +289,6 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
     let snap = h.shell.plugin_inspector_snapshot().expect("snapshot");
     assert_eq!(snap.notice.as_deref(), Some("配置已保存并立即生效"));
 
-    // Close and reopen drawer: persisted values must reload cleanly intact.
     h.shell.clear_plugin_inspector();
     h.draw();
     assert!(h.shell.plugin_inspector_snapshot().is_none());
@@ -351,7 +337,6 @@ fn late_arriving_non_default_schema_module_refetches_and_hydrates_persisted_valu
         None,
     );
 
-    // Open BEFORE describe has arrived: initial load targets "default".
     h.shell.open_plugin_inspector("tools-web-search".into());
     h.draw();
     let mut first_events = drain_events(&mut tap);
@@ -370,7 +355,6 @@ fn late_arriving_non_default_schema_module_refetches_and_hydrates_persisted_valu
         .expect("deliver default module");
     h.draw();
 
-    // Now describe arrives with non-default schema.module = "search".
     h.shell.set_plugin_test_ui(
         "tools-web-search",
         Some(PluginUiDescribe {
@@ -511,13 +495,11 @@ fn invoke_action_autosaves_dirty_draft_aborts_on_failure_and_renders_generic_res
         .expect("deliver LoadDetail");
     h.draw();
 
-    // Dirty the draft before running action.
     h.shell
         .set_plugin_inspector_bool_field("tavily_enabled", true);
     h.draw();
     assert!(h.shell.plugin_inspector_has_unsaved_changes());
 
-    // Case 1: Save failure aborts action dispatch and surfaces clear error.
     let _ = drain_events(&mut tap);
     h.click_bounds("decl-action-btn-test_search");
     h.click_bounds("decl-act-confirm");
@@ -561,7 +543,6 @@ fn invoke_action_autosaves_dirty_draft_aborts_on_failure_and_renders_generic_res
         snap.error
     );
 
-    // Case 2: Save succeeds -> typed InvokeAction dispatches -> running banner -> generic result panel.
     h.click_bounds("decl-action-btn-test_search");
     h.click_bounds("decl-act-confirm");
     let mut ok_events = drain_events(&mut tap);
@@ -601,7 +582,6 @@ fn invoke_action_autosaves_dirty_draft_aborts_on_failure_and_renders_generic_res
         "running indicator must be visible while action is in flight"
     );
 
-    // Deliver generic action result and verify generic result panel renders inside the drawer.
     h.shell.set_plugin_action_result(
         "tools-web-search",
         "test_search",

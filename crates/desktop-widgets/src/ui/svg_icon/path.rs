@@ -9,7 +9,6 @@ pub enum PathSeg {
     Close,
 }
 
-
 #[derive(Debug, Clone, Default)]
 pub struct PathData {
     pub segs: Vec<PathSeg>,
@@ -40,7 +39,6 @@ impl PathData {
         self.segs.push(PathSeg::Close);
     }
 
-    
     pub fn push_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32) {
         if rx <= 0.0 || ry <= 0.0 {
             return;
@@ -56,7 +54,6 @@ impl PathData {
         self.close();
     }
 
-    
     pub fn push_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, rx: f32, ry: f32) {
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -132,7 +129,6 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    
     pub fn read_number(&mut self) -> Option<f32> {
         self.skip_ws_comma();
         let start = self.pos;
@@ -178,7 +174,6 @@ impl<'a> Cursor<'a> {
         val.is_finite().then_some(val)
     }
 
-    
     pub fn read_flag(&mut self) -> Option<bool> {
         self.skip_ws_comma();
         match self.peek()? {
@@ -194,7 +189,6 @@ impl<'a> Cursor<'a> {
         }
     }
 }
-
 
 pub fn parse_path_d(d: &str) -> PathData {
     let mut out = PathData::default();
@@ -231,7 +225,7 @@ pub fn parse_path_d(d: &str) -> PathData {
                 sy = ny;
                 last_cubic_ctrl = None;
                 last_quad_ctrl = None;
-                
+
                 cmd = Some(if rel { b'l' } else { b'L' });
             }
             b'L' | b'l' => {
@@ -407,7 +401,6 @@ pub fn parse_path_d(d: &str) -> PathData {
     out
 }
 
-
 pub fn parse_points_list(points: &str, close: bool) -> PathData {
     let mut out = PathData::default();
     let mut cur = Cursor::new(points);
@@ -425,7 +418,6 @@ pub fn parse_points_list(points: &str, close: bool) -> PathData {
     }
     out
 }
-
 
 #[expect(
     clippy::too_many_arguments,
@@ -456,13 +448,11 @@ pub fn arc_to_cubics(
     let phi = x_axis_rot_deg.to_radians();
     let (sin_phi, cos_phi) = phi.sin_cos();
 
-    
     let dx2 = (x1 - x2) * 0.5;
     let dy2 = (y1 - y2) * 0.5;
     let x1p = cos_phi * dx2 + sin_phi * dy2;
     let y1p = -sin_phi * dx2 + cos_phi * dy2;
 
-    
     let mut rx_sq = rx * rx;
     let mut ry_sq = ry * ry;
     let x1p_sq = x1p * x1p;
@@ -476,7 +466,6 @@ pub fn arc_to_cubics(
         ry_sq = ry * ry;
     }
 
-    
     let num = (rx_sq * ry_sq - rx_sq * y1p_sq - ry_sq * x1p_sq).max(0.0);
     let den = rx_sq * y1p_sq + ry_sq * x1p_sq;
     let coef_mag = if den > 1e-18 { (num / den).sqrt() } else { 0.0 };
@@ -488,11 +477,9 @@ pub fn arc_to_cubics(
     let cxp = coef * (rx * y1p / ry);
     let cyp = coef * (-ry * x1p / rx);
 
-    
     let cx = cos_phi * cxp - sin_phi * cyp + (x1 + x2) * 0.5;
     let cy = sin_phi * cxp + cos_phi * cyp + (y1 + y2) * 0.5;
 
-    
     let ux = (x1p - cxp) / rx;
     let uy = (y1p - cyp) / ry;
     let vx = (-x1p - cxp) / rx;

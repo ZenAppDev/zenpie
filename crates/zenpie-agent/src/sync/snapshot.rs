@@ -1,5 +1,3 @@
-//! 轻量快照落盘、原子回滚（兼容 v1 旧快照与 v2 内容寻址 blob 快照）以及按需单文件 Diff 读取。
-
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -19,16 +17,12 @@ const BLOBS_SUBDIR: &str = "blobs";
 pub(super) struct SnapshotEntry {
     pub(super) path: String,
     pub(super) real: PathBuf,
-    /// 小内联文件（配置/清单）的变更前原文。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) before: Option<String>,
-    /// 大文件/磁盘引用/二进制文件的变更前原始字节备份文件名（位于 `<snap_dir>/blobs/<blob>`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) before_blob: Option<String>,
-    /// 变更前真实字节的 SHA-256（用于还原后校验）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) before_sha256: Option<String>,
-    /// 变更后真实字节的 SHA-256（回滚前漂移校验用；绝不把 MB 级 `after` 正文写入 snapshot.json）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) after_sha256: Option<String>,
 }
@@ -39,10 +33,8 @@ pub(super) struct SnapshotFile {
     pub(super) schema_version: u32,
     pub(super) id: String,
     pub(super) agent: String,
-    /// v2 轻量条目（仅保存 `after_sha256` 与 `before` 原文/内容寻址 blob 引用）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) entries: Vec<SnapshotEntry>,
-    /// 兼容 0.1.x 旧版 v1 快照字段。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) changes: Vec<FileChange>,
     #[serde(default)]
@@ -50,7 +42,6 @@ pub(super) struct SnapshotFile {
 }
 
 impl SnapshotFile {
-    /// 将 v1 或 v2 快照统一展开为 `SnapshotEntry` 列表。
     pub(super) fn normalized_entries(&self) -> Vec<SnapshotEntry> {
         if self.schema_version >= SNAPSHOT_SCHEMA_V2 || !self.entries.is_empty() {
             return self.entries.clone();
@@ -69,7 +60,6 @@ impl SnapshotFile {
     }
 }
 
-/// 在 `<snap_dir>` 中创建 0600 权限的轻量 v2 快照（被覆盖/删除的磁盘引用文件以内容寻址原始字节存入 `blobs/`）。
 pub(super) fn write_snapshot(
     snap_dir: &Path,
     id: &str,
@@ -145,7 +135,6 @@ pub(super) fn write_snapshot(
     Ok(snap)
 }
 
-/// 检查磁盘当前文件的真实 SHA-256（不存在返回 `Ok(None)`；非普通文件或符号链接报错）。
 pub(super) fn disk_file_sha256(path: &Path) -> Result<Option<String>, SyncError> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -159,7 +148,6 @@ pub(super) fn disk_file_sha256(path: &Path) -> Result<Option<String>, SyncError>
     Ok(Some(sha))
 }
 
-/// 按快照条目逆序还原单个文件（支持内联文本、内容寻址 blob 与删除）。
 pub(super) fn restore_entry(snap_dir: &Path, entry: &SnapshotEntry) -> Result<(), SyncError> {
     if let Some(blob_name) = &entry.before_blob {
         if !safe_token(blob_name) {
@@ -177,7 +165,6 @@ pub(super) fn restore_entry(snap_dir: &Path, entry: &SnapshotEntry) -> Result<()
     Ok(())
 }
 
-/// 有限字节读取文本文件（供按需单文件 Diff 预览用），自动检测二进制与 UTF-8 截断边界。
 struct BoundedRead {
     text: Option<String>,
     bytes: u64,
@@ -259,7 +246,6 @@ fn clamp_inline_text(text: &str, max_bytes: usize) -> (String, bool) {
     (text[..end].to_string(), true)
 }
 
-/// 按需加载单条 `FileChange` 的前后文本内容（零 MB 级常驻预览，带二进制检测与 `max_bytes` 截断守卫）。
 pub(super) fn load_file_diff(
     skills_root: Option<&Path>,
     change: &FileChange,
@@ -334,7 +320,6 @@ pub(super) fn load_file_diff(
     })
 }
 
-/// 校验内联字符串与 `after_sha256` 的一致性（辅助防篡改）。
 pub(super) fn inline_sha(text: &str) -> String {
     sha256_hex(text.as_bytes())
 }

@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,24 +7,15 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::Update;
 use crate::client::AdminClient;
 
-
 pub const QUOTA_CACHE_TTL: Duration = Duration::from_secs(60);
-
 
 pub const QUOTA_CACHE_TTL_SECS: u64 = 60;
 
-
 pub type QuotaFetchStamp = Arc<Mutex<Option<Instant>>>;
 
-
-pub fn is_quota_cache_fresh(
-    last_fetched: Option<Instant>,
-    now: Instant,
-    ttl: Duration,
-) -> bool {
+pub fn is_quota_cache_fresh(last_fetched: Option<Instant>, now: Instant, ttl: Duration) -> bool {
     last_fetched.is_some_and(|ts| now.saturating_duration_since(ts) < ttl)
 }
-
 
 pub fn should_fetch_quotas(
     last_fetched: Option<Instant>,
@@ -42,13 +26,11 @@ pub fn should_fetch_quotas(
     force || !is_quota_cache_fresh(last_fetched, now, ttl)
 }
 
-
 pub fn mark_quota_fetched(stamp: &QuotaFetchStamp, at: Instant) {
     if let Ok(mut guard) = stamp.lock() {
         *guard = Some(at);
     }
 }
-
 
 pub fn invalidate_quota_stamp(stamp: &QuotaFetchStamp) {
     if let Ok(mut guard) = stamp.lock() {
@@ -71,9 +53,6 @@ impl Drop for QuotaInFlightGuard {
         self.in_flight.store(false, Ordering::Release);
     }
 }
-
-
-
 
 pub fn spawn_quota_refresh(
     admin: AdminClient,

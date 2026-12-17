@@ -1,5 +1,3 @@
-//! `zenpie` 命令行冒烟：调用真实编译出的统一二进制。
-
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
@@ -48,7 +46,6 @@ fn headless_build_rejects_gui_flag_clearly() {
     );
 }
 
-/// E2E-LOADER-011（CLI 修复入口）：安全模式与隔离的查看、清除、解除。
 #[test]
 fn safe_mode_status_clear_and_release() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -57,7 +54,6 @@ fn safe_mode_status_clear_and_release() {
     let (ok, out) = zenpie(&["safe-mode", "--state-dir", state, "status"]);
     assert!(ok && out.contains("未开启"), "{out}");
 
-    // 构造：一次初始化崩溃（隔离）+ 60 秒内 3 次非正常退出（安全模式）
     let t0 = SystemTime::now();
     let g = CrashGuard::open(dir.path()).expect("open");
     g.startup(t0).expect("startup");
@@ -89,7 +85,6 @@ fn safe_mode_status_clear_and_release() {
     );
 }
 
-/// `plugins list` 只跑 Stage 0–2：首次安装待确认、坏清单单独报错，不执行任何插件代码。
 #[test]
 fn plugins_list_runs_stage_0_to_2() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -170,7 +165,6 @@ fn spawn_daemon(home: &std::path::Path) -> std::process::Child {
     child
 }
 
-/// `plugins install --dev <dir>`（预览 + 确认安装）与 `plugins remove <id>` 完整链路。
 #[test]
 fn plugins_install_dev_and_remove() {
     let home = tempfile::tempdir().expect("home");
@@ -200,7 +194,6 @@ cardinality = "multi"
     let home_str = home.path().to_str().expect("utf8");
     let dev_str = dev.path().to_str().expect("utf8");
 
-    // 1. 不带 --sha256：只预览 Diff，不落盘
     let out = Command::new(env!("CARGO_BIN_EXE_zenpie"))
         .args(["--home", home_str, "plugins", "install", "--dev", dev_str])
         .output()
@@ -216,7 +209,6 @@ cardinality = "multi"
     let sha = diff["new_combined_sha256"].as_str().expect("sha");
     assert!(!home.path().join("data/plugins/dev-decl-demo").exists());
 
-    // 2. 回传 --sha256：落盘并记为 dev_dir
     let (ok, apply_out) = zenpie(&[
         "--home", home_str, "plugins", "install", "--dev", dev_str, "--sha256", sha,
     ]);
@@ -232,7 +224,6 @@ cardinality = "multi"
     .expect("state json");
     assert_eq!(state_json["origin_kind"], "dev_dir");
 
-    // 3. 彻底卸载
     let (ok, rm_out) = zenpie(&["--home", home_str, "plugins", "remove", "dev-decl-demo"]);
     assert!(ok, "{rm_out}");
     assert!(!home.path().join("data/plugins/dev-decl-demo").exists());
@@ -248,7 +239,6 @@ cardinality = "multi"
     let _ = daemon.wait();
 }
 
-/// `zenpie mcp --profile <name>` stdio 桥接：签发临时 Key、转发 JSON-RPC 2.0、退出自动吊销。
 #[test]
 fn mcp_stdio_bridges_to_gateway() {
     use std::io::Write;
@@ -295,7 +285,6 @@ fn mcp_stdio_bridges_to_gateway() {
     assert_eq!(lines[2]["id"], 3);
     assert!(lines[2]["result"]["tools"].is_array());
 
-    // 临时 API Key 应在退出时被自动清理（仅保留首次启动自动签发的 initial-api）
     let cfg: serde_json::Value = serde_json::from_slice(
         &std::fs::read(home.path().join("data/gateway.json")).expect("gateway.json"),
     )
@@ -353,7 +342,6 @@ fn headless_first_boot_generates_master_key_and_prints_pairing_box_once() {
         child
     };
 
-    // 第 1 次启动：自动生成 master.key + 初始密钥，输出一次连接配对框
     let child1 = spawn_headless();
     assert!(
         home.path().join("data/master.key").is_file(),
@@ -373,7 +361,6 @@ fn headless_first_boot_generates_master_key_and_prints_pairing_box_once() {
     assert!(stderr1.contains("zenpie key pair"), "{stderr1}");
     assert!(stderr1.contains("zenpie key add"), "{stderr1}");
 
-    // 第 2 次启动：已有密钥，不再打印首次启动配对框且不重复创建密钥
     let child2 = spawn_headless();
     let (ok, stop_out) = zenpie(&["--home", home_str, "stop"]);
     assert!(ok, "{stop_out}");
@@ -460,7 +447,6 @@ fn key_cli_subcommands_live_ipc_offline_fallback_and_hidden_alias() {
     let (ok, rm_out) = zenpie(&["--home", home_str, "key", "remove", &ops_id]);
     assert!(ok, "{rm_out}");
 
-    // 隐藏兼容别名 admin-header 仍然可用
     let (ok, alias_out) = zenpie(&["--home", home_str, "admin-header", "list"]);
     assert!(ok, "{alias_out}");
     let alias_list: Vec<serde_json::Value> = serde_json::from_str(&alias_out).expect("alias json");
@@ -470,7 +456,6 @@ fn key_cli_subcommands_live_ipc_offline_fallback_and_hidden_alias() {
     assert!(ok, "{stop_out}");
     let _ = daemon.wait();
 
-    // 网关停止后的离线回退模式
     let (ok, off_add) = zenpie(&[
         "--home",
         home_str,

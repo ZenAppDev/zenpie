@@ -1,7 +1,3 @@
-//! Layer A（`inproc`）：Stage 0–2 守门衔接能力槽位总线（`SlotBus`）端到端场景。
-//!
-//! 用例以 tests/e2e/tests/ 源码为准，测试规则见 `docs/architecture/05-e2e-testing.md` 的「写测试的规则」一节。
-
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
@@ -14,19 +10,16 @@ use zenpie_e2e::{
 use zenpie_host::bus::{BusError, CallContext, EntityError, ErrorCode, PluginError};
 use zenpie_host::{Activation, Slot};
 
-/// E2E-BUS-001: 清单驱动 `use_slots` 白名单授权放行、越权零泄露拒绝与停用即时撤权。
 #[tokio::test]
 async fn e2e_bus_001_manifest_driven_use_slots_grant_denial_and_revocation() {
     let mut world = E2eWorld::new("E2E-BUS-001");
 
-    // Given：磁盘装入三层独占插件：router 只声明可调 mcp（未声明 skills），mcp 声明可调 skills。
     world.given_plugin(PluginSpec::new("router-core", Slot::Router).use_slots(&[Slot::Mcp]));
     world.given_plugin(PluginSpec::new("mcp-hub", Slot::Mcp).use_slots(&[Slot::Skills]));
     world.given_plugin(PluginSpec::new("skills-hub", Slot::Skills));
     world.given_active(&["router-core", "mcp-hub", "skills-hub"]);
     world.given_trusted(&["router-core", "mcp-hub", "skills-hub"]);
 
-    // When：从磁盘跑完 Stage 0–2 并将 Ready 清单授权同步到 SlotBus。
     let boot = world.when_boot_gate();
     assert_eq!(
         boot.ready_ids(),
@@ -55,15 +48,12 @@ async fn e2e_bus_001_manifest_driven_use_slots_grant_denial_and_revocation() {
     )
     .expect("激活 skills");
 
-    // Then 1：沿清单已授权路径 `host -> router -> mcp -> skills` 调用畅通。
     let ok = bus
         .invoke(&CallContext::host(), Slot::Router, "query", b"zenpie")
         .await;
     assert_eq!(utf8_body(ok), "sk:query:zenpie");
     assert_eq!(sk_calls.load(Ordering::SeqCst), 1);
 
-    // When / Then 2：`router-core` 试图绕过 `mcp` 直调未声明的 `skills`（以及不可路由的多例 `provider`），
-    // 必须在触达目标前即被拦截为 `capability-denied`，且不泄露目标槽位是否激活。
     bus.activate(
         Slot::Router,
         "router-core",
@@ -100,7 +90,6 @@ async fn e2e_bus_001_manifest_driven_use_slots_grant_denial_and_revocation() {
         .expect_err("越权探测未声明槽位同样必须返回 capability-denied，不泄露其路由状态");
     assert_eq!(err_skills.code(), ErrorCode::CapabilityDenied);
 
-    // When / Then 3：用户在配置中停用 `mcp-hub` 并重新同步 Stage 2 授权，总线立即收回 `mcp-hub` 的调用权。
     world.when_disable("mcp-hub");
     let after_disable = world.when_boot_gate();
     world.when_sync_bus_grants(&after_disable);
@@ -118,13 +107,11 @@ async fn e2e_bus_001_manifest_driven_use_slots_grant_denial_and_revocation() {
     );
 }
 
-/// E2E-BUS-002: 跨槽位调用链防环检测、最大跳数上限与截止时间预算透传。
 #[tokio::test(start_paused = true)]
 async fn e2e_bus_002_cycle_detection_max_hops_and_deadline_propagation() {
     let mut world = E2eWorld::new("E2E-BUS-002");
     world.given_bus_max_hops(2);
 
-    // Given：三个独占插件均经磁盘 Stage 0–2 放行并按清单同步授权。
     world.given_plugin(PluginSpec::new("router-core", Slot::Router).use_slots(&[Slot::Mcp]));
     world.given_plugin(
         PluginSpec::new("mcp-hub", Slot::Mcp).use_slots(&[Slot::Router, Slot::Skills]),
@@ -136,7 +123,6 @@ async fn e2e_bus_002_cycle_detection_max_hops_and_deadline_propagation() {
     let boot = world.when_boot_gate();
     world.when_sync_bus_grants(&boot);
 
-    // When / Then 1：构造 `router -> mcp -> router` 环路，总线立即检出并返回完整环路径。
     let bus = Arc::clone(world.bus());
     bus.activate(
         Slot::Router,
@@ -167,7 +153,6 @@ async fn e2e_bus_002_cycle_detection_max_hops_and_deadline_propagation() {
     );
     assert_eq!(cycle_err.code().as_wit(), "invalid-input");
 
-    // When / Then 2：消除环路改为无环三跳 `host -> router(1) -> mcp(2) -> skills(3 > max_hops=2)`。
     bus.activate(
         Slot::Mcp,
         "mcp-hub",
@@ -187,7 +172,6 @@ async fn e2e_bus_002_cycle_detection_max_hops_and_deadline_propagation() {
         .expect_err("超出最大跳数必须被拒");
     assert_eq!(hops_err, BusError::MaxHopsExceeded { max: 2 });
 
-    // When / Then 3：在暂停时钟下注入 3 秒预算调用挂起 30 秒的慢下游，无需真实墙钟等待即精确超时。
     bus.activate(
         Slot::Mcp,
         "mcp-hub",
@@ -207,12 +191,10 @@ async fn e2e_bus_002_cycle_detection_max_hops_and_deadline_propagation() {
     assert_eq!(timeout_err.code().as_wit(), "timeout");
 }
 
-/// E2E-BUS-003: 独占槽位 `ArcSwap` 无停机原子切换与旧代在途请求排空。
 #[tokio::test]
 async fn e2e_bus_003_exclusive_slot_atomic_cutover_and_inflight_drain() {
     let mut world = E2eWorld::new("E2E-BUS-003");
 
-    // Given：安装两个 `mcp` 独占候选插件并完成信任确认，初始仅启用 `mcp-hub`（第 1 代）。
     world.given_plugin(PluginSpec::new("mcp-hub", Slot::Mcp));
     world.given_plugin(PluginSpec::new("mcp-community", Slot::Mcp));
     world.given_trusted(&["mcp-hub", "mcp-community"]);
@@ -240,7 +222,6 @@ async fn e2e_bus_003_exclusive_slot_atomic_cutover_and_inflight_drain() {
         .expect("首次激活 mcp-hub");
     assert!(prev.is_none());
 
-    // Given：第 1 代上有一个正在处理的在途慢请求。
     let bus_inflight = Arc::clone(&bus);
     let inflight_task = tokio::spawn(async move {
         bus_inflight
@@ -249,7 +230,6 @@ async fn e2e_bus_003_exclusive_slot_atomic_cutover_and_inflight_drain() {
     });
     latch.wait_entered().await;
 
-    // When：用户切换独占槽位到 `mcp-community`，通过 Stage 2 核验后在总线上原子换代。
     world.when_disable("mcp-hub");
     world.when_enable("mcp-community");
     let switch_boot = world.when_boot_gate();
@@ -264,7 +244,6 @@ async fn e2e_bus_003_exclusive_slot_atomic_cutover_and_inflight_drain() {
         .expect("原子切流至 mcp-community")
         .expect("切流应交还被换下的第 1 代路由");
 
-    // Then：新请求立刻命中第 2 代 `mcp-community`，同时旧代保留 `inflight == 1` 等待排空。
     assert_eq!(retired.slot(), Slot::Mcp);
     assert_eq!(retired.plugin_id(), "mcp-hub");
     assert_eq!(retired.generation(), 1);
@@ -279,7 +258,6 @@ async fn e2e_bus_003_exclusive_slot_atomic_cutover_and_inflight_drain() {
         Some(("mcp-community".to_string(), 2))
     );
 
-    // When / Then：放行旧代在途请求，请求零丢包正常返回，且 `retired.drain` 立即排空归零。
     latch.release_all();
     let inflight_resp = inflight_task.await.expect("在途协程不应 panic");
     assert_eq!(utf8_body(inflight_resp), "gen1-hub:search:inflight");
@@ -287,12 +265,10 @@ async fn e2e_bus_003_exclusive_slot_atomic_cutover_and_inflight_drain() {
     assert_eq!(retired.inflight(), 0);
 }
 
-/// E2E-BUS-004: `lazy` 插件 `Dormant` 待命、首次失败不缓存与高并发 Single-Flight 唯一实例化。
 #[tokio::test]
 async fn e2e_bus_004_lazy_plugin_dormant_single_flight_and_retry_after_failure() {
     let mut world = E2eWorld::new("E2E-BUS-004");
 
-    // Given：清单声明 `activation = "lazy"` 的 `mcp-hub` 通过 Stage 0–2 校验。
     world.given_plugin(PluginSpec::new("mcp-hub", Slot::Mcp).activation(Activation::Lazy));
     world.given_active(&["mcp-hub"]);
     world.given_trusted(&["mcp-hub"]);
@@ -333,12 +309,10 @@ async fn e2e_bus_004_lazy_plugin_dormant_single_flight_and_retry_after_failure()
     )
     .expect("挂载懒加载 mcp-hub");
 
-    // Then 1：未被调用前保持 Dormant 待命态（`instantiated == false`，零初始化调用）。
     let active_before = bus.active(Slot::Mcp).expect("mcp 路由应已注册");
     assert!(!active_before.instantiated);
     assert_eq!(init_attempts.load(Ordering::SeqCst), 0);
 
-    // When / Then 2：首次调用遭遇瞬时初始化失败，返回 `InstantiateFailed` 且失败结果不被缓存。
     let first_err = bus
         .invoke(&CallContext::host(), Slot::Mcp, "list_tools", b"")
         .await
@@ -350,7 +324,6 @@ async fn e2e_bus_004_lazy_plugin_dormant_single_flight_and_retry_after_failure()
     assert!(!bus.active(Slot::Mcp).expect("路由仍在").instantiated);
     assert_eq!(init_attempts.load(Ordering::SeqCst), 1);
 
-    // When / Then 3：并发涌入 8 个请求，Single-Flight 锁确保底层工厂只再执行 1 次（累计 2 次）。
     let mut handles = Vec::new();
     for idx in 0..8usize {
         let bus_cl = Arc::clone(&bus);
@@ -383,24 +356,19 @@ async fn e2e_bus_004_lazy_plugin_dormant_single_flight_and_retry_after_failure()
     assert!(bus.active(Slot::Mcp).expect("路由已激活").instantiated);
 }
 
-/// E2E-BUS-005: 多例槽位并存激活、实体 ID 跨插件冲突守门与停用卸载释放。
 #[test]
 fn e2e_bus_005_multi_slot_coexistence_entity_conflict_and_unregister() {
     let mut world = E2eWorld::new("E2E-BUS-005");
 
-    // Given：两个多例 `provider` 插件同时安装、启用并确认信任。
     world.given_plugin(PluginSpec::new("provider-std", Slot::Provider));
     world.given_plugin(PluginSpec::new("provider-community", Slot::Provider));
     world.given_active(&["provider-std", "provider-community"]);
     world.given_trusted(&["provider-std", "provider-community"]);
 
-    // When：执行 Stage 0–2 守门。
     let boot = world.when_boot_gate();
 
-    // Then 1：与独占槽位不同，多例槽位允许 0..N 个插件同时处于 `Ready`。
     assert_eq!(boot.ready_ids(), vec!["provider-community", "provider-std"]);
 
-    // When / Then 2：独占槽位不可注册实体 ID；多例槽位同一插件重放幂等，跨插件抢注返回 `Conflict`。
     let entities = world.bus().entities();
     assert_eq!(
         entities.register(Slot::Router, "default", "router-core"),
@@ -432,7 +400,6 @@ fn e2e_bus_005_multi_slot_coexistence_entity_conflict_and_unregister() {
         .register(Slot::Provider, "deepseek", "provider-community")
         .expect("注册未冲突的实体 ID 应成功");
 
-    // When / Then 3：卸载/停用 `provider-std` 释放其名下实体后，`provider-community` 可合法接管 `"openai"`。
     assert_eq!(entities.unregister_plugin("provider-std"), 2);
     assert_eq!(entities.owner(Slot::Provider, "openai"), None);
     entities

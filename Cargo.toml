@@ -28,11 +28,9 @@ rust-version = "1.97"
 license = "MIT"
 homepage = "https://zenappdev.com/"
 repository = "https://github.com/ZenAppDev/zenpie"
-# 默认不发布；docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节列为「独立发版」的契约 crate 在各自的 Cargo.toml 里单独开
 publish = false
 
 [workspace.dependencies]
-# 工作区内部 crate：全部跟随 [workspace.package].version，由发版流水线统一改写（scripts/release/releaselib.py）
 zenpie-decl = { version = "0.1.3", path = "crates/zenpie-decl" }
 zenpie-abi = { version = "0.1.3", path = "crates/zenpie-abi" }
 zenpie-plugin = { version = "0.1.3", path = "crates/zenpie-plugin" }
@@ -47,37 +45,27 @@ desktop-model = { version = "0.1.3", path = "crates/desktop-model" }
 desktop-widgets = { version = "0.1.3", path = "crates/desktop-widgets" }
 desktop-pages = { version = "0.1.3", path = "crates/desktop-pages" }
 
-# 异步与 HTTP（全部纯 Rust，零 C 约束见 ADR-0021）
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json", "query"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "socks"] }
 
-# TLS 与密码学（严禁 ring / aws-lc-rs / openssl-sys，清单见 tests/deps/src/lib.rs 的 BANNED_FFI_CRATES；统一复用 graviola）
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
 rustls-graviola = "0.4"
 graviola = "0.4"
-# 仅测试：本地 TLS 服务端（关闭默认的 aws_lc_rs）
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"] }
 rustls-native-certs = "0.8"
 webpki-roots = "1"
 subtle = "2"
 
-# 归档（严禁 zstd-sys / libz-sys / bzip2-sys，清单见 tests/deps/src/lib.rs 的 BANNED_FFI_CRATES）
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-# OTA：Windows 归档解压（纯 Rust deflate，经 flate2 rust_backend）
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
-# 插件引擎（Track A 定案 wasmi 见 ADR-0002；Track B 推迟出 1.0 见 ADR-0006）
-# 关闭默认特性：不要 wat / memory64 / simd，与 docs/architecture/03-plugin-abi.md 的「三种插件形态」一节的特性基线一致
 wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
-# 与 wasmi 2.0.6 内部使用的版本保持一致，只用来预扫 start 段（docs/architecture/03-plugin-abi.md 的「加载器的七个阶段」一节：阶段 4 不准有 start 段）
 wasmparser = { version = "0.228", default-features = false, features = ["std"] }
-# 仅测试用：手写 WAT 负向用例
 wat = { version = "1.264", default-features = false }
 wit-parser = { version = "0.264", default-features = false, features = ["std"] }
 
-# 保格式编辑与系统原语
 jsonc-parser = { version = "0.34.2", features = ["cst"] }
 toml_edit = { version = "0.25", features = ["serde", "parse"] }
 tempfile = "3"
@@ -86,17 +74,13 @@ arc-swap = "1"
 bytes = "1"
 base64 = "0.23"
 
-# 内存分配器与 Windows 系统 CRT 共享（ADR-0021：仅挂在 zenpie 可执行入口；
-# zenpie-host / zenpie-core / zenpie-gateway 保持真·零 C 编译）
 mimalloc = "0.1.52"
 vc-ltl = "5.3.1"
 
-# 桌面 UI（纯 Rust 零 C 编译 CPUI + 零依赖图标集 + 系统托盘/单实例）
 cpui = { version = "0.3.0", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
 cpui-desktop = { version = "0.3.0", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
 cpui-icons = { version = "0.3.0", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
 
-# 通用
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -106,7 +90,6 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "registry", "smallvec", "tracing-log"] }
 
 [workspace.lints.cargo]
-# 禁止在 workspace.dependencies 与各成员 Cargo.toml 残留未被引用的死依赖，与 deny.toml + tests/deps 共同守门。
 unused_workspace_dependencies = "warn"
 unused_dependencies = "warn"
 
@@ -121,8 +104,6 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
-# dev/test 下为纯 Rust Wasm 解释器热路径开启优化，避免本地 cargo run 执行大载荷插件（如同步多技能）时触发 15s 超时；
-# 仅作用于 dev 与继承自 dev 的 test，不影响 release / dist / dist-rc 发版构建。
 [profile.dev.package.wasmi]
 opt-level = 3
 
@@ -145,8 +126,6 @@ codegen-units = 16
 panic = "abort"
 strip = "symbols"
 
-# 桌面 UI 布局组装代码体量大（占全仓过半）但非 CPU 渲染热路径（光栅化/排版在 cpui，插件在 wasmi，TLS 在 graviola），
-# 单独以 opt-level = "s" 编译可显著提速并抵消 thin LTO + 多 CGU 带来的体积膨胀，同时保持热路径 opt-level = 3。
 [profile.release.package.zenpie-desktop]
 opt-level = "s"
 
@@ -156,7 +135,5 @@ inherits = "release"
 [profile.dist.package.zenpie-desktop]
 opt-level = "s"
 
-# 兼容别名：RC 预发布与正式版统一采用 dist（全局 opt-level=3 + thin LTO + codegen-units=16，zenpie-desktop 单独 opt-level="s"），
-# 保持预发布与正式版产物一致，同时把发版 CI 编译从单核 fat LTO 瓶颈解放为多核并行。
 [profile.dist-rc]
 inherits = "dist"

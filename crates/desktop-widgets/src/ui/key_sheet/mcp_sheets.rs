@@ -1,17 +1,17 @@
 pub const ACTION_EDIT_MCP: &str = "edit_mcp_server";
-use std::fmt;
-use cpui::Ui;
-use serde_json::{Map, json};
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{McpServerInfo, PoolKeyStatus};
-use zenpie_decl::PluginUiDescribe;
+use super::PendingHubCall;
 use super::mcp_oauth_fields::{
     OAuthClientSecretDraft, SecretRowDraft, seed_oauth_edit_form, seed_oauth_edit_initial,
 };
-use super::PendingHubCall;
 use crate::hub::{Request, Response};
 use crate::session::Command;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
+use cpui::Ui;
+use serde_json::{Map, json};
+use std::fmt;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{McpServerInfo, PoolKeyStatus};
+use zenpie_decl::PluginUiDescribe;
 
 #[derive(Debug)]
 pub enum KeySheetMode {
@@ -125,12 +125,7 @@ impl KeySheetHost {
         });
     }
 
-    pub fn open_edit_key(
-        &mut self,
-        plugin: String,
-        pool: String,
-        key: PoolKeyStatus,
-    ) {
+    pub fn open_edit_key(&mut self, plugin: String, pool: String, key: PoolKeyStatus) {
         self.single_key = Some(SingleKeySheetState {
             meta: SheetMeta::new(format!("修改密钥 · {pool}")),
             label: key.label.clone(),
@@ -142,11 +137,7 @@ impl KeySheetHost {
         });
     }
 
-    pub fn open_mcp_edit(
-        &mut self,
-        server: McpServerInfo,
-        describe: Option<&PluginUiDescribe>,
-    ) {
+    pub fn open_mcp_edit(&mut self, server: McpServerInfo, describe: Option<&PluginUiDescribe>) {
         let is_stdio = server.command.is_some();
         let secrets = if is_stdio {
             server
@@ -197,7 +188,7 @@ impl KeySheetHost {
             .map(|a| a.inputs.as_slice())
             .unwrap_or(&[]);
         let mut form = DeclActionFormState::from_inputs(inputs, &initial, context);
-        
+
         form.text
             .entry("label".into())
             .or_insert_with(|| server.label.clone());

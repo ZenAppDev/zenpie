@@ -113,7 +113,6 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
         sample_tool("tools-off", "停用的工具", "noop"),
     ];
     let assignments = vec![
-        // External server explicitly disabled -> must NOT appear
         Assignment {
             id: "disabled-srv".into(),
             label: "Disabled MCP".into(),
@@ -121,7 +120,6 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             targets: Targets::Global,
             load_mode: LoadMode::Static,
         },
-        // External server assigned only to an undetected agent -> must NOT appear when known_agents = [claude, codex]
         Assignment {
             id: "other-agent-srv".into(),
             label: "Zed Only".into(),
@@ -131,7 +129,6 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             },
             load_mode: LoadMode::Static,
         },
-        // Legacy per-tool assignment for tools-web-search -> grouped as 1 enabled plugin capability
         Assignment {
             id: "tool:tools-web-search::web_search".into(),
             label: "web_search".into(),
@@ -141,7 +138,6 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             },
             load_mode: LoadMode::Static,
         },
-        // Unified plugin assignment for tools-media-gen (2 tools) -> grouped as 1 enabled plugin capability
         Assignment {
             id: "tool:tools-media-gen".into(),
             label: "生图与生视频工具".into(),
@@ -149,7 +145,6 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             targets: Targets::Global,
             load_mode: LoadMode::Static,
         },
-        // Disabled tool plugin -> must NOT appear
         Assignment {
             id: "tool:tools-off".into(),
             label: "停用的工具".into(),
@@ -157,7 +152,6 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             targets: Targets::Global,
             load_mode: LoadMode::Static,
         },
-        // Detached/uninstalled tool plugin (not in reflected_tools) -> must NOT appear
         Assignment {
             id: "tool:tools-uninstalled".into(),
             label: "已卸载插件".into(),
@@ -165,7 +159,6 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             targets: Targets::Global,
             load_mode: LoadMode::Static,
         },
-        // Active flattened federated MCP service -> appears
         Assignment {
             id: "peer:gpu-box/remote-docs".into(),
             label: "Remote Docs".into(),
@@ -173,7 +166,6 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             targets: Targets::Global,
             load_mode: LoadMode::Static,
         },
-        // Removed peer service (not in peers list) -> must NOT appear
         Assignment {
             id: "peer:removed-box/old-svc".into(),
             label: "已删远端服务".into(),
@@ -345,13 +337,11 @@ fn tray_inflight_phase_event_upserts_live_phases_and_removes_terminal() {
 fn tray_cancelled_phase_499_recent_and_compact_token_carry_match_contract() {
     use zenpie_api::{InFlightRequest, RequestPhase, RequestTrace};
 
-    // Unified formatter carry boundaries match ui::usage::format_token_count.
     assert_eq!(super::format_compact_tokens(1_500), "1.5K");
     assert_eq!(super::format_compact_tokens(999_950), "1M");
     assert_eq!(super::format_compact_tokens(999_995_000), "1B");
     assert_eq!(super::format_compact_tokens(1_250_000_000), "1.25B");
 
-    // In-flight RequestPhase::Cancelled labels as "已取消" and evicts active entry immediately.
     let store = TrayStore::new(TraySnapshot::default());
     let mut req = InFlightRequest {
         request_id: "req-tray-cancel".into(),
@@ -376,7 +366,6 @@ fn tray_cancelled_phase_499_recent_and_compact_token_carry_match_contract() {
     assert!(super::snapshot::apply_inflight_phase_event(&store, req));
     assert!(store.snapshot().in_flight.is_empty());
 
-    // Recent 499 trace is treated as non-error cancelled (status 499, is_error == false).
     let traces = vec![RequestTrace {
         request_id: "req-499".into(),
         started_at_ms: 1_700_000_000_000,

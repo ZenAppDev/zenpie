@@ -1,5 +1,3 @@
-//! Stage 1 目录摘要的验收测试（03-plugin-abi.md 的「加载器的七个阶段」一节，扫描阶段）。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -51,7 +49,6 @@ fn digest_covers_manifest_entry_and_assets_with_slash_paths() {
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_vec()))
     .collect();
-    // 相对路径固定用 `/`，Windows 上也必须得到同一个值。
     assert_eq!(digest(dir.path(), &manifest), combine_sha256(&expected));
 }
 

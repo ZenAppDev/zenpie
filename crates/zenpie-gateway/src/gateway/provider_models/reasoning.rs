@@ -1,9 +1,3 @@
-//! 模型推理强度（Reasoning Effort）通用归一化、协议协同与安全钳制辅助。
-//!
-//! 所有厂商别名映射、家族推理矩阵与 `models.dev` 目录解析均委托给活跃 `Slot::Tools` 目录插件
-//! （`capability == "model-catalog"`）；宿主仅保留协议协调、通用上限钳制（`output <= context`）
-//! 及无插件时的通用能力降级逻辑。
-
 use serde_json::Value;
 pub(crate) use zenpie_api::{
     EFFORT_ORDER, clamp_effort, is_canonical_effort, normalize_effort_list,
@@ -27,7 +21,6 @@ pub(crate) fn capabilities_disables_reasoning(capabilities: &Option<Value>) -> b
         == Some(false)
 }
 
-/// 通用 Token 上限归一化与钳制（过滤 `<= 0`，并强制 `output <= context`）。
 pub(super) fn clamp_model_limit(limit: Option<ProviderModelLimit>) -> Option<ProviderModelLimit> {
     let lim = limit?;
     let ctx = lim.context.filter(|&v| v > 0);
@@ -70,13 +63,6 @@ pub(super) fn is_pure_passthrough_protocols(protocols: &[String]) -> bool {
     has_any
 }
 
-/// Reconcile `protocols` with `supported_apis` ( 12-protocol-translation.md
-/// - If `supported_apis` recognizes >= 1 protocol and ALL belong to `PASSTHROUGH_PROTOCOLS`
-///   (no `CHAT_PROTOCOLS`), replace `protocols` with ONLY those passthrough protocols (stripping
-///   default `"openai"` / `"openai_chat"`).
-/// - If `supported_apis` includes chat + passthrough (or chat only), keep existing `protocols`
-///   (seeding from `fallback_protocols` or `["openai"]` when empty) and append any missing
-///   normalized protocols (preserving `"responses"` -> `"openai_responses"` promotion).
 pub(super) fn reconcile_model_protocols(
     protocols: &mut Vec<String>,
     supported_apis: &[String],
@@ -108,7 +94,6 @@ pub(super) fn reconcile_model_protocols(
     }
 }
 
-/// 无目录插件时的通用推理强度降级推导（仅依据插件显式上报的 `capabilities.reasoning` 与非透传协议）。
 pub(crate) fn fallback_reasoning_efforts(
     protocols: &[String],
     capabilities: &Option<Value>,
@@ -123,7 +108,6 @@ pub(crate) fn fallback_reasoning_efforts(
     }
 }
 
-/// 通用模型元数据规范化与钳制（读取缓存/无插件降级时保持协议、思考档位与上下文/输出上限一致性）。
 pub(super) fn sanitize_item_schema(item: &mut ProviderModelItem, fallback_protocols: &[String]) {
     reconcile_model_protocols(
         &mut item.protocols,

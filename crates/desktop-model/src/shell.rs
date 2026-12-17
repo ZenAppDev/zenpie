@@ -1,35 +1,26 @@
-
-
-
-
-
-
 use serde::{Deserialize, Serialize};
 use zenpie_decl::PageLayout;
-
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsSection {
-    
     #[default]
     General,
-    
+
     Appearance,
-    
+
     Network,
-    
+
     Sync,
-    
+
     RemoteServers,
-    
+
     About,
 }
 
 impl SettingsSection {
-    
     pub const ALL: &'static [Self] = &[
         Self::General,
         Self::Appearance,
@@ -39,7 +30,6 @@ impl SettingsSection {
         Self::About,
     ];
 
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::Appearance => "appearance",
@@ -51,7 +41,6 @@ impl SettingsSection {
         }
     }
 
-    
     pub fn parse(key: &str) -> Option<Self> {
         match key {
             "appearance" => Some(Self::Appearance),
@@ -64,7 +53,6 @@ impl SettingsSection {
         }
     }
 
-    
     pub const fn label(self) -> &'static str {
         match self {
             Self::Appearance => "外观与字体",
@@ -77,24 +65,20 @@ impl SettingsSection {
     }
 }
 
-
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum PluginSection {
-    
     #[default]
     Installed,
-    
+
     Marketplace,
 }
 
 impl PluginSection {
-    
     pub const ALL: &'static [Self] = &[Self::Installed, Self::Marketplace];
 
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::Installed => "installed",
@@ -102,12 +86,10 @@ impl PluginSection {
         }
     }
 
-    
     pub const fn key(self) -> &'static str {
         self.as_key()
     }
 
-    
     pub const fn label(self) -> &'static str {
         match self {
             Self::Installed => "已安装",
@@ -116,31 +98,28 @@ impl PluginSection {
     }
 }
 
-
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum PluginCategory {
-    
     #[default]
     All,
-    
+
     Core,
-    
+
     Provider,
-    
+
     Agent,
-    
+
     Tools,
-    
+
     Middleware,
-    
+
     Observer,
 }
 
 impl PluginCategory {
-    
     pub const ALL: &'static [Self] = &[
         Self::All,
         Self::Core,
@@ -151,7 +130,6 @@ impl PluginCategory {
         Self::Observer,
     ];
 
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::All => "all",
@@ -164,12 +142,10 @@ impl PluginCategory {
         }
     }
 
-    
     pub const fn key(self) -> &'static str {
         self.as_key()
     }
 
-    
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "全部",
@@ -182,7 +158,6 @@ impl PluginCategory {
         }
     }
 
-    
     pub fn from_slot(slot: &str) -> Self {
         match slot.trim() {
             "mcp" | "skills" | "router" | "protocol" | "catalog" => Self::Core,
@@ -204,10 +179,6 @@ impl PluginCategory {
                 .any(|s| s.trim().eq_ignore_ascii_case("catalog"))
     }
 
-    
-    
-    
-    
     pub fn for_plugin(plugin_id: &str, slots: &[String]) -> Self {
         if Self::is_model_catalog_plugin(plugin_id, slots) {
             return Self::Core;
@@ -219,7 +190,6 @@ impl PluginCategory {
             .unwrap_or(Self::All)
     }
 
-    
     pub fn matches_slots(self, slots: &[String]) -> bool {
         match self {
             Self::All => true,
@@ -227,10 +197,6 @@ impl PluginCategory {
         }
     }
 
-    
-    
-    
-    
     pub fn matches_plugin(self, plugin_id: &str, slots: &[String]) -> bool {
         if self == Self::All {
             return true;
@@ -241,7 +207,6 @@ impl PluginCategory {
         self.matches_slots(slots)
     }
 
-    
     pub fn slot_label(slots: &[String]) -> &'static str {
         for slot in slots {
             match slot.trim() {
@@ -261,7 +226,6 @@ impl PluginCategory {
         "扩展插件"
     }
 
-    
     pub fn plugin_slot_label(plugin_id: &str, slots: &[String]) -> &'static str {
         if Self::is_model_catalog_plugin(plugin_id, slots) {
             "模型目录"
@@ -271,43 +235,40 @@ impl PluginCategory {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PageId {
-    
     Overview,
-    
+
     Agents,
-    
+
     AgentDefaults,
-    
+
     Mcp,
-    
+
     Skills,
-    
+
     GlobalRules,
-    
+
     Capability(String),
-    
+
     Providers,
-    
+
     Routing,
-    
+
     Gateway,
-    
+
     Usage,
-    
+
     Requests,
-    
+
     Logs,
-    
+
     Plugins,
-    
+
     Settings(SettingsSection),
 }
 
 impl PageId {
-    
     pub fn as_key(&self) -> String {
         match self {
             PageId::Overview => "overview".into(),
@@ -328,7 +289,6 @@ impl PageId {
         }
     }
 
-    
     pub fn parse(key: &str) -> Option<Self> {
         Some(match key {
             "overview" => PageId::Overview,
@@ -355,7 +315,6 @@ impl PageId {
         })
     }
 
-    
     pub fn parent_group(&self) -> Option<NavGroupId> {
         match self {
             PageId::Agents | PageId::AgentDefaults => Some(NavGroupId::Agents),
@@ -371,7 +330,6 @@ impl PageId {
         }
     }
 
-    
     pub fn is_local_only(&self) -> bool {
         matches!(
             self,
@@ -387,38 +345,33 @@ impl PageId {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityPlugin {
-    
     pub plugin_id: String,
-    
+
     pub slot: String,
-    
+
     pub label: String,
-    
+
     pub layout: PageLayout,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavSection {
-    
     Top,
-    
+
     Work,
-    
+
     ModelsGateway,
-    
+
     Insights,
-    
+
     Extend,
-    
+
     Footer,
 }
 
 impl NavSection {
-    
     pub const fn heading(self) -> Option<&'static str> {
         match self {
             Self::Work => Some("工作台"),
@@ -428,23 +381,20 @@ impl NavSection {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavGroupId {
-    
     Agents,
-    
+
     Capabilities,
-    
+
     ModelsGateway,
-    
+
     Insights,
-    
+
     Settings,
 }
 
 impl NavGroupId {
-    
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::Agents => "agents",
@@ -455,7 +405,6 @@ impl NavGroupId {
         }
     }
 
-    
     pub const fn default_expanded(self) -> bool {
         match self {
             Self::Agents | Self::Capabilities | Self::ModelsGateway | Self::Insights => true,
@@ -463,47 +412,40 @@ impl NavGroupId {
         }
     }
 
-    
     pub const fn is_local_only(self) -> bool {
         matches!(self, Self::Agents)
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavItem {
-    
     pub page: PageId,
-    
+
     pub label: String,
-    
+
     pub glyph: String,
-    
+
     pub section: NavSection,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavGroup {
-    
     pub id: NavGroupId,
-    
+
     pub label: String,
-    
+
     pub section: NavSection,
-    
+
     pub default_page: PageId,
-    
+
     pub children: Vec<NavItem>,
 }
 
 impl NavGroup {
-    
     pub fn contains_page(&self, page: &PageId) -> bool {
         self.children.iter().any(|c| &c.page == page)
     }
 
-    
     pub fn default_page_for(&self, is_remote: bool) -> PageId {
         if !is_remote || !self.default_page.is_local_only() {
             return self.default_page.clone();
@@ -515,17 +457,14 @@ impl NavGroup {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavNode {
-    
     Item(NavItem),
-    
+
     Group(NavGroup),
 }
 
 impl NavNode {
-    
     pub const fn section(&self) -> NavSection {
         match self {
             NavNode::Item(i) => i.section,
@@ -534,14 +473,12 @@ impl NavNode {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavModel {
-    
     pub nodes: Vec<NavNode>,
-    
+
     pub items: Vec<NavItem>,
-    
+
     pub ignored: Vec<String>,
 }
 
@@ -555,14 +492,12 @@ fn leaf(page: PageId, label: &str, glyph: &str, section: NavSection) -> NavItem 
 }
 
 impl NavModel {
-    
     pub fn build(capabilities: &[CapabilityPlugin]) -> Self {
         let mcp_enabled = capabilities.iter().any(|c| c.slot == "mcp");
         let skills_enabled = capabilities.iter().any(|c| c.slot == "skills");
         Self::build_with_visibility(capabilities, mcp_enabled, skills_enabled)
     }
 
-    
     pub fn build_with_visibility(
         capabilities: &[CapabilityPlugin],
         mcp_enabled: bool,
@@ -635,8 +570,6 @@ impl NavModel {
             }),
         ];
 
-        
-        
         if let Some(first_cap) = capability_children.first() {
             nodes.push(NavNode::Group(NavGroup {
                 id: NavGroupId::Capabilities,
@@ -739,12 +672,10 @@ impl NavModel {
         }
     }
 
-    
     pub fn section(&self, section: NavSection) -> impl Iterator<Item = &NavItem> {
         self.items.iter().filter(move |i| i.section == section)
     }
 
-    
     pub fn group(&self, id: NavGroupId) -> Option<&NavGroup> {
         self.nodes.iter().find_map(|n| match n {
             NavNode::Group(g) if g.id == id => Some(g),
@@ -752,21 +683,18 @@ impl NavModel {
         })
     }
 
-    
     pub fn main_nodes(&self) -> impl Iterator<Item = &NavNode> {
         self.nodes
             .iter()
             .filter(|n| n.section() != NavSection::Footer)
     }
 
-    
     pub fn footer_nodes(&self) -> impl Iterator<Item = &NavNode> {
         self.nodes
             .iter()
             .filter(|n| n.section() == NavSection::Footer)
     }
 }
-
 
 pub fn template_for(page: &PageId, capabilities: &[CapabilityPlugin]) -> PageLayout {
     match page {
@@ -784,7 +712,6 @@ pub fn template_for(page: &PageId, capabilities: &[CapabilityPlugin]) -> PageLay
             .map_or(PageLayout::Unknown, |c| c.layout.clone()),
     }
 }
-
 
 pub fn title_for(page: &PageId, nav: &NavModel) -> String {
     if let Some(found) = nav.items.iter().find(|i| &i.page == page) {
@@ -920,7 +847,6 @@ mod tests {
             );
         }
 
-        
         let tools_slots = vec!["tools".to_string()];
         assert_eq!(
             PluginCategory::for_plugin("tools-model-catalog", &tools_slots),
@@ -942,7 +868,6 @@ mod tests {
             .collect();
         assert_eq!(catalog_matched, vec![PluginCategory::Core]);
 
-        
         assert_eq!(
             PluginCategory::for_plugin("tools-web-search", &tools_slots),
             PluginCategory::Tools

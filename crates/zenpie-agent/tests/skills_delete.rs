@@ -1,5 +1,3 @@
-//! 受管技能（本地与远程锁定）与未纳管外部技能删除安全测试。
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -127,7 +125,6 @@ fn make_sandbox() -> (TempDir, PathBuf, PathBuf, LocalHost) {
 fn delete_skill_removes_local_managed_dir_and_settings_and_remote_locked_skill() {
     let (_tmp, home, data, host) = make_sandbox();
 
-    // 1. 纳管一个本地技能到 <data>/skills/local/ai-sdk
     let src = home.join(".agents/skills/ai-sdk");
     create_skill(&src, "ai-sdk", "AI SDK guide");
     host.adopt_external_skill(AdoptExternalSkillRequest {
@@ -164,7 +161,6 @@ fn delete_skill_removes_local_managed_dir_and_settings_and_remote_locked_skill()
         "settings.assignments 应清除 ai-sdk"
     );
 
-    // 2. 删除 skills-lock.json 登记的远程锁定技能
     let remote_dir = data.join("skills/remote-one");
     create_skill(&remote_dir, "remote-one", "Remote locked skill");
     let lock_json = json!({
@@ -208,7 +204,6 @@ fn delete_skill_removes_local_managed_dir_and_settings_and_remote_locked_skill()
             .expect("parse lock");
     assert!(lock_after["skills"].get("remote-one").is_none());
 
-    // 3. 拒绝非法路径穿越 ID
     assert!(host.delete_skill("../escape").is_err());
 }
 
@@ -216,7 +211,6 @@ fn delete_skill_removes_local_managed_dir_and_settings_and_remote_locked_skill()
 fn remove_external_skill_cleans_unmanaged_dirs_and_links_and_blocks_protected_paths() {
     let (_tmp, home, data, host) = make_sandbox();
 
-    // 1. 合法未纳管技能（真目录 + Agent 软链）-> 一并删除
     let agents_dir = home.join(".agents/skills/ext-one");
     create_skill(&agents_dir, "ext-one", "Unmanaged external skill");
     let pi_link = home.join(".pi/agent/skills/ext-one");
@@ -229,7 +223,6 @@ fn remove_external_skill_cleans_unmanaged_dirs_and_links_and_blocks_protected_pa
     assert!(fs::symlink_metadata(&pi_link).is_err());
     assert!(fs::symlink_metadata(&agents_dir).is_err());
 
-    // 2. 外部 Agent 目录下的无效目录（缺 SKILL.md）-> 允许删除
     let bad_ext = home.join(".codex/skills/bad-ext");
     write_file(&bad_ext.join("notes.txt"), b"orphan");
     assert_eq!(
@@ -239,7 +232,6 @@ fn remove_external_skill_cleans_unmanaged_dirs_and_links_and_blocks_protected_pa
     );
     assert!(!bad_ext.exists());
 
-    // 3. 外部软链指向非根目录真实路径：仅删软链，不删外部目标
     let external_target = home.join("my-project/custom-skill");
     create_skill(&external_target, "custom-skill", "Outside repo skill");
     let claude_link = home.join(".claude/skills/custom-skill");
@@ -255,7 +247,6 @@ fn remove_external_skill_cleans_unmanaged_dirs_and_links_and_blocks_protected_pa
         "仅删软链不得误删根目录外的目标目录"
     );
 
-    // 4. 保护规则：根目录外路径 / 受管同步目录 / zenpie-skills / 已登记本地技能 一律拒绝
     assert!(
         host.remove_external_skill(std::slice::from_ref(&external_target))
             .is_err()

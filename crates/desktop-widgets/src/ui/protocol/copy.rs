@@ -24,7 +24,6 @@ pub fn canonical_protocol_token(token: &str) -> Option<&'static str> {
     }
 }
 
-
 pub fn normalize_status_item_label(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed == "支持格式" {
@@ -105,14 +104,12 @@ pub fn normalize_protocol_delimited_segment(segment: &str) -> String {
         .unwrap_or_else(|| segment.to_string())
 }
 
-
 pub fn normalize_status_item_value(label: &str, raw_value: &str) -> String {
     if !is_protocol_status_label(label) {
         return raw_value.to_string();
     }
     normalize_protocol_delimited_segment(raw_value)
 }
-
 
 pub fn normalize_status_summary(raw: &str) -> String {
     let base = raw

@@ -1,5 +1,3 @@
-use cpui::Ui;
-use zenpie_api::EFFORT_ORDER;
 use super::route_catalog::matches_context_preset;
 use super::route_detail::short_strategy_label;
 use super::route_schema::RouterUiSchema;
@@ -7,6 +5,8 @@ use crate::tokens::{Palette, type_scale};
 use crate::ui::agents::{effort_display_label, inline_choice_pill};
 use crate::ui::components::{info_pill, label, mono_chip, segmented_control, subtle_pill};
 use crate::ui::key_sheet::format_context_tokens;
+use cpui::Ui;
+use zenpie_api::EFFORT_ORDER;
 
 pub const PROPERTY_LABEL_W: f32 = 84.0;
 
@@ -30,7 +30,6 @@ pub enum ReasoningRowAction {
     SwitchToCustomEmpty,
     SetEfforts(Vec<String>),
 }
-
 
 pub fn render_reasoning_property_row(
     ui: &mut Ui<'_>,
@@ -128,7 +127,6 @@ pub enum ContextRowAction {
     SubmitInput(String),
 }
 
-
 pub fn render_context_property_row(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -190,7 +188,6 @@ pub fn render_context_property_row(
         });
     action
 }
-
 
 pub fn render_strategy_property_row(
     ui: &mut Ui<'_>,

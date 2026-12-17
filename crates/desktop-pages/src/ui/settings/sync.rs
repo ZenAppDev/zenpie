@@ -4,15 +4,16 @@ mod conflicts;
 mod policy_cards;
 mod status_card;
 
-use cpui::Ui;
-use desktop_widgets::ui::settings::sync::sheets::{SyncDrawerCtx, SyncSheetsState, render_sync_sheets};
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::ui::ShellView;
 use crate::ui::components::{padded_page, page_header_bar, scroll_column};
+use cpui::Ui;
+use desktop_widgets::ui::settings::sync::sheets::{
+    SyncDrawerCtx, SyncSheetsState, render_sync_sheets,
+};
 
 impl ShellView {
-    
     pub(super) fn live_sync_settings_page(&mut self, ui: &mut Ui<'_>, title: &str, subtitle: &str) {
         let p = self.palette;
         let tx = self.live.as_ref().map(|l| l.tx.clone());

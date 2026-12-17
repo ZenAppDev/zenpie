@@ -1,8 +1,3 @@
-
-
-
-
-
 use cpui::{Context, Offscreen, Theme};
 use tokio::sync::mpsc::UnboundedReceiver;
 use zenpie_api::{McpServerInfo, ReflectedToolInfo};
@@ -221,7 +216,6 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
         Offscreen::new(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
 
-    
     ctx.frame(&mut off, &mut shell);
     ctx.frame(&mut off, &mut shell);
 
@@ -277,7 +271,6 @@ fn matrix_2d_header_indent_and_checkbox_centers_align_within_one_pixel_offscreen
     }
     assert!(!off.snapshot().pixels.is_empty());
 
-    
     shell.goto(PageId::Skills);
     ctx.frame(&mut off, &mut shell);
     ctx.frame(&mut off, &mut shell);
@@ -318,7 +311,6 @@ fn matrix_top_switch_toggles_assigned_and_yellow_pages_on_mcp_and_skills() {
     ctx.frame(&mut off, &mut shell);
     let _ = drain_commands(&mut rx);
 
-    
     shell
         .matrix_search
         .workbench
@@ -344,7 +336,6 @@ fn matrix_top_switch_toggles_assigned_and_yellow_pages_on_mcp_and_skills() {
         "opening MCP Yellow Pages must immediately dispatch Request::McpSearch"
     );
 
-    
     shell.goto(PageId::Skills);
     ctx.frame(&mut off, &mut shell);
     let _ = drain_commands(&mut rx);
@@ -391,7 +382,6 @@ fn matrix_cell_mutations_bulk_toggle_and_paste_secret_scrubbing() {
         .cloned()
         .expect("context7 row");
 
-    
     let mut toggled = context7.clone();
     toggled.assignment = toggle_agent_on_assignment(&toggled.assignment, "claude", &cols);
     assert_eq!(
@@ -401,7 +391,6 @@ fn matrix_cell_mutations_bulk_toggle_and_paste_secret_scrubbing() {
         }
     );
 
-    
     let mcp_rows: Vec<MatrixRow> = live
         .rows
         .iter()
@@ -411,7 +400,6 @@ fn matrix_cell_mutations_bulk_toggle_and_paste_secret_scrubbing() {
     let bulk = apply_column_bulk_toggle(&mcp_rows, "codex", &cols, false);
     assert!(!bulk.is_empty());
 
-    
     let mut paste = PasteImportState::new(
         Capability::Mcp,
         "mcp-hub".into(),
@@ -471,7 +459,6 @@ fn matrix_missing_core_module_and_hide_to_tray_reset_cleanly_offscreen() {
     ctx.frame(&mut off, &mut shell);
     assert!(!off.snapshot().pixels.is_empty());
 
-    
     shell.capabilities = test_capabilities();
     if let Some(live) = &mut shell.live {
         live.mcp_enabled = true;
@@ -736,12 +723,10 @@ fn generic_action_spec_form_drives_mcp_add_visible_when_and_plugin_paste_import(
         None,
     );
 
-    
     assert!(state.manual_form.is_visible(&add_inputs[3], add_inputs));
     assert!(!state.manual_form.is_visible(&add_inputs[4], add_inputs));
     assert!(!state.manual_form.is_visible(&add_inputs[5], add_inputs));
 
-    
     state
         .manual_form
         .select
@@ -774,7 +759,6 @@ fn generic_action_spec_form_drives_mcp_add_visible_when_and_plugin_paste_import(
     );
     assert!(!vals.contains_key("url"));
 
-    
     let parsed = crate::matrix::paste::decode_mcp_import_response(&serde_json::json!({
         "scrubbed_text": "{\"mcpServers\":{\"cli\":{\"command\":\"uvx\"}}}",
         "had_inline_secrets": true,
@@ -908,7 +892,6 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
     assert_eq!(local_stdio.health_label, "待填密钥");
     assert_eq!(local_stdio.summary_line, "uvx mcp-server");
 
-    
     let stdio_srv = live.mcp_servers.last().cloned().expect("stdio server");
     let mut shell = make_shell(PageId::Mcp, live);
     shell.matrix_search.workbench.inspected_entry_id = Some("local-stdio".into());
@@ -919,7 +902,6 @@ fn stdio_and_loopback_mcp_rows_chips_missing_env_and_inspector_render_offscreen(
     ctx.frame(&mut off, &mut shell);
     assert!(!off.snapshot().pixels.is_empty());
 
-    
     shell.matrix_search.workbench.open_mcp_sources_drawer();
     shell.capabilities.clear();
     if let Some(live) = &mut shell.live {
@@ -952,7 +934,6 @@ fn mcp_sources_drawer_renders_sources_and_closes_on_capability_switch() {
         "drawer must render all sources declared by mcp_curated_meta"
     );
 
-    
     shell.goto(PageId::Skills);
     ctx.frame(&mut off, &mut shell);
     assert!(!shell.matrix_search.workbench.mcp_sources_open);

@@ -1,6 +1,3 @@
-//! CPUI `Offscreen` headless renderer and PNG exporter for all 17 stable ZenPie desktop pages,
-//! theme presets (`light` / `dark` / `glass` / all 14 `ThemePreset`s), and system tray popups.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,7 +17,6 @@ use zenpie_desktop::ui::{ShellView, build_font_set, palette_to_cpui_theme};
 
 use crate::{PreviewError, Result};
 
-/// All 17 stable desktop page keys preserved across CLI, `desktop.json`, and CI smoke harnesses.
 pub const STABLE_PAGE_KEYS: &[&str] = &[
     "overview",
     "agents",
@@ -41,7 +37,6 @@ pub const STABLE_PAGE_KEYS: &[&str] = &[
     "settings:about",
 ];
 
-/// Return all 17 stable [`PageId`] values in canonical display order.
 pub fn all_stable_pages() -> Vec<PageId> {
     vec![
         PageId::Overview,
@@ -64,21 +59,15 @@ pub fn all_stable_pages() -> Vec<PageId> {
     ]
 }
 
-/// Resolved theme configuration for headless CPUI rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreviewTheme {
-    /// Short stable label used in filenames and JSON reports.
     pub name: &'static str,
-    /// ZenPie curated theme preset.
     pub preset: ThemePreset,
-    /// Light / Dark polarity override.
     pub appearance: AppearanceMode,
-    /// Accent color preset.
     pub accent: AccentPreset,
 }
 
 impl PreviewTheme {
-    /// Standard light theme (`GraphiteLight`).
     pub const LIGHT: Self = Self {
         name: "light",
         preset: ThemePreset::GraphiteLight,
@@ -86,7 +75,6 @@ impl PreviewTheme {
         accent: AccentPreset::Graphite,
     };
 
-    /// Standard dark theme (`GraphiteDark`).
     pub const DARK: Self = Self {
         name: "dark",
         preset: ThemePreset::GraphiteDark,
@@ -94,7 +82,6 @@ impl PreviewTheme {
         accent: AccentPreset::Graphite,
     };
 
-    /// Translucent light glass gradient theme (`SakuraGlass`).
     pub const GLASS_LIGHT: Self = Self {
         name: "glass",
         preset: ThemePreset::SakuraGlass,
@@ -102,7 +89,6 @@ impl PreviewTheme {
         accent: AccentPreset::Graphite,
     };
 
-    /// Translucent dark frosted glass theme (`FrostedObsidian` / 磨砂黑曜).
     pub const GLASS_DARK: Self = Self {
         name: "glass-dark",
         preset: ThemePreset::FrostedObsidian,
@@ -110,12 +96,9 @@ impl PreviewTheme {
         accent: AccentPreset::Graphite,
     };
 
-    /// Core theme presets swept by `--all-themes`.
     pub const CORE_PRESETS: &'static [Self] =
         &[Self::LIGHT, Self::DARK, Self::GLASS_LIGHT, Self::GLASS_DARK];
 
-    /// Parse a CLI theme identifier (`light`, `dark`, `glass`, `glass-dark`, or any of the
-    /// 14 [`ThemePreset`] keys).
     pub fn parse(raw: &str) -> Result<Self> {
         let key = raw.trim().to_ascii_lowercase();
         match key.as_str() {
@@ -145,7 +128,6 @@ impl PreviewTheme {
         }
     }
 
-    /// Resolve the effective ZenPie [`Palette`].
     pub fn palette(self) -> Palette {
         let dark = self
             .appearance
@@ -153,7 +135,6 @@ impl PreviewTheme {
         Palette::resolve(self.preset, self.accent, dark)
     }
 
-    /// Base [`ThemeMode`] for constructing `ShellView`.
     pub fn mode(self) -> ThemeMode {
         if self.palette().is_dark() {
             ThemeMode::Dark
@@ -163,20 +144,13 @@ impl PreviewTheme {
     }
 }
 
-/// Request parameters for rendering a desktop page in CPUI `Offscreen`.
 #[derive(Debug, Clone)]
 pub struct PageRenderRequest {
-    /// Target page (`PageId`).
     pub page: PageId,
-    /// Resolved theme preset.
     pub theme: PreviewTheme,
-    /// Open initial drawer (`--drawer`).
     pub drawer: bool,
-    /// Logical window width in pixels.
     pub width: f32,
-    /// Logical window height in pixels.
     pub height: f32,
-    /// Display scale factor (`1.0` or `2.0`).
     pub scale: f32,
 }
 
@@ -193,43 +167,27 @@ impl Default for PageRenderRequest {
     }
 }
 
-/// Pixel metrics & PNG output from an offscreen CPUI render.
 #[derive(Debug, Clone)]
 pub struct RenderedFrame {
-    /// Physical image width in pixels.
     pub width: u32,
-    /// Physical image height in pixels.
     pub height: u32,
-    /// Number of distinct RGB colors sampled across the frame.
     pub distinct_colors: usize,
-    /// Number of pixels differing from the top-left corner background pixel.
     pub non_background_pixels: usize,
-    /// Encoded PNG bytes.
     pub png_bytes: Vec<u8>,
 }
 
-/// Serializable metadata emitted by `--json` for rendered PNG screenshots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShotSummary {
-    /// Stable target key (`overview`, `settings:appearance`, `tray-popover`, `tray-menu`).
     pub target: String,
-    /// Theme preset name.
     pub theme: String,
-    /// Physical PNG width in pixels.
     pub width: u32,
-    /// Physical PNG height in pixels.
     pub height: u32,
-    /// Distinct RGB colors in the rendered frame.
     pub distinct_colors: usize,
-    /// Pixels differing from corner background.
     pub non_background_pixels: usize,
-    /// PNG file size in bytes.
     pub png_bytes: usize,
-    /// Output PNG path on disk (when written).
     pub output_path: Option<String>,
 }
 
-/// Parse a `WxH` size string (e.g. `1240x800`) enforcing minimum window bounds.
 pub fn parse_window_size(raw: &str) -> Result<(f32, f32)> {
     let (w_str, h_str) = raw
         .split_once('x')
@@ -246,7 +204,6 @@ pub fn parse_window_size(raw: &str) -> Result<(f32, f32)> {
     Ok((w, h))
 }
 
-/// Convert a CPUI [`Snapshot`] (`0xAARRGGBB`) into straight 8-bit RGBA bytes and encode as PNG.
 pub fn encode_snapshot_png(snapshot: &Snapshot, transparent: bool) -> Result<Vec<u8>> {
     if snapshot.width == 0 || snapshot.height == 0 || snapshot.pixels.is_empty() {
         return Err(PreviewError::InvalidDocument("无头渲染输出为空帧".into()));
@@ -321,7 +278,6 @@ fn render_offscreen_app(
     let mut ctx = Context::new(cpui_theme);
     ctx.set_locale(Locale::zh_cn());
 
-    // Run two frames so initial layout measurements and theme sync settle completely.
     ctx.frame(&mut target, app);
     ctx.frame(&mut target, app);
 
@@ -337,7 +293,6 @@ fn render_offscreen_app(
     })
 }
 
-/// Render a ZenPie desktop [`PageId`] headlessly using `cpui::Offscreen` + `cpui::Context`.
 pub fn render_desktop_page(req: &PageRenderRequest) -> Result<RenderedFrame> {
     let mut view = ShellView::new(req.page.clone(), req.theme.mode(), req.drawer)
         .with_preview_live()
@@ -372,7 +327,6 @@ impl App for MenuApp {
     }
 }
 
-/// Render the `440×392` CPUI system tray mini popover headlessly with per-pixel alpha.
 pub fn render_tray_popover(
     theme: PreviewTheme,
     tab: PopoverTab,
@@ -399,7 +353,6 @@ pub fn render_tray_popover(
     )
 }
 
-/// Render the `248×252` CPUI system tray right-click quick menu headlessly with per-pixel alpha.
 pub fn render_tray_menu(theme: PreviewTheme, scale: f32) -> Result<RenderedFrame> {
     let mut app = MenuApp(TrayMenuView::new(
         TrayStore::new(TraySnapshot::demo()),
@@ -418,7 +371,6 @@ pub fn render_tray_menu(theme: PreviewTheme, scale: f32) -> Result<RenderedFrame
     )
 }
 
-/// Write rendered PNG bytes to `path`, creating parent directories automatically.
 pub fn write_png_file(path: &Path, frame: &RenderedFrame) -> Result<PathBuf> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -435,7 +387,6 @@ pub fn write_png_file(path: &Path, frame: &RenderedFrame) -> Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-/// Sanitize a page key (`settings:appearance` -> `settings-appearance`) for safe cross-platform filenames.
 pub fn page_filename_slug(key: &str) -> String {
     key.replace(':', "-")
 }

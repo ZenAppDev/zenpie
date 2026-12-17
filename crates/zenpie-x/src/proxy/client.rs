@@ -1,5 +1,3 @@
-//! 将 [`ResolvedProxy`] 应用到 `reqwest::ClientBuilder`，以及真实代理连通性测试。
-
 use std::time::{Duration, Instant};
 
 use super::detect::url_bypassed_by_no_proxy;
@@ -8,14 +6,10 @@ use super::{
     clean_opt, normalize_no_proxy, resolve_proxy, validate_proxy_url,
 };
 
-/// 将 [`ResolvedProxy`] 严格应用到 `reqwest::ClientBuilder`（遇到非法代理 URL 返回 [`ProxyError`]）。
-///
-/// 返回 `(builder, has_effective_proxy)`：调用方据此决定是否绕过直连 SSRF `PublicDns` 校验。
 pub fn try_apply_proxy_to_reqwest(
     builder: reqwest::ClientBuilder,
     resolved: &ResolvedProxy,
 ) -> Result<(reqwest::ClientBuilder, bool), ProxyError> {
-    // 总是先关闭 reqwest 隐式环境变量探测，确保 ResolvedProxy 是唯一生效真源。
     let mut builder = builder.no_proxy();
     if !resolved.has_proxy() {
         return Ok((builder, false));
@@ -47,7 +41,6 @@ pub fn try_apply_proxy_to_reqwest(
     Ok((builder, applied))
 }
 
-/// 使用指定 [`NetworkConfig`] 探测目标 URL 连通性，返回状态码、延迟与针对该 URL 实际生效的脱敏代理摘要。
 pub async fn test_proxy_connectivity(
     cfg: &NetworkConfig,
     test_url: &str,
@@ -55,12 +48,6 @@ pub async fn test_proxy_connectivity(
     test_proxy_connectivity_with_fallback(cfg, None, test_url).await
 }
 
-/// 使用指定 [`NetworkConfig`] 与可选兜底单代理地址探测目标 URL 连通性。
-///
-/// - 严格拒绝 HTTP `407`（代理鉴权失败）与 `5xx`（代理或目标网关故障），避免误报绿色连通；
-/// - `Custom` 模式下若未配置任何代理、仅配置了与 `test_url` 协议不匹配的代理（例如仅配 `http_proxy` 却测试 `https://`），
-///   或 `test_url` 命中 `no_proxy` 绕过规则，均直接返回明确错误说明，绝不静默直连误报成功；
-/// - 返回的 `effective_proxy` 精确反映 `test_url` 协议实际命中的脱敏代理地址。
 pub async fn test_proxy_connectivity_with_fallback(
     cfg: &NetworkConfig,
     fallback_single_url: Option<&str>,
@@ -70,9 +57,6 @@ pub async fn test_proxy_connectivity_with_fallback(
     probe_resolved_proxy(&resolved, test_url).await
 }
 
-/// 针对单个代理目标或临时代理 URL 探测目标地址连通性（用于多代理表逐行测试）。
-///
-/// 优先级：`ad_hoc_url`（若非空）> `target`（若提供）> `cfg` 默认解析结果。
 pub async fn test_proxy_target_connectivity(
     cfg: &NetworkConfig,
     target: Option<&ProxyTarget>,

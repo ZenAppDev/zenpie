@@ -1,5 +1,3 @@
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -781,9 +779,6 @@ fn agent_key_for_plugin(plugin_id: &str) -> String {
     }
 }
 
-
-
-
 pub fn sync_local_agent_efforts_from_model_policy(
     config_dir: &Path,
     installed_agent_plugins: &[String],
@@ -841,7 +836,6 @@ pub fn sync_local_agent_efforts_from_model_policy(
     }
     updated
 }
-
 
 fn sync_remote_agent_efforts_from_model_policy(
     policies: &mut BTreeMap<String, AgentSyncPolicyDto>,
@@ -922,8 +916,6 @@ mod tests {
             "agent-gamma".to_string(),
         ];
 
-        
-        
         let prev = ModelPolicyDto {
             per_agent_reasoning_effort: BTreeMap::from([("alpha".into(), "high".into())]),
             ..Default::default()
@@ -947,16 +939,14 @@ mod tests {
             loaded["agent-alpha"].default_model.as_deref(),
             Some("model-a")
         );
-        
+
         assert_eq!(
             loaded["agent-beta"].reasoning_effort.as_deref(),
             Some("medium")
         );
-        
+
         assert!(!loaded.contains_key("agent-gamma"));
 
-        
-        
         let saved_set = ModelPolicyDto {
             global_max_context_tokens: Some(262_144),
             per_agent_reasoning_effort: BTreeMap::from([
@@ -987,7 +977,6 @@ mod tests {
             Some("medium")
         );
 
-        
         let saved_ctx_only = ModelPolicyDto {
             global_max_context_tokens: Some(524_288),
             ..saved_set.clone()

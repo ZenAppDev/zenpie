@@ -1,7 +1,3 @@
-
-
-
-
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -96,8 +92,6 @@ impl LogsWorkspaceState {
             }
             self.log_tail_loading = live_loading;
         } else if self.pending_tail_file.is_some() && self.prev_live_tail_loading && !live_loading {
-            
-            
             self.pending_tail_file = None;
             self.log_tail_loading = false;
         }
@@ -293,7 +287,6 @@ fn render_logs_storage_card(
 }
 
 impl ShellView {
-    
     pub(super) fn live_logs_page(&mut self, ui: &mut Ui<'_>) {
         let Some(live) = self.live.as_ref() else {
             return;
@@ -370,7 +363,6 @@ impl ShellView {
                 &mut actions,
             );
 
-            
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -563,15 +555,14 @@ fn render_live_stream(
                         .items_start()
                         .gap(10.0)
                         .children(|ui| {
-                            
                             ui.row().w(78.0).min_h(20.0).items_center().children(|ui| {
                                 mono_text(ui, p.text_tertiary(), &ts_label).tabular_nums(true);
                             });
-                            
+
                             ui.row().w(86.0).min_h(20.0).items_center().children(|ui| {
                                 status_pill(ui, p, st, level_label);
                             });
-                            
+
                             let (_, src_resp) = ui
                                 .row()
                                 .w(192.0)
@@ -584,7 +575,7 @@ fn render_live_stream(
                                         .truncate();
                                 });
                             ui.tooltip(&src_resp, &source_tag);
-                            
+
                             ui.row()
                                 .w_fill()
                                 .min_w(0.0)
@@ -615,7 +606,7 @@ fn render_file_browser(
     let visible_lines = state.cached_tail_lines.clone();
 
     ui.row().fill().gap(12.0).children(|ui| {
-        
+
         tonal_section(ui, p)
             .w(272.0)
             .h_fill()
@@ -713,7 +704,7 @@ fn render_file_browser(
                 });
             });
 
-        
+
         tonal_section(ui, p)
             .fill()
             .overflow_hidden()
@@ -835,7 +826,7 @@ fn render_file_browser(
                                             .items_start()
                                             .gap(8.0)
                                             .children(|ui| {
-                                                
+
                                                 ui.row().w(78.0).children(|ui| {
                                                     mono_text(
                                                         ui,
@@ -844,7 +835,7 @@ fn render_file_browser(
                                                     )
                                                     .tabular_nums(true);
                                                 });
-                                                
+
                                                 ui.row().w(60.0).children(|ui| {
                                                     mono_text(
                                                         ui,
@@ -853,7 +844,7 @@ fn render_file_browser(
                                                     )
                                                     .font_weight(weight(600));
                                                 });
-                                                
+
                                                 if has_any_source {
                                                     let src_txt =
                                                         line.source.as_deref().unwrap_or("");
@@ -874,7 +865,7 @@ fn render_file_browser(
                                                         ui.tooltip(&src_resp, src_txt);
                                                     }
                                                 }
-                                                
+
                                                 ui.column().w_fill().min_w(0.0).children(|ui| {
                                                     mono_text(ui, msg_color, &line.message)
                                                         .w_fill()
@@ -942,25 +933,21 @@ mod tests {
         assert_eq!(st.selected_log_file.as_deref(), Some("first.log"));
         assert!(!st.log_tail_loading);
 
-        
         st.selected_log_file = Some("second.log".into());
         st.pending_tail_file = Some("second.log".into());
         st.log_tail_loading = true;
         st.log_tail_content.clear();
 
-        
         st.sync_from_live(&files, Some("first.log"), "line1\n", true);
         assert_eq!(st.selected_log_file.as_deref(), Some("second.log"));
         assert!(st.log_tail_loading);
 
-        
         st.sync_from_live(&files, Some("second.log"), "new tail\n", false);
         assert_eq!(st.selected_log_file.as_deref(), Some("second.log"));
         assert_eq!(st.log_tail_content, "new tail\n");
         assert!(!st.log_tail_loading);
         assert!(st.pending_tail_file.is_none());
 
-        
         st.sync_from_live(&[], None, "", false);
         assert!(st.selected_log_file.is_none());
         assert!(st.log_tail_content.is_empty());

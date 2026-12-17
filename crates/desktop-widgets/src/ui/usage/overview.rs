@@ -1,11 +1,8 @@
-use cpui::Ui;
 use crate::pages::Status;
 use crate::shell::PageId;
 use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
-use crate::ui::components::{
-    c, dot, label,
-    tonal_section,
-};
+use crate::ui::components::{c, dot, label, tonal_section};
+use cpui::Ui;
 
 pub const KPI_METRIC_SCALE: (f32, u16, f32) = (18.0, 600, 24.0);
 
@@ -16,16 +13,15 @@ std::thread_local! {
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-probes"))]
 pub fn record_test_bound(key: impl Into<String>, rect: cpui::Rect) {
     TEST_USAGE_BOUNDS.with(|slot| {
         slot.borrow_mut().insert(key.into(), rect);
     });
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-probes")))]
 pub fn record_test_bound(_key: impl Into<String>, _rect: cpui::Rect) {}
-
 
 pub fn usage_content_avail_w(viewport_w: f32, sidebar_pref_collapsed: bool) -> f32 {
     let sidebar_w = if sidebar_pref_collapsed || sidebar_collapsed(viewport_w) {
@@ -38,7 +34,6 @@ pub fn usage_content_avail_w(viewport_w: f32, sidebar_pref_collapsed: bool) -> f
         .max(320.0)
 }
 
-
 pub fn compute_usage_grid_cols(viewport_w: f32, sidebar_pref_collapsed: bool) -> u32 {
     let mut cols = grid_columns(viewport_w);
     let content_avail = usage_content_avail_w(viewport_w, sidebar_pref_collapsed);
@@ -50,8 +45,6 @@ pub fn compute_usage_grid_cols(viewport_w: f32, sidebar_pref_collapsed: bool) ->
     }
     cols.max(1) as u32
 }
-
-
 
 pub fn compute_kpi_grid_cols(viewport_w: f32, sidebar_pref_collapsed: bool) -> u32 {
     let content_avail = usage_content_avail_w(viewport_w, sidebar_pref_collapsed);
@@ -100,7 +93,6 @@ pub fn kpi_metric_text<'u, 'a>(
 ) -> cpui::Element<'u, 'a, cpui::Text> {
     label(ui, KPI_METRIC_SCALE, color, text).tabular_nums(true)
 }
-
 
 pub struct KpiNotePart {
     pub text: String,
@@ -160,8 +152,6 @@ pub fn render_kpi_card(
                     .items_start()
                     .gap(6.0)
                     .children(|ui| {
-                        
-                        
                         ui.row()
                             .h(type_scale::CAPTION.2)
                             .items_center()

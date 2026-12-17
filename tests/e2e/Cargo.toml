@@ -1,6 +1,6 @@
 [package]
 name = "zenpie-e2e"
-description = "端到端测试：跨 crate 的集成行为与分层验收套件（05-e2e-testing.md）"
+description = "端到端测试：跨 crate 的集成行为与分层验收套件"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

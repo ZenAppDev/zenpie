@@ -1,5 +1,3 @@
-//! 桌面端内嵌的本地加载器：运行 `skills` 与各 `agent.*` 插件，并安全执行它们输出的 `SyncPlan`。
-
 #![forbid(unsafe_code)]
 
 pub mod edit;

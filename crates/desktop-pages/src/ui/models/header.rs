@@ -1,8 +1,3 @@
-
-
-
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -107,7 +102,6 @@ pub(super) fn render_provider_header(
         .pt(18.0)
         .gap(12.0)
         .children(|ui| {
-            
             ui.row()
                 .w_fill()
                 .items_center()
@@ -200,7 +194,6 @@ pub(super) fn render_provider_header(
                     }
                 });
 
-            
             if group.variants.len() > 1 {
                 ui.flow().w_fill().gap(6.0).children(|ui| {
                     for v in &group.variants {
@@ -252,7 +245,6 @@ pub(super) fn render_provider_header(
                 });
             }
 
-            
             let models_tab_label = if group.total_models > 0 {
                 format!("可用模型 ({}/{})", group.enabled_models, group.total_models)
             } else {
@@ -510,7 +502,6 @@ mod tests {
         ctx.frame(&mut off, &mut shell);
         ctx.frame(&mut off, &mut shell);
 
-        
         let rect = LAST_PROVIDER_TOGGLE_RECT
             .with(|slot| *slot.borrow())
             .expect("provider enable/disable switch rect in detail header");
@@ -536,7 +527,6 @@ mod tests {
         );
         assert!(shell.models_ui.inactive_folded_open);
 
-        
         if let Some(live) = shell.live.as_mut() {
             live.provider_capabilities.clear();
             if let Some(lp) = live.local_plugins.as_mut() {
@@ -563,7 +553,6 @@ mod tests {
             "inactive provider list in left rail must not render redundant 启用 button"
         );
 
-        
         let off_rect = LAST_PROVIDER_TOGGLE_RECT
             .with(|slot| *slot.borrow())
             .expect("disabled provider switch rect in detail header");

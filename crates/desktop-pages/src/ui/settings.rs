@@ -19,20 +19,19 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
-use cpui::Ui;
-use cpui_icons::IconName;
+pub(super) use super::hub_drawer::open_external_url;
 pub(super) use crate::federation::{normalize_http_url, zone_label as network_zone_text};
-pub(in crate::ui) use gateway::GatewayTab;
 use crate::shell::SettingsSection;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, label, padded_page, page_header_bar, scroll_column, tonal_section,
 };
-pub(super) use super::hub_drawer::open_external_url;
+use cpui::Ui;
+use cpui_icons::IconName;
+pub(in crate::ui) use gateway::GatewayTab;
 
 impl ShellView {
-    
     pub(super) fn live_settings_section(&mut self, ui: &mut Ui<'_>, section: SettingsSection) {
         match section {
             SettingsSection::Appearance => {

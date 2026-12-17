@@ -1,10 +1,10 @@
-use cpui::Ui;
 use crate::local_import::ProbedLocalImport;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, c_alpha, label, mono_text, pointer_on_hover, state_layer_hover, weight,
 };
 use crate::ui::key_sheet::field_label;
+use cpui::Ui;
 
 pub struct LocalImportViewMut<'a> {
     pub selected_source: &'a mut usize,

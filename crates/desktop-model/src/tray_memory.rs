@@ -1,28 +1,16 @@
-
-
-
-
-
-
-
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-
 pub const TRAY_SSE_ACTIVE_MIN_INTERVAL: Duration = Duration::from_secs(2);
-
 
 pub const TRAY_SSE_IDLE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraySyncMode {
-    
     Active,
-    
+
     Idle,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrayWindowLifecycle {
@@ -33,7 +21,6 @@ pub struct TrayWindowLifecycle {
 }
 
 impl TrayWindowLifecycle {
-    
     pub const fn new(main_window_open: bool, gpu_attached: bool) -> Self {
         Self {
             main_window_open,
@@ -43,73 +30,54 @@ impl TrayWindowLifecycle {
         }
     }
 
-    
     pub const fn main_window_open(&self) -> bool {
         self.main_window_open
     }
 
-    
     pub const fn popup_open(&self) -> bool {
         self.popup_open
     }
 
-    
     pub const fn gpu_attached(&self) -> bool {
         self.gpu_attached
     }
 
-    
     pub const fn idle_generation(&self) -> u64 {
         self.idle_generation
     }
 
-    
     pub const fn is_tray_idle(&self) -> bool {
         !self.main_window_open && !self.popup_open
     }
 
-    
     pub fn on_main_window_opening(&mut self) -> u64 {
         self.main_window_open = true;
         self.bump_generation()
     }
 
-    
     pub fn on_main_window_closed(&mut self) -> u64 {
         self.main_window_open = false;
         self.bump_generation()
     }
 
-    
     pub fn on_popup_opening(&mut self) -> u64 {
         self.popup_open = true;
         self.bump_generation()
     }
 
-    
     pub fn on_popup_closed(&mut self) -> u64 {
         self.popup_open = false;
         self.bump_generation()
     }
 
-    
     pub fn set_gpu_attached(&mut self, attached: bool) {
         self.gpu_attached = attached;
     }
 
-    
-    
     pub const fn should_detach_gpu(&self, expected_generation: u64) -> bool {
         self.is_tray_idle() && self.gpu_attached && self.idle_generation == expected_generation
     }
 
-    
-    
-    
-    
-    
-    
-    
     pub const fn should_detach_gpu_for_platform(
         &self,
         expected_generation: u64,
@@ -118,18 +86,10 @@ impl TrayWindowLifecycle {
         !is_windows && self.should_detach_gpu(expected_generation)
     }
 
-    
-    
     pub const fn should_reclaim_memory(&self, expected_generation: u64) -> bool {
         self.is_tray_idle() && self.idle_generation == expected_generation
     }
 
-    
-    
-    
-    
-    
-    
     pub const fn needs_attach_gpu_before_open(&self, is_windows: bool, opening_main: bool) -> bool {
         if self.gpu_attached {
             false
@@ -146,8 +106,6 @@ impl TrayWindowLifecycle {
     }
 }
 
-
-
 pub const fn should_start_tray_headless(
     supports_tray_platform: bool,
     tray_runtime_enabled: bool,
@@ -155,10 +113,6 @@ pub const fn should_start_tray_headless(
 ) -> bool {
     supports_tray_platform && tray_runtime_enabled && started_minimized
 }
-
-
-
-
 
 pub fn should_process_tray_sse_event(event: &str) -> bool {
     let trimmed = event.trim();
@@ -184,7 +138,6 @@ pub fn should_process_tray_sse_event(event: &str) -> bool {
         || trimmed.starts_with("peer.")
 }
 
-
 #[derive(Debug, Clone)]
 pub struct TrayRefreshThrottle {
     mode: TraySyncMode,
@@ -193,7 +146,6 @@ pub struct TrayRefreshThrottle {
 }
 
 impl TrayRefreshThrottle {
-    
     pub const fn new(mode: TraySyncMode) -> Self {
         Self {
             mode,
@@ -202,17 +154,14 @@ impl TrayRefreshThrottle {
         }
     }
 
-    
     pub const fn mode(&self) -> TraySyncMode {
         self.mode
     }
 
-    
     pub fn set_mode(&mut self, mode: TraySyncMode) {
         self.mode = mode;
     }
 
-    
     pub const fn min_interval(&self) -> Duration {
         match self.mode {
             TraySyncMode::Active => TRAY_SSE_ACTIVE_MIN_INTERVAL,
@@ -220,7 +169,6 @@ impl TrayRefreshThrottle {
         }
     }
 
-    
     pub fn should_pull_for_sse(&self, now: Instant) -> bool {
         match self.last_pull {
             None => true,
@@ -228,23 +176,19 @@ impl TrayRefreshThrottle {
         }
     }
 
-    
     pub fn mark_pulled(&mut self, now: Instant) {
         self.last_pull = Some(now);
         self.dirty_while_throttled = false;
     }
 
-    
     pub fn mark_deferred(&mut self) {
         self.dirty_while_throttled = true;
     }
 
-    
     pub const fn has_deferred(&self) -> bool {
         self.dirty_while_throttled
     }
 
-    
     pub fn next_deferred_delay(&self, now: Instant) -> Option<Duration> {
         if !self.dirty_while_throttled {
             return None;
@@ -257,21 +201,14 @@ impl TrayRefreshThrottle {
     }
 }
 
-
-
-
 #[derive(Debug, Clone, Copy)]
 pub struct MemoryHooks {
-    
-    
     pub collect_allocator: fn(),
-    
-    
+
     pub trim_working_set: fn(),
 }
 
 static MEMORY_HOOKS: RwLock<Option<MemoryHooks>> = RwLock::new(None);
-
 
 pub fn register_memory_hooks(hooks: MemoryHooks) {
     if let Ok(mut guard) = MEMORY_HOOKS.write() {
@@ -279,16 +216,11 @@ pub fn register_memory_hooks(hooks: MemoryHooks) {
     }
 }
 
-
-
-
 pub fn collect_allocator_memory() {
     if let Some(hooks) = MEMORY_HOOKS.read().ok().and_then(|g| *g) {
         (hooks.collect_allocator)();
     }
 }
-
-
 
 pub fn reclaim_tray_idle_memory() {
     if let Some(hooks) = MEMORY_HOOKS.read().ok().and_then(|g| *g) {
@@ -309,7 +241,6 @@ mod tests {
         assert!(!lc.is_tray_idle());
         assert!(!lc.needs_attach_gpu_before_open(true, true));
 
-        
         let idle_gen = lc.on_main_window_closed();
         assert!(lc.is_tray_idle());
         assert!(lc.should_detach_gpu(idle_gen));
@@ -317,31 +248,26 @@ mod tests {
         assert!(lc.should_detach_gpu_for_platform(idle_gen, false));
         assert!(lc.should_reclaim_memory(idle_gen));
 
-        
         let popup_gen = lc.on_popup_opening();
         assert_ne!(popup_gen, idle_gen);
         assert!(!lc.is_tray_idle());
         assert!(!lc.should_detach_gpu(idle_gen));
         assert!(!lc.should_reclaim_memory(idle_gen));
 
-        
         let after_popup_gen = lc.on_popup_closed();
         assert!(lc.is_tray_idle());
         assert!(lc.should_detach_gpu(after_popup_gen));
 
-        
         lc.set_gpu_attached(false);
         assert!(!lc.should_detach_gpu(after_popup_gen));
         assert!(lc.should_reclaim_memory(after_popup_gen));
 
-        
         assert!(lc.needs_attach_gpu_before_open(true, false));
         assert!(lc.needs_attach_gpu_before_open(true, true));
-        
+
         assert!(!lc.needs_attach_gpu_before_open(false, false));
         assert!(lc.needs_attach_gpu_before_open(false, true));
 
-        
         let reopen_gen = lc.on_main_window_opening();
         assert_ne!(reopen_gen, after_popup_gen);
         assert!(!lc.should_reclaim_memory(after_popup_gen));
@@ -390,7 +316,6 @@ mod tests {
         assert!(throttle.should_pull_for_sse(t0));
         throttle.mark_pulled(t0);
 
-        
         let t1 = t0 + Duration::from_millis(500);
         assert!(!throttle.should_pull_for_sse(t1));
         throttle.mark_deferred();
@@ -400,7 +325,6 @@ mod tests {
             Some(Duration::from_millis(1500))
         );
 
-        
         let t2 = t0 + TRAY_SSE_ACTIVE_MIN_INTERVAL;
         assert!(throttle.should_pull_for_sse(t2));
         assert_eq!(throttle.next_deferred_delay(t2), Some(Duration::ZERO));
@@ -408,7 +332,6 @@ mod tests {
         assert!(!throttle.has_deferred());
         assert_eq!(throttle.next_deferred_delay(t2), None);
 
-        
         throttle.set_mode(TraySyncMode::Idle);
         let t3 = t2 + Duration::from_secs(10);
         assert!(!throttle.should_pull_for_sse(t3));

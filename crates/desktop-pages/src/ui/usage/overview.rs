@@ -4,13 +4,6 @@ mod observers;
 #[cfg(test)]
 mod tests;
 
-use cpui::Ui;
-use cpui_icons::IconName;
-use observers::render_pipeline_observer_section;
-pub(in crate::ui) use observers::{
-    observer_has_network_destination, resolve_observer_display_name,
-};
-use quota_cards::{QuotaSectionCtx, render_provider_quota_section};
 use super::{UsageTelemetrySummary, format_duration_ms, format_token_count};
 use crate::pages::Status;
 use crate::session::Command;
@@ -22,9 +15,15 @@ use crate::ui::components::{
 };
 use crate::ui::key_sheet::PoolKeyModalState;
 use crate::ui::state::{format_synced_ago, pipeline_status_to_config};
+use cpui::Ui;
+use cpui_icons::IconName;
+use observers::render_pipeline_observer_section;
+pub(in crate::ui) use observers::{
+    observer_has_network_destination, resolve_observer_display_name,
+};
+use quota_cards::{QuotaSectionCtx, render_provider_quota_section};
 
 impl ShellView {
-    
     pub(super) fn live_usage_overview_page(&mut self, ui: &mut Ui<'_>) {
         let Some(live) = self.live.as_ref() else {
             return;
@@ -62,7 +61,6 @@ impl ShellView {
             }
         };
 
-        
         let req_val = format!("{}", tel.today_requests);
         let mut req_note_parts = vec![KpiNotePart::new(format!("对话 {}", tel.inference_requests))];
         if tel.tool_call_inference_requests > 0 {
@@ -223,8 +221,8 @@ impl ShellView {
                 } else {
                     #[cfg(test)]
                     rendered_sections.push("kpi_strip");
-                    
-                    
+
+
                     ui.grid_cols(kpi_cols)
                         .w_fill()
                         .gap(12.0)
@@ -296,7 +294,7 @@ impl ShellView {
                             );
                         });
 
-                    
+
                     #[cfg(test)]
                     rendered_sections.push("provider_quotas");
                     render_provider_quota_section(
@@ -312,7 +310,7 @@ impl ShellView {
                         &mut actions,
                     );
 
-                    
+
                     if !live.pipeline.observers.is_empty() {
                         #[cfg(test)]
                         rendered_sections.push("pipeline_observers");
@@ -330,7 +328,6 @@ impl ShellView {
             });
         });
 
-        
         if actions.refresh_quotas
             && let Some(live) = &mut self.live
         {
@@ -424,7 +421,6 @@ impl ShellView {
             self.open_plugin_inspector(plugin_id);
         }
 
-        
         self.render_quota_key_dialog(ui);
     }
 

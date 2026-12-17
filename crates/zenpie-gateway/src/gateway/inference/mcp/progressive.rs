@@ -1,15 +1,3 @@
-//! 渐进式 MCP 工具披露的宿主薄调度与安全白名单校验层。
-//!
-//! 业务逻辑（双语同义词/词干检索排序、`initialize.instructions` 摘要拼接、元工具 Schema 合成、
-//! 客户端前缀剥离解析）全部由活跃 `Slot::Mcp` 插件经 `ui-decl#invoke-action` 提供：
-//! - `mcp-progressive-meta`
-//! - `mcp-progressive-find`
-//! - `mcp-progressive-resolve`
-//!
-//! 宿主严格保留安全边界：只向插件传递调用方已授权（`EffectiveScope` / zone-env 过滤）的
-//! 工具目录视图，并强校验插件返回的所有工具 ID/名称必须落在该已授权集合内；若未激活
-//! `Slot::Mcp` 或插件不支持对应动作，则平滑降级为极简本地兜底。
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
@@ -212,7 +200,6 @@ fn lookup_authorized_idx(
     None
 }
 
-/// 校验证明：仅放行属于调用方已授权 `dynamic_entries` 的工具条目，绝不信任插件越权注入。
 pub(super) fn validate_find_response<'a>(
     resp: &Value,
     dynamic_entries: &[&'a CatalogEntry],
@@ -319,7 +306,6 @@ pub(super) fn fallback_find_tools<'a>(
     }
 }
 
-/// 校验证明：仅当插件返回 `matched == true` 且 `id` 严格匹配当前授权目录中某一项时放行。
 pub(super) fn validate_resolve_response<'a>(
     resp: &Value,
     entries: &'a [CatalogEntry],

@@ -11,9 +11,6 @@ use super::plan::{
 };
 use super::{AgentSyncInputSpec, AgentSyncPolicy, build_agent_sync_input_for};
 
-
-
-
 fn simulate_v1_agent_plan_sync(plugin_id: &str, skills_target: &str, input: &Value) -> SyncPlan {
     let mut plan = SyncPlan::new(plugin_id);
     if let Some(arr) = input.get("skills").and_then(Value::as_array) {
@@ -100,8 +97,7 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
     let skills_root = data_dir.join("skills");
     std::fs::create_dir_all(&skills_root).expect("mkdir skills_root");
 
-    
-    let big_chunk = "ZenPie reference-based skill sync payload line.\n".repeat(4000); 
+    let big_chunk = "ZenPie reference-based skill sync payload line.\n".repeat(4000);
     let mut skill_items = Vec::new();
     let mut assignments = Vec::new();
 
@@ -131,7 +127,6 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
             "path": id,
         }));
         if i >= 10 {
-            
             assignments.push(json!({
                 "id": format!("static-skill-{i:02}"),
                 "targets": {"mode": "specific", "agents": ["agent-a"]},
@@ -144,7 +139,7 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
         let id = format!("dyn-skill-{i:02}");
         let rel_path = format!("local/{id}");
         let dir = skills_root.join(&rel_path);
-        
+
         write_file(
             &dir.join("SKILL.md"),
             format!(
@@ -179,7 +174,6 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
         "assignments": assignments,
     });
 
-    
     let catalog = SharedSkillsCatalog::from_settings(&settings, &skills_root);
     assert!(catalog.is_fast_path());
 
@@ -190,14 +184,12 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
         .resolve_fast_path_for_agent("agent-b")
         .expect("resolve agent-b");
 
-    
-    
     assert_eq!(resolved_a.skills.len(), 12);
     assert_eq!(resolved_a.dynamic_skills.len(), 7);
-    
+
     assert_eq!(resolved_b.skills.len(), 10);
     assert_eq!(resolved_b.dynamic_skills.len(), 8);
-    
+
     assert_eq!(
         resolved_a.dynamic_skills[0]["description"],
         "Dynamic frontmatter summary 0"
@@ -233,7 +225,6 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
         policy: &policy,
     });
 
-    
     let serialized_a = serde_json::to_vec(&input_a).expect("serialize input_a");
     let serialized_b = serde_json::to_vec(&input_b).expect("serialize input_b");
     assert!(
@@ -252,8 +243,6 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
         "large skill body must never be serialized into plan-sync JSON"
     );
 
-    
-    
     let mut plan_a = simulate_v1_agent_plan_sync("agent-demo-a", "~/.demo-a/skills", &input_a);
     resolved_a.refs.hydrate_plan(&mut plan_a);
     let mut plan_b = simulate_v1_agent_plan_sync("agent-demo-b", "~/.demo-b/skills", &input_b);
@@ -278,7 +267,6 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
         "agent-b: 10 static skills + 1 zenpie-skills router"
     );
 
-    
     let router_op_a = plan_a
         .operations
         .iter()
@@ -309,7 +297,6 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
             .is_some_and(|md| md.contains("Dynamic frontmatter summary 0"))
     );
 
-    
     let host = LocalHost::open_for_current_user(data_dir.clone()).expect("open host");
     let source_skill_md = skills_root.join("static-skill-00/SKILL.md");
     let target_skill_md = tmp.path().join("target-agent/static-skill-00/SKILL.md");
@@ -343,19 +330,18 @@ fn index_resolver_preserves_inline_compat_and_handles_custom_entry_files_and_sym
     let skills_root = tmp.path().join("skills");
     std::fs::create_dir_all(&skills_root).expect("mkdir skills_root");
 
-    
     write_file(&skills_root.join("nested-only/docs/guide.md"), b"# Guide\n");
-    
+
     write_file(
         &skills_root.join("local/bin-dyn/icon.png"),
         &[0x89, 0x50, 0x4E, 0x47, 0x00],
     );
-    
+
     write_file(
         &skills_root.join("disk-dyn/SKILL.md"),
         b"---\nname: disk-dyn\ndescription: \"Disk dynamic desc\"\n---\n# Body\n",
     );
-    
+
     #[cfg(unix)]
     {
         let outside = tmp.path().join("outside-secret");
@@ -364,7 +350,6 @@ fn index_resolver_preserves_inline_compat_and_handles_custom_entry_files_and_sym
             .expect("create unix symlink");
     }
 
-    
     assert!(!SharedSkillsCatalog::from_settings(&Value::Null, &skills_root).is_fast_path());
     assert!(
         !SharedSkillsCatalog::from_settings(&json!({"skills": []}), &skills_root).is_fast_path()
@@ -419,8 +404,6 @@ fn index_resolver_preserves_inline_compat_and_handles_custom_entry_files_and_sym
 
     let resolved = resolve_skills_from_index_pure(&index, &skills_root);
 
-    
-    
     assert_eq!(resolved.skills.len(), 2);
     assert_eq!(resolved.skills[0]["name"], "inline-static");
     assert_eq!(
@@ -434,7 +417,6 @@ fn index_resolver_preserves_inline_compat_and_handles_custom_entry_files_and_sym
     assert!(nested_files.contains_key("docs/guide.md"));
     assert_ne!(nested_files["docs/guide.md"], "# Guide\n");
 
-    
     assert_eq!(resolved.dynamic_skills.len(), 3);
     assert_eq!(resolved.dynamic_skills[0]["name"], "inline-dyn");
     assert_eq!(
@@ -453,9 +435,6 @@ fn index_resolver_preserves_inline_compat_and_handles_custom_entry_files_and_sym
             .is_some_and(|m| m.contains_key("icon.png"))
     );
 
-    
-    
-    
     let policy = AgentSyncPolicy::default();
     let input = build_agent_sync_input_for(AgentSyncInputSpec {
         base_url: "http://127.0.0.1:3625",
@@ -514,7 +493,6 @@ fn index_resolver_preserves_inline_compat_and_handles_custom_entry_files_and_sym
         other => panic!("expected hydrated SyncSkillRef for zenpie-skills, got {other:?}"),
     }
 
-    
     let keep = collect_managed_skill_keep_names(&resolved.skills, &resolved.dynamic_skills);
     assert!(keep.contains("inline-static"));
     assert!(keep.contains("nested-only"));

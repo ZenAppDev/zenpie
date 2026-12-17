@@ -1,34 +1,30 @@
 pub use desktop_widgets::ui::state::preview_fixture::*;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
-use serde_json::json;
-use tokio::sync::mpsc::unbounded_channel;
-use zenpie_api::{
-    KeySummary, ModelPolicyDto, NetworkConfigDto, NetworkZone, PeerInfo, Status as GatewayStatus, StorageStats, SyncConfigDto, SyncStatus,
-    WebSearchMode, WebSearchPolicyDto, ZoneProfile,
-};
-use zenpie_x::ota::UpdateState;
-use desktop_widgets::ui::state::preview_fixture::data::{
-    PREVIEW_NOW_SECS, preview_plugins, preview_providers, preview_router_and_protocol,
-    preview_telemetry, s, sv,
-};
 use super::helpers::{initial_cli_install_info, initial_install_info};
 use super::{LiveMatrix, ShellView};
 use crate::agent_sync::GlobalRulesSnapshot;
 use crate::pages::Status;
 use crate::prefs::DesktopPrefs;
 use crate::session::{
-    InstanceConnectionState, LiveOverview, OtaSnapshot, WorkspaceServerSummary,
-    WorkspaceTarget,
+    InstanceConnectionState, LiveOverview, OtaSnapshot, WorkspaceServerSummary, WorkspaceTarget,
 };
 use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::updater::UpdatePreferences;
+use desktop_widgets::ui::state::preview_fixture::data::{
+    PREVIEW_NOW_SECS, preview_plugins, preview_providers, preview_router_and_protocol,
+    preview_telemetry, s, sv,
+};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use tokio::sync::mpsc::unbounded_channel;
+use zenpie_api::{
+    KeySummary, ModelPolicyDto, NetworkConfigDto, NetworkZone, PeerInfo, Status as GatewayStatus,
+    StorageStats, SyncConfigDto, SyncStatus, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+};
+use zenpie_x::ota::UpdateState;
 
 impl ShellView {
-    
-    
-    
     pub fn with_preview_live(mut self) -> Self {
         let (tx, _rx) = unbounded_channel();
         let (agents, agent_rows) = preview_agents();

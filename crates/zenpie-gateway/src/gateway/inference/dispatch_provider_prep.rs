@@ -1,8 +1,3 @@
-//! 本节点 `provider.*` 候选的协议校验、推理强度钳制、WebSearch 策略裁决与请求载荷构造。
-//!
-//! 跨协议转译与同协议推理/Token 上限/WebSearch 改写均委托独占 `Slot::Protocol` 插件；
-//! 无需改写的同协议与非对话透传请求直接走零拷贝 `Body::from_bytes` 通道。
-
 use axum::body::Bytes;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -24,8 +19,6 @@ use crate::gateway::protocol::{
     ProtocolLease, TranslationError, normalize_protocol, same_protocol,
 };
 
-/// Maximum outbound JSON body size buffered for transient 502/503/504, 429 key-rotation, and
-/// HTTP 400 effort-refusal retries (2 MiB).
 const MAX_RETRY_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) type TranslatedReqCtx = (
@@ -53,9 +46,6 @@ pub(super) struct PreparedProviderCall {
     pub(super) emulated_round0: Option<(Value, String)>,
 }
 
-/// Check generically whether WebSearch emulation is available: requires an active `Slot::Protocol`
-/// plugin (for stand-in tool injection and round codecs) plus any reflected `web_search` tool
-/// exported by active `Slot::Tools` plugins or an active `Slot::Mcp` plugin catalog.
 pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool) -> bool {
     if is_recursive_search || s.bus.active(Slot::Protocol).is_none() {
         return false;
@@ -342,7 +332,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         ));
         return Err(CandidateStep::Next);
     }
-    // Non-chat passthrough protocols strictly skip reasoning effort, token clamping, & WebSearch.
     let (
         model_max_output,
         effective_context_cap,
@@ -540,9 +529,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                 let has_safety_warning = has_protocol_thinking_safety_disable(&t.warnings);
                 if skipped_by_safety {
                     sent_effort = None;
-                    // When `t.warnings` carries `disabled:thinking_*` into `TraceHop.translation_warnings`,
-                    // leave `reasoning_effort = None` so `trace_drawer` displays `已自动关闭（协议兼容保护）`;
-                    // otherwise record `"off"` explicitly.
                     tb.trace.reasoning_effort = (!has_safety_warning).then(|| "off".to_string());
                 } else if let Some(applied) = t
                     .meta
@@ -562,7 +548,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                     ws_action,
                     Some(web_search::ResolvedWebSearchAction::Emulate)
                 );
-                // `(is_passthrough && needs_translation)` already returned `Err(CandidateStep::Next)` above.
                 match t.body.collect().await {
                     Ok(bytes) => {
                         let emulated_info = if want_emulate
@@ -725,7 +710,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
 
         let mut emulated_info: Option<(Value, String)> = None;
         let bytes = if !needs_protocol_prep {
-            // Pure zero-copy passthrough (or simple model-name rewrite when alias differs).
             if path_target.is_some() {
                 body.clone()
             } else {
@@ -816,7 +800,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                     out.body
                 }
                 Ok(None) | Err(_) => {
-                    // Graceful degradation when no protocol plugin is installed or control op unsupported.
                     if inject_effort.is_some() && inbound_effort.is_none() {
                         sent_effort = None;
                         tb.trace.reasoning_effort = model_default_effort
@@ -879,7 +862,6 @@ mod tests {
         assert!(needs_same_protocol_prep(
             false, with_sig, false, false, false, false, false
         ));
-        // Non-chat passthrough endpoints never invoke chat protocol prep even if payload contains marker bytes.
         assert!(!needs_same_protocol_prep(
             true, with_sig, false, false, false, false, false
         ));
@@ -1014,7 +996,6 @@ mod tests {
             allow_protocol_translation: true,
         };
 
-        // Uninstalled/disabled plugin candidate is skipped cleanly BEFORE attempted/set_target.
         let dead = make_cand("plugin-uninstalled", "provider-dead", "model-dead");
         assert!(matches!(
             prepare_provider_candidate_with_guard(&mut state, &dead, Some(&guard)).await,

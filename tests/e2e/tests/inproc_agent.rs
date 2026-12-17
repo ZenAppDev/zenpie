@@ -1,8 +1,3 @@
-//! Layer A（`inproc`）：`zenpie-agent` 本机宿主加载真实 Wasm agent 插件，
-//! `plan-sync` → 预览 → 确认落盘 → 一键回滚（用例 `E2E-AGENT-001`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
-//!
-//! 全部在沙箱 `$HOME` 中运行，绝不触碰真实用户目录。
-
 #![forbid(unsafe_code)]
 
 use std::path::Path;
@@ -46,8 +41,6 @@ fn read(home: &Path, rel: &str) -> String {
     std::fs::read_to_string(home.join(rel)).expect(rel)
 }
 
-/// E2E-AGENT-001：信任守门 → `plan-sync` 预览只读 → 摘要确认落盘（保注释 / CRLF / 受管区块）→ 幂等 →
-/// 字节级回滚；插件被篡改后重新待确认；插件不能冒用其他插件的受管区块身份。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_agent_001_plan_only_sync_apply_and_rollback() {
     let home = tempfile::tempdir().expect("home");
@@ -57,7 +50,6 @@ async fn e2e_agent_001_plan_only_sync_apply_and_rollback() {
     std::fs::write(h.join(".codex/config.toml"), TOML).expect("toml");
     std::fs::write(h.join(".codex/AGENTS.md"), AGENTS).expect("md");
     install(d, &agent_spec("agent-codex"));
-    // 同一份模块装成另一个 id：它的计划仍自称 agent-codex，必须被拒
     install(d, &agent_spec("agent-impostor"));
 
     let probe = FsLocalProbe::new(h).with_path_env(None);
@@ -65,7 +57,6 @@ async fn e2e_agent_001_plan_only_sync_apply_and_rollback() {
     host.refresh().await.expect("refresh");
     assert_eq!(state_of(&host, "agent-codex"), LocalState::Inactive);
 
-    // 启用后首次安装待确认：此时不能调用插件
     host.set_enabled("agent-codex", true).await.expect("enable");
     assert!(matches!(
         state_of(&host, "agent-codex"),
@@ -84,7 +75,6 @@ async fn e2e_agent_001_plan_only_sync_apply_and_rollback() {
     host.confirm("agent-codex", &sha).await.expect("confirm");
     assert_eq!(state_of(&host, "agent-codex"), LocalState::Active);
 
-    // 只读探测仍受白名单守门
     let detect = host
         .call_agent("agent-codex", "detect", json!({"agent-id": "codex"}))
         .await
@@ -94,7 +84,6 @@ async fn e2e_agent_001_plan_only_sync_apply_and_rollback() {
         json!({"err": "capability-denied"})
     );
 
-    // plan-sync：只生成预览，磁盘不变
     let preview = host
         .plan_sync("agent-codex", "codex", input.clone())
         .await
@@ -114,19 +103,16 @@ async fn e2e_agent_001_plan_only_sync_apply_and_rollback() {
     assert!(md.starts_with(AGENTS), "区块外手写内容逐字保留：{md:?}");
     assert!(md.contains("owner=\"agent-codex\"") && md.contains("Use ZenPie MCP."));
 
-    // 幂等：已是目标状态
     let again = host
         .plan_sync("agent-codex", "codex", input.clone())
         .await
         .expect("again");
     assert!(again.is_empty(), "{:#?}", again.changes);
 
-    // 一键回滚：字节级还原
     host.rollback(&snapshot).expect("rollback");
     assert_eq!(read(h, ".codex/config.toml"), TOML);
     assert_eq!(read(h, ".codex/AGENTS.md"), AGENTS);
 
-    // 冒用所有者：计划声明的 agent 与插件 id 不一致
     host.set_enabled("agent-impostor", true)
         .await
         .expect("enable");
@@ -138,7 +124,6 @@ async fn e2e_agent_001_plan_only_sync_apply_and_rollback() {
         Err(HostError::InvalidPlan(_))
     ));
 
-    // 插件文件被篡改：联合摘要变化，重新待确认，不能再出计划
     let mut wasm = guest_wasm(GuestVariant::Local).to_vec();
     wasm.push(0);
     std::fs::write(d.join("plugins/agent-codex/plugin.wasm"), wasm).expect("tamper");
@@ -153,8 +138,6 @@ async fn e2e_agent_001_plan_only_sync_apply_and_rollback() {
     ));
     assert_eq!(read(h, ".codex/config.toml"), TOML);
 }
-
-// ---------------------------------------------------------------- 官方插件
 
 fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
@@ -187,8 +170,6 @@ const AGENTS_OFFICIAL: [(&str, &str); 6] = [
     ("agents/dsh", "agent-dsh"),
 ];
 
-/// E2E-AGENT-001（官方插件）：`skills-hub` 与 6 家 `agent-*` 插件在沙箱 `$HOME` 中输出 `SyncPlan`，
-/// 经宿主白名单复核后保格式落盘；重复同步幂等；逆序回滚后整棵 `$HOME` 字节级还原；解绑只移除受管内容。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_agent_001_official_agents_sync_and_restore_home() {
     let home = tempfile::tempdir().expect("home");
@@ -200,7 +181,6 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
     }
     zenpie_e2e::official::install_official(root.path(), "core/skills-hub");
 
-    // 预置部分用户配置（带注释 / CRLF）；pi、opencode 留空，验证新建与回滚后目录清理
     let seeds = [
         (
             ".codex/config.toml",
@@ -242,7 +222,6 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
         assert_eq!(state_of(&host, id), LocalState::Active, "{id}");
     }
 
-    // 能力中心：pdf 静态给全部 Agent，web 动态（不落盘）
     host.set_settings(
         "skills-hub",
         "default",
@@ -309,7 +288,6 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
         assert!(again.is_empty(), "{id} 不幂等：{:#?}", again.changes);
     }
 
-    // 区块外与键外的用户内容逐字保留（受管 model/model_provider 已写入 ZenPie 值）
     let codex_toml = read(h, ".codex/config.toml");
     assert!(
         codex_toml.starts_with("# 我的 Codex\r\napproval_policy = \"on-request\"  # 别动\r\n"),
@@ -339,13 +317,11 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
     }
     assert!(!h.join(".codex/skills/web").exists(), "动态技能不落盘");
 
-    // 逆序一键回滚：整棵 $HOME 字节级还原
     for id in snapshots.iter().rev() {
         host.rollback(id).expect("rollback");
     }
     assert_eq!(tree(h), before, "回滚后 $HOME 与同步前完全一致");
 
-    // 解绑：只移除本插件的键、区块与技能副本
     let input = json!({
         "gateway": {"base_url": "http://127.0.0.1:3625"},
         "rules": "Use ZenPie MCP.",

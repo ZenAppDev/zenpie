@@ -1,6 +1,3 @@
-use std::sync::Arc;
-use cpui::Ui;
-use zenpie_agent::skills_discovery as skills;
 use super::paste_import::{PasteImportState, SheetStep};
 use crate::hub::Request;
 use crate::pages::Status;
@@ -9,6 +6,9 @@ use crate::ui::components::{
     bounded_scroll_box, c, hairline_h, label, mono_chip, mono_text, status_pill, tonal_section,
     weight,
 };
+use cpui::Ui;
+use std::sync::Arc;
+use zenpie_agent::skills_discovery as skills;
 
 impl PasteImportState {
     pub fn render_skill_candidates(

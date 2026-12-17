@@ -1,6 +1,3 @@
-use cpui::{Key, Ui};
-use cpui_icons::IconName;
-use zenpie_api::mcp_registry as mcp;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::Capability;
 use crate::matrix::catalog::{McpSourceMeta, attribution_display_and_url};
@@ -12,6 +9,9 @@ use crate::ui::components::{
 };
 use crate::ui::hub_drawer::{format_synced_ago, open_external_url};
 use crate::ui::motion::motion_for;
+use cpui::{Key, Ui};
+use cpui_icons::IconName;
+use zenpie_api::mcp_registry as mcp;
 
 pub fn source_summary_text(src: &McpSourceMeta) -> &'static str {
     if src.id.eq_ignore_ascii_case("all") {
@@ -28,7 +28,6 @@ pub fn source_summary_text(src: &McpSourceMeta) -> &'static str {
 }
 
 impl MatrixWorkbenchState {
-    
     pub fn render_mcp_sources_sheet(
         &mut self,
         ui: &mut Ui<'_>,
@@ -64,7 +63,7 @@ impl MatrixWorkbenchState {
         let active_source_label = active_source.label.clone();
         let sources: Vec<McpSourceMeta> = meta.sources_or_default().to_vec();
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         if is_open {
             self.test_probes.mcp_sources_drawer_rendered = true;
             self.test_probes.mcp_sources_count_rendered = sources.len();
@@ -85,7 +84,6 @@ impl MatrixWorkbenchState {
         let mut trigger_refresh = false;
 
         let drawer = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
-            
             ui.row()
                 .w_fill()
                 .px(20.0)
@@ -122,7 +120,6 @@ impl MatrixWorkbenchState {
                 .py(16.0)
                 .gap(16.0)
                 .children(|ui| {
-                    
                     ui.row()
                         .w_fill()
                         .p(12.0)
@@ -165,7 +162,6 @@ impl MatrixWorkbenchState {
 
                     hairline_h(ui, &p);
 
-                    
                     ui.column().w_fill().gap(10.0).children(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "可用市场源")
                             .font_weight(weight(600));

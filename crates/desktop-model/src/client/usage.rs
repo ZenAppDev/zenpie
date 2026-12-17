@@ -1,5 +1,3 @@
-
-
 use serde_json::{Value, json};
 use zenpie_api::{
     FlowMetricsDto, InFlightRequest, TraceDetailDto, TracePreviewDto, UsageStatusDto,
@@ -9,24 +7,20 @@ use zenpie_api::{
 use super::{AdminClient, ClientError, encode_query};
 
 impl AdminClient {
-    
     pub async fn inflight_requests(&self) -> Result<Vec<InFlightRequest>, ClientError> {
         self.get(paths::REQUESTS_INFLIGHT).await
     }
 
-    
     pub async fn usage_status(&self) -> Result<UsageStatusDto, ClientError> {
         self.get(paths::USAGE_STATUS).await
     }
 
-    
     pub async fn usage_summary(&self, range: &str) -> Result<UsageSummaryDto, ClientError> {
         let q = encode_query(range.trim());
         self.get(&format!("{}?range={q}", paths::USAGE_SUMMARY))
             .await
     }
 
-    
     pub async fn usage_trace_detail(
         &self,
         request_id: &str,
@@ -35,7 +29,6 @@ impl AdminClient {
         self.get(&format!("{}/{id}", paths::USAGE_TRACES)).await
     }
 
-    
     pub async fn usage_trace_preview(
         &self,
         request_id: &str,
@@ -58,7 +51,6 @@ impl AdminClient {
         self.get(&path).await
     }
 
-    
     pub async fn usage_flow_metrics(
         &self,
         window_secs: u64,
@@ -71,7 +63,6 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn usage_clear(&self) -> Result<Value, ClientError> {
         self.post(paths::USAGE_CLEAR, &json!({})).await
     }

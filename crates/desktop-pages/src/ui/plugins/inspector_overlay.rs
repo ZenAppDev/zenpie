@@ -1,5 +1,3 @@
-
-
 use cpui::{Key, Ui};
 
 use super::inspector::{InspectorSyncInput, PluginInspectorState};
@@ -147,8 +145,6 @@ impl ShellView {
             close_requested = true;
         }
 
-        
-        
         let mut pending_toast = None;
         if let Some(mut insp) = inspector_slot {
             pending_toast = insp.pending_toast.take();

@@ -1,9 +1,7 @@
+use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::{c, label, pointer_on_hover, state_layer_hover, weight};
 use cpui::Ui;
 use cpui_icons::IconName;
-use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{
-    c, label, pointer_on_hover, state_layer_hover, weight,
-};
 
 pub struct DeclChipStyle {
     pub height: f32,

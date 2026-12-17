@@ -1,5 +1,3 @@
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -11,7 +9,6 @@ use crate::ui::components::{
 };
 
 const REMOTE_OPS_STATE_KEY: &str = "settings-remote-ops-guide-state";
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum RemoteOpsMode {
@@ -37,7 +34,6 @@ impl RemoteOpsMode {
         }
     }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum RemoteOpsTab {
@@ -386,7 +382,6 @@ pub(super) fn env_vars() -> &'static [OpsEnvItem] {
 }
 
 impl ShellView {
-    
     pub(super) fn settings_remote_ops_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let mut state: RemoteOpsGuideState = ui.local_mut(
@@ -502,7 +497,6 @@ fn render_command_row(
                 label(ui, type_scale::SUB, p.text_secondary, item.summary).w_fill();
             });
 
-            
             ui.row()
                 .w_fill()
                 .min_w(0.0)
@@ -687,7 +681,7 @@ mod tests {
                 }
             }
         }
-        
+
         let recovery_bin = commands_for(RemoteOpsMode::Binary, RemoteOpsTab::PluginsAndRecovery);
         assert!(
             recovery_bin
@@ -746,7 +740,6 @@ mod tests {
             );
         }
 
-        
         let (live, _rx) = LiveMatrix::new_for_test();
         let mut app = ShellView::new(
             PageId::Settings(SettingsSection::RemoteServers),

@@ -1,5 +1,3 @@
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -31,12 +29,10 @@ use crate::ui::state::{ApprovalModalState, LiveMatrix};
 use crate::win_install::windows_install_info;
 
 impl ShellView {
-    
     pub const fn plugin_detail_action_timeout() -> Duration {
         DETAIL_ACTION_TIMEOUT
     }
 
-    
     pub fn connect_plugin_test_tap(&mut self) -> PluginSessionTap {
         mark_test_tap_active();
         let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
@@ -161,29 +157,24 @@ impl ShellView {
         PluginSessionTap::new(tap_rx)
     }
 
-    
     pub fn pump_plugin_test_tap(&self) {
         pump_test_tap(self);
     }
 
-    
     pub fn set_reduce_motion_for_test(&mut self, reduced: bool) {
         self.reduce_motion = reduced;
     }
 
-    
     pub fn advance_plugin_inspector_clock(&self, delta: Duration) {
         with_plugins_ui_mut(self, |st| {
             st.virtual_clock_offset = st.virtual_clock_offset.saturating_add(delta);
         });
     }
 
-    
     pub fn plugin_debug_bounds(&self, selector: &str) -> Option<Rect> {
         read_plugins_ui(self, None, |st| st.debug_bounds.get(selector).copied())
     }
 
-    
     pub fn seed_plugin_test_state(
         &mut self,
         local: LocalPluginsSnapshot,
@@ -195,7 +186,6 @@ impl ShellView {
         }
     }
 
-    
     pub fn set_plugin_test_capabilities(
         &mut self,
         capabilities: Vec<CapabilityPlugin>,
@@ -210,7 +200,6 @@ impl ShellView {
         self.rebuild_nav();
     }
 
-    
     pub fn set_plugin_test_ui(
         &mut self,
         plugin_id: impl Into<String>,
@@ -247,7 +236,6 @@ impl ShellView {
         }
     }
 
-    
     pub fn set_plugin_action_result(
         &mut self,
         plugin_id: impl Into<String>,
@@ -265,7 +253,6 @@ impl ShellView {
         }
     }
 
-    
     pub fn set_plugin_inspector_text_field(
         &self,
         key: impl Into<String>,
@@ -280,7 +267,6 @@ impl ShellView {
         });
     }
 
-    
     pub fn set_plugin_inspector_bool_field(&self, key: impl Into<String>, value: bool) {
         let key = key.into();
         with_plugins_ui_mut(self, |st| {
@@ -290,7 +276,6 @@ impl ShellView {
         });
     }
 
-    
     pub fn set_plugin_inspector_hosts_text(&self, value: impl Into<String>) {
         let value = value.into();
         with_plugins_ui_mut(self, |st| {
@@ -300,21 +285,18 @@ impl ShellView {
         });
     }
 
-    
     pub fn plugin_inspector_text_field(&self, key: &str) -> Option<String> {
         read_plugins_ui(self, None, |st| {
             st.inspector.as_ref()?.text_fields.get(key).cloned()
         })
     }
 
-    
     pub fn plugin_inspector_bool_field(&self, key: &str) -> Option<bool> {
         read_plugins_ui(self, None, |st| {
             st.inspector.as_ref()?.bool_fields.get(key).copied()
         })
     }
 
-    
     pub fn plugin_inspector_has_unsaved_changes(&self) -> bool {
         read_plugins_ui(self, false, |st| {
             st.inspector
@@ -323,22 +305,18 @@ impl ShellView {
         })
     }
 
-    
     pub fn inspected_plugin_id(&self) -> Option<String> {
         self.inspected_plugin_id.clone()
     }
 
-    
     pub fn plugin_inspector_instance_id(&self) -> Option<u64> {
         read_plugins_ui(self, None, |st| st.inspector_instance_id)
     }
 
-    
     pub fn live_status_message(&self) -> Option<String> {
         self.live.as_ref().and_then(|l| l.message.clone())
     }
 
-    
     pub fn approval_modal_request_id(&self) -> Option<u64> {
         match self.live.as_ref()?.approval.as_ref()? {
             ApprovalModalState::Loading(ctx) | ApprovalModalState::Failed { context: ctx, .. } => {
@@ -348,17 +326,14 @@ impl ShellView {
         }
     }
 
-    
     pub fn deliver_install_preview_ready(&mut self, request_id: u64, dialog: ApprovalDialogModel) {
         self.apply_session_update(Update::InstallPreviewReady { request_id, dialog });
     }
 
-    
     pub fn deliver_safe_plugin_updates_running(&mut self, running: bool) {
         self.apply_session_update(Update::SafePluginUpdatesRunning(running));
     }
 
-    
     pub fn deliver_plugin_updating(&mut self, plugin_id: impl Into<String>, updating: bool) {
         self.apply_session_update(Update::PluginUpdating {
             plugin_id: plugin_id.into(),
@@ -366,12 +341,10 @@ impl ShellView {
         });
     }
 
-    
     pub fn deliver_approval_dialog(&mut self, dialog: ApprovalDialogModel) {
         self.apply_session_update(Update::Approval(dialog));
     }
 
-    
     pub fn deliver_install_preview_failed(&mut self, request_id: u64, error: impl Into<String>) {
         self.apply_session_update(Update::InstallPreviewFailed {
             request_id,
@@ -379,7 +352,6 @@ impl ShellView {
         });
     }
 
-    
     pub fn plugin_inspector_snapshot(&self) -> Option<PluginInspectorDebugSnapshot> {
         read_plugins_ui(self, None, |st| {
             let view = st.inspector.as_ref()?;
@@ -395,7 +367,6 @@ impl ShellView {
         })
     }
 
-    
     pub fn set_plugin_inspector_raw_json_value(&self, value: impl Into<String>) {
         let text_val = value.into();
         with_plugins_ui_mut(self, |st| {

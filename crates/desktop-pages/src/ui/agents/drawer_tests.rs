@@ -1,5 +1,3 @@
-
-
 use std::path::PathBuf;
 
 use zenpie_agent::{
@@ -98,7 +96,6 @@ fn preview_state_partitions_core_configs_and_collapsed_skill_bundles() {
         FileDiffLoadState::Ready(ref d) if d.added_count == 2 && d.removed_count == 0
     ));
 
-    
     assert_eq!(state.skill_bundles.len(), 3);
     assert_eq!(state.total_skill_file_count(), 4);
     assert!(state.expanded_skills.is_empty());
@@ -163,7 +160,6 @@ fn skill_file_lazy_load_caches_diff_guards_digest_and_supports_retry() {
 
     let mut state = AgentPreviewState::new("agent-test".into(), preview);
 
-    
     let req = state
         .toggle_skill_file(&path)
         .expect("should request on-demand diff");
@@ -174,14 +170,12 @@ fn skill_file_lazy_load_caches_diff_guards_digest_and_supports_retry() {
         Some(&FileDiffLoadState::Loading)
     );
 
-    
     assert!(!state.apply_loaded_file_diff("sha256:stale", &path, Err("should be ignored".into())));
     assert_eq!(
         state.diff_state_for_skill_file(&path),
         Some(&FileDiffLoadState::Loading)
     );
 
-    
     assert!(state.apply_loaded_file_diff("sha256:lazy-1", &path, Err("disk timeout".into())));
     assert!(matches!(
         state.diff_state_for_skill_file(&path),
@@ -197,7 +191,6 @@ fn skill_file_lazy_load_caches_diff_guards_digest_and_supports_retry() {
         Some(&FileDiffLoadState::Loading)
     );
 
-    
     assert!(state.apply_loaded_file_diff(
         "sha256:lazy-1",
         &path,
@@ -224,7 +217,6 @@ fn skill_file_lazy_load_caches_diff_guards_digest_and_supports_retry() {
             .any(|l| l.kind == DiffKind::Added && l.text == "new")
     );
 
-    
     assert!(state.toggle_skill_file(&path).is_none());
     assert!(!state.expanded_files.contains(&path));
     assert!(state.toggle_skill_file(&path).is_none());

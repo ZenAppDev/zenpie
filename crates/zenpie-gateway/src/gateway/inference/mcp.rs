@@ -1,5 +1,3 @@
-//! `/mcp` Streamable HTTP JSON-RPC 聚合路由（本机 `Slot::Mcp` 总控与联邦单跳 Peer 工具转发）。
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -53,9 +51,6 @@ use crate::gateway::tools_reflect::{
 };
 use crate::gateway::trace::TraceBuilder;
 
-// ------------------------------------------------------------------ /mcp
-
-/// 目录中的一个工具（本机自有、`Slot::Tools` 插件反射或单跳对等节点镜像）。
 #[derive(Debug, Clone)]
 pub(super) struct CatalogEntry {
     pub(super) id: String,
@@ -65,11 +60,8 @@ pub(super) struct CatalogEntry {
     pub(super) load_mode: LoadMode,
     pub(super) schema: Option<Value>,
     pub(super) annotations: Option<Value>,
-    /// `Slot::Mcp` 插件对尚未展开的动态服务返回的占位（只表示「有可检索的工具」）。
     pub(super) placeholder: bool,
-    /// 若来自本机 `Slot::Tools` 插件，记录 `(plugin_id, tool_name)`；否则为 `None`。
     pub(super) plugin_tool: Option<(String, String)>,
-    /// 若来自对等节点，记录 `(peer_id, remote_tool_name)`；本机自有为 `None`。
     pub(super) peer: Option<(String, String)>,
 }
 
@@ -82,7 +74,6 @@ fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// 解析 `tool:<plugin_id>::<tool_name>` 格式的工具标识。
 fn parse_plugin_tool_id(id: &str) -> Option<(String, String)> {
     let rest = id.strip_prefix("tool:")?;
     let (plugin_id, tool_name) = rest.split_once("::")?;
@@ -92,8 +83,6 @@ fn parse_plugin_tool_id(id: &str) -> Option<(String, String)> {
     Some((plugin_id.to_string(), tool_name.to_string()))
 }
 
-/// 收集本机活跃 `Slot::Tools` 插件工具，并在独占 `Slot::Mcp` 插件激活时经 `discover-catalog`
-/// 做三维矩阵编排与联邦 Peer 合并；若 `Slot::Mcp` 未激活，直接干净反射全部 `Slot::Tools` 工具。
 pub(super) async fn local_mcp_catalog(
     s: &Shared,
     caller: Option<&Caller>,
@@ -223,10 +212,6 @@ pub(super) async fn local_mcp_catalog(
     Ok(out)
 }
 
-/// 聚合目录：本机自有工具 +（允许单跳联邦时）经 `mcp` 插件三维矩阵放行的对等节点工具（06-multi-instance-federation.md）。
-///
-/// 宿主只负责下发与转发：哪些 Peer 工具对哪个 Agent 可见、静态还是动态、叫什么名字都由插件决定；
-/// 插件回传的 Peer 条目必须能在下发表里找到，否则丢弃（插件无法借此让宿主转发到任意节点或工具）。
 async fn catalog(
     s: &Shared,
     caller: &Caller,
@@ -493,8 +478,6 @@ async fn call_tool(
         {
             Ok(bytes) => {
                 let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                // 插件已按 MCP `CallToolResult` 形态回包（`content` 为内容块数组，可带 `isError`）时原样透传；
-                // 其余 JSON（如 `fetch` 结果里字符串形态的 `content` 正文）一律包成文本内容块
                 let out = if v.get("content").is_some_and(Value::is_array) {
                     v
                 } else {
@@ -523,7 +506,6 @@ struct McpCallRecord<'a> {
     t0: Instant,
 }
 
-/// 一次 MCP 工具调用的追踪记录（本机 MCP 总控、`Slot::Tools` 插件或单跳 Peer）。
 fn mcp_trace(
     s: &Shared,
     caller: &Caller,
@@ -603,7 +585,6 @@ fn is_mcp_noise_target(raw: &str) -> bool {
     ) || t.starts_with("notifications/")
 }
 
-/// 从 `tools/call` 参数提取真实目标工具名（过滤空白/占位/控制方法与 `zenpie_find_tools`，并剥离 `tool:<plugin>::` 前缀）。
 pub(super) fn extract_mcp_called_tool_name(method: &str, params: &Value) -> Option<String> {
     if method != "tools/call" {
         return None;
@@ -885,7 +866,6 @@ pub(super) async fn mcp(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            // 检索与调用才展开动态服务（会连接其上游）；占位条目本身不可调用
             match catalog(&s, &caller, agent, true, !fed.no_peer_forward).await {
                 Err(e) => rpc_err(&id, -32603, e.to_string()),
                 Ok(raw_entries) => {
@@ -994,7 +974,6 @@ pub(super) async fn mcp(
                                     .emit_event(&s, "mcp.tool_called", ev, &extra_secrets);
                                 rpc_ok(&id, result)
                             }
-                            // 不可见与不存在不区分，避免向未授权 Agent 泄露工具是否存在
                             None => rpc_err(&id, -32602, format!("未知工具 {target}")),
                         }
                     }
@@ -1030,7 +1009,6 @@ pub(super) async fn mcp(
         g.complete(ok, done_status, elapsed, s.now_ms());
     }
     if status < 400 {
-        // 仅在实际调用了具体工具（tools/call）时记录业务请求完成事件；握手/心跳/目录发现不产生噪音记录。
         if let Some((tool_id, tool_name, tr)) = invoked_tool {
             let completed = build_mcp_completed_payload(
                 (started_ms, &cfg_zone, elapsed, mw_ctx.trace_ids),

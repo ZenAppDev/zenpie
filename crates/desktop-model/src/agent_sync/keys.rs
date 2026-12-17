@@ -1,6 +1,3 @@
-
-
-
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -30,8 +27,6 @@ impl Drop for FileLockGuard {
         let _ = std::fs::remove_file(&self.path);
     }
 }
-
-
 
 fn acquire_key_file_lock(store_path: &Path) -> Option<FileLockGuard> {
     let lock_path = store_path.parent().map_or_else(
@@ -74,11 +69,9 @@ fn key_store_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-
 pub fn desktop_sync_key_label(agent_id: &str) -> String {
     format!("{DESKTOP_SYNC_LABEL_PREFIX}{agent_id})")
 }
-
 
 pub fn parse_desktop_sync_key_agent(label: &str) -> Option<&str> {
     label
@@ -88,8 +81,6 @@ pub fn parse_desktop_sync_key_agent(label: &str) -> Option<&str> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
-
-
 
 pub fn is_managed_desktop_sync_key(key: &KeySummary, agent_id: &str) -> bool {
     key.agent.as_deref() == Some(agent_id)
@@ -124,14 +115,12 @@ impl Default for AgentKeyStoreFile {
     }
 }
 
-
 #[derive(Debug, Clone)]
 pub struct AgentKeyStore {
     path: PathBuf,
 }
 
 impl AgentKeyStore {
-    
     pub fn in_data_dir(data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: data_dir.as_ref().join(AGENT_KEYS_FILE),
@@ -147,7 +136,6 @@ impl AgentKeyStore {
         }
     }
 
-    
     pub fn load_all(&self) -> Result<BTreeMap<String, (String, String)>, String> {
         let file = self.read_file()?;
         Ok(file
@@ -158,7 +146,6 @@ impl AgentKeyStore {
             .collect())
     }
 
-    
     pub fn get(&self, agent_id: &str) -> Result<Option<(String, String)>, String> {
         let file = self.read_file()?;
         let Some(rec) = file.agents.get(agent_id) else {
@@ -170,7 +157,6 @@ impl AgentKeyStore {
         Ok(Some((rec.key_id.clone(), rec.secret.clone())))
     }
 
-    
     pub fn save(&self, agent_id: &str, key_id: &str, secret: &str) -> Result<(), String> {
         let _file_lock = acquire_key_file_lock(&self.path);
         self.save_unlocked(agent_id, key_id, secret)
@@ -194,8 +180,6 @@ impl AgentKeyStore {
     }
 }
 
-
-
 pub async fn peek_valid_agent_api_key(
     admin: &AdminClient,
     store: &AgentKeyStore,
@@ -217,8 +201,6 @@ pub async fn peek_valid_agent_api_key(
     }
     Ok(None)
 }
-
-
 
 pub async fn ensure_agent_api_key(
     admin: &AdminClient,
@@ -254,15 +236,12 @@ pub async fn ensure_agent_api_key(
     .await
     .map_err(|e| format!("保存本地 Agent Key 缓存任务失败：{e}"))?;
     if let Err(err) = save_res {
-        
         let _ = admin.remove_api_key(&created.id).await;
         return Err(err);
     }
 
     Ok(created.secret)
 }
-
-
 
 pub async fn prune_stale_agent_api_keys(
     admin: &AdminClient,
@@ -299,8 +278,6 @@ pub async fn prune_stale_agent_api_keys(
     Ok(pruned)
 }
 
-
-
 pub async fn prune_agent_keys_for_plugin(
     admin: &AdminClient,
     host: &LocalHost,
@@ -322,16 +299,6 @@ pub async fn prune_agent_keys_for_plugin(
     }
     pruned
 }
-
-
-
-
-
-
-
-
-
-
 
 pub async fn self_heal_duplicate_agent_api_keys(
     admin: &AdminClient,
@@ -459,7 +426,7 @@ mod tests {
         }
 
         let state = Arc::new(FakeGateway::default());
-        
+
         state.keys.lock().expect("lock").push(KeySummary {
             id: "key_legacy_pi".into(),
             label: "Desktop Sync (pi)".into(),
@@ -469,7 +436,7 @@ mod tests {
             profile: None,
             created_at: 1,
         });
-        
+
         state.keys.lock().expect("lock").push(KeySummary {
             id: "key_custom_pi".into(),
             label: "My Custom Pi Key".into(),
@@ -555,7 +522,6 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = AgentKeyStore::in_data_dir(dir.path());
 
-        
         assert_eq!(
             peek_valid_agent_api_key(&admin, &store, "pi")
                 .await
@@ -564,7 +530,6 @@ mod tests {
         );
         assert_eq!(state.keys.lock().expect("keys").len(), 2);
 
-        
         let (r1, r2) = tokio::join!(
             ensure_agent_api_key(&admin, &store, "pi"),
             ensure_agent_api_key(&admin, &store, "pi"),
@@ -574,7 +539,6 @@ mod tests {
         assert_eq!(s1, s2);
         assert_eq!(*state.seq.lock().expect("seq"), 1);
 
-        
         assert_eq!(
             peek_valid_agent_api_key(&admin, &store, "pi")
                 .await
@@ -582,8 +546,6 @@ mod tests {
             Some(s1)
         );
 
-        
-        
         let pruned = prune_stale_agent_api_keys(&admin, &store, "pi")
             .await
             .expect("prune");
@@ -660,7 +622,6 @@ mod tests {
                 profile: None,
                 created_at: 6,
             },
-            
             KeySummary {
                 id: "key_codex_1".into(),
                 label: "Desktop Sync (codex)".into(),
@@ -739,7 +700,7 @@ mod tests {
         store
             .save("zed", "key_zed_active", "zpk_zed")
             .expect("save zed");
-        
+
         assert!(!dir.path().join(AGENT_KEYS_LOCK_FILE).exists());
 
         let snapshot = keys_state.lock().expect("keys").clone();
@@ -766,7 +727,6 @@ mod tests {
             ]
         );
 
-        
         let before_dels = delete_calls.lock().expect("dels").len();
         let after_snap = keys_state.lock().expect("keys").clone();
         let pruned_again = self_heal_duplicate_agent_api_keys(&admin, &store, &after_snap)

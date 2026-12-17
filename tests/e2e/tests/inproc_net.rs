@@ -1,9 +1,3 @@
-//! Layer A（`inproc`）：E2E-LOADER-006——纯 Rust `reqwest` + `rustls-graviola` 出站链路。
-//!
-//! 真实 Wasm 插件 → 宿主 `http-send`（白名单守门）→ `ReqwestTransport` → 本地 TLS 服务，
-//! 分别直连、经 HTTP `CONNECT` 代理、经 SOCKS5（`socks5h://`）代理，且只信任测试自签 CA。
-//! 构建侧的 `CC=/bin/false` 断言由 CI `Gateway Build (no C compiler)` 覆盖。
-
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -76,7 +70,6 @@ fn error_text(error: &reqwest::Error) -> String {
     text
 }
 
-/// 真实 reqwest 客户端必须挂载对应 DNS 策略；注入的私网/回环结果放行，云元数据与链路本地必须拒绝。
 #[tokio::test]
 async fn e2e_loader_006_private_network_client_uses_injected_dns() {
     let mut config = net(None, false);
@@ -101,7 +94,6 @@ async fn e2e_loader_006_private_network_client_uses_injected_dns() {
     ]);
     let client = zenpie_core::net::plugin_http_client(&config, true).expect("plugin client");
 
-    // 10.255.255.1:9 / 127.0.0.1:9 不需要存在服务：进入连接阶段即证明客户端接受了内网与回环 DNS 结果。
     for url in [
         "http://ada.internal.test:9",
         "http://loopback.internal.test:9",
@@ -130,7 +122,6 @@ async fn e2e_loader_006_private_network_client_uses_injected_dns() {
     }
 }
 
-/// E2E-LOADER-006: 直连——信任测试 CA 时握手成功；不信任时 TLS 校验失败，不会降级成明文。
 #[tokio::test]
 async fn e2e_loader_006_tls_with_self_signed_ca() {
     let server = TlsServer::start().await;
@@ -149,7 +140,6 @@ async fn e2e_loader_006_tls_with_self_signed_ca() {
     );
 }
 
-/// E2E-LOADER-006: 经 HTTP `CONNECT` 代理与 SOCKS5（`socks5h://`，域名由代理解析）完成 TLS 请求。
 #[tokio::test]
 async fn e2e_loader_006_http_connect_and_socks5_proxies() {
     let server = TlsServer::start().await;
@@ -182,7 +172,6 @@ async fn e2e_loader_006_http_connect_and_socks5_proxies() {
     );
 }
 
-/// 出站不跟随重定向：上游 302 到私有地址时，插件拿到的是 302 本身，下一跳必须重新经过白名单。
 #[tokio::test]
 async fn e2e_loader_006_redirects_are_not_followed() {
     let server = TlsServer::start().await;

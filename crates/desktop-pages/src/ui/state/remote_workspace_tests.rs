@@ -1,5 +1,3 @@
-
-
 use cpui::{Context, Offscreen, Theme};
 use zenpie_api::{NetworkZone, Status as GatewayStatus};
 use zenpie_decl::PageLayout;
@@ -72,8 +70,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     shell.rebuild_nav();
     assert_eq!(shell.current_page(), PageId::Providers);
 
-    
-    
     shell.expanded_groups.insert(NavGroupId::Settings);
     shell.apply_session_update(Update::WorkspaceState {
         active: WorkspaceTarget::Remote("srv-a".into()),
@@ -94,8 +90,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
         "switching to remote must clear local MCP menu before remote overview arrives"
     );
 
-    
-    
     shell.apply_session_update(Update::Overview(sample_overview(true, false)));
     assert!(nav_contains_page(&shell, &PageId::Mcp));
     assert!(
@@ -116,12 +110,9 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
         "remote server without skills plugin must omit Skills from command palette"
     );
 
-    
     shell.apply_session_update(Update::Overview(sample_overview(true, true)));
     assert!(nav_contains_page(&shell, &PageId::Skills));
 
-    
-    
     shell.goto(PageId::Providers);
     assert_eq!(shell.current_page(), PageId::Providers);
     shell.apply_session_update(Update::WorkspaceState {
@@ -131,8 +122,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     });
     assert_eq!(shell.current_page(), PageId::Providers);
 
-    
-    
     for blocked in [
         PageId::Agents,
         PageId::AgentDefaults,
@@ -151,7 +140,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
         );
     }
 
-    
     for allowed in [
         PageId::Mcp,
         PageId::Skills,
@@ -167,7 +155,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
         );
     }
 
-    
     let remote_palette = shell.command_palette_items();
     assert!(
         remote_palette
@@ -199,7 +186,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
         "remote workspace must not open remote pairing sheet"
     );
 
-    
     shell.apply_session_update(Update::WorkspaceState {
         active: WorkspaceTarget::Remote("srv-b".into()),
         local_inference_url: "http://127.0.0.1:3625".into(),
@@ -207,7 +193,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     });
     assert_eq!(shell.current_page(), PageId::Overview);
 
-    
     shell.expanded_groups.insert(NavGroupId::Settings);
     let mut off = Offscreen::new(1120.0, 720.0, 1.0).expect("offscreen renderer");
     let mut ctx = Context::new(Theme::light());
@@ -217,7 +202,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     ctx.frame(&mut off, &mut shell);
     assert!(!off.snapshot().pixels.is_empty());
 
-    
     shell.apply_session_update(Update::WorkspaceState {
         active: WorkspaceTarget::Local,
         local_inference_url: "http://127.0.0.1:3625".into(),

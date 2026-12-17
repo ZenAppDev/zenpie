@@ -1,7 +1,5 @@
 pub use crate::protocol_meta::*;
 
-use std::collections::BTreeSet;
-use zenpie_api::{PoolStatus, ProtocolCapabilities, ProtocolStatus, ProviderCapabilityInfo};
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 pub use copy::{
@@ -9,6 +7,8 @@ pub use copy::{
     normalize_status_summary,
 };
 pub use detail_view::{render_compat_policy_controls, render_target_mapping_chip};
+use std::collections::BTreeSet;
+use zenpie_api::{PoolStatus, ProtocolCapabilities, ProtocolStatus, ProviderCapabilityInfo};
 
 pub use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W};
 pub use matrix_view::{
@@ -209,9 +209,7 @@ impl ProtocolEngineState {
     }
 }
 
-pub fn installed_protocol_plugins(
-    installed: &[InstalledPluginRow],
-) -> Vec<&InstalledPluginRow> {
+pub fn installed_protocol_plugins(installed: &[InstalledPluginRow]) -> Vec<&InstalledPluginRow> {
     installed
         .iter()
         .filter(|row| row.slots.iter().any(|s| s == "protocol"))
@@ -630,7 +628,7 @@ mod tests {
             build_gateway_endpoint_url("127.0.0.1:3625", "anthropic", Some(&cat), None).as_deref(),
             Some("http://127.0.0.1:3625/v1/messages")
         );
-        
+
         assert!(build_gateway_endpoint_url("127.0.0.1:3625", "openai", None, None).is_none());
 
         let mut caps_with_pass = builtin_caps();

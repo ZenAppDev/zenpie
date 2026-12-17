@@ -1,6 +1,6 @@
-use zenpie_api::{SyncConfigDto, SyncConflictItem};
-use crate::ui::settings::sync::sheets::SyncSheetsState;
 use crate::session::Command;
+use crate::ui::settings::sync::sheets::SyncSheetsState;
+use zenpie_api::{SyncConfigDto, SyncConflictItem};
 
 pub const SYNC_PAGE_STATE_KEY: &str = "settings-sync-page-state";
 
@@ -9,7 +9,6 @@ pub struct SyncPageState {
     pub sheets: SyncSheetsState,
     pub reveal_generated_key: bool,
 }
-
 
 #[derive(Default)]
 pub struct SyncCardActions {
@@ -26,5 +25,5 @@ pub struct SyncCardActions {
     pub sync_cmd: Option<Command>,
 }
 
-pub mod sheets;
 pub mod conflicts;
+pub mod sheets;

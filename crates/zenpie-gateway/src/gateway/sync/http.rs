@@ -1,5 +1,3 @@
-//! 管理面 `/api/v1/sync/*` Axum HTTP 路由处理器与错误码映射。
-
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -21,7 +19,6 @@ use super::{
 use crate::gateway::Shared;
 use crate::gateway::admin::AdminError;
 
-/// 管理面 `/api/v1/sync/*` 路由表（挂在 `require_admin` 鉴权层下）。
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
     Router::new()
         .route(paths::SYNC_STATUS, get(api_status))

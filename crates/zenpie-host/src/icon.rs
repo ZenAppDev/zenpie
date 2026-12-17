@@ -1,18 +1,9 @@
-//! 插件 SVG 图标安全校验与读取（03-plugin-abi.md 的「插件包与清单」一节）。
-//!
-//! 约束：
-//! - 相对路径禁止穿越（`..`）、绝对路径、盘符、反斜杠与符号链接；
-//! - 文件大小 `<= 32 KiB`，必须是合法 UTF-8 且包含 `<svg` 根元素；
-//! - 拒绝脚本标签、事件处理属性（`on*=`）、嵌入对象与外部链接（标准 `xmlns` 命名空间声明除外）。
-
 use std::path::{Component, Path};
 
 use crate::Manifest;
 
-/// 插件 `icon.svg` 体积上限（32 KiB，03-plugin-abi.md 的「插件包与清单」一节）。
 pub const MAX_PLUGIN_ICON_BYTES: usize = 32 * 1024;
 
-/// 校验插件清单中的图标相对路径是否安全（禁止路径穿越、绝对路径与非 `.svg` 文件）。
 pub fn is_safe_icon_rel_path(rel: &str) -> bool {
     let trimmed = rel.trim();
     if trimmed.is_empty()
@@ -39,7 +30,6 @@ pub fn is_safe_icon_rel_path(rel: &str) -> bool {
     has_normal
 }
 
-/// 校验 SVG 图标文本是否满足大小、无脚本与无外链安全约束。
 pub fn validate_icon_svg(svg: &str) -> Result<(), &'static str> {
     let trimmed = svg.trim();
     if trimmed.is_empty() {
@@ -107,7 +97,6 @@ fn contains_inline_event_handler(lower: &str) -> bool {
 fn contains_external_reference(lower: &str) -> bool {
     let bytes = lower.as_bytes();
     let len = bytes.len();
-    // 1. 拒绝 CSS `url(...)` 中指向外部资源的引用（保留内部 `#id` 引用检查以外的外链协议）。
     let mut pos = 0;
     while let Some(rel) = lower[pos..].find("url(") {
         let start = pos + rel + 4;
@@ -122,7 +111,6 @@ fn contains_external_reference(lower: &str) -> bool {
         }
         pos = start;
     }
-    // 2. 拒绝 `href=` / `xlink:href=` / `src=` 指向外部协议或协议相对地址。
     for needle in ["href", "src"] {
         let mut search = 0;
         while let Some(rel) = lower[search..].find(needle) {
@@ -160,9 +148,6 @@ fn has_external_scheme(value: &str) -> bool {
         || value.starts_with("ftp:")
 }
 
-/// 从插件目录安全读取并校验 `icon.svg`（或 `[ui].icon` 指定的安全相对路径）。
-///
-/// 文件不存在、为符号链接、体积超限或未通过安全校验时返回 `None`，不阻断插件加载。
 pub fn read_plugin_icon_svg(dir: &Path, manifest: &Manifest) -> Option<String> {
     let rel = manifest
         .ui
@@ -173,12 +158,10 @@ pub fn read_plugin_icon_svg(dir: &Path, manifest: &Manifest) -> Option<String> {
     read_icon_svg_at(dir, rel)
 }
 
-/// 从插件目录按安全相对路径读取并校验 SVG 图标。
 pub fn read_icon_svg_at(dir: &Path, rel: &str) -> Option<String> {
     if !is_safe_icon_rel_path(rel) {
         return None;
     }
-    // 逐级核验不经过符号链接，防止目录逃逸。
     let mut cur = dir.to_path_buf();
     let comps: Vec<_> = Path::new(rel.trim()).components().collect();
     for (idx, comp) in comps.iter().enumerate() {

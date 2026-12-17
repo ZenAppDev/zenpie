@@ -1,10 +1,3 @@
-use std::sync::mpsc::TryRecvError;
-use cpui::Ui;
-use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{
-    McpOAuthAuthorizeRequest, McpOAuthFinishRequest, McpServerInfo, McpServerOAuthInfo,
-};
 use crate::hub::{Request, Response};
 use crate::pages::Status;
 use crate::session::Command;
@@ -15,6 +8,13 @@ use crate::ui::components::{
 };
 use crate::ui::key_sheet::{PendingHubCall, field_label, open_external_url, sheet_error_box};
 use crate::ui::models::login_sheet::callback::{LocalCallbackListener, LocalCallbackTarget};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::sync::mpsc::TryRecvError;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{
+    McpOAuthAuthorizeRequest, McpOAuthFinishRequest, McpServerInfo, McpServerOAuthInfo,
+};
 
 pub const MCP_OAUTH_DIALOG_KEY: &str = "mcp-oauth-login-modal";
 
@@ -56,7 +56,6 @@ pub enum PendingHostGrant {
         req: McpOAuthFinishRequest,
     },
 }
-
 
 #[derive(Debug)]
 pub struct McpOAuthSheetState {
@@ -345,7 +344,6 @@ impl McpOAuthSheetState {
             }
         }
 
-        
         if self.auth_id.is_some()
             && self.pending_call.is_none()
             && self.pending_host_grant.is_none()
@@ -628,7 +626,6 @@ pub fn stage_label(stage: &str) -> &'static str {
     }
 }
 
-
 pub fn looks_like_oauth_401(msg: Option<&str>) -> bool {
     let Some(raw) = msg else {
         return false;
@@ -642,11 +639,7 @@ pub fn looks_like_oauth_401(msg: Option<&str>) -> bool {
         || raw.contains("凭据失效")
 }
 
-
-pub fn oauth_status_badge(
-    oauth: &McpServerOAuthInfo,
-    now_secs: u64,
-) -> (Status, &'static str) {
+pub fn oauth_status_badge(oauth: &McpServerOAuthInfo, now_secs: u64) -> (Status, &'static str) {
     if oauth.dead || oauth.keys.iter().any(|k| k.health == "invalid") {
         (Status::Error, "OAuth 已过期")
     } else if !oauth.signed_in {
@@ -657,7 +650,6 @@ pub fn oauth_status_badge(
         (Status::Ok, "OAuth 已授权")
     }
 }
-
 
 pub fn render_inspector_oauth_section(
     ui: &mut Ui<'_>,
@@ -780,7 +772,6 @@ pub fn render_inspector_oauth_section(
     }
     action
 }
-
 
 pub fn render_manual_oauth_secret_input(
     ui: &mut Ui<'_>,

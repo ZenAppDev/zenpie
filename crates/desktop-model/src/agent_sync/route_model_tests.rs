@@ -101,7 +101,7 @@ fn build_agent_model_details_falls_back_to_route_candidates_for_live_custom_rout
             }
         ]
     });
-    
+
     let live = [
         InferenceModelItem {
             id: "my-coding".into(),

@@ -1,7 +1,5 @@
 pub use desktop_widgets::ui::models::routing::*;
 
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 

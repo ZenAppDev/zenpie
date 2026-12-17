@@ -1,15 +1,14 @@
+use crate::federation::TraceRow;
+use crate::session::Command;
+use crate::ui::usage::context_card::{ContextCardState, ContextPreviewState};
 use std::collections::VecDeque;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     FlowMetricsDto, InFlightRequest, RequestPhase, TraceDetailDto, TracePreviewDto, UsageStatusDto,
     UsageSummaryDto,
 };
-use crate::federation::TraceRow;
-use crate::session::Command;
-use crate::ui::usage::context_card::{ContextCardState, ContextPreviewState};
 
 pub const RECENT_TERMINAL_CAP: usize = 64;
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalFlight {
@@ -49,7 +48,6 @@ pub fn is_mcp_noise_target(raw: &str) -> bool {
     s.is_empty() || matches!(s, "—" | "–" | "-" | "zenpie_find_tools") || is_mcp_control_method(s)
 }
 
-
 pub fn clean_mcp_tool_name(raw: &str) -> Option<String> {
     let stripped = strip_mcp_tool_prefix(raw);
     if is_mcp_noise_target(stripped) || stripped == "tools/call" {
@@ -58,7 +56,6 @@ pub fn clean_mcp_tool_name(raw: &str) -> Option<String> {
         Some(stripped.to_string())
     }
 }
-
 
 pub fn is_mcp_noise_inflight(req: &InFlightRequest) -> bool {
     if req.kind != "mcp" {
@@ -73,7 +70,6 @@ pub fn is_mcp_noise_inflight(req: &InFlightRequest) -> bool {
         .or_else(|| req.model.as_deref().and_then(clean_mcp_tool_name))
         .is_none()
 }
-
 
 pub fn is_mcp_noise_request_trace(tr: &zenpie_api::RequestTrace) -> bool {
     if tr.kind != "mcp" {
@@ -92,7 +88,6 @@ pub fn is_mcp_noise_request_trace(tr: &zenpie_api::RequestTrace) -> bool {
         || (stripped == "tools/call" && tr.status < 400 && tr.error_summary.is_none())
 }
 
-
 pub fn is_mcp_noise_trace_row(tr: &TraceRow) -> bool {
     if tr.kind != "mcp" {
         return false;
@@ -108,8 +103,6 @@ pub fn is_mcp_noise_trace_row(tr: &TraceRow) -> bool {
 pub fn non_empty_opt(v: &Option<String>) -> bool {
     v.as_deref().is_some_and(|s| !s.trim().is_empty())
 }
-
-
 
 pub fn merge_inflight_fields(existing: &mut InFlightRequest, incoming: InFlightRequest) {
     if !incoming.instance_id.trim().is_empty() {
@@ -150,31 +143,28 @@ pub fn merge_inflight_fields(existing: &mut InFlightRequest, incoming: InFlightR
     }
 }
 
-
 #[derive(Debug, Default)]
 pub struct LiveUsageState {
-    
     pub inflight: Vec<InFlightRequest>,
-    
+
     pub recent_terminal: VecDeque<TerminalFlight>,
-    
+
     pub status: Option<UsageStatusDto>,
-    
+
     pub summary: Option<UsageSummaryDto>,
-    
+
     pub flow_metrics: Option<FlowMetricsDto>,
-    
+
     pub detail_request_id: Option<String>,
-    
+
     pub detail: Option<TraceDetailDto>,
-    
+
     pub detail_loading: bool,
-    
+
     pub context_card: ContextCardState,
 }
 
 impl LiveUsageState {
-    
     pub fn is_plugin_unavailable(&self) -> bool {
         if let Some(st) = &self.status {
             return !st.available;
@@ -206,13 +196,11 @@ impl LiveUsageState {
         }
     }
 
-    
     pub fn clear_inflight(&mut self) {
         self.inflight.clear();
         self.recent_terminal.clear();
     }
 
-    
     pub fn prune_completed_traces(&mut self, traces: &[TraceRow]) {
         if self.inflight.is_empty() || traces.is_empty() {
             return;
@@ -245,10 +233,6 @@ impl LiveUsageState {
         }
     }
 
-    
-    
-    
-    
     pub fn set_inflight_snapshot(&mut self, items: Vec<InFlightRequest>) {
         let mut prev = std::mem::take(&mut self.inflight);
         let mut next: Vec<InFlightRequest> = Vec::with_capacity(items.len());
@@ -282,7 +266,6 @@ impl LiveUsageState {
         }
     }
 
-    
     pub fn apply_phase_event(&mut self, mut ev: InFlightRequest) {
         if ev.request_id.trim().is_empty() {
             return;
@@ -331,12 +314,7 @@ impl LiveUsageState {
         }
     }
 
-    
-    pub fn ensure_trace_detail_loaded(
-        &mut self,
-        request_id: &str,
-        tx: &UnboundedSender<Command>,
-    ) {
+    pub fn ensure_trace_detail_loaded(&mut self, request_id: &str, tx: &UnboundedSender<Command>) {
         if self.detail_request_id.as_deref() == Some(request_id) {
             return;
         }
@@ -349,19 +327,13 @@ impl LiveUsageState {
         });
     }
 
-    
     pub fn clear_trace_detail(&mut self) {
         self.detail_request_id = None;
         self.detail = None;
         self.detail_loading = false;
     }
 
-    
-    pub fn apply_trace_detail(
-        &mut self,
-        request_id: &str,
-        result: Result<TraceDetailDto, String>,
-    ) {
+    pub fn apply_trace_detail(&mut self, request_id: &str, result: Result<TraceDetailDto, String>) {
         if self.detail_request_id.as_deref() != Some(request_id) {
             return;
         }
@@ -372,7 +344,6 @@ impl LiveUsageState {
         }
     }
 
-    
     pub fn apply_trace_preview(
         &mut self,
         request_id: &str,

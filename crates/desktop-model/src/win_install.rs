@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -30,7 +21,6 @@ pub use self::shortcuts::{
     sync_autostart_if_enabled, windows_install_info, windows_install_info_for,
 };
 
-
 pub const WINDOWS_EXE: &str = "zenpie.exe";
 
 pub const SHORTCUT_NAME: &str = "ZenPie.lnk";
@@ -47,39 +37,29 @@ pub const MINIMIZED_ARG: &str = "--minimized";
 
 static STARTED_MINIMIZED: AtomicBool = AtomicBool::new(false);
 
-
 pub fn set_started_minimized(minimized: bool) {
     STARTED_MINIMIZED.store(minimized, Ordering::SeqCst);
 }
-
 
 pub fn started_minimized() -> bool {
     STARTED_MINIMIZED.load(Ordering::SeqCst)
 }
 
-
-
-
-
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowCommand {
-    
     Focus,
-    
+
     Show,
-    
+
     Hide,
-    
+
     ToggleVisible,
 }
 
-
 #[derive(Debug, Clone, Copy)]
 pub struct WindowHooks {
-    
     pub dispatch: fn(WindowCommand) -> bool,
-    
+
     pub is_visible: fn() -> bool,
 }
 
@@ -89,63 +69,47 @@ fn current_window_hooks() -> Option<WindowHooks> {
     WINDOW_HOOKS.read().ok().and_then(|g| *g)
 }
 
-
 pub fn register_window_hooks(hooks: WindowHooks) {
     if let Ok(mut guard) = WINDOW_HOOKS.write() {
         *guard = Some(hooks);
     }
 }
 
-
 pub fn dispatch_window_command(cmd: WindowCommand) -> bool {
     current_window_hooks().is_some_and(|hooks| (hooks.dispatch)(cmd))
 }
-
 
 pub fn focus_main_window() -> bool {
     dispatch_window_command(WindowCommand::Focus)
 }
 
-
 pub fn show_main_window() -> bool {
     dispatch_window_command(WindowCommand::Show)
 }
-
 
 pub fn hide_main_window() -> bool {
     dispatch_window_command(WindowCommand::Hide)
 }
 
-
 pub fn toggle_main_window() -> bool {
     dispatch_window_command(WindowCommand::ToggleVisible)
 }
-
 
 pub fn is_main_window_visible() -> bool {
     current_window_hooks().is_some_and(|hooks| (hooks.is_visible)())
 }
 
-
-
-
 pub fn canonical_bin_dir(dirs: &Dirs) -> PathBuf {
     dirs.root_dir().join("bin")
 }
-
 
 pub fn canonical_exe(dirs: &Dirs) -> PathBuf {
     canonical_bin_dir(dirs).join(WINDOWS_EXE)
 }
 
-
 pub fn strip_windows_verbatim(path: &Path) -> PathBuf {
     strip_verbatim_prefix(path)
 }
-
-
-
-
 
 pub fn normalize_windows_path(path: &Path) -> String {
     let clean = strip_windows_verbatim(path);
@@ -193,7 +157,6 @@ pub fn normalize_windows_path(path: &Path) -> String {
     }
 }
 
-
 pub fn is_exe_in_bin_dir(exe: &Path, bin_dir: &Path) -> bool {
     let resolved_exe = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let resolved_bin = fs::canonicalize(bin_dir).unwrap_or_else(|_| bin_dir.to_path_buf());
@@ -212,9 +175,6 @@ pub fn is_exe_in_bin_dir(exe: &Path, bin_dir: &Path) -> bool {
     exe_norm.len() > prefix.len() && exe_norm.starts_with(&prefix)
 }
 
-
-
-
 pub fn is_truthy_env_value(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         matches!(
@@ -224,39 +184,34 @@ pub fn is_truthy_env_value(value: Option<&str>) -> bool {
     })
 }
 
-
 pub fn is_no_install_env_active() -> bool {
     is_truthy_env_value(std::env::var(NO_INSTALL_ENV).ok().as_deref())
 }
-
 
 pub fn is_relaunched_env_active() -> bool {
     is_truthy_env_value(std::env::var(RELAUNCHED_ENV).ok().as_deref())
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallContext {
-    
     pub is_windows: bool,
-    
+
     pub is_debug_build: bool,
-    
+
     pub demo_mode: bool,
-    
+
     pub has_exit_after: bool,
-    
+
     pub no_install_env: bool,
-    
+
     pub relaunched_env: bool,
-    
+
     pub current_exe: PathBuf,
-    
+
     pub canonical_bin_dir: PathBuf,
 }
 
 impl InstallContext {
-    
     pub fn from_process(dirs: &Dirs, demo_mode: bool, has_exit_after: bool) -> io::Result<Self> {
         Ok(Self {
             is_windows: cfg!(windows),
@@ -271,34 +226,29 @@ impl InstallContext {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipReason {
-    
     NotWindows,
-    
+
     DebugBuild,
-    
+
     DemoMode,
-    
+
     ExitAfterSmoke,
-    
+
     DisabledByEnv,
-    
+
     AlreadyRelaunched,
-    
+
     AlreadyInstalled,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallDecision {
-    
     Install,
-    
+
     Skip(SkipReason),
 }
-
 
 pub fn decide_self_install(ctx: &InstallContext) -> InstallDecision {
     if !ctx.is_windows {
@@ -325,28 +275,21 @@ pub fn decide_self_install(ctx: &InstallContext) -> InstallDecision {
     InstallDecision::Install
 }
 
-
-
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyOutcome {
-    
     Copied,
-    
+
     Unchanged,
-    
+
     Locked,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallBinaryReport {
-    
     pub outcome: CopyOutcome,
-    
+
     pub exe_path: PathBuf,
 }
-
 
 pub fn files_identical_by_sha256(src: &Path, dst: &Path) -> io::Result<bool> {
     if !dst.is_file() {
@@ -373,7 +316,6 @@ fn replace_staged_binary(tmp_path: &Path, dst: &Path) -> io::Result<CopyOutcome>
     match fs::rename(tmp_path, dst) {
         Ok(()) => Ok(CopyOutcome::Copied),
         Err(e) if is_windows_lock_error(&e) => {
-            
             let backup = suffixed(dst, &format!(".zenpie-previous.{}", unique_stamp()));
             if let Err(backup_err) = fs::rename(dst, &backup) {
                 let _ = fs::remove_file(tmp_path);
@@ -406,13 +348,6 @@ fn replace_staged_binary(tmp_path: &Path, dst: &Path) -> io::Result<CopyOutcome>
     }
 }
 
-
-
-
-
-
-
-
 pub fn install_binary_atomic(src: &Path, dst: &Path) -> io::Result<CopyOutcome> {
     if files_identical_by_sha256(src, dst)? {
         return Ok(CopyOutcome::Unchanged);
@@ -443,7 +378,6 @@ pub fn install_binary_atomic(src: &Path, dst: &Path) -> io::Result<CopyOutcome> 
     replace_staged_binary(&tmp_path, dst)
 }
 
-
 pub fn install_binary_into(
     current_exe: &Path,
     bin_dir: &Path,
@@ -460,7 +394,6 @@ pub fn install_binary_into(
         exe_path: exe_dst,
     })
 }
-
 
 pub fn cleanup_stale_install_artifacts(bin_dir: &Path) {
     let Ok(entries) = fs::read_dir(bin_dir) else {
@@ -503,28 +436,16 @@ fn spawn_installed_process(
     Ok(())
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelfInstallOutcome {
-    
     Skipped(SkipReason),
-    
-    InstalledAndRelaunched {
-        
-        installed_exe: PathBuf,
-    },
-    
-    FocusedExisting {
-        
-        installed_exe: PathBuf,
-    },
-    
+
+    InstalledAndRelaunched { installed_exe: PathBuf },
+
+    FocusedExisting { installed_exe: PathBuf },
+
     FallbackInPlace(String),
 }
-
-
-
-
 
 pub fn maybe_self_install<F>(
     dirs: &Dirs,
@@ -563,7 +484,7 @@ where
                 installed_exe: report.exe_path,
             };
         }
-        
+
         let _ = crate::daemonctl::stop_local_daemon_blocking(
             &dirs.runtime,
             Some(&report.exe_path),
@@ -574,7 +495,6 @@ where
         }
     }
 
-    
     if let Err(e) = ensure_windows_shortcuts(dirs) {
         eprintln!("zenpie: {e}");
     }

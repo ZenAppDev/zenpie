@@ -1,8 +1,5 @@
 pub use desktop_widgets::ui::models::plugin_tab::*;
 
-
-
-
 use serde_json::Value;
 
 use super::catalog::{ProviderBrandGroup, custom_std_instances, live_installed_plugins};

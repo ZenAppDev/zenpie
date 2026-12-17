@@ -1,5 +1,3 @@
-
-
 use cpui::{Align, CursorIcon, Response, Side, Ui};
 use cpui_icons::IconName;
 
@@ -15,7 +13,6 @@ use crate::ui::components::{
 };
 use crate::ui::state::compact_host_port;
 
-
 pub(super) fn format_instance_version(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -26,7 +23,6 @@ pub(super) fn format_instance_version(raw: &str) -> Option<String> {
         Some(format!("v{trimmed}"))
     }
 }
-
 
 pub(super) fn format_remote_server_meta(
     version: Option<&str>,
@@ -45,7 +41,6 @@ pub(super) fn format_remote_server_meta(
 }
 
 impl ShellView {
-    
     pub(in crate::ui) fn workspace_popover_for(&mut self, ui: &mut Ui<'_>, trigger: &Response) {
         let p = *self.palette();
         let hover_bg = state_layer_hover(&p, false);
@@ -103,7 +98,6 @@ impl ShellView {
                         label(ui, type_scale::CAPTION, p.text_tertiary, "切换管理工作区");
                     });
 
-                    
                     let (_, local_resp) = ui
                         .row()
                         .w_fill()
@@ -188,7 +182,6 @@ impl ShellView {
                         label(ui, type_scale::CAPTION, p.text_tertiary, "远程服务器");
                     });
 
-                    
                     bounded_scroll_box(ui, 220.0).gap(3.0).children(|ui| {
                         if servers.is_empty() {
                             ui.row().px(8.0).py(6.0).children(|ui| {
@@ -291,7 +284,6 @@ impl ShellView {
 
                     let local_only_disabled = !active_target.is_local();
 
-                    
                     let (_, pair_resp) = ui
                         .row()
                         .w_fill()
@@ -332,7 +324,6 @@ impl ShellView {
                         }
                     }
 
-                    
                     let manage_disabled = local_only_disabled;
                     let (_, manage_resp) = ui
                         .row()

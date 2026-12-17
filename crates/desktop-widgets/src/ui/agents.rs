@@ -1,15 +1,13 @@
-use std::collections::BTreeMap;
-use std::sync::{LazyLock, Mutex};
-use zenpie_api::{ModelPolicyDto, WebSearchMode};
-use detail::AgentDetailTab;
-use model_picker::ModelPickerEntry;
-use sheets::AgentDefaultModelSheetState;
-use crate::agent_sync::{
-    AgentOwnershipMode, AgentSyncPolicy,
-};
+use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::matrix::MatrixRow;
 use crate::session::LiveAgentRow;
 pub use crate::ui::key_sheet::format_context_tokens;
+use detail::AgentDetailTab;
+use model_picker::ModelPickerEntry;
+use sheets::AgentDefaultModelSheetState;
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, Mutex};
+use zenpie_api::{ModelPolicyDto, WebSearchMode};
 
 #[derive(Debug, Clone, Default)]
 pub struct AgentsLayoutProbe {
@@ -29,9 +27,7 @@ std::thread_local! {
         std::cell::RefCell::new(AgentsLayoutProbe::default());
 }
 
-
 pub const AGENT_RAIL_W: f32 = 260.0;
-
 
 pub const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = crate::context_presets::TRAY_CONTEXT_PRESETS;
 
@@ -85,13 +81,11 @@ pub fn with_agents_ui<R>(f: impl FnOnce(&mut AgentsUiState) -> R) -> R {
     f(&mut guard)
 }
 
-
 pub fn reset_agents_ui_for_workspace_switch() {
     with_agents_ui(|ui_st| {
         *ui_st = AgentsUiState::default();
     });
 }
-
 
 pub enum AgentUiAction {
     Redetect,
@@ -188,7 +182,6 @@ pub fn keep_existing_model_label(agent_name: &str) -> String {
     format!("保持 {agent_name} 的原有模型配置")
 }
 
-
 pub fn partition_installed_agent_rows(
     rows: &[LiveAgentRow],
 ) -> (Vec<&LiveAgentRow>, Vec<&LiveAgentRow>) {
@@ -196,9 +189,6 @@ pub fn partition_installed_agent_rows(
     let other = rows.iter().filter(|r| !r.active || !r.detected).collect();
     (detected, other)
 }
-
-
-
 
 pub fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {
     match level.trim().to_ascii_lowercase().as_str() {
@@ -219,7 +209,6 @@ pub fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String 
         other => other.to_string(),
     }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AgentRowColumns {
@@ -299,7 +288,7 @@ pub mod drawer;
 pub mod model_picker;
 #[cfg(test)]
 pub mod route_picker_tests;
+pub mod row;
 pub mod sections;
 pub mod sheets;
-pub mod row;
 pub use row::inline_choice_pill;

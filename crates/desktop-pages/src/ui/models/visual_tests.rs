@@ -1,7 +1,3 @@
-
-
-
-
 use std::path::{Path, PathBuf};
 
 use cpui::{Context, Offscreen, Theme};
@@ -228,11 +224,9 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
     shell.live = Some(live);
     shell.models_ui.selected_group = Some("provider-openai".into());
 
-    
     assert!((PROVIDER_RAIL_W - 260.0).abs() < f32::EPSILON);
     let keys_px = render_offscreen(&mut shell, false);
 
-    
     shell
         .models_ui
         .keys_tab
@@ -244,7 +238,6 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
         "opening key editor modal and batch toolbar must change rendered output"
     );
 
-    
     shell.models_ui.keys_tab.dialog_opened_in_ui = false;
     shell
         .models_ui
@@ -262,7 +255,6 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
     shell.models_ui.keys_tab.active_form = None;
     shell.models_ui.keys_tab.dialog_opened_in_ui = false;
 
-    
     shell.models_ui.provider_tab = ProviderDetailTab::Models;
     let models_px = render_offscreen(&mut shell, false);
     assert_ne!(
@@ -270,7 +262,6 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
         "switching from Keys tab to Models tab must render the inline 120-model list"
     );
 
-    
     shell.models_ui.provider_tab = ProviderDetailTab::PluginConfig;
     let plugin_px = render_offscreen(&mut shell, false);
     assert_ne!(
@@ -278,7 +269,6 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
         "switching to PluginConfig tab must render status view & schema form"
     );
 
-    
     shell.models_ui.login_overlay.open(LoginTargetSpec {
         plugin_id: "provider-openai".into(),
         provider_id: "openai-main".into(),
@@ -360,7 +350,6 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
     shell.live = Some(live);
 
-    
     let routes_px = render_offscreen(&mut shell, true);
     let snap = {
         let live_ref = shell.live.as_ref().expect("live");
@@ -378,13 +367,11 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
         "opening inline route composer must update rendered frame"
     );
 
-    
     shell.open_protocol_details();
     assert_eq!(shell.page, PageId::Gateway);
     let protocol_px = render_offscreen(&mut shell, true);
     assert_ne!(routes_px, protocol_px);
 
-    
     shell.gateway_tab = crate::ui::settings::GatewayTab::Pipeline;
     let pipeline_px = render_offscreen(&mut shell, true);
     assert_ne!(protocol_px, pipeline_px);
@@ -401,12 +388,10 @@ fn tray_close_reopen_resets_window_state_and_renders_cleanly() {
     shell.models_ui.provider_tab = ProviderDetailTab::Models;
     let _ = render_offscreen(&mut shell, false);
 
-    
     shell.drop_window_subviews();
     assert!(shell.models_ui.provider_search_query.is_empty());
     assert_eq!(shell.models_ui.provider_tab, ProviderDetailTab::Keys);
 
-    
     shell.models_ui.provider_search_query = "o3-reasoner".into();
     let _ = render_offscreen(&mut shell, false);
     assert_eq!(ModelCapabilityFilter::Reasoning.label(), "深度思考");
@@ -485,7 +470,6 @@ fn slice2_owned_files_enforce_line_caps_zero_allow_and_plain_chinese_copy() {
             "0 allow attribute redline violated in {path:?}"
         );
 
-        
         if name != "visual_tests.rs" {
             for line in content.lines() {
                 let trimmed = line.trim();
@@ -589,8 +573,6 @@ fn empty_custom_provider_plugin_is_probed_once_and_resolved_via_list_presets() {
         None
     );
 
-    
-    
     let (mut live, mut rx) = LiveMatrix::new_for_test();
     live.local_plugins = Some(LocalPluginsSnapshot {
         installed: installed_active,
@@ -720,8 +702,7 @@ fn providers_keys_tab_omits_quota_card_and_plugin_tab_fills_detail_width() {
             }
         }
     });
-    
-    
+
     live.provider_capabilities.push(ProviderCapabilityInfo {
         plugin_id: "provider-custom".into(),
         plugin_name: "自定义接口".into(),
@@ -770,8 +751,6 @@ fn providers_keys_tab_omits_quota_card_and_plugin_tab_fills_detail_width() {
         .expect("team-relay custom capability");
     assert_eq!(team_cap.protocols, vec!["openai", "anthropic", "gemini"]);
 
-    
-    
     let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
     shell.live = Some(live);
     shell.models_ui.selected_group = Some("provider-openai".into());
@@ -789,9 +768,6 @@ fn providers_keys_tab_omits_quota_card_and_plugin_tab_fills_detail_width() {
         "Model Providers Keys tab must not render the redundant quota card"
     );
 
-    
-    
-    
     shell.models_ui.selected_group = Some("provider-custom::team-relay".into());
     shell.models_ui.provider_tab = ProviderDetailTab::PluginConfig;
     ctx.frame(&mut off, &mut shell);
@@ -850,7 +826,6 @@ fn providers_keys_tab_omits_quota_card_and_plugin_tab_fills_detail_width() {
         "clicking Google Gemini must emit SetProviderProtocol"
     );
 
-    
     shell.text_scale = crate::tokens::MAX_TEXT_SCALE;
     shell.theme_sync_needed = true;
     let mut off_1280 = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen 1280");

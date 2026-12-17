@@ -1,5 +1,3 @@
-
-
 use cpui::{Color, Key, Place, Ui};
 use cpui_icons::IconName;
 
@@ -52,7 +50,6 @@ fn pairing_uri_palette_item(query: &str) -> Option<PaletteItem> {
 }
 
 impl ShellView {
-    
     pub(in crate::ui) fn command_palette_items(&self) -> Vec<PaletteItem> {
         let detected_agent_count = self
             .live
@@ -355,7 +352,6 @@ impl ShellView {
         items
     }
 
-    
     pub(in crate::ui) fn effective_palette_items(&self) -> Vec<PaletteItem> {
         if !self.is_remote_workspace()
             && let Some(pairing_item) = pairing_uri_palette_item(&self.palette_query)
@@ -433,7 +429,6 @@ impl ShellView {
         }
     }
 
-    
     pub(in crate::ui) fn command_palette_overlay(&mut self, ui: &mut Ui<'_>) {
         let shown = ui.animate_with(
             "command-palette-shown",
@@ -490,7 +485,6 @@ impl ShellView {
                     .shadow(sh_blur, sh_off, sh_col)
                     .opacity(shown)
                     .children(|ui| {
-                        
                         ui.row()
                             .w_fill()
                             .px(12.0)
@@ -547,7 +541,6 @@ impl ShellView {
                                 }
                             });
 
-                        
                         bounded_scroll_box(ui, 340.0).gap(2.0).children(|ui| {
                             if filtered.is_empty() {
                                 ui.row().p(16.0).children(|ui| {

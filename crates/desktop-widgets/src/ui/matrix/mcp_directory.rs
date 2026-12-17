@@ -1,8 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::mcp_registry as mcp;
 use super::{MatrixWorkbenchState, WorkbenchProps};
 use crate::hub::{Request, Response, find_installed_mcp_server};
 use crate::matrix::Capability;
@@ -18,6 +13,11 @@ use crate::ui::components::{
 };
 use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+use zenpie_api::mcp_registry as mcp;
 
 pub fn directory_grid_metrics(ui: &Ui<'_>) -> (usize, f32) {
     let (vp_w, _) = ui.window_size();
@@ -36,7 +36,6 @@ pub fn directory_grid_metrics(ui: &Ui<'_>) -> (usize, f32) {
     }
     (cols, calc_w(cols))
 }
-
 
 pub fn directory_card(
     ui: &mut Ui<'_>,
@@ -328,7 +327,6 @@ impl MatrixWorkbenchState {
         let mut add_listing: Option<(mcp::Listing, bool)> = None;
         let meta = &props.mcp_curated_meta;
 
-        
         let (cols, card_w) = directory_grid_metrics(ui);
 
         let filtered = filter_mcp_listings(
@@ -492,7 +490,7 @@ impl MatrixWorkbenchState {
                                                 });
                                         });
 
-                                        
+
                                         ui.row()
                                             .w_fill()
                                             .flex_wrap()
@@ -578,7 +576,6 @@ impl MatrixWorkbenchState {
                 }
             });
 
-        
         if let Some(cursor) = load_more_cursor {
             self.mcp_directory
                 .start_search(ui, props, false, Some(cursor));

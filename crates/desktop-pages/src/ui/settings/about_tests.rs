@@ -1,5 +1,3 @@
-
-
 use cpui::{Context, Offscreen};
 use zenpie_x::ota::{AssetFamily, PendingManifest, PreparedUpdate, UpdateState};
 
@@ -170,7 +168,6 @@ fn topbar_ready_pill_clicks_send_restart_command_and_has_no_hover_tooltip() {
     let cx = rect.x + rect.w * 0.5;
     let cy = rect.y + rect.h * 0.5;
 
-    
     ctx.input.pointer = Some((cx, cy));
     ctx.frame(&mut target, &mut shell);
     std::thread::sleep(Duration::from_millis(140));
@@ -186,7 +183,6 @@ fn topbar_ready_pill_clicks_send_restart_command_and_has_no_hover_tooltip() {
         "top-right OTA pill must not show a duplicate hover tooltip"
     );
 
-    
     ctx.input.pointer = Some((cx, cy));
     ctx.input.pressed = true;
     ctx.input.down = true;
@@ -215,7 +211,6 @@ fn topbar_ready_pill_clicks_send_restart_command_and_has_no_hover_tooltip() {
         "clicking Ready pill must restart directly instead of only navigating to About"
     );
 
-    
     ctx.input.pointer = Some((cx, cy));
     ctx.input.pressed = true;
     ctx.input.down = true;
@@ -237,7 +232,6 @@ fn topbar_ready_pill_clicks_send_restart_command_and_has_no_hover_tooltip() {
         "duplicate clicks while restarting must be ignored, got: {dup_commands:?}"
     );
 
-    
     upd_tx
         .send(Update::Error("安装目录不可写".into()))
         .expect("send error");

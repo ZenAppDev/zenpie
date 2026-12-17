@@ -1,5 +1,3 @@
-//! 插件安装包暂存预览、原子应用、回滚、卸载与管理路由。
-
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -19,7 +17,6 @@ use crate::gateway::state::host_version;
 use crate::gateway::{GatewayError, Shared, lock};
 
 impl Shared {
-    /// 暂存一个索引条目并返回 Diff：`id` 已安装时按其绑定来源更新，否则从 `source`（缺省官方源）首次安装。
     pub async fn preview(
         &self,
         id: &str,
@@ -46,7 +43,6 @@ impl Shared {
             .get(&source_id)
             .cloned()
             .ok_or_else(|| GatewayError::NotFound(format!("插件来源 {source_id}")))?;
-        // 用户显式触发暂存预览：走 Single-Flight + ETag 条件刷新（未变则 304 复用，离线自动回落缓存）
         let http = self.http_client();
         let fetched = self
             .sync_coord
@@ -106,7 +102,6 @@ impl Shared {
         Ok(diff)
     }
 
-    /// 从本地开发目录暂存插件并返回 Diff（`zenpie plugins install --dev <dir>`）。
     pub fn preview_dev(&self, dir: &Path) -> Result<UpdateDiff, GatewayError> {
         if !dir.is_dir() {
             return Err(GatewayError::Invalid(format!(
@@ -148,7 +143,6 @@ impl Shared {
         Ok(diff)
     }
 
-    /// 从社区单插件仓库地址直接暂存（无 `registry.json` 时自动回退探测最新 Release）。
     pub async fn preview_repo(
         &self,
         repository: &str,
@@ -203,7 +197,6 @@ impl Shared {
         Ok(diff)
     }
 
-    /// 原子切换独占槽位：停用同独占槽位上的旧插件并激活目标插件 `id`（官方与社区零特权差异）。
     pub async fn activate_exclusive(self: &Arc<Self>, id: &str) -> Result<Value, GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
         let target_slots: BTreeSet<zenpie_host::Slot> = {
@@ -259,8 +252,6 @@ impl Shared {
         Ok(json!({"ok": true, "active": id, "displaced": displaced}))
     }
 
-    /// 彻底卸载网关插件：拒绝本机槽位插件、排空观察者、清理配置/管线/主机授权、
-    /// 吊销信任账本并清理插件目录、暂存目录与回滚快照。
     pub async fn remove_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
         let plugins_dir = self.dirs.plugins();
@@ -369,7 +360,6 @@ impl Shared {
         Ok(())
     }
 
-    /// 应用暂存包：落盘、写信任账本（用户已在原生对话框确认 `confirmed_sha256`）、热重载；新版起不来自动回滚。
     pub async fn apply_staged(
         self: &Arc<Self>,
         id: &str,
@@ -406,7 +396,6 @@ impl Shared {
             let bytes = serde_json::to_vec(t).map_err(de)?;
             zenpie_x::atomic_write(&rollback_root.join("trust.json"), &bytes).map_err(de)?;
         }
-        // 用户确认的就是这份摘要：按新来源写入信任账本
         {
             let candidate = zenpie_host::Candidate {
                 manifest: staged.manifest.clone(),
@@ -416,11 +405,6 @@ impl Shared {
             lock(&self.ledger).confirm(&candidate);
         }
         self.save_ledger()?;
-        // 安装启用策略：
-        // - `enable == Some(true)`：用户显式选择「安装并启用」；
-        // - `enable == Some(false)`：用户显式选择「仅安装」；
-        // - `enable == None`：仅当首次安装空独占核心槽位（Router / Protocol / Mcp）时自动启用；
-        //   Provider / Tools 等插件绝不背着用户自动启用，交由用户自主选择。
         let should_enable = !was_installed
             && match enable {
                 Some(true) => true,
@@ -448,7 +432,6 @@ impl Shared {
         if let Some(zenpie_api::PluginState::Failed { reason }) = &state
             && was_installed
         {
-            // 新版实例化失败：自动回退到旧版与旧信任记录，不断流
             tracing::warn!(plugin = %id, "新版启动失败，自动回滚：{reason}");
             let rolled = self.rollback_plugin(id).await?;
             return Ok(json!({"applied": false, "rolled_back": rolled, "reason": reason}));
@@ -460,7 +443,6 @@ impl Shared {
         Ok(json!({"applied": true, "id": id, "version": staged.manifest.version, "state": state}))
     }
 
-    /// 回退到最近一份快照，并恢复当时的信任记录。
     pub async fn rollback_plugin(self: &Arc<Self>, id: &str) -> Result<String, GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
         let root = self.dirs.plugins().join(".rollback").join(id);
@@ -481,7 +463,6 @@ impl Shared {
         Ok(version)
     }
 
-    /// 版本锁定（缺少安装记录的同源旧插件会按 ADR-0013 严格仓库匹配补建安装记录）。
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
         let mut st = match InstallState::load(&self.dirs.data, id) {
@@ -513,7 +494,6 @@ impl Shared {
         st.save(&self.dirs.data, id).map_err(de)
     }
 
-    /// 无头批量更新：只自动放行「权限未扩张且未升格 rust-dylib」的更新（ `--yes-unchanged-perms`）。
     pub async fn update_unchanged_perms(self: &Arc<Self>) -> Result<Value, GatewayError> {
         let mut applied = Vec::new();
         let mut needs_review = Vec::new();
@@ -537,8 +517,6 @@ impl Shared {
         Ok(json!({"applied": applied, "needs_review": needs_review}))
     }
 }
-
-// ------------------------------------------------------------------ 管理 API
 
 type R<T> = Result<Json<T>, AdminError>;
 

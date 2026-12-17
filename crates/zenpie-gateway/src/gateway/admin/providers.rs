@@ -1,5 +1,3 @@
-//! 供应商能力描述符解析与并发额度/余额查询（/api/v1/providers、/api/v1/providers/quota）。
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,9 +18,7 @@ use zenpie_host::wasm::{HostKeyPools, unwrap_result};
 use super::{AdminError, AdminResult};
 use crate::gateway::{Shared, pipeline, provider_models};
 
-/// 单个供应商 `list-providers` 的超时预算。
 const QUOTA_LIST_BUDGET: Duration = Duration::from_secs(10);
-/// 单个供应商 `provider.quota` 的超时预算（单供应商隔离，避免慢上游拖垮整页）。
 const QUOTA_CALL_BUDGET: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -332,7 +328,6 @@ pub(super) fn interpret_quota_value(
                     latency_ms,
                 };
             }
-            // Canonical `"ok"` or safe fallback for third-party plugins omitting `"status"`.
             Some("ok") | None => {
                 return match serde_json::from_value::<ProviderQuotaSnapshot>(ok_val.clone()) {
                     Ok(mut snap) => {
@@ -450,7 +445,6 @@ fn active_provider_plugins(s: &Shared) -> Vec<(String, String)> {
     list
 }
 
-/// `GET /api/v1/providers`：轻量枚举全部已激活 `provider` 插件声明的供应商与能力提示（零上游网络请求）。
 pub(super) async fn list_providers(
     State(s): State<Arc<Shared>>,
 ) -> Json<Vec<ProviderCapabilityInfo>> {
@@ -525,7 +519,6 @@ pub(super) async fn list_providers(
     Json(out)
 }
 
-/// `PUT /api/v1/providers/protocol`：覆盖或清除单个供应商的优先上游协议（`None` / `"auto"` 恢复自动原生优先）。
 pub(super) async fn put_provider_protocol(
     State(s): State<Arc<Shared>>,
     Json(req): Json<UpdateProviderProtocolRequest>,
@@ -578,22 +571,16 @@ pub(super) async fn put_provider_protocol(
 
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct ProvidersQuotaQuery {
-    /// 仅返回已配置对应 KeyPool 且支持配额查询的供应商条目（桌面端自适应隐藏未绑定区域/供应商）。
     #[serde(default)]
     configured_only: bool,
-    /// 显式强制绕过 60 秒服务端缓存并重新向上游拉取配额（仅在用户手动点击刷新时使用）。
     #[serde(default)]
     force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ConfiguredQuotaAction {
-    /// Dedicated or primary quota pool has keys; invoke `provider.quota`.
     Query,
-    /// Primary inference pool has keys, while dedicated management/quota pool is missing;
-    /// emit an actionable `Unconfigured` entry pointing directly to the missing pool.
     PromptDedicatedPool(String),
-    /// Provider has no keys configured at all; skip in `configured_only` mode.
     Skip,
 }
 
@@ -661,11 +648,6 @@ pub(super) fn retain_configured_quota_entry(
     }
 }
 
-/// `GET /api/v1/providers/quota`：服务端 60 秒 TTL 缓存 + Single-Flight 并发查询全部已激活 `provider` 插件的配额与余额（ 03-plugin-abi.md
-///
-/// 单个插件或 provider 的超时、未配置、不支持或报错均局部隔离，绝不拖垮其它条目，且全部提示文本经宿主强制脱敏。
-/// 传入 `?configured_only=true` 时，自动跳过未配置 KeyPool 的供应商与不支持配额的供应商；
-/// 传入 `?force=true` 时绕过 60 秒缓存立即刷新。
 pub(super) async fn providers_quota(
     State(s): State<Arc<Shared>>,
     Query(query): Query<ProvidersQuotaQuery>,
@@ -680,14 +662,12 @@ pub(super) async fn providers_quota(
     Json(resp)
 }
 
-/// 并发向上游活跃 `provider` 插件拉取实时配额快照（由 `ProviderQuotaCache` 与后台事件驱动配额保鲜任务调用）。
 pub(super) async fn fetch_providers_quota(
     s: &Arc<Shared>,
     configured_only: bool,
 ) -> ProviderQuotaResponse {
     let cfg = s.config();
 
-    // 1. 并发枚举各活跃 provider 插件导出的 provider 列表
     let list_futs = active_provider_plugins(s)
         .into_iter()
         .map(|(plugin_id, plugin_name)| {
@@ -846,7 +826,6 @@ pub(super) async fn fetch_providers_quota(
         }
     }
 
-    // 2. 并发拉取每个 provider 的配额快照（单条目超时与错误隔离）
     entries.extend(futures_util::future::join_all(quota_tasks).await);
     if configured_only {
         entries.retain(|e| retain_configured_quota_entry(&cfg, e));

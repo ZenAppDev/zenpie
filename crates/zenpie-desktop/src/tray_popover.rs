@@ -1,22 +1,3 @@
-//! Material Design 3 System Tray Mini Popover (`440px` wide × fixed `392px` at `1.0x`)
-//! and Right-Click Quick Menu (`248px` wide × `220..340px`) in CPUI immediate mode.
-//!
-//! 100% safe Rust (`#![forbid(unsafe_code)]`) featuring:
-//! - Crisp rounded window compositing across platforms:
-//!   - macOS: native frosted vibrancy (`WindowBackdrop::Blurred` / `Mica` / `MicaAlt`) paired
-//!     with semi-transparent CPUI surfaces;
-//!   - Windows (10 & 11): per-pixel transparent window (`WindowBackdrop::Transparent`) with the
-//!     implicit `WS_CAPTION` frame stripped once to borderless `WS_POPUP`, eliminating square/8px
-//!     DWM corner artifacts outside our `16px`/`14px` rounded cards;
-//! - Fixed popover height across every tab and snapshot update with zero vertical scrollbars and
-//!   compact inline pagination (`‹ 1/N ›`), eliminating tab-click screen-position drift completely;
-//! - Edge-aware `打开主窗口` placement (`PopoverAnchorEdge::Top` -> top header on macOS;
-//!   `PopoverAnchorEdge::Bottom` -> bottom footer beside `退出 ▾` on Windows);
-//! - Reliable blur-to-hide (`ui.window_focused()`), Windows foreground-loss & outside-click
-//!   defense-in-depth watcher (`sample_popup_focus` + `PopupDismissTracker`), and `Esc`-to-hide;
-//! - 3–4 everyday-Chinese pill tabs (`AI 工具` / `用量` / `请求记录` / conditional `工具与技能`
-//!   which is strictly omitted when both `mcp_enabled` and `skills_enabled` are false).
-
 mod agents_tab;
 mod chrome;
 mod menu;
@@ -45,31 +26,19 @@ use crate::ui::{apply_window_backdrop, brand_icon_dark, brand_icon_light};
 
 pub use self::menu::{TrayMenuView, desired_quick_menu_height};
 
-/// Max AI tool rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const AGENTS_PER_PAGE: usize = 4;
-/// Max provider quota rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const QUOTAS_PER_PAGE: usize = 3;
-/// Max provider quota rows rendered per page when the usage-plugin install banner is also visible.
 pub const QUOTAS_PER_PAGE_WITH_BANNER: usize = 2;
-/// Max recent request rows rendered in the fixed-height tray popover (full fill, no pagination).
 pub const REQUESTS_VISIBLE_COUNT: usize = 5;
-/// Max MCP capability/server rows rendered per page in the fixed-height tray popover (zero scrolling).
 pub const MCP_PER_PAGE: usize = 4;
 
-/// Compute the per-row height for the `最近请求` tab so [`REQUESTS_VISIBLE_COUNT`] rows fill the
-/// full vertical panel cleanly across text scales with zero bottom gap and zero scrollbars.
 pub fn recent_request_row_height(text_scale: f32) -> f32 {
     let total_h = fixed_popover_height(text_scale);
-    // 2px outer border + 48px header + 46px tabs + 46px footer + 10px body bottom pad
-    // + 28px section header (22px + 6px gap) + 2px panel border = 182px.
     let panel_inner_h = (total_h - 182.0).max(160.0);
     let dividers = REQUESTS_VISIBLE_COUNT.saturating_sub(1) as f32;
     ((panel_inner_h - dividers) / REQUESTS_VISIBLE_COUNT as f32).floor()
 }
 
-/// Pure slice pagination helper used by tray popover tabs to eliminate vertical scrollbars.
-///
-/// Returns `(page_slice, clamped_page_index, total_pages)` where `total_pages >= 1`.
 pub fn paginate_slice<T>(items: &[T], page: usize, per_page: usize) -> (&[T], usize, usize) {
     let per_page = per_page.max(1);
     if items.is_empty() {
@@ -82,22 +51,16 @@ pub fn paginate_slice<T>(items: &[T], page: usize, per_page: usize) -> (&[T], us
     (&items[start..end], clamped, total_pages)
 }
 
-/// Pill tabs inside the mini tray popover (everyday Chinese copy, zero jargon).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PopoverTab {
-    /// Detected AI tools with active model, sync mode, and inline context-cap picker.
     #[default]
     Agents,
-    /// Today's requests / tokens / latency + provider quota progress bars.
     Usage,
-    /// Recent local gateway request traces with inline pagination and jump-to-main action.
     Requests,
-    /// MCP & Skills summary — strictly omitted when both `mcp_enabled` and `skills_enabled` are false.
     Tools,
 }
 
 impl PopoverTab {
-    /// Everyday Chinese display label for the segmented pill tab.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Agents => "AI 工具",
@@ -107,7 +70,6 @@ impl PopoverTab {
         }
     }
 
-    /// Matching icon from `cpui-icons`.
     pub const fn icon(self) -> IconName {
         match self {
             Self::Agents => IconName::Terminal,
@@ -117,7 +79,6 @@ impl PopoverTab {
         }
     }
 
-    /// Stable key suffix.
     pub const fn key(self) -> &'static str {
         match self {
             Self::Agents => "agents",
@@ -128,10 +89,6 @@ impl PopoverTab {
     }
 }
 
-/// Compute the ordered list of visible mini popover pill tabs.
-///
-/// Strictly omits [`PopoverTab::Tools`] (`工具与技能`) when BOTH `mcp_enabled` and `skills_enabled`
-/// are `false`.
 pub fn visible_tabs(mcp_enabled: bool, skills_enabled: bool) -> Vec<PopoverTab> {
     let mut tabs = vec![PopoverTab::Agents, PopoverTab::Usage, PopoverTab::Requests];
     if mcp_enabled || skills_enabled {
@@ -140,7 +97,6 @@ pub fn visible_tabs(mcp_enabled: bool, skills_enabled: bool) -> Vec<PopoverTab> 
     tabs
 }
 
-/// Ensure the active tab stays valid when MCP / Skills capabilities are disabled dynamically.
 pub const fn normalize_tab(
     current: PopoverTab,
     mcp_enabled: bool,
@@ -153,10 +109,6 @@ pub const fn normalize_tab(
     }
 }
 
-/// Compute the fixed mini popover height from user `text_scale` (`392px` at `1.0x`).
-///
-/// Intentionally independent of active tab and snapshot item counts so switching tabs or
-/// receiving asynchronous quota/snapshot updates never resizes or shifts the popup window.
 pub fn fixed_popover_height(text_scale: f32) -> f32 {
     let scale = clamp_text_scale(text_scale);
     (POPOVER_FIXED_HEIGHT * (0.72 + 0.28 * scale))
@@ -164,18 +116,10 @@ pub fn fixed_popover_height(text_scale: f32) -> f32 {
         .clamp(POPOVER_MIN_HEIGHT, POPOVER_MAX_HEIGHT)
 }
 
-/// Compatibility wrapper returning [`fixed_popover_height`] at `1.0x` text scale.
 pub fn desired_popover_height(_snapshot: &TraySnapshot, _tab: PopoverTab) -> f32 {
     fixed_popover_height(1.0)
 }
 
-/// Resolve the tray popup [`WindowBackdrop`] for a given target OS.
-///
-/// - **Windows (`is_windows = true`)**: always uses [`WindowBackdrop::Transparent`] so per-pixel
-///   alpha clips cleanly to our exact `16px`/`14px` rounded card contour without DWM rectangular
-///   or 8px corner bleed on Windows 10/11.
-/// - **Non-Windows (macOS)**: uses at least [`WindowBackdrop::Blurred`] so native `NSVisualEffectView`
-///   frosted vibrancy stays active even when the main window uses a solid preset.
 pub const fn popover_backdrop_for_os(palette: &Palette, is_windows: bool) -> WindowBackdrop {
     if is_windows {
         WindowBackdrop::Transparent
@@ -187,12 +131,10 @@ pub const fn popover_backdrop_for_os(palette: &Palette, is_windows: bool) -> Win
     }
 }
 
-/// Resolve the tray popup [`WindowBackdrop`] for the current compile target.
 pub const fn popover_backdrop(palette: &Palette) -> WindowBackdrop {
     popover_backdrop_for_os(palette, cfg!(target_os = "windows"))
 }
 
-/// Resolve the outer rounded card background opacity for tray popups.
 pub fn popup_surface_alpha(palette: &Palette, is_quick_menu: bool, is_windows: bool) -> f32 {
     if is_windows {
         if palette.is_translucent() {
@@ -211,7 +153,6 @@ pub fn popup_surface_alpha(palette: &Palette, is_quick_menu: bool, is_windows: b
     }
 }
 
-/// Resolve gradient stop opacity for tray popups on translucent gradient themes.
 pub fn popup_gradient_alpha(base_alpha: f32, is_windows: bool) -> f32 {
     let clamped = base_alpha.clamp(0.0, 1.0);
     if is_windows {
@@ -221,7 +162,6 @@ pub fn popup_gradient_alpha(base_alpha: f32, is_windows: bool) -> f32 {
     }
 }
 
-/// Resolve the outer `1px` border color for tray popups.
 pub fn popup_border_color(palette: &Palette, is_windows: bool) -> Color {
     if is_windows {
         c_alpha(
@@ -236,14 +176,11 @@ pub fn popup_border_color(palette: &Palette, is_windows: bool) -> Color {
     }
 }
 
-/// Mask sensitive account / provider labels when `hide_accounts` privacy mode is enabled.
 pub fn mask_if_hidden(value: &str, hide_accounts: bool) -> String {
     crate::ui::components::mask_account(value, hide_accounts)
 }
 
-/// Callback used by [`TrayPopoverView`] to emit [`TrayEvent`] actions to the application host.
 pub type PopoverEventCallback = Arc<dyn Fn(TrayEvent) + Send + Sync>;
-/// Callback invoked whenever the popover hides itself (blur, Esc, or action-induced dismiss).
 pub type PopoverDismissCallback = Arc<dyn Fn() + Send + Sync>;
 
 pub(super) use crate::tray::strip_leading_v;
@@ -284,7 +221,6 @@ pub(super) fn extract_win32_hwnd(ui: &Ui<'_>) -> isize {
     }
 }
 
-/// CPUI immediate-mode system tray mini popover view (`440px × 392px` at `1.0x`, zero scroll).
 pub struct TrayPopoverView {
     store: TrayStore,
     cached_rev: u64,
@@ -296,7 +232,6 @@ pub struct TrayPopoverView {
     agents_page: usize,
     quotas_page: usize,
     mcp_page: usize,
-    /// Agent plugin ID whose compact single-row inline context preset bar is currently open.
     context_picker_agent: Option<String>,
     brand_light: Option<Bitmap>,
     brand_dark: Option<Bitmap>,
@@ -341,7 +276,6 @@ impl std::fmt::Debug for TrayPopoverView {
 }
 
 impl TrayPopoverView {
-    /// Construct a new CPUI tray popover bound to [`TrayStore`] and [`DesktopPrefs`].
     pub fn new(
         store: TrayStore,
         prefs: DesktopPrefs,
@@ -387,25 +321,20 @@ impl TrayPopoverView {
         }
     }
 
-    /// Attach the resolved [`TrayAnchor`] so Windows snaps the borderless popup accurately
-    /// to the taskbar work-area edge across DPI scales.
     pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
         self.anchor_edge = anchor.edge;
         self.anchor = Some(anchor);
         self
     }
 
-    /// Update active preferences (theme, font, privacy mask).
     pub fn set_prefs(&mut self, prefs: DesktopPrefs) {
         self.prefs = prefs;
     }
 
-    /// Active popover tab.
     pub const fn active_tab(&self) -> PopoverTab {
         self.tab
     }
 
-    /// Programmatically select a tab (used in headless tests).
     pub fn set_tab(&mut self, tab: PopoverTab) {
         let (mcp, skills) = self
             .store
@@ -508,8 +437,6 @@ impl TrayPopoverView {
             }
         }
 
-        // Key::Escape excludes open nested popovers (such as the Windows `退出 ▾` menu),
-        // so Escape closes the nested menu first and the whole tray popover on the next press.
         if ui.key_pressed(Key::Escape) {
             self.dismiss(ui);
             return false;
@@ -567,7 +494,6 @@ impl TrayPopoverView {
         }
     }
 
-    /// Render the CPUI tray mini popover into `ui`.
     pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
         if !self.poll_window_lifecycle(ui) {
             return;

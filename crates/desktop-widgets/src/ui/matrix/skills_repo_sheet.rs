@@ -1,7 +1,3 @@
-use std::sync::{Arc, mpsc};
-use cpui::{Key, Ui};
-use tokio::sync::mpsc::unbounded_channel;
-use zenpie_agent::skills_discovery as skills;
 use super::WorkbenchProps;
 use super::skills_directory::{SkillsDirectoryState, SkillsHubOp};
 use crate::hub::{Request, Response};
@@ -14,6 +10,10 @@ use crate::ui::components::{
 };
 use crate::ui::hub_drawer::HubStream;
 use crate::ui::motion::motion_for;
+use cpui::{Key, Ui};
+use std::sync::{Arc, mpsc};
+use tokio::sync::mpsc::unbounded_channel;
+use zenpie_agent::skills_discovery as skills;
 
 pub fn resolve_candidate_path(repo: &skills::RepositorySkills, id_or_path: &str) -> Option<String> {
     if let Some(exact) = repo.candidates().iter().find(|c| c.as_str() == id_or_path) {
@@ -224,7 +224,6 @@ impl SkillsDirectoryState {
                 .py(16.0)
                 .gap(12.0)
                 .children(|ui| {
-                    
                     if modal.items.len() > 1 {
                         let all_uninstalled: Vec<String> = modal
                             .items
@@ -256,7 +255,6 @@ impl SkillsDirectoryState {
                             });
                     }
 
-                    
                     for (idx, (key, item_title, is_installed)) in modal.items.iter().enumerate() {
                         let mut is_checked = modal.checked.contains(key);
                         let is_previewing = modal.previewing_id.as_deref() == Some(key.as_str());
@@ -326,7 +324,6 @@ impl SkillsDirectoryState {
                         });
                     }
 
-                    
                     if let Some(prev_key) = modal.previewing_id.clone()
                         && let Some(review) = modal.reviews.get(&prev_key).cloned()
                     {
@@ -420,7 +417,6 @@ impl SkillsDirectoryState {
                         );
                     }
 
-                    
                     let active_cols: Vec<_> = props
                         .agent_columns
                         .iter()

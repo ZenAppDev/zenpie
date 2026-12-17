@@ -1,7 +1,3 @@
-//! macOS tray popup anchor probing via `libobjc` (zero extra crate dependencies):
-//! queries `NSScreen.screens`, `NSEvent.mouseLocation`, and the clicked `NSStatusBarWindow` frame,
-//! converting AppKit bottom-left coordinates into `winit`/CPUI top-left logical coordinates.
-
 #![expect(
     unsafe_code,
     reason = "macOS 托盘弹窗锚点定位需通过 libobjc 查询 NSScreen、NSEvent.mouseLocation 与 NSStatusBarWindow 坐标"
@@ -148,7 +144,6 @@ unsafe fn msg_f64(receiver: *mut c_void, selector: *mut c_void) -> f64 {
 
 #[inline]
 unsafe fn msg_point(receiver: *mut c_void, selector: *mut c_void) -> NsPoint {
-    // Both aarch64 and x86_64 macOS return two-f64 structs (`NSPoint`, 16 bytes) in FP registers.
     let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> NsPoint =
         unsafe { std::mem::transmute(objc_msgSend as *const ()) };
     unsafe { f(receiver, selector) }
@@ -178,8 +173,6 @@ unsafe fn msg_rect(receiver: *mut c_void, selector: *mut c_void) -> NsRect {
     }
 }
 
-/// Convert an AppKit global logical rect (origin at bottom-left of primary screen, Y up)
-/// into `winit`/CPUI top-left logical coordinates (origin at top-left of primary screen, Y down).
 fn appkit_rect_to_top_left(rect: NsRect, primary_height: f64) -> RectF {
     RectF::new(
         rect.origin.x as f32,
@@ -277,8 +270,6 @@ fn resolve_macos_anchor(
     };
 
     let edge = infer_anchor_edge(anchor_rect, work_area, true);
-    // When macOS "Automatically hide and show the menu bar" is enabled, `visibleFrame` starts at
-    // the very top of the display; still keep the popover below the revealed status bar item.
     if edge == PopoverAnchorEdge::Top && work_area.y <= screen_tl.y + 1.0 {
         let bar_bottom = anchor_rect
             .bottom()
@@ -389,7 +380,6 @@ fn query_status_bar_window_frames() -> Vec<NsRect> {
     out
 }
 
-/// Probe live macOS display metrics + clicked status bar icon rect into a logical [`TrayAnchor`].
 pub(super) fn probe_anchor(_raw_physical_rect: Option<(f64, f64, f64, f64)>) -> Option<TrayAnchor> {
     if unsafe { pthread_main_np() } != 1 {
         return None;
@@ -404,7 +394,6 @@ pub(super) fn probe_anchor(_raw_physical_rect: Option<(f64, f64, f64, f64)>) -> 
     resolve_macos_anchor(&screens, mouse_location, &status_bar_frames)
 }
 
-/// Register the macOS tray anchor probe hook during GUI startup.
 pub(super) fn register_probe() {
     zenpie_desktop::tray::register_anchor_probe(probe_anchor);
 }
@@ -426,7 +415,6 @@ mod tests {
 
     #[test]
     fn wide_display_anchors_popover_directly_below_right_edge_tray_icon() {
-        // 1920x1080 scaled display (where the old hardcoded 1440px fallback left a ~470pt gap).
         let screens = [MacScreenInfo {
             frame: NsRect::new(0.0, 0.0, 1920.0, 1080.0),
             visible_frame: NsRect::new(0.0, 60.0, 1920.0, 995.0),
@@ -445,7 +433,6 @@ mod tests {
         assert_eq!(anchor.anchor_rect, RectF::new(1880.0, 0.0, 28.0, 25.0));
 
         let placed = compute_popover_placement(&anchor, POPOVER_FIXED_HEIGHT);
-        // Right edge hugs the screen margin right underneath the icon (no ~470pt gap!).
         assert_eq!(placed.bounds.right(), 1920.0 - POPOVER_SCREEN_MARGIN);
         assert_eq!(placed.bounds.y, 25.0 + POPOVER_EDGE_GAP);
         assert!(placed.bounds.x <= anchor.anchor_rect.x);
@@ -475,7 +462,6 @@ mod tests {
         assert!(((placed.bounds.x + placed.bounds.width * 0.5) - 1715.0).abs() < 0.01);
         assert_eq!(placed.bounds.y, 25.0 + POPOVER_EDGE_GAP);
 
-        // When no status bar window is nearby (e.g. third-party menubar manager), falls back cleanly to cursor.
         let far_win = NsRect::new(100.0, 1415.0, 30.0, 25.0);
         let fallback = resolve_macos_anchor(&screens, mouse, &[far_win]).expect("cursor fallback");
         let fallback_placed = compute_popover_placement(&fallback, POPOVER_FIXED_HEIGHT);
@@ -491,13 +477,11 @@ mod tests {
             visible_frame: NsRect::new(0.0, 70.0, 1728.0, 1010.0),
             scale_factor: 2.0,
         };
-        // Secondary 2560x1440 monitor to the right, top-aligned with primary (AppKit y = -323..1117).
         let right_display = MacScreenInfo {
             frame: NsRect::new(1728.0, -323.0, 2560.0, 1440.0),
             visible_frame: NsRect::new(1728.0, -323.0, 2560.0, 1415.0),
             scale_factor: 2.0,
         };
-        // Upper 1920x1080 monitor stacked above primary (AppKit y = 1117..2197).
         let upper_display = MacScreenInfo {
             frame: NsRect::new(0.0, 1117.0, 1920.0, 1080.0),
             visible_frame: NsRect::new(0.0, 1117.0, 1920.0, 1055.0),
@@ -505,7 +489,6 @@ mod tests {
         };
         let screens = [primary, right_display, upper_display];
 
-        // Click near right edge of right_display menubar.
         let right_anchor = resolve_macos_anchor(
             &screens,
             NsPoint {
@@ -524,7 +507,6 @@ mod tests {
         );
         assert!((r_top - (1092.0 - f64::from(POPOVER_EDGE_GAP))).abs() < 0.01);
 
-        // Click near right edge of upper_display menubar.
         let upper_anchor = resolve_macos_anchor(
             &screens,
             NsPoint {

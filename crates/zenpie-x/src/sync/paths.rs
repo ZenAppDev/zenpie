@@ -1,26 +1,18 @@
-//! 跨平台路径清洗与展开、规范序列化及硬排除清单守门（docs/architecture/11-cross-device-sync.md 的「哪些内容不会同步」与「冲突怎么处理」两节）。
-
 use serde_json::Value;
 
 use super::SyncError;
 pub use crate::crypto::sha256_hex;
 use crate::dirs::Dirs;
 
-/// 跨 OS 路径映射上下文（导出归约为逻辑前缀，导入还原为目标机原生路径）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathContext {
-    /// 当前用户主目录（`$HOME`）。
     pub home: String,
-    /// 当前 ZenPie 根目录（`$ZENPIE_HOME`）。
     pub zenpie_home: String,
-    /// 可选当前项目代码仓根目录（`$REPO_ROOT`）。
     pub repo_root: Option<String>,
-    /// 目标机是否为 Windows（决定展开时使用 `\` 还是 `/`）。
     pub is_windows: bool,
 }
 
 impl PathContext {
-    /// 从当前宿主机环境与 [`Dirs`] 自动构建。
     pub fn current(dirs: &Dirs, repo_root: Option<String>) -> Self {
         let home = crate::dirs::home_dir()
             .map(|p| dunce::simplified(&p).to_string_lossy().into_owned())
@@ -83,10 +75,6 @@ fn is_logical_prefix(p: &str) -> bool {
     false
 }
 
-/// 导出路径清洗（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）：
-/// - 将本机路径归约为 `$REPO_ROOT/...`、`$ZENPIE_HOME/...` 或 `$HOME/...`（统一 POSIX `/`）；
-/// - 已是逻辑前缀的路径规范化为 POSIX `/`；
-/// - 无法归约的 OS 裸绝对路径（`/Volumes/...`、`D:\secret\...`、UNC）严格 fail-closed 拦截！
 pub fn sanitize_path(raw: &str, ctx: &PathContext) -> Result<String, SyncError> {
     let clean = to_posix_clean(raw);
     if clean.is_empty() {
@@ -97,7 +85,6 @@ pub fn sanitize_path(raw: &str, ctx: &PathContext) -> Result<String, SyncError> 
     }
 
     let ignore_case = ctx.is_windows || is_windows_drive_abs(&clean);
-    // 优先匹配更具体的长前缀：$REPO_ROOT -> $ZENPIE_HOME -> $HOME
     let mut candidates: Vec<(&str, String)> = Vec::new();
     if let Some(rr) = &ctx.repo_root {
         let p = to_posix_clean(rr);
@@ -125,7 +112,6 @@ pub fn sanitize_path(raw: &str, ctx: &PathContext) -> Result<String, SyncError> 
         }
     }
 
-    // 裸绝对路径无法映射：fail-closed 拒绝写入同步仓库（防止泄露本机路径/用户名或跨 OS 失效）
     if clean.starts_with('/') || is_windows_drive_abs(&clean) || clean.starts_with("//") {
         return Err(SyncError::UnmappedAbsolutePath(raw.to_string()));
     }
@@ -133,7 +119,6 @@ pub fn sanitize_path(raw: &str, ctx: &PathContext) -> Result<String, SyncError> 
     Ok(clean)
 }
 
-/// 导入路径展开（docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）：将 `$HOME` / `$ZENPIE_HOME` / `$REPO_ROOT` 还原为目标机原生路径。
 pub fn resolve_path(logical: &str, ctx: &PathContext) -> Result<String, SyncError> {
     let clean = to_posix_clean(logical);
     if clean.split('/').any(|seg| seg == "..") {
@@ -169,12 +154,10 @@ fn join_posix(base: &str, rest: &str) -> String {
     }
 }
 
-/// 递归清洗 JSON 中命名为路径类字段（`path` / `root` / `dir` / `workspace` / `paths` / `extra_roots`）的值。
 pub fn sanitize_value_paths(value: &Value, ctx: &PathContext) -> Result<Value, SyncError> {
     transform_value_paths(value, ctx, true)
 }
 
-/// 递归将 JSON 中路径类字段的逻辑前缀还原为目标机原生路径。
 pub fn resolve_value_paths(value: &Value, ctx: &PathContext) -> Result<Value, SyncError> {
     transform_value_paths(value, ctx, false)
 }
@@ -248,7 +231,6 @@ fn transform_path_leaf(
     }
 }
 
-/// 硬排除清单守门（docs/architecture/11-cross-device-sync.md 的「哪些内容不会同步」一节）：任何禁止同步或含路径穿越的相对路径一律拒绝。
 pub fn is_hard_excluded(rel_path: &str) -> bool {
     let p = rel_path.trim().replace('\\', "/");
     if p.is_empty()
@@ -308,7 +290,6 @@ pub fn is_hard_excluded(rel_path: &str) -> bool {
     false
 }
 
-/// 统一规范换行符为 LF 并保证非空文本末尾带单个 `\n`。
 pub fn normalize_lf(text: &str) -> Vec<u8> {
     if !text.contains('\r') {
         if text.is_empty() || text.ends_with('\n') {
@@ -326,9 +307,6 @@ pub fn normalize_lf(text: &str) -> Vec<u8> {
     s.into_bytes()
 }
 
-/// 递归按键名升序规范序列化 JSON（2 空格缩进、LF 换行、尾 `\n`，见 docs/architecture/11-cross-device-sync.md 的「冲突怎么处理」一节）。
-///
-/// 本工作区 `serde_json` 未启用 `preserve_order`，`serde_json::Map` 底层即为有序 `BTreeMap`，无需递归克隆重排。
 pub fn canonical_json_bytes(value: &Value) -> Vec<u8> {
     let mut bytes = serde_json::to_vec_pretty(value).unwrap_or_else(|_| b"{}".to_vec());
     if !bytes.is_empty() && !bytes.ends_with(b"\n") {
@@ -375,7 +353,6 @@ mod tests {
             r"C:\Users\Alice\projects\app"
         );
 
-        // 未映射裸绝对路径必须 fail-closed 拦截
         assert!(matches!(
             sanitize_path(r"D:\secret\private.pem", &win),
             Err(SyncError::UnmappedAbsolutePath(_))
@@ -416,7 +393,6 @@ mod tests {
         assert!(a.ends_with(b"\n"));
         assert!(!a.contains(&b'\r'));
 
-        // Multi-byte UTF-8 paths whose char boundaries do not align with prefix byte len must not panic.
         assert_eq!(strip_prefix_dir("/Users/张三/app", "/Users/ab", true), None);
         assert_eq!(
             strip_prefix_dir("/Users/张三/app", "/Users/张三", false),

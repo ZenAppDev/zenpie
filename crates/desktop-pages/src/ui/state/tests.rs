@@ -330,7 +330,6 @@ fn approval_loading_survives_background_notice_and_clears_on_workspace_switch() 
             host: PluginHost::Gateway,
         }));
 
-    
     shell.apply_session_update(Update::Notice("后台常规插件检查完成".into()));
     assert!(
         matches!(
@@ -340,7 +339,6 @@ fn approval_loading_survives_background_notice_and_clears_on_workspace_switch() 
         "background Notice must preserve active Loading approval modal"
     );
 
-    
     shell.apply_session_update(Update::WorkspaceState {
         active: WorkspaceTarget::Remote("srv-1".into()),
         local_inference_url: "http://127.0.0.1:3625".into(),
@@ -406,7 +404,6 @@ fn approval_modal_dispatches_install_only_and_install_and_enable_flags() {
             ctx.frame(target, shell);
         };
 
-    
     shell.live.as_mut().expect("live").approval = Some(ApprovalModalState::Ready(make_dialog()));
     ctx.frame(&mut target, &mut shell);
     ctx.frame(&mut target, &mut shell);
@@ -434,7 +431,6 @@ fn approval_modal_dispatches_install_only_and_install_and_enable_flags() {
         "clicking 仅安装 must send ConfirmApply with enable_after_install: false"
     );
 
-    
     shell.live.as_mut().expect("live").approval = Some(ApprovalModalState::Ready(make_dialog()));
     ctx.frame(&mut target, &mut shell);
     ctx.frame(&mut target, &mut shell);
@@ -469,7 +465,6 @@ fn navigating_to_usage_or_overview_uses_60s_quota_cache() {
     let (live, mut rx) = LiveMatrix::new_for_test();
     shell.live = Some(live);
 
-    
     shell.navigate_to(PageId::Usage);
     let cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
     assert!(
@@ -484,7 +479,6 @@ fn navigating_to_usage_or_overview_uses_60s_quota_cache() {
         "page navigation must never trigger manual force RefreshProviderQuotas"
     );
 
-    
     let now = zenpie_x::now_unix_secs();
     if let Some(live) = shell.live.as_mut() {
         live.provider_quotas = Some(ProviderQuotaResponse {
@@ -504,7 +498,6 @@ fn navigating_to_usage_or_overview_uses_60s_quota_cache() {
         "fresh (<60s) quota cache must skip refetch on tab switches, got {fresh_cmds:?}"
     );
 
-    
     if let Some(live) = shell.live.as_mut() {
         live.provider_quotas_fetched_at = Some(now.saturating_sub(65));
     }
@@ -644,7 +637,6 @@ fn live_usage_state_reconciles_inflight_prevents_resurrection_and_filters_mcp_no
     let (live, _rx) = LiveMatrix::new_for_test();
     shell.live = Some(live);
 
-    
     shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
         request_id: "req_1".into(),
         kind: "inference".into(),
@@ -686,7 +678,6 @@ fn live_usage_state_reconciles_inflight_prevents_resurrection_and_filters_mcp_no
         assert_eq!(usage.inflight[0].agent.as_deref(), Some("demo-agent"));
     }
 
-    
     shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
         request_id: "req_1".into(),
         kind: "inference".into(),
@@ -717,7 +708,6 @@ fn live_usage_state_reconciles_inflight_prevents_resurrection_and_filters_mcp_no
         );
     }
 
-    
     shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
         request_id: "mcp_noise".into(),
         kind: "mcp".into(),
@@ -749,7 +739,6 @@ fn live_usage_state_reconciles_inflight_prevents_resurrection_and_filters_mcp_no
     }));
     assert!(shell.live.as_ref().expect("live").usage.inflight.is_empty());
 
-    
     shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
         request_id: "req_missed_done".into(),
         kind: "inference".into(),
@@ -764,7 +753,6 @@ fn live_usage_state_reconciles_inflight_prevents_resurrection_and_filters_mcp_no
     }]));
     assert!(shell.live.as_ref().expect("live").usage.inflight.is_empty());
 
-    
     shell.apply_session_update(Update::RequestPhaseEvent(InFlightRequest {
         request_id: "req_disconnect".into(),
         kind: "inference".into(),
@@ -815,7 +803,6 @@ fn instance_connection_state_stays_consistent_and_isolated_from_action_errors() 
     );
     assert_eq!(shell.gateway_endpoint_and_status().1, Status::Idle);
 
-    
     shell.apply_session_update(Update::LocalServiceState {
         state: InstanceConnectionState::Disconnected,
         version: None,
@@ -830,7 +817,6 @@ fn instance_connection_state_stays_consistent_and_isolated_from_action_errors() 
     assert_eq!(l.local_version, None);
     assert_eq!(shell.gateway_endpoint_and_status().1, Status::Error);
 
-    
     shell.apply_session_update(Update::Overview(LiveOverview {
         status: GatewayStatus {
             version: "0.0.9-rc.3".into(),
@@ -860,14 +846,12 @@ fn instance_connection_state_stays_consistent_and_isolated_from_action_errors() 
     assert_eq!(l.local_version.as_deref(), Some("0.0.9-rc.3"));
     assert_eq!(shell.gateway_endpoint_and_status().1, Status::Ok);
 
-    
     shell.apply_session_update(Update::Error("清理失效链接仅适用于本机工作区".into()));
     let l = shell.live.as_ref().expect("live");
     assert_eq!(l.status, Status::Error);
     assert_eq!(l.local_connection, InstanceConnectionState::Running);
     assert_eq!(shell.gateway_endpoint_and_status().1, Status::Ok);
 
-    
     shell.apply_session_update(Update::LocalServiceState {
         state: InstanceConnectionState::Stopped,
         version: Some("0.0.9-rc.3".into()),
@@ -879,7 +863,6 @@ fn instance_connection_state_stays_consistent_and_isolated_from_action_errors() 
     assert_eq!(l.local_connection.status(), Status::Idle);
     assert_eq!(l.local_connection.label(), "已停止");
 
-    
     shell.apply_session_update(Update::WorkspaceState {
         active: WorkspaceTarget::Remote("srv-prod".into()),
         local_inference_url: "http://127.0.0.1:3625".into(),

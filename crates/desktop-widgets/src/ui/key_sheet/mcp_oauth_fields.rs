@@ -1,13 +1,13 @@
-use std::fmt;
-use cpui::Ui;
-use serde_json::{Map, Value, json};
-use zenpie_api::McpServerInfo;
-use zenpie_decl::FieldSpec;
 use super::field_label;
 use crate::hub::PreparedMcpSecret;
 use crate::tokens::{Palette, size};
 use crate::ui::components::c;
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
+use cpui::Ui;
+use serde_json::{Map, Value, json};
+use std::fmt;
+use zenpie_api::McpServerInfo;
+use zenpie_decl::FieldSpec;
 
 pub struct SecretRowDraft {
     pub name: String,

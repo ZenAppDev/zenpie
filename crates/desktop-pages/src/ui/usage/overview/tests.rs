@@ -1,5 +1,3 @@
-
-
 use cpui::{Context, Offscreen, Rect, Theme};
 use zenpie_api::{
     ObserverCircuitState, ObserverRuntimeStatus, ProviderQuotaEntry, ProviderQuotaResponse,
@@ -253,7 +251,6 @@ fn usage_page_hides_kpi_and_quota_cards_until_usage_plugin_is_enabled() {
     assert!(!button_labels.iter().any(|l| l == "刷新额度"));
     assert!(!button_labels.iter().any(|l| l == "去模型供应商管理"));
 
-    
     let btn_bounds = ctx
         .accessibility()
         .nodes
@@ -273,7 +270,6 @@ fn usage_page_hides_kpi_and_quota_cards_until_usage_plugin_is_enabled() {
     ctx.frame(&mut target, &mut shell);
     assert_eq!(shell.page, PageId::Providers);
 
-    
     shell.page = PageId::Usage;
     if let Some(live) = &mut shell.live {
         live.usage.status = Some(UsageStatusDto {
@@ -488,7 +484,6 @@ fn usage_kpi_request_note_chunks_never_split_across_lines() {
 
         let bounds = TEST_USAGE_BOUNDS.with(|s| s.borrow().clone());
 
-        
         let first_kpi = bounds["kpi-card-0"];
         for col in 1..expected_kpi_cols {
             let card = bounds[&format!("kpi-card-{col}")];
@@ -502,7 +497,6 @@ fn usage_kpi_request_note_chunks_never_split_across_lines() {
             );
         }
 
-        
         for (card_idx, expected_parts) in [(0usize, 4usize), (1, 2), (2, 2), (3, 2)] {
             let card = bounds[&format!("kpi-card-{card_idx}")];
             let parts: Vec<Rect> = (0..expected_parts)
@@ -534,7 +528,6 @@ fn usage_kpi_request_note_chunks_never_split_across_lines() {
                 );
             }
 
-            
             for pair in parts.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
                 if (a.y - b.y).abs() < 2.0 {

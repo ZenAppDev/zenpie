@@ -3,25 +3,21 @@ pub use desktop_widgets::ui::settings::remote_peers::*;
 #[cfg(test)]
 mod tests;
 
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{PeerHealth, PeerInfo};
-use desktop_widgets::ui::settings::remote_peers::drawer::{PeerDrawerRenderCtx, render_peer_sheet};
 use super::network_zone_text;
 use crate::pages::Status;
-use crate::session::{
-    Command, WorkspaceServerSummary,
-    WorkspaceTarget,
-};
+use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
     dot, hairline_h, label, mask_account, mono_chip, padded_page, page_header_bar, scroll_column,
     section_heading, subtle_pill, tonal_section,
 };
+use cpui::Ui;
+use cpui_icons::IconName;
+use desktop_widgets::ui::settings::remote_peers::drawer::{PeerDrawerRenderCtx, render_peer_sheet};
+use zenpie_api::{PeerHealth, PeerInfo};
 
 impl ShellView {
-    
     pub(super) fn live_remote_servers_settings_page(
         &mut self,
         ui: &mut Ui<'_>,
@@ -103,7 +99,6 @@ impl ShellView {
         );
     }
 
-    
     pub(super) fn settings_federation_card(
         &mut self,
         ui: &mut Ui<'_>,

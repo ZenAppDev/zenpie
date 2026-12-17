@@ -1,6 +1,3 @@
-
-
-
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -13,15 +10,11 @@ use zenpie_x::ipc::Endpoint;
 
 use super::{ADMIN_KEY_FILE, DaemonError, io};
 
-
 const GRACEFUL_STOP_BUDGET: Duration = Duration::from_secs(4);
-
 
 const IPC_STOP_CONFIRM_WAIT: Duration = Duration::from_millis(350);
 
-
 const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
-
 
 const ALT_ADMIN_KEY_FILE: &str = "admin-key.json";
 
@@ -30,15 +23,11 @@ struct StoredAdminSecret {
     secret: String,
 }
 
-
 const WINDOWS_IMAGE_UNMAP_BUDGET: Duration = Duration::from_secs(3);
-
 
 const ATTACHED_EXIT_SETTLE: Duration = Duration::from_millis(200);
 
-
 const IPC_CALL_TIMEOUT: Duration = Duration::from_secs(5);
-
 
 const IPC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -126,9 +115,7 @@ where
         .block_on(fut)
 }
 
-pub fn collect_loopback_addrs<'a>(
-    raw_addrs: impl IntoIterator<Item = &'a str>,
-) -> Vec<SocketAddr> {
+pub fn collect_loopback_addrs<'a>(raw_addrs: impl IntoIterator<Item = &'a str>) -> Vec<SocketAddr> {
     let mut addrs = Vec::with_capacity(2);
     for raw in raw_addrs {
         if let Ok(addr) = raw.trim().parse::<SocketAddr>()
@@ -167,8 +154,6 @@ pub fn extract_status_admin_addr(status: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-
-
 pub fn derive_admin_key_paths(runtime_dir: &Path) -> Vec<PathBuf> {
     let Some(root) = runtime_dir.parent() else {
         return Vec::new();
@@ -195,7 +180,6 @@ fn read_admin_secret_for_runtime(runtime_dir: &Path) -> Option<String> {
     None
 }
 
-
 pub async fn try_http_admin_shutdown(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
     let Some(secret) = read_admin_secret_for_runtime(runtime_dir) else {
         return false;
@@ -219,9 +203,6 @@ pub async fn try_http_admin_shutdown(runtime_dir: &Path, admin_addr: Option<&str
     )
 }
 
-
-
-
 pub fn force_terminate_daemon_pid(pid: u32) -> bool {
     zenpie_x::process::force_terminate_pid(pid)
 }
@@ -234,9 +215,6 @@ async fn is_daemon_pid_still_alive(pid: Option<u32>) -> bool {
         .await
         .unwrap_or(false)
 }
-
-
-
 
 pub async fn wait_graceful_or_force_terminate(
     endpoint: &Endpoint,
@@ -279,12 +257,6 @@ pub async fn wait_graceful_or_force_terminate(
     wait_for_endpoint_released(endpoint, prev_addrs, prev_pid, bin_path, remaining, false).await
 }
 
-
-
-
-
-
-
 pub fn is_windows_image_locked(path: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -303,11 +275,6 @@ pub fn is_windows_image_locked(path: &Path) -> bool {
     }
 }
 
-
-
-
-
-
 pub fn is_same_exe_as_current(path: &Path) -> bool {
     let Ok(cur) = std::env::current_exe() else {
         return false;
@@ -321,7 +288,6 @@ pub fn is_same_exe_as_current(path: &Path) -> bool {
         cur_canon == path_canon
     }
 }
-
 
 async fn wait_for_distinct_windows_image_unmapped(
     bin_path: Option<&Path>,
@@ -371,8 +337,6 @@ pub async fn is_ipc_endpoint_still_bound(endpoint: &Endpoint) -> bool {
     }
     #[cfg(windows)]
     {
-        
-        
         match zenpie_x::ipc::IpcServer::bind(endpoint).await {
             Ok(server) => {
                 drop(server);
@@ -387,8 +351,6 @@ pub async fn is_ipc_endpoint_still_bound(endpoint: &Endpoint) -> bool {
         false
     }
 }
-
-
 
 pub async fn wait_for_endpoint_released(
     endpoint: &Endpoint,
@@ -419,10 +381,6 @@ pub async fn wait_for_endpoint_released(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    
-    
-    
-    
     if !waited_for_live_child {
         let mut confirmed_exit = false;
         if let Some(pid) = prev_pid.filter(|&p| p != 0 && p != std::process::id()) {
@@ -490,10 +448,7 @@ pub enum StartingWait {
     TimedOut,
 }
 
-pub async fn wait_for_starting_daemon(
-    endpoint: &Endpoint,
-    budget: Duration,
-) -> StartingWait {
+pub async fn wait_for_starting_daemon(endpoint: &Endpoint, budget: Duration) -> StartingWait {
     let started = tokio::time::Instant::now();
     while started.elapsed() < budget {
         match probe_ipc_state(endpoint).await {
@@ -542,8 +497,6 @@ pub async fn wait_for_ports_or_daemon_before_spawn(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-
-
 
 async fn confirm_ipc_stop_took_effect(endpoint: &Endpoint, budget: Duration) -> bool {
     let started = tokio::time::Instant::now();
@@ -614,11 +567,6 @@ pub async fn stop_daemon_on_endpoint(
     }
 }
 
-
-
-
-
-
 pub async fn stop_running_daemon(
     runtime_dir: &Path,
     bin_path: Option<&Path>,
@@ -637,7 +585,6 @@ pub async fn stop_running_daemon(
         false
     };
     if !stopped_primary && !stopped_legacy {
-        
         let _ = wait_for_distinct_windows_image_unmapped(
             bin_path,
             deadline.saturating_sub(started.elapsed()),
@@ -647,7 +594,6 @@ pub async fn stop_running_daemon(
     }
     Ok(true)
 }
-
 
 pub fn stop_local_daemon_blocking(
     runtime_dir: &Path,

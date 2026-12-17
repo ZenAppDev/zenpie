@@ -1,14 +1,10 @@
 pub use desktop_widgets::ui::usage::requests::*;
 
-
-
 use cpui::{Align, Key, Ui};
 use cpui_icons::IconName;
 
 use super::mismatch::{trace_model_mismatch, trace_route_alias};
-use super::{
-    format_duration_ms, format_timestamp_hms, format_token_count,
-};
+use super::{format_duration_ms, format_timestamp_hms, format_token_count};
 use crate::federation::TraceRow;
 use crate::pages::Status;
 use crate::session::Command;
@@ -23,14 +19,11 @@ use crate::ui::components::{
 use crate::ui::usage::context_card::ContextPreviewState;
 use crate::ui::usage::trace_drawer::TraceDrawerContext;
 
-
 impl ShellView {
-    
     pub(super) fn live_requests_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let hide_accounts = self.hide_accounts();
 
-        
         let has_selected = self
             .live
             .as_ref()
@@ -102,7 +95,7 @@ impl ShellView {
         let has_traces = visible_total > 0;
 
         ui.column().fill().overflow_hidden().children(|ui| {
-            
+
             padded_page(ui).gap(12.0).children(|ui| {
                 page_header_bar(
                     ui,
@@ -112,7 +105,7 @@ impl ShellView {
                     |_| {},
                 );
 
-                
+
                 ui.row()
                     .w_fill()
                     .flex_wrap()
@@ -250,7 +243,7 @@ impl ShellView {
                 });
             });
 
-            
+
             if let Some(trace) = selected_trace {
                 let mut card_state = live.usage.context_card.clone();
                 let drawer = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
@@ -413,7 +406,6 @@ fn render_request_compact_row(
             })
             .hover(|s| s.bg(hover_bg))
             .children_with_response(|ui| {
-                
                 ui.row()
                     .w_fill()
                     .items_center()
@@ -536,7 +528,6 @@ fn render_request_compact_row(
                                 }
                             });
 
-                        
                         ui.row().items_center().gap(10.0).children(|ui| {
                             ui.row().min_w(140.0).justify_end().children(|ui| {
                                 ui.text(&latency_tps)
@@ -583,7 +574,6 @@ fn render_request_compact_row(
                         });
                     });
 
-                
                 if !meta_parts.is_empty() {
                     let meta_fg = if selected {
                         p.on_primary_container()

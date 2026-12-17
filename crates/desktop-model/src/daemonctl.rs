@@ -1,19 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 mod lifecycle;
 #[cfg(test)]
 mod tests;
@@ -56,40 +40,32 @@ pub use self::version::{
 };
 use self::version::{evaluate_version_alignment, mark_upgrade_attempted};
 
-
 pub const ADMIN_KEY_FILE: &str = "desktop-admin.key";
-
 
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
-
 const PRE_SPAWN_PORT_WAIT_BUDGET: Duration = Duration::from_secs(5);
 
-
 const MAX_START_ATTEMPTS: usize = 6;
-
-
 
 static START_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
 
-
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum DaemonError {
-    
     #[error("无法启动 zenpie 网关：{0}")]
     Spawn(String),
-    
+
     #[error("zenpie 网关未就绪：{0}")]
     NotReady(String),
-    
+
     #[error("本机 IPC 失败：{0}")]
     Ipc(String),
-    
+
     #[error("管理 API 失败：{0}")]
     Api(String),
-    
+
     #[error("IO 失败：{0}")]
     Io(String),
 }
@@ -98,36 +74,28 @@ fn io(e: impl std::fmt::Display) -> DaemonError {
     DaemonError::Io(e.to_string())
 }
 
-
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
-    
     pub bin: PathBuf,
-    
+
     pub home: Option<PathBuf>,
-    
+
     pub inference_addr: String,
-    
+
     pub admin_addr: String,
-    
+
     pub extra_args: Vec<String>,
-    
+
     pub env: Vec<(String, String)>,
-    
+
     pub ready_timeout: Duration,
-    
+
     pub kill_on_drop: bool,
-    
-    
-    
-    
-    
-    
+
     pub expected_version: Option<String>,
 }
 
 impl DaemonOptions {
-    
     pub fn new(bin: impl Into<PathBuf>) -> Self {
         Self {
             bin: bin.into(),
@@ -194,9 +162,7 @@ fn log_tail(path: &Path) -> String {
 fn open_boot_log(logs_dir: &Path) -> Result<(PathBuf, std::fs::File), DaemonError> {
     std::fs::create_dir_all(logs_dir).map_err(io)?;
     let log_path = logs_dir.join("zenpie-boot.log");
-    
-    
-    
+
     std::fs::write(&log_path, b"").map_err(io)?;
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -219,8 +185,7 @@ async fn spawn(
 ) -> Result<SpawnOutcome, DaemonError> {
     let (log_path, log) = open_boot_log(&dirs.logs)?;
     let mut cmd = Command::new(&opts.bin);
-    
-    
+
     zenpie_x::process::configure_tokio_no_window(&mut cmd);
     if let Some(h) = &opts.home {
         cmd.arg("--home").arg(h).env_remove("ZENPIE_HOME");
@@ -233,8 +198,6 @@ async fn spawn(
         &opts.admin_addr,
     ])
     .args(&opts.extra_args)
-    
-    
     .env_remove("ZENPIE_ADMIN_KEY")
     .env_remove("ZENPIE_GUI")
     .env("ZENPIE_DAEMON_MANAGED", "1")
@@ -268,7 +231,6 @@ async fn spawn(
     .await;
     match ready {
         Ok(true) => {
-            
             tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
             Ok(SpawnOutcome::Ready(Box::new(child)))
         }
@@ -277,8 +239,6 @@ async fn spawn(
             Ok(SpawnOutcome::ExitedEarly(log_tail(&log_path)))
         }
         Err(_) => {
-            
-            
             if matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)) {
                 tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
                 return Ok(SpawnOutcome::Ready(Box::new(child)));
@@ -289,7 +249,6 @@ async fn spawn(
         }
     }
 }
-
 
 #[derive(Debug)]
 pub struct DaemonCtl {
@@ -304,13 +263,11 @@ pub struct DaemonCtl {
 }
 
 impl DaemonCtl {
-    
     pub fn current_binary() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         exe.is_file().then_some(exe)
     }
 
-    
     pub async fn probe(home: Option<&Path>) -> bool {
         match dirs_of(home) {
             Ok(d) => matches!(
@@ -366,12 +323,6 @@ impl DaemonCtl {
         })
     }
 
-    
-    
-    
-    
-    
-    
     pub async fn start(opts: &DaemonOptions) -> Result<Self, DaemonError> {
         let dirs = dirs_of(opts.home.as_deref())?;
         let endpoint = Endpoint::for_runtime(&dirs.runtime);
@@ -658,7 +609,7 @@ impl DaemonCtl {
                 return Ok(client);
             }
         }
-        
+
         let issued = ipc(
             endpoint,
             json!({"cmd": "admin-key.add", "label": "desktop"}),
@@ -671,44 +622,34 @@ impl DaemonCtl {
         AdminClient::new(base, &key.secret).map_err(|e| DaemonError::Api(e.to_string()))
     }
 
-    
     pub fn admin(&self) -> &AdminClient {
         &self.admin
     }
 
-    
     pub fn inference_url(&self) -> &str {
         &self.inference
     }
 
-    
     pub fn attached(&self) -> bool {
         self.attached
     }
 
-    
-    
     pub fn upgraded_from(&self) -> Option<&str> {
         self.upgraded_from.as_deref()
     }
 
-    
     pub fn dirs(&self) -> &Dirs {
         &self.dirs
     }
 
-    
     pub async fn is_running(&self) -> bool {
         matches!(probe_ipc_state(&self.endpoint).await, IpcProbe::Ready(_))
     }
 
-    
     pub async fn stop(self) -> Result<(), DaemonError> {
         self.stop_inner(false).await
     }
 
-    
-    
     pub async fn stop_for_update(self) -> Result<(), DaemonError> {
         self.stop_inner(true).await
     }
@@ -725,7 +666,6 @@ impl DaemonCtl {
 
         if prev_status.is_none() {
             if !allow_already_stopped {
-                
                 ipc(&self.endpoint, json!({"cmd": "stop"})).await?;
             }
             if let Some(mut child) = self.child.take()
@@ -781,9 +721,7 @@ impl DaemonCtl {
                     }
                 }
             };
-            
-            
-            
+
             if !is_ipc_endpoint_still_bound(&self.endpoint).await {
                 if let Some(s) = status
                     && !allow_already_stopped

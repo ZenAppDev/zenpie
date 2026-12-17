@@ -1,6 +1,3 @@
-//! macOS native vibrancy (`NSVisualEffectView`) and `NSAppearance` bridge via `libobjc`
-//! (zero extra crate dependencies).
-
 #![expect(
     unsafe_code,
     reason = "macOS 玻璃透底主题（SakuraGlass / 磨砂黑曜等）需通过 libobjc 在 NSWindow 上配置 NSVisualEffectView 与 NSAppearance"
@@ -236,7 +233,6 @@ unsafe fn find_backdrop_view(content_view: *mut c_void, id_str: *mut c_void) -> 
     std::ptr::null_mut()
 }
 
-/// Apply macOS `NSVisualEffectView` vibrancy and window appearance to a CPUI AppKit window.
 pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, is_dark: bool) {
     let RawWindowHandle::AppKit(appkit) = handle else {
         return;
@@ -253,7 +249,6 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
             return;
         }
 
-        // Sync Aqua / DarkAqua appearance on the NSWindow.
         let appearance_cls = objc_getClass(c"NSAppearance".as_ptr());
         if !appearance_cls.is_null() {
             let name = ns_string(if is_dark {
@@ -273,13 +268,6 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
         if content_view.is_null() {
             return;
         }
-        // CPUI renders into a raw `CALayer` sublayer directly on `contentView.layer`.
-        // Adding `NSVisualEffectView` as a subview of `contentView` makes AppKit place its
-        // backing layer ABOVE CPUI's raw sublayer (occluding the entire window into a blank
-        // frosted/white sheet) and intercepts `contentView` hit-testing.
-        // Instead, place `NSVisualEffectView` in `contentView.superview` (`NSThemeFrame` for
-        // titled windows, `NSNextStepFrame` for borderless popups) positioned strictly below
-        // `contentView` so CPUI composites on top of the native vibrancy surface.
         let host_view = msg_id(content_view, sel(c"superview"));
         if host_view.is_null() {
             return;

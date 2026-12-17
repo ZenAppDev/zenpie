@@ -1,10 +1,3 @@
-//! 纯 Rust 出站 HTTP 客户端（零 C 约束见 ADR-0021）。
-//!
-//! `reqwest`（关闭默认特性，`rustls-no-provider`）+ `zenpie_x::tls`（`rustls` + **`rustls-graviola`**
-//! 纯 Rust `CryptoProvider`）：整棵树没有 `ring` / `aws-lc-sys` / `openssl-sys`，`CC=/bin/false` 可构建。
-//!
-//! 关键点（零 C 依赖实测的教训）：必须显式 `use_preconfigured_tls`，否则 `reqwest` 会自己再挑一个 provider。
-
 #[cfg(any(test, feature = "test-dns"))]
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -13,58 +6,31 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-/// 构建客户端失败。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum NetError {
-    /// 根证书 PEM 无法解析或不被接受。
     #[error("根证书不合法：{0}")]
     RootCert(String),
-    /// TLS 配置失败。
     #[error("TLS 配置失败：{0}")]
     Tls(String),
-    /// 代理地址不合法。
     #[error("代理地址 `{url}` 不合法：{reason}")]
-    Proxy {
-        /// 代理地址。
-        url: String,
-        /// 原因。
-        reason: String,
-    },
-    /// 客户端构建失败。
+    Proxy { url: String, reason: String },
     #[error("HTTP 客户端构建失败：{0}")]
     Build(String),
 }
 
-/// 出站客户端配置。
 #[derive(Debug, Clone)]
 pub struct NetConfig {
-    /// 显式代理：`http://`、`https://`、`socks5://`、`socks5h://`；`None` 时遵循统一网络配置与系统代理。
     pub proxy: Option<String>,
-    /// 完全禁用代理（包括统一网络配置与环境变量）。
     pub no_proxy: bool,
-    /// 可选显式传入的统一本机网络配置（`~/.zenpie/config/network.toml`）。
-    ///
-    /// - `Some(cfg)`：直接使用该配置，并在缺失自定义代理时回退 `self.proxy`；
-    /// - `None`：若 `self.proxy` 为 `Some` 则优先使用显式 `self.proxy`（兼容旧调用与单 Peer 覆写）；
-    ///   否则自动加载默认实例的 `config/network.toml`（缺失时按 `System` 解析环境变量与系统代理）。
     pub network: Option<zenpie_x::proxy::NetworkConfig>,
-    /// 可选已按作用域解析完成的代理覆写（优先级高于 `network` 与 `proxy`，仅在 `no_proxy == false` 时生效）。
     pub resolved_proxy: Option<zenpie_x::proxy::ResolvedProxy>,
-    /// 额外信任的根证书（PEM，可含多张），用于企业自签 CA。
     pub extra_roots_pem: Vec<Vec<u8>>,
-    /// 是否加载系统根证书。
     pub native_roots: bool,
-    /// 是否加载内置 Mozilla 根证书（`webpki-roots`）。
     pub webpki_roots: bool,
-    /// 连接超时。
     pub connect_timeout: Duration,
-    /// User-Agent。
     pub user_agent: String,
-    /// 最多跟随的重定向次数。默认 `0`：插件出站不跟随重定向，3xx 原样交给插件，
-    /// 下一跳由插件重新发起、重新经过 `http_allow_hosts` 白名单（否则上游可 302 到内网或白名单外主机）。
     pub max_redirects: usize,
-    /// 测试用 DNS 解析结果注入；注入结果仍经过目标地址策略过滤。
     #[cfg(any(test, feature = "test-dns"))]
     pub dns_overrides: BTreeMap<String, Vec<IpAddr>>,
 }
@@ -88,7 +54,6 @@ impl Default for NetConfig {
     }
 }
 
-/// 判断直连目标地址是否属于公网，包含 IP 字面量与实际连接使用的 DNS 地址。
 pub fn public_destination(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => {
@@ -115,9 +80,6 @@ pub fn public_destination(ip: IpAddr) -> bool {
     }
 }
 
-/// 判断是否属于允许访问的内网或本机回环地址：RFC1918（`10/8`、`172.16/12`、`192.168/16`）、
-/// CGNAT/Tailscale（`100.64/10`）、IPv6 ULA（`fc00::/7`）与回环（`127.0.0.0/8`、`::1`）。
-/// 云元数据（`169.254.0.0/16`）、链路本地（`fe80::/10`）、多播与 `0.0.0.0` 均不属于此范围。
 pub fn private_network_destination(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => {
@@ -132,8 +94,6 @@ pub fn private_network_destination(ip: IpAddr) -> bool {
     }
 }
 
-/// 判断目标地址是否属于允许出站访问的网络范围（公网、RFC1918、CGNAT/Tailscale、IPv6 ULA 与回环）。
-/// 继续阻止云元数据（`169.254.0.0/16`）、链路本地（`fe80::/10`）、多播与 `0.0.0.0`/`::`。
 pub fn allowed_outbound_destination(ip: IpAddr) -> bool {
     public_destination(ip) || private_network_destination(ip)
 }
@@ -182,8 +142,6 @@ enum DnsPolicy {
     Unrestricted,
 }
 
-/// 构建网关插件的出站客户端。直连时由连接器过滤危险不可路由地址（云元数据、链路本地、多播与 `0.0.0.0`），
-/// 放行公网、RFC1918、CGNAT/Tailscale、IPv6 ULA 与回环地址。
 pub fn plugin_http_client(
     config: &NetConfig,
     filter_dangerous: bool,
@@ -198,7 +156,6 @@ pub fn plugin_http_client(
     )
 }
 
-/// 构建出站 `reqwest` 客户端。
 pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
     build_http_client(config, DnsPolicy::Unrestricted)
 }
@@ -305,7 +262,6 @@ mod tests {
         };
         assert!(matches!(http_client(&bad_pem), Err(NetError::RootCert(_))));
 
-        // 显式传入 NetworkConfig：Direct 压过旧 proxy 字段，命名代理校验非法 URL
         let direct_over_legacy = NetConfig {
             proxy: Some("::not a url::".into()),
             network: Some(zenpie_x::proxy::NetworkConfig {

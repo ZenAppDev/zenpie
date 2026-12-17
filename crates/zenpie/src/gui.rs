@@ -1,5 +1,3 @@
-//! ZenPie 桌面应用运行时入口（由 `zenpie --gui` 或平台桌面启动器调用），基于 CPUI（Windows 托盘走 Win32 `Shell_NotifyIconW`，macOS 托盘走 `cpui-desktop`）。
-
 mod launcher;
 #[cfg(target_os = "macos")]
 mod macos_backdrop;
@@ -110,7 +108,6 @@ impl GuiArgs {
     reason = "在任何后台线程启动前将显式 --home 同步写入 ZENPIE_HOME，确保会话、托盘与本地服务子进程使用同一数据目录"
 )]
 fn apply_explicit_home_env(home: &std::path::Path) {
-    // SAFETY: called on the main thread at the very beginning of `run_gui` before any worker threads are spawned.
     unsafe { std::env::set_var("ZENPIE_HOME", home) };
 }
 
@@ -259,8 +256,6 @@ impl DesktopApp {
         self.explicit_quit.store(true, Ordering::SeqCst);
         self.single_instance_release.release();
 
-        // 立刻关闭主窗口并释放 ShellView，确保主界面与悬浮窗在一帧内干净消失，
-        // 同时让 session 后台线程及时断开 SSE 并释放本地服务子进程句柄。
         if let Some(mut shell) = self.shell.take() {
             if !stop_daemon {
                 let _ = shell.prepare_hide_to_tray();

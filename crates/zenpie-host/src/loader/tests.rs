@@ -164,7 +164,6 @@ async fn release_drops_instance_exceeding_4mib_and_pools_small_instance() {
     let bus = Arc::new(SlotBus::new());
     let loader = Loader::new(WasmRuntime::default(), bus, HostServices::default());
 
-    // 65 pages = 4.0625 MiB > 4 MiB threshold -> dropped on return to pool.
     let (big_dir, big_cand) = write_plugin_dir(
         tmp.path(),
         "provider-big",
@@ -274,7 +273,6 @@ async fn metadata_cache_keeps_lazy_plugins_dormant_and_persists_across_restarts(
         "dormant lazy plugins must remain uninstantiated after metadata probe"
     );
 
-    // Second call hits in-memory cache with zero recompiles.
     let p2 = loader1
         .call_cached_metadata(
             "provider-alpha",
@@ -288,7 +286,6 @@ async fn metadata_cache_keeps_lazy_plugins_dormant_and_persists_across_restarts(
     assert_eq!(p2, p1);
     assert_eq!(loader1.runtime().compiles(), 1);
 
-    // `discover-tools` strips volatile `now_unix_secs` so repeated ticks hit cache.
     let t1 = loader1
         .call_cached_metadata(
             "tools-beta",
@@ -315,7 +312,6 @@ async fn metadata_cache_keeps_lazy_plugins_dormant_and_persists_across_restarts(
     assert_eq!(t2, t1);
     assert_eq!(loader1.runtime().compiles(), 2);
 
-    // Changing non-volatile args (available_media_models) invalidates cache.
     let _ = loader1
         .call_cached_metadata(
             "tools-beta",
@@ -328,7 +324,6 @@ async fn metadata_cache_keeps_lazy_plugins_dormant_and_persists_across_restarts(
         .expect("discover-tools miss on changed models");
     assert_eq!(loader1.runtime().compiles(), 3);
 
-    // Fresh Loader loading persisted cache file gets 0 compiles for both plugins.
     let bus2 = Arc::new(SlotBus::new());
     let loader2 = Loader::new(WasmRuntime::default(), bus2, HostServices::default())
         .with_metadata_cache(cache_path);
@@ -393,7 +388,6 @@ fn metadata_cache_invalidates_when_recorded_settings_or_sha_changes() {
         ),
         Some(json!([{"id": "a"}]))
     );
-    // SHA mismatch misses cache.
     assert_eq!(
         cache.get(
             "provider-std",
@@ -405,7 +399,6 @@ fn metadata_cache_invalidates_when_recorded_settings_or_sha_changes() {
         ),
         None
     );
-    // Updating recorded settings misses cache.
     settings.set("provider-std", "default", json!({"instances": ["a", "b"]}));
     assert_eq!(
         cache.get(
@@ -480,8 +473,6 @@ async fn cold_eviction_releases_long_idle_lazy_module_and_recompiles_on_next_cal
         .module()
         .downgrade();
 
-    // After 61s (> 60s default_idle_reclaim, < 300s lazy_module_evict_after):
-    // idle instances are reclaimed, compiled WasmModule stays warm.
     tokio::time::advance(Duration::from_secs(61)).await;
     let reclaimed_step1 = loader.reclaim_idle();
     assert_eq!(reclaimed_step1, 2, "both plugins reclaim 1 idle instance");
@@ -491,8 +482,6 @@ async fn cold_eviction_releases_long_idle_lazy_module_and_recompiles_on_next_cal
     );
     assert!(weak_eager.is_alive());
 
-    // After 301s total (>= 300s lazy_module_evict_after):
-    // lazy WasmModule is cold-evicted while eager WasmModule remains resident.
     tokio::time::advance(Duration::from_secs(240)).await;
     let reclaimed_step2 = loader.reclaim_idle();
     assert_eq!(reclaimed_step2, 1, "only lazy plugin cold-evicted");
@@ -507,7 +496,6 @@ async fn cold_eviction_releases_long_idle_lazy_module_and_recompiles_on_next_cal
     assert_eq!(loader.cached_modules(), 1);
     assert!(!bus.active(Slot::Mcp).expect("mcp route").instantiated);
 
-    // Subsequent call transparently recompiles and succeeds.
     let res2 = bus
         .invoke(&CallContext::host(), Slot::Mcp, "discover-catalog", b"{}")
         .await
@@ -532,7 +520,6 @@ async fn wasm_plugin_skips_crash_probe_and_auto_heals_stale_quarantine() {
         &provider_wasm(r#"{"ok":[{"id":"healed"}]}"#, 0),
     );
 
-    // Simulate a poisoned quarantine entry left over from an older release.
     let guard = Arc::new(crate::probe::CrashGuard::open(&state_dir).expect("open guard"));
     let leaked = guard
         .begin_loading(&cand.manifest.id, &cand.manifest.version, &cand.sha256)
@@ -547,7 +534,6 @@ async fn wasm_plugin_skips_crash_probe_and_auto_heals_stale_quarantine() {
     let loader = Loader::new(WasmRuntime::default(), bus, HostServices::default())
         .with_crash_guard(Arc::clone(&guard));
 
-    // Pure-Rust Wasm plugin must self-heal the stale quarantine entry and activate cleanly.
     let loaded = loader
         .activate(&dir, &cand)
         .await
@@ -557,7 +543,6 @@ async fn wasm_plugin_skips_crash_probe_and_auto_heals_stale_quarantine() {
         !guard.is_quarantined(&cand.manifest.id, &cand.sha256),
         "stale Wasm quarantine entry must be released automatically"
     );
-    // And activating a Wasm plugin must not leave any loading-probe-*.json behind.
     let has_probe = std::fs::read_dir(&state_dir)
         .expect("read state dir")
         .flatten()
@@ -633,7 +618,6 @@ async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
         HostServices::default(),
     ));
 
-    // 1. Eager activate must notify reclaimer AFTER inserting into self.plugins.
     assert!(loader.next_reclaim_delay().is_none());
     let l1 = Arc::clone(&loader);
     let wake_on_activate = tokio::spawn(async move {
@@ -651,7 +635,6 @@ async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
         "reclaimer must observe non-None delay immediately upon activation wakeup"
     );
 
-    // Reclaim eager idle instance so loader goes back to None, then test reload wakeup ordering.
     tokio::time::advance(Duration::from_secs(3)).await;
     assert_eq!(loader.reclaim_idle(), 1);
     assert!(loader.next_reclaim_delay().is_none());
@@ -675,7 +658,6 @@ async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
     assert_eq!(loader.reclaim_idle(), 1);
     assert!(loader.next_reclaim_delay().is_none());
 
-    // 2. Long in-flight Lazy call exceeding lazy_module_evict_after must NOT produce a 0ms/10Hz spin.
     loader
         .activate(&lazy_dir, &lazy_cand)
         .await
@@ -688,10 +670,8 @@ async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
             .invoke(&CallContext::host(), Slot::Mcp, "discover-catalog", b"{}")
             .await
     });
-    // Advance 6s (> 5s lazy_module_evict_after, < 10s sleep-ms) while call is still active.
     tokio::time::advance(Duration::from_secs(6)).await;
     tokio::task::yield_now().await;
-    // Consume the stored wakeup emitted by LazyPluginSlot::get_or_try_init.
     loader.wait_for_reclaim_activity().await;
     let lazy_plugin = loader.plugin("mcp-slow-lazy").await.expect("lazy plugin");
     assert_eq!(lazy_plugin.active_calls(), 1);
@@ -702,7 +682,6 @@ async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
         "in-flight Lazy call with empty pool must not schedule a 0ms/10Hz busy loop"
     );
 
-    // Register reclaimer waiter before call finishes; when woken, active_calls must already be 0.
     let l3 = Arc::clone(&loader);
     let p3 = Arc::clone(&lazy_plugin);
     let wake_on_finish = tokio::spawn(async move {

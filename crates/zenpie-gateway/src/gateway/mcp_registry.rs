@@ -1,7 +1,3 @@
-//! MCP Registry host proxy: delegates catalog sources, search, and detail fetching to the active
-//! `Slot::Mcp` plugin while retaining host-side `HttpPolicy` + header validation, bounded preview
-//! digest caching (TOCTOU protection), and encrypted `confirm` commit primitives.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -249,7 +245,6 @@ fn validate_endpoint(raw: &api::Endpoint) -> Option<api::Endpoint> {
     })
 }
 
-/// Host-side security verification and deterministic digest sealing for plugin-provided previews.
 fn validate_and_seal_preview(
     req: &api::PreviewRequest,
     raw: api::Preview,
@@ -606,7 +601,6 @@ mod tests {
                         bearer: false,
                     }],
                 },
-                // Must be stripped by host HttpPolicy / SSRF / header checks
                 api::Endpoint {
                     url: "https://[::ffff:127.0.0.1]/mcp".into(),
                     host: "::ffff:127.0.0.1".into(),
@@ -650,13 +644,11 @@ mod tests {
                 .any(|u| u.contains("HTTPS") || u.contains("安全"))
         );
 
-        // Tampering an endpoint URL must change the host-sealed digest
         raw.endpoints[0].url = "https://example.org/mcp".into();
         raw.endpoints[0].host = "example.org".into();
         let changed = validate_and_seal_preview(&req, raw.clone()).expect("changed");
         assert_ne!(changed.sha256, sealed.sha256);
 
-        // Version mismatch from plugin must be rejected
         raw.listing.version = "1.2.4".into();
         assert!(validate_and_seal_preview(&req, raw).is_err());
     }

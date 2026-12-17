@@ -1,5 +1,3 @@
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -12,7 +10,6 @@ use zenpie_api::{
 
 use crate::agent_sync::AgentKeyStore;
 
-
 #[cfg(test)]
 pub fn synthesize_detailed_models(
     provider_models: &ProviderModelsResponse,
@@ -21,9 +18,6 @@ pub fn synthesize_detailed_models(
 ) -> Vec<InferenceModelItem> {
     synthesize_detailed_models_for_router(provider_models, router_settings, model_policy, true)
 }
-
-
-
 
 pub fn synthesize_detailed_models_for_router(
     provider_models: &ProviderModelsResponse,
@@ -396,10 +390,8 @@ pub struct DetailedModelsQuery<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CachedModelsSecret {
-    
     Uncapped(String),
-    
-    
+
     PeerOnlyFallback(String),
 }
 
@@ -418,7 +410,6 @@ fn select_cached_models_secret(
         })
     };
 
-    
     for agent_id in candidate_agents {
         if per_agent_caps.contains_key(agent_id) {
             continue;
@@ -430,8 +421,6 @@ fn select_cached_models_secret(
         }
     }
 
-    
-    
     for (agent_id, (key_id, secret)) in all_keys {
         if per_agent_caps.contains_key(agent_id) {
             continue;
@@ -441,8 +430,6 @@ fn select_cached_models_secret(
         }
     }
 
-    
-    
     for agent_id in candidate_agents {
         if let Some((key_id, secret)) = all_keys.get(agent_id)
             && is_unrestricted(key_id)
@@ -457,7 +444,6 @@ fn select_cached_models_secret(
     }
     None
 }
-
 
 pub fn append_peer_models_from_info(out: &mut Vec<InferenceModelItem>, peers: &[PeerInfo]) {
     let mut seen: BTreeSet<String> = out.iter().map(|m| m.id.clone()).collect();
@@ -515,7 +501,6 @@ fn merge_peer_models_from_inference(
         out.push(item);
     }
 }
-
 
 pub async fn fetch_detailed_models(q: DetailedModelsQuery<'_>) -> Vec<InferenceModelItem> {
     let mut peer_fallback_secret: Option<String> = None;
@@ -628,8 +613,6 @@ mod tests {
         let mut per_agent_caps = BTreeMap::new();
         per_agent_caps.insert("pi".to_string(), 512_000);
 
-        
-        
         let mut all_keys = BTreeMap::new();
         all_keys.insert("pi".to_string(), ("k_pi".to_string(), "sec_pi".to_string()));
         all_keys.insert(
@@ -641,15 +624,12 @@ mod tests {
             Some(CachedModelsSecret::Uncapped("sec_zed".to_string()))
         );
 
-        
-        
         all_keys.remove("zed");
         assert_eq!(
             select_cached_models_secret(&candidates, &all_keys, &keys_snapshot, &per_agent_caps),
             Some(CachedModelsSecret::PeerOnlyFallback("sec_pi".to_string()))
         );
 
-        
         let restricted_keys = vec![KeySummary {
             allowed_zones: vec![NetworkZone::Local],
             ..unrestricted_key("k_pi")

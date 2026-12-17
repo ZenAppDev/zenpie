@@ -1,6 +1,6 @@
+use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance};
 use serde_json::Value;
 use zenpie_api::ProviderModelItem;
-use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModelCapabilityFilter {
@@ -159,7 +159,10 @@ pub fn push_unique_protocol(out: &mut Vec<String>, raw: &str) {
     }
 }
 
-pub fn explicit_instance_protocols_from_settings(settings: &Value, instance_id: &str) -> Vec<String> {
+pub fn explicit_instance_protocols_from_settings(
+    settings: &Value,
+    instance_id: &str,
+) -> Vec<String> {
     let extract = |entry: &Value| -> Vec<String> {
         let mut out = Vec::new();
         if let Some(arr) = entry.get("protocols").and_then(Value::as_array) {
@@ -202,9 +205,6 @@ pub fn explicit_instance_protocols_from_settings(settings: &Value, instance_id: 
     }
     Vec::new()
 }
-
-
-
 
 pub fn resolve_custom_instance_protocols(
     inst: &ProviderStdInstance,

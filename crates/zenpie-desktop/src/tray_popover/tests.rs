@@ -296,14 +296,12 @@ fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
 
             let rendered = target.snapshot();
             assert_eq!((rendered.width, rendered.height), (440, 392));
-            // 16px rounded card leaves the outer (0, 0) corner transparent.
             assert_eq!(rendered.pixels[0] >> 24, 0, "rounded corner must be clear");
             let (colors, non_corner) = snapshot_stats(rendered);
             assert!(
                 colors >= 5 && non_corner > 10_000,
                 "popover {preset:?}/{tab:?}/{edge:?} rendered blank: colors={colors}, non_corner={non_corner}"
             );
-            // Middle body band (y=104..320, x=24..416) must render non-collapsed tonal_panel content.
             let mut body_colors = BTreeSet::new();
             let mut body_non_bg = 0usize;
             let body_bg = rendered.pixels[104 * rendered.width as usize + 24];
@@ -325,7 +323,6 @@ fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
                 body_colors.len()
             );
 
-            // Every accessible node stays inside the fixed 440x392 bounds (zero overflow).
             for (_, node) in &ctx.accessibility().nodes {
                 if let Some(b) = node.bounds() {
                     assert!(
@@ -382,7 +379,6 @@ fn cpui_tray_popover_handles_number_keys_escape_and_blur_dismiss() {
     ctx.frame(&mut target, &mut app);
     assert_eq!(app.0.active_tab(), PopoverTab::Agents);
 
-    // Keys 2 -> 3 -> 4 -> 1 switch tabs cleanly.
     ctx.input.text.push('2');
     ctx.frame(&mut target, &mut app);
     assert_eq!(app.0.active_tab(), PopoverTab::Usage);
@@ -395,7 +391,6 @@ fn cpui_tray_popover_handles_number_keys_escape_and_blur_dismiss() {
     ctx.frame(&mut target, &mut app);
     assert_eq!(app.0.active_tab(), PopoverTab::Tools);
 
-    // Escape dismisses idempotently (on_dismiss called once, requests window close).
     ctx.input.keys.push(Key::Escape);
     let out = ctx.frame(&mut target, &mut app);
     assert!(out.close_window);
@@ -405,7 +400,6 @@ fn cpui_tray_popover_handles_number_keys_escape_and_blur_dismiss() {
     ctx.frame(&mut target, &mut app);
     assert_eq!(dismiss_count.load(Ordering::SeqCst), 1);
 
-    // Separate instance verifies blur-to-hide after grace window.
     let blur_count = Arc::new(AtomicUsize::new(0));
     let blur_cb = Arc::clone(&blur_count);
     let mut blur_view = TrayPopoverView::new(
@@ -594,8 +588,6 @@ fn recent_requests_tab_fills_panel_without_pagination_or_bottom_gap() {
             "scale {scale}: items past REQUESTS_VISIBLE_COUNT must stay hidden without pagination"
         );
 
-        // Panel bottom sits flush against the 10px body bottom padding above the 46px footer,
-        // and the last row fills all the way to the panel bottom edge (zero bottom gap).
         let footer_top = h - 46.0;
         let panel_bottom = panel_rect.y + panel_rect.h;
         let panel_to_footer_gap = footer_top - panel_bottom;
@@ -638,7 +630,6 @@ fn usage_tab_switch_emits_cached_quota_event_and_tools_tab_shows_plain_labels() 
     let mut ctx = Context::new(cpui::Theme::light());
     ctx.frame(&mut target, &mut app);
 
-    // Switching to Usage via key '2' emits EnsureQuotasCached (NOT unconditional RefreshQuotas).
     ctx.input.text.push('2');
     ctx.frame(&mut target, &mut app);
     assert_eq!(
@@ -646,7 +637,6 @@ fn usage_tab_switch_emits_cached_quota_event_and_tools_tab_shows_plain_labels() 
         vec![TrayEvent::EnsureQuotasCached]
     );
 
-    // Switching to Tools via key '4' shows grouped MCP count and jargon-free tags.
     ctx.input.text.push('4');
     ctx.frame(&mut target, &mut app);
     maybe_dump_screenshot("tray-popover-tools-light.png", target.snapshot());
@@ -711,7 +701,6 @@ fn quick_menu_renders_clean_copy_and_high_contrast_in_light_and_dark_themes() {
         assert!(!labels.iter().any(|l| l.contains("状态浮窗")));
         assert!(!labels.iter().any(|l| l.contains("快捷操作浮层")));
 
-        // Verify luminance separation between background and rendered text pixels (prevents dark-on-dark).
         let snap = target.snapshot();
         let file_name = match preset {
             ThemePreset::GraphiteLight => "tray-quick-menu-light.png",
@@ -791,7 +780,6 @@ fn usage_tab_without_usage_plugin_paginates_two_quotas_and_keeps_footer_inside_p
     ctx.frame(&mut target, &mut app);
     ctx.frame(&mut target, &mut app);
 
-    // 1. Install banner + exactly 2 quota rows render on page 1 (6 items -> 3 pages of 2).
     let banner_rect = app
         .0
         .test_probes
@@ -808,7 +796,6 @@ fn usage_tab_without_usage_plugin_paginates_two_quotas_and_keeps_footer_inside_p
     assert_eq!(quota_rows[0].0, "Provider Quota 0");
     assert_eq!(quota_rows[1].0, "Provider Quota 1");
 
-    // 2. Footer and `打开主窗口` button stay strictly inside fixed_popover_height(1.0) without clipping.
     let footer_rect = app
         .0
         .test_probes
@@ -836,7 +823,6 @@ fn usage_tab_without_usage_plugin_paginates_two_quotas_and_keeps_footer_inside_p
         footer_rect.y
     );
 
-    // 3. Every accessibility node fits strictly inside fixed_popover_height(1.0).
     for (_, node) in &ctx.accessibility().nodes {
         if let Some(b) = node.bounds() {
             assert!(
@@ -849,7 +835,6 @@ fn usage_tab_without_usage_plugin_paginates_two_quotas_and_keeps_footer_inside_p
         }
     }
 
-    // 4. Clicking `管理 →` when `!snap.usage_available` opens `PageId::Providers`.
     let manage_rect = app
         .0
         .test_probes
@@ -875,7 +860,6 @@ fn usage_tab_without_usage_plugin_paginates_two_quotas_and_keeps_footer_inside_p
         "clicking `管理 →` when usage plugin is unavailable must open PageId::Providers"
     );
 
-    // 5. Repeat at MAX_TEXT_SCALE (1.25) to guarantee zero footer/button clipping at large text scale.
     let h_125 = fixed_popover_height(1.25);
     let prefs_125 = DesktopPrefs {
         text_scale: 1.25,

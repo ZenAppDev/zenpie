@@ -1,11 +1,3 @@
-
-
-
-
-
-
-
-
 pub mod icons;
 mod ops;
 mod preview;
@@ -26,20 +18,16 @@ use zenpie_api::{
     SourceSyncInfo,
 };
 
-
 pub const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "protocol", "mcp", "skills"];
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PluginHost {
-    
     Gateway,
-    
+
     Local,
 }
 
 impl PluginHost {
-    
     pub fn for_slots(slots: &[String]) -> Self {
         if slots.iter().any(|s| s == "skills" || s == "agent") {
             Self::Local
@@ -48,7 +36,6 @@ impl PluginHost {
         }
     }
 
-    
     pub fn label(self) -> &'static str {
         match self {
             Self::Gateway => "后台服务",
@@ -57,222 +44,195 @@ impl PluginHost {
     }
 }
 
-
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PluginCenterError {
-    
     #[error("后台服务请求失败：{0}")]
     Gateway(String),
-    
+
     #[error("本机插件环境异常：{0}")]
     Local(String),
-    
+
     #[error("本机插件环境未就绪")]
     LocalUnavailable,
-    
+
     #[error("安装包校验摘要已变化，请重新打开确认框核对")]
     ConfirmMismatch,
-    
+
     #[error("数据解析失败：{0}")]
     Decode(String),
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledPluginRow {
-    
     pub id: String,
-    
+
     pub name: String,
-    
+
     pub version: String,
-    
+
     pub kind: String,
-    
+
     pub slots: Vec<String>,
-    
+
     pub host: PluginHost,
-    
+
     pub source: String,
-    
+
     pub enabled: bool,
-    
+
     pub active: bool,
-    
+
     pub state_label: String,
-    
+
     pub sha256: Option<String>,
-    
+
     pub update: Option<PluginUpdateStatus>,
-    
+
     pub can_rollback: bool,
-    
+
     pub pinned: bool,
-    
+
     pub pending_reasons: Vec<String>,
-    
+
     pub capabilities: Value,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveConfirmModel {
-    
     pub id: String,
-    
+
     pub name: String,
-    
+
     pub version: String,
-    
+
     pub host: PluginHost,
-    
+
     pub slots: Vec<String>,
-    
+
     pub active: bool,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginDetailSnapshot {
-    
     pub id: String,
-    
+
     pub host: PluginHost,
-    
+
     pub module: String,
-    
+
     pub granted_hosts: Vec<String>,
-    
+
     pub settings: Value,
 }
 
-
 #[derive(Debug, Clone)]
 pub enum PluginDrawerRequest {
-    
     ListSources,
-    
+
     AddSource {
-        
         id: String,
-        
+
         repository: String,
-        
+
         index_url: Option<String>,
     },
-    
+
     RemoveSource {
-        
         id: String,
     },
-    
+
     PreviewInstallRepo {
-        
         repository: String,
     },
-    
+
     LoadDetail {
-        
         id: String,
-        
+
         host: PluginHost,
-        
+
         module: String,
     },
-    
+
     SaveDetail {
-        
         id: String,
-        
+
         host: PluginHost,
-        
+
         module: String,
-        
+
         granted_hosts: Option<Vec<String>>,
-        
+
         settings: Value,
     },
 }
 
-
 #[derive(Debug, Clone)]
 pub enum PluginDrawerResponse {
-    
     Sources(Vec<SourceInfo>),
-    
+
     PreviewReady,
-    
+
     Detail(PluginDetailSnapshot),
 }
 
-
 #[derive(Debug)]
 pub enum PluginDispatchedEvent {
-    
     DrawerAction {
-        
         request: PluginDrawerRequest,
-        
+
         reply: oneshot::Sender<Result<PluginDrawerResponse, String>>,
     },
-    
+
     InvokeAction {
-        
         plugin_id: String,
-        
+
         action_id: String,
-        
+
         payload: Value,
     },
-    
+
     LoadUi(String),
-    
+
     SyncCatalog {
-        
         force: bool,
-        
+
         mark_seen: bool,
     },
-    
+
     PreviewInstall {
-        
         id: String,
-        
+
         source: Option<String>,
-        
+
         host: PluginHost,
     },
-    
+
     PreviewUpdate {
-        
         id: String,
-        
+
         host: PluginHost,
     },
-    
+
     ApplySafeUpdates,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginInspectorDebugSnapshot {
-    
     pub loaded_plugin_id: String,
-    
+
     pub busy: bool,
-    
+
     pub detail_loaded: bool,
-    
+
     pub error: Option<String>,
-    
+
     pub notice: Option<String>,
-    
+
     pub raw_json_text: String,
-    
+
     pub show_raw_json: bool,
 }
-
 
 #[derive(Debug)]
 pub struct PluginSessionTap {
@@ -284,86 +244,75 @@ impl PluginSessionTap {
         Self { rx }
     }
 
-    
     pub fn try_recv(&mut self) -> Option<PluginDispatchedEvent> {
         self.rx.try_recv().ok()
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExclusiveSlotRow {
-    
     pub slot: String,
-    
+
     pub host: PluginHost,
-    
+
     pub active_id: Option<String>,
-    
+
     pub candidates: Vec<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogPluginRow {
-    
     pub source_id: String,
-    
+
     pub entry: RegistryEntryInfo,
-    
+
     pub host: PluginHost,
-    
+
     pub installed: bool,
-    
+
     pub new_in_registry: bool,
-    
+
     pub incompatible: Option<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginUpdateDiagnostic {
-    
     #[serde(default)]
     pub switchable_source_id: Option<String>,
-    
+
     #[serde(default)]
     pub replacement_id: Option<String>,
-    
+
     #[serde(default)]
     pub replacement_name: Option<String>,
-    
+
     #[serde(default)]
     pub replacement_source_id: Option<String>,
-    
+
     #[serde(default)]
     pub replacement_is_local: bool,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalPluginsSnapshot {
-    
     pub installed: Vec<InstalledPluginRow>,
-    
+
     pub exclusive_slots: Vec<ExclusiveSlotRow>,
-    
+
     pub update_count: usize,
-    
+
     pub diagnostics: BTreeMap<String, PluginUpdateDiagnostic>,
-    
+
     pub descriptions: BTreeMap<String, String>,
-    
+
     pub icons: BTreeMap<String, String>,
 }
 
 impl LocalPluginsSnapshot {
-    
     pub fn diagnostic(&self, id: &str) -> Option<&PluginUpdateDiagnostic> {
         self.diagnostics.get(id)
     }
 
-    
     pub fn description(&self, id: &str) -> Option<&str> {
         self.descriptions
             .get(id)
@@ -372,7 +321,6 @@ impl LocalPluginsSnapshot {
             .filter(|s| !s.is_empty())
     }
 
-    
     pub fn resolve_description<'a>(
         &'a self,
         id: &str,
@@ -388,7 +336,6 @@ impl LocalPluginsSnapshot {
             .unwrap_or("")
     }
 
-    
     pub fn icon_svg(&self, id: &str) -> Option<&str> {
         self.icons
             .get(id)
@@ -397,7 +344,6 @@ impl LocalPluginsSnapshot {
             .filter(|s| !s.is_empty())
     }
 
-    
     pub fn resolve_icon_svg<'a>(
         &'a self,
         id: &str,
@@ -409,7 +355,6 @@ impl LocalPluginsSnapshot {
         remote.and_then(|r| r.icon_svg(id))
     }
 }
-
 
 pub fn resolve_plugin_icon_svg<'a>(
     id: &str,
@@ -423,7 +368,6 @@ pub fn resolve_plugin_icon_svg<'a>(
     }
     remote.and_then(|r| r.icon_svg(id))
 }
-
 
 pub fn resolve_installed_description<'a>(
     id: &str,
@@ -440,25 +384,22 @@ pub fn resolve_installed_description<'a>(
         .unwrap_or("")
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RemoteCatalogSnapshot {
-    
     pub catalog: Vec<CatalogPluginRow>,
-    
+
     pub new_count: usize,
-    
+
     pub last_synced_at: Option<u64>,
-    
+
     pub stale: bool,
-    
+
     pub sources: Vec<SourceSyncInfo>,
-    
+
     pub icons: BTreeMap<String, String>,
 }
 
 impl RemoteCatalogSnapshot {
-    
     pub fn icon_svg(&self, id: &str) -> Option<&str> {
         self.icons
             .get(id)
@@ -468,21 +409,18 @@ impl RemoteCatalogSnapshot {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginCenterSnapshot {
-    
     pub installed: Vec<InstalledPluginRow>,
-    
+
     pub catalog: Vec<CatalogPluginRow>,
-    
+
     pub exclusive_slots: Vec<ExclusiveSlotRow>,
-    
+
     pub update_count: usize,
-    
+
     pub new_count: usize,
 }
-
 
 #[derive(Debug, Clone)]
 pub struct PluginCenter {
@@ -493,7 +431,6 @@ pub struct PluginCenter {
 }
 
 impl PluginCenter {
-    
     pub fn new(
         admin: AdminClient,
         agent: Option<Arc<LocalHost>>,
@@ -508,7 +445,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn local_snapshot(&self) -> Result<LocalPluginsSnapshot, PluginCenterError> {
         let (gw_plugins_res, gw_updates_res) =
             tokio::join!(self.admin.plugins(), self.admin.plugin_updates());
@@ -676,7 +612,6 @@ impl PluginCenter {
         })
     }
 
-    
     pub async fn cached_catalog(
         &self,
         mark_seen: bool,
@@ -715,7 +650,6 @@ impl PluginCenter {
         })
     }
 
-    
     pub async fn sync_catalog_icons(
         &self,
         remote: &RemoteCatalogSnapshot,
@@ -730,7 +664,6 @@ impl PluginCenter {
         .await
     }
 
-    
     pub async fn sync_catalog(
         &self,
         source: Option<&str>,
@@ -749,7 +682,6 @@ impl PluginCenter {
         self.cached_catalog(mark_seen).await
     }
 
-    
     pub async fn snapshot(
         &self,
         mark_seen: bool,

@@ -1,33 +1,27 @@
-
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use zenpie_agent::SKILL_MANIFEST;
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentPrivateState {
-    
     pub has_rules_file: bool,
-    
+
     pub has_private_rules: bool,
-    
+
     pub has_managed_rules: bool,
-    
+
     pub private_mcp_names: Vec<String>,
-    
+
     pub private_skill_names: Vec<String>,
-    
+
     pub managed_skill_names: Vec<String>,
-    
+
     pub skills_dir: Option<String>,
 }
 
 impl AgentPrivateState {
-    
     pub fn has_any_private(&self) -> bool {
         self.has_private_rules
             || !self.private_mcp_names.is_empty()
@@ -125,20 +119,14 @@ pub fn strip_jsonc_comments(raw: &str) -> String {
     out
 }
 
-
-
-
-
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AgentPrivateInspectContext<'a> {
-    
     pub detect_private_mcp: Option<&'a [String]>,
-    
+
     pub global_rules: Option<&'a str>,
-    
+
     pub managed_files_sha256: Option<&'a BTreeMap<String, String>>,
-    
+
     pub full_takeover_rules_synced: bool,
 }
 
@@ -238,7 +226,6 @@ fn inspect_private_mcp_from_toml(raw: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-
 pub fn parse_detect_private_mcp_servers(detect_result: &Value) -> Option<Vec<String>> {
     let arr = detect_result.get("private_mcp_servers")?.as_array()?;
     let mut names: Vec<String> = arr
@@ -253,11 +240,9 @@ pub fn parse_detect_private_mcp_servers(detect_result: &Value) -> Option<Vec<Str
     Some(names)
 }
 
-
 pub fn inspect_agent_private_state(plugins_dir: &Path, plugin_id: &str) -> AgentPrivateState {
     inspect_agent_private_state_with_detect(plugins_dir, plugin_id, None)
 }
-
 
 pub fn inspect_agent_private_state_with_detect(
     plugins_dir: &Path,
@@ -274,7 +259,6 @@ pub fn inspect_agent_private_state_with_detect(
     )
 }
 
-
 pub fn inspect_agent_private_state_with_context(
     plugins_dir: &Path,
     plugin_id: &str,
@@ -286,7 +270,6 @@ pub fn inspect_agent_private_state_with_context(
     let os_config = default_os_config_dir(&home);
     inspect_agent_private_state_in_dirs_with_context(plugins_dir, plugin_id, &home, &os_config, ctx)
 }
-
 
 pub fn inspect_agent_private_state_in_dirs(
     plugins_dir: &Path,
@@ -302,7 +285,6 @@ pub fn inspect_agent_private_state_in_dirs(
         AgentPrivateInspectContext::default(),
     )
 }
-
 
 pub fn inspect_agent_private_state_in_dirs_with_detect(
     plugins_dir: &Path,
@@ -322,7 +304,6 @@ pub fn inspect_agent_private_state_in_dirs_with_detect(
         },
     )
 }
-
 
 pub fn inspect_agent_private_state_in_dirs_with_context(
     plugins_dir: &Path,
@@ -373,7 +354,6 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
                     } else if std::fs::symlink_metadata(entry.path().join("SKILL.md"))
                         .is_ok_and(|meta| meta.is_file())
                     {
-                        
                         state.private_skill_names.push(name);
                     }
                 }
@@ -460,7 +440,6 @@ fn collect_skill_files_recursive(virt_prefix: &str, real_dir: &Path, out: &mut V
     }
 }
 
-
 pub fn collect_private_skill_prune_files(
     plugins_dir: &Path,
     plugin_id: &str,
@@ -543,7 +522,6 @@ fn full_takeover_plain_rules_are_not_misclassified_as_private() {
     let global_rules = "# Global Agent Instructions\n\n- Reply in Chinese.\n";
     std::fs::write(pi_dir.join("AGENTS.md"), global_rules).expect("write rules");
 
-    
     let synced_state = inspect_agent_private_state_in_dirs_with_context(
         &plugins,
         "agent-pi",
@@ -560,7 +538,6 @@ fn full_takeover_plain_rules_are_not_misclassified_as_private() {
     assert!(synced_state.has_managed_rules);
     assert!(!synced_state.has_any_private());
 
-    
     let unsynced_state = inspect_agent_private_state_in_dirs_with_context(
         &plugins,
         "agent-pi",
@@ -575,7 +552,6 @@ fn full_takeover_plain_rules_are_not_misclassified_as_private() {
     assert!(!unsynced_state.has_private_rules);
     assert!(!unsynced_state.has_managed_rules);
 
-    
     let mut managed_shas = BTreeMap::new();
     managed_shas.insert(
         "~/.pi/agent/AGENTS.md".to_string(),
@@ -597,7 +573,6 @@ fn full_takeover_plain_rules_are_not_misclassified_as_private() {
     assert!(recorded_state.has_managed_rules);
     assert!(!recorded_state.has_any_private());
 
-    
     std::fs::write(
         pi_dir.join("AGENTS.md"),
         format!("{global_rules}\n- My private rule\n"),

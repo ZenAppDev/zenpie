@@ -1,9 +1,3 @@
-
-
-
-
-
-
 use cpui::{Rect, Ui};
 use cpui_icons::IconName;
 use zenpie_api::PluginUpdateStatus;
@@ -32,7 +26,6 @@ use crate::ui::motion::mount_gated_skeleton_cards;
 pub(super) const TOOLS_EMPTY_DESCRIPTION: &str =
     "实用工具用于清理、迁移与维护扩展，与 MCPs 无关。暂无已安装项，可在插件市场浏览。";
 
-
 pub(super) fn should_report_source_unavailable(
     remote_catalog: Option<&RemoteCatalogSnapshot>,
     catalog_syncing: bool,
@@ -41,7 +34,6 @@ pub(super) fn should_report_source_unavailable(
 }
 
 pub(super) type InstalledUpdatePresentation = (Option<(Status, String)>, Option<(Status, String)>);
-
 
 pub(super) fn resolve_installed_update_presentation(
     row: &InstalledPluginRow,
@@ -467,7 +459,6 @@ impl ShellView {
                 .when(selected, |r| r.bg(selected_bg))
                 .hover(|s| s.bg(hover_bg))
                 .children_with_response(|ui| {
-                    
                     ui.row().w_fill().items_start().gap(12.0).children(|ui| {
                         let icon_svg = local.resolve_icon_svg(&row.id, remote_catalog);
                         let catalog_icon_slot = [String::from("catalog")];
@@ -540,7 +531,6 @@ impl ShellView {
                         });
                     });
 
-                    
                     ui.row().items_center().gap(8.0).children(|ui| {
                         if is_pending
                             && let Some(sha) = &row.sha256

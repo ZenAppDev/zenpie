@@ -1,6 +1,3 @@
-//! Cross-platform main-window wake channel (`WindowHooks`), CPUI `Waker` bridge, and
-//! Windows native HWND + DWM Mica/Acrylic/DarkMode backdrop control.
-
 #[cfg(not(windows))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -24,7 +21,6 @@ fn wake_app() {
     }
 }
 
-/// Attach CPUI's [`Waker`] so single-instance IPC and tray commands wake `App::update` with zero polling.
 pub(super) fn attach_waker(waker: Waker) {
     if let Ok(mut guard) = APP_WAKER.lock() {
         *guard = Some(waker);
@@ -328,7 +324,6 @@ fn backdrop_hook(handle: RawWindowHandle, backdrop: WindowBackdrop, is_dark: boo
     let _ = (handle, backdrop, is_dark);
 }
 
-/// Register the platform native Mica/Acrylic/DarkMode backdrop hook into `zenpie-desktop`.
 pub(super) fn register_backdrop_hook() {
     zenpie_desktop::ui::register_backdrop_hook(backdrop_hook);
 }
@@ -417,8 +412,6 @@ fn is_visible() -> bool {
     }
 }
 
-/// Initialize the process-wide window wake channel and register [`WindowHooks`] for
-/// single-instance IPC and system tray reuse.
 pub(super) fn init_window_control(starts_minimized: bool) -> UnboundedReceiver<WindowCommand> {
     #[cfg(not(windows))]
     NON_WIN_VISIBLE.store(!starts_minimized, Ordering::SeqCst);

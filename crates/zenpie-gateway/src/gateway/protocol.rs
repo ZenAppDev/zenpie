@@ -1,13 +1,3 @@
-//! 独占 `protocol` 槽位协调器与动态协议路由表（12-protocol-translation.md、ADR-0010）。
-//!
-//! - 彻底退役宿主内置 `protocol_codec`，跨协议转换、推理强度改写与 WebSearch 模拟编解码统一委托
-//!   激活的独占 `Slot::Protocol` 插件（`core/protocol-bridge`）；同协议直通走零拷贝 `BodyHandle` 管道；
-//! - 按激活插件 `(plugin_id, generation)` 缓存 `capabilities()` 转换矩阵与动态端点路由表，热切换或卸载自动失效；
-//! - 通过 [`SlotBus::acquire_exclusive`] 获取数据面租约 [`ExclusiveLease`]，与 [`Retired::drain`]
-//!   共享在途计数守卫：单次跨协议请求的 `translate-request` 与 `translate-response` 始终命中同一代，
-//!   并在整条流式 SSE 响应结束前保持租约存活；
-//! - 维护成功/失败计数器与 `GET/PUT /api/v1/protocol` 运行态视图。
-
 pub(crate) mod table;
 pub(crate) mod telemetry_spec;
 #[cfg(test)]
@@ -46,15 +36,11 @@ pub(crate) use self::telemetry_spec::{
 };
 use super::{Shared, lock};
 
-/// 单次 `capabilities()` 控制面调用预算。
 const CAPS_BUDGET: Duration = Duration::from_secs(10);
-/// `translate-request-outcome.meta` 上限（64 KiB，12-protocol-translation.md）。
 const MAX_META_BYTES: usize = 64 * 1024;
 
-/// 规范化协议名称：统一复用 [`zenpie_x::protocol::normalize_protocol`]（大小写不敏感，去除首尾空白）。
 pub(crate) use zenpie_x::protocol::normalize_protocol;
 
-/// 两个协议标识在规范化后是否一致。
 pub(crate) fn same_protocol(a: &str, b: &str) -> bool {
     normalize_protocol(a) == normalize_protocol(b)
 }
@@ -73,7 +59,6 @@ struct ProviderDeclaredMeta {
     quota_exhausted_markers: Vec<String>,
 }
 
-/// 独占 `protocol` 槽位管理器（纯插件化：无内置 `protocol_codec` 兜底）。
 #[derive(Debug, Default)]
 pub(crate) struct ProtocolManager {
     cache: Mutex<Option<CachedCapabilities>>,
@@ -83,17 +68,12 @@ pub(crate) struct ProtocolManager {
     translations_failed: AtomicU64,
 }
 
-/// 数据面租约：独占 `Slot::Protocol` 插件租约。
 pub(crate) struct ProtocolLease(pub(crate) ExclusiveLease);
 
-/// 协议转换失败分类（12-protocol-translation.md）。
 #[derive(Debug, Clone)]
 pub(crate) enum TranslationError {
-    /// 未安装或未激活 `Slot::Protocol` 插件（返回 `503 protocol_plugin_required` 及中文引导）。
     PluginRequired(String),
-    /// 客户端请求触发 `strict` 或非法输入（返回 `400 unsupported_feature`，可尝试下一候选）。
     Rejected(String),
-    /// 插件 Trap / Fuel / 超时 / 协议格式异常（响应头未发出前可 Failover，否则 `502 translation_failed`）。
     Failed(String),
 }
 
@@ -105,7 +85,6 @@ impl TranslationError {
     }
 }
 
-/// `translate-request` 的输出。
 pub(crate) struct TranslatedRequest {
     pub(crate) lease: ProtocolLease,
     pub(crate) url: String,
@@ -116,7 +95,6 @@ pub(crate) struct TranslatedRequest {
     pub(crate) _hold: Option<CallOutput>,
 }
 
-/// `translate-response` 的输出。
 pub(crate) struct TranslatedResponse {
     pub(crate) status: u16,
     pub(crate) headers: HeaderMap,
@@ -126,7 +104,6 @@ pub(crate) struct TranslatedResponse {
     pub(crate) hold_lease: Option<ExclusiveLease>,
 }
 
-/// 控制面 `translate-request` 扩展操作输入（`inspect-inbound` / `prepare-same-protocol` / `ws-append-round`）。
 pub(crate) struct ControlRequestInput<'a> {
     pub(crate) op: &'a str,
     pub(crate) req_ctx: Value,
@@ -135,7 +112,6 @@ pub(crate) struct ControlRequestInput<'a> {
     pub(crate) body: Bytes,
 }
 
-/// 控制面 `translate-request` 扩展操作输出（`inspect-inbound` / `prepare-same-protocol` / `ws-append-round`）。
 pub(crate) struct ControlRequestOutput {
     pub(crate) body: Bytes,
     pub(crate) meta: Value,
@@ -167,7 +143,6 @@ fn normalize_capabilities(mut caps: ProtocolCapabilities) -> ProtocolCapabilitie
     caps
 }
 
-/// 生成未激活 `Slot::Protocol` 插件时的可操作中文错误文案。
 pub(crate) fn missing_protocol_plugin_message(s: &Shared, from: &str, to: &str) -> String {
     if s.has_installed_slot(Slot::Protocol) {
         let pid = s
@@ -231,25 +206,21 @@ fn decode_mock_body(val: Option<&Value>) -> Bytes {
 }
 
 impl ProtocolManager {
-    /// 清空能力与端点缓存（插件停用/重载时主动调用，代数变化本身也会自动失效）。
     pub(crate) fn invalidate_cache(&self) {
         *lock(&self.cache) = None;
         *lock(&self.provider_meta) = None;
         self.compiled.store(None);
     }
 
-    /// 清空已缓存的供应商动态端点与配额短语描述。
     pub(crate) fn invalidate_provider_endpoints(&self) {
         *lock(&self.provider_meta) = None;
         self.compiled.store(None);
     }
 
-    /// 同步无锁读取已编译的协议表（若尚未编译返回 `None`，热路径零锁零分配）。
     pub(crate) fn cached_table(&self) -> Option<Arc<CompiledProtocolTable>> {
         self.compiled.load_full()
     }
 
-    /// 收集活跃 `Slot::Provider` 插件显式声明的自定义入站端点与 429 配额耗尽短语（经磁盘元数据缓存，零唤醒休眠插件）。
     async fn provider_declared_meta(&self, s: &Shared) -> ProviderDeclaredMeta {
         if let Some(cached) = lock(&self.provider_meta).as_ref() {
             return cached.clone();
@@ -310,7 +281,6 @@ impl ProtocolManager {
         meta
     }
 
-    /// 读取（必要时按当前激活插件代编译并缓存）不可变 [`CompiledProtocolTable`]。
     pub(crate) async fn compiled_table(&self, s: &Shared) -> Arc<CompiledProtocolTable> {
         let active = s.bus.active(Slot::Protocol);
         let active_id = active.as_ref().map(|a| a.plugin_id.as_str());
@@ -334,7 +304,6 @@ impl ProtocolManager {
         table
     }
 
-    /// 按动态协议路由表解析入站请求 `(method, path, raw_query)`（稳态下零锁零重编译）。
     pub(crate) async fn resolve_inbound_endpoint(
         &self,
         s: &Shared,
@@ -346,12 +315,10 @@ impl ProtocolManager {
         table.lookup(method, path, raw_query)
     }
 
-    /// 返回 `GET /` 对外宣称的动态推理端点清单。
     pub(crate) async fn advertised_endpoints(&self, s: &Shared) -> Vec<String> {
         self.compiled_table(s).await.advertised.clone()
     }
 
-    /// 通过 `Slot::Protocol` 的 `format-models-catalog` 控制操作格式化非 OpenAI 协议的模型目录响应。
     pub(crate) async fn format_models_catalog(
         &self,
         s: &Shared,
@@ -373,7 +340,6 @@ impl ProtocolManager {
         serde_json::from_slice::<Value>(&bytes).ok()
     }
 
-    /// 读取（必要时按当前代刷新）已激活独占 `protocol` 插件的缓存能力项。
     async fn capabilities_entry(&self, s: &Shared) -> Option<CachedCapabilities> {
         let active = s.bus.active(Slot::Protocol)?;
         if let Some(cached) = lock(&self.cache).as_ref()
@@ -448,7 +414,6 @@ impl ProtocolManager {
         Some(entry)
     }
 
-    /// 读取（必要时按当前代刷新）已激活独占 `protocol` 插件的转换能力矩阵。
     pub(crate) async fn capabilities(
         &self,
         s: &Shared,
@@ -458,7 +423,6 @@ impl ProtocolManager {
             .map(|e| (e.plugin_id, e.generation, e.caps))
     }
 
-    /// 按激活插件缓存读取指定协议的声明式遥测规格（流式热路径零 Wasm 调用）。
     pub(crate) async fn telemetry_spec(
         &self,
         s: &Shared,
@@ -469,10 +433,6 @@ impl ProtocolManager {
         entry.telemetry_specs.get(&norm).cloned()
     }
 
-    /// 返回当前激活插件可从入站 `from` 协议转换到达的全部目标协议（保持插件声明顺序）。
-    ///
-    /// 非对话透传协议（`PASSTHROUGH_PROTOCOLS`）严格限制同协议直通：入站为透传协议时直接返回空集且不查询
-    /// `Slot::Protocol`，同时也绝不把透传协议作为跨协议转换目标。
     pub(crate) async fn translatable_targets(&self, s: &Shared, from: &str) -> Vec<String> {
         let norm_from = normalize_protocol(from);
         if zenpie_core::router::is_passthrough_only_protocol(&norm_from) {
@@ -495,7 +455,6 @@ impl ProtocolManager {
         targets
     }
 
-    /// 执行入站请求转换 `M -> N`，并返回绑定同一插件代的 [`TranslatedRequest`]。
     pub(crate) async fn translate_request(
         &self,
         s: &Shared,
@@ -620,7 +579,6 @@ impl ProtocolManager {
             });
         }
 
-        // Mock SlotHandler 路径（仅用于进程内单测，无 Wasm BodyHandle）
         let payload = serde_json::to_vec(&json!({
             "ctx": req_ctx,
             "req": {
@@ -689,7 +647,6 @@ impl ProtocolManager {
         })
     }
 
-    /// 使用与请求转换同一代的 [`ProtocolLease`] 执行响应转换 `N -> M`（支持流式 SSE 管道）。
     pub(crate) async fn translate_response(
         &self,
         lease: ProtocolLease,
@@ -760,7 +717,6 @@ impl ProtocolManager {
             });
         }
 
-        // Mock SlotHandler 路径（仅用于进程内单测）
         let raw_body = body.collect().await.unwrap_or_default();
         let payload = serde_json::to_vec(&json!({
             "ctx": resp_ctx,
@@ -809,9 +765,6 @@ impl ProtocolManager {
         })
     }
 
-    /// 调用 `Slot::Protocol` 的请求侧控制操作（`inspect-inbound` / `prepare-same-protocol` / `ws-append-round`）。
-    ///
-    /// 未激活协议插件、或当前协议插件未实现该控制操作时优雅返回 `Ok(None)`，绝不阻断同协议直通。
     pub(crate) async fn call_request_control_op(
         &self,
         s: &Shared,
@@ -931,7 +884,6 @@ impl ProtocolManager {
         Ok(Some(ControlRequestOutput { body, meta }))
     }
 
-    /// 调用 `Slot::Protocol` 的响应侧控制操作（`parse-effort-refusal` / `ws-parse-emit-round` / `ws-emit-searches` / `ws-finish`）。
     pub(crate) async fn call_response_control_op(
         &self,
         s: &Shared,
@@ -1027,7 +979,6 @@ impl ProtocolManager {
         )))
     }
 
-    /// 供 `GET /api/v1/protocol` 返回的完整运行态快照（纯插件化，无内置兜底伪装）。
     pub(crate) async fn status(&self, s: &Shared) -> ProtocolStatus {
         let cfg = config_to_api(&s.config().protocol);
         let active = s.bus.active(Slot::Protocol);

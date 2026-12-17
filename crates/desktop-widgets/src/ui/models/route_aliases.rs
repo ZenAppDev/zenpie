@@ -1,7 +1,3 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::RouterRouteDto;
 use super::route_catalog::DirectModelEntry;
 use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
 use crate::tokens::{Palette, size, type_scale};
@@ -10,6 +6,10 @@ use crate::ui::components::{
     tonal_section, weight,
 };
 use crate::ui::key_sheet::sheet_error_box;
+use cpui::Ui;
+use cpui_icons::IconName;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::RouterRouteDto;
 
 pub const ALIAS_KEY_COL_W: f32 = 200.0;
 
@@ -58,7 +58,6 @@ impl RouteEditorState {
 
             tonal_section(ui, p).children(|ui| {
                 if !read_only {
-                    
                     ui.column()
                         .w_fill()
                         .p(14.0)
@@ -185,7 +184,6 @@ impl RouteEditorState {
                     });
                 }
 
-                
                 for (row_idx, (alias_k, alias_v)) in snap.router_cfg.aliases.iter().enumerate() {
                     if !read_only || row_idx > 0 {
                         hairline_h(ui, p);

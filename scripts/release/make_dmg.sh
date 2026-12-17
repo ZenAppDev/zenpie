@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# make_dmg.sh <version> <bin-dir> <out-dir> 或 --self-test
-# macOS 打包依赖：python3 -m pip install -r scripts/release/requirements-dmg.txt
 set -euo pipefail
 scripts=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$scripts/../.." && pwd)
 brand_icns="$repo/assets/brand/icons/zenpie-graphite-light.icns"
 background="$repo/assets/installer/zenpie-dmg-background.png"
 work=$(mktemp -d "${TMPDIR:-/tmp}/zenpie-dmg.XXXXXXXX")
-# DiskImages 记录物理挂载路径，mac_alias 也用该路径推导卷内相对位置。
 work=$(cd "$work" && pwd -P)
 mountpoint="$work/volume"
 mkdir "$mountpoint"
 cleanup() {
-  # 空挂载点可 rmdir；若 detach 失败，保留整个临时目录供诊断。
   if mount | grep -Fq " on $mountpoint ("; then
     hdiutil detach "$mountpoint" || return 1
   fi
@@ -57,7 +53,6 @@ with open(sys.argv[1], 'wb') as f:
                        LSMinimumSystemVersion='11.0',
                        LSEnvironment=dict(ZENPIE_GUI='1')), f)
 PY
-# App 包内的双分辨率背景会随包签名，Finder 卷根只展示两个拖拽项。
 sips -z 512 768 -s format tiff "$background" --out "$work/background-1x.tiff" >/dev/null
 sips -s format tiff "$background" --out "$work/background-2x.tiff" >/dev/null
 tiffutil -cathidpicheck "$work/background-1x.tiff" "$work/background-2x.tiff" -out "$app/Contents/Resources/installer-background.tiff" >/dev/null

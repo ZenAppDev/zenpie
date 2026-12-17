@@ -1,16 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, RwLock};
@@ -21,45 +8,38 @@ use zenpie_agent::{LocalHost, LocalState};
 use crate::plugins::{LocalPluginsSnapshot, RemoteCatalogSnapshot};
 use crate::session::LiveAgentRow;
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentLabelSource {
-    
     Catalog = 1,
-    
+
     BareId = 2,
-    
+
     DisplayName = 3,
-    
+
     ListAgents = 4,
 }
 
-
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAuthDelivery {
-    
     pub kind: String,
-    
+
     pub agent_key_id: String,
-    
+
     pub notice: String,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLabelEntry {
-    
     pub id: String,
-    
+
     pub label: String,
-    
+
     pub short_label: String,
-    
+
     pub aliases: Vec<String>,
-    
+
     pub skills_dir: Option<String>,
-    
+
     pub auth_delivery: Option<AgentAuthDelivery>,
 }
 
@@ -69,16 +49,14 @@ struct StoredEntry {
     source: AgentLabelSource,
 }
 
-
 #[derive(Debug, Clone, Default)]
 pub struct AgentLabelRegistry {
     entries: BTreeMap<String, StoredEntry>,
-    
+
     exact_aliases: BTreeMap<String, String>,
-    
+
     folded_aliases: BTreeMap<String, String>,
 }
-
 
 pub fn strip_agent_prefix(raw: &str) -> &str {
     let trimmed = raw.trim();
@@ -89,8 +67,6 @@ pub fn strip_agent_prefix(raw: &str) -> &str {
     }
     trimmed
 }
-
-
 
 pub fn strip_adapter_suffix(raw: &str) -> &str {
     let mut s = raw.trim();
@@ -113,12 +89,6 @@ pub fn strip_adapter_suffix(raw: &str) -> &str {
     s
 }
 
-
-
-
-
-
-
 pub fn format_fallback_label(raw: &str) -> String {
     let cleaned = strip_adapter_suffix(strip_agent_prefix(raw));
     if cleaned.is_empty() {
@@ -140,7 +110,6 @@ pub fn format_fallback_label(raw: &str) -> String {
         words.join(" ")
     }
 }
-
 
 pub fn read_manifest_ui_label(plugins_dir: &Path, plugin_id: &str) -> Option<String> {
     let manifest_path = plugins_dir.join(plugin_id).join("plugin.toml");
@@ -182,7 +151,6 @@ fn parse_manifest_ui_label(raw: &str) -> Option<String> {
     None
 }
 
-
 pub fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let n = prefix.len();
     if s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(prefix) {
@@ -191,7 +159,6 @@ pub fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
         None
     }
 }
-
 
 pub fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     let n = suffix.len();
@@ -204,8 +171,6 @@ pub fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
         None
     }
 }
-
-
 
 pub fn split_trailing_paren(name: &str) -> (&str, Option<&str>) {
     let trimmed = name.trim();
@@ -221,7 +186,6 @@ pub fn split_trailing_paren(name: &str) -> (&str, Option<&str>) {
     }
     (trimmed, None)
 }
-
 
 pub fn is_raw_ascii_slug(s: &str) -> bool {
     !s.is_empty()
@@ -258,22 +222,18 @@ fn clean_display_name(raw: &str) -> String {
 }
 
 impl AgentLabelRegistry {
-    
     pub fn new() -> Self {
         Self::default()
     }
 
-    
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    
     pub fn register_entry(&mut self, mut entry: AgentLabelEntry, source: AgentLabelSource) {
         let id = normalize_raw_key(&entry.id);
         if id.is_empty() {
@@ -313,7 +273,6 @@ impl AgentLabelRegistry {
             None => true,
         };
 
-        
         self.index_alias(&id, &id);
         self.index_alias(&format!("agent-{id}"), &id);
         self.index_alias(&entry.label, &id);
@@ -369,7 +328,6 @@ impl AgentLabelRegistry {
         }
     }
 
-    
     pub fn register_plugin_name(
         &mut self,
         plugin_id: &str,
@@ -408,11 +366,6 @@ impl AgentLabelRegistry {
         );
     }
 
-    
-    
-    
-    
-    
     pub fn register_from_list_agents_json(
         &mut self,
         value: &Value,
@@ -509,14 +462,12 @@ impl AgentLabelRegistry {
         count
     }
 
-    
     pub fn register_live_agent_rows(&mut self, rows: &[LiveAgentRow]) {
         for row in rows {
             self.register_plugin_name(&row.plugin_id, &row.name, AgentLabelSource::DisplayName);
         }
     }
 
-    
     pub fn register_local_plugins(&mut self, snap: &LocalPluginsSnapshot) {
         for row in &snap.installed {
             if row.slots.iter().any(|s| s == "agent") {
@@ -525,7 +476,6 @@ impl AgentLabelRegistry {
         }
     }
 
-    
     pub fn register_remote_catalog(&mut self, snap: &RemoteCatalogSnapshot) {
         for row in &snap.catalog {
             if row.entry.slots.iter().any(|s| s.slot == "agent") {
@@ -538,7 +488,6 @@ impl AgentLabelRegistry {
         }
     }
 
-    
     pub fn entry(&self, raw: &str) -> Option<&AgentLabelEntry> {
         let key = self.canonical_key(raw);
         if key.is_empty() {
@@ -547,8 +496,6 @@ impl AgentLabelRegistry {
         self.entries.get(&key).map(|s| &s.entry)
     }
 
-    
-    
     pub fn canonical_key(&self, raw: &str) -> String {
         let lower = normalize_raw_key(raw);
         if lower.is_empty() {
@@ -566,7 +513,6 @@ impl AgentLabelRegistry {
         lower
     }
 
-    
     pub fn resolve_label(&self, raw: &str) -> String {
         let key = self.canonical_key(raw);
         if key.is_empty() {
@@ -578,10 +524,6 @@ impl AgentLabelRegistry {
         format_fallback_label(raw)
     }
 
-    
-    
-    
-    
     pub fn resolve_label_with_fallback(&self, plugin_id: &str, fallback_name: &str) -> String {
         let key = self.canonical_key(plugin_id);
         if !key.is_empty()
@@ -603,7 +545,6 @@ impl AgentLabelRegistry {
         format_fallback_label(plugin_id)
     }
 
-    
     pub fn resolve_short_label(&self, raw: &str) -> String {
         let key = self.canonical_key(raw);
         if key.is_empty() {
@@ -615,7 +556,6 @@ impl AgentLabelRegistry {
         format_fallback_label(raw)
     }
 
-    
     pub fn resolve_short_label_with_fallback(
         &self,
         plugin_id: &str,
@@ -659,7 +599,7 @@ fn str_field<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&
 #[derive(Default)]
 struct GlobalAgentLabelState {
     registry: AgentLabelRegistry,
-    
+
     queried_wasm_plugins: BTreeMap<String, Option<String>>,
 }
 
@@ -680,41 +620,33 @@ fn write_global<R>(f: impl FnOnce(&mut GlobalAgentLabelState) -> R) -> R {
     f(&mut guard)
 }
 
-
 pub fn snapshot_registry() -> AgentLabelRegistry {
     read_global(Clone::clone)
 }
-
 
 pub fn canonical_agent_key(raw: &str) -> String {
     read_global(|reg| reg.canonical_key(raw))
 }
 
-
 pub fn resolve_agent_label(raw: &str) -> String {
     read_global(|reg| reg.resolve_label(raw))
 }
-
 
 pub fn resolve_agent_label_with_fallback(plugin_id: &str, fallback_name: &str) -> String {
     read_global(|reg| reg.resolve_label_with_fallback(plugin_id, fallback_name))
 }
 
-
 pub fn resolve_agent_short_label(raw: &str) -> String {
     read_global(|reg| reg.resolve_short_label(raw))
 }
-
 
 pub fn auth_delivery_for(raw: &str) -> Option<AgentAuthDelivery> {
     read_global(|reg| reg.entry(raw).and_then(|e| e.auth_delivery.clone()))
 }
 
-
 pub fn resolve_agent_short_label_with_fallback(plugin_id: &str, fallback_name: &str) -> String {
     read_global(|reg| reg.resolve_short_label_with_fallback(plugin_id, fallback_name))
 }
-
 
 pub fn register_agent_entry(entry: AgentLabelEntry) {
     write_global(|state| {
@@ -724,7 +656,6 @@ pub fn register_agent_entry(entry: AgentLabelEntry) {
     });
 }
 
-
 pub fn register_list_agents_json(value: &Value, fallback_plugin_id: Option<&str>) -> usize {
     write_global(|state| {
         state
@@ -733,13 +664,11 @@ pub fn register_list_agents_json(value: &Value, fallback_plugin_id: Option<&str>
     })
 }
 
-
 pub fn sync_from_live_agent_rows(rows: &[LiveAgentRow]) {
     write_global(|state| {
         state.registry.register_live_agent_rows(rows);
     });
 }
-
 
 pub fn sync_from_local_plugins(snap: &LocalPluginsSnapshot) {
     write_global(|state| {
@@ -747,14 +676,11 @@ pub fn sync_from_local_plugins(snap: &LocalPluginsSnapshot) {
     });
 }
 
-
 pub fn sync_from_remote_catalog(snap: &RemoteCatalogSnapshot) {
     write_global(|state| {
         state.registry.register_remote_catalog(snap);
     });
 }
-
-
 
 pub fn sync_from_local_host(host: &LocalHost) {
     let plugins = host.plugins();
@@ -770,9 +696,6 @@ pub fn sync_from_local_host(host: &LocalHost) {
         }
     });
 }
-
-
-
 
 pub async fn refresh_from_local_host_async(host: &LocalHost) {
     sync_from_local_host(host);

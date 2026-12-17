@@ -1,5 +1,3 @@
-//! 技能增量规划、磁盘引用解析（`SyncOp::SyncSkillRef`）、宿主签发令牌还原（`SkillRefTable`）与元信息快检缓存。
-
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -20,19 +18,12 @@ use super::types::{
 };
 use super::{Work, is_dir_tree_empty, is_symlink_or_junction, read_text, safe_token};
 
-/// 单个受管技能源目录的最大递归深度。
 const MAX_SOURCE_DIR_DEPTH: usize = 8;
-/// 单个受管技能源目录的最大文件数。
 const MAX_FILES_PER_SOURCE_SKILL: usize = 256;
-/// 单个受管技能源目录的最大总字节数（16 MiB，与 `skills_discovery::MAX_BYTES` 对齐）。
 const MAX_BYTES_PER_SOURCE_SKILL: u64 = 16 * 1024 * 1024;
-/// 单次 `SyncSkillRef` 操作（如含数十个动态技能的 `zenpie-skills`）总文件数上限。
 const MAX_FILES_PER_SKILL_OP: usize = 4096;
-/// 单次 `SyncSkillRef` 操作总字节数上限（128 MiB）。
 const MAX_BYTES_PER_SKILL_OP: u64 = 128 * 1024 * 1024;
-/// 进程内文件元信息快检缓存上限。
 const MAX_STAT_CACHE_ENTRIES: usize = 8192;
-/// Racy-clean 保护窗口（秒）：刚在最近 2 秒内修改过的文件一律实算 SHA-256，防止同秒等长手改漏检。
 const RACY_CLEAN_WINDOW_SECS: u64 = 2;
 
 const SKILL_REF_TOKEN_PREFIX: &str = "__zenpie_skill_ref:";
@@ -44,7 +35,6 @@ pub(super) struct SkillManifest {
     pub(super) files: BTreeMap<String, String>,
 }
 
-/// 单个文件的元信息指纹，用于增量同步跳过未变动文件的重复 SHA-256 读取。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileStat {
     len: u64,
@@ -89,14 +79,12 @@ struct StatEntry {
     is_binary: bool,
 }
 
-/// 进程内文件哈希快检缓存（仅缓存非符号链接的常规文件，带 2 秒 racy-clean 守卫）。
 #[derive(Debug, Default)]
 pub(super) struct StatCache {
     entries: Mutex<HashMap<PathBuf, StatEntry>>,
 }
 
 impl StatCache {
-    /// 读取常规文件的 `(sha256, bytes, is_binary)`；文件不存在返回 `Ok(None)`，遇符号链接返回 `Err(SyncError::Denied)`。
     pub(super) fn hash_file(
         &self,
         path: &Path,
@@ -139,7 +127,6 @@ impl StatCache {
         Ok(Some((sha256, len, is_binary)))
     }
 
-    /// 落盘成功后记录已知内容哈希对应的当前文件元信息，加速下一次增量预览。
     pub(super) fn record_written(&self, path: &Path, sha256: String, is_binary: bool) {
         let Ok(meta) = fs::symlink_metadata(path) else {
             return;
@@ -159,7 +146,6 @@ impl StatCache {
         }
     }
 
-    /// 删除或回滚文件后失效对应缓存项。
     pub(super) fn invalidate(&self, path: &Path) {
         self.entries
             .lock()
@@ -176,7 +162,6 @@ impl StatCache {
     }
 }
 
-/// 单次流式扫描常规文件：同时计算 SHA-256、真实字节数与二进制检测（零整文件堆驻留）。
 pub(super) fn stream_hash_and_probe(path: &Path) -> Result<(String, u64, bool), SyncError> {
     let mut file = File::open(path).map_err(|e| SyncError::Io(e.to_string()))?;
     let mut hasher = Sha256Hasher::new();
@@ -208,7 +193,6 @@ pub(super) fn stream_hash_and_probe(path: &Path) -> Result<(String, u64, bool), 
     Ok((hasher.finalize_hex(), total, is_binary))
 }
 
-/// 判断字节切片是否为合法 UTF-8 前缀（允许末尾因分块截断留下最多 3 字节未闭合的多字节序列）。
 pub(super) fn is_valid_utf8_prefix(bytes: &[u8]) -> bool {
     match std::str::from_utf8(bytes) {
         Ok(_) => true,
@@ -222,21 +206,16 @@ struct SkillRefEntry {
     entry_rel: String,
 }
 
-/// 单次同步规划内有效的宿主签发技能引用表（用于 100% 兼容现有 1.0 `agent-*` Wasm 插件，
-/// 消除 MB 级技能正文穿过 wasmi/JSON，且令牌由操作系统 CSPRNG 签发、不可伪造）。
 #[derive(Debug, Clone, Default)]
 pub struct SkillRefTable {
     tokens: BTreeMap<String, SkillRefEntry>,
 }
 
 impl SkillRefTable {
-    /// 创建空的引用表。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 注册一个受管技能源目录（相对 `<data>/skills/`，如 `"pdf"` 或 `"local/my-skill"`）
-    /// 及其入口相对路径（通常为 `"SKILL.md"`），返回本次调用专用的不可预测占位令牌。
     pub fn register_dir(
         &mut self,
         source_rel: impl Into<String>,
@@ -267,18 +246,14 @@ impl SkillRefTable {
         Ok(token)
     }
 
-    /// 是否未注册任何引用。
     pub fn is_empty(&self) -> bool {
         self.tokens.is_empty()
     }
 
-    /// 已注册的引用数量。
     pub fn len(&self) -> usize {
         self.tokens.len()
     }
 
-    /// 将 `plan` 中携带本表令牌的 `SyncOp::SyncSkill` 安全还原为 `SyncOp::SyncSkillRef`。
-    /// 仅匹配本表确切注册的令牌；未匹配项原样保留，支持在同一多 Agent 批次内复用（`&self`）。
     pub fn hydrate_plan(&self, plan: &mut SyncPlan) {
         if self.tokens.is_empty() {
             return;
@@ -330,7 +305,6 @@ impl SkillRefTable {
     }
 }
 
-/// 校验目标技能内相对路径（允许 `.skills/<name>/...`，严禁穿越、`\`、`:`、控制字符与 `.zenpie-managed.json`）。
 pub(super) fn is_safe_target_rel_path(rel: &str) -> bool {
     !rel.is_empty()
         && rel != SKILL_MANIFEST
@@ -343,7 +317,6 @@ pub(super) fn is_safe_target_rel_path(rel: &str) -> bool {
             .any(|s| s.is_empty() || s == "." || s == "..")
 }
 
-/// 归类技能文件在分层预览抽屉中的归属（核心配置 / 静态技能 / 动态技能 / 清单）。
 pub(super) fn classify_skill_file(skill_name: &str, rel: &str) -> ChangeGroup {
     if rel == SKILL_MANIFEST {
         return ChangeGroup::Skill {
@@ -384,7 +357,6 @@ pub(super) fn classify_skill_file(skill_name: &str, rel: &str) -> ChangeGroup {
     }
 }
 
-/// 校验并解析位于 `<data>/skills/` 下的真实源目录，严禁符号链接逃逸。
 pub(super) fn resolve_source_dir_under(
     skills_root: &Path,
     rel_dir: &str,
@@ -417,7 +389,6 @@ pub(super) fn resolve_source_dir_under(
     Ok(canon_dir)
 }
 
-/// 校验 `source_real` 确实落在已配置的 `skills_root` 内且自身不是符号链接（供 `apply` 与 `load_file_diff` 复核）。
 pub(super) fn verify_source_file_under(
     skills_root: Option<&Path>,
     source_real: &Path,
@@ -561,7 +532,6 @@ fn walk_source_dir(
     Ok(())
 }
 
-/// 在已通过 `resolve_for_write` 验证的技能目录 `skill_dir` 下安全拼接相对路径，逐段拒绝符号链接。
 fn resolve_under_skill_dir(skill_dir: &Path, rel: &str, virt: &str) -> Result<PathBuf, SyncError> {
     let mut cur = skill_dir.to_path_buf();
     let mut parts = rel.split('/').peekable();
@@ -591,7 +561,6 @@ fn resolve_under_skill_dir(skill_dir: &Path, rel: &str, virt: &str) -> Result<Pa
 }
 
 impl super::SyncExecutor {
-    /// 规划传统内联 `SyncOp::SyncSkill`（100% 向后兼容）。
     pub(super) fn plan_skill(
         &self,
         work: &mut Work,
@@ -611,7 +580,6 @@ impl super::SyncExecutor {
         self.plan_skill_desired(work, caps, agent, name, target, desired)
     }
 
-    /// 规划引用式 `SyncOp::SyncSkillRef`（支持整目录 `source`、子目录挂载 `mounts` 与内联 `files` 混排）。
     #[expect(
         clippy::too_many_arguments,
         reason = "Direct unpack of SyncOp::SyncSkillRef fields alongside executor context"
@@ -693,7 +661,6 @@ impl super::SyncExecutor {
         let dir_v = format!("{}/{name}", target.trim_end_matches('/'));
         let dir = self.resolve(caps, &dir_v)?;
         let manifest_v = format!("{dir_v}/{SKILL_MANIFEST}");
-        // 校验 `<dir_v>/.zenpie-managed.json` 落盘白名单，一次性证明 `dir_v/**` 均在 `caps.agent_paths` 内
         let manifest_real = self.resolve(caps, &manifest_v)?;
         let old_manifest_text = read_text(&manifest_real, &manifest_v)?;
         let old: Option<SkillManifest> = match &old_manifest_text {
@@ -703,13 +670,10 @@ impl super::SyncExecutor {
             None => None,
         };
 
-        // 缓存本次已校验过的目标文件状态，避免重复读取/哈希
         let mut existing_meta: HashMap<String, (String, u64, bool)> = HashMap::new();
 
         match &old {
             None => {
-                // 同名目录不是 ZenPie 管理的：若含真实文件/链接则视为用户自己的 Skill，绝不覆盖；
-                // 仅包含空子目录的旧残留骨架（如历史版本移除 `zenpie-skills` 后残留的空 `.skills/`）视为空目录。
                 if dir.is_dir() && !is_dir_tree_empty(&dir) {
                     return Err(SyncError::Drift(dir_v));
                 }
@@ -738,7 +702,6 @@ impl super::SyncExecutor {
                     existing_meta.insert(rel.clone(), (actual_sha, bytes, is_binary));
                 }
 
-                // 清理清单中有、新目标集合中已移除的文件
                 for rel in m.files.keys().filter(|r| !desired.contains_key(*r)) {
                     let v = format!("{dir_v}/{rel}");
                     let real = resolve_under_skill_dir(&dir, rel, &v)?;
@@ -803,7 +766,6 @@ impl super::SyncExecutor {
                 self.stat_cache.hash_file(&real, &v)?
             };
 
-            // 增量快路径：内容 SHA-256 完全一致，零读取、零分配、直接跳过
             if existing
                 .as_ref()
                 .is_some_and(|(cur_sha, _, _)| *cur_sha == after_sha)
@@ -818,8 +780,6 @@ impl super::SyncExecutor {
             };
             let is_binary = before_binary || after_binary;
 
-            // 仅核心配置层（例如动态路由索引 `zenpie-skills/SKILL.md`）保留内联前后文本；
-            // 其余受管技能文件一律保持轻量预览，由 UI 展开时按需调用 `load_file_diff` 读取。
             let (before_inline, after_inline, kept_source_real) =
                 if matches!(group, ChangeGroup::Config) && !is_binary {
                     let b_txt = if before_sha256.is_some() {
@@ -852,7 +812,6 @@ impl super::SyncExecutor {
             });
         }
 
-        // 清单最后写：中途失败时不会留下「清单说受管、文件却没写」的状态
         let next_manifest_text = if desired.is_empty() {
             None
         } else {

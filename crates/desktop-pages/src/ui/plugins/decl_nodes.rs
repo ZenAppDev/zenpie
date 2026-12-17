@@ -1,5 +1,3 @@
-
-
 use cpui::{Sizing, Ui};
 use zenpie_decl::DeclNode;
 
@@ -8,7 +6,6 @@ use super::search::{record_debug_bounds, record_debug_bounds_lazy};
 use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{c, hairline_h, label, mask_account, mono_text, tonal_section, weight};
-
 
 pub(super) const DECL_TABLE_ROW_LIMIT: usize = 40;
 
@@ -27,10 +24,6 @@ fn cell_visual_units(text: &str) -> f32 {
     }
     units
 }
-
-
-
-
 
 pub(super) fn compute_table_column_fractions(columns: &[String], rows: &[Vec<String>]) -> Vec<f32> {
     let visible_rows = &rows[..rows.len().min(DECL_TABLE_ROW_LIMIT)];
@@ -76,8 +69,6 @@ pub(super) fn compute_table_column_fractions(columns: &[String], rows: &[Vec<Str
     let total: f32 = weights.iter().sum::<f32>().max(f32::EPSILON);
     let mut fracs: Vec<f32> = weights.into_iter().map(|w| w / total).collect();
 
-    
-    
     let min_frac = (0.13_f32).min(0.85 / col_count as f32);
     for _ in 0..4 {
         let mut deficit = 0.0_f32;
@@ -111,7 +102,6 @@ pub(super) fn compute_table_column_fractions(columns: &[String], rows: &[Vec<Str
     }
     fracs
 }
-
 
 pub(super) fn render_decl_key_value_row(
     shell: &ShellView,
@@ -532,7 +522,7 @@ mod tests {
                 MAX_TEXT_SCALE,
                 true,
             );
-            
+
             ui.column().w(472.0).gap(12.0).children(|ui| {
                 let (_, s_resp) = ui.column().w_fill().children_with_response(|ui| {
                     let _ = self
@@ -734,7 +724,6 @@ mod tests {
                     .bg(crate::ui::components::c(p.canvas))
                     .p(20.0)
                     .children(|ui| {
-                        
                         let (_, resp) = ui.column().w(480.0).children_with_response(|ui| {
                             let _ = self.inspector.render_decl_node(&self.shell, ui, &self.node);
                         });

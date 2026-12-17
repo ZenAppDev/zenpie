@@ -1,9 +1,3 @@
-//! 宿主能力服务：宿主导入背后的真实实现（03-plugin-abi.md 的「WIT 接口分层」一节：`interface host`）。
-//!
-//! 运行时只依赖这里的 trait，具体实现由进程装配：`zenpie serve` 注入纯 Rust `reqwest` 传输与加密存储，
-//! 测试注入内存假实现。**能力授权在宿主导入处判定**（03-plugin-abi.md 的「加载器的七个阶段」一节），
-//! 这些服务只负责「被允许之后怎么做」。
-
 mod keypool;
 mod local_probe;
 mod storage;
@@ -32,56 +26,37 @@ pub use storage::{
     validate_storage_key,
 };
 
-// ------------------------------------------------------------------ HTTP
-
-/// 插件发出的 HTTP 请求（WIT `http-request`，请求体已从句柄表取出）。
 #[derive(Debug)]
 pub struct OutboundRequest {
-    /// 方法。
     pub method: String,
-    /// 完整 URL。
     pub url: String,
-    /// 请求头（值为原始字节）。
     pub headers: Vec<(String, Vec<u8>)>,
-    /// 请求体。
     pub body: Option<Body>,
-    /// 单次超时。
     pub timeout: Option<Duration>,
-    /// 可选宿主作用域代理覆写（由 [`crate::bus::CallContext`] 透传，不经过 WIT）。
     pub proxy_override: Option<zenpie_x::proxy::ResolvedProxy>,
 }
 
-/// 上游响应（WIT `http-response`，响应体以流交付）。
 #[derive(Debug)]
 pub struct InboundResponse {
-    /// 状态码。
     pub status: u16,
-    /// 响应头。
     pub headers: Vec<(String, Vec<u8>)>,
-    /// 响应体。
     pub body: Body,
 }
 
-/// 受控 HTTP 传输：`http-send` 经授权检查后交给它。
 pub trait HttpTransport: Send + Sync + 'static {
-    /// 发出请求。
     fn send(
         &self,
         req: OutboundRequest,
     ) -> BoxFuture<'static, Result<InboundResponse, PluginError>>;
 }
 
-/// `http-send` 的出站策略（03-plugin-abi.md 的「加载器的七个阶段」一节）。默认最严格。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HttpPolicy {
-    /// 保留兼容性标志：当前 [`Self::check`] 统一放行主机白名单内的 `http://` 与 `https://` 出站。
     pub allow_plain_http: bool,
-    /// 是否允许 IP 字面量指向私有、回环或链路本地地址（仅测试）。
     pub allow_private_ip: bool,
 }
 
 impl HttpPolicy {
-    /// 测试用：允许本地回环上的明文假上游。
     pub const fn permissive_for_tests() -> Self {
         Self {
             allow_plain_http: true,
@@ -89,10 +64,6 @@ impl HttpPolicy {
         }
     }
 
-    /// 核验插件出站 URL：`http://` / `https://`、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）
-    /// 与目标地址安全策略（允许公网、RFC1918、CGNAT/Tailscale、IPv6 ULA 与回环，阻止云元数据、链路本地、多播与 `0.0.0.0`）。
-    ///
-    /// 字面量在此复核，网关直连的域名由出站客户端在建立连接前复核。
     pub fn check(
         &self,
         url: &str,
@@ -151,19 +122,11 @@ impl HttpPolicy {
     }
 }
 
-/// 用户在运行期为插件授权的额外主机（例如在 MCP Hub 里添加自建 MCP 服务时一并授权其主机）。
-///
-/// 这是「人工确认」在运行期的延伸：主机由用户在宿主原生界面里显式添加，插件无法自行扩权。
 pub trait HostGrants: Send + Sync + 'static {
-    /// 某个插件被授权的额外主机。
     fn granted_hosts(&self, plugin_id: &str) -> Vec<String>;
 }
 
-// ------------------------------------------------------------------ 设置 / 事件 / 日志
-
-/// `settings` 导入的数据源。
 pub trait SettingsProvider: Send + Sync + 'static {
-    /// 读取插件某个模块在某个作用域下的设置 JSON。
     fn settings(
         &self,
         plugin_id: &str,
@@ -172,14 +135,12 @@ pub trait SettingsProvider: Send + Sync + 'static {
     ) -> Result<Value, PluginError>;
 }
 
-/// 内存设置表，键为 `(plugin_id, module_id)`；找不到时返回空对象。
 #[derive(Debug, Default)]
 pub struct MemorySettings {
     values: Mutex<BTreeMap<(String, String), Value>>,
 }
 
 impl MemorySettings {
-    /// 写入一项设置。
     pub fn set(&self, plugin_id: &str, module_id: &str, value: Value) {
         self.values
             .lock()
@@ -205,32 +166,22 @@ impl SettingsProvider for MemorySettings {
     }
 }
 
-/// `emit` 导入的事件去向。
 pub trait EventSink: Send + Sync + 'static {
-    /// 发布一条插件事件。
     fn emit(&self, plugin_id: &str, module_id: &str, event: Value);
 }
 
-/// 插件日志的一条记录。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogRecord {
-    /// 插件 id。
     pub plugin_id: String,
-    /// 级别：0=trace 1=debug 2=info 3=warn 4=error。
     pub level: u8,
-    /// 目标。
     pub target: String,
-    /// 消息（已打码）。
     pub message: String,
 }
 
-/// 插件日志的去向。默认只写 `tracing`；测试可以接一个收集器断言诊断信息。
 pub trait LogSink: Send + Sync + 'static {
-    /// 记录一条日志。
     fn log(&self, record: LogRecord);
 }
 
-/// 收集到内存的日志与事件，测试与诊断用。
 #[derive(Debug, Default)]
 pub struct MemorySink {
     logs: Mutex<Vec<LogRecord>>,
@@ -238,7 +189,6 @@ pub struct MemorySink {
 }
 
 impl MemorySink {
-    /// 已收集的日志。
     pub fn logs(&self) -> Vec<LogRecord> {
         self.logs
             .lock()
@@ -246,7 +196,6 @@ impl MemorySink {
             .clone()
     }
 
-    /// 已收集的事件 `(plugin_id, module_id, event)`。
     pub fn events(&self) -> Vec<(String, String, Value)> {
         self.events
             .lock()
@@ -255,7 +204,6 @@ impl MemorySink {
     }
 }
 
-/// [`MemorySink`] 最多保留的日志与事件条数（超出后丢弃最旧的一半）。
 pub const MEMORY_SINK_CAPACITY: usize = 2000;
 
 fn push_bounded<T>(v: &mut Vec<T>, item: T) {
@@ -283,34 +231,19 @@ impl EventSink for MemorySink {
     }
 }
 
-// ------------------------------------------------------------------ 装配
-
-/// 一个插件运行时可用的全部宿主服务。缺省的服务对应导入一律返回 `unsupported`。
 #[derive(Clone, Default)]
 pub struct HostServices {
-    /// 默认出站 HTTP；直连时只解析公网地址。
     pub http: Option<Arc<dyn HttpTransport>>,
-    /// 声明 `allow_private_network` 的 provider 使用的出站 HTTP，仅额外放行 RFC1918 与 IPv6 ULA。
     pub http_private: Option<Arc<dyn HttpTransport>>,
-    /// 出站策略。
     pub http_policy: HttpPolicy,
-    /// 用户运行期授权的额外主机。
     pub host_grants: Option<Arc<dyn HostGrants>>,
-    /// 设置。
     pub settings: Option<Arc<dyn SettingsProvider>>,
-    /// 事件。
     pub events: Option<Arc<dyn EventSink>>,
-    /// 日志；缺省只写 `tracing`。
     pub logs: Option<Arc<dyn LogSink>>,
-    /// 隔离存储。
     pub storage: Option<Arc<dyn PluginStorage>>,
-    /// KeyPool。
     pub keypools: Option<Arc<dyn KeyPoolRegistry>>,
-    /// 能力槽位总线（`bus-invoke`）。
     pub bus: Option<Arc<SlotBus>>,
-    /// 本地只读探测（仅 `zenpie-agent`）。
     pub local_probe: Option<Arc<dyn LocalProbe>>,
-    /// 是否允许 stdio MCP（远程无头默认关闭）。
     pub allow_stdio_mcp: bool,
 }
 

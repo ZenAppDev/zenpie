@@ -684,7 +684,6 @@ async fn prerelease_channel_tracks_rc_progression_and_graduates_to_stable() {
     .await;
 
     let client = direct_ota_client();
-    // 1. 当前在 0.0.4-rc.1 且开启 Prerelease 通道 → 升级到 0.0.4-rc.2
     let mut cfg_rc = OtaConfig::official(AssetFamily::Zenpie, "0.0.4-rc.1")
         .with_channel(UpdateChannel::Prerelease);
     cfg_rc.api_base = format!("{base}/repos/ZenAppDev/zenpie");
@@ -701,7 +700,6 @@ async fn prerelease_channel_tracks_rc_progression_and_graduates_to_stable() {
     assert_eq!(offer_rc2.tag, "v0.0.4-rc.2");
     assert!(offer_rc2.is_prerelease);
 
-    // 2. 当前在 0.0.4-rc.1 但切回 Stable 通道 → 跳过 rc.2，直接平滑升到正式版 0.0.4
     let mut cfg_stable =
         OtaConfig::official(AssetFamily::Zenpie, "0.0.4-rc.1").with_channel(UpdateChannel::Stable);
     cfg_stable.api_base = format!("{base}/repos/ZenAppDev/zenpie");
@@ -808,7 +806,6 @@ async fn cached_check_respects_ttl_etag_and_channel_isolation() {
     cfg.allow_http_for_tests = true;
 
     let client = direct_ota_client();
-    // 1. Stable 通道：仅看到 v0.0.1，无更新，命中缓存后不再发网络请求
     assert_eq!(
         check_latest_cached(&client, &cfg, &cache_path, false)
             .await
@@ -824,7 +821,6 @@ async fn cached_check_respects_ttl_etag_and_channel_isolation() {
     );
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-    // 2. 切换至 Prerelease 通道：即使在 TTL 内也必须绕过旧 Stable 缓存并拉取列表
     cfg.channel = UpdateChannel::Prerelease;
     let offer = check_latest_cached(&client, &cfg, &cache_path, false)
         .await

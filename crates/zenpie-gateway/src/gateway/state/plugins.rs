@@ -1,5 +1,3 @@
-//! 插件目录扫描、安全门禁对账、激活/热重载生命周期与状态查询。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -16,9 +14,6 @@ use super::{PluginRecord, Shared, host_version, lock};
 use crate::gateway::{GatewayError, pipeline};
 
 impl Shared {
-    /// Stage 0–2 → 上线：扫描插件目录、守门、按启用集合激活 / 重载 / 停用。
-    ///
-    /// 只管网关槽位插件；`skills` / `agent` 插件由桌面端的 `zenpie-agent` 加载（见 ADR-0020）。
     pub async fn refresh_plugins(self: &Arc<Self>) -> Result<(), GatewayError> {
         let _serial = self.refresh_lock.lock().await;
         let prev_active_providers = crate::gateway::provider_models::active_provider_plugins(self);
@@ -43,14 +38,11 @@ impl Shared {
             let pinned = install_state.as_ref().is_some_and(|st| st.pinned);
             let can_rollback = has_rollback_snapshot(&self.dirs.plugins(), &dir.manifest.id);
             let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
-            // L1 扫描快检：文件未变直接命中缓存；任一元信息变动立即全量重算
             match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
                 Ok((sha256, hit)) => {
                     if !hit {
                         scan_index_dirty = true;
                     }
-                    // 当 `plugin-state/<id>.json` 缺失（如同步或迁移）但信任账本已信任相同 sha256 时，
-                    // 复用已信任来源，避免误报 `PendingConfirmation(SourceChanged)`。
                     let source = install_state
                         .as_ref()
                         .map(InstallState::source_label)
@@ -104,8 +96,6 @@ impl Shared {
                 }
             }
         }
-        // 保留 ABI / decl 不兼容（如旧版 0.1.0）的网关插件为 Rejected 展示项：
-        // `candidate: None` 保证绝不进入 `gate`/`Loader`，同时让桌面端与更新检查能发现并升级至 1.0.x。
         for (dir, err) in &scan.incompatible {
             if records.contains_key(&dir.manifest.id) {
                 continue;
@@ -284,7 +274,6 @@ impl Shared {
             .collect();
         *lock(&self.plugins) = records;
 
-        // 10-middleware-and-observer.md：新激活的 middleware / observer 插件默认追加到 pipeline 末尾，确保顺序确定
         let active_mws = self.loader.loaded_for_slot(Slot::Middleware);
         let active_obs = self.loader.loaded_for_slot(Slot::Observer);
         let need_pipeline_sync = {
@@ -309,7 +298,6 @@ impl Shared {
             self.emit("pipeline.updated", json!({"source": "auto_registered"}));
         }
 
-        // 同步观察者后台工作协程
         self.pipeline.reconcile_observers(self).await;
 
         if protocol_changed {
@@ -330,11 +318,6 @@ impl Shared {
         Ok(())
     }
 
-    /// 插件生命周期变更（停用、卸载或启动对账）后立即驱逐已停用/已卸载 provider 插件的
-    /// 模型缓存并清理指向它们的陈旧路由候选，同步推送 `provider.models_updated` 与 `router.changed`。
-    ///
-    /// 安全模式下完全跳过；仍位于 `cfg.active_plugins` 或已启用但暂处于 `PendingConfirmation` /
-    /// `Failed` / `Quarantined` / 热更新自动回滚中的插件受保护，不误删其磁盘路由与缓存。
     pub(crate) fn reconcile_inactive_provider_plugins(
         &self,
         extra_removed: &BTreeSet<String>,
@@ -420,7 +403,6 @@ impl Shared {
         }
     }
 
-    /// 插件概览。
     pub fn plugin_infos(&self) -> Vec<PluginInfo> {
         let active: BTreeSet<String> = self.config().active_plugins.iter().cloned().collect();
         lock(&self.plugins)
@@ -474,7 +456,6 @@ impl Shared {
             .collect()
     }
 
-    /// 用户确认当前摘要：写入信任账本。`expected_sha256` 必须等于真字节复核结果（防 TOCTOU，09-persistence-and-caching.md）。
     pub async fn confirm_plugin(
         self: &Arc<Self>,
         id: &str,
@@ -491,7 +472,6 @@ impl Shared {
                 .ok_or_else(|| GatewayError::NotFound(format!("插件 {id}")))?;
             (rec.dir.clone(), c)
         };
-        // Stage 2 确认前强制做真字节联合哈希复核，绝不因 L1 快检削弱安全门禁
         let verified_sha = digest_dir(&dir, &candidate.manifest)
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
         candidate.sha256 = verified_sha;
@@ -507,7 +487,6 @@ impl Shared {
         self.refresh_plugins().await
     }
 
-    /// 启用 / 停用插件。
     pub async fn set_enabled(
         self: &Arc<Self>,
         id: &str,
@@ -537,7 +516,6 @@ impl Shared {
         self.refresh_plugins().await
     }
 
-    /// 强制热重载（同一摘要也重建新一代）。
     pub async fn reload_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
         let _refresh_guard = self.refresh_lock.lock().await;
         let _ = self.guard.release(id);
@@ -551,7 +529,6 @@ impl Shared {
         let c = candidate.ok_or_else(|| GatewayError::Invalid(format!("插件 {id} 不可加载")))?;
         let is_observer = c.manifest.modules.iter().any(|m| m.slot == Slot::Observer);
         if is_observer {
-            // Stage 6 热重载前先排空旧代观察者队列并执行最终 flush()（10-middleware-and-observer.md）
             self.pipeline
                 .drain_observer(id, pipeline::OBSERVER_DRAIN_BUDGET)
                 .await;
@@ -588,7 +565,6 @@ impl Shared {
         Ok(())
     }
 
-    /// 将真实发出的网关生命周期事件路由到对应的后台专用 `Notify`，彻底隔离高频 SSE 流与后台调度。
     pub(super) fn dispatch_background_wakes(&self, event: &str, data: &Value) {
         let what = data.get("what").and_then(Value::as_str);
         match event {
@@ -657,7 +633,6 @@ mod tests {
         })
         .expect("shared");
 
-        // 无订阅者时零推送、不挂起任务
         shared.logs.record_gateway("info", "test", "no subscriber");
         assert!(!shared.monitor_pending.load(Ordering::Acquire));
 
@@ -670,7 +645,6 @@ mod tests {
         assert_eq!(first.event, "monitor.updated");
         assert_eq!(first.data["kind"], "log");
 
-        // 250ms 窗口内突发多条日志与追踪 → 合并为 1 条尾随事件
         for i in 0..10 {
             shared
                 .logs
@@ -721,7 +695,6 @@ mod tests {
         cfg.router.aliases.insert("fast".into(), "gpt-4o".into());
         cfg.router.default_route = Some("gpt-4o".into());
 
-        // 不调用 sync_router_legacy_mirror()，仅在 plugin_settings 中存放插件私有键与过期的 default_route
         cfg.plugin_settings.insert(
             "primary-router".into(),
             BTreeMap::from([(
@@ -742,7 +715,6 @@ mod tests {
             router_cache: arc_swap::ArcSwapOption::empty(),
         };
 
-        // 1. 总线未激活该路由插件时，不注入路由字段；激活后立即合成 cfg.router + 私有键
         let unrouted = provider
             .settings("primary-router", "default", None)
             .expect("unrouted settings");
@@ -764,7 +736,6 @@ mod tests {
             config.store(Arc::new(next));
         };
 
-        // 2. 清空 cfg.router.default_route 后，过期的 stale-route 不会残留泄漏
         update_cfg(&|c| c.router.default_route = None);
         let cleared = provider
             .settings("primary-router", "default", None)
@@ -772,7 +743,6 @@ mod tests {
         assert!(cleared.get("default_route").is_none());
         assert_eq!(cleared["affinity_capacity"], 4096);
 
-        // 3. 切换激活社区 Slot::Router 插件后，社区路由插件自动获得合成后的 cfg.router，非活跃插件不受污染
         update_cfg(&|c| {
             c.plugin_settings.insert(
                 "community-router".into(),
@@ -787,7 +757,6 @@ mod tests {
         assert_eq!(comm["custom_flag"], true);
         assert_eq!(comm["routes"][0]["name"], "gpt-4o");
 
-        // 4. 当 cfg.router 为空时，不注入空 routes 数组，保持测试夹具插件的原始 plugin_settings
         update_cfg(&|c| {
             c.router = zenpie_core::router::RouterConfig::default();
             c.plugin_settings.insert(
@@ -807,7 +776,6 @@ mod tests {
         let dirs = Dirs::resolve(Some(&tmp.path().to_string_lossy())).expect("dirs");
         dirs.ensure().expect("ensure");
 
-        // 安装一个 Slot::Tools 声明式插件和一个被无头策略拒绝的 RustDylib 插件（验证 "rust-dylib" 连字符形态）
         let tools_dir = dirs.plugins().join("tool-migrator");
         std::fs::create_dir_all(&tools_dir).expect("mkdir tools");
         std::fs::write(
@@ -891,7 +859,6 @@ cardinality = "multi"
         assert_eq!(dylib_info.kind, "rust-dylib");
         assert_eq!(dylib_info.description, "原生动态库工具");
 
-        // 确认并启用 tool-migrator：应正常进入 Active，且绝不污染 MCP 或中间件/观察者管线
         let sha = tools_info.sha256.clone().expect("sha256");
         shared
             .confirm_plugin("tool-migrator", &sha)
@@ -938,8 +905,6 @@ cardinality = "multi"
         let dirs = Dirs::under(tmp.path());
         dirs.ensure().expect("dirs");
 
-        // Install a broken Wasm provider plugin (enabled + confirmed -> enters PluginState::Failed
-        // during refresh_plugins, simulating a failed hot-update right before auto-rollback).
         let pdir = dirs.plugins().join("provider-broken");
         std::fs::create_dir_all(&pdir).expect("mkdir");
         std::fs::write(
@@ -1002,7 +967,6 @@ cardinality = "multi"
             .find(|p| p.id == "provider-broken")
             .and_then(|p| p.sha256)
             .expect("sha");
-        // Enable & confirm -> fails Wasm load (PluginState::Failed) while remaining enabled.
         shared
             .confirm_plugin("provider-broken", &sha)
             .await

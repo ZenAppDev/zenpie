@@ -1,20 +1,19 @@
-use std::collections::BTreeSet;
-use std::sync::RwLock;
-use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use cpui::{
-    Appearance, Color, FontKind, FontSet, FontSpec, FontStack, GenericFamily, TextScale, Theme, Ui,
-};
 use super::components::{c, c_alpha};
 use super::font_store;
 use crate::tokens::{
     AccentPreset, AppearanceMode, Palette, ThemePreset, WindowBackdrop, clamp_text_scale, fonts,
     size, type_scale,
 };
+use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use cpui::{
+    Appearance, Color, FontKind, FontSet, FontSpec, FontStack, GenericFamily, TextScale, Theme, Ui,
+};
+use std::collections::BTreeSet;
+use std::sync::RwLock;
 
 pub type BackdropHook = fn(RawWindowHandle, WindowBackdrop, bool);
 
 pub static BACKDROP_HOOK: RwLock<Option<BackdropHook>> = RwLock::new(None);
-
 
 pub const SYSTEM_UI_STACK_IDX: u8 = 0;
 
@@ -22,13 +21,11 @@ pub const CLASSIC_MONO_STACK_IDX: u8 = 6;
 
 pub const MODERN_MONO_STACK_IDX: u8 = 7;
 
-
 pub fn register_backdrop_hook(hook: BackdropHook) {
     if let Ok(mut guard) = BACKDROP_HOOK.write() {
         *guard = Some(hook);
     }
 }
-
 
 pub fn apply_window_backdrop(ui: &Ui<'_>, backdrop: WindowBackdrop, is_dark: bool) {
     let Some(hook) = BACKDROP_HOOK.read().ok().and_then(|g| *g) else {
@@ -39,7 +36,6 @@ pub fn apply_window_backdrop(ui: &Ui<'_>, backdrop: WindowBackdrop, is_dark: boo
     }
 }
 
-
 pub const fn cpui_appearance(mode: AppearanceMode) -> Appearance {
     match mode {
         AppearanceMode::Light => Appearance::Light,
@@ -47,9 +43,6 @@ pub const fn cpui_appearance(mode: AppearanceMode) -> Appearance {
         AppearanceMode::System => Appearance::System,
     }
 }
-
-
-
 
 pub fn palette_to_cpui_theme(p: &Palette, reduce_motion: bool) -> Theme {
     let dark = p.is_dark();
@@ -98,7 +91,6 @@ pub fn palette_to_cpui_theme(p: &Palette, reduce_motion: bool) -> Theme {
     }
 }
 
-
 pub fn theme_pair_for(
     preset: ThemePreset,
     accent: AccentPreset,
@@ -140,14 +132,6 @@ pub fn same_opt_ci(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
-
-
-
-
-
-
-
-
 pub fn build_font_set(ui_font: Option<&str>, mono_font: Option<&str>) -> FontSet {
     let mut set = FontSet::default();
     set.cjk_language = Some("zh-CN".to_string());
@@ -165,7 +149,6 @@ pub fn build_font_set(ui_font: Option<&str>, mono_font: Option<&str>) -> FontSet
         set.mono = mono_specs;
     }
 
-    
     for &scheme in fonts::FontScheme::ALL {
         let mut stack = Vec::new();
         if let Some(fam) = scheme.ui_font() {
@@ -175,7 +158,6 @@ pub fn build_font_set(ui_font: Option<&str>, mono_font: Option<&str>) -> FontSet
         let _ = set.add(FontStack::proportional(stack));
     }
 
-    
     let boot_is_classic =
         boot_mono.is_some_and(|m| m.eq_ignore_ascii_case(fonts::classic_mono_font()));
     let boot_is_other_custom = boot_mono.is_some()
@@ -210,8 +192,6 @@ pub fn build_font_set(ui_font: Option<&str>, mono_font: Option<&str>) -> FontSet
     set
 }
 
-
-
 pub fn live_ui_font_kind(
     current: Option<&str>,
     startup: Option<&str>,
@@ -244,8 +224,6 @@ pub fn live_ui_font_kind(
     }
     (FontKind::Ui, false)
 }
-
-
 
 pub fn live_mono_font_kind(
     current: Option<&str>,
@@ -293,13 +271,11 @@ pub fn live_mono_font_kind(
     (FontKind::Mono, false)
 }
 
-
 pub fn cached_font_file_count() -> usize {
     font_store::fonts_dir()
         .map(|dir| font_store::read_cached_font_files(&dir).len())
         .unwrap_or(0)
 }
-
 
 pub fn font_scheme_preview_kind(scheme: fonts::FontScheme) -> FontKind {
     fonts::FontScheme::ALL
@@ -307,7 +283,6 @@ pub fn font_scheme_preview_kind(scheme: fonts::FontScheme) -> FontKind {
         .position(|&s| s == scheme)
         .map_or(FontKind::Ui, |idx| FontKind::Custom(idx as u8))
 }
-
 
 pub fn apply_theme_to_ui(
     ui: &mut Ui<'_>,
@@ -356,7 +331,6 @@ mod tests {
             "JetBrains Mono".to_string(),
         ]);
 
-        
         assert_eq!(
             live_ui_font_kind(None, None, &registered),
             (FontKind::Ui, true)
@@ -369,19 +343,17 @@ mod tests {
             live_ui_font_kind(Some("Inter"), None, &registered),
             (FontKind::Custom(3), true)
         );
-        
+
         assert_eq!(
             live_ui_font_kind(Some("LXGW WenKai"), None, &registered),
             (FontKind::Ui, false)
         );
 
-        
         assert_eq!(
             live_ui_font_kind(None, Some("Inter"), &registered),
             (FontKind::Custom(SYSTEM_UI_STACK_IDX), true)
         );
 
-        
         assert_eq!(
             live_mono_font_kind(None, None, &registered),
             (FontKind::Mono, true)
@@ -394,7 +366,7 @@ mod tests {
             live_mono_font_kind(Some("JetBrains Mono"), None, &registered),
             (FontKind::Custom(MODERN_MONO_STACK_IDX), true)
         );
-        
+
         assert_eq!(
             live_mono_font_kind(None, Some(fonts::classic_mono_font()), &registered),
             (FontKind::Custom(CLASSIC_MONO_STACK_IDX), true)

@@ -1,5 +1,3 @@
-
-
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
@@ -128,21 +126,18 @@ impl SourcesDrawerState {
 }
 
 impl ShellView {
-    
     pub(super) fn open_plugin_sources_drawer(&self, tx: &UnboundedSender<Command>) {
         with_plugins_ui_mut(self, |st| {
             st.sources.open_and_load(tx);
         });
     }
 
-    
     pub(in crate::ui) fn clear_plugin_sources_drawer(&self) {
         with_plugins_ui_mut(self, |st| {
             st.sources.open = false;
         });
     }
 
-    
     pub(super) fn render_plugin_sources_drawer(
         &self,
         ui: &mut Ui<'_>,
@@ -209,7 +204,7 @@ impl ShellView {
                                             });
                                     }
 
-                                    
+
                                     ui.column().w_fill().gap(8.0).children(|ui| {
                                         label(
                                             ui,
@@ -260,7 +255,7 @@ impl ShellView {
 
                                     hairline_h(ui, &p);
 
-                                    
+
                                     ui.column().w_fill().gap(8.0).children(|ui| {
                                         label(
                                             ui,
@@ -335,7 +330,7 @@ impl ShellView {
 
                                     hairline_h(ui, &p);
 
-                                    
+
                                     ui.column().w_fill().gap(8.0).children(|ui| {
                                         label(
                                             ui,

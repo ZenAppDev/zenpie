@@ -1,7 +1,3 @@
-//! `E2E-SYNC-008`：全量恢复（“一键如初”）、`LatestWins` 并发收敛、文件级时间戳稳定、
-//! `pushed == false` 零提交幂等，以及缺失域（`router` / `policy` / `model_visibility` /
-//! `agent-active.json` / `agent-sync-policies.json` / 扩展 `desktop-prefs.json`）端到端验证。
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -50,7 +46,6 @@ fn trust_local_agent(home: &Path, id: &str) {
     fs::write(&ledger_path, ledger.to_toml().expect("ledger toml")).expect("write agent ledger");
 }
 
-/// E2E-SYNC-008：全量一键如初恢复、受管信任防绕过、`LatestWins` 自动收敛与零变更幂等不提交。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -62,20 +57,17 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     install_sync_plugin(&home_a);
     install_sync_plugin(&home_b);
 
-    // 预置本机 Agent 插件：B 仅信任 agent-claude，未信任 agent-untrusted
     install_local_agent(&home_a, "agent-claude");
     install_local_agent(&home_a, "agent-untrusted");
     install_local_agent(&home_b, "agent-claude");
     install_local_agent(&home_b, "agent-untrusted");
     trust_local_agent(&home_b, "agent-claude");
 
-    // B 预置原生 ~/.claude/settings.json（验证同步 agent-sync-policies.json 时绝不静默改写）
     let b_native_claude = home_b.join(".claude/settings.json");
     fs::create_dir_all(b_native_claude.parent().expect("p")).expect("mkdir");
     let orig_native_claude = b"{\"untouched\":true}\n";
     fs::write(&b_native_claude, orig_native_claude).expect("write native claude");
 
-    // A 准备 agent-active.json、agent-sync-policies.json 与扩展 desktop.json
     fs::create_dir_all(home_a.join("data")).expect("mkdir a data");
     fs::create_dir_all(home_a.join("config")).expect("mkdir a config");
     fs::write(
@@ -135,7 +127,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     )
     .expect("write a desktop");
 
-    // B 预置默认外观与自有窗口坐标（导入后非窗口字段应恢复，窗口坐标必须保留）
     fs::create_dir_all(home_b.join("config")).expect("mkdir b config");
     fs::write(
         home_b.join("config/desktop.json"),
@@ -182,7 +173,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     activate_sync_plugin(&admin_a).await;
     activate_sync_plugin(&admin_b).await;
 
-    // 在 A 上配置一等 Router、ModelPolicy、WebSearchPolicy、ModelVisibility 与 KeyPool
     admin_a
         .add_pool_key(
             "provider-std",
@@ -245,7 +235,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
         .await
         .expect("put model visibility a");
 
-    // 1) A 启用同步（默认 auto_sync=true, LatestWins）并推送
     let cfg_a = admin_a
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -270,7 +259,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
         .expect("push a");
     assert!(push_a.pushed);
 
-    // 验证裸仓中包含所有新域文件且无窗口坐标
     let tree = remote.read_tree("main");
     assert!(tree.contains_key("gateway/router.json"));
     assert!(tree.contains_key("gateway/policy.json"));
@@ -281,7 +269,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     let bare_desktop = String::from_utf8_lossy(&tree["local/desktop-prefs.json"]);
     assert!(!bare_desktop.contains("1680") && !bare_desktop.contains("\"window\""));
 
-    // 2) 设备 B 一键全量拉取恢复
     admin_b
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -300,7 +287,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     assert!(pull_b.applied);
     assert!(pull_b.conflicts.is_empty());
 
-    // 校验所有缺失域完整恢复
     let b_router = admin_b.router_config().await.expect("b router");
     assert_eq!(b_router.default_route.as_deref(), Some("smart"));
     assert_eq!(
@@ -343,7 +329,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
         "gpt-4o"
     );
 
-    // 校验 agent-active.json 绝不绕过 agent-trust-ledger.toml
     let b_agent_active: Vec<String> = serde_json::from_slice(
         &fs::read(home_b.join("data/agent-active.json")).expect("b agent-active"),
     )
@@ -358,7 +343,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
         pull_b.pending_install_plugins
     );
 
-    // 校验 agent-sync-policies.json 恢复且未静默篡改原生 ~/.claude/settings.json
     let b_policies: Value = serde_json::from_slice(
         &fs::read(home_b.join("config/agent-sync-policies.json")).expect("b policies"),
     )
@@ -377,7 +361,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
         orig_native_claude
     );
 
-    // 校验扩展 desktop-prefs.json 恢复并严格保留 B 本机窗口坐标
     let b_desktop: Value =
         serde_json::from_slice(&fs::read(home_b.join("config/desktop.json")).expect("b desktop"))
             .expect("json");
@@ -393,7 +376,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     assert_eq!(b_desktop["window"]["width"], 1024.0);
     assert_eq!(b_desktop["window"]["maximized"], false);
 
-    // 3) 验证无变更时 pushed == false 且零新增 commit
     let commits_before = remote.commit_count("main");
     let noop_a = admin_a.sync_push(Some("noop a")).await.expect("noop a");
     let noop_b = admin_b.sync_push(Some("noop b")).await.expect("noop b");
@@ -409,12 +391,10 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     );
     assert_eq!(remote.commit_count("main"), commits_before);
 
-    // 4) 验证 LatestWins 自动收敛（先 A 后 B -> B 胜出；先 B 后 A -> A 胜出）以及未变文件时间戳不刷新
     let manifest_before: SyncManifest =
         serde_json::from_slice(&tree["manifest.json"]).expect("manifest before");
     let mcp_ts_before = manifest_before.file_updated_at["gateway/mcp.json"];
 
-    // 先等跨秒后由 A 改 router 并推送
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     admin_a
         .put_router_config(&RouterConfigDto {
@@ -445,7 +425,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
             > manifest_before.file_updated_at["gateway/router.json"]
     );
 
-    // 再等跨秒后由 B 改同一 router 并推送：B 更新，LatestWins 自动保留 B 并覆盖远端
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     admin_b
         .put_router_config(&RouterConfigDto {
@@ -474,7 +453,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
         Some("route-from-b-newer")
     );
 
-    // 反向：B 先改 model_policy 并 fetch 记录本地时间戳，跨秒后 A 再改并推送，B pull 自动采纳更新的 A
     admin_b
         .put_model_policy(&ModelPolicyDto {
             global_max_context_tokens: Some(32_768),
@@ -516,8 +494,6 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     assert!(daemon_b.stop());
 }
 
-/// E2E-SYNC-009：远程服务器列表（`peers-template.json` + `local/desktop-nodes.json`）含 E2EE 密钥
-/// （`peers/*/api_key` 与 `desktop_nodes/*/admin_key`）跨设备同步恢复，以及远程 Agent 规则/策略/技能接口端到端验证。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -568,7 +544,6 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
     activate_sync_plugin(&admin_a).await;
     activate_sync_plugin(&admin_b).await;
 
-    // 在 A 上注册联邦对等节点（含 api_key）
     admin_a
         .add_peer(&AddPeerRequest {
             id: "home-nas".into(),
@@ -608,7 +583,6 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
             .pushed
     );
 
-    // 审计裸仓：绝不泄露明文 admin_key / api_key
     let tree = remote.read_tree("main");
     assert!(tree.contains_key("gateway/peers-template.json"));
     assert!(tree.contains_key("local/desktop-nodes.json"));
@@ -621,7 +595,6 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
         );
     }
 
-    // 设备 B 拉取恢复
     admin_b
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -638,7 +611,6 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
     let pull_b = admin_b.sync_pull(true).await.expect("pull b");
     assert!(pull_b.applied);
 
-    // 校验 B 上 peers 与 api_key 恢复，且 desktop-nodes.json 直接还原管理密钥（零 keyring、无 desktop-nodes.keys.json）
     let b_peers = admin_b.peers().await.expect("b peers");
     assert!(b_peers.iter().any(|p| p.id == "home-nas"));
     let b_gw_disk = fs::read_to_string(home_b.join("data/gateway.json")).expect("b gw");
@@ -661,7 +633,6 @@ async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
         Some("zp_adm_remote_nas_secret")
     );
 
-    // 校验远程 Agent 规则 / 策略 / 技能库管理面接口端到端可用
     let rules = admin_b
         .put_agent_rules("# Global Remote Rules\r\n- Always verify.\r\n")
         .await

@@ -1,6 +1,3 @@
-
-
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -41,13 +38,6 @@ fn capabilities_supports_images(capabilities: &Option<Value>) -> Option<bool> {
     }
     None
 }
-
-
-
-
-
-
-
 
 pub fn merge_gateway_models(
     live_models: &[String],
@@ -160,8 +150,6 @@ pub fn merge_gateway_models(
     out
 }
 
-
-
 fn direct_provider_models(
     provider_models: &ProviderModelsResponse,
     keypools: Option<&[PoolStatus]>,
@@ -192,7 +180,6 @@ fn direct_provider_models(
     out
 }
 
-
 #[cfg(test)]
 pub fn merge_live_or_fallback_models(
     live_models: Option<&[String]>,
@@ -207,8 +194,6 @@ pub fn merge_live_or_fallback_models(
         None,
     )
 }
-
-
 
 pub fn merge_live_or_fallback_models_with_plugins(
     live_models: Option<&[String]>,
@@ -256,9 +241,6 @@ pub fn merge_live_or_fallback_models_with_plugins(
     }
 }
 
-
-
-
 pub fn apply_agent_default_model(
     mut models: Vec<String>,
     default_model: Option<&str>,
@@ -277,17 +259,12 @@ pub fn apply_agent_default_model(
     models
 }
 
-
-
-
-
 pub fn available_agent_models(
     router_settings: &Value,
     provider_models: &ProviderModelsResponse,
 ) -> (Option<String>, Vec<String>) {
     available_agent_models_with_keypools(router_settings, provider_models, None)
 }
-
 
 pub fn available_agent_models_with_keypools(
     router_settings: &Value,
@@ -296,7 +273,6 @@ pub fn available_agent_models_with_keypools(
 ) -> (Option<String>, Vec<String>) {
     available_agent_models_with_context(router_settings, provider_models, keypools, None)
 }
-
 
 pub fn collect_inactive_route_ids(
     router_settings: &Value,
@@ -649,15 +625,6 @@ fn min_positive(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
-
-
-
-
-
-
-
-
-
 pub fn cap_model_limits(
     model_policy: Option<&ModelPolicyDto>,
     agent_id: Option<&str>,
@@ -680,10 +647,6 @@ pub fn cap_model_limits(
     };
     (effective_ctx, effective_out)
 }
-
-
-
-
 
 pub fn build_agent_model_details(
     models: &[String],
@@ -967,14 +930,12 @@ pub fn build_agent_model_details(
                 };
             }
 
-            
             if let Some((prefix, rest)) = id.split_once('/')
                 && let Some((prov_id, lbl_raw, item)) = pm_by_provider_model.get(&(prefix, rest))
             {
                 return detail_from_catalog_item(id, prov_id, lbl_raw, item);
             }
 
-            
             if let Some(cands) = route_candidates.get(id) {
                 let first_prov = cands[0].0.clone();
                 let mut labels = Vec::new();
@@ -1041,7 +1002,6 @@ pub fn build_agent_model_details(
                 };
             }
 
-            
             if let Some(matches) = pm_by_bare.get(id)
                 && let Some((prov_id, lbl_raw, item)) = matches.first()
             {

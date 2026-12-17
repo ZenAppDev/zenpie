@@ -1,10 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
-use cpui::Ui;
-use cpui_icons::IconName;
-use serde_json::Value;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{ProviderCapabilityInfo, RouterCandidateDto, RouterConfigDto, RouterRouteDto};
 use super::route_catalog::{
     DirectModelEntry, RouteCatalog, build_direct_models, build_route_catalog,
     is_legacy_router_only, partition_router_routes, router_config_to_legacy_settings,
@@ -21,6 +14,13 @@ use crate::tokens::Palette;
 use crate::ui::components::{c, empty_state_card, scroll_column};
 use crate::ui::key_sheet::PendingHubCall;
 use crate::ui::state::LiveMatrix;
+use cpui::Ui;
+use cpui_icons::IconName;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{ProviderCapabilityInfo, RouterCandidateDto, RouterConfigDto, RouterRouteDto};
 
 pub const ROUTE_RAIL_W: f32 = 260.0;
 
@@ -40,7 +40,6 @@ impl RouteEditorSnapshot {
         self.plugin_icons.get(plugin_id).map(String::as_str)
     }
 }
-
 
 #[derive(Debug, Clone)]
 pub enum PendingRouterValidationKind {
@@ -73,19 +72,17 @@ pub enum ResolvedRouteSelection {
     Empty,
 }
 
-
 #[derive(Debug, Default)]
 pub struct RouteEditorState {
-    
     pub selected_item: Option<String>,
     pub rail_search_query: String,
     pub copied_route: Option<(String, Instant)>,
-    
+
     pub direct_search_query: String,
     pub selected_direct_model: Option<String>,
     pub direct_select_mode: bool,
     pub direct_selected_ids: Vec<String>,
-    
+
     pub detail_route_key: Option<String>,
     pub detail_name_input: String,
     pub detail_name_was_focused: bool,
@@ -98,7 +95,7 @@ pub struct RouteEditorState {
     pub detail_open_model_picker: Option<usize>,
     pub detail_model_filter: String,
     pub detail_custom_efforts_picking: bool,
-    
+
     pub composer_open: bool,
     pub composer_editing_original: Option<String>,
     pub composer_enabled: bool,
@@ -118,13 +115,13 @@ pub struct RouteEditorState {
     pub composer_open_model_picker: Option<usize>,
     pub composer_model_filter: String,
     pub composer_error: Option<String>,
-    
+
     pub route_alias_input: String,
     pub editing_alias_original: Option<String>,
     pub alias_key_text: String,
     pub alias_target_text: String,
     pub alias_error: Option<String>,
-    
+
     pub pending_validation: Option<PendingRouterValidation>,
 }
 
@@ -473,7 +470,7 @@ impl RouteEditorState {
             .bg(c(p.canvas))
             .overflow_hidden()
             .children(|ui| {
-                
+
                 let rail_out = self.render_left_rail(
                     ui,
                     p,
@@ -500,7 +497,7 @@ impl RouteEditorState {
                     copied_route = rail_out.copied_route;
                 }
 
-                
+
                 ui.column().fill().min_w(0.0).overflow_hidden().children(|ui| {
                     scroll_column(ui).children(|ui| {
                         ui.column()

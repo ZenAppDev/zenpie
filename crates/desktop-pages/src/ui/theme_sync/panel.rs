@@ -1,5 +1,3 @@
-
-
 use cpui::{FontKind, Ui};
 use cpui_icons::IconName;
 
@@ -68,7 +66,6 @@ fn render_theme_preset_card(
         .border(1.0, c(if active { p.accent } else { p.hairline }))
         .hover(|s| s.bg(hover_bg))
         .children_with_response(|ui| {
-            
             ui.row()
                 .w_fill()
                 .h(30.0)
@@ -178,12 +175,6 @@ struct LivePreviewSpec<'a> {
 }
 
 impl ShellView {
-    
-    
-    
-    
-    
-    
     pub(in crate::ui) fn live_appearance_settings(&mut self, ui: &mut Ui<'_>) {
         let p = *self.palette();
         let dark_preview = p.is_dark();
@@ -259,7 +250,6 @@ impl ShellView {
             );
 
             scroll_column(ui).pb(16.0).gap(12.0).children(|ui| {
-                
                 tonal_section(ui, &p).px(16.0).py(12.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -286,7 +276,6 @@ impl ShellView {
                         });
                 });
 
-                
                 tonal_section(ui, &p).p(13.0).gap(8.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -297,7 +286,6 @@ impl ShellView {
                         .children(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, "外观与配色");
 
-                            
                             ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "强调色：");
                                 for &acc in AccentPreset::ALL {
@@ -339,7 +327,6 @@ impl ShellView {
                             });
                         });
 
-                    
                     ui.column().w_fill().gap(6.0).children(|ui| {
                         label(ui, type_scale::CAPTION, p.text_tertiary, solid_group_label);
                         ui.grid_cols(5)
@@ -362,7 +349,6 @@ impl ShellView {
                             });
                     });
 
-                    
                     ui.column().w_fill().gap(6.0).children(|ui| {
                         label(
                             ui,
@@ -391,7 +377,6 @@ impl ShellView {
                     });
                 });
 
-                
                 tonal_section(ui, &p).p(13.0).gap(9.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -413,7 +398,6 @@ impl ShellView {
                             });
                         });
 
-                    
                     ui.column().w_fill().gap(8.0).children(|ui| {
                         for chunk in fonts::FontScheme::ALL.chunks(3) {
                             ui.row().w_fill().gap(10.0).items_stretch().children(|ui| {
@@ -432,7 +416,6 @@ impl ShellView {
                         label(ui, type_scale::CAPTION, p.warn, notice);
                     }
 
-                    
                     ui.row().w_fill().gap(10.0).items_stretch().children(|ui| {
                         if let Some(choice) = self.render_font_picker_panel(ui, &p, false) {
                             act.picked_ui_font = Some(choice);
@@ -442,12 +425,10 @@ impl ShellView {
                         }
                     });
 
-                    
                     ui.column().w_fill().pt(6.0).pb(4.0).children(|ui| {
                         hairline_h(ui, &p);
                     });
 
-                    
                     self.render_live_typography_preview(
                         ui,
                         &p,
@@ -461,7 +442,6 @@ impl ShellView {
                     );
                 });
 
-                
                 tonal_section(ui, &p).px(16.0).py(12.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -776,7 +756,7 @@ impl ShellView {
             .border(1.0, c(p.hairline))
             .items_stretch()
             .children(|ui| {
-                
+
                 ui.column()
                     .w_fill()
                     .min_w(0.0)
@@ -844,7 +824,7 @@ impl ShellView {
 
                 ui.column().w(1.0).h_fill().bg(c(p.hairline));
 
-                
+
                 ui.column()
                     .w_fill()
                     .min_w(0.0)

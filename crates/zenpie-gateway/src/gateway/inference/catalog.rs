@@ -1,5 +1,3 @@
-//! 模型目录聚合（`/v1/models`、`/v1beta/models`、`/v1/federation/catalog`）与管线响应头辅助。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -30,7 +28,6 @@ use crate::gateway::provider_models::{
     active_provider_plugins, has_configured_key, normalize_effort_list,
 };
 
-/// 路由返回的一条本节点自有模型及其支持的协议与供应商元数据。
 #[derive(Debug, Clone)]
 struct LocalModelEntry {
     id: String,
@@ -49,14 +46,6 @@ fn default_protocols() -> Vec<String> {
         .collect()
 }
 
-/// Determine whether a route candidate targeting `(plugin, provider, pool)` comes from an
-/// unconfigured active provider plugin and therefore must not leak into model catalogs.
-///
-/// Preserves explicit manual user aliases to a plugin that has no configured pools yet (such as
-/// pre-login OAuth aliases where `route_name != up_model` and `auto_discovered == false`), while
-/// strictly excluding auto-discovered routes, bare model routes (`route_name == up_model`), and
-/// unconfigured sibling variants of a plugin that already has another configured pool (e.g.
-/// unconfigured `glm-bigmodel` Pay-As-You-Go alongside configured `glm-bigmodel-coding`).
 pub(super) struct CandidateOriginCheck<'a> {
     pub(super) plugin: &'a str,
     pub(super) provider: &'a str,
@@ -108,8 +97,6 @@ pub(super) fn is_unconfigured_provider_candidate(
     })
 }
 
-/// 收集本节点自有模型、支持协议、供应商来源与能力元数据（过滤停用模型与未配置供应商，不含任何 Peer 模型，
-/// 用于 `/v1/models`、`/v1beta/models` 与 `/v1/federation/catalog`）。
 async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<LocalModelEntry> {
     let cfg = s.config();
     let active_plugins = active_provider_plugins(s);
@@ -465,8 +452,6 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         }
     }
 
-    // Expose every enabled provider model directly with `{provider_id}/{model_id}` prefix
-    // (no cross-provider bare-name aggregation) unless explicitly disabled in `disabled_direct_models`.
     for entry in &pm_snap.providers {
         if entry.status != ProviderModelFetchStatus::Ok {
             continue;
@@ -706,7 +691,6 @@ fn build_federation_mcp_catalog(
     (local_tools, services)
 }
 
-/// `GET /v1/federation/catalog`：只导出本节点自有模型与自有 MCP 工具（`origin = local`），绝不二次转售其他 Peer。
 pub(super) async fn federation_catalog(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -737,7 +721,6 @@ pub(super) async fn federation_catalog(
         })
         .collect();
 
-    // 只导出自有工具：不向 mcp 插件下发任何 Peer（非传递单跳），并展开全部已启用服务以按服务维度聚合
     let (local_tools, local_services) =
         match local_mcp_catalog(&s, Some(&caller), effective_agent, true, json!([])).await {
             Ok(entries) => build_federation_mcp_catalog(&s, &cfg, entries),
@@ -943,7 +926,6 @@ fn format_capped_limit(
     Some(Value::Object(lim_obj))
 }
 
-/// `GET /v1beta/models`：原生模型目录（鉴权头由协议表动态驱动，线缆格式优先委托 `Slot::Protocol` `format-models-catalog`）。
 pub(super) async fn gemini_models(
     State(s): State<Arc<Shared>>,
     headers: HeaderMap,

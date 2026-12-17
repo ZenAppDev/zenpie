@@ -1,12 +1,3 @@
-
-
-
-
-
-
-
-
-
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -51,9 +42,9 @@ pub struct ProbedLocalSource {
     pub kind: LocalSourceKind,
     pub declared_path: String,
     pub allowed_paths: Vec<String>,
-    
+
     pub detected_path: Option<PathBuf>,
-    
+
     pub fallback_display_path: Option<String>,
 }
 
@@ -192,7 +183,6 @@ impl PathEnv {
         };
 
         let Some(root) = base else {
-            
             return Ok(None);
         };
         if rel.is_empty() {
@@ -288,12 +278,7 @@ fn non_empty_trimmed<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-
-
-
-pub fn probe_local_import(
-    authorize_val: &Value,
-) -> Result<Option<ProbedLocalImport>, String> {
+pub fn probe_local_import(authorize_val: &Value) -> Result<Option<ProbedLocalImport>, String> {
     let Some(spec) = authorize_val.get("local_import") else {
         return Ok(None);
     };
@@ -460,8 +445,6 @@ fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLoca
         allow_manual_paste,
     })
 }
-
-
 
 pub fn read_local_import_source(source: &ProbedLocalSource) -> Result<String, String> {
     let env = PathEnv::for_current_user()?;

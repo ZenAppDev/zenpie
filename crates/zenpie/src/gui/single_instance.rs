@@ -1,5 +1,3 @@
-//! Desktop single-instance IPC lock, local service pre-existence probe, and allocator hooks.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,16 +5,10 @@ use zenpie_desktop::win_install::{self, WindowCommand};
 
 pub(super) mod process_memory {
     fn collect_allocator() {
-        // On Windows, pass `force = false` so warm pages stay mapped and opening the tray
-        // popup never stalls on hard page faults.
         crate::cli::process_memory::collect_allocator_force(!cfg!(windows));
     }
 
-    fn trim_working_set() {
-        // Intentionally a no-op on Windows: calling `SetProcessWorkingSetSize(-1, -1)` right
-        // after closing the tray popup evicts resident D3D11/DXGI driver DLLs and DirectWrite
-        // font tables, turning subsequent tray clicks into multi-second page-fault stalls.
-    }
+    fn trim_working_set() {}
 
     pub(crate) fn register_hooks() {
         zenpie_desktop::tray_memory::register_memory_hooks(
@@ -34,8 +26,6 @@ pub(super) struct SingleInstanceRelease {
 }
 
 impl SingleInstanceRelease {
-    /// Release the single-instance IPC endpoint early during graceful quit so a relaunched
-    /// `zenpie --gui` binds cleanly instead of signaling a dying process.
     pub(super) fn release(&self) {
         if let Ok(mut guard) = self.shutdown.lock()
             && let Some(tx) = guard.take()
@@ -65,7 +55,6 @@ impl Drop for DesktopSingleInstance {
     }
 }
 
-/// Return `true` when the IPC payload is a lightweight non-activating liveness ping (`{"cmd":"ping"}`).
 pub(super) fn is_ipc_ping(req: &[u8]) -> bool {
     serde_json::from_slice::<serde_json::Value>(req)
         .ok()
@@ -77,7 +66,6 @@ pub(super) fn is_ipc_ping(req: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-/// Parse single-instance IPC payload (`{"cmd":"focus"|"show"|"hide"|"toggle"}`), defaulting to `Focus`.
 pub(super) fn parse_ipc_window_command(req: &[u8]) -> WindowCommand {
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(req) else {
         return WindowCommand::Focus;
@@ -90,7 +78,6 @@ pub(super) fn parse_ipc_window_command(req: &[u8]) -> WindowCommand {
     }
 }
 
-/// Signal `"focus"` to an already-running desktop GUI instance over single-instance IPC.
 pub(super) fn signal_existing_instance(runtime: &std::path::Path) -> bool {
     #[cfg(windows)]
     super::win_window::allow_set_foreground_any();
@@ -108,8 +95,6 @@ pub(super) fn signal_existing_instance(runtime: &std::path::Path) -> bool {
     })
 }
 
-/// 抢占桌面端单实例端点（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-/// 返回 `Ok(Some(guard))` 表示当前进程成为唯一实例；`Ok(None)` 表示已有实例在运行（已通知唤起窗口后可直接退出）。
 pub(super) fn acquire_desktop_instance(
     runtime: &std::path::Path,
 ) -> std::io::Result<Option<DesktopSingleInstance>> {
@@ -188,7 +173,6 @@ pub(super) fn acquire_desktop_instance(
     }
 }
 
-/// Probe whether a local `zenpie serve` instance was already running before the desktop app started.
 pub(super) fn probe_daemon_preexisting(runtime: &std::path::Path) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_runtime(runtime);
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -209,7 +193,6 @@ pub(super) fn probe_daemon_preexisting(runtime: &std::path::Path) -> bool {
     })
 }
 
-/// Best-effort graceful stop of a locally owned `zenpie serve` instance during explicit desktop exit.
 pub(super) fn stop_owned_daemon_blocking(runtime: &std::path::Path) {
     let _ = zenpie_desktop::daemonctl::stop_local_daemon_blocking(
         runtime,

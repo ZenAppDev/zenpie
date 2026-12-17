@@ -1,5 +1,3 @@
-//! 异步只读观察者执行总线、熔断保护与排空 flush 实现。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,11 +14,8 @@ use zenpie_x::now_unix_ms;
 
 use super::{OBSERVER_DRAIN_BUDGET, PipelineManager, Shared, lock, redact_value_in_place};
 
-/// 观察者熔断器连续失败阈值（10-middleware-and-observer.md）。
 const CIRCUIT_FAILURE_THRESHOLD: u32 = 5;
-/// 观察者熔断器冷却时长（30 秒，10-middleware-and-observer.md）。
 const CIRCUIT_COOLDOWN_MS: u64 = 30_000;
-/// 队列满丢弃告警 SSE 限流间隔（毫秒）。
 const DROP_ALERT_INTERVAL_MS: u64 = 2_000;
 
 #[derive(Debug, Default)]
@@ -51,13 +46,11 @@ impl ObserverMetrics {
     }
 }
 
-/// 经宿主强制脱敏并一次性预序列化、所有活跃观察者共享的只读事件载荷。
 #[derive(Debug)]
 struct ObserverEvent {
     wire_args: Arc<[u8]>,
 }
 
-/// 热路径扇出目标（每次 `reconcile` 原子刷新）。
 #[derive(Clone)]
 pub(super) struct ObserverTarget {
     plugin_id: String,
@@ -66,7 +59,6 @@ pub(super) struct ObserverTarget {
     metrics: Arc<ObserverMetrics>,
 }
 
-/// 单个观察者后台工作任务的控制句柄。
 pub(super) struct ObserverWorker {
     config: ObserverConfigRecord,
     tx: Option<mpsc::Sender<Arc<ObserverEvent>>>,
@@ -76,7 +68,6 @@ pub(super) struct ObserverWorker {
 }
 
 impl PipelineManager {
-    /// 对账观察者工作协程：插件启停 / 配置变更 / 重载时增量启停并优雅排空旧 worker。
     pub(crate) async fn reconcile_observers(&self, shared: &Arc<Shared>) {
         let cfg = shared.config();
         let active_set: BTreeSet<String> = shared
@@ -106,16 +97,13 @@ impl PipelineManager {
                     to_drain.push((id, w));
                 }
             }
-            // 先从热路径移除待下线观察者，避免排空期间继续涌入新事件
             self.rebuild_targets(&workers);
         }
 
-        // 在锁外优雅排空并 flush 待停用 / 重建的观察者
         for (id, worker) in to_drain {
             drain_worker(&id, worker, OBSERVER_DRAIN_BUDGET).await;
         }
 
-        // 启动新增或配置变更后的观察者工作协程
         {
             let mut workers = self.obs_workers.lock().await;
             for (id, rec) in desired {
@@ -190,7 +178,6 @@ impl PipelineManager {
         self.obs_targets.store(Arc::new(targets));
     }
 
-    /// 非阻塞发射一条标准观察者事件（绝不阻塞请求热路径；无锁读取观察者目标并自动执行宿主强制脱敏守门）。
     pub(crate) fn emit_event(
         &self,
         shared: &Shared,
@@ -203,7 +190,6 @@ impl PipelineManager {
             return;
         }
 
-        // 就地脱敏字符串叶子并一次性预序列化为共享字节切片，避免多观察者重复序列化与 JSON 往返解析
         let now = now_unix_ms();
         let mut envelope = payload;
         if let Value::Object(ref mut map) = envelope {
@@ -236,7 +222,6 @@ impl PipelineManager {
                     continue;
                 }
                 ObserverCircuitState::HalfOpen => {
-                    // 半开态仅放行 1 条探测事件
                     if target
                         .metrics
                         .half_open_probe_in_flight
@@ -258,7 +243,6 @@ impl PipelineManager {
                     target.metrics.queued.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    // 仅当本次确实占用了半开探测槽才归还，避免误清另一并发探针标志
                     if acquired_half_open_probe {
                         target
                             .metrics
@@ -300,7 +284,6 @@ impl PipelineManager {
         }
     }
 
-    /// 手动触发单个观察者 `flush()`（`POST /api/v1/observers/{id}/flush`）。
     pub(crate) async fn flush_observer(
         &self,
         plugin_id: &str,
@@ -322,7 +305,6 @@ impl PipelineManager {
             .map_err(|_| format!("观察者 {plugin_id} 未返回 flush 结果"))
     }
 
-    /// 在重载或停用指定观察者前，先优雅排空其队列并执行最终 `flush()`（10-middleware-and-observer.md）。
     pub(crate) async fn drain_observer(&self, plugin_id: &str, budget: Duration) {
         let worker = {
             let mut workers = self.obs_workers.lock().await;
@@ -337,7 +319,6 @@ impl PipelineManager {
         }
     }
 
-    /// 网关优雅停机时排空全部观察者队列并执行最终 `flush()`（`RunningGateway::wait()` 调用）。
     pub(crate) async fn drain_all_observers(&self, budget: Duration) {
         let drained: Vec<(String, ObserverWorker)> = {
             let mut workers = self.obs_workers.lock().await;
@@ -357,7 +338,6 @@ impl PipelineManager {
 }
 
 async fn drain_worker(plugin_id: &str, mut worker: ObserverWorker, budget: Duration) {
-    // 关闭事件发送端，通知 worker 消费完剩余队列后自动执行最后一次 flush() 并退出
     worker.tx.take();
     if tokio::time::timeout(budget, &mut worker.handle)
         .await
@@ -544,7 +524,6 @@ async fn observer_worker_loop(
             biased;
             maybe_reply = flush_rx.recv() => {
                 if let Some(reply) = maybe_reply {
-                    // 先把已入队的事件排空后再 flush，保证账本一致性
                     while let Ok(ev) = rx.try_recv() {
                         metrics.queued.fetch_sub(1, Ordering::Relaxed);
                         if deliver_one_event(&shared, &cfg, &metrics, &ev).await {
@@ -573,7 +552,6 @@ async fn observer_worker_loop(
                         }
                     }
                     None => {
-                        // 通道已关闭（停用 / 热重载 / 优雅停机）：若未熔断且处于激活态，执行最后一次 flush()
                         let _ = invoke_observer_flush(&shared, &cfg, &metrics).await;
                         break;
                     }

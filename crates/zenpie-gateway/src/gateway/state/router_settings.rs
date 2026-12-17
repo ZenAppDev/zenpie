@@ -1,5 +1,3 @@
-//! 路由配置生效视图与向 `Slot::Router` 插件合成设置（运行时自动过滤已停用候选节点）。
-
 use serde_json::{Value, json};
 use zenpie_core::config::GatewayConfig;
 use zenpie_host::Slot;
@@ -7,7 +5,6 @@ use zenpie_host::bus::SlotBus;
 
 use super::Shared;
 
-/// 读取生效路由配置（优先一等 `cfg.router`，否则回退当前活跃或已声明 `Slot::Router` 插件的遗留 `default` 设置）。
 pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::RouterConfig {
     let cfg = s.config();
     if !cfg.router.is_empty() {
@@ -31,7 +28,6 @@ pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::Router
     zenpie_core::router::RouterConfig::default()
 }
 
-/// 面向管理面与配置同步的合成视图（保留已停用候选节点，便于界面展示与重新启用）。
 pub(crate) fn synthesize_router_settings(
     cfg: &GatewayConfig,
     bus: &SlotBus,
@@ -41,7 +37,6 @@ pub(crate) fn synthesize_router_settings(
     synthesize_router_settings_inner(cfg, bus, plugin_id, module_id, false)
 }
 
-/// 面向运行时 `Slot::Router` 插件的合成视图（过滤 `enabled == false` 的候选节点）。
 pub(super) fn synthesize_router_settings_for_runtime(
     cfg: &GatewayConfig,
     bus: &SlotBus,

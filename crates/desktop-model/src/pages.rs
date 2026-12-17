@@ -1,33 +1,26 @@
-
-
 use zenpie_decl::DeclNode;
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    
     Ok,
-    
+
     Warn,
-    
+
     Error,
-    
+
     Idle,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclRender {
-    
     KeyValue(String, String),
-    
+
     Table(Vec<String>, Vec<Vec<String>>),
-    
+
     Other(String),
-    
+
     Unsupported,
 }
-
 
 pub fn decl_render(node: &DeclNode) -> DeclRender {
     match node {

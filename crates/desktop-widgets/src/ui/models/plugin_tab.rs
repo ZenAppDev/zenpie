@@ -1,11 +1,3 @@
-use std::collections::BTreeMap;
-use cpui::Ui;
-use cpui_icons::IconName;
-use serde_json::{Map, Value, json};
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
-use zenpie_api::{PluginUiDescribe, StatusView};
-use zenpie_decl::{ActionSpec, ActionStyle, FieldKind, StatusTone};
 use super::plugin_fields::{
     card_chip_bg, format_field_draft_value, render_protocol_card, soft_card,
 };
@@ -20,6 +12,14 @@ use crate::ui::key_sheet::{sheet_error_box, sheet_ok_box};
 use crate::ui::motion::mount_gated_shimmer;
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use crate::ui::plugins::decl_merge::parse_and_normalize_hosts_text;
+use cpui::Ui;
+use cpui_icons::IconName;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
+use zenpie_api::{PluginUiDescribe, StatusView};
+use zenpie_decl::{ActionSpec, ActionStyle, FieldKind, StatusTone};
 
 #[derive(Clone, PartialEq)]
 pub struct PluginTabSnapshot {
@@ -185,7 +185,6 @@ impl ProviderPluginTabState {
             self.pending_load = Some(rx);
         }
 
-        
         if let Some(rx) = self.pending_load.as_mut() {
             match rx.try_recv() {
                 Ok(res) => {
@@ -217,7 +216,6 @@ impl ProviderPluginTabState {
             }
         }
 
-        
         if let Some(rx) = self.pending_save.as_mut() {
             match rx.try_recv() {
                 Ok(res) => {
@@ -248,7 +246,6 @@ impl ProviderPluginTabState {
             }
         }
 
-        
         if let Some(schema) = snap
             .describe
             .as_ref()
@@ -381,7 +378,6 @@ impl ProviderPluginTabState {
                     sheet_error_box(ui, p, ui_err);
                 }
 
-                
                 soft_card(ui, p).px(20.0).py(16.0).gap(12.0).children(|ui| {
                     if snap.ui_loading && status_view.is_none() {
                         mount_gated_shimmer(ui, p, "正在读取组件诊断信息…", true, true);
@@ -394,7 +390,7 @@ impl ProviderPluginTabState {
                                 .filter(|s| !s.trim().is_empty())
                                 .map(crate::ui::protocol::normalize_status_summary)
                                 .unwrap_or_else(|| "连通性正常".into());
-                            
+
                             let headline = raw_summary
                                 .split(" · ")
                                 .filter(|part| !part.trim_start().starts_with("支持 "))
@@ -409,7 +405,7 @@ impl ProviderPluginTabState {
                             for item in &sv.items {
                                 let norm_lbl =
                                     crate::ui::protocol::normalize_status_item_label(&item.label);
-                                
+
                                 if norm_lbl == "支持协议" || norm_lbl == "密钥标识" {
                                     continue;
                                 }
@@ -530,7 +526,6 @@ impl ProviderPluginTabState {
                         }
                     }
 
-                    
                     if let Some(pending) = self.pending_action.clone() {
                         ui.column()
                             .w_fill()
@@ -565,22 +560,18 @@ impl ProviderPluginTabState {
                     }
                 });
 
-                
                 if let Some(act) = render_protocol_card(ui, p, snap) {
                     tab_action = Some(act);
                 }
 
-                
                 self.render_schema_form_card(ui, p, tx, snap);
 
-                
                 if snap.supports_custom_instances
                     && let Some(act) = self.render_custom_instances_section(ui, p, snap)
                 {
                     tab_action = Some(act);
                 }
 
-                
                 let comp_meta = if snap.plugin_version.trim().is_empty() {
                     snap.plugin_id.clone()
                 } else {

@@ -1,4 +1,3 @@
-use cpui::Painter;
 use super::engine::{FlowDirection, FlowFlight, HubRipple};
 use super::paint::{
     CanvasAlign, CanvasLabelStyle, SignalPalette, paint_bezier_stroke, paint_canvas_label,
@@ -9,6 +8,7 @@ use super::snapshot::FlowSnapshot;
 use super::{CubicBezier, FlowLayout, HoverTarget, Vec2};
 use crate::tokens::Palette;
 use crate::ui::components::{c, weight};
+use cpui::Painter;
 
 pub struct FlowSceneArgs<'a> {
     pub palette: Palette,
@@ -20,7 +20,6 @@ pub struct FlowSceneArgs<'a> {
     pub now_secs: f64,
     pub hovered: Option<&'a HoverTarget>,
 }
-
 
 pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
     let (w, h) = painter.size();
@@ -37,7 +36,6 @@ pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
     let snapshot = scene.snapshot;
     let is_standby = snapshot.is_standby();
 
-    
     let ambient_tint = if !snapshot.gateway_online {
         signal.error_halo.alpha(if dark { 0.08 } else { 0.05 })
     } else if !is_standby {
@@ -52,7 +50,6 @@ pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
         ambient_tint,
     );
 
-    
     let ring_alpha = if dark { 0.075 } else { 0.065 };
     paint_circle_stroke(
         painter,
@@ -73,7 +70,6 @@ pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
         Some(&outer_dash),
     );
 
-    
     let lane_label_style = CanvasLabelStyle {
         mono: false,
         size_px: 10.5,
@@ -106,7 +102,6 @@ pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
         },
     );
 
-    
     if is_standby {
         let guide_dash = [4.5_f32, 5.5];
         let guide_col = ink.alpha(if dark { 0.14 } else { 0.13 });
@@ -137,7 +132,6 @@ pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
         paint_active_and_retained_conduits(scene, painter, &signal);
     }
 
-    
     paint_hub_and_nodes(scene, painter);
 }
 

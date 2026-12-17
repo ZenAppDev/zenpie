@@ -1,5 +1,3 @@
-//! 本机插件更新检查、索引/单仓库暂存预览、应用与自动回滚、卸载及版本锁定。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -16,7 +14,6 @@ use super::{
 };
 
 impl LocalHost {
-    /// 纯本地只读检查本机插件更新：直接读取与网关共享的 `cache/discovery/<src>.json`，**零外网请求**（11 规范 §4.3）。
     pub fn check_updates_from_cache_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
         let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let now = zenpie_x::now_unix_secs();
@@ -54,9 +51,6 @@ impl LocalHost {
         serde_json::to_value(out).map_err(io)
     }
 
-    /// 纯本地只读计算已安装插件的诊断与迁移提示（零外网请求）：
-    /// - `switchable_source_id`：`LocalOnly` 插件若声明仓库严格匹配已启用订阅源且包含该 id，返回可切换源 id；
-    /// - `replacement_*`：旧插件已更名或被取代（如 `protocol-hub` -> `protocol-bridge`）时返回替代插件元数据。
     pub fn plugin_update_diagnostics_json(&self, cache_dir: &Path, ids: &[String]) -> Value {
         let Ok(sources) = Sources::load(&self.dirs.plugin_sources_path()) else {
             return Value::Object(serde_json::Map::new());
@@ -114,8 +108,6 @@ impl LocalHost {
         Value::Object(out)
     }
 
-    /// 显式把本地安装插件（`dev_dir` / `local_archive` / 历史无记录）切换回同仓库的已启用订阅源
-    /// （严格校验规范化 `repository` 一致，符合 ADR-0013，绝不跨仓库劫持），返回绑定的订阅源 id。
     pub fn rebind_plugin_to_registry_source(&self, id: &str) -> Result<String, HostError> {
         let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let st = discovery::rebind_installed_to_registry(
@@ -130,7 +122,6 @@ impl LocalHost {
             .unwrap_or_else(|| discovery::OFFICIAL_SOURCE_ID.to_string()))
     }
 
-    /// 暂存本机槽位插件（`skills` / `agent`）的安装或更新并返回 Stage 0 `UpdateDiff` JSON。
     pub async fn preview_update_json(
         &self,
         cache_dir: &Path,
@@ -208,11 +199,6 @@ impl LocalHost {
         Ok(diff_json)
     }
 
-    /// 从社区单插件仓库地址直接暂存本机槽位插件（`skills` / `agent`）并返回 Stage 0 `UpdateDiff` JSON。
-    ///
-    /// - 生产环境要求 `https://` 仓库地址；开启 `http_policy.allow_plain_http` 或显式指定 `release_api_url`（测试场景）时兼容 `http://`；
-    /// - 若同 `id` 插件已安装，由 [`discovery::stage_standalone_archive`] 校验来源仓库绑定并计算 Stage 0 权限增量 Diff；
-    /// - 自动拒绝网关槽位插件与超过当前宿主版本的 `min_host_version`，并清理临时暂存目录。
     pub async fn preview_repo_json(
         &self,
         cache_dir: &Path,
@@ -268,8 +254,6 @@ impl LocalHost {
         Ok(diff_json)
     }
 
-    /// 携带用户确认的联合 SHA-256 落盘更新本机插件、更新账本并触发 Stage 6 热重载；
-    /// 停用态保持停用，激活态新版实例化失败自动回滚。
     pub async fn apply_staged(
         &self,
         id: &str,
@@ -337,7 +321,6 @@ impl LocalHost {
         })
     }
 
-    /// 回退本机插件到最近一份本地快照并恢复旧信任记录，无需联网。
     pub async fn rollback_plugin(&self, id: &str) -> Result<String, HostError> {
         discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
         let root = self.plugins_dir().join(".rollback").join(id);
@@ -362,8 +345,6 @@ impl LocalHost {
         Ok(version)
     }
 
-    /// 彻底卸载本机槽位插件（`skills` / `agent`）：拒绝网关槽位插件、停用并从 `agent-active.json` 移除、
-    /// 吊销本机信任账本、清理插件目录 / 回滚快照 / 暂存目录与安装来源记录，同时保留受管技能库与 Agent 备份快照。
     pub async fn remove_plugin(&self, id: &str) -> Result<(), HostError> {
         discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
         let plugins_dir = self.plugins_dir();
@@ -450,7 +431,6 @@ impl LocalHost {
         Ok(())
     }
 
-    /// 锁定或解除本机插件版本锁定（缺少安装记录的同源旧插件会按 ADR-0013 严格仓库匹配补建安装记录）。
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), HostError> {
         discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
         let mut st = match InstallState::load(&self.data_dir, id) {

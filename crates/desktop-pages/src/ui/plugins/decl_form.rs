@@ -1,7 +1,5 @@
 pub use desktop_widgets::ui::plugins::decl_form::*;
 
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec, StatusTone, StatusView};
@@ -14,8 +12,7 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mask_account, mono_text, pointer_on_hover,
-    tonal_section, weight,
+    c, dot, hairline_h, label, mask_account, mono_text, pointer_on_hover, tonal_section, weight,
 };
 use crate::ui::key_sheet::PoolKeyModalState;
 

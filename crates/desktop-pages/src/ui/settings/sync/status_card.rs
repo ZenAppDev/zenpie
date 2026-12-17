@@ -1,5 +1,3 @@
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{SyncConflictPolicy, SyncStatus};
@@ -17,7 +15,6 @@ use crate::ui::settings::truncating_mono_chip;
 use crate::ui::state::format_synced_ago;
 
 impl ShellView {
-    
     pub(super) fn render_sync_uninstalled_card(
         &self,
         ui: &mut Ui<'_>,
@@ -43,7 +40,6 @@ impl ShellView {
         );
     }
 
-    
     pub(super) fn render_sync_hero_card(
         &self,
         ui: &mut Ui<'_>,

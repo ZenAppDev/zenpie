@@ -9,7 +9,17 @@ mod remote_workspace_tests;
 #[cfg(test)]
 mod tests;
 
+use super::ShellView;
+use crate::agent_sync::GlobalRulesSnapshot;
+use crate::matrix::catalog::McpCuratedCatalogMeta;
+use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
+use crate::pages::Status;
+use crate::prefs::DesktopPrefs;
+use crate::session::{self, Command, InstanceConnectionState, Update, WorkspaceTarget};
+use crate::shell::{PluginCategory, PluginSection};
+use crate::tokens::size;
 pub(in crate::ui) use appearance::FontDownloadOutcome;
+use cpui::Ui;
 #[cfg(test)]
 use helpers::OTA_DOWNLOADING_MESSAGE;
 pub use helpers::{
@@ -17,33 +27,21 @@ pub use helpers::{
     format_bytes, format_synced_ago, pipeline_status_to_config, unified_diff_lines,
 };
 pub(in crate::ui) use helpers::{
-    ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem, apply_ota_update, dismiss_applied_ota_hint, filter_palette_items,
-    is_applied_update_hint, recover_startup_connection_status, row_key,
+    ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem,
+    apply_ota_update, dismiss_applied_ota_hint, filter_palette_items, is_applied_update_hint,
+    recover_startup_connection_status, row_key,
 };
 use helpers::{initial_cli_install_info, initial_install_info};
 pub(in crate::ui) use preview_cache::AgentPreviewState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use cpui::Ui;
 use zenpie_api::{
-    ModelPolicyDto, NetworkConfigDto, PipelineStatus, ProtocolStatus,
-    ProviderModelsResponse, RouterConfigDto, WebSearchPolicyDto,
+    ModelPolicyDto, NetworkConfigDto, PipelineStatus, ProtocolStatus, ProviderModelsResponse,
+    RouterConfigDto, WebSearchPolicyDto,
 };
-use super::ShellView;
-use crate::agent_sync::GlobalRulesSnapshot;
-use crate::matrix::catalog::McpCuratedCatalogMeta;
-use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
-use crate::pages::Status;
-use crate::prefs::DesktopPrefs;
-use crate::session::{
-    self, Command, InstanceConnectionState, Update, WorkspaceTarget,
-};
-use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::size;
 
 impl ShellView {
-    
     pub fn attach_waker(&mut self, waker: cpui::Waker) {
         if let Ok(mut guard) = self.wake_slot.write() {
             *guard = Some(waker.clone());
@@ -51,12 +49,10 @@ impl ShellView {
         waker.wake();
     }
 
-    
     pub fn take_quit_request(&mut self) -> bool {
         std::mem::take(&mut self.pending_quit)
     }
 
-    
     pub(in crate::ui) fn push_toast(&mut self, message: impl Into<String>, is_error: bool) {
         let msg = message.into();
         let trimmed = msg.trim();
@@ -70,7 +66,6 @@ impl ShellView {
         self.pending_toasts.push((trimmed.to_string(), is_error));
     }
 
-    
     pub fn connect_local(&mut self) {
         let (tx, updates) = session::connect_with_waker_and_ui_busy(
             Arc::clone(&self.wake_slot),
@@ -191,7 +186,6 @@ impl ShellView {
         self.on_page_entered();
     }
 
-    
     pub fn poll_updates(&mut self) -> bool {
         let mut changed = false;
 
@@ -878,12 +872,10 @@ impl ShellView {
         }
     }
 
-    
     pub fn current_page(&self) -> crate::shell::PageId {
         self.page.clone()
     }
 
-    
     pub fn prepare_hide_to_tray(&mut self) -> crate::shell::PageId {
         let (w, h, pos, maximized) = self.last_window_geometry;
         self.bounds_save_deadline = None;

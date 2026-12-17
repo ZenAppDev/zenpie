@@ -1,5 +1,3 @@
-//! OTA 启动崩溃对账与残留暂存/旧二进制清扫（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -7,12 +5,6 @@ use super::archive::sha256_file;
 use super::replace::{is_pid_alive, lock_path_for, remove_file_brief_retry};
 use super::{MAX_PENDING_ATTEMPTS, OtaError, PendingManifest, PendingUpdate, SemVer};
 
-/// 启动崩溃对账（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-///
-/// - 若 `manifest.version == current_version`：清理暂存并返回 `Applied(ver)`；
-/// - 若 `manifest.version > current_version`、全部 `.pending` SHA-256 有效且 `attempts < 3`：
-///   先原子持久化 `attempts + 1`（失败则放弃装弹防止死循环），再调用 `arm_fn` 装弹并返回 `Armed(ver)`；
-/// - 其他情况（无暂存、不完整、过时、哈希损坏、已达 3 次上限）：清扫暂存并返回 `None`。
 pub fn reconcile_pending_update<F>(
     data_dir: &Path,
     current_version: &str,
@@ -103,7 +95,6 @@ fn clean_update_dir(update_dir: &Path) {
     }
 }
 
-/// 清理系统临时目录中已退出进程的 `zenpie-update-<pid>-*` 残留（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub fn cleanup_stale_stages(temp_dir: &Path) -> usize {
     let Ok(rd) = fs::read_dir(temp_dir) else {
         return 0;
@@ -138,9 +129,6 @@ pub fn cleanup_stale_stages(temp_dir: &Path) -> usize {
     removed
 }
 
-/// 非阻塞清理上次更新残留的 `.zenpie-previous` 与旧 helper（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-///
-/// 若 `<exe>.zenpie-update-lock` 正被活跃替换器持有，立即跳过绝不阻塞或误删。
 pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
     let Some(first) = targets.first() else {
         return;

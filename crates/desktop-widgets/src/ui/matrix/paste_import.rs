@@ -1,10 +1,3 @@
-use std::collections::BTreeSet;
-use std::fmt;
-use std::sync::Arc;
-use cpui::{Key, Ui};
-use serde_json::{Map, Value, json};
-use zenpie_agent::skills_discovery as skills;
-use zenpie_decl::{ActionSpec, PluginUiDescribe};
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::hub::{Request, Response};
 use crate::matrix::Capability;
@@ -22,6 +15,13 @@ use crate::ui::components::{
 use crate::ui::hub_drawer::HubStream;
 use crate::ui::motion::motion_for;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
+use cpui::{Key, Ui};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
+use zenpie_agent::skills_discovery as skills;
+use zenpie_decl::{ActionSpec, PluginUiDescribe};
 
 pub const ACTION_PASTE_MCP: &str = "paste_mcp_import";
 pub const ACTION_ADD_MCP: &str = "add_mcp_server";
@@ -47,7 +47,7 @@ pub enum PendingActionKind {
 pub struct MaskedSecretRow {
     pub item_index: usize,
     pub server_label: String,
-    
+
     pub kind: String,
     pub name: String,
     pub secret: String,
@@ -169,7 +169,6 @@ impl PasteImportState {
         }
     }
 
-    
     pub fn apply_parsed_mcp_import(&mut self, parsed: ParsedMcpImportResponse) {
         self.paste_secrets.clear();
         if parsed.had_inline_secrets && !parsed.scrubbed_text.is_empty() {

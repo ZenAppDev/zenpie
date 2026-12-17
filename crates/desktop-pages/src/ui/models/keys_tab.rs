@@ -1,16 +1,10 @@
 pub use desktop_widgets::ui::models::keys_tab::*;
 
-
-
 use std::collections::BTreeMap;
 
-use zenpie_api::{
-    PoolKeyStatus, PoolStatus,
-};
+use zenpie_api::{PoolKeyStatus, PoolStatus};
 
-use super::catalog::{
-    ProviderBrandGroup, pool_health_status,
-};
+use super::catalog::{ProviderBrandGroup, pool_health_status};
 use crate::pages::Status;
 use crate::ui::ShellView;
 use crate::ui::state::LiveMatrix;

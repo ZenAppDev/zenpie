@@ -1,9 +1,3 @@
-//! 进程内 E2E 场景容器 `E2eWorld` 与总线模拟原语（`docs/architecture/05-e2e-testing.md` 的「五层测试」与「写测试的规则」两节）。
-//!
-//! 每个场景构造一个独立 [`E2eWorld`]，拥有隔离的 `plugins/`、`data/`、`cache/`、`state/`
-//! 临时目录树，通过语义化的 `given_*` / `when_*` 方法串联：
-//! `磁盘插件落盘 → scan_root → digest_dir → trust-ledger.toml 读写 → gate() → SlotBus 授权与调用`。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -23,21 +17,15 @@ use zenpie_host::{
 use crate::artifact::{ArtifactPolicy, DiagnosticSnapshot, persist_workspace_artifact};
 use crate::fixture::PluginSpec;
 
-/// 一次完整启动守门（Stage 0 → Stage 1 → Stage 2）的结构化产出。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootOutcome {
-    /// Stage 0 目录扫描结果（含成功项与隔离的损坏目录）。
     pub scan: ScanReport,
-    /// Stage 1 各合法插件的联合 SHA-256（按目录相对名或插件 ID 索引，同 ID 冲突时保留全部条目于 `candidates`）。
     pub candidates: Vec<Candidate>,
-    /// 本次参与判定的持久化信任账本快照。
     pub ledger: TrustLedger,
-    /// Stage 2 守门总报告。
     pub gate: GateReport,
 }
 
 impl BootOutcome {
-    /// 按插件 ID 查询 Stage 1 算出的联合 SHA-256（首次匹配项）。
     pub fn sha256_of(&self, plugin_id: &str) -> Option<&str> {
         self.candidates
             .iter()
@@ -45,18 +33,15 @@ impl BootOutcome {
             .map(|c| c.sha256.as_str())
     }
 
-    /// 按插件 ID 查询 Stage 2 判定结果。
     pub fn outcome_of(&self, plugin_id: &str) -> Option<&GateOutcome> {
         self.gate.outcome(plugin_id)
     }
 
-    /// 返回全部进入 `GateOutcome::Ready` 的插件 ID 有序列表。
     pub fn ready_ids(&self) -> Vec<&str> {
         self.gate.ready_ids().collect()
     }
 }
 
-/// 进程内 Given / When / Then 场景状态容器（同时作为未来接入 `cucumber::World` 的接缝）。
 #[derive(Debug)]
 pub struct E2eWorld {
     scenario_id: String,
@@ -68,7 +53,6 @@ pub struct E2eWorld {
     host_version: Version,
     host_policy: HostPolicy,
     active: BTreeSet<String>,
-    /// 按安装子目录名记录宿主侧已知的真实安装来源（对应 `<data-dir>/plugin-state/` 的来源绑定）。
     dir_sources: BTreeMap<String, String>,
     bus: Arc<SlotBus>,
     artifact_policy: ArtifactPolicy,
@@ -77,7 +61,6 @@ pub struct E2eWorld {
 }
 
 impl E2eWorld {
-    /// 为指定场景 ID 创建完全隔离的临时工作区。
     pub fn new(scenario_id: impl Into<String>) -> Self {
         let scenario_id = scenario_id.into();
         let temp_dir = tempfile::Builder::new()
@@ -111,56 +94,44 @@ impl E2eWorld {
         }
     }
 
-    /// 场景临时工作区根目录。
     pub fn root(&self) -> &Path {
         self.temp_dir.path()
     }
 
-    /// `<root>/plugins` 目录。
     pub fn plugins_dir(&self) -> &Path {
         &self.plugins_dir
     }
 
-    /// `<root>/data` 目录（存放持久化的 `trust-ledger.toml` 等宿主数据）。
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
 
-    /// `<root>/cache` 目录（预留给动态库独立 inode 副本与发现缓存）。
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
     }
 
-    /// `<root>/state` 目录（预留给 `loading-probe.json` 与 Safe Mode 状态）。
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
     }
 
-    /// 持久化信任账本文件路径（`<root>/data/trust-ledger.toml`）。
     pub fn ledger_path(&self) -> PathBuf {
         self.data_dir.join("trust-ledger.toml")
     }
 
-    /// 当前能力槽位总线的共享引用。
     pub fn bus(&self) -> &Arc<SlotBus> {
         &self.bus
     }
 
-    /// 覆盖本场景的诊断产物保留策略（主要用于测试诊断保留机制本身）。
     pub fn set_artifact_policy(&mut self, policy: ArtifactPolicy) {
         self.artifact_policy = policy;
     }
 
-    // -------------------- Given 步骤 --------------------
-
-    /// Given：设置当前宿主版本号。
     pub fn given_host_version(&mut self, version: Version) {
         self.timeline
             .push(format!("given host_version = {version}"));
         self.host_version = version;
     }
 
-    /// Given：设置宿主策略（如 `HostPolicy::headless()` 禁用 `rust-dylib`）。
     pub fn given_host_policy(&mut self, policy: HostPolicy) {
         self.timeline.push(format!(
             "given host_policy.allow_dylib_plugins = {}",
@@ -169,20 +140,17 @@ impl E2eWorld {
         self.host_policy = policy;
     }
 
-    /// Given：重建指定跳数上限的能力槽位总线。
     pub fn given_bus_max_hops(&mut self, max_hops: usize) {
         self.timeline
             .push(format!("given bus max_hops = {max_hops}"));
         self.bus = Arc::new(SlotBus::with_max_hops(max_hops));
     }
 
-    /// Given：将夹具插件安装到标准目录 `<plugins-dir>/<spec.id>/`。
     pub fn given_plugin(&mut self, spec: PluginSpec) -> PathBuf {
         let dir_name = spec.id.clone();
         self.given_plugin_in_dir(&dir_name, spec)
     }
 
-    /// Given：将夹具插件安装到指定子目录名 `<plugins-dir>/<dir_name>/`（可模拟手工复制同 ID 目录）。
     pub fn given_plugin_in_dir(&mut self, dir_name: &str, spec: PluginSpec) -> PathBuf {
         let dir = self.plugins_dir.join(dir_name);
         spec.write_to_dir(&dir);
@@ -195,7 +163,6 @@ impl E2eWorld {
         dir
     }
 
-    /// Given：在 `<plugins-dir>/<dir_name>/` 写入原始字节文件（用于构造语法损坏的清单等异常目录）。
     pub fn given_raw_plugin_dir(&mut self, dir_name: &str, files: &[(&str, &[u8])]) -> PathBuf {
         let dir = self.plugins_dir.join(dir_name);
         fs::create_dir_all(&dir).expect("创建原始插件目录失败");
@@ -213,35 +180,28 @@ impl E2eWorld {
         dir
     }
 
-    /// Given：设置持久化启用配置中的激活插件集合。
     pub fn given_active(&mut self, ids: &[&str]) {
         self.active = ids.iter().map(|s| (*s).to_string()).collect();
         self.timeline
             .push(format!("given active = {:?}", self.active));
     }
 
-    /// Given：对已安装的指定插件预置用户信任确认并落盘至 `data/trust-ledger.toml`。
     pub fn given_trusted(&mut self, ids: &[&str]) {
         for id in ids {
             self.when_confirm_trust(id);
         }
     }
 
-    // -------------------- When 步骤 --------------------
-
-    /// When：启用某个插件。
     pub fn when_enable(&mut self, plugin_id: &str) {
         self.active.insert(plugin_id.to_string());
         self.timeline.push(format!("when enable `{plugin_id}`"));
     }
 
-    /// When：停用某个插件。
     pub fn when_disable(&mut self, plugin_id: &str) {
         self.active.remove(plugin_id);
         self.timeline.push(format!("when disable `{plugin_id}`"));
     }
 
-    /// When：改写磁盘上某个插件目录内的文件（模拟原地篡改、资产变化或热更新后产物变化）。
     pub fn when_overwrite_plugin_file(&mut self, dir_name: &str, rel_path: &str, bytes: &[u8]) {
         let target = rel_path
             .split('/')
@@ -256,7 +216,6 @@ impl E2eWorld {
         ));
     }
 
-    /// When：模拟插件更新覆盖运行文件（保留 `<plugins-dir>/<id>/data/` 运行期目录，更新来源记录）。
     pub fn when_replace_plugin_preserving_data(&mut self, spec: PluginSpec) {
         let dir = self.plugins_dir.join(&spec.id);
         if dir.is_dir() {
@@ -282,7 +241,6 @@ impl E2eWorld {
         ));
     }
 
-    /// When：从磁盘完整执行一次 Stage 0 扫描 → Stage 1 联合摘要 → 读取持久化账本 → Stage 2 守门。
     pub fn when_boot_gate(&mut self) -> BootOutcome {
         let scan = scan_root(&self.plugins_dir, &self.host_policy);
         let candidates = self.build_candidates(&scan);
@@ -303,7 +261,6 @@ impl E2eWorld {
         outcome
     }
 
-    /// When：模拟用户经原生对话框或 `zenpie plugins confirm` 确认放行插件，将信任快照原子写入 `trust-ledger.toml`。
     pub fn when_confirm_trust(&mut self, plugin_id: &str) {
         let scan = scan_root(&self.plugins_dir, &self.host_policy);
         let candidates = self.build_candidates(&scan);
@@ -321,8 +278,6 @@ impl E2eWorld {
         ));
     }
 
-    /// When：按最新一次 Stage 2 报告把已进入 `Ready` 的插件 `[capabilities].use_slots` 同步到能力槽位总线，
-    /// 并撤回任何不再处于 `Ready` 的插件授权。
     pub fn when_sync_bus_grants(&mut self, boot: &BootOutcome) {
         let ready: BTreeSet<&str> = boot.gate.ready_ids().collect();
         for candidate in &boot.candidates {
@@ -337,7 +292,6 @@ impl E2eWorld {
             .push(format!("when sync_bus_grants for ready={ready:?}"));
     }
 
-    /// 读取磁盘持久化的信任账本（不存在时返回空账本）。
     pub fn load_ledger(&self) -> TrustLedger {
         let path = self.ledger_path();
         if !path.exists() {
@@ -457,8 +411,6 @@ impl Drop for E2eWorld {
     }
 }
 
-// -------------------- 能力总线进程内模拟处理器与并发栅栏 --------------------
-
 type AsyncInvokeFn = dyn Fn(CallContext, String, Vec<u8>) -> BoxFuture<'static, Result<Vec<u8>, BusError>>
     + Send
     + Sync;
@@ -482,7 +434,6 @@ impl SlotHandler for ClosureSlotHandler {
     }
 }
 
-/// 将异步闭包包装为 [`SlotHandler`]。
 pub fn fn_handler<F, Fut>(f: F) -> Arc<dyn SlotHandler>
 where
     F: Fn(CallContext, String, Vec<u8>) -> Fut + Send + Sync + 'static,
@@ -493,7 +444,6 @@ where
     })))
 }
 
-/// 构造返回 `"<tag>:<method>:<payload>"` 并累加调用计数的回显处理器。
 pub fn echo_handler(tag: impl Into<String>, calls: Arc<AtomicUsize>) -> Arc<dyn SlotHandler> {
     let tag = tag.into();
     fn_handler(move |_ctx, method, payload| {
@@ -506,7 +456,6 @@ pub fn echo_handler(tag: impl Into<String>, calls: Arc<AtomicUsize>) -> Arc<dyn 
     })
 }
 
-/// 构造将当前 `CallContext` 原样转发到下一槽位 `next_slot` 的链式处理器。
 pub fn chain_handler(bus: Arc<SlotBus>, next_slot: Slot) -> Arc<dyn SlotHandler> {
     fn_handler(move |ctx, method, payload| {
         let bus = Arc::clone(&bus);
@@ -514,13 +463,11 @@ pub fn chain_handler(bus: Arc<SlotBus>, next_slot: Slot) -> Arc<dyn SlotHandler>
     })
 }
 
-/// 将总线调用结果解析为 UTF-8 字符串（要求调用成功）。
 pub fn utf8_body(res: Result<Vec<u8>, BusError>) -> String {
     let bytes = res.expect("预期总线调用成功，实际返回错误");
     String::from_utf8(bytes).expect("响应载荷应为合法 UTF-8")
 }
 
-/// 零 `sleep` 确定性并发同步栅栏：基于 `watch` 状态通道，彻底消除通知先后竞态。
 #[derive(Debug)]
 pub struct GateLatch {
     entered_tx: watch::Sender<usize>,
@@ -534,7 +481,6 @@ impl Default for GateLatch {
 }
 
 impl GateLatch {
-    /// 创建新栅栏。
     pub fn new() -> Self {
         let (entered_tx, _) = watch::channel(0usize);
         let (release_tx, _) = watch::channel(false);
@@ -544,25 +490,21 @@ impl GateLatch {
         }
     }
 
-    /// 被测协程调用：原子递增已到达计数，然后挂起直到外部调用 [`Self::release_all`]。
     pub async fn enter_and_wait(&self) {
         let mut release_rx = self.release_tx.subscribe();
         self.entered_tx.send_modify(|count| *count += 1);
         let _ = release_rx.wait_for(|released| *released).await;
     }
 
-    /// 等待至少 1 个被测协程进入栅栏（即使协程先进入也不会丢信号）。
     pub async fn wait_entered(&self) {
         self.wait_entered_count(1).await;
     }
 
-    /// 等待至少 `expected` 个被测协程进入栅栏。
     pub async fn wait_entered_count(&self, expected: usize) {
         let mut entered_rx = self.entered_tx.subscribe();
         let _ = entered_rx.wait_for(|&count| count >= expected).await;
     }
 
-    /// 放行所有当前与后续停在栅栏上的协程。
     pub fn release_all(&self) {
         self.release_tx.send_replace(true);
     }

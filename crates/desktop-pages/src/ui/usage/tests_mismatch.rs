@@ -1,6 +1,3 @@
-
-
-
 use cpui::{Bitmap, ClipboardImage, Context, Locale, Offscreen, Theme};
 
 use super::mismatch::{
@@ -33,7 +30,6 @@ fn mk_model_trace(target: &str, actual: &str, served: &str) -> TraceRow {
 
 #[core::prelude::v1::test]
 fn throughput_guards_prevent_collapsed_ttft_buffered_and_hidden_reasoning_spikes() {
-    
     assert_eq!(effective_gen_ms(Some(4_801), 4_810, 107), 4_810);
     let collapsed = TraceRow {
         kind: "inference".into(),
@@ -49,16 +45,12 @@ fn throughput_guards_prevent_collapsed_ttft_buffered_and_hidden_reasoning_spikes
         "got {tps_collapsed}"
     );
 
-    
     assert_eq!(effective_gen_ms(Some(4_660), 4_810, 600), 4_810);
 
-    
     assert_eq!(effective_gen_ms(Some(150), 1_150, 1_800), 1_000);
 
-    
     assert_eq!(effective_gen_ms(Some(14_500), 15_000, 25), 500);
 
-    
     assert_eq!(effective_gen_ms(Some(590), 600, 1), 600);
     let mcp = TraceRow {
         kind: "mcp".into(),
@@ -75,7 +67,6 @@ fn throughput_guards_prevent_collapsed_ttft_buffered_and_hidden_reasoning_spikes
     assert_eq!(trace_output_tps(&mcp), None);
     assert_eq!(trace_output_tps(&zero), None);
 
-    
     let sum = UsageTelemetrySummary::from_traces_at(&[collapsed], 1_700_000_500);
     assert!(sum.output_tokens_per_sec.expect("agg tps") < 30.0);
 }
@@ -156,13 +147,11 @@ fn model_mismatch_normalizes_benign_aliases_and_flags_real_substitutions() {
         );
     }
 
-    
     let aliased = mk_model_trace("coding-fast", "glm-4.7", "glm-4.7");
     assert_eq!(trace_route_alias(&aliased).as_deref(), Some("glm-4.7"));
     assert_eq!(trace_model_mismatch(&aliased), None);
     assert_eq!(trace_status_kind(&aliased), Status::Ok);
 
-    
     let prefixed = mk_model_trace(
         "openrouter/claude-sonnet-4-6",
         "claude-sonnet-4-6",
@@ -172,7 +161,6 @@ fn model_mismatch_normalizes_benign_aliases_and_flags_real_substitutions() {
     assert_eq!(trace_model_mismatch(&prefixed), None);
     assert_eq!(trace_status_kind(&prefixed), Status::Ok);
 
-    
     let swapped = mk_model_trace(
         "claude-opus-4-6",
         "claude-opus-4-6",
@@ -187,7 +175,6 @@ fn model_mismatch_normalizes_benign_aliases_and_flags_real_substitutions() {
     );
     assert_eq!(trace_status_kind(&swapped), Status::Warn);
 
-    
     let bedrock_ok = mk_model_trace(
         "us.anthropic.claude-sonnet-4-6-20250514-v1:0",
         "us.anthropic.claude-sonnet-4-6-20250514-v1:0",
@@ -197,7 +184,6 @@ fn model_mismatch_normalizes_benign_aliases_and_flags_real_substitutions() {
     assert_eq!(trace_route_alias(&bedrock_ok), None);
     assert_eq!(trace_status_kind(&bedrock_ok), Status::Ok);
 
-    
     assert!(models_equivalent_for_served("中文路由-4.6", "中文路由-4-6"));
     assert!(!models_equivalent_for_served("中文路由甲", "中文路由乙"));
     let zh_alias = mk_model_trace("默认编程路由", "glm-4.7", "glm-4.7");
@@ -250,7 +236,6 @@ fn reasoning_row_badge_and_mcp_noise_alignment_cover_all_cases() {
         Some(("思考: 已自动关闭".into(), ReasoningBadgeTone::Warn))
     );
 
-    
     let implicit_tokens = TraceRow {
         reasoning_tokens: Some(60),
         ..TraceRow::default()
@@ -275,7 +260,6 @@ fn reasoning_row_badge_and_mcp_noise_alignment_cover_all_cases() {
 
     assert_eq!(format_row_reasoning_badge(&TraceRow::default()), None);
 
-    
     for target in [
         "",
         "—",
@@ -312,7 +296,6 @@ fn reasoning_row_badge_and_mcp_noise_alignment_cover_all_cases() {
         );
     }
 
-    
     for ctrl in [
         "initialize",
         "ping",
@@ -344,7 +327,6 @@ fn reasoning_row_badge_and_mcp_noise_alignment_cover_all_cases() {
         );
     }
 
-    
     let real_mcp_trace = TraceRow {
         kind: "mcp".into(),
         target: "tool:search::web_search".into(),

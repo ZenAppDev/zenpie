@@ -1,72 +1,51 @@
-
-
-
-
-
-
-
-
-
-
-
 use std::path::Path;
 use std::sync::RwLock;
 
 use zenpie_x::autostart::{self, AutostartConfig};
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MacOsLoginItemStatus {
-    
     Unavailable,
-    
+
     NotRegistered,
-    
+
     Enabled,
-    
+
     RequiresApproval,
-    
+
     NotFound,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MacOsLoginItemRegisterResult {
-    
     Enabled,
-    
+
     RequiresApproval,
-    
-    
+
     FallbackToLaunchAgent(String),
-    
+
     Failed(String),
 }
 
-
 #[derive(Debug, Clone, Copy)]
 pub struct MacOsLoginItemHooks {
-    
     pub status: fn() -> MacOsLoginItemStatus,
-    
+
     pub register: fn() -> MacOsLoginItemRegisterResult,
-    
+
     pub unregister: fn() -> Result<(), String>,
-    
+
     pub open_system_settings: fn(),
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnableOutcome {
-    
     Enabled,
-    
+
     RequiresApproval,
 }
 
 static MACOS_LOGIN_ITEM_HOOKS: RwLock<Option<MacOsLoginItemHooks>> = RwLock::new(None);
-
 
 pub fn register_macos_login_item_hooks(hooks: MacOsLoginItemHooks) {
     if let Ok(mut guard) = MACOS_LOGIN_ITEM_HOOKS.write() {
@@ -78,7 +57,6 @@ pub fn register_macos_login_item_hooks(hooks: MacOsLoginItemHooks) {
 fn current_macos_hooks() -> Option<MacOsLoginItemHooks> {
     MACOS_LOGIN_ITEM_HOOKS.read().ok().and_then(|g| *g)
 }
-
 
 pub fn is_inside_macos_app_bundle(exe: &Path) -> bool {
     let Some(macos_dir) = exe.parent() else {
@@ -100,7 +78,6 @@ pub fn is_inside_macos_app_bundle(exe: &Path) -> bool {
         && contents_dir.join("Info.plist").is_file()
 }
 
-
 pub fn is_enabled(cfg: &AutostartConfig) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
@@ -112,7 +89,6 @@ pub fn is_enabled(cfg: &AutostartConfig) -> Result<bool, String> {
     }
     autostart::is_enabled(cfg).map_err(|e| e.to_string())
 }
-
 
 pub fn enable(cfg: &AutostartConfig) -> Result<EnableOutcome, String> {
     #[cfg(target_os = "macos")]
@@ -130,7 +106,6 @@ pub fn enable(cfg: &AutostartConfig) -> Result<EnableOutcome, String> {
         .map(|_| EnableOutcome::Enabled)
         .map_err(|e| e.to_string())
 }
-
 
 pub fn disable(cfg: &AutostartConfig) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -208,7 +183,7 @@ where
     } else {
         Ok(())
     };
-    
+
     let legacy_res = legacy_disable(cfg);
     native_res.and(legacy_res)
 }
@@ -235,13 +210,11 @@ mod tests {
         let exe = macos.join("zenpie");
         std::fs::write(&exe, b"").expect("exe");
 
-        
         assert!(!is_inside_macos_app_bundle(&exe));
 
         std::fs::write(app.join("Contents/Info.plist"), b"<plist/>").expect("plist");
         assert!(is_inside_macos_app_bundle(&exe));
 
-        
         let bare = dir.path().join("zenpie");
         std::fs::write(&bare, b"").expect("bare");
         assert!(!is_inside_macos_app_bundle(&bare));

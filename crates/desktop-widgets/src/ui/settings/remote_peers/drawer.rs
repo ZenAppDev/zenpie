@@ -1,7 +1,3 @@
-use std::collections::BTreeSet;
-use cpui::{Key, Ui};
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{PeerHealth, PeerInfo};
 use super::PeerFormState;
 use crate::pages::Status;
 use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
@@ -11,6 +7,10 @@ use crate::ui::components::{
     mono_chip, mono_text, scroll_column, subtle_pill, weight,
 };
 use crate::ui::motion::motion_for;
+use cpui::{Key, Ui};
+use std::collections::BTreeSet;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{PeerHealth, PeerInfo};
 
 pub struct PeerDrawerRenderCtx<'a> {
     pub workspace_servers: &'a [WorkspaceServerSummary],

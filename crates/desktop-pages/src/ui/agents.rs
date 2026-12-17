@@ -9,18 +9,6 @@ mod tests;
 #[cfg(test)]
 mod visual_tests;
 
-use cpui::{Key, Ui};
-use cpui_icons::IconName;
-use actions::{agent_sync_fingerprint, resolve_agent_has_pending_changes};
-use detail::{AgentDetailViewFlags, render_agent_detail_card};
-use model_picker::{
-    ModelPickerInput, build_model_picker_entries_for_router, resolve_model_entry,
-};
-use sections::{
-    render_agent_rail_item, render_global_context_limit_section, render_global_strategy_strip,
-    render_web_search_mode_section,
-};
-use sheets::{clear_agent_sheet_states, render_agent_model_sheet};
 use super::ShellView;
 use super::components::{
     c, empty_state_card, floating_page_drawer, hairline_h, hairline_v, label, page_header_bar,
@@ -28,15 +16,22 @@ use super::components::{
 };
 use super::models::resolve_router_engine_availability;
 use super::models::route_catalog::effective_router_settings_value;
-use crate::agent_sync::{
-    AgentOwnershipMode, available_agent_models_with_keypools,
-};
+use crate::agent_sync::{AgentOwnershipMode, available_agent_models_with_keypools};
 use crate::session::LiveAgentRow;
 use crate::tokens::{sidebar_collapsed, size, type_scale};
 pub(super) use crate::ui::key_sheet::format_context_tokens;
+use actions::{agent_sync_fingerprint, resolve_agent_has_pending_changes};
+use cpui::{Key, Ui};
+use cpui_icons::IconName;
+use detail::{AgentDetailViewFlags, render_agent_detail_card};
+use model_picker::{ModelPickerInput, build_model_picker_entries_for_router, resolve_model_entry};
+use sections::{
+    render_agent_rail_item, render_global_context_limit_section, render_global_strategy_strip,
+    render_web_search_mode_section,
+};
+use sheets::{clear_agent_sheet_states, render_agent_model_sheet};
 
 impl ShellView {
-    
     pub(super) fn clear_agent_drawers(&mut self) {
         clear_agent_sheet_states();
         if let Some(live) = &mut self.live {
@@ -44,8 +39,6 @@ impl ShellView {
         }
     }
 
-    
-    
     pub(super) fn live_agents(&mut self, ui: &mut Ui<'_>) {
         #[cfg(test)]
         LAST_AGENTS_PROBE.with(|slot| *slot.borrow_mut() = AgentsLayoutProbe::default());
@@ -54,7 +47,6 @@ impl ShellView {
         let mcp_enabled = self.is_mcp_enabled();
         let skills_enabled = self.is_skills_enabled();
 
-        
         if let Some(live) = &mut self.live
             && let Some(target_pid) = live.pending_focus_agent.take()
         {
@@ -134,8 +126,8 @@ impl ShellView {
                         let (detected_rows, inactive_rows) =
                             partition_installed_agent_rows(&live.agent_rows);
 
-                        
-                        
+
+
                         let selected_row: Option<&LiveAgentRow> = selected_agent_pref
                             .as_deref()
                             .and_then(|id| live.agent_rows.iter().find(|r| r.plugin_id == id))
@@ -173,7 +165,7 @@ impl ShellView {
                             Some(has_pending)
                         });
 
-                        
+
                         if live.agent_rows.is_empty() {
                             ui.column()
                                 .fill()
@@ -230,7 +222,7 @@ impl ShellView {
                             let filtered_inactive: Vec<&LiveAgentRow> =
                                 inactive_rows.iter().copied().filter(matches_query).collect();
 
-                            
+
                             let catalog_entries =
                                 build_model_picker_entries_for_router(ModelPickerInput {
                                     detailed_models: &live.detailed_models,
@@ -275,7 +267,7 @@ impl ShellView {
                                  search_query: &mut String,
                                  next_selected_agent: &mut Option<String>,
                                  actions: &mut Vec<AgentUiAction>| {
-                                    
+
                                     ui.column().w_fill().p(10.0).gap(8.0).children(|ui| {
                                         ui.row().w_fill().items_center().gap(6.0).children(|ui| {
                                             ui.row().w_fill().min_w(0.0).children(|ui| {
@@ -410,7 +402,7 @@ impl ShellView {
                                         });
                                     }
 
-                                    
+
                                     hairline_h(ui, &p);
                                     ui.row()
                                         .w_fill()
@@ -539,8 +531,8 @@ impl ShellView {
                 }
             });
 
-            
-            
+
+
             for action in actions.drain(..) {
                 self.handle_agent_action(action);
             }
@@ -573,9 +565,6 @@ impl ShellView {
         });
     }
 
-    
-    
-    
     pub(super) fn live_agent_defaults(&mut self, ui: &mut Ui<'_>) {
         #[cfg(test)]
         LAST_AGENTS_PROBE.with(|slot| *slot.borrow_mut() = AgentsLayoutProbe::default());

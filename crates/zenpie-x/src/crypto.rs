@@ -1,13 +1,3 @@
-//! 统一纯 Rust 密码学原语（基于 `graviola`，零 C 编译依赖）。
-//!
-//! 集中承载全工作区的哈希、消息认证、密钥派生、认证加密与系统随机数，
-//! 避免重复引入多套密码学栈：
-//! - [`sha256`] / [`sha256_hex`] / [`sha256_file`] / [`Sha256Hasher`]：FIPS 180-4 SHA-256；
-//! - [`hmac_sha256`]：FIPS 198-1 HMAC-SHA256；
-//! - [`hkdf_sha256_32`] / [`hkdf_sha256_extract`] / [`hkdf_sha256_expand`]：RFC 5869 HKDF-SHA256；
-//! - [`aes_256_gcm_seal`] / [`aes_256_gcm_open`]：NIST SP 800-38D AES-256-GCM（96 位 nonce、128 位 tag）；
-//! - [`random_bytes`]：操作系统密码学安全随机数。
-
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
@@ -23,34 +13,24 @@ use thiserror::Error;
 use crate::archive::STREAM_CHUNK_BYTES;
 use crate::atomic_write_restricted;
 
-/// AES-256 密钥字节长度。
 pub const AES_256_KEY_LEN: usize = 32;
-/// AES-GCM 标准 96 位 nonce 字节长度。
 pub const AES_GCM_NONCE_LEN: usize = 12;
-/// AES-GCM 标准 128 位认证标签字节长度。
 pub const AES_GCM_TAG_LEN: usize = 16;
-/// 与 `zenpie-core::crypto::MasterKey` 兼容的密文前缀。
 pub const MASTER_KEY_PREFIX: &str = "enc:v1:";
 
-/// 基础密码学原语错误。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum CryptoPrimitiveError {
-    /// 系统随机数源失败。
     #[error("生成随机字节失败")]
     Random,
-    /// AES-256-GCM 解密或认证标签校验失败（fail-closed）。
     #[error("认证加密解密或完整性校验失败")]
     Decrypt,
-    /// 主密钥缺失或格式错误。
     #[error("主密钥无效：{0}")]
     InvalidMasterKey(String),
-    /// 读写密钥文件失败。
     #[error("主密钥 IO 失败：{0}")]
     Io(String),
 }
 
-/// 流式 SHA-256 计算上下文。
 #[derive(Clone)]
 pub struct Sha256Hasher(<Sha256 as Hash>::Context);
 
@@ -67,17 +47,14 @@ impl Default for Sha256Hasher {
 }
 
 impl Sha256Hasher {
-    /// 创建新的 SHA-256 流式上下文。
     pub fn new() -> Self {
         Self(Sha256::new())
     }
 
-    /// 追加一段输入字节。
     pub fn update(&mut self, bytes: impl AsRef<[u8]>) {
         self.0.update(bytes.as_ref());
     }
 
-    /// 完成计算并返回 32 字节摘要。
     pub fn finalize(self) -> [u8; 32] {
         let out = self.0.finish();
         let mut digest = [0u8; 32];
@@ -85,13 +62,11 @@ impl Sha256Hasher {
         digest
     }
 
-    /// 完成计算并返回 64 位小写十六进制摘要。
     pub fn finalize_hex(self) -> String {
         hex_lower(&self.finalize())
     }
 }
 
-/// 将字节切片编码为小写十六进制字符串。
 pub fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -102,7 +77,6 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// 计算单段字节切片的 32 字节 SHA-256 摘要。
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let out = Sha256::hash(bytes);
     let mut digest = [0u8; 32];
@@ -110,12 +84,10 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     digest
 }
 
-/// 计算单段字节切片的 64 位小写十六进制 SHA-256 摘要。
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex_lower(&sha256(bytes))
 }
 
-/// 流式计算磁盘文件的 64 位小写十六进制 SHA-256 摘要（64 KiB 分块，零整包内存驻留）。
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(STREAM_CHUNK_BYTES, file);
@@ -131,7 +103,6 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
     Ok(hasher.finalize_hex())
 }
 
-/// 计算 `HMAC-SHA256(key, data)` 的 32 字节消息认证码。
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256>::new(key);
     mac.update(data);
@@ -141,13 +112,11 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     tag
 }
 
-/// RFC 5869 §2.2 `HKDF-Extract(salt, IKM) -> PRK`（SHA-256）。
 pub fn hkdf_sha256_extract(salt: Option<&[u8]>, ikm: &[u8]) -> [u8; 32] {
     const ZERO_SALT: [u8; 32] = [0u8; 32];
     hmac_sha256(salt.unwrap_or(&ZERO_SALT), ikm)
 }
 
-/// RFC 5869 §2.3 `HKDF-Expand(PRK, info, L) -> OKM`（SHA-256，`okm.len() <= 255 * 32`）。
 pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], okm: &mut [u8]) {
     assert!(
         okm.len() <= 255 * 32,
@@ -173,7 +142,6 @@ pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], okm: &mut [u8]) {
     }
 }
 
-/// RFC 5869 `HKDF-SHA256` 一步派生 32 字节子密钥。
 pub fn hkdf_sha256_32(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> [u8; 32] {
     let prk = hkdf_sha256_extract(salt, ikm);
     let mut okm = [0u8; 32];
@@ -181,7 +149,6 @@ pub fn hkdf_sha256_32(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> [u8; 32] 
     okm
 }
 
-/// 使用 `AES-256-GCM` 加密 `plaintext` 并附加 16 字节认证标签（返回 `ciphertext || tag`）。
 pub fn aes_256_gcm_seal(
     key: &[u8; AES_256_KEY_LEN],
     nonce: &[u8; AES_GCM_NONCE_LEN],
@@ -197,7 +164,6 @@ pub fn aes_256_gcm_seal(
     out
 }
 
-/// 使用 `AES-256-GCM` 校验认证标签并解密 `ciphertext || tag`。
 pub fn aes_256_gcm_open(
     key: &[u8; AES_256_KEY_LEN],
     nonce: &[u8; AES_GCM_NONCE_LEN],
@@ -215,17 +181,14 @@ pub fn aes_256_gcm_open(
     Ok(buf)
 }
 
-/// 使用操作系统密码学安全随机源填满 `out`。
 pub fn random_bytes(out: &mut [u8]) -> Result<(), CryptoPrimitiveError> {
     graviola::random::fill(out).map_err(|_| CryptoPrimitiveError::Random)
 }
 
-/// 常量时间字节比较（防计时侧信道）。
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.ct_eq(b).into()
 }
 
-/// 生成带前缀的 256 位随机凭据：`<prefix>_<43 位 Base64url>`。
 pub fn generate_prefixed_secret(prefix: &str) -> Result<String, CryptoPrimitiveError> {
     let mut b = [0u8; 32];
     random_bytes(&mut b)?;
@@ -235,7 +198,6 @@ pub fn generate_prefixed_secret(prefix: &str) -> Result<String, CryptoPrimitiveE
     ))
 }
 
-/// 解析 32 字节主密钥文本（支持 64 位十六进制或标准 Base64）。
 pub fn parse_master_key_bytes(text: &str) -> Result<[u8; 32], CryptoPrimitiveError> {
     let t = text.trim();
     let bytes = if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -255,7 +217,6 @@ pub fn parse_master_key_bytes(text: &str) -> Result<[u8; 32], CryptoPrimitiveErr
         .map_err(|_| CryptoPrimitiveError::InvalidMasterKey("长度必须是 32 字节".into()))
 }
 
-/// 若已配置 `ZENPIE_MASTER_KEY` 或存在 `key_file`，加载 32 字节主密钥；都不存在时返回 `Ok(None)`。
 pub fn load_master_key_bytes_if_present(
     key_file: &Path,
 ) -> Result<Option<[u8; 32]>, CryptoPrimitiveError> {
@@ -271,7 +232,6 @@ pub fn load_master_key_bytes_if_present(
     }
 }
 
-/// 加载或创建 32 字节主密钥（与 `zenpie-core::crypto::MasterKey` 100% 兼容）。
 pub fn load_or_create_master_key_bytes(key_file: &Path) -> Result<[u8; 32], CryptoPrimitiveError> {
     if let Some(existing) = load_master_key_bytes_if_present(key_file)? {
         return Ok(existing);
@@ -283,7 +243,6 @@ pub fn load_or_create_master_key_bytes(key_file: &Path) -> Result<[u8; 32], Cryp
     Ok(key)
 }
 
-/// 使用主密钥按 `enc:v1:` 规范加密（与 `zenpie-core::crypto::MasterKey::seal` 位兼容）。
 pub fn seal_enc_v1(
     master_key: &[u8; 32],
     context: &str,
@@ -309,7 +268,6 @@ pub fn seal_enc_v1(
     Ok(out)
 }
 
-/// 使用主密钥解密 `enc:v1:` 密文（校验 AAD 上下文与认证标签）。
 pub fn open_enc_v1(
     master_key: &[u8; 32],
     context: &str,
@@ -387,12 +345,10 @@ mod tests {
 
     #[test]
     fn hmac_sha256_matches_rfc_4231_vectors() {
-        // RFC 4231 Test Case 2 ("Jefe")
         assert_eq!(
             hex_lower(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
-        // RFC 4231 Test Case 6 (131-byte key > 64-byte block size)
         let long_key = [0xaau8; 131];
         assert_eq!(
             hex_lower(&hmac_sha256(
@@ -405,7 +361,6 @@ mod tests {
 
     #[test]
     fn hkdf_sha256_matches_rfc_5869_test_vectors() {
-        // RFC 5869 Appendix A.1 (basic test case, L = 42)
         let ikm_a1 = [0x0bu8; 22];
         let salt_a1 = unhex("000102030405060708090a0b0c");
         let info_a1 = unhex("f0f1f2f3f4f5f6f7f8f9");
@@ -425,7 +380,6 @@ mod tests {
             okm_a1[..32]
         );
 
-        // RFC 5869 Appendix A.2 (longer inputs/outputs, 80B IKM/salt/info, L = 82)
         let ikm_a2: Vec<u8> = (0x00u8..=0x4fu8).collect();
         let salt_a2: Vec<u8> = (0x60u8..=0xafu8).collect();
         let info_a2: Vec<u8> = (0xb0u8..=0xffu8).collect();
@@ -443,7 +397,6 @@ mod tests {
              cc30c58179ec3e87c14c01d5c1f3434f1d87"
         );
 
-        // RFC 5869 Appendix A.3 (zero-length salt / absent salt & empty info, L = 42)
         let ikm_a3 = [0x0bu8; 22];
         let prk_none = hkdf_sha256_extract(None, &ikm_a3);
         let prk_empty = hkdf_sha256_extract(Some(&[]), &ikm_a3);
@@ -462,7 +415,6 @@ mod tests {
 
     #[test]
     fn aes_256_gcm_seal_open_and_nist_vector() {
-        // NIST SP 800-38D Test Case 15 (256-bit zero key, 96-bit zero IV, empty AAD, 16B zero PT)
         let zero_key = [0u8; 32];
         let zero_nonce = [0u8; 12];
         let sealed = aes_256_gcm_seal(&zero_key, &zero_nonce, &[], &[0u8; 16]);
@@ -475,7 +427,6 @@ mod tests {
             vec![0u8; 16]
         );
 
-        // Wrong AAD, tampered tag, and short ciphertext all fail-closed
         let mut key = [0u8; 32];
         let mut nonce = [0u8; 12];
         random_bytes(&mut key).expect("rand key");

@@ -1,7 +1,5 @@
 pub use desktop_widgets::ui::matrix::third_party::*;
 
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_decl::{ActionSpec, ActionStyle, StatusTone};
@@ -16,7 +14,6 @@ use crate::ui::components::{
 };
 
 impl ShellView {
-    
     pub(super) fn live_third_party_capability(&mut self, ui: &mut Ui<'_>, plugin: &str) {
         let p = *self.palette();
         let hide_accounts = self.hide_accounts();

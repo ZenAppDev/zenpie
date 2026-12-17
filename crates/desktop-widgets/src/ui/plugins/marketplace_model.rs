@@ -1,20 +1,21 @@
-use serde_json::Value;
-use zenpie_api::PluginUpdateStatus;
 use crate::plugins::{CatalogPluginRow, LocalPluginsSnapshot, RemoteCatalogSnapshot};
 use crate::shell::PluginCategory;
+use serde_json::Value;
+use zenpie_api::PluginUpdateStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarketplaceInstallState {
-    
     NotInstalled,
-    
+
     UpdateAvailable {
         installed_version: String,
         latest_version: String,
     },
-    
-    InstalledUpToDate { installed_version: String },
-    
+
+    InstalledUpToDate {
+        installed_version: String,
+    },
+
     Incompatible(String),
 }
 
@@ -26,7 +27,6 @@ impl MarketplaceInstallState {
         )
     }
 }
-
 
 pub fn is_entry_deprecated(deprecated: &Option<Value>) -> bool {
     !matches!(
@@ -51,7 +51,6 @@ pub fn version_is_newer(installed: &str, catalog_ver: &str) -> bool {
         _ => false,
     }
 }
-
 
 pub fn resolve_marketplace_install_state(
     item: &CatalogPluginRow,
@@ -164,7 +163,6 @@ pub fn marketplace_category_count(
         })
         .count()
 }
-
 
 pub fn partition_and_sort_marketplace<'a>(
     remote: &'a RemoteCatalogSnapshot,
@@ -450,7 +448,6 @@ mod tests {
             0
         );
 
-        
         let remote_with_catalog = RemoteCatalogSnapshot {
             catalog: vec![
                 catalog_entry(

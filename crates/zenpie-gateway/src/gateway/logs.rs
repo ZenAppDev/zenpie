@@ -1,11 +1,3 @@
-//! 网关结构化持久日志（ 09-persistence-and-caching.md
-//!
-//! - 内存保留最近 `500` 条环形缓冲供 `/api/v1/logs` 瞬时读取；
-//! - 独立异步刷盘协程每 `500 ms` 或每累积 `64` 条批量追加至 `~/.zenpie/logs/zenpie-YYYY-MM-DD.jsonl`（权限 `0600`）；
-//! - 写入内存与落盘前一律过宿主凭据脱敏管线（KeyPool 明文 + 常见凭证前缀），绝不落盘明文密钥；
-//! - 单文件超 `16 MiB` 自动分片滚动；启动与每日清理超过 `7 天` 或总容量超 `128 MiB` 的最旧日志；
-//! - 重启后从最新 JSONL 尾部回填最近 `500` 条，排障不断档。
-
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -19,17 +11,11 @@ use tokio::sync::Notify;
 use zenpie_api::LogEntry;
 use zenpie_host::wasm::{EventSink, HostKeyPools, LogRecord, LogSink};
 
-/// 内存环形缓冲保留条数（也是重启回填条数，）。
 pub const MEMORY_LOG_CAPACITY: usize = 500;
-/// 累积满多少条立即触发异步刷盘。
 pub const FLUSH_BATCH_THRESHOLD: usize = 64;
-/// 定时刷盘周期。
 pub const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
-/// 单文件分片上限：16 MiB。
 pub const MAX_LOG_FILE_BYTES: u64 = 16 * 1024 * 1024;
-/// 日志保留天数：7 天。
 pub const LOG_RETENTION_DAYS: u64 = 7;
-/// 日志目录总容量上限：128 MiB。
 pub const MAX_TOTAL_LOG_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,7 +40,6 @@ impl From<DiskLogLine> for LogEntry {
     }
 }
 
-/// 内存环形缓冲 + JSONL 持久刷盘日志汇。
 pub struct PersistentLogSink {
     logs_dir: PathBuf,
     keypools: Arc<HostKeyPools>,
@@ -75,7 +60,6 @@ impl std::fmt::Debug for PersistentLogSink {
 }
 
 impl PersistentLogSink {
-    /// 打开日志目录、清理过期/超容日志，并从最新 JSONL 尾部回填最近 `500` 条记录。
     pub fn open(logs_dir: PathBuf, keypools: Arc<HostKeyPools>) -> Self {
         let _ = fs::create_dir_all(&logs_dir);
         let _ = zenpie_x::dirs::restrict_dir(&logs_dir);
@@ -93,12 +77,10 @@ impl PersistentLogSink {
         }
     }
 
-    /// 注册日志写入回调（供网关向已连接的桌面端推送实时监控 SSE 事件；无订阅者时零开销）。
     pub fn set_on_entry(&self, cb: Arc<dyn Fn() + Send + Sync>) {
         *self.on_entry.lock().unwrap_or_else(PoisonError::into_inner) = Some(cb);
     }
 
-    /// 供网关自身记录脱敏审计/运行日志。
     pub fn record_gateway(&self, level: &str, target: &str, message: impl AsRef<str>) {
         self.push_entry(
             "zenpie".into(),
@@ -108,7 +90,6 @@ impl PersistentLogSink {
         );
     }
 
-    /// 构造持有本日志汇弱引用的运行期 `tracing` 转发回调（网关释放后自动静默卸载，零内存泄漏）。
     pub fn into_runtime_log_callback(self: &Arc<Self>) -> zenpie_x::logging::RuntimeLogCallback {
         let weak = Arc::downgrade(self);
         Arc::new(move |level, target, message| {
@@ -159,7 +140,6 @@ impl PersistentLogSink {
         }
     }
 
-    /// 获取当前内存环形缓冲中的全部日志（按写入先后，已脱敏）。
     pub fn recent(&self) -> Vec<LogEntry> {
         self.ring
             .lock()
@@ -169,7 +149,6 @@ impl PersistentLogSink {
             .collect()
     }
 
-    /// 立即将待写队列刷盘至当日 JSONL 文件（出错或停机前调用）。
     pub fn flush(&self) {
         let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
         let batch: Vec<DiskLogLine> = {
@@ -195,7 +174,6 @@ impl PersistentLogSink {
         let _ = file.flush();
     }
 
-    /// 清空内存环形缓冲与待写队列，并清理磁盘日志文件（活动句柄原地截断归零）。
     pub fn clear(&self) -> std::io::Result<zenpie_x::logging::ClearLogsSummary> {
         let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
         self.pending
@@ -225,8 +203,6 @@ impl PersistentLogSink {
             .len()
     }
 
-    /// 启动事件驱动的批量刷盘与按需滚动清理协程（空闲期完全挂起，零定时轮询），
-    /// 随网关 `shutdown` 优雅退出并执行最后一次 flush。
     pub async fn run_flusher(self: Arc<Self>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
         let mut last_prune_secs = zenpie_x::now_unix_secs();
         loop {
@@ -295,7 +271,6 @@ fn level_name(level: u8) -> &'static str {
     }
 }
 
-/// 凭据脱敏：复用统一零正则脱敏管线（活跃 KeyPool 明文 + 常见 token 前缀 + URL 内联认证口令）。
 fn redact_message(keypools: &HostKeyPools, raw: &str) -> String {
     super::pipeline::redact_observer_text(keypools, &[], raw)
 }
@@ -356,11 +331,8 @@ fn list_log_files_sorted(logs_dir: &Path) -> Vec<PathBuf> {
     keyed.into_iter().map(|(_, p)| p).collect()
 }
 
-/// 逆向流式读尾的单块缓冲大小（64 KiB），避免重启回填整份 16 MiB JSONL 造成启动内存尖峰。
 const TAIL_CHUNK_BYTES: usize = 64 * 1024;
-/// 单个 JSONL 分片逆向读尾的最大字节预算（4 MiB，对齐 `zenpie_x::logging::read_log_tail`）。
 const MAX_TAIL_READ_BYTES_PER_FILE: u64 = 4 * 1024 * 1024;
-/// 单行最大重组上限（1 MiB），防止无换行损坏分片导致无界分配。
 const MAX_TAIL_LINE_BYTES: usize = 1024 * 1024;
 
 fn try_push_log_line(raw: &[u8], out_rev: &mut Vec<LogEntry>) {
@@ -373,7 +345,6 @@ fn try_push_log_line(raw: &[u8], out_rev: &mut Vec<LogEntry>) {
     }
 }
 
-/// 以 64 KiB 逆向分块流式读取单个 JSONL 分片尾部至多 `need` 条合法日志（按倒序追加到 `out_rev`）。
 fn read_jsonl_tail_reverse(path: &Path, need: usize, out_rev: &mut Vec<LogEntry>) {
     if need == 0 {
         return;
@@ -452,7 +423,6 @@ fn backfill_tail(logs_dir: &Path, limit: usize) -> VecDeque<LogEntry> {
     }
     let files = list_log_files_sorted(logs_dir);
     let mut collected_rev = Vec::with_capacity(limit);
-    // 从最新分片起逆向分块流式回填，攒够 limit 条即止，不再整文件读入内存。
     for path in files.iter().rev().take(4) {
         let remaining = limit.saturating_sub(collected_rev.len());
         if remaining == 0 {
@@ -473,7 +443,6 @@ fn prune_logs(logs_dir: &Path, now_secs: u64, max_total_bytes: u64) {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        // 提取 zenpie-YYYY-MM-DD
         let date = parse_jsonl_sort_key(name).map(|(d, _)| d);
         if date.as_deref().is_some_and(|d| d < cutoff_date.as_str()) {
             let _ = zenpie_x::remove_if_exists(path);
@@ -589,7 +558,6 @@ mod tests {
                 .is_some_and(|n| n.starts_with("zenpie-") && n.ends_with(".jsonl"))
         );
 
-        // 释放 sink 后调用弱引用回调必须静默空操作且不崩溃
         drop(sink);
         cb("error", "gateway", "after drop");
     }
@@ -600,7 +568,6 @@ mod tests {
         let older = tmp.path().join("zenpie-2026-12-10.jsonl");
         let newer = tmp.path().join("zenpie-2026-12-11.jsonl");
 
-        // Build > 200 KiB older file (spanning multiple 64 KiB chunks) with multi-byte UTF-8 and CRLF.
         let mut older_buf = String::new();
         for idx in 0u64..1200 {
             let line = serde_json::to_string(&DiskLogLine {
@@ -624,7 +591,6 @@ mod tests {
         assert!(older_buf.len() > TAIL_CHUNK_BYTES * 3);
         fs::write(&older, older_buf.as_bytes()).expect("write older");
 
-        // Newer file has only 3 entries (no trailing newline on last line).
         let mut newer_buf = String::new();
         for idx in 0u64..3 {
             if idx > 0 {
@@ -643,7 +609,6 @@ mod tests {
         }
         fs::write(&newer, newer_buf.as_bytes()).expect("write newer");
 
-        // Request last 10 entries: should get 7 from older (ts 2193..=2199) + 3 from newer (5000..=5002).
         let tail = backfill_tail(tmp.path(), 10);
         assert_eq!(tail.len(), 10);
         let ts_list: Vec<u64> = tail.iter().map(|e| e.ts).collect();
@@ -654,7 +619,6 @@ mod tests {
         assert!(tail[0].message.contains("中文多字节日志条目-1193"));
         assert_eq!(tail[9].message, "new-2");
 
-        // Request last 2 entries: satisfied purely from newer file without reading older file.
         let tail2 = backfill_tail(tmp.path(), 2);
         let ts2: Vec<u64> = tail2.iter().map(|e| e.ts).collect();
         assert_eq!(ts2, vec![5001, 5002]);
@@ -714,7 +678,6 @@ mod tests {
         assert_eq!(cleared.removed_files, 4);
         assert!(cleared.freed_bytes > 0);
         assert!(sink.recent().is_empty());
-        // Flushing after clear must not recreate removed files from stale pending queue.
         sink.flush();
         assert!(list_log_files_sorted(tmp.path()).is_empty());
     }

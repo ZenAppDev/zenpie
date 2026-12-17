@@ -1,6 +1,3 @@
-
-
-
 use cpui::{Context, Offscreen, Theme};
 use zenpie_api::{
     FederationMcpService, McpServerInfo, McpServerToolInfo, NetworkZone, PeerHealth, PeerInfo,
@@ -86,7 +83,6 @@ fn remote_workspace_mcp_table_and_inspector_omit_agent_and_load_mode_columns() {
         "远程服务器 MCP 列表应保留启用开关列"
     );
 
-    
     shell.matrix_search.workbench.inspected_entry_id = Some("context7".into());
     ctx.frame(&mut off, &mut shell);
     let insp_probes = &shell.matrix_search.workbench.test_probes;
@@ -205,7 +201,6 @@ fn local_workspace_mcp_flattens_remote_server_services_into_individual_rows() {
     assert!(probes.load_mode_col_rendered, "本地实例应保留加载方式列");
     assert!(probes.switch_col_rendered, "本地实例应保留启用开关列");
 
-    
     shell.matrix_search.workbench.inspected_entry_id = Some("peer:cloud-hk/context7".into());
     ctx.frame(&mut off, &mut shell);
     let insp_probes = &shell.matrix_search.workbench.test_probes;

@@ -7,14 +7,14 @@ body:
     id: goal
     attributes:
       label: 目标
-      description: 这个任务/Spike 要解决什么问题？关联哪份架构/Spec？
+      description: 这个任务/Spike 要解决什么问题？背景是什么？
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
       label: 完成标准（Definition of Done）
-      description: 可验证的交付物（代码、测试、压测数据、截图或 ADR）
+      description: 可验证的交付物（代码、测试、压测数据或截图）
       placeholder: |
         - [ ] ...
         - [ ] ...

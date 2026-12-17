@@ -1,7 +1,3 @@
-
-
-
-
 mod discovery_sync;
 pub mod manager;
 mod sse;
@@ -30,24 +26,21 @@ use zenpie_api::{
 };
 pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
 
-
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ClientError {
-    
     #[error("请求失败：{0}")]
     Http(String),
-    
+
     #[error("[{status}] {code}: {message}")]
     Api {
-        
         status: u16,
-        
+
         code: String,
-        
+
         message: String,
     },
-    
+
     #[error("响应格式错误：{0}")]
     Decode(String),
 }
@@ -59,7 +52,6 @@ fn json_body<B: Serialize + ?Sized>(
     let bytes = serde_json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
     Ok(req.header("content-type", "application/json").body(bytes))
 }
-
 
 pub fn encode_query(raw: &str) -> String {
     zenpie_x::percent_encode(raw)
@@ -82,7 +74,6 @@ pub fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientEr
     b.build().map_err(|e| http_err(&e))
 }
 
-
 #[derive(Debug, Clone)]
 pub struct AdminClient {
     pub base: String,
@@ -91,7 +82,6 @@ pub struct AdminClient {
 }
 
 impl AdminClient {
-    
     pub fn new(base: impl Into<String>, admin_key: impl Into<String>) -> Result<Self, ClientError> {
         let mut base = base.into();
         let trimmed_len = base.trim_end_matches('/').len();
@@ -103,8 +93,6 @@ impl AdminClient {
         })
     }
 
-    
-    
     pub fn with_shared_http(&self, base: impl Into<String>, admin_key: impl Into<String>) -> Self {
         let mut base = base.into();
         let trimmed_len = base.trim_end_matches('/').len();
@@ -116,7 +104,6 @@ impl AdminClient {
         }
     }
 
-    
     pub fn base(&self) -> &str {
         &self.base
     }
@@ -147,13 +134,11 @@ impl AdminClient {
         serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
-    
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
         self.send(self.http.get(format!("{}{path}", self.base)))
             .await
     }
 
-    
     pub async fn post<B: Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -166,7 +151,6 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn put<B: Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -179,13 +163,11 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
         self.send(self.http.delete(format!("{}{path}", self.base)))
             .await
     }
 
-    
     pub async fn healthz(&self) -> Result<bool, ClientError> {
         let resp = self
             .http
@@ -197,7 +179,6 @@ impl AdminClient {
         Ok(resp.status().is_success())
     }
 
-    
     pub async fn mcp_registry_search(
         &self,
         request: &zenpie_api::mcp_registry::Search,
@@ -205,7 +186,6 @@ impl AdminClient {
         self.post(paths::MCP_REGISTRY_SEARCH, request).await
     }
 
-    
     pub async fn mcp_registry_preview(
         &self,
         request: &zenpie_api::mcp_registry::PreviewRequest,
@@ -213,7 +193,6 @@ impl AdminClient {
         self.post(paths::MCP_REGISTRY_PREVIEW, request).await
     }
 
-    
     pub async fn mcp_registry_confirm(
         &self,
         request: &zenpie_api::mcp_registry::Confirm,
@@ -221,17 +200,14 @@ impl AdminClient {
         self.post(paths::MCP_REGISTRY_CONFIRM, request).await
     }
 
-    
     pub async fn status(&self) -> Result<Status, ClientError> {
         self.get(paths::STATUS).await
     }
 
-    
     pub async fn plugins(&self) -> Result<Vec<PluginInfo>, ClientError> {
         self.get(paths::PLUGINS).await
     }
 
-    
     pub async fn confirm(&self, id: &str, sha256: &str) -> Result<Value, ClientError> {
         self.post(
             &paths::plugin(id, "confirm"),
@@ -242,23 +218,18 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn enable(&self, id: &str) -> Result<Value, ClientError> {
         self.post(&paths::plugin(id, "enable"), &json!({})).await
     }
 
-    
     pub async fn disable(&self, id: &str) -> Result<Value, ClientError> {
         self.post(&paths::plugin(id, "disable"), &json!({})).await
     }
 
-    
     pub async fn reload_plugin(&self, id: &str) -> Result<Value, ClientError> {
         self.post(&paths::plugin(id, "reload"), &json!({})).await
     }
 
-    
-    
     pub async fn plugin_ui_call(
         &self,
         id: &str,
@@ -268,7 +239,6 @@ impl AdminClient {
         self.post(&paths::plugin_ui(id, method), args).await
     }
 
-    
     pub async fn plugin_ui_describe(
         &self,
         id: &str,
@@ -280,7 +250,6 @@ impl AdminClient {
         serde_json::from_value(raw).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
-    
     pub async fn plugin_ui_render_view(
         &self,
         id: &str,
@@ -295,7 +264,6 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn plugin_ui_invoke_action(
         &self,
         id: &str,
@@ -310,12 +278,10 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn settings(&self, id: &str, module: &str) -> Result<Value, ClientError> {
         self.get(&paths::settings(id, module)).await
     }
 
-    
     pub async fn put_settings(
         &self,
         id: &str,
@@ -325,12 +291,10 @@ impl AdminClient {
         self.put(&paths::settings(id, module), value).await
     }
 
-    
     pub async fn granted_hosts(&self, id: &str) -> Result<Vec<String>, ClientError> {
         self.get(&paths::plugin(id, "granted-hosts")).await
     }
 
-    
     pub async fn put_granted_hosts(
         &self,
         id: &str,
@@ -343,22 +307,18 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn add_api_key(&self, req: &NewKeyRequest) -> Result<NewKeyResponse, ClientError> {
         self.post(paths::API_KEYS, req).await
     }
 
-    
     pub async fn api_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
         self.get(paths::API_KEYS).await
     }
 
-    
     pub async fn remove_api_key(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&format!("{}/{id}", paths::API_KEYS)).await
     }
 
-    
     pub async fn inference_models_detailed(
         &self,
         inference_base: &str,
@@ -412,12 +372,10 @@ impl AdminClient {
         Ok(out)
     }
 
-    
     pub async fn admin_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
         self.get(paths::ADMIN_KEYS).await
     }
 
-    
     pub async fn add_admin_key(&self, label: &str) -> Result<NewKeyResponse, ClientError> {
         self.post(
             paths::ADMIN_KEYS,
@@ -429,43 +387,34 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn remove_admin_key(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&format!("{}/{id}", paths::ADMIN_KEYS)).await
     }
 
-    
     pub async fn keypools(&self) -> Result<Vec<PoolStatus>, ClientError> {
         self.get(paths::KEYPOOLS).await
     }
 
-    
     pub async fn providers(&self) -> Result<Vec<ProviderDescriptorInfo>, ClientError> {
         self.get(paths::PROVIDERS).await
     }
 
-    
-    
     pub async fn provider_capabilities(&self) -> Result<Vec<ProviderCapabilityInfo>, ClientError> {
         self.get(paths::PROVIDERS).await
     }
 
-    
     pub async fn router_config(&self) -> Result<RouterConfigDto, ClientError> {
         self.get(paths::ROUTER).await
     }
 
-    
     pub async fn put_router_config(&self, cfg: &RouterConfigDto) -> Result<Value, ClientError> {
         self.put(paths::ROUTER, cfg).await
     }
 
-    
     pub async fn web_search_policy(&self) -> Result<WebSearchPolicyDto, ClientError> {
         self.get(paths::WEB_SEARCH_POLICY).await
     }
 
-    
     pub async fn put_web_search_policy(
         &self,
         policy: &WebSearchPolicyDto,
@@ -473,17 +422,14 @@ impl AdminClient {
         self.put(paths::WEB_SEARCH_POLICY, policy).await
     }
 
-    
     pub async fn provider_quotas(&self) -> Result<ProviderQuotaResponse, ClientError> {
         self.get(paths::PROVIDERS_QUOTA).await
     }
 
-    
     pub async fn provider_quotas_configured(&self) -> Result<ProviderQuotaResponse, ClientError> {
         self.provider_quotas_configured_with_force(false).await
     }
 
-    
     pub async fn provider_quotas_configured_with_force(
         &self,
         force: bool,
@@ -496,12 +442,10 @@ impl AdminClient {
         self.get(&path).await
     }
 
-    
     pub async fn provider_models(&self) -> Result<ProviderModelsResponse, ClientError> {
         self.get(paths::PROVIDERS_MODELS).await
     }
 
-    
     pub async fn refresh_provider_models(
         &self,
         req: &RefreshProviderModelsRequest,
@@ -509,9 +453,6 @@ impl AdminClient {
         self.post(paths::PROVIDERS_MODELS_REFRESH, req).await
     }
 
-    
-    
-    
     pub async fn ensure_provider_models_fresh(
         &self,
         req: &RefreshProviderModelsRequest,
@@ -520,7 +461,6 @@ impl AdminClient {
         self.post(&path, req).await
     }
 
-    
     pub async fn put_provider_models_selection(
         &self,
         req: &UpdateProviderModelsSelectionRequest,
@@ -528,12 +468,10 @@ impl AdminClient {
         self.put(paths::PROVIDERS_MODELS_SELECTION, req).await
     }
 
-    
     pub async fn model_policy(&self) -> Result<ModelPolicyDto, ClientError> {
         self.get(paths::MODELS_POLICY).await
     }
 
-    
     pub async fn put_model_policy(
         &self,
         policy: &ModelPolicyDto,
@@ -541,12 +479,10 @@ impl AdminClient {
         self.put(paths::MODELS_POLICY, policy).await
     }
 
-    
     pub async fn network_config(&self) -> Result<NetworkConfigDto, ClientError> {
         self.get(paths::NETWORK).await
     }
 
-    
     pub async fn put_network_config(
         &self,
         cfg: &NetworkConfigDto,
@@ -554,7 +490,6 @@ impl AdminClient {
         self.put(paths::NETWORK, cfg).await
     }
 
-    
     pub async fn test_network_proxy(
         &self,
         req: &NetworkTestRequest,
@@ -562,7 +497,6 @@ impl AdminClient {
         self.post(paths::NETWORK_TEST, req).await
     }
 
-    
     pub async fn set_provider_protocol(
         &self,
         req: &zenpie_api::UpdateProviderProtocolRequest,
@@ -570,7 +504,6 @@ impl AdminClient {
         self.put(paths::PROVIDER_PROTOCOL, req).await
     }
 
-    
     pub async fn provider_authorize(
         &self,
         plugin: &str,
@@ -581,7 +514,6 @@ impl AdminClient {
             .await
     }
 
-    
     pub async fn provider_finish(
         &self,
         plugin: &str,
@@ -592,7 +524,6 @@ impl AdminClient {
             .await
     }
 
-    
     pub async fn add_pool_key(
         &self,
         plugin: &str,
@@ -602,7 +533,6 @@ impl AdminClient {
         self.post(&paths::pool_keys(plugin, pool), req).await
     }
 
-    
     pub async fn update_pool_key(
         &self,
         plugin: &str,
@@ -613,7 +543,6 @@ impl AdminClient {
         self.put(&paths::pool_key(plugin, pool, key_id), req).await
     }
 
-    
     pub async fn remove_pool_key(
         &self,
         plugin: &str,
@@ -623,17 +552,14 @@ impl AdminClient {
         self.delete(&paths::pool_key(plugin, pool, key_id)).await
     }
 
-    
     pub async fn mcp_servers(&self) -> Result<Vec<McpServerInfo>, ClientError> {
         self.get(paths::MCP_SERVERS).await
     }
 
-    
     pub async fn mcp_tools(&self) -> Result<ReflectedToolsResponse, ClientError> {
         self.get(paths::MCP_TOOLS).await
     }
 
-    
     pub async fn add_mcp_server(
         &self,
         req: &AddMcpServerRequest,
@@ -641,7 +567,6 @@ impl AdminClient {
         self.post(paths::MCP_SERVERS, req).await
     }
 
-    
     pub async fn update_mcp_server(
         &self,
         id: &str,
@@ -650,17 +575,14 @@ impl AdminClient {
         self.put(&paths::mcp_server(id), req).await
     }
 
-    
     pub async fn delete_mcp_server(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&paths::mcp_server(id)).await
     }
 
-    
     pub async fn test_mcp_server(&self, id: &str) -> Result<McpServerTestResult, ClientError> {
         self.post(&paths::mcp_server_test(id), &json!({})).await
     }
 
-    
     pub async fn mcp_oauth_authorize(
         &self,
         id: &str,
@@ -669,7 +591,6 @@ impl AdminClient {
         self.post(&paths::mcp_server_oauth_authorize(id), req).await
     }
 
-    
     pub async fn mcp_oauth_finish(
         &self,
         id: &str,
@@ -678,13 +599,11 @@ impl AdminClient {
         self.post(&paths::mcp_server_oauth_finish(id), req).await
     }
 
-    
     pub async fn mcp_oauth_logout(&self, id: &str) -> Result<McpOAuthLogoutResponse, ClientError> {
         self.post(&paths::mcp_server_oauth_logout(id), &json!({}))
             .await
     }
 
-    
     pub async fn set_pool_strategy(
         &self,
         plugin: &str,
@@ -698,22 +617,18 @@ impl AdminClient {
         .await
     }
 
-    
     pub async fn remove_plugin(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&paths::plugin_root(id)).await
     }
 
-    
     pub async fn logs(&self) -> Result<Vec<LogEntry>, ClientError> {
         self.get(paths::LOGS).await
     }
 
-    
     pub async fn log_files(&self) -> Result<Vec<LogFileInfo>, ClientError> {
         self.get(paths::LOGS_FILES).await
     }
 
-    
     pub async fn log_tail(&self, file: &str, lines: usize) -> Result<LogTailResponse, ClientError> {
         let path = format!(
             "{}?file={}&lines={lines}",
@@ -723,7 +638,6 @@ impl AdminClient {
         self.get(&path).await
     }
 
-    
     pub async fn requests(
         &self,
         request_id: Option<&str>,

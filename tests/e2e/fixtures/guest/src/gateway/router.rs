@@ -1,4 +1,3 @@
-//! 网关变体 `router` 与 `mcp-hub` 总线链式调用导出。
 
 use serde_json::Value;
 #[cfg(target_arch = "wasm32")]
@@ -127,10 +126,6 @@ fn resolve_fixture_route(
     None
 }
 
-/// `route-ctx.next = {slot, method, payload}` 时经总线转发；设置 `router_mode = "decision_fixture"`
-/// 时支撑切片 1 宿主契约 E2E；若 settings 配置了显式 `candidates` 则直接返回候选；
-/// 若 settings 配置了 `routes`（含宿主由 `cfg.router` 合成的路由表）则执行两档（同协议优先 + 可转换异协议次选）
-/// 选路与 `list-models`；否则返回默认候选。
 #[cfg(target_arch = "wasm32")]
 fn select_candidates(args: Value) -> Option<Value> {
     let ctx = &args["route-ctx"];

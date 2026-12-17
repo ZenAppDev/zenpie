@@ -1,5 +1,3 @@
-
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -52,12 +50,6 @@ impl Drop for PluginUpdatingGuard {
     }
 }
 
-
-
-
-
-
-
 pub fn plugin_model_refresh_target(
     local: &LocalPluginsSnapshot,
     changed_plugin_ids: &[&str],
@@ -90,16 +82,14 @@ pub fn plugin_model_refresh_target(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PostInstallActivationPlan {
-    
     Noop { is_provider: bool },
-    
+
     SwitchExclusive { slot: String },
-    
+
     Enable { is_provider: bool },
-    
+
     Disable,
 }
-
 
 pub fn plan_post_install_activation(
     local: &LocalPluginsSnapshot,
@@ -134,7 +124,6 @@ pub fn plan_post_install_activation(
         PostInstallActivationPlan::Enable { is_provider }
     }
 }
-
 
 pub fn hub_model_refresh_target(
     request: &crate::hub::Request,

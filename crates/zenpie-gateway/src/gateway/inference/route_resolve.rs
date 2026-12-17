@@ -1,5 +1,3 @@
-//! 路由候选解析、请求头透传清洗、结果回执上报与追踪跳构造。
-
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -35,10 +33,6 @@ where
     Ok(<Option<String> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// router 返回的一个候选（支持本机 `provider` 与单跳 `peer`，06-multi-instance-federation.md、12-protocol-translation.md）。
-///
-/// 同时兼容新版 `target = "peer"` 字段以及 `router-core v0.1.x` 的
-/// `plugin = "peer", provider = "<peer_id>"` 紧凑透传写法。
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(super) struct RouteCandidate {
     #[serde(default)]
@@ -55,10 +49,8 @@ pub(super) struct RouteCandidate {
     pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) pool: Option<String>,
-    /// 目标上游协议（缺省表示与入站协议一致；与入站不同时触发独占 `protocol` 槽位转换，12-protocol-translation.md）。
     #[serde(default)]
     pub(super) protocol: Option<String>,
-    /// 是否允许跨协议转换（缺省 `true`，设为 `false` 时宿主二次防御拦截异协议转换）。
     #[serde(default = "default_true")]
     pub(super) allow_protocol_translation: bool,
 }
@@ -76,7 +68,6 @@ impl RouteCandidate {
     }
 }
 
-/// Resolve explicit route-level `reasoning_efforts` for the matched route group (`exact` or `default_route`).
 pub(super) fn resolve_matched_route_efforts(
     s: &Shared,
     model: &str,
@@ -143,7 +134,6 @@ pub(super) fn is_passthrough_candidate_compatible(
     true
 }
 
-/// 调用激活的独占 `Slot::Router` 插件执行选路或模型目录列举（无内置引擎兜底）。
 pub(super) async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
     if s.bus.active(Slot::Router).is_none() {
         return Err(PluginError::new(
@@ -166,9 +156,6 @@ pub(super) async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginEr
         .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
 }
 
-/// Resolve an explicit per-provider `preferred_protocol` override when supported by the
-/// target provider/model and reachable from `inbound_protocol` (either native or via an
-/// active `Slot::Protocol` translation target).
 pub(super) fn resolve_preferred_target_protocol(
     preferred: Option<&str>,
     inbound_protocol: &str,
@@ -201,8 +188,6 @@ pub(super) fn resolve_preferred_target_protocol(
     None
 }
 
-/// Resolve unambiguous provider-qualified model IDs (`{provider_id}/{model_id}` or
-/// `{plugin_id}/{provider_id}/{model_id}`) directly from enabled discovered provider models.
 pub(super) fn resolve_provider_qualified_candidates(
     s: &Shared,
     cfg: &zenpie_core::config::GatewayConfig,
@@ -287,8 +272,6 @@ pub(super) fn resolve_provider_qualified_candidates(
     }]
 }
 
-/// Resolve an unambiguous direct model ID (`{provider_id}/{model_id}` or `{peer_id}/{remote_model}`)
-/// unless explicitly disabled via `cfg.router.disabled_direct_models`.
 pub(super) fn resolve_direct_model_candidates(
     s: &Shared,
     cfg: &zenpie_core::config::GatewayConfig,
@@ -341,8 +324,6 @@ pub(super) struct RouteQuery<'a> {
     pub(super) features: &'a RouteFeatures,
 }
 
-/// 两步按需选路：Step 1 固定 `prompt_digest: null`；仅当插件返回 `{"need_prompt_digest": true}`
-/// 时经 `Slot::Protocol` (`extract-prompt-texts`) 构造一次宿主脱敏摘要并重入，严格限制最多调用 2 次防止死循环。
 pub(super) async fn resolve_route_candidates(
     s: &Shared,
     q: RouteQuery<'_>,
@@ -461,10 +442,6 @@ pub(super) async fn resolve_route_candidates(
     }
 }
 
-/// 转发给 provider / 对等节点时必须剥离的客户端请求头（其余如 `User-Agent`、6 家 Agent 会话头与协议头一律原样透传）。
-///
-/// 包含客户端凭据、`x-zenpie-*` 联邦内部头、宿主保留的逐跳/传输头（与 `zenpie-host` 的 `RESERVED_HEADERS` 对齐），
-/// 以及 `accept-encoding`（避免上游返回压缩字节导致中间件或 403 错误体解析失效）。
 const STRIP_FORWARD_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -508,11 +485,6 @@ pub(super) fn collect_forward_headers(headers: &HeaderMap) -> Vec<Value> {
     collect_forward_headers_with_extra(headers, &[])
 }
 
-/// 组装转发给联邦对等节点的非保留请求头：
-/// - 发生跨协议请求转换（`translated_headers` 为 `Some`）时，转发 `translate-request` 产出的请求头，
-///   保留其注入的目标协议头（如 `anthropic-version`）且不泄漏其已剥离的源协议专有头；
-/// - 未发生转换时回退至入站 `inbound_headers`；
-/// - 两种路径均通过 [`should_forward_client_header`] 剥离凭据、逐跳、`x-zenpie-*` 与 `content-type`。
 pub(super) fn resolve_peer_forward_headers(
     inbound_headers: &HeaderMap,
     translated_headers: Option<&[Value]>,
@@ -766,7 +738,6 @@ mod tests {
         let supported = vec!["openai_chat".to_string(), "openai_responses".to_string()];
         let translatable = vec!["openai_responses".to_string(), "anthropic".to_string()];
 
-        // Cross-protocol override succeeds when provider supports target and Slot::Protocol can translate.
         assert_eq!(
             resolve_preferred_target_protocol(
                 Some("openai_responses"),
@@ -778,13 +749,11 @@ mod tests {
             Some("openai_responses".to_string())
         );
 
-        // Same-protocol preference succeeds even without any active protocol translator.
         assert_eq!(
             resolve_preferred_target_protocol(Some("openai"), "openai_chat", &supported, &[], true),
             Some("openai_chat".to_string())
         );
 
-        // Preference not supported by provider falls back to automatic matching (`None`).
         assert_eq!(
             resolve_preferred_target_protocol(
                 Some("anthropic"),
@@ -796,7 +765,6 @@ mod tests {
             None
         );
 
-        // Cross-protocol preference when translation is disabled or Slot::Protocol inactive -> `None`.
         assert_eq!(
             resolve_preferred_target_protocol(
                 Some("openai_responses"),

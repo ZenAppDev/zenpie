@@ -1,6 +1,3 @@
-//! `Slot::Tools` plugin reflection: concurrent `discover-tools`, caller-scoped media model lists,
-//! and the admin endpoint `GET /api/v1/mcp/tools`.
-
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -20,7 +17,6 @@ use super::Shared;
 use super::inference::{CONTROL_BUDGET, Caller};
 use super::provider_models::{active_provider_plugins, effective_entry_pool};
 
-/// A tool reflected from an active `Slot::Tools` plugin.
 #[derive(Debug, Clone)]
 pub(crate) struct ReflectedTool {
     pub(crate) plugin_id: String,
@@ -38,7 +34,6 @@ pub(crate) struct ReflectedTool {
 }
 
 impl ReflectedTool {
-    /// Format for `ctx.plugin_tools` passed into `Slot::Mcp::discover-catalog`.
     pub(crate) fn to_mcp_ctx_value(&self) -> Value {
         let mut obj = json!({
             "plugin_id": self.plugin_id,
@@ -91,7 +86,6 @@ impl ReflectedTool {
     }
 }
 
-/// Sorted IDs of currently active plugins implementing `Slot::Tools`.
 pub(crate) fn active_tools_plugins(s: &Shared) -> Vec<String> {
     let mut ids: Vec<String> = s
         .plugin_infos()
@@ -114,9 +108,6 @@ fn provider_pool_usable_for_media(s: &Shared, plugin_id: &str, pool: &str) -> bo
     s.keypools.has_available_key(plugin_id, pool)
 }
 
-/// Build the caller-scoped list of enabled media-capable (`image` / `video`, including multimodal
-/// models such as `["text", "image"]`) models across active configured `Slot::Provider` plugins
-/// with usable credentials in `s.keypools` for `ctx.available_media_models`.
 pub(crate) fn available_media_models_for_caller(s: &Shared, caller: Option<&Caller>) -> Vec<Value> {
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
@@ -298,8 +289,6 @@ fn parse_reflected_tools(
     out
 }
 
-/// Strip volatile timestamp fields before building the `discover-tools` metadata-cache key so
-/// `MetadataCache` achieves near-100% hits across seconds without waking dormant Wasm instances.
 fn strip_volatile_discovery_fields(caller_ctx: &Value) -> Value {
     match caller_ctx {
         Value::Object(map) => {
@@ -311,7 +300,6 @@ fn strip_volatile_discovery_fields(caller_ctx: &Value) -> Value {
     }
 }
 
-/// Concurrently collect `discover-tools` descriptors from every active `Slot::Tools` plugin.
 pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<ReflectedTool> {
     let mut plugin_ids = active_tools_plugins(s);
     for id in s.bus.active_multi(Slot::Tools) {
@@ -343,9 +331,6 @@ pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<
                     plugin_id: Some(&plugin_id),
                 },
             );
-            // Prefer Loader metadata cache when the plugin is registered as a Wasm Slot::Tools
-            // module (keeps dormant lazy tools plugins from instantiating on discovery); fall back
-            // to SlotBus multi-route for mock SlotHandler registrations in tests.
             let raw_val = if s.loader.has_slot(&plugin_id, Slot::Tools) {
                 match s
                     .loader
@@ -387,7 +372,6 @@ pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<
         .collect()
 }
 
-/// Find the first active `Slot::Tools` plugin exporting a tool named `tool_name` (e.g. `"web_search"`).
 pub(crate) async fn find_plugin_tool_by_name(
     s: &Shared,
     tool_name: &str,
@@ -399,8 +383,6 @@ pub(crate) async fn find_plugin_tool_by_name(
         .map(|t| (t.plugin_id, t.name))
 }
 
-/// Invoke `tools#<method>` on a specific `Slot::Tools` plugin (via Loader when loaded, or SlotBus
-/// multi-route fallback for mock handlers).
 pub(crate) async fn invoke_tools_plugin(
     s: &Shared,
     plugin_id: &str,
@@ -430,7 +412,6 @@ pub(crate) async fn invoke_tools_plugin(
     }
 }
 
-/// Derive `{scheme}://{host}` for signed media / video URLs from request headers or inference addr.
 pub(crate) fn request_base_url(s: &Shared, headers: &HeaderMap) -> String {
     let scheme = headers
         .get("x-forwarded-proto")
@@ -475,7 +456,6 @@ async fn list_reflected_tools(State(s): State<Arc<Shared>>) -> Json<ReflectedToo
     Json(ReflectedToolsResponse { tools })
 }
 
-/// 统一调度指定槽位插件的 `ui-decl#invoke-action`（优先真实 Wasm loader，测试期兼容 `SlotBus` mock）。
 pub(crate) async fn invoke_ui_action(
     s: &Shared,
     slot: Slot,
@@ -527,7 +507,6 @@ pub(crate) async fn invoke_ui_action(
     ))
 }
 
-/// Admin routes for `Slot::Tools` reflection (`GET /api/v1/mcp/tools`).
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
     Router::new().route(paths::MCP_TOOLS, get(list_reflected_tools))
 }

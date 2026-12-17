@@ -72,7 +72,6 @@ fn begin_background_check_refreshes_network_config_and_guards_reentrancy() {
     )
     .expect("updater");
 
-    
     zenpie_x::proxy::save_network_config(
         &dirs,
         &NetworkConfig {
@@ -95,13 +94,11 @@ fn begin_background_check_refreshes_network_config_and_guards_reentrancy() {
     assert!(started.is_some());
     assert_eq!(updater.state(), &UpdateState::Checking);
 
-    
     let duplicate = updater
         .begin_background_check()
         .expect("re-entrant check returns None");
     assert!(duplicate.is_none());
 
-    
     updater.apply_check_result(Ok(None));
     assert_eq!(updater.state(), &UpdateState::UpToDate);
     std::fs::write(dirs.network_config_path(), "mode = [invalid toml")
@@ -153,13 +150,11 @@ fn has_pending_update_and_manifest_drain_targets_validate_staged_manifest() {
         sha256: "a".repeat(64),
     }];
 
-    
     write_manifest("0.0.1", sample_entries.clone());
     assert!(!has_pending_update(&dirs.data, "0.0.1"));
     write_manifest("0.0.2", Vec::new());
     assert!(!has_pending_update(&dirs.data, "0.0.1"));
 
-    
     write_manifest("0.0.2", sample_entries);
     assert!(has_pending_update(&dirs.data, "0.0.1"));
 }
@@ -178,7 +173,6 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
     let current_exe = bin_dir.join(format!("zenpie{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&current_exe, b"zenpie-v1").expect("write zenpie");
 
-    
     let update_dir = dirs.data.join("update");
     std::fs::create_dir_all(&update_dir).expect("mkdir update");
     let manifest_path = update_dir.join("manifest.json");
@@ -277,7 +271,6 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
         .expect("restart_to_apply must drain running daemon even with ctl=None");
     armed.cancel();
 
-    
     let persisted: zenpie_x::ota::PendingManifest =
         serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
             .expect("parse persisted manifest");
@@ -335,10 +328,8 @@ fn switching_channel_updates_config_clears_stale_offer_and_formats_prerelease_hi
         is_prerelease: true,
     };
 
-    
     assert!(!updater.seed_offer(rc_offer.clone()));
 
-    
     let mut pre_prefs = updater.prefs().clone();
     pre_prefs.channel = UpdateChannel::Prerelease;
     updater.set_prefs(pre_prefs).expect("enable prerelease");
@@ -352,7 +343,6 @@ fn switching_channel_updates_config_clears_stale_offer_and_formats_prerelease_hi
         Some("预发布可用 v0.0.2-rc.1")
     );
 
-    
     let mut stable_prefs = updater.prefs().clone();
     stable_prefs.channel = UpdateChannel::Stable;
     updater.set_prefs(stable_prefs).expect("restore stable");
@@ -374,13 +364,11 @@ fn shared_offer_hydrates_new_updater_without_redundant_check() {
     let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
     cfg.api_base = "https://shared-hydration-test.invalid/repos/zenpie".into();
 
-    
     let mut tray_updater = DesktopUpdater::new_with_dirs(cfg.clone(), dirs.clone(), exe.clone())
         .expect("tray updater");
     tray_updater.apply_check_result(Ok(Some(sample_offer())));
     drop(tray_updater);
 
-    
     let mut main_updater = DesktopUpdater::new_with_dirs(cfg, dirs, exe).expect("main updater");
     assert!(
         main_updater.hydrate_from_shared_or_staged(),

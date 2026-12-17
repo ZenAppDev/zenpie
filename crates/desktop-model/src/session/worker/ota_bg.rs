@@ -1,5 +1,3 @@
-
-
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -201,9 +199,6 @@ fn backoff_deadline_for_guard(
     }
 }
 
-
-
-
 pub fn next_idle_ota_deadline(
     rt: &WorkspaceRuntime,
     has_active_inflight: bool,
@@ -265,9 +260,6 @@ async fn query_local_gateway_idle(rt: &WorkspaceRuntime) -> Option<(u64, u64)> {
         .ok()?;
     Some((st.active_requests, st.idle_secs))
 }
-
-
-
 
 pub async fn maybe_auto_apply_when_idle(
     rt: &mut WorkspaceRuntime,
@@ -340,7 +332,7 @@ pub async fn maybe_auto_apply_when_idle(
             let Some(apply_lock) = OtaApplyLock::try_acquire() else {
                 return false;
             };
-            
+
             let Some((recheck_active, recheck_idle)) = query_local_gateway_idle(rt).await else {
                 rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
                 return false;

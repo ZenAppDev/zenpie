@@ -1,10 +1,7 @@
-
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderProtocolOption {
@@ -13,8 +10,6 @@ pub struct CustomProviderProtocolOption {
     #[serde(default)]
     pub label: String,
 }
-
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderPreset {
@@ -32,7 +27,6 @@ pub struct CustomProviderPreset {
     pub builtin: bool,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderPresetsMeta {
     #[serde(default)]
@@ -45,12 +39,9 @@ pub struct CustomProviderPresetsMeta {
     pub protocols: Vec<CustomProviderProtocolOption>,
 }
 
-
-
 pub fn describe_supports_custom_instances(desc: &zenpie_api::PluginUiDescribe) -> bool {
     desc.actions.iter().any(|a| a.id == "list_presets")
 }
-
 
 pub fn parse_custom_provider_presets(value: &Value) -> CustomProviderPresetsMeta {
     let root = value.get("data").unwrap_or(value);
@@ -95,7 +86,6 @@ pub fn parse_custom_provider_presets(value: &Value) -> CustomProviderPresetsMeta
     meta
 }
 
-
 pub fn host_from_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let rest = trimmed
@@ -112,19 +102,16 @@ pub fn host_from_url(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderStdInstance {
     pub id: String,
     pub label: String,
-    
+
     pub protocol: String,
     pub base_url: String,
 }
 
 impl ProviderStdInstance {
-    
-    
     pub fn is_builtin_default(&self, builtins: &[CustomProviderPreset]) -> bool {
         builtins
             .iter()
@@ -144,7 +131,6 @@ fn normalize_std_protocol(raw: &str) -> String {
 fn std_instance_entry(label: &str, protocol: &str, base_url: &str) -> Value {
     json!({"kind": protocol, "base_url": base_url, "label": label})
 }
-
 
 pub fn provider_std_instances(settings: &Value) -> Vec<ProviderStdInstance> {
     let text = |v: &Value, key: &str| {
@@ -202,8 +188,6 @@ fn seed_provider_std_builtins(map: &mut Map<String, Value>, builtins: &[CustomPr
     }
 }
 
-
-
 fn provider_std_instance_map(
     settings: &Value,
     builtins: &[CustomProviderPreset],
@@ -222,7 +206,6 @@ fn provider_std_instance_map(
     }
     (next, map)
 }
-
 
 pub fn upsert_provider_std_instance(
     settings: &Value,
@@ -256,7 +239,6 @@ pub fn upsert_provider_std_instance(
     Ok((next, Some(host)))
 }
 
-
 pub fn remove_provider_std_instance(
     settings: &Value,
     builtins: &[CustomProviderPreset],
@@ -268,22 +250,21 @@ pub fn remove_provider_std_instance(
     next
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouterCandidateDraft {
     pub enabled: bool,
     pub id: Option<String>,
     pub description: Option<String>,
-    
+
     pub supports_images: Option<bool>,
-    
+
     pub is_peer: bool,
     pub plugin: String,
     pub provider: String,
     pub pool: String,
     pub peer_id: String,
     pub model: String,
-    
+
     pub protocols: Vec<String>,
 }
 
@@ -304,7 +285,6 @@ impl Default for RouterCandidateDraft {
         }
     }
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouterRouteDraft {
@@ -334,7 +314,6 @@ impl Default for RouterRouteDraft {
         }
     }
 }
-
 
 pub fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDraft> {
     settings
@@ -467,7 +446,6 @@ pub fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDraft> {
         .unwrap_or_default()
 }
 
-
 pub fn router_aliases_from_settings(settings: &Value) -> BTreeMap<String, String> {
     settings
         .get("aliases")
@@ -479,7 +457,6 @@ pub fn router_aliases_from_settings(settings: &Value) -> BTreeMap<String, String
         })
         .unwrap_or_default()
 }
-
 
 pub fn apply_router_settings(
     settings: &Value,

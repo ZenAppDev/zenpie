@@ -352,12 +352,10 @@ fn configured_quota_plan_and_retain_surface_dedicated_management_pool_v1_0_2() {
         ..Default::default()
     };
 
-    // Builder has inference key but lacks management key -> actionable prompt!
     assert_eq!(
         plan_configured_quota_check(&cfg, "provider-zenmux", &builder),
         ConfiguredQuotaAction::PromptDedicatedPool("zenmux-management".into())
     );
-    // PayG has neither inference key nor management key -> skipped.
     assert_eq!(
         plan_configured_quota_check(&cfg, "provider-zenmux", &payg),
         ConfiguredQuotaAction::Skip
@@ -375,7 +373,6 @@ fn configured_quota_plan_and_retain_surface_dedicated_management_pool_v1_0_2() {
     };
     assert!(retain_configured_quota_entry(&cfg, &prompt_entry));
 
-    // Truly unconfigured provider (e.g. minimax-global) stays hidden.
     let unconfigured_minimax = ProviderQuotaEntry {
         plugin_id: "provider-minimax".into(),
         provider_id: "minimax-global".into(),
@@ -388,7 +385,6 @@ fn configured_quota_plan_and_retain_surface_dedicated_management_pool_v1_0_2() {
     };
     assert!(!retain_configured_quota_entry(&cfg, &unconfigured_minimax));
 
-    // Once management key is added, both plans can run live quota queries.
     cfg.add_pool_key(
         &key,
         "provider-zenmux",
@@ -441,7 +437,6 @@ fn canonical_quota_schema_parses_statuses_quota_pool_and_summary_fields() {
 
     let pools = HostKeyPools::default();
 
-    // 1. Canonical status: "unconfigured" with explicit quota_pool + secret redaction
     let unconf = interpret_quota_value(
         &pools,
         "provider-zenmux",
@@ -462,7 +457,6 @@ fn canonical_quota_schema_parses_statuses_quota_pool_and_summary_fields() {
     assert!(!unconf_msg.contains("sk-raw-secret-1234"), "{unconf_msg}");
     assert!(retain_configured_quota_entry(&cfg, &unconf));
 
-    // 2. Canonical status: "unsupported" & "error"
     let unsup = interpret_quota_value(
         &pools,
         "provider-minimax",
@@ -488,7 +482,6 @@ fn canonical_quota_schema_parses_statuses_quota_pool_and_summary_fields() {
             .contains("tok_err_9988")
     );
 
-    // 3. Canonical status: "ok" synthesizing summary window when top-level used/limit/remaining given
     let ok_entry = interpret_quota_value(
         &pools,
         "provider-acme",
@@ -546,7 +539,6 @@ async fn background_loops_keep_zero_event_receivers_and_wake_on_real_lifecycle_e
     })
     .expect("shared");
 
-    // Verify all 4 background loops subscribe to 0 broadcast receivers on `shared.events`.
     let t_peer = tokio::spawn(crate::gateway::federation::peer_probe_loop(Arc::clone(
         &shared,
     )));
@@ -568,7 +560,6 @@ async fn background_loops_keep_zero_event_receivers_and_wake_on_real_lifecycle_e
     );
     assert!(!shared.has_event_subscribers());
 
-    // Shut down spawned loops before asserting direct Notify routing cleanly.
     shared.request_shutdown();
     for handle in [t_peer, t_sync, t_models, t_quota] {
         tokio::time::timeout(std::time::Duration::from_secs(2), handle)
@@ -577,7 +568,6 @@ async fn background_loops_keep_zero_event_receivers_and_wake_on_real_lifecycle_e
             .expect("join");
     }
 
-    // Verify real emitted events wake their exact target Notify handles (and noisy traffic does not).
     let drain = |notify: &tokio::sync::Notify| {
         let mut fut = std::pin::pin!(notify.notified());
         fut.as_mut().enable();
@@ -637,7 +627,6 @@ async fn background_loops_keep_zero_event_receivers_and_wake_on_real_lifecycle_e
         json!({"what": "config.updated"}),
     );
 
-    // High-frequency SSE traffic and probe health transitions must not wake background loops.
     assert_no_wake(
         &shared.peer_wake,
         "request.phase",
@@ -686,7 +675,6 @@ async fn router_put_and_get_validate_normalize_and_persist_reasoning_efforts() {
     })
     .expect("shared");
 
-    // 1. Unknown, empty, and "default" effort tokens are rejected with 400 + Chinese error message.
     for bad in ["ultra", "", "default", "super-high"] {
         let bad_dto = RouterConfigDto {
             routes: vec![RouterRouteDto {
@@ -720,7 +708,6 @@ async fn router_put_and_get_validate_normalize_and_persist_reasoning_efforts() {
         );
     }
 
-    // 2. Valid mixed-case, duplicated, out-of-order tokens are normalized to canonical order and persisted.
     let good_dto = RouterConfigDto {
         routes: vec![
             RouterRouteDto {
@@ -761,7 +748,6 @@ async fn router_put_and_get_validate_normalize_and_persist_reasoning_efforts() {
     );
     assert!(fetched.routes[1].reasoning_efforts.is_empty());
 
-    // Verify disk persistence via router_from_dto / router_to_dto roundtrip.
     let core_cfg = router_from_dto(fetched.clone());
     assert_eq!(
         core_cfg.routes[0].reasoning_efforts,

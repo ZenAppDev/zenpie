@@ -133,7 +133,6 @@ fn effort_ladder_and_mcp_slug_helpers_are_consistent() {
     );
     let supported = vec!["low".to_string(), "high".to_string()];
     assert_eq!(clamp_effort("medium", &supported).as_deref(), Some("high"));
-    // off/none never stand in for an enabled level
     assert_eq!(
         clamp_effort("minimal", &["none".to_string(), "high".to_string()]).as_deref(),
         Some("high")
@@ -185,7 +184,6 @@ fn pipeline_contract_defaults_and_roundtrip() {
 #[test]
 fn provider_quota_contract_deserializes_zenmux_and_generic_payloads() {
     assert_eq!(paths::PROVIDERS_QUOTA, "/api/v1/providers/quota");
-    // ZenMux Builder 订阅窗口（含 warning、remaining_resets、仅上限的月度窗口与额外字段）
     let builder_raw = serde_json::json!({
         "plan": "zenmux-builder",
         "label": "ZenMux Builder Plan",
@@ -211,7 +209,6 @@ fn provider_quota_contract_deserializes_zenmux_and_generic_payloads() {
     assert_eq!(builder.windows[1].used, None);
     assert_eq!(builder.windows[1].limit, Some(500.0));
 
-    // PAYG 负余额透支 + provider_id 别名兼容
     let payg_raw = serde_json::json!({
         "provider_id": "zenmux-payg",
         "label": "ZenMux Pay As You Go",
@@ -390,7 +387,6 @@ fn provider_and_mcp_server_dtos_roundtrip() {
 
 #[test]
 fn request_trace_telemetry_fields_default_and_roundtrip() {
-    // 旧版 1.0 载荷不含 ttft/tokens/cache 字段，应向后兼容反序列化为 None
     let legacy = serde_json::json!({
         "request_id": "req_legacy",
         "instance_id": "inst_a",
@@ -464,7 +460,6 @@ fn route_b_hub_and_provider_capability_dtos_roundtrip() {
     let wire = serde_json::to_string(&cap).expect("ser cap");
     let cap_back: ProviderCapabilityInfo = serde_json::from_str(&wire).expect("de cap");
     assert_eq!(cap_back, cap);
-    // Existing ProviderDescriptorInfo consumers still decode the same payload cleanly.
     let legacy: ProviderDescriptorInfo = serde_json::from_str(&wire).expect("de legacy");
     assert_eq!(legacy, ProviderDescriptorInfo::from(cap));
 
@@ -527,7 +522,6 @@ fn route_b_hub_and_provider_capability_dtos_roundtrip() {
         router
     );
 
-    // Status JSON without optional mcp_enabled/skills_enabled/web_search_mode uses defaults.
     let legacy_status: Status = serde_json::from_value(serde_json::json!({
         "version": "0.4.0",
         "inference_addr": "127.0.0.1:3625",
@@ -554,7 +548,6 @@ fn wave2_model_selection_policy_trace_network_and_log_dtos_roundtrip() {
     assert_eq!(paths::LOGS_FILES, "/api/v1/logs/files");
     assert_eq!(paths::LOGS_TAIL, "/api/v1/logs/tail");
 
-    // Legacy ProviderModelItem without enabled/reasoning_efforts deserializes with enabled = true.
     let legacy_model: ProviderModelItem =
         serde_json::from_value(serde_json::json!({"id": "gpt-4o"})).expect("legacy model");
     assert!(legacy_model.enabled);
@@ -697,7 +690,6 @@ fn wave2_model_selection_policy_trace_network_and_log_dtos_roundtrip() {
 
 #[test]
 fn inference_model_item_protocols_default_omission_and_roundtrip() {
-    // Default item omits empty `protocols` on the wire.
     let bare = InferenceModelItem {
         id: "gpt-4o".into(),
         owned_by: "openai".into(),
@@ -706,7 +698,6 @@ fn inference_model_item_protocols_default_omission_and_roundtrip() {
     let bare_wire = serde_json::to_value(&bare).expect("ser bare model");
     assert!(bare_wire.get("protocols").is_none());
 
-    // Legacy `/v1/models` payload without `protocols` deserializes with an empty Vec.
     let legacy: InferenceModelItem = serde_json::from_value(serde_json::json!({
         "id": "claude-sonnet-4-6",
         "owned_by": "anthropic"
@@ -716,7 +707,6 @@ fn inference_model_item_protocols_default_omission_and_roundtrip() {
     assert!(legacy.protocols.is_empty());
     assert!(!legacy.translated);
 
-    // Model with passthrough or multi-protocol metadata round-trips losslessly.
     let embed = InferenceModelItem {
         id: "text-embedding-3-large".into(),
         owned_by: "openai".into(),

@@ -1,5 +1,3 @@
-
-
 use cpui::{Rect, Ui};
 use cpui_icons::IconName;
 
@@ -380,7 +378,6 @@ impl ShellView {
                 .when(dimmed, |c| c.opacity(0.68))
                 .justify_between()
                 .children_with_response(|ui| {
-                    
                     ui.column().w_fill().gap(10.0).children(|ui| {
                         ui.row()
                             .w_fill()
@@ -448,7 +445,6 @@ impl ShellView {
                         });
                     });
 
-                    
                     ui.column().w_fill().gap(10.0).children(|ui| {
                         hairline_h(ui, &p);
                         ui.row()

@@ -1,6 +1,3 @@
-
-
-
 use cpui::{Context, Offscreen, Theme};
 
 use crate::shell::{PageId, SettingsSection};

@@ -28,7 +28,7 @@ fn peer_form_pairing_uri_populates_fields_scrubs_secret_and_builds_connect_comma
     assert_eq!(form.inference_url, "http://192.168.1.50:3625");
     assert_eq!(form.admin_key, "zpa_admin1234");
     assert_eq!(form.api_key, "zpk_call5678");
-    assert_eq!(form.zone_idx, 2); 
+    assert_eq!(form.zone_idx, 2);
     assert!(form.allow_insecure_http);
 
     let cmd = form.build_command().expect("valid connect command");
@@ -59,7 +59,7 @@ fn peer_form_pairing_uri_with_only_api_key_builds_add_peer_command() {
     assert_eq!(form.admin_url, "https://ai.example.com");
     assert_eq!(form.api_key, "zpk_only9999");
     assert!(form.admin_key.is_empty());
-    assert_eq!(form.zone_idx, 3); 
+    assert_eq!(form.zone_idx, 3);
     assert!(!form.allow_insecure_http);
 
     let cmd = form.build_command().expect("valid add peer command");
@@ -199,7 +199,6 @@ fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_rem
         "Both workspace server (without peer) and peer-only row must have an Edit button"
     );
 
-    
     let row_test_rect = *find_all_bounds(&ctx, "测试")
         .first()
         .expect("测试 button on workspace server row");
@@ -223,7 +222,6 @@ fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_rem
         "row loading state must clear once RemoteServerProbing(false) arrives"
     );
 
-    
     let edit_buttons = find_all_bounds(&ctx, "编辑");
     click_rect(&mut ctx, &mut off, &mut app, edit_buttons[0]);
     let drawer_texts = collect_texts(&ctx);
@@ -245,12 +243,16 @@ fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_rem
     assert!(drawer_texts.iter().any(|t| t == "移除"));
     assert!(drawer_texts.iter().any(|t| t == "保存修改"));
 
-    
     let test_rect = *find_all_bounds(&ctx, "测试连接")
         .first()
         .expect("测试连接 button in drawer");
     click_rect(&mut ctx, &mut off, &mut app, test_rect);
-    let probe_cmd = rx.try_recv().expect("drawer ProbeManagedServer command");
+    let probe_cmd = loop {
+        let cmd = rx.try_recv().expect("drawer ProbeManagedServer command");
+        if !matches!(cmd, Command::SaveDesktopPrefs(_)) {
+            break cmd;
+        }
+    };
     assert!(matches!(
         probe_cmd,
         Command::ProbeManagedServer { id } if id == "nas-01"
@@ -269,18 +271,21 @@ fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_rem
         "drawer loading state must clear once RemoteServerProbing(false) arrives"
     );
 
-    
     let allow_rect = *find_all_bounds(&ctx, "允许本机直接调用这台服务器的 AI 模型")
         .last()
         .expect("允许本机直接调用这台服务器的 AI 模型 checkbox");
     click_rect(&mut ctx, &mut off, &mut app, allow_rect);
 
-    
     let save_rect = *find_all_bounds(&ctx, "保存修改")
         .last()
         .expect("保存修改 button");
     click_rect(&mut ctx, &mut off, &mut app, save_rect);
-    let saved_cmd = rx.try_recv().expect("UpdateRemoteServer command");
+    let saved_cmd = loop {
+        let cmd = rx.try_recv().expect("UpdateRemoteServer command");
+        if !matches!(cmd, Command::SaveDesktopPrefs(_)) {
+            break cmd;
+        }
+    };
     assert!(matches!(
         saved_cmd,
         Command::UpdateRemoteServer(req)
@@ -296,7 +301,6 @@ fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_rem
         "drawer should close after saving"
     );
 
-    
     let edit_buttons = find_all_bounds(&ctx, "编辑");
     click_rect(&mut ctx, &mut off, &mut app, edit_buttons[0]);
     let remove_rect = *find_all_bounds(&ctx, "移除")
@@ -314,7 +318,6 @@ fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_rem
     ));
     assert!(!collect_texts(&ctx).iter().any(|t| t == "编辑远程服务器"));
 
-    
     let edit_buttons = find_all_bounds(&ctx, "编辑");
     click_rect(&mut ctx, &mut off, &mut app, edit_buttons[1]);
     let peer_drawer_texts = collect_texts(&ctx);

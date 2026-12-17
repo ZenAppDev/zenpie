@@ -1,5 +1,3 @@
-//! `用量`, `请求记录`, and conditional `工具与技能` tabs inside [`TrayPopoverView`].
-
 use cpui::{Rect, Sizing, Ui};
 use cpui_icons::IconName;
 
@@ -72,7 +70,6 @@ impl TrayPopoverView {
             .w_fill()
             .gap(if show_install_banner { 6.0 } else { 8.0 })
             .children(|ui| {
-                // 3-column KPI strip
                 Self::tonal_panel(ui, p).children(|ui| {
                     ui.row().w_fill().items_stretch().children(|ui| {
                         Self::render_kpi_cell(
@@ -137,7 +134,6 @@ impl TrayPopoverView {
                     let _ = banner_resp;
                 }
 
-                // Provider quota header
                 ui.row()
                     .w_fill()
                     .h(24.0)
@@ -195,7 +191,6 @@ impl TrayPopoverView {
                         });
                     });
 
-                // Quota rows or empty state
                 #[cfg(test)]
                 let mut captured_quota_rows: Vec<(String, Rect)> = Vec::new();
                 Self::tonal_panel(ui, p).children(|ui| {
@@ -390,7 +385,6 @@ impl TrayPopoverView {
         let mut open_plugins = false;
 
         ui.column().w_fill().h_fill().gap(6.0).children(|ui| {
-            // Section header (no pagination controls — fills panel cleanly)
             ui.row()
                 .w_fill()
                 .h(22.0)
@@ -451,7 +445,6 @@ impl TrayPopoverView {
                     }
                 });
 
-            // Full-height list panel filling available popover body with zero bottom gap
             #[cfg(test)]
             let mut captured_rows: Vec<(String, Rect)> = Vec::new();
             let (_, panel_resp) = Self::tonal_panel(ui, p)

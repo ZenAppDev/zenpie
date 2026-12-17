@@ -1,6 +1,3 @@
-
-
-
 use cpui::{Align, CursorIcon, Rect, Side, Ui};
 use cpui_icons::IconName;
 
@@ -18,7 +15,6 @@ use crate::shell::{
 };
 use crate::tokens::{size, type_scale};
 
-
 fn render_bar_chart_icon(ui: &mut Ui<'_>, icon_size: f32, color: u32) {
     let fg = c(color);
     ui.canvas(icon_size, icon_size)
@@ -33,14 +29,13 @@ fn render_bar_chart_icon(ui: &mut Ui<'_>, icon_size: f32, color: u32) {
             let half = sw * 0.5;
             let r = half;
 
-            
             for &(gx, top_y) in &[(6.5_f32, 14.5_f32), (12.0, 10.0), (17.5, 5.0)] {
                 let x = ox + gx * u - half;
                 let y = oy + top_y * u - half;
                 let bar_h = (20.0 - top_y) * u + sw;
                 painter.rounded(Rect::new(x, y, sw, bar_h), r, fg);
             }
-            
+
             painter.rounded(
                 Rect::new(ox + 3.5 * u - half, oy + 20.0 * u - half, 17.0 * u + sw, sw),
                 r,
@@ -114,7 +109,6 @@ enum SidebarNavAction {
 }
 
 impl ShellView {
-    
     pub(in crate::ui) fn remote_workspace_banner(&mut self, ui: &mut Ui<'_>) {
         let Some(remote_name) = self.active_remote_label() else {
             return;
@@ -161,7 +155,6 @@ impl ShellView {
         });
     }
 
-    
     pub(in crate::ui) fn top_bar(&mut self, ui: &mut Ui<'_>, effective_collapsed: bool) {
         let p = *self.palette();
         let insets = ui.title_bar_insets();
@@ -220,7 +213,6 @@ impl ShellView {
             .gap(12.0)
             .drag_window()
             .children(|ui| {
-                
                 ui.row()
                     .w_fill()
                     .min_w(0.0)
@@ -248,7 +240,6 @@ impl ShellView {
                             toggle_sidebar = true;
                         }
 
-                        
                         ui.row().items_center().gap(8.0).children(|ui| {
                             if let Some(bmp) = &brand_bmp {
                                 ui.image(bmp).size(22.0, 22.0);
@@ -261,7 +252,6 @@ impl ShellView {
                                 .truncate();
                         });
 
-                        
                         let pill_bg = if is_remote {
                             c(p.info_soft)
                         } else if p.is_translucent() {
@@ -314,7 +304,6 @@ impl ShellView {
                         ws_trigger = Some(resp);
                     });
 
-                
                 let search_bg = if p.is_translucent() {
                     c_alpha(p.canvas, if p.is_dark() { 0.56 } else { 0.72 })
                 } else {
@@ -358,7 +347,6 @@ impl ShellView {
                     open_palette = true;
                 }
 
-                
                 ui.row()
                     .w_fill()
                     .min_w(0.0)
@@ -424,7 +412,6 @@ impl ShellView {
                             }
                         }
 
-                        
                         let privacy_fg = if self.hide_accounts {
                             p.on_primary_container
                         } else {
@@ -459,7 +446,6 @@ impl ShellView {
                             toggle_privacy = true;
                         }
 
-                        
                         if !cfg!(target_os = "macos") {
                             ui.row().pl(4.0).items_center().gap(2.0).children(|ui| {
                                 if ui
@@ -542,7 +528,6 @@ impl ShellView {
             self.toggle_hide_accounts();
         }
 
-        
         if let Some(resp) = ws_trigger {
             if resp.clicked()
                 && let Some(live) = &self.live
@@ -870,7 +855,6 @@ impl ShellView {
         None
     }
 
-    
     pub(in crate::ui) fn sidebar(&mut self, ui: &mut Ui<'_>, effective_collapsed: bool) {
         let p = *self.palette();
         let target_t = if effective_collapsed { 1.0 } else { 0.0 };
@@ -899,7 +883,6 @@ impl ShellView {
             .justify_between()
             .overflow_hidden()
             .children(|ui| {
-                
                 scroll_column(ui).py(6.0).gap(2.0).children(|ui| {
                     let mut prev_section: Option<NavSection> = None;
                     for node in self.nav.main_nodes() {
@@ -951,7 +934,6 @@ impl ShellView {
                     }
                 });
 
-                
                 ui.column()
                     .w_fill()
                     .pt(6.0)

@@ -1,5 +1,3 @@
-
-
 use cpui::{Color, Place, Rect, Ui};
 use cpui_icons::IconName;
 
@@ -17,7 +15,6 @@ use crate::ui::components::{
 use crate::ui::motion::overlay_shadow;
 use crate::ui::state::{ApprovalLoadingContext, ApprovalModalState};
 
-
 pub(super) struct InstallPreviewSpec {
     pub(super) id: String,
     pub(super) display_name: String,
@@ -29,7 +26,6 @@ pub(super) struct InstallPreviewSpec {
 }
 
 impl ShellView {
-    
     pub(super) fn render_remove_confirm_modal(
         &mut self,
         ui: &mut Ui<'_>,
@@ -180,7 +176,6 @@ impl ShellView {
         }
     }
 
-    
     pub(super) fn start_install_preview(&mut self, spec: InstallPreviewSpec) {
         let InstallPreviewSpec {
             id,
@@ -246,7 +241,6 @@ impl ShellView {
         });
     }
 
-    
     pub(super) fn render_approval_modal(&mut self, ui: &mut Ui<'_>, modal: &ApprovalModalState) {
         let p = *self.palette();
         let scrim = Color::hex(0x000000).alpha(if p.is_dark() { 0.56 } else { 0.35 });
@@ -380,7 +374,7 @@ impl ShellView {
                     .border(1.0, border_color)
                     .shadow(blur, oy, shadow_col)
                     .children_with_response(|ui| {
-                        
+
                         ui.row()
                             .w_fill()
                             .items_center()
@@ -420,7 +414,7 @@ impl ShellView {
                                 let (_, body_resp) = bounded_scroll_box(ui, 420.0)
                                     .gap(10.0)
                                     .children_with_response(|ui| {
-                                        
+
                                         if let Some(desc) = &ctx.description {
                                             let (_, desc_resp) = ui
                                                 .column()
@@ -442,7 +436,7 @@ impl ShellView {
                                             });
                                         }
 
-                                        
+
                                         tonal_section(ui, &p).p(12.0).children(|ui| {
                                             ui.row()
                                                 .w_fill()
@@ -471,7 +465,7 @@ impl ShellView {
                                             .w_fill();
                                         });
 
-                                        
+
                                         for width in [300.0_f32, 220.0_f32] {
                                             ui.column()
                                                 .w_fill()

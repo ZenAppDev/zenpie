@@ -1,6 +1,6 @@
+use super::{parse_svg_icon, render_plugin_icon, render_svg_icon};
 use cpui::{App, Color, Context, Offscreen, Theme, Ui};
 use cpui_icons::IconName;
-use super::{parse_svg_icon, render_plugin_icon, render_svg_icon};
 
 pub struct SvgCanvasTestView {
     pub svg: String,
@@ -21,17 +21,11 @@ impl App for SvgCanvasTestView {
 
 #[test]
 pub fn parses_compact_arc_flags_and_nested_transforms() {
-    
     let svgs = [
-        
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><title>MCP</title><path d="M15.688 2.343a2.588 2.588 0 00-3.61 0l-9.626 9.44a.863.863 0 01-1.203 0 .823.823 0 010-1.18l9.626-9.44z"/></svg>"#,
-        
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 -15 120 120" fill="currentColor"><rect x="25" y="20" width="12" height="62" rx="2"/><circle cx="60" cy="60" r="10"/></svg>"#,
-        
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><g transform="scale(0.15)"><path d="M10 10L150 10L80 140Z" fill-rule="evenodd"/></g></svg>"#,
-        
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>"#,
-        
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M2 2h20v20H2z" fill-opacity=".5"/></svg>"#,
     ];
 
@@ -67,11 +61,11 @@ pub fn renders_svg_icon_pixels_offscreen_with_current_color() {
     };
     let mut off = Offscreen::new(48.0, 48.0, 1.0).expect("offscreen");
     let mut ctx = Context::new(Theme::light());
-    
+
     ctx.frame(&mut off, &mut view);
 
     let snap = off.snapshot();
-    
+
     let target_pixels = snap
         .pixels
         .iter()

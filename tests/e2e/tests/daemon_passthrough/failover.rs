@@ -1,5 +1,3 @@
-//! `E2E-PASS-003`：密钥池轮换、跨候选故障切换、全失败原样错误透传与非流式 JSON 遥测回填。
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -152,7 +150,6 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     let key = issue_api_key(&admin, "pass-003", Some("rag-worker")).await;
     let inf = d.inference_url();
 
-    // ------------------------------------------------------------------ 1. Embeddings 主候选 429 -> 自动切换备选候选成功 + OpenAI prompt_tokens 遥测
     up.once(
         "POST",
         "/primary/v1/embeddings",
@@ -191,7 +188,6 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     let b1 = resp_json(r1).await;
     assert_eq!(b1["data"][0]["embedding"], json!([0.25, -0.75]));
 
-    // ------------------------------------------------------------------ 2. 主池 Key 1 冷却期间再次调用：KeyPool 自动轮换至 Key 2 + usage.total_tokens 回退遥测
     up.once(
         "POST",
         "/primary/v1/embeddings",
@@ -238,7 +234,6 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
         Some("Bearer sk-back-key-1")
     );
 
-    // ------------------------------------------------------------------ 3. Rerank 主候选持续 502（覆盖 2 次瞬态重试，且不拉黑健康 Key）-> 自动切换 Cohere 备选候选 + meta.tokens.input_tokens 遥测
     for _ in 0..3 {
         up.once(
             "POST",
@@ -278,7 +273,6 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
     let b3 = resp_json(r3).await;
     assert_eq!(b3["results"][0]["relevance_score"], json!(0.972));
 
-    // ------------------------------------------------------------------ 4. SystemOne：主池 Key 2 也确认额度耗尽 429 后，自动故障切换至 backup 并回填遥测
     up.once(
         "POST",
         "/primary/v1/systemone",
@@ -319,10 +313,8 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
         .to_string();
     let _ = resp_json(r4).await;
 
-    // 推进网关时钟 65s 使 primary 池两把 Key 结束冷却恢复，后续验证两个候选同时在途报错的全失败原样透传
     d.advance_clock(Duration::from_secs(65)).await;
 
-    // ------------------------------------------------------------------ 5. 全部候选失败：原样透传最后一次上游非 2xx 状态码与错误体字节
     let raw_last_err = Bytes::from_static(
         br#"{"code":"rerank_cluster_overloaded","detail":"all gpu workers busy","retry_ms":1500}"#,
     );
@@ -357,7 +349,6 @@ async fn e2e_pass_003_keypool_rotation_cross_candidate_failover_and_telemetry_ba
         "全部候选失败时必须原样透传最后一次上游非 2xx 错误体字节"
     );
 
-    // ------------------------------------------------------------------ 6. 校验 GET /api/v1/requests 中的 RequestTrace 精确回填
     let t1 = wait_requests(&admin, Some(&rid_1), 5, 1)
         .await
         .into_iter()

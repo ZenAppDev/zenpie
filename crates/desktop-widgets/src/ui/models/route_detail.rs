@@ -1,8 +1,3 @@
-use std::time::Instant;
-use cpui::Ui;
-use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{RouterConfigDto, RouterRouteDto};
 use super::route_catalog::parse_context_tokens_input;
 use super::route_editor::{PendingRouterValidationKind, RouteEditorSnapshot, RouteEditorState};
 use super::route_reasoning::{
@@ -14,6 +9,11 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{c, hairline_h, info_pill, label, mono_text, subtle_pill, weight};
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::time::Instant;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{RouterConfigDto, RouterRouteDto};
 
 pub struct DetailRenderOutcome {
     pub set_default: Option<Option<String>>,
@@ -168,7 +168,6 @@ impl RouteEditorState {
         }
     }
 
-    
     pub fn render_single_mode_route_detail(
         &mut self,
         ui: &mut Ui<'_>,
@@ -200,7 +199,6 @@ impl RouteEditorState {
         let mut add_alias_submit = false;
         let mut delete_alias_key: Option<String> = None;
 
-        
         ui.row()
             .w_fill()
             .items_center()
@@ -300,9 +298,7 @@ impl RouteEditorState {
             sheet_error_box(ui, p, err);
         }
 
-        
         ui.column().w_fill().gap(0.0).children(|ui| {
-            
             ui.row()
                 .w_fill()
                 .py(10.0)
@@ -337,7 +333,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             let scoped_aliases: Vec<String> = snap
                 .router_cfg
                 .aliases
@@ -404,7 +399,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             let auto_efforts = snap
                 .catalog
                 .derive_route_reasoning_efforts(&route.candidates);
@@ -444,7 +438,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             let auto_ctx = snap.catalog.derive_route_context_window(&route.candidates);
             let explicit_ctx = route.max_context_tokens.filter(|&v| v > 0);
             match render_context_property_row(
@@ -469,7 +462,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             if let Some(next_strategy) =
                 render_strategy_property_row(ui, p, &snap.router_schema, &route.strategy, read_only)
             {
@@ -479,13 +471,11 @@ impl RouteEditorState {
             }
         });
 
-        
         let candidate_mutation = self.render_unified_candidate_list(ui, p, snap, route, read_only);
         if candidate_mutation.is_some() {
             next_route_mutation = candidate_mutation;
         }
 
-        
         if !read_only {
             if let Some(new_name) = rename_submit {
                 self.commit_inline_route_rename(tx, snap, route, &new_name);

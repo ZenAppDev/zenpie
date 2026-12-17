@@ -1,19 +1,3 @@
-#!/usr/bin/env python3
-"""Stage 3 `publish-tag`：在发布瞬间推送带当前 UTC 时间戳的 annotated Git tag。
-
-`release-plan` 在多平台构建前 16–25 分钟创建 `chore(release): bump to X.Y.Z` 提交。
-若由 `gh release create --target "$SHA"` 隐式创建 lightweight tag，GitHub 会回退到提交时间，
-使刚发布的 Release 在 `/tags` 与 API `created_at` 上立即显示「20 分钟前」。
-
-本脚本在 `gh release create --verify-tag` 之前运行：
-1. 校验 `TAG` 严格符合 `vMAJOR.MINOR.PATCH`，且 `SHA` 解析为真实提交；
-2. 用 `git ls-remote --tags` 检查远端 `refs/tags/$TAG`：
-   - 已存在（部分发布失败后的幂等重试）：拉取并剥离到提交 SHA，确认与 `$SHA` 一致后直接返回，不重推；
-     若指向其他提交则抛出 `ReleaseError`；
-   - 不存在：以 `github-actions[bot]` 和当前 UTC 墙钟时间创建 annotated tag（绝不复用提交时间）并推到远端。
-
-`--self-test` 在临时裸仓里回归全部路径，不触网。
-"""
 
 from __future__ import annotations
 
@@ -27,7 +11,7 @@ import tempfile
 from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from releaselib import ReleaseError, git  # noqa: E402
+from releaselib import ReleaseError, git
 
 TAG_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?$")
 BOT_NAME = "github-actions[bot]"
@@ -97,17 +81,15 @@ def publish_tag(
     return {"status": "created", "tag": tag, "sha": target_sha}
 
 
-# ---------------------------------------------------------------- 自测
 
 def self_test() -> None:
-    from release_plan import ZERO, already_released, make_fixture, plan, remote_tags  # noqa: PLC0415
+    from release_plan import ZERO, already_released, make_fixture, plan, remote_tags
 
     def case(name: str):
         print(f"  · {name}")
 
     tmp = tempfile.mkdtemp(prefix="zenpie-publish-tag-")
     try:
-        # 1. 首次推送：创建真正的 annotated tag，指向目标提交且 tagger 时间严格晚于回溯提交时间
         case("首次推送创建 annotated tag，tagger 时间采用当前 UTC 墙钟")
         bare, work = make_fixture(os.path.join(tmp, "c1"), "0.1.0")
         backdated = "2020-01-01T00:00:00Z"
@@ -133,7 +115,6 @@ def self_test() -> None:
         assert tagger_ts > commit_ts, (tagger_ts, commit_ts)
         assert tagger_ts >= before_ts - 1, (tagger_ts, before_ts)
 
-        # 2. 同 (tag, sha) 重跑：幂等成功且不改写远端标签对象
         case("同 (tag, sha) 重跑幂等成功，不重推")
         tag_oid = git(["rev-parse", "refs/tags/v0.1.0"], cwd=bare)
         git(["tag", "-d", "v0.1.0"], cwd=work)
@@ -141,7 +122,6 @@ def self_test() -> None:
         assert res2 == {"status": "exists", "tag": "v0.1.0", "sha": sha}, res2
         assert git(["rev-parse", "refs/tags/v0.1.0"], cwd=bare) == tag_oid
 
-        # 3. 同 tag 指向不同提交：报错中止且远端标签不动
         case("同 tag 指向不同提交时抛出 ReleaseError")
         git(["commit", "--quiet", "--allow-empty", "-m", "feat: ✨ another commit"], cwd=work)
         other_sha = git(["rev-parse", "HEAD"], cwd=work)
@@ -153,7 +133,6 @@ def self_test() -> None:
             assert sha in str(e) and other_sha in str(e), e
         assert git(["rev-parse", "refs/tags/v0.1.0"], cwd=bare) == tag_oid
 
-        # 4. 合法 -rc.N 标签通过；非法 tag / 非提交 SHA 被拦截
         case("支持 vX.Y.Z-rc.N 标签，同时拦截其他非法标签与非提交 SHA")
         res_rc = publish_tag(work, "v0.1.0-rc.1", sha, title="ZenPie v0.1.0-rc.1")
         assert res_rc == {"status": "created", "tag": "v0.1.0-rc.1", "sha": sha}, res_rc
@@ -182,7 +161,6 @@ def self_test() -> None:
             except ReleaseError:
                 pass
 
-        # 5. 与 release_plan.py 联动：remote_tags 与 already_released 正确剥离并拦截重复发版
         case("release_plan.remote_tags 与 already_released 正确识别 annotated tag")
         bare2, work2 = make_fixture(os.path.join(tmp, "c2"), "0.1.0")
         head = git(["rev-parse", "HEAD"], cwd=work2)

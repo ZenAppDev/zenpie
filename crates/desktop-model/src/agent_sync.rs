@@ -1,14 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
 mod baseline;
 mod efforts;
 mod inspect;
@@ -83,21 +72,18 @@ fn schema_v1() -> u32 {
     1
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentOwnershipMode {
-    
     Private,
-    
+
     #[default]
     Merge,
-    
+
     FullTakeover,
 }
 
 impl AgentOwnershipMode {
-    
     pub fn as_plan_str(self) -> &'static str {
         match self {
             Self::Private => "private",
@@ -106,7 +92,6 @@ impl AgentOwnershipMode {
         }
     }
 
-    
     pub fn label(self) -> &'static str {
         match self {
             Self::Private => "私有保留",
@@ -116,28 +101,26 @@ impl AgentOwnershipMode {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSyncPolicy {
-    
     #[serde(default)]
     pub mode: AgentOwnershipMode,
-    
+
     #[serde(default = "default_true")]
     pub sync_models: bool,
-    
+
     #[serde(default = "default_true")]
     pub sync_mcp: bool,
-    
+
     #[serde(default = "default_true")]
     pub sync_skills: bool,
-    
+
     #[serde(default = "default_true")]
     pub sync_rules: bool,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
 }
@@ -156,30 +139,28 @@ impl Default for AgentSyncPolicy {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AgentModelDetail {
-    
     pub id: String,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_label: Option<String>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
-    
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_images: Option<bool>,
 }
@@ -201,13 +182,11 @@ impl Default for AgentSyncPoliciesFile {
     }
 }
 
-
 pub fn load_agent_sync_policies(config_dir: &Path) -> BTreeMap<String, AgentSyncPolicy> {
     let path = config_dir.join(AGENT_POLICIES_FILE);
     let (file, _): (AgentSyncPoliciesFile, _) = zenpie_x::load_json_or_quarantine(&path);
     file.policies
 }
-
 
 pub fn save_agent_sync_policy(
     config_dir: &Path,
@@ -228,24 +207,20 @@ pub fn save_agent_sync_policy(
     Ok(policies)
 }
 
-
 pub fn global_rules_path(config_dir: &Path) -> PathBuf {
     config_dir.join(GLOBAL_RULES_FILE)
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GlobalRulesSnapshot {
-    
     pub path: PathBuf,
-    
+
     pub exists: bool,
-    
+
     pub content: String,
-    
+
     pub bytes: usize,
 }
-
 
 pub fn load_global_rules_snapshot(config_dir: &Path) -> Result<GlobalRulesSnapshot, String> {
     let path = global_rules_path(config_dir);
@@ -269,7 +244,6 @@ pub fn load_global_rules_snapshot(config_dir: &Path) -> Result<GlobalRulesSnapsh
     }
 }
 
-
 pub fn save_global_rules(config_dir: &Path, content: &str) -> Result<GlobalRulesSnapshot, String> {
     let path = global_rules_path(config_dir);
     let normalized = if content.trim().is_empty() {
@@ -289,21 +263,17 @@ pub fn save_global_rules(config_dir: &Path, content: &str) -> Result<GlobalRules
     })
 }
 
-
 pub fn read_global_rules(config_dir: &Path) -> Result<Option<String>, String> {
     let snap = load_global_rules_snapshot(config_dir)?;
     Ok((!snap.content.trim().is_empty()).then_some(snap.content))
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentRulesSupport {
-    
     pub global_path: Option<String>,
-    
+
     pub workspace_path: Option<String>,
 }
-
 
 pub fn rules_support_from_manifest(plugins_dir: &Path, plugin_id: &str) -> AgentRulesSupport {
     let paths = parse_manifest_agent_paths(plugins_dir, plugin_id);
@@ -324,10 +294,8 @@ pub fn rules_support_from_manifest(plugins_dir: &Path, plugin_id: &str) -> Agent
     support
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentSyncOptions {
-    
     pub include_rules: bool,
 }
 
@@ -338,9 +306,6 @@ impl Default for AgentSyncOptions {
         }
     }
 }
-
-
-
 
 pub fn extract_static_skills(index: &Value) -> Vec<Value> {
     index

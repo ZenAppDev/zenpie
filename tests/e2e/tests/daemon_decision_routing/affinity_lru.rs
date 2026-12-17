@@ -1,12 +1,9 @@
-//! `E2E-DECISION-005`..`006`：带图能力/上下文压缩打破亲和重选、多会话并发隔离与精确 LRU 淘汰。
-
 use std::time::Duration;
 
 use serde_json::json;
 
 use crate::{Env, jev_reply, standard_anthropic_candidates};
 
-/// E2E-DECISION-005：带图能力不兼容与上下文压缩（含首条消息变更及 `is_compact`）打破亲和重选。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_005_image_capability_and_compaction_break_affinity() {
     let env = Env::start(true).await;
@@ -35,7 +32,6 @@ async fn e2e_decision_005_image_capability_and_compaction_break_affinity() {
         .await
         .expect("settings");
 
-    // 1. 首轮锁定纯文本候选 text-fast（supports_images = false）
     env.up
         .once("POST", "/jev/v1/systemone", jev_reply("text-fast", 0.9));
     let (s1, _, b1) = env
@@ -51,7 +47,6 @@ async fn e2e_decision_005_image_capability_and_compaction_break_affinity() {
     assert_eq!(s1, 200);
     assert!(String::from_utf8_lossy(&b1).contains("haiku-ok"));
 
-    // 2. 带图请求：触发 capability_mismatch 打破亲和，且发给 Jev 的 criteria 剔除 text-fast
     env.up
         .once("POST", "/jev/v1/systemone", jev_reply("opus-deep", 0.88));
     let (s2, rid2, b2) = env
@@ -91,7 +86,6 @@ async fn e2e_decision_005_image_capability_and_compaction_break_affinity() {
     );
     assert_eq!(jev_hits[1].json()["state"]["has_images"], true);
 
-    // 3a. 替换首条历史消息模拟上下文压缩：触发 context_compacted
     env.up.once(
         "POST",
         "/jev/v1/systemone",
@@ -121,7 +115,6 @@ async fn e2e_decision_005_image_capability_and_compaction_break_affinity() {
     );
     assert_eq!(d3.chosen_candidate.as_deref(), Some("sonnet-default"));
 
-    // 3b. 显式 /compact 压缩指令（首条消息不变）同样触发 context_compacted
     env.up
         .once("POST", "/jev/v1/systemone", jev_reply("opus-deep", 0.91));
     let (s4, rid4, b4) = env
@@ -149,7 +142,6 @@ async fn e2e_decision_005_image_capability_and_compaction_break_affinity() {
     assert_eq!(d4.chosen_candidate.as_deref(), Some("opus-deep"));
 }
 
-/// E2E-DECISION-006：多会话并发隔离与小容量精确 LRU（32 条容量写入 40 会话，近期 8 条全命中、最早 8 条平稳淘汰重选）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_006_multi_session_isolation_and_lru_eviction() {
     let env = Env::start(true).await;
@@ -179,7 +171,6 @@ async fn e2e_decision_006_multi_session_isolation_and_lru_eviction() {
         .await
         .expect("settings");
 
-    // 确定性决策规则：偶数会话选 opus-deep，奇数会话选 sonnet-default
     env.up.handler("POST", "/jev/v1/systemone", |seen| {
         let last = seen.json()["state"]["last_user"]
             .as_str()
@@ -192,8 +183,6 @@ async fn e2e_decision_006_multi_session_isolation_and_lru_eviction() {
         }
     });
 
-    // 分 5 波并发写入 40 个不同会话（每波 8 并发），既验证多实例并发 CAS 写无丢失，
-    // 又保证 wave 0（0..8）严格早于 wave 1..4（8..40）
     for wave in 0..5usize {
         let mut handles = Vec::with_capacity(8);
         for offset in 0..8usize {
@@ -234,7 +223,6 @@ async fn e2e_decision_006_multi_session_isolation_and_lru_eviction() {
         for h in handles {
             h.await.expect("wave join");
         }
-        // 波次间推进逻辑时钟 10ms，确保波次时间戳单调可分
         let _ = env.daemon.advance_clock(Duration::from_millis(10)).await;
     }
 
@@ -243,7 +231,6 @@ async fn e2e_decision_006_multi_session_isolation_and_lru_eviction() {
     assert_eq!(st_mid.affinity.capacity, 32);
     assert_eq!(st_mid.affinity.entries, 32);
 
-    // 重访最近 8 个会话（32..40）：全部命中亲和且不串台、0 次新增决策
     for idx in 32..40usize {
         let sid = format!("sess-lru-{idx:02}");
         let tag = if idx % 2 == 0 {
@@ -281,7 +268,6 @@ async fn e2e_decision_006_multi_session_isolation_and_lru_eviction() {
         "重访最近 8 个会话不得触发新决策"
     );
 
-    // 重访最早 8 个会话（0..8）：已被 32 条 LRU 平稳淘汰，全部重新触发决策
     for idx in 0..8usize {
         let sid = format!("sess-lru-{idx:02}");
         let tag = if idx % 2 == 0 {

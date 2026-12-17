@@ -1,9 +1,3 @@
-use cpui::{Color, Ui};
-use cpui_icons::IconName;
-use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
-use zenpie_api::AddPoolKeyRequest;
 use super::catalog::canonical_provider_protocol_key;
 use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance, Request};
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
@@ -11,6 +5,12 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{c, hairline_h, label, pointer_on_hover, state_layer_hover, weight};
 use crate::ui::key_sheet::{PendingHubCall, sheet_error_box};
+use cpui::{Color, Ui};
+use cpui_icons::IconName;
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
+use zenpie_api::AddPoolKeyRequest;
 
 pub const CUSTOM_STD_DIALOG_KEY: &str = "provider-custom-std-modal";
 
@@ -119,7 +119,6 @@ pub fn slugify_ascii_id(input: &str) -> String {
     out.trim_matches(['-', '_']).to_string()
 }
 
-
 pub fn derive_std_instance_id(raw_id: &str, label_txt: &str, base_url: &str) -> String {
     let explicit = raw_id.trim().to_ascii_lowercase();
     if !explicit.is_empty() {
@@ -173,7 +172,6 @@ pub struct PendingProtocolsPatch {
     pub instance_id: String,
     pub protocols: Vec<String>,
 }
-
 
 #[derive(Debug, Default)]
 pub struct ProviderStdOverlayState {
@@ -327,7 +325,6 @@ impl ProviderStdOverlayState {
     ) -> Option<CustomStdOutcome> {
         let mut outcome = None;
 
-        
         if let Some(call) = self.pending_delete.as_mut()
             && let Some(res) = call.poll(ui)
         {

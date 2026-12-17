@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeSet;
 
 use cpui::Ui;
@@ -124,7 +122,6 @@ pub(super) fn build_agent_columns(
 }
 
 impl ShellView {
-    
     pub(in crate::ui) fn live_matrix(&mut self, ui: &mut Ui<'_>, plugin: &str) {
         let p = *self.palette();
         let Some(live) = self.live.as_ref() else {

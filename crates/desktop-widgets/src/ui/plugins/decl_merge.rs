@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
-use serde_json::{Map, Value};
-use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec, StatusTone, VisibleWhen};
 use crate::agent_labels::strip_prefix_ci;
 use crate::pages::Status;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec, StatusTone, VisibleWhen};
 use zenpie_x::is_valid_allow_host;
 
 pub fn normalize_single_host(raw: &str) -> Result<String, String> {
@@ -43,7 +43,6 @@ pub fn normalize_single_host(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-
 pub fn parse_and_normalize_hosts_text(raw: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for part in raw.split(['\n', '\r', ',']) {
@@ -57,7 +56,7 @@ pub fn parse_and_normalize_hosts_text(raw: &str) -> Result<Vec<String>, String> 
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-probes"))]
 pub fn parse_hosts_text(raw: &str) -> Vec<String> {
     parse_and_normalize_hosts_text(raw).unwrap_or_else(|_| {
         let mut out = Vec::new();
@@ -105,7 +104,6 @@ pub fn is_field_visible(field: &FieldSpec, values: &Map<String, Value>) -> bool 
         }
     }
 }
-
 
 pub fn merge_schema_values(
     base: &Value,
@@ -333,8 +331,6 @@ pub fn merge_schema_values(
         }
     }
 
-    
-    
     if !schema.fields.iter().any(|f| f.key == "sources") {
         if obj
             .get("sources")
@@ -449,7 +445,6 @@ mod tests {
             .expect_err("wildcard host must fail with clear message");
         assert!(err.contains("纯域名"));
 
-        
         let zh_err = parse_and_normalize_hosts_text("你好世界域名测试")
             .expect_err("non-ASCII Chinese host must return Err without panicking");
         assert!(zh_err.contains("纯域名"));
@@ -519,7 +514,6 @@ mod tests {
         );
         assert_eq!(merged["keep_me"], 42);
 
-        
         let base_non_empty = serde_json::json!({
             "sources": [{ "id": "tavily", "kind": "tavily", "enabled": true }]
         });

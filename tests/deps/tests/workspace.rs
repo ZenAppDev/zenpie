@@ -1,8 +1,3 @@
-//! 架构守门集成测试：对真实工作区跑 docs/architecture/01-architecture.md「两个仓库怎么分工」一节的规则。
-//!
-//! 这一层不重复规则逻辑，只负责把 `cargo metadata` 的真结果喂给
-//! `zenpie_deps_guard`，因此规则单测（`src/lib.rs`）失败时这里一定也失败。
-
 use zenpie_deps_guard::{PLATFORMS, Violation, check_all_for, workspace_crate_names};
 
 fn manifest() -> std::path::PathBuf {
@@ -18,9 +13,6 @@ fn workspace_metadata() -> cargo_metadata::Metadata {
         .expect("必须能读取工作区元数据")
 }
 
-/// 三个目标平台各取一份「该平台实际会编译」的元数据（`--filter-platform`）。
-///
-/// 不过滤时元数据包含 wasm 等我们从不构建的目标专属依赖，会让守门报假阳性。
 fn platform_metadata() -> Vec<(&'static str, cargo_metadata::Metadata)> {
     PLATFORMS
         .iter()
@@ -47,7 +39,6 @@ fn check(filter: impl Fn(&Violation) -> bool) -> Vec<String> {
         .collect()
 }
 
-/// `cargo tree --target <triple>`（resolver v2，与真实构建一致）。
 fn cargo_tree(
     triple: &str,
     packages: &[&str],
@@ -221,7 +212,6 @@ fn workspace_enforces_hygiene_and_file_size_redlines() {
     for rel in tracked {
         let full = repo_root.join(rel);
         let Ok(bytes) = std::fs::read(&full) else {
-            // Unstaged deletions in a dirty worktree are skipped; existing tracked files are checked.
             continue;
         };
         for v in zenpie_deps_guard::hygiene::check_tracked_file(rel, &bytes) {
@@ -242,14 +232,12 @@ fn workspace_enforces_plugin_boundary_frozen_abi_and_gateway_modules() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut violations = Vec::new();
 
-    // Rule B: Frozen Core WIT package version & `interface host` import allowlist.
     let wit_path = repo_root.join("wit/zenpie-plugin.wit");
     let wit_src = std::fs::read_to_string(&wit_path).expect("必须能读取 wit/zenpie-plugin.wit");
     for v in zenpie_deps_guard::plugin_boundary::check_wit_contract(&wit_src) {
         violations.push(format!("[{}] {}", v.rule, v.detail));
     }
 
-    // Rule C: Frozen `crates/zenpie-gateway/src/gateway/` top-level module allowlist.
     let gw_dir = repo_root.join("crates/zenpie-gateway/src/gateway");
     let gw_files: Vec<String> = std::fs::read_dir(&gw_dir)
         .expect("必须能列举 crates/zenpie-gateway/src/gateway")
@@ -262,8 +250,6 @@ fn workspace_enforces_plugin_boundary_frozen_abi_and_gateway_modules() {
         violations.push(format!("[{}] {}", v.rule, v.detail));
     }
 
-    // Rule A1, A2 & A3: Zero plugin-specific/browser-extension coupling, zero MCP protocol leaks in
-    // host, and zero hardcoded agent tool names in core production code.
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(&repo_root)

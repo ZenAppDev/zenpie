@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 use std::collections::BTreeSet;
 #[cfg(test)]
 use std::path::Path;
@@ -17,7 +10,6 @@ use crate::matrix::{
     PEER_PREFIX, find_peer_service, is_agent_enabled_on_assignment,
     parse_peer_service_assignment_id, reflected_tool_plugin_id, tool_plugin_id,
 };
-
 
 pub const MCP_DESCRIPTION_MAX_CHARS: usize = 250;
 
@@ -48,7 +40,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     out.push('…');
     out
 }
-
 
 pub fn normalize_and_clamp_mcp_description(raw: &str, max_chars: usize) -> Option<String> {
     let cleaned = collapse_whitespace(raw);
@@ -92,11 +83,6 @@ fn format_mcp_description(items: &[String], max_chars: usize) -> Option<String> 
     }
     Some(truncate_chars(&out, max_chars))
 }
-
-
-
-
-
 
 pub fn build_agent_mcp_description(
     agent_id: &str,
@@ -426,29 +412,18 @@ fn extract_dynamic_skill_pairs(index: &Value, skills_root: Option<&Path>) -> Vec
     out
 }
 
-
-
 #[cfg(test)]
-pub fn extract_dynamic_skills_with_root(
-    index: &Value,
-    skills_root: Option<&Path>,
-) -> Vec<Value> {
+pub fn extract_dynamic_skills_with_root(index: &Value, skills_root: Option<&Path>) -> Vec<Value> {
     extract_dynamic_skill_pairs(index, skills_root)
         .into_iter()
         .map(|(_, val)| val)
         .collect()
 }
 
-
 #[cfg(test)]
 pub fn extract_dynamic_skills(index: &Value) -> Vec<Value> {
     extract_dynamic_skills_with_root(index, None)
 }
-
-
-
-
-
 
 pub fn collect_managed_skill_keep_names(
     skills: &[Value],

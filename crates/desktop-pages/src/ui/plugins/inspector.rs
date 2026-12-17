@@ -1,10 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
-use cpui::Ui;
-use serde_json::{Map, Value};
-use tokio::sync::{mpsc::UnboundedSender, oneshot};
-use zenpie_api::PoolStatus;
-use zenpie_decl::{ActionSpec, ConfigSchema, FieldKind, PluginUiDescribe, StatusView};
 use super::decl_action_form::DeclActionFormState;
 use super::decl_merge::{merge_schema_values, parse_and_normalize_hosts_text, parse_string_list};
 use crate::plugins::{
@@ -16,6 +9,13 @@ use crate::shell::PageId;
 use crate::tokens::Palette;
 use crate::ui::key_sheet::PoolKeyModalState;
 use crate::ui::settings::GatewayTab;
+use cpui::Ui;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
+use zenpie_api::PoolStatus;
+use zenpie_decl::{ActionSpec, ConfigSchema, FieldKind, PluginUiDescribe, StatusView};
 
 pub const DETAIL_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 pub const LOAD_TIMEOUT_MSG: &str = "读取设置超时，请点右上角的刷新按钮重试。";
@@ -23,8 +23,7 @@ pub const SAVE_TIMEOUT_MSG: &str =
     "保存结果未知：等待超时，设置可能已经写入。请点右上角的刷新按钮核对后再修改。";
 pub const SAVE_BLOCKED_NOT_LOADED: &str =
     "还没读到当前设置，为避免覆盖已有内容，暂时不能保存。请点右上角的刷新按钮。";
-pub const SAVE_BLOCKED_EMPTY: &str =
-    "内容为空，不能保存。请点右上角的刷新按钮，读回当前设置。";
+pub const SAVE_BLOCKED_EMPTY: &str = "内容为空，不能保存。请点右上角的刷新按钮，读回当前设置。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorSection {
@@ -92,7 +91,6 @@ pub struct PendingActionState {
     pub form: DeclActionFormState,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormDraftSnapshot {
     pub text_fields: BTreeMap<String, String>,
@@ -102,7 +100,6 @@ pub struct FormDraftSnapshot {
     pub multi_fields: BTreeMap<String, BTreeSet<String>>,
     pub hosts_input: String,
 }
-
 
 #[derive(Debug, Clone)]
 pub struct QueuedPluginAction {
@@ -404,8 +401,7 @@ impl PluginInspectorState {
                 return;
             }
             let sig = self.compute_schema_signature(schema_ref);
-            
-            
+
             if !self.schema_populated_for_loaded
                 || self.schema_signature.as_deref() != Some(sig.as_str())
             {
@@ -415,8 +411,7 @@ impl PluginInspectorState {
             return;
         }
         let sig = self.compute_schema_signature(schema_ref);
-        
-        
+
         if self.schema_signature.as_deref() != Some(sig.as_str()) {
             let schema = schema_ref.clone();
             self.reset_and_populate_schema_fields(&schema, false);
@@ -719,11 +714,7 @@ impl PluginInspectorState {
             .then_some(SAVE_BLOCKED_EMPTY)
     }
 
-    pub fn save_schema_form(
-        &mut self,
-        schema: &ConfigSchema,
-        clock_offset: Duration,
-    ) -> bool {
+    pub fn save_schema_form(&mut self, schema: &ConfigSchema, clock_offset: Duration) -> bool {
         if !self.detail_loaded {
             self.error = Some(SAVE_BLOCKED_NOT_LOADED.into());
             self.pending_toast = Some((SAVE_BLOCKED_NOT_LOADED.into(), true));

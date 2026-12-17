@@ -1,5 +1,3 @@
-
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +18,6 @@ use crate::plugins::{
     BatchUpdateOutcome, LocalPluginsSnapshot, PluginCenter, is_safe_batch_update_candidate,
 };
 
-
 pub async fn push_plugins_local(
     plugins: &PluginCenter,
     mark_seen: bool,
@@ -35,7 +32,6 @@ pub async fn push_plugins_local(
     }
     local
 }
-
 
 pub fn batch_update_model_refresh_target(
     local: &LocalPluginsSnapshot,
@@ -63,12 +59,9 @@ pub struct PluginSyncContext {
     pub batch_update_in_flight: Arc<AtomicBool>,
 }
 
-
 pub const MODEL_FRESH_THROTTLE: Duration = Duration::from_secs(30);
 
-
 pub type ModelsFreshStamp = Arc<Mutex<Option<Instant>>>;
-
 
 pub fn should_ensure_models_fresh(
     last_checked: Option<Instant>,
@@ -93,9 +86,6 @@ pub fn invalidate_models_fresh_stamp(stamp: &ModelsFreshStamp) {
 fn read_models_fresh_stamp(stamp: &ModelsFreshStamp) -> Option<Instant> {
     stamp.lock().ok().and_then(|g| *g)
 }
-
-
-
 
 pub fn spawn_ensure_provider_models_fresh(
     admin: AdminClient,
@@ -260,8 +250,7 @@ pub async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
                     &ctx.tx,
                 )
                 .await;
-                
-                
+
                 if let Some(local) = local.as_ref()
                     && let Some((plugin_id, provider_id)) =
                         batch_update_model_refresh_target(local, &outcome)

@@ -1,11 +1,3 @@
-
-
-
-
-
-
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::ProtocolCapabilities;
@@ -32,7 +24,6 @@ use crate::ui::protocol::{
 };
 
 const QUICKSTART_RAIL_W: f32 = 244.0;
-
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct GatewayQuickStartState {
@@ -69,7 +60,6 @@ fn resolve_selected_endpoint(
     }
     SelectedEndpointKind::Empty
 }
-
 
 pub(super) fn customize_protocol_snippet(raw: &str, selected_model: Option<&str>) -> String {
     let mut out = raw.to_string();
@@ -149,7 +139,6 @@ fn collect_selectable_models(live: &crate::ui::state::LiveMatrix) -> Vec<String>
 }
 
 impl ShellView {
-    
     pub(super) fn gateway_quickstart_tab(
         &mut self,
         ui: &mut Ui<'_>,
@@ -196,7 +185,6 @@ impl ShellView {
         let models = collect_selectable_models(live);
         let normalized_base = normalize_gateway_base_url(base_url);
 
-        
         if let Some(sel_m) = &qs.selected_model_id
             && !models.iter().any(|m| m == sel_m)
         {
@@ -208,10 +196,8 @@ impl ShellView {
             qs.selected_model_id = Some(first.clone());
         }
 
-        
         render_protocol_engine_strip(ui, &p, &engine_state, &cap_summary, actions);
 
-        
         render_unified_quickstart_card(
             ui,
             &p,
@@ -233,7 +219,6 @@ impl ShellView {
             actions,
         );
 
-        
         render_bottom_matrix_and_policy(
             ui,
             &p,
@@ -355,7 +340,6 @@ fn render_unified_quickstart_card(
 
         if ctx.wide_master_detail {
             ui.row().w_fill().items_stretch().children(|ui| {
-                
                 ui.column()
                     .w(QUICKSTART_RAIL_W)
                     .rounded(size::CARD_RADIUS - 1.0)
@@ -385,7 +369,6 @@ fn render_unified_quickstart_card(
 
                 hairline_v(ui, p);
 
-                
                 ui.column()
                     .w_fill()
                     .min_w(0.0)
@@ -396,7 +379,6 @@ fn render_unified_quickstart_card(
                     });
             });
         } else {
-            
             ui.column()
                 .w_fill()
                 .bg(rail_bg)
@@ -710,7 +692,6 @@ fn render_chat_quickstart_detail(
     let display_url = full_url.as_deref().unwrap_or(ctx.base_url);
     let row_badge = format_protocol_row_badge(ctx.matrix, proto_id, ctx.engine_state.is_active());
 
-    
     ui.column().w_fill().gap(4.0).children(|ui| {
         ui.row()
             .w_fill()
@@ -751,10 +732,8 @@ fn render_chat_quickstart_detail(
         .w_fill();
     });
 
-    
     render_endpoint_url_bar(ui, p, display_url, &spec.label, qs, actions);
 
-    
     let items = ctx
         .snippets_meta
         .map(|m| m.snippets.as_slice())
@@ -822,7 +801,6 @@ fn render_chat_quickstart_detail(
         render_numbered_code_box(ui, p, &fallback_code);
     }
 
-    
     if !ctx.matrix.protocols.is_empty() {
         hairline_h(ui, p);
         ui.column().w_fill().gap(6.0).children(|ui| {

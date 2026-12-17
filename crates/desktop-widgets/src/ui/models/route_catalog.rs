@@ -1,14 +1,14 @@
-use std::collections::BTreeSet;
-use serde_json::Value;
-use zenpie_api::{
-    InferenceModelItem, ModelPolicyDto, PeerInfo, PoolStatus, ProviderCapabilityInfo,
-    ProviderModelsEntry, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
-};
 use crate::hub::{
     RouterCandidateDraft, RouterRouteDraft, apply_router_settings, router_aliases_from_settings,
     router_routes_from_settings,
 };
 use crate::ui::key_sheet::effective_extra_pools;
+use serde_json::Value;
+use std::collections::BTreeSet;
+use zenpie_api::{
+    InferenceModelItem, ModelPolicyDto, PeerInfo, PoolStatus, ProviderCapabilityInfo,
+    ProviderModelsEntry, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteModelOption {
@@ -46,26 +46,24 @@ pub enum DirectModelSource {
     Server,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectModelEntry {
-    
     pub id: String,
-    
+
     pub bare_model_id: String,
-    
+
     pub display_name: Option<String>,
-    
+
     pub source: DirectModelSource,
-    
+
     pub group_id: String,
-    
+
     pub group_label: String,
-    
+
     pub candidate: RouterCandidateDto,
-    
+
     pub context_window: Option<u64>,
-    
+
     pub reasoning_efforts: Vec<String>,
 }
 
@@ -151,27 +149,19 @@ impl RouteCatalog {
         matched_provider.and_then(|opt| opt.models.iter().find(|m| m.id == model_id))
     }
 
-    
-    
     pub fn candidate_reasoning_efforts(&self, cand: &RouterCandidateDto) -> Vec<String> {
         self.find_candidate_model(cand)
             .map(|m| m.reasoning_efforts.clone())
             .unwrap_or_default()
     }
 
-    
     pub fn candidate_context_window(&self, cand: &RouterCandidateDto) -> Option<u64> {
         self.find_candidate_model(cand)
             .and_then(|m| m.context_window)
             .filter(|&v| v > 0)
     }
 
-    
-    
-    pub fn derive_route_context_window(
-        &self,
-        candidates: &[RouterCandidateDto],
-    ) -> Option<u64> {
+    pub fn derive_route_context_window(&self, candidates: &[RouterCandidateDto]) -> Option<u64> {
         candidates
             .iter()
             .filter(|c| c.enabled)
@@ -179,11 +169,7 @@ impl RouteCatalog {
             .min()
     }
 
-    
-    pub fn derive_route_reasoning_efforts(
-        &self,
-        candidates: &[RouterCandidateDto],
-    ) -> Vec<String> {
+    pub fn derive_route_reasoning_efforts(&self, candidates: &[RouterCandidateDto]) -> Vec<String> {
         let mut merged = Vec::new();
         for cand in candidates.iter().filter(|c| c.enabled) {
             merged.extend(self.candidate_reasoning_efforts(cand));
@@ -191,11 +177,7 @@ impl RouteCatalog {
         zenpie_api::normalize_effort_list(&merged)
     }
 
-    
-    pub fn effective_route_reasoning_efforts(
-        &self,
-        route: &RouterRouteDto,
-    ) -> (Vec<String>, bool) {
+    pub fn effective_route_reasoning_efforts(&self, route: &RouterRouteDto) -> (Vec<String>, bool) {
         let explicit = zenpie_api::normalize_effort_list(&route.reasoning_efforts);
         if !explicit.is_empty() {
             (explicit, true)
@@ -207,7 +189,6 @@ impl RouteCatalog {
         }
     }
 }
-
 
 pub fn format_efforts_compact(efforts: &[String]) -> String {
     let has_both = efforts.iter().any(|e| e.eq_ignore_ascii_case("off"))
@@ -222,7 +203,6 @@ pub fn format_efforts_compact(efforts: &[String]) -> String {
         ),
     }
 }
-
 
 pub fn format_efforts_summary(efforts: &[String]) -> String {
     let has_both = efforts.iter().any(|e| e.eq_ignore_ascii_case("off"))
@@ -457,8 +437,6 @@ pub fn build_route_catalog(
     }
 }
 
-
-
 pub fn build_direct_models(catalog: &RouteCatalog) -> Vec<DirectModelEntry> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -540,10 +518,7 @@ pub fn build_direct_models(catalog: &RouteCatalog) -> Vec<DirectModelEntry> {
     out
 }
 
-pub fn is_legacy_router_only(
-    router_config: &RouterConfigDto,
-    router_settings: &Value,
-) -> bool {
+pub fn is_legacy_router_only(router_config: &RouterConfigDto, router_settings: &Value) -> bool {
     router_config.routes.is_empty()
         && router_config.aliases.is_empty()
         && router_config.default_route.is_none()
@@ -560,10 +535,7 @@ pub fn is_legacy_router_only(
                 .is_some_and(|arr| !arr.is_empty()))
 }
 
-pub fn router_config_to_legacy_settings(
-    base_settings: &Value,
-    cfg: &RouterConfigDto,
-) -> Value {
+pub fn router_config_to_legacy_settings(base_settings: &Value, cfg: &RouterConfigDto) -> Value {
     let routes: Vec<RouterRouteDraft> = cfg
         .routes
         .iter()
@@ -770,7 +742,6 @@ pub fn matches_context_preset(current: Option<u64>, preset: Option<u64>) -> bool
 pub fn format_context_input_value(cap: Option<u64>) -> String {
     cap.map(|v| v.to_string()).unwrap_or_default()
 }
-
 
 pub fn parse_context_tokens_input(raw: &str) -> Result<Option<u64>, String> {
     let trimmed = raw.trim();

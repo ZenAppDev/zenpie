@@ -8,16 +8,6 @@ pub use helpers::{
 };
 pub use preview_cache::{AgentPreviewState, SkillBundleKey};
 
-
-use std::collections::{BTreeMap, BTreeSet};
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{
-    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult,
-    ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo, PipelineStatus,
-    PluginUiDescribe, PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto,
-    RouterStatus, StatusView, StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
-};
 use super::protocol::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::agent_sync::GlobalRulesSnapshot;
 use crate::cli_install::CliInstallInfo;
@@ -30,18 +20,20 @@ use crate::pages::Status;
 use crate::plugins::{LocalPluginsSnapshot, RemoteCatalogSnapshot, RemoveConfirmModel};
 use crate::prefs::DesktopPrefs;
 use crate::session::{
-    Command, InstanceConnectionState, IssuedKeyBanner, LiveAgentRow, LiveOverview,
-    OtaSnapshot, RemoteProbeReport, WorkspaceServerSummary, WorkspaceTarget,
+    Command, InstanceConnectionState, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot,
+    RemoteProbeReport, WorkspaceServerSummary, WorkspaceTarget,
 };
 use crate::shell::{PluginCategory, PluginSection};
 use crate::win_install::InstallInfo;
-
-
-
-
-
-
-
+use std::collections::{BTreeMap, BTreeSet};
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult,
+    ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo, PipelineStatus,
+    PluginUiDescribe, PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
+    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto,
+    RouterStatus, StatusView, StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
+};
 
 #[derive(Debug)]
 pub struct LiveMatrix {

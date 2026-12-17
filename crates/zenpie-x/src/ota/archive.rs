@@ -1,8 +1,3 @@
-//! OTA 归档校验与安全解压（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-//!
-//! 全部纯 Rust（`graviola` + `tar`/`flate2` + `zip`）；拒绝路径穿越、符号链接、硬链接、
-//! 盘符注入、非白名单可执行文件，并按实际写入字节数拦截压缩炸弹。
-
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::BufReader;
@@ -16,28 +11,20 @@ use crate::archive::{copy_limited_with_sha256, validate_dir_path, validate_relat
 
 use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError};
 
-/// 流式哈希缓冲区大小（64 KiB，见 docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
 pub(crate) const HASH_CHUNK_BYTES: usize = STREAM_CHUNK_BYTES;
 
-/// 单个解压出的目标二进制文件及其 SHA-256。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedBinary {
-    /// 逻辑二进制名（如 `zenpie`、`zenpie.exe`）。
     pub name: String,
-    /// 解压落盘路径（临时目录内）。
     pub path: PathBuf,
-    /// 流式计算出的 64 位小写十六进制 SHA-256。
     pub sha256: String,
-    /// 实际写入字节数。
     pub bytes: u64,
 }
 
-/// 流式计算文件 SHA-256（64 KiB 分块，零整包内存驻留）。
 pub fn sha256_file(path: &Path) -> Result<String, OtaError> {
     crate::crypto::sha256_file(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))
 }
 
-/// 解析 `.sha256` sidecar（格式：`<64位十六进制>  <filename>` 或纯 64 位十六进制）。
 pub fn parse_checksum_sidecar(
     bytes: &[u8],
     expected_filename: Option<&str>,
@@ -97,7 +84,6 @@ fn map_archive_error(err: ArchiveError) -> OtaError {
     }
 }
 
-/// 校验归档条目路径安全，并返回末级文件名（用于白名单匹配）。
 #[cfg(any(windows, test))]
 fn validate_entry_path(raw: &str) -> Result<String, OtaError> {
     let rel = validate_relative_path(raw).map_err(map_archive_error)?;
@@ -107,7 +93,6 @@ fn validate_entry_path(raw: &str) -> Result<String, OtaError> {
         .ok_or_else(|| OtaError::UnsafeArchive(format!("归档路径缺少文件名：{raw}")))
 }
 
-/// 从已校验归档（`.tar.gz` 或 `.zip`）安全提取白名单目标二进制并计算第 2 重 SHA-256。
 pub fn extract_verified_binaries(
     archive_path: &Path,
     is_zip: bool,
@@ -136,7 +121,6 @@ pub fn extract_verified_binaries(
         extract_tar_gz(archive_path, &expected_set, dest_dir, max_binary_bytes)?
     };
 
-    // 确认白名单内的目标二进制已找到（单二进制 `zenpie`）
     let found_names: BTreeSet<&str> = extracted.iter().map(|e| e.name.as_str()).collect();
     for want in &expected {
         if !found_names.contains(want.as_str()) {
@@ -145,7 +129,6 @@ pub fn extract_verified_binaries(
             )));
         }
     }
-    // 按 family 约定顺序排序，确保替换顺序确定
     extracted.sort_by_key(|e| {
         expected
             .iter()

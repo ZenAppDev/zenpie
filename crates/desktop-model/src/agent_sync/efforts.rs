@@ -1,12 +1,6 @@
-
-
 use zenpie_api::ModelPolicyDto;
 
 use super::{AgentModelDetail, AgentSyncPolicy};
-
-
-
-
 
 pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
     const RANKED: [&str; 6] = ["max", "xhigh", "high", "medium", "low", "minimal"];
@@ -26,29 +20,13 @@ pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
     })
 }
 
-
 fn clamp_effort_nearest(desired: &str, efforts: &[String]) -> Option<String> {
     zenpie_api::clamp_effort(desired, efforts)
 }
 
-
-
-
-
-
-
-
 pub fn reconcile_effort_for_model(current: Option<&str>, efforts: &[String]) -> Option<String> {
     resolve_effective_agent_effort(current, None, efforts)
 }
-
-
-
-
-
-
-
-
 
 pub fn resolve_effective_agent_effort(
     policy_effort: Option<&str>,
@@ -69,12 +47,6 @@ pub fn resolve_effective_agent_effort(
     }
     highest_supported_effort(efforts).map(ToString::to_string)
 }
-
-
-
-
-
-
 
 pub fn resolve_sync_reasoning_effort(
     model_details: &[AgentModelDetail],

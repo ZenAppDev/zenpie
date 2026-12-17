@@ -1,7 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{NetworkScopeRoutesDto, ProxyProfileDto, ProxyTargetDto};
 use super::network::{
     build_agent_route_rows, clean_brand_text, humanize_provider_slug, is_raw_ascii_slug,
     split_trailing_paren, strip_prefix_ci,
@@ -14,6 +10,10 @@ use crate::ui::components::{
     state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::state::LiveMatrix;
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::collections::{BTreeMap, BTreeSet};
+use zenpie_api::{NetworkScopeRoutesDto, ProxyProfileDto, ProxyTargetDto};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetworkRoutingTab {
@@ -41,7 +41,6 @@ impl NetworkRoutingTab {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRouteRow {
     pub route_key: String,
@@ -50,10 +49,6 @@ pub struct ProviderRouteRow {
     pub search_index: String,
     pub target: ProxyTargetDto,
 }
-
-
-
-
 
 pub fn render_proxy_target_pills(
     ui: &mut Ui<'_>,
@@ -133,7 +128,6 @@ pub fn render_proxy_target_pills(
 
     picked
 }
-
 
 #[expect(
     clippy::too_many_arguments,
@@ -606,8 +600,6 @@ pub fn render_filter_toggle_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, activ
     resp.clicked()
 }
 
-
-
 pub struct RawProviderMeta {
     pub route_key: String,
     pub plugin_id: String,
@@ -622,7 +614,6 @@ pub struct RawProviderMeta {
     pub is_custom_endpoint: bool,
 }
 
-
 pub fn filter_provider_route_rows<'a>(
     rows: &'a [ProviderRouteRow],
     search_query: &str,
@@ -636,7 +627,6 @@ pub fn filter_provider_route_rows<'a>(
         })
         .collect()
 }
-
 
 pub fn build_provider_route_rows(
     live: &LiveMatrix,

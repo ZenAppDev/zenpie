@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeMap;
 
 use cpui::{Context, Offscreen, Theme};
@@ -174,7 +172,7 @@ pub(super) fn active_router_status() -> RouterStatus {
 #[core::prelude::v1::test]
 fn missing_router_plugin_always_shows_install_card_even_with_saved_routes() {
     let (mut live, _rx) = LiveMatrix::new_for_test();
-    
+
     live.local_plugins = Some(LocalPluginsSnapshot::default());
     live.router_status = None;
     live.router_config = RouterConfigDto {
@@ -204,7 +202,6 @@ fn missing_router_plugin_always_shows_install_card_even_with_saved_routes() {
     shell.live = Some(live);
     let uninstalled_px = render_routing_offscreen(&mut shell, false);
 
-    
     if let Some(l) = shell.live.as_mut() {
         l.router_status = Some(active_router_status());
         l.plugin_ui_cache
@@ -216,7 +213,6 @@ fn missing_router_plugin_always_shows_install_card_even_with_saved_routes() {
         "uninstalled router-core must render install gate instead of route forms"
     );
 
-    
     if let Some(l) = shell.live.as_mut() {
         l.router_status = None;
         l.local_plugins = Some(LocalPluginsSnapshot {
@@ -279,7 +275,6 @@ fn router_schema_drives_edit_route_edit_alias_and_triggers_describe_load() {
         None
     );
 
-    
     let (mut live, mut rx) = LiveMatrix::new_for_test();
     live.router_status = Some(active_router_status());
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
@@ -297,7 +292,6 @@ fn router_schema_drives_edit_route_edit_alias_and_triggers_describe_load() {
         "active router-core without cached describe must dispatch Command::LoadPluginUi"
     );
 
-    
     if let Some(l) = shell.live.as_mut() {
         l.plugin_ui_cache
             .insert("router-core".into(), sample_router_describe());
@@ -355,7 +349,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         ..RouterCandidateDto::default()
     }];
 
-    
     editor.save_composed_route(&live.tx, &snap);
     assert!(editor.is_validating_route());
     match rx.try_recv().expect("hub command") {
@@ -382,7 +375,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         "must not save before plugin validates"
     );
 
-    
     let err_kind = PendingRouterValidationKind::Route {
         next_cfg: snap.router_cfg.clone(),
         editing_original: None,
@@ -394,7 +386,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
     assert_eq!(editor.composer_error.as_deref(), Some("路线名已存在"));
     assert!(rx.try_recv().is_err());
 
-    
     let mut staged_cfg = snap.router_cfg.clone();
     staged_cfg
         .aliases
@@ -439,7 +430,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         other => panic!("expected Command::SaveRouterConfig, got {other:?}"),
     }
 
-    
     editor.alias_key_text = "fast".into();
     editor.alias_target_text = "a1".into();
     editor.save_alias(&live.tx, &snap);
@@ -499,7 +489,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
         other => panic!("expected Command::SaveRouterConfig, got {other:?}"),
     }
 
-    
     let edit_route_call = build_validate_route_call(
         "existing",
         "failover",
@@ -595,7 +584,6 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
     shell.live = Some(live);
 
-    
     let coding_px = render_routing_offscreen(&mut shell, false);
     shell.models_ui.route_editor.selected_item = Some("route::fast".into());
     let fast_px = render_routing_offscreen(&mut shell, false);
@@ -604,7 +592,6 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
         "selecting another custom route in left rail must update right detail canvas"
     );
 
-    
     shell.models_ui.route_editor.detail_open_model_picker = Some(0);
     let picker_open_px = render_routing_offscreen(&mut shell, false);
     assert_ne!(
@@ -612,7 +599,6 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
         "opening inline candidate model picker must update detail canvas"
     );
 
-    
     shell.open_protocol_details();
     shell.models_ui.protocol_ui.selected_protocol = Some("openai_chat".into());
     let proto_openai_px = render_routing_offscreen(&mut shell, false);

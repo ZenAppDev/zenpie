@@ -1,9 +1,3 @@
-//! Layer B/C（`daemon` + `sync`）：插件化私有仓库跨设备配置与四维 Profile 安全同步端到端验收
-//! （`docs/architecture/11-cross-device-sync.md`、`docs/architecture/05-e2e-testing.md` `E2E-ECO-002`）。
-//!
-//! 全部使用本地内存 HTTP Mock 远端仓 + 真实 `Slot::Tools` Wasm 同步夹具插件 + 独立多台真实 `zenpie serve` 进程：
-//! 100% 离线、零外部 `git` CLI 依赖、零公网依赖、零共享状态。
-
 #![forbid(unsafe_code)]
 
 mod daemon_sync {
@@ -64,7 +58,6 @@ async fn activate_plugin(admin: &AdminClient, id: &str) {
     admin.confirm(id, &sha).await.expect("confirm");
 }
 
-/// E2E-SYNC-001：双设备往返同步、硬排除清单验证、无明文/无二进制泄露，以及新插件停在 `PendingConfirmation`。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -78,10 +71,8 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     install_guest(&home_a, "sync-router", Slot::Router);
     install_guest(&home_a, "middleware-guard", Slot::Middleware);
     install_guest(&home_a, "observer-audit", Slot::Observer);
-    // 设备 B 预放同款插件包但绝不提前写入 trust-ledger.toml
     install_guest(&home_b, "sync-router", Slot::Router);
 
-    // 在设备 A 写入 Global Profile 与含窗口坐标的 desktop.json
     fs::create_dir_all(home_a.join("config/profiles")).expect("mkdir profiles");
     fs::write(
         home_a.join("config/profiles/global.json"),
@@ -127,10 +118,8 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     let status_b = admin_b.status().await.expect("status b");
     assert_ne!(status_a.instance_id, status_b.instance_id);
 
-    // 默认同步关闭（红线 1）
     assert!(!admin_a.sync_status().await.expect("sync status").enabled);
 
-    // 设备 A 激活插件并配置路由、MCP 三维矩阵与安全域 Profile
     activate_plugin(&admin_a, "sync-router").await;
     admin_a
         .put_settings(
@@ -178,7 +167,6 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
         .await
         .expect("pipeline a");
 
-    // 绑定裸仓并推送
     admin_a
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -198,7 +186,6 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     assert!(push_res.pushed);
     assert!(push_res.conflicts.is_empty());
 
-    // 审计远端仓内容：严禁包含硬排除敏感资产与窗口坐标
     let tree = remote.read_tree("main");
     assert!(tree.contains_key("manifest.json"));
     assert!(tree.contains_key("gateway/router.json"));
@@ -234,7 +221,6 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
         );
     }
 
-    // 设备 B 绑定同一裸仓并拉取应用
     admin_b
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -251,7 +237,6 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     assert!(pull_res.applied);
     assert!(pull_res.conflicts.is_empty());
 
-    // 验证设备 B 配置已一致同步，且 instance_id 保持各自独立
     let b_router = admin_b
         .settings("sync-router", "default")
         .await
@@ -277,7 +262,6 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
         "设备 B 的 instance_id 绝不可被同步覆盖"
     );
 
-    // 验证同步后的插件在设备 B 必须停在 PendingConfirmation，绝不跳过人工审批自动执行
     let b_plugins = admin_b.plugins().await.expect("b plugins");
     let b_router_plugin = b_plugins
         .iter()
@@ -292,7 +276,6 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
         b_router_plugin.state
     );
 
-    // 验证跨设备桌面偏好已落地且 Global Profile 已同步
     let b_desktop: Value = serde_json::from_str(
         &fs::read_to_string(home_b.join("config/desktop.json")).expect("b desktop"),
     )
@@ -304,7 +287,6 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     assert!(daemon_b.stop());
 }
 
-/// E2E-SYNC-002：可选 E2EE 凭据（`enc:sync:v1:`）、错误密钥/AAD 置换 fail-closed 与未变零 Diff。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -361,7 +343,6 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
         .await
         .expect("add key 2");
 
-    // 1) 默认 sync_secrets=false：无 secrets/ 目录且裸仓零明文 Key
     admin_a
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -381,7 +362,6 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
         assert!(!s.contains("sk-e2ee-secret-0001"));
     }
 
-    // 2) 开启 sync_secrets=true 并生成独立 SyncKey 推送
     let updated = admin_a
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -409,7 +389,6 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
     assert!(sec_text.contains("enc:sync:v1:"));
     assert!(!sec_text.contains("sk-e2ee-secret-0001"));
 
-    // 3) 仅改非敏感设置再推送一次，验证未变凭据产生 0 行 Git Diff
     admin_a
         .put_settings(
             "router-core",
@@ -430,7 +409,6 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
         "未变密钥连续两次推送必须对 secrets.enc.json 产生 0 字节差异"
     );
 
-    // 4) 设备 B 录入错误 SyncKey：严格 fail-closed 拒绝导入，保留本机既有凭据不被清空
     admin_b
         .add_pool_key(
             "provider-local",
@@ -470,7 +448,6 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
         "解密失败绝不可清空或覆盖本机既有凭据"
     );
 
-    // 5) 设备 B 换入正确 SyncKey：解密成功并用设备 B 本机 MasterKey 封装为 enc:v1:
     admin_b
         .put_sync_config(&SyncConfigDto {
             enabled: true,
@@ -515,7 +492,6 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
     assert!(!b_disk.contains("sk-e2ee-secret-0001"));
     assert!(!b_disk.contains("enc:sync:v1:"));
 
-    // 6) 攻击者篡改/置换远端仓中两条密文的条目路径（AAD 不匹配），设备 B 拉取必须 fail-closed 拒绝
     let mut tampered_tree = remote.read_tree("main");
     let mut env: SecretsEnvelope =
         serde_json::from_slice(&tampered_tree["secrets/secrets.enc.json"]).expect("env");
@@ -539,10 +515,8 @@ async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
     assert!(daemon_b.stop());
 }
 
-/// E2E-SYNC-003：跨 OS 路径解耦（Windows ↔ POSIX）与未映射裸绝对路径 fail-closed 拦截。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_003_cross_os_path_decoupling_and_unmapped_rejection() {
-    // 1) 跨 OS 路径双端清洗与还原验证
     let win_ctx = PathContext {
         home: r"C:\Users\Alice".into(),
         zenpie_home: r"C:\Users\Alice\.zenpie".into(),
@@ -577,7 +551,6 @@ async fn e2e_sync_003_cross_os_path_decoupling_and_unmapped_rejection() {
     let back_win = resolve_value_paths(&logical, &win_ctx).expect("resolve win");
     assert_eq!(back_win["workspace"], r"C:\Users\Alice\work\zenpie\crates");
 
-    // 2) 真实守护进程导出含未映射原始绝对路径的 Project Profile 时必须 fail-closed 拒绝
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
     let remote_url = remote.url();

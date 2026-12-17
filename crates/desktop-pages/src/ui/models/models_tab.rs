@@ -1,10 +1,5 @@
 pub use desktop_widgets::ui::models::models_tab::*;
 
-
-
-
-
-
 #[cfg(test)]
 mod tests {
     use cpui::{Context, Offscreen, Theme};
@@ -15,12 +10,12 @@ mod tests {
     };
 
     use super::ProviderModelsTabState;
-    use crate::ui::models::capabilities::ModelCapabilityFilter;
     use crate::session::Command;
     use crate::shell::PageId;
     use crate::tokens::ThemeMode;
     use crate::ui::ShellView;
     use crate::ui::models::ProviderDetailTab;
+    use crate::ui::models::capabilities::ModelCapabilityFilter;
     use crate::ui::state::LiveMatrix;
 
     fn sample_models() -> Vec<ProviderModelItem> {
@@ -87,20 +82,17 @@ mod tests {
             ..ProviderModelsTabState::default()
         };
 
-        
         assert!(st.apply_batch_enabled(&models, true));
         assert!(st.enabled_set.contains("o3-reasoner"));
         assert!(st.enabled_set.contains("o4-mini"));
         assert!(!st.enabled_set.contains("gpt-4o-mini"));
         assert!(!st.apply_batch_enabled(&models, true));
 
-        
         assert!(st.apply_batch_enabled(&models, false));
         assert!(!st.enabled_set.contains("o3-reasoner"));
         assert!(!st.enabled_set.contains("o4-mini"));
         assert!(st.enabled_set.contains("gpt-4.1"));
 
-        
         st.cap_filter = ModelCapabilityFilter::All;
         st.only_enabled = true;
         assert!(st.apply_batch_enabled(&models, true));
@@ -149,7 +141,6 @@ mod tests {
         ctx.frame(&mut off, &mut shell);
         ctx.frame(&mut off, &mut shell);
 
-        
         let chip_bounds = ctx
             .accessibility()
             .nodes
@@ -175,7 +166,6 @@ mod tests {
             "batch dropdown must align on the filter chip row: {batch_bounds:?} vs {chip_bounds:?}"
         );
 
-        
         click_label(&mut ctx, &mut off, &mut shell, "批量操作 ▾");
         click_label(&mut ctx, &mut off, &mut shell, "全部启用");
         let enable_req = std::iter::from_fn(|| rx.try_recv().ok())
@@ -187,7 +177,6 @@ mod tests {
             .expect("clicking 全部启用 must dispatch UpdateProviderModelsSelection");
         assert_eq!(enable_req.enabled.len(), 4);
 
-        
         click_label(&mut ctx, &mut off, &mut shell, "批量操作 ▾");
         click_label(&mut ctx, &mut off, &mut shell, "全部停用");
         let disable_req = std::iter::from_fn(|| rx.try_recv().ok())

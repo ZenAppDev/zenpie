@@ -24,8 +24,6 @@ use crate::ui::protocol::{
 
 const GATEWAY_LOCAL_STATE_KEY: &str = "settings-gateway-page-state";
 
-
-
 #[derive(Debug, Default)]
 struct GatewayPageState {
     sheets: KeysZonesSheetsState,
@@ -90,7 +88,6 @@ fn format_uptime_compact(secs: u64) -> Option<String> {
 }
 
 impl ShellView {
-    
     pub(super) fn gateway_content_metrics(&self, ui: &Ui<'_>) -> (f32, f32) {
         let window_w = ui.window_size().0;
         let scale = self
@@ -110,7 +107,6 @@ impl ShellView {
         (content_w, scale)
     }
 
-    
     pub(in crate::ui) fn live_gateway_bridge(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         if self.live.is_none() {
@@ -204,7 +200,6 @@ impl ShellView {
 
         ui.column().fill().overflow_hidden().children(|ui| {
             padded_page(ui).gap(14.0).children(|ui| {
-                
                 page_header_bar_with_title_slot(
                     ui,
                     &p,
@@ -216,7 +211,6 @@ impl ShellView {
                     |_| {},
                 );
 
-                
                 let (content_w, scale) = self.gateway_content_metrics(ui);
                 let prev_tab = self.gateway_tab;
                 render_gateway_tabs_bar(
@@ -232,7 +226,6 @@ impl ShellView {
                     self.models_ui.protocol_ui.matrix_drawer_open = false;
                 }
 
-                
                 scroll_column(ui).gap(16.0).children(|ui| {
                     if safe_mode {
                         self.settings_safe_mode_banner(ui);
@@ -356,9 +349,6 @@ impl ShellView {
         });
     }
 
-    
-    
-    
     fn gateway_endpoints_strip(
         &mut self,
         ui: &mut Ui<'_>,
@@ -389,7 +379,6 @@ impl ShellView {
         let mut col_rects_probe: [Option<cpui::Rect>; 3] = [None; 3];
 
         let (_, strip_resp) = outlined_card(ui, &p).children_with_response(|ui| {
-            
             let (_, header_resp) = ui
                 .row()
                 .w_fill()
@@ -455,7 +444,6 @@ impl ShellView {
 
             hairline_h(ui, &p);
 
-            
             let render_version_col = |ui: &mut Ui<'_>| {
                 let (_, r) = ui
                     .column()

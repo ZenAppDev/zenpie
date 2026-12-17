@@ -1,14 +1,12 @@
 [package]
 name = "zenpie-api"
 description = "管理 API 契约"
-# 跟随工作区统一版本号（0.0.3+）
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
-# 1.0 契约冻结范围（ADR-0006）：管理面 API 供桌面端与社区工具直接依赖
 publish = true
 
 [dependencies]

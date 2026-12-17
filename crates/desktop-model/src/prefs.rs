@@ -1,14 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -20,28 +9,24 @@ use crate::tokens::{
     clamp_text_scale, size,
 };
 
-
 pub const DESKTOP_PREFS_FILE: &str = "desktop.json";
-
 
 pub const CURRENT_PREFS_SCHEMA: u32 = 1;
 
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowPrefs {
-    
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<f32>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f32>,
-    
+
     #[serde(default = "default_width")]
     pub width: f32,
-    
+
     #[serde(default = "default_height")]
     pub height: f32,
-    
+
     #[serde(default)]
     pub maximized: bool,
 }
@@ -67,8 +52,6 @@ impl Default for WindowPrefs {
 }
 
 impl WindowPrefs {
-    
-    
     pub fn clamp_to_displays(&mut self, displays: &[(f32, f32, f32, f32)]) {
         self.width = self.width.max(size::MIN_WINDOW.0);
         self.height = self.height.max(size::MIN_WINDOW.1);
@@ -98,70 +81,68 @@ impl WindowPrefs {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesktopPrefs {
-    
     #[serde(default = "current_schema")]
     pub schema_version: u32,
-    
+
     #[serde(default)]
     pub theme_preset: ThemePreset,
-    
+
     #[serde(default)]
     pub appearance_mode: AppearanceMode,
-    
+
     #[serde(default)]
     pub accent: AccentPreset,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_font: Option<String>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mono_font: Option<String>,
-    
+
     #[serde(default = "default_text_scale")]
     pub text_scale: f32,
-    
+
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
-    
+
     #[serde(default)]
     pub reduce_motion: bool,
-    
+
     #[serde(default)]
     pub hide_accounts: bool,
-    
+
     #[serde(default)]
     pub window: WindowPrefs,
-    
+
     #[serde(default)]
     pub sidebar_collapsed: bool,
-    
+
     #[serde(default = "default_page")]
     pub last_page: String,
-    
+
     #[serde(default)]
     pub plugin_section: PluginSection,
-    
+
     #[serde(default)]
     pub installed_plugin_category: PluginCategory,
-    
+
     #[serde(default)]
     pub marketplace_plugin_category: PluginCategory,
-    
+
     #[serde(default = "default_scope")]
     pub last_scope: String,
-    
+
     #[serde(default)]
     pub selections: BTreeMap<String, String>,
-    
+
     #[serde(default)]
     pub filters: BTreeMap<String, usize>,
-    
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quota_provider_order: Vec<String>,
-    
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_quota_providers: Vec<String>,
 }
@@ -215,7 +196,6 @@ impl Default for DesktopPrefs {
 }
 
 impl DesktopPrefs {
-    
     pub fn load(config_dir: &Path) -> (Self, Option<PathBuf>) {
         let path = config_dir.join(DESKTOP_PREFS_FILE);
         let (mut prefs, quarantined) = zenpie_x::load_json_or_quarantine::<Self>(&path);
@@ -223,7 +203,6 @@ impl DesktopPrefs {
         (prefs, quarantined)
     }
 
-    
     pub fn normalize(&mut self) {
         self.schema_version = CURRENT_PREFS_SCHEMA;
         self.text_scale = clamp_text_scale(self.text_scale);
@@ -244,7 +223,6 @@ impl DesktopPrefs {
         dedup_nonempty_keys(&mut self.hidden_quota_providers);
     }
 
-    
     pub fn is_quota_provider_hidden(&self, plugin_id: &str, provider_id: &str) -> bool {
         let full = quota_provider_key(plugin_id, provider_id);
         let bare = provider_id.trim();
@@ -253,7 +231,6 @@ impl DesktopPrefs {
         })
     }
 
-    
     pub fn toggle_quota_provider_hidden(&mut self, plugin_id: &str, provider_id: &str) -> bool {
         let full = quota_provider_key(plugin_id, provider_id);
         let bare = provider_id.trim();
@@ -271,7 +248,6 @@ impl DesktopPrefs {
         }
     }
 
-    
     pub fn move_quota_provider(
         &mut self,
         ordered_keys: &[String],
@@ -291,7 +267,7 @@ impl DesktopPrefs {
         }
         let item = next.remove(pos);
         next.insert(target, item);
-        
+
         for existing in &self.quota_provider_order {
             if !next.iter().any(|k| k.eq_ignore_ascii_case(existing)) {
                 next.push(existing.clone());
@@ -302,15 +278,11 @@ impl DesktopPrefs {
         true
     }
 
-    
     pub fn reset_quota_provider_prefs(&mut self) {
         self.quota_provider_order.clear();
         self.hidden_quota_providers.clear();
     }
 
-    
-    
-    
     pub fn order_and_filter_quota_items<T>(
         &self,
         items: Vec<T>,
@@ -343,7 +315,6 @@ impl DesktopPrefs {
         })
     }
 
-    
     pub fn save(&self, config_dir: &Path) -> std::io::Result<()> {
         let mut copy = self.clone();
         copy.schema_version = CURRENT_PREFS_SCHEMA;
@@ -353,7 +324,6 @@ impl DesktopPrefs {
         zenpie_x::atomic_write(&config_dir.join(DESKTOP_PREFS_FILE), &bytes)
     }
 
-    
     pub fn theme_mode(&self) -> ThemeMode {
         match self.appearance_mode {
             AppearanceMode::Dark => ThemeMode::Dark,
@@ -368,15 +338,12 @@ impl DesktopPrefs {
         }
     }
 
-    
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         let dark = mode == ThemeMode::Dark;
         self.theme_preset = self.theme_preset.with_polarity(dark);
         self.appearance_mode = mode.appearance_mode();
     }
 
-    
-    
     pub fn set_theme_preset(&mut self, preset: ThemePreset) {
         self.theme_preset = preset;
         if let Some(mode) = preset.fixed_appearance_mode() {
@@ -384,7 +351,6 @@ impl DesktopPrefs {
         }
     }
 
-    
     pub fn set_appearance_mode(&mut self, mode: AppearanceMode) {
         self.appearance_mode = mode;
         match mode {
@@ -394,7 +360,6 @@ impl DesktopPrefs {
         }
     }
 
-    
     pub fn resolve_palette(&self, system_is_dark: bool) -> Palette {
         let dark = self
             .appearance_mode
@@ -402,19 +367,16 @@ impl DesktopPrefs {
         Palette::resolve(self.theme_preset, self.accent, dark)
     }
 
-    
     pub fn set_last_page(&mut self, page: &PageId) {
         self.last_page = format_page_id(page);
     }
 
-    
     pub fn resolve_page(&self, active_capabilities: &[CapabilityPlugin]) -> PageId {
         let mcp_enabled = active_capabilities.iter().any(|c| c.slot == "mcp");
         let skills_enabled = active_capabilities.iter().any(|c| c.slot == "skills");
         self.resolve_page_with_flags(active_capabilities, mcp_enabled, skills_enabled)
     }
 
-    
     pub fn resolve_page_with_flags(
         &self,
         active_capabilities: &[CapabilityPlugin],
@@ -449,11 +411,9 @@ impl DesktopPrefs {
     }
 }
 
-
 pub fn format_page_id(page: &PageId) -> String {
     page.as_key()
 }
-
 
 pub fn quota_provider_key(plugin_id: &str, provider_id: &str) -> String {
     let pid = plugin_id.trim();
@@ -535,7 +495,6 @@ mod tests {
         assert_eq!(loaded.marketplace_plugin_category, PluginCategory::Tools);
         assert_eq!(loaded.last_scope, "node:home-nas");
 
-        
         std::fs::write(tmp.path().join(DESKTOP_PREFS_FILE), b"{broken").expect("corrupt");
         let (fallback, backup) = DesktopPrefs::load(tmp.path());
         assert!(backup.expect("backup").is_file());
@@ -588,12 +547,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut prefs = DesktopPrefs::default();
 
-        
         prefs.set_appearance_mode(AppearanceMode::System);
         assert!(!prefs.resolve_palette(false).is_dark());
         assert!(prefs.resolve_palette(true).is_dark());
 
-        
         prefs.set_theme_preset(ThemePreset::GraphiteDark);
         assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
         assert!(prefs.resolve_palette(false).is_dark());
@@ -601,7 +558,6 @@ mod tests {
         prefs.set_theme_preset(ThemePreset::EspressoDark);
         assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
 
-        
         for gradient in [
             ThemePreset::AuroraGlass,
             ThemePreset::MistGradient,
@@ -650,7 +606,6 @@ mod tests {
             .map(|(pl, pr)| quota_provider_key(pl, pr))
             .collect();
 
-        
         assert!(prefs.move_quota_provider(&keys, "provider-c/gamma", -1));
         let after1: Vec<String> = prefs
             .order_and_filter_quota_items(items.clone(), true, |(pl, pr)| (pl, pr))
@@ -663,16 +618,13 @@ mod tests {
         );
         assert!(prefs.move_quota_provider(&after1, "provider-c/gamma", -1));
 
-        
         assert!(prefs.toggle_quota_provider_hidden("provider-a", "alpha"));
         assert!(prefs.is_quota_provider_hidden("provider-a", "alpha"));
 
-        
         prefs.save(tmp.path()).expect("save");
         let (mut loaded, quarantined) = DesktopPrefs::load(tmp.path());
         assert!(quarantined.is_none());
 
-        
         let mut expanded = items;
         expanded.push(("provider-d", "delta"));
         let visible: Vec<&str> = loaded
@@ -682,7 +634,6 @@ mod tests {
             .collect();
         assert_eq!(visible, vec!["gamma", "beta", "delta"]);
 
-        
         let all: Vec<&str> = loaded
             .order_and_filter_quota_items(expanded, true, |(pl, pr)| (pl, pr))
             .into_iter()
@@ -690,7 +641,6 @@ mod tests {
             .collect();
         assert_eq!(all, vec!["gamma", "alpha", "beta", "delta"]);
 
-        
         loaded.reset_quota_provider_prefs();
         assert!(loaded.quota_provider_order.is_empty());
         assert!(loaded.hidden_quota_providers.is_empty());

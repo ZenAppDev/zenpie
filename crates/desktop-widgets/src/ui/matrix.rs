@@ -1,36 +1,33 @@
-pub use skill_meta::{refresh_remote_skill_meta_cache, refresh_skill_meta_cache};
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
-use cpui::Ui;
-use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{
-    McpServerInfo, McpServerTestResult, PeerInfo, PoolKeyStatus, PoolStatus, ReflectedToolInfo,
-};
-use zenpie_decl::PluginUiDescribe;
 use super::components::{c, label, padded_page};
 use crate::matrix::catalog::{McpCuratedCatalogMeta, SkillsCuratedCatalogMeta};
 use crate::matrix::{Capability, MatrixFilter, MatrixRow};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use cpui::Ui;
+use cpui_icons::IconName;
+pub use skill_meta::{refresh_remote_skill_meta_cache, refresh_skill_meta_cache};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{
+    McpServerInfo, McpServerTestResult, PeerInfo, PoolKeyStatus, PoolStatus, ReflectedToolInfo,
+};
+use zenpie_decl::PluginUiDescribe;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MatrixPageTab {
-    
     #[default]
     Assigned,
-    
+
     Directory,
 }
-
 
 #[derive(Default)]
 pub struct MatrixSearchStore {
     pub workbench: MatrixWorkbenchState,
     pub third_party_action: Option<third_party::ThirdPartyPendingAction>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentColumnSpec {
@@ -82,7 +79,6 @@ pub struct FailedCellToggle {
     pub reason: String,
 }
 
-
 pub enum MatrixSideEffect {
     MutateRows {
         cell_key: Option<(String, String)>,
@@ -99,17 +95,16 @@ pub enum MatrixSideEffect {
         key: PoolKeyStatus,
     },
     OpenEditMcpServer(Box<McpServerInfo>),
-    
+
     OpenPluginConfig {
         plugin_id: String,
     },
-    
+
     ShowToast {
         message: String,
         is_error: bool,
     },
 }
-
 
 #[derive(Default)]
 pub struct MatrixWorkbenchState {
@@ -131,7 +126,7 @@ pub struct MatrixWorkbenchState {
     pub pending_delete_skill: Option<String>,
     pub pending_delete_external_skill: Option<String>,
     pub auto_tested_mcp_servers: BTreeMap<String, bool>,
-    
+
     pub expanded_mcp_tools: BTreeSet<String>,
     pub skill_md_page: usize,
     pub skill_md_loaded_key: Option<(String, String)>,
@@ -148,7 +143,6 @@ pub struct MatrixWorkbenchState {
     pub skills_directory: skills_directory::SkillsDirectoryState,
     pub test_probes: MatrixAlignmentProbes,
 }
-
 
 #[derive(Default)]
 pub struct MatrixAlignmentProbes {
@@ -352,11 +346,7 @@ impl MatrixWorkbenchState {
         self.oauth_sheet = Some(mcp_oauth_sheet::McpOAuthSheetState::open(server));
     }
 
-    pub fn dispatch_mcp_oauth_logout(
-        &mut self,
-        tx: &UnboundedSender<Command>,
-        server_id: String,
-    ) {
+    pub fn dispatch_mcp_oauth_logout(&mut self, tx: &UnboundedSender<Command>, server_id: String) {
         self.oauth_logout_call = Some(crate::ui::key_sheet::PendingHubCall::start(
             tx,
             crate::hub::Request::McpOAuthLogout { server_id },
@@ -394,12 +384,7 @@ impl MatrixWorkbenchState {
         self.skills_directory.modal = None;
     }
 
-    pub fn jump_to_assigned_entry(
-        &mut self,
-        ui: &mut Ui<'_>,
-        cap: Capability,
-        entry_id: String,
-    ) {
+    pub fn jump_to_assigned_entry(&mut self, ui: &mut Ui<'_>, cap: Capability, entry_id: String) {
         self.set_active_tab(cap, MatrixPageTab::Assigned);
         self.paste_sheet = None;
         self.mcp_directory.guided = None;
@@ -436,15 +421,10 @@ impl MatrixWorkbenchState {
         }
     }
 
-    
-    pub fn render(
-        &mut self,
-        ui: &mut Ui<'_>,
-        props: &WorkbenchProps,
-    ) -> Vec<MatrixSideEffect> {
+    pub fn render(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) -> Vec<MatrixSideEffect> {
         self.sync_with_props(props, ui);
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-probes"))]
         {
             self.test_probes = MatrixAlignmentProbes::default();
         }
@@ -481,7 +461,7 @@ impl MatrixWorkbenchState {
                     trigger_search_now = true;
                 }
 
-                
+
                 if !props.workspace_is_local {
                     let banner_text = match cap {
                         Capability::Mcp => {
@@ -547,7 +527,7 @@ impl MatrixWorkbenchState {
                 self.open_paste_sheet(ui, props, prefill);
             }
 
-            
+
             self.render_inspector_sheet(ui, props, &mut effects);
             self.render_mcp_sources_sheet(ui, props, &mut effects);
             self.render_paste_import_sheet(ui, props, &mut effects);

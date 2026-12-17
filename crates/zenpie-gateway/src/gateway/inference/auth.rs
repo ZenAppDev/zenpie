@@ -1,5 +1,3 @@
-//! 推理面 API Key 鉴权、安全域边界校验、联邦请求头检查与标准错误信封。
-
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -12,7 +10,6 @@ use serde_json::{Value, json};
 use zenpie_api::{NetworkZone, federation_headers};
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret_hash};
 
-/// 进程启动时生成一次随机前缀，热路径用原子计数器派生唯一请求 ID，避免每次请求触发 OS CSPRNG 系统调用。
 fn next_request_id() -> String {
     static PREFIX: OnceLock<String> = OnceLock::new();
     static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -29,7 +26,6 @@ use super::{ErrorStyle, InboundProtocol, REQUEST_BUDGET};
 use crate::gateway::Shared;
 use crate::gateway::pipeline::PipelineResponse;
 
-/// 已鉴权的调用方。
 #[derive(Debug, Clone)]
 pub(crate) struct Caller {
     pub(crate) key_id: String,
@@ -37,20 +33,16 @@ pub(crate) struct Caller {
     pub(crate) models: Vec<String>,
     pub(super) allowed_zones: Vec<String>,
     pub(super) allowed_envs: Vec<String>,
-    /// API Key 绑定的安全域 Profile（06-multi-instance-federation.md）；与 Key 自身白名单取交集。
     pub(super) profile: Option<ZoneScope>,
 }
 
-/// 解析后的安全域 Profile。
 #[derive(Debug, Clone)]
 pub(super) struct ZoneScope {
     pub(super) zones: Vec<String>,
     pub(super) envs: Vec<String>,
-    /// Key 指向的 Profile 已不存在：fail-closed，拒绝一切安全域。
     pub(super) missing: bool,
 }
 
-/// 白名单为空表示该维度不限；设了环境标签白名单时，没有环境标签的节点不放行。
 fn zone_env_allowed(
     zones: &[String],
     envs: &[String],
@@ -84,7 +76,6 @@ impl Caller {
     }
 }
 
-/// 联邦入站上下文（纵深防环、单跳止步、共享追踪与预算透传）。
 #[derive(Debug, Clone)]
 pub(super) struct FederationContext {
     pub(super) via: Vec<String>,

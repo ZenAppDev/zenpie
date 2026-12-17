@@ -1,9 +1,9 @@
+use crate::federation::TraceRow;
 use std::collections::BTreeSet;
 use zenpie_api::{
     PoolStatus, ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot,
     ProviderQuotaStatus, ProviderQuotaWindow,
 };
-use crate::federation::TraceRow;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UsageTelemetrySummary {
@@ -161,8 +161,6 @@ impl UsageTelemetrySummary {
     }
 }
 
-
-
 pub fn normalized_trace_input_tokens(t: &TraceRow) -> u64 {
     let inp = t.input_tokens.unwrap_or(0);
     let cr = t.cache_read_tokens.unwrap_or(0);
@@ -175,18 +173,9 @@ pub fn normalized_trace_input_tokens(t: &TraceRow) -> u64 {
     }
 }
 
-
-
-
 pub const MIN_DECODE_MS: u64 = 100;
 
-
-
 pub const SUSPICIOUS_COLLAPSED_TPS: f64 = 2_000.0;
-
-
-
-
 
 pub fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64, output_tokens: u64) -> u64 {
     if total_ms == 0 || output_tokens <= 1 {
@@ -209,11 +198,6 @@ pub fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64, output_tokens: u64)
         _ => total_ms,
     }
 }
-
-
-
-
-
 
 pub fn format_token_count(n: u64) -> String {
     const THOUSAND: u64 = 1_000;
@@ -299,7 +283,6 @@ pub fn split_iso8601_time_and_offset(time_part: &str) -> Option<(&str, i64)> {
     Some((trimmed, 0))
 }
 
-
 pub fn parse_iso8601_unix_secs(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     let (date_part, time_part) = trimmed
@@ -327,7 +310,6 @@ pub fn parse_iso8601_unix_secs(raw: &str) -> Option<u64> {
     u64::try_from(utc_secs).ok()
 }
 
-
 pub fn format_timestamp_hms(ms: u64) -> Option<String> {
     if ms == 0 {
         return None;
@@ -335,7 +317,6 @@ pub fn format_timestamp_hms(ms: u64) -> Option<String> {
     let (_, _, _, h, m, s, _) = zenpie_x::local_time::civil_local_from_unix_secs(ms / 1_000);
     Some(format!("{h:02}:{m:02}:{s:02}"))
 }
-
 
 pub fn format_timestamp_full(ms: u64) -> Option<String> {
     if ms == 0 {
@@ -352,7 +333,6 @@ pub fn format_timestamp_full(ms: u64) -> Option<String> {
     ))
 }
 
-
 pub fn format_unix_secs_short(secs: u64) -> String {
     if secs == 0 {
         return "—".into();
@@ -360,8 +340,6 @@ pub fn format_unix_secs_short(secs: u64) -> String {
     let (_, mo, d, h, m, _, _) = zenpie_x::local_time::civil_local_from_unix_secs(secs);
     format!("{mo:02}-{d:02} {h:02}:{m:02}")
 }
-
-
 
 pub fn visible_quota_entries(resp: &ProviderQuotaResponse) -> Vec<&ProviderQuotaEntry> {
     resp.entries
@@ -374,8 +352,6 @@ pub fn visible_quota_entries(resp: &ProviderQuotaResponse) -> Vec<&ProviderQuota
         })
         .collect()
 }
-
-
 
 pub fn actionable_unconfigured_quotas<'a>(
     resp: &'a ProviderQuotaResponse,
@@ -530,10 +506,7 @@ pub fn format_quota_window_detail(win: &ProviderQuotaWindow, unit: Option<&str>)
     }
 }
 
-pub fn format_quota_remaining(
-    win: &ProviderQuotaWindow,
-    unit: Option<&str>,
-) -> Option<String> {
+pub fn format_quota_remaining(win: &ProviderQuotaWindow, unit: Option<&str>) -> Option<String> {
     let (Some(used), Some(limit)) = (win.used, win.limit) else {
         return None;
     };
@@ -552,10 +525,7 @@ pub fn format_quota_remaining(
     Some(format!("剩余 {}{}", format_quota_number(left), unit_suffix))
 }
 
-pub fn format_quota_reset_countdown(
-    win: &ProviderQuotaWindow,
-    now_secs: u64,
-) -> Option<String> {
+pub fn format_quota_reset_countdown(win: &ProviderQuotaWindow, now_secs: u64) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(ts) = win
         .resets_at
@@ -609,5 +579,5 @@ pub mod context_card_viz;
 pub mod log_parser;
 pub mod mismatch;
 pub mod overview;
-pub mod trace_drawer;
 pub mod requests;
+pub mod trace_drawer;

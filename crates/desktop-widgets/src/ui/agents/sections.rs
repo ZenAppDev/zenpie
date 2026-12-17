@@ -2,7 +2,7 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::WebSearchMode;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-probes"))]
 use super::LAST_AGENTS_PROBE;
 use super::{
     AGENT_WEB_SEARCH_MODES, AgentUiAction, GLOBAL_CONTEXT_LIMIT_PRESETS, canonical_agent_id,
@@ -22,7 +22,6 @@ use crate::ui::models::route_catalog::{
 };
 use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::plugin_icon_badge;
-
 
 pub fn derive_global_policy_defaults(
     detected_rows: &[&LiveAgentRow],
@@ -61,7 +60,6 @@ pub fn derive_global_policy_defaults(
         has_divergence,
     )
 }
-
 
 pub fn format_context_override_summary(
     live: &LiveMatrix,
@@ -105,14 +103,12 @@ pub fn format_context_override_summary(
     }
 }
 
-
 pub fn render_policy_section_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) {
     ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
         label(ui, type_scale::GROUP, p.text_primary, title).font_weight(weight(600));
         label(ui, type_scale::SUB, p.text_secondary, subtitle).w_fill();
     });
 }
-
 
 pub fn render_web_search_mode_section(
     ui: &mut Ui<'_>,
@@ -228,7 +224,7 @@ pub fn render_web_search_mode_section(
                 "自动模式优先使用模型自带联网搜索，不支持时自动切换到已启用的 MCPs 搜索工具。",
             );
 
-            
+
             ui.column().w_fill().gap(12.0).children(|ui| {
                 for chunk in AGENT_WEB_SEARCH_MODES.chunks(cols) {
                     ui.row().w_fill().items_stretch().gap(12.0).children(|ui| {
@@ -269,14 +265,13 @@ pub fn render_web_search_mode_section(
                     });
             }
         });
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     LAST_AGENTS_PROBE.with(|slot| {
         slot.borrow_mut().defaults_web_card_rect = Some(card_resp.rect());
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 }
-
 
 pub fn render_global_strategy_strip(
     ui: &mut Ui<'_>,
@@ -462,11 +457,11 @@ pub fn render_global_strategy_strip(
                     });
             }
         });
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     LAST_AGENTS_PROBE.with(|slot| {
         slot.borrow_mut().defaults_policy_card_rect = Some(card_resp.rect());
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 
     if changed {
@@ -479,7 +474,6 @@ pub fn render_global_strategy_strip(
         });
     }
 }
-
 
 pub fn render_agent_rail_item(
     ui: &mut Ui<'_>,
@@ -562,7 +556,6 @@ pub fn render_agent_rail_item(
 
     clicked
 }
-
 
 pub fn render_global_context_limit_section(
     ui: &mut Ui<'_>,
@@ -657,8 +650,8 @@ pub fn render_global_context_limit_section(
                                                 }));
                                             });
                                         pointer_on_hover(ui, &resp);
-                                        
-                                        
+
+
                                         if resp.clicked() && server_cap != val {
                                             input_text = format_context_input_value(val);
                                             err_msg = None;
@@ -698,11 +691,11 @@ pub fn render_global_context_limit_section(
                     }
                 });
         });
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     LAST_AGENTS_PROBE.with(|slot| {
         slot.borrow_mut().defaults_ctx_card_rect = Some(card_resp.rect());
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 
     if apply_custom {

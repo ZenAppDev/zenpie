@@ -1,5 +1,3 @@
-//! Tray live-snapshot hydration, gateway admin IPC/HTTP probing, and local daemon helpers.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,12 +106,6 @@ impl FileStamp {
     }
 }
 
-/// Lightweight filesystem fingerprint of local `zenpie-agent` state shared between the main
-/// window's `LocalHost` and the background tray `SyncWorker`.
-///
-/// Because `LocalHost` loads `agent-active.json`, `agent-trust-ledger.toml`, and
-/// `state/agent-sync-state.json` in `open_with_dirs`, changes to `state_files` by the main window
-/// require re-opening `LocalHost`, whereas changes only to `plugins_dir` require `host.refresh()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct LocalAgentDiskStamp {
     pub(super) state_files: [FileStamp; 3],
@@ -167,8 +159,6 @@ fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
     }
 }
 
-/// Collect canonical agent IDs -> latest observed model from live in-flight requests and recent
-/// local gateway traces so tools actively sending traffic through ZenPie always appear in the tray.
 pub(super) fn collect_traffic_agents(
     traces: &[RequestTrace],
     in_flight: &[InFlightRequest],
@@ -311,8 +301,6 @@ pub(super) fn build_agent_items_with_traffic(
         }
     }
 
-    // Surface tools actively sending traffic through ZenPie (even if `agent-*` plugin is not yet
-    // installed or `LocalHost` is unavailable) so active users never see an empty AI Tools tab.
     let mut fallback_ids: Vec<(String, Option<String>, bool)> = traffic_agents
         .iter()
         .map(|(aid, m)| (aid.clone(), m.clone(), true))
@@ -443,12 +431,6 @@ fn active_mcp_hub_id(plugins: &[PluginInfo]) -> Option<String> {
         .map(|p| p.id.clone())
 }
 
-/// Build the tray popover's enabled MCP list from the exact same plugin-grouped capability model
-/// used by the main window MCP matrix (`crate::matrix::active_mcp_capabilities`).
-///
-/// Combines active `Slot::Tools` plugins (1 entry per plugin), enabled external MCP servers, and
-/// active federated peers while excluding disabled, unassigned, detached-plugin, and removed-peer
-/// rows. Never injects demo fixtures into live runtime state.
 pub(super) fn build_mcp_items(
     mcp_hub_id: &str,
     mcp_settings: &serde_json::Value,
@@ -532,8 +514,6 @@ fn count_skill_dirs_with_manifest(root: &Path) -> usize {
         if path.join("SKILL.md").is_file() {
             count += 1;
         } else if name_str == "local" {
-            // `data/skills/local/` is a container directory; only count actual skill subdirectories
-            // that contain a `SKILL.md` file inside it.
             count += count_skill_dirs_with_manifest(&path);
         }
     }

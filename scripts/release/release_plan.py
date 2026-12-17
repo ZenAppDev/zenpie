@@ -1,17 +1,3 @@
-#!/usr/bin/env python3
-"""Stage 1 `release-plan`（docs/architecture/04-cicd-ota.md 的「正式版与预发布怎么触发」一节）。
-
-1. 扫描 `before..HEAD` 的提交主题，没有 `[release]` 就静默结束（`release=false`）；
-2. 防重跑：HEAD 已被稳定 Tag 指向，或某个稳定 Tag 指向的 `chore(release): bump to X.Y.Z` 提交的唯一父提交就是 HEAD；
-3. 已占版本 = 远端 Git Tags ∪ GitHub Releases；按 releaselib.py `choose_version` 的规则仲裁空闲版本；
-4. 手工预备的 bump 提交（版本空闲且不低于最高标签）直接复用；
-5. 否则在内存里改写 Cargo.toml / Cargo.lock / CHANGELOG.md，全部校验通过后落盘、提交，
-   推到临时引用 `refs/heads/ci/release-<version>-<run_id>`，**绝不动 main**。
-
-输出（`$GITHUB_OUTPUT`）：release、reason、version、tag、sha、prev_tag、cleanup_ref、notes。
-
-`--self-test` 在临时裸仓里回归全部分支，不触网。
-"""
 
 from __future__ import annotations
 
@@ -26,7 +12,7 @@ import urllib.request
 from typing import Iterable, List, Optional, Set
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from releaselib import (  # noqa: E402
+from releaselib import (
     BUMP_SUBJECT_RE,
     ReleaseError,
     Version,
@@ -60,7 +46,6 @@ def release_subjects(before: Optional[str], head: str, cwd: str) -> List[str]:
 
 
 def remote_tags(remote: str, cwd: str) -> dict:
-    """`tag -> commit sha`（annotated tag 优先取 peeled `^{}`）。"""
     out = git(["ls-remote", "--tags", remote, "refs/tags/v*"], cwd=cwd)
     tags: dict = {}
     for line in out.splitlines():
@@ -83,7 +68,7 @@ def github_release_tags(repo: str) -> List[str]:
             f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}",
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - 固定 api.github.com
+        with urllib.request.urlopen(req, timeout=30) as resp:
             batch = json.load(resp)
         tags.extend(r.get("tag_name", "") for r in batch)
         if len(batch) < 100:
@@ -111,7 +96,6 @@ def already_released(head: str, tags: dict, cwd: str, prerelease: bool = False) 
 
 
 def detect_release_mode(subjects: List[str], mode: str, force: bool) -> Optional[bool]:
-    """返回 `None`（不发版）、`False`（正式版）或 `True`（`-rc.N` 预发布）。"""
     if mode == "stable":
         return False
     if mode == "rc":
@@ -225,7 +209,6 @@ def plan(
         version = fmt_release_version(target_base, next_rc)
 
     date = today or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    # 先在内存里完成改写与校验，全部通过才落盘；预发布允许 CHANGELOG 为空
     new_changelog = (
         promote_changelog(changelog, version, date, prev or None, allow_empty=prerelease)
         if changelog is not None
@@ -265,7 +248,6 @@ def plan(
     }
 
 
-# ---------------------------------------------------------------- 自测
 
 CHANGELOG_TMPL = """# Changelog
 
@@ -312,7 +294,6 @@ def _write(root: str, name: str, text: str) -> None:
 
 
 def make_fixture(tmp: str, version: str = "0.1.0", entries: str = "- Add a feature") -> tuple:
-    """临时裸仓 + 工作克隆，main 上有一条带 `[release]` 的提交。返回 (bare, work)。"""
     bare = os.path.join(tmp, "origin.git")
     work = os.path.join(tmp, "work")
     git(["init", "--quiet", "--bare", "-b", "main", bare])
@@ -336,7 +317,6 @@ def self_test() -> None:
 
     tmp = tempfile.mkdtemp(prefix="zenpie-release-plan-")
     try:
-        # 1. 无 [release] 标记：静默结束
         case("无 [release] 标记静默结束")
         _, work = make_fixture(os.path.join(tmp, "c1"))
         git(["commit", "--quiet", "--allow-empty", "-m", "fix: 🐛 normal"], cwd=work)
@@ -344,7 +324,6 @@ def self_test() -> None:
         r = plan(work, head, git(["rev-parse", "HEAD~1"], cwd=work), "1")
         assert r["release"] == "false", r
 
-        # 2. 正常规划：版本空闲 → 三文件改写，推临时引用，main 不动
         case("空闲版本：改写三文件并推送临时引用，main 不动")
         bare, work = make_fixture(os.path.join(tmp, "c2"), "0.1.0")
         head = git(["rev-parse", "HEAD"], cwd=work)
@@ -363,7 +342,6 @@ def self_test() -> None:
         assert "[0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0" in changelog, changelog
         assert r["notes"].strip() == "- Add a feature", r
 
-        # 3. 版本已被 Tag 占用：PATCH 递增；GitHub Release 残留占名同样跳过
         case("版本被 Tag / Release 占用时递增 PATCH")
         bare, work = make_fixture(os.path.join(tmp, "c3"), "0.1.0")
         git(["tag", "v0.1.0"], cwd=work)
@@ -378,7 +356,6 @@ def self_test() -> None:
             ["show", f"{r['sha']}:CHANGELOG.md"], cwd=work
         )
 
-        # 4. 空 CHANGELOG：正式版硬门禁，预发布放行且保持原 CHANGELOG 不变
         case("空 CHANGELOG 区段：正式版拦截，RC 预发布放行")
         _, work = make_fixture(os.path.join(tmp, "c4"), entries="<!-- 在这里写变更 -->\n- TBD")
         head_empty = git(["rev-parse", "HEAD"], cwd=work)
@@ -397,7 +374,6 @@ def self_test() -> None:
             "Cargo.toml",
         ]
 
-        # 4b. 手工 RC bump 提交缺少 CHANGELOG 条目同样放行
         case("手工 RC bump 提交缺少 CHANGELOG 条目时放行")
         git(["checkout", "--quiet", "main"], cwd=work)
         _write(work, "Cargo.toml", CARGO_TOML_TMPL.format(v="0.1.0-rc.2"))
@@ -407,7 +383,6 @@ def self_test() -> None:
         r_manual_rc = plan(work, manual_rc_head, ZERO, "3", mode="rc", push=False)
         assert r_manual_rc["reason"] == "manual rc bump commit" and r_manual_rc["notes"] == "", r_manual_rc
 
-        # 5. 防重跑：HEAD 已发布 / bump 提交的父提交就是 HEAD
         case("重跑同一提交不凭空造新补丁号")
         bare, work = make_fixture(os.path.join(tmp, "c5"))
         head = git(["rev-parse", "HEAD"], cwd=work)
@@ -420,7 +395,6 @@ def self_test() -> None:
         r3 = plan(work, head, ZERO, "11")
         assert r3["release"] == "false", r3
 
-        # 6. 手工预备 bump 提交：直接复用，不叠加二次 bump
         case("复用手工 bump 提交")
         bare, work = make_fixture(os.path.join(tmp, "c6"), "0.3.0")
         _write(work, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.3.0] - 2026-01-01\n\n- Hand written\n")
@@ -430,7 +404,6 @@ def self_test() -> None:
         assert r["reason"] == "manual bump commit" and r["sha"] == head and r["cleanup_ref"] == "", r
         assert r["notes"] == "- Hand written", r
 
-        # 7. 工作区版本低于最高标签：从最高标签起递增
         case("工作区版本低于最高标签")
         bare, work = make_fixture(os.path.join(tmp, "c7"), "0.1.0")
         git(["tag", "v0.4.0", "HEAD"], cwd=work)
@@ -439,11 +412,9 @@ def self_test() -> None:
         r = plan(work, git(["rev-parse", "HEAD"], cwd=work), ZERO, "1", push=False)
         assert r["version"] == "0.4.1", r
 
-        # 8. 预发布 / 非 v 前缀标签不参与仲裁
         case("预发布与无关标签不占名")
         assert stable_tag_versions(["v1.0.0-rc.1", "sdk-v2.0.0", "v1.2.3", "refs/tags/v1.2.4^{}"]) == [(1, 2, 3), (1, 2, 4)]
 
-        # 9. PATCH 满 9 进位 MINOR（0.4.9 → 0.5.0；MINOR 不自动越过 1.0.0）
         case("PATCH 满 9 进位 MINOR 且不自动跨主版本")
         assert choose_version((0, 0, 3), [(0, 0, 1), (0, 0, 2)]) == (0, 0, 3)
         assert choose_version((0, 4, 0), [(0, 4, 0)]) == (0, 4, 1)
@@ -452,7 +423,6 @@ def self_test() -> None:
         assert choose_version((0, 4, 0), [(0, 4, 9), (0, 5, 0)]) == (0, 5, 1)
         assert choose_version((0, 9, 9), [(0, 9, 9)]) == (0, 10, 0)
 
-        # 10. [release:rc] 预发布规划、递增、防重跑与同提交转正
         case("[release:rc] 预发布递增、不改 main，且允许同提交转正发布正式版")
         bare, work = make_fixture(os.path.join(tmp, "c10"), "0.1.0")
         git(["tag", "v0.1.0", "HEAD"], cwd=work)
@@ -468,11 +438,9 @@ def self_test() -> None:
         assert git(["rev-parse", "refs/heads/main"], cwd=bare) == head1
         git(["push", "--quiet", "origin", f"{r_rc1['sha']}:refs/tags/v0.1.1-rc.1"], cwd=work)
 
-        # 同一提交重复 [release:rc] 必须拦截
         r_rc1_dup = plan(work, head1, ZERO, "102", mode="rc", push=False)
         assert r_rc1_dup["release"] == "false" and "already released" in r_rc1_dup["reason"], r_rc1_dup
 
-        # 修复提交继续 [release:rc] → rc.2，prev_tag 指向 rc.1；extra_tags 含 rc.2 时跳到 rc.3
         git(["checkout", "--quiet", "main"], cwd=work)
         _write(work, "CHANGELOG.md", CHANGELOG_TMPL.format(entries="- RC feature\n- RC fix"))
         git(["commit", "--quiet", "-am", "fix: 🐛 rc fix [release:rc]"], cwd=work)
@@ -482,12 +450,10 @@ def self_test() -> None:
         r_rc3 = plan(work, head2, head1, "104", extra_tags=["v0.1.1-rc.2"], push=False)
         assert r_rc3["version"] == "0.1.1-rc.3" and r_rc3["prev_tag"] == "v0.1.1-rc.2", r_rc3
 
-        # 同一 head1 虽已发 rc.1，仍可通过 mode=stable 直接转正发布正式版 0.1.1
         r_stable = plan(work, head1, ZERO, "105", mode="stable", push=False, today="2026-03-03")
         assert r_stable["release"] == "true" and r_stable["prerelease"] == "false", r_stable
         assert r_stable["version"] == "0.1.1" and r_stable["prev_tag"] == "v0.1.0", r_stable
 
-        # 11. 同时包含 [release] 与 [release:rc] 时报错
         case("同时包含 [release] 与 [release:rc] 时报错中止")
         try:
             detect_release_mode(["feat: a [release]", "fix: b [release:rc]"], "auto", False)

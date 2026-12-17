@@ -1,19 +1,3 @@
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["fonttools>=4.50", "uharfbuzz>=0.40"]
-# ///
-"""ZenPie 品牌资产生成脚本。
-
-符号几何、色阶、字标与 App 图标都在本文件里用代码定义，`svg/`、`png/`、`icons/`、`web/` 全部由它生成。
-用法：
-  uv run assets/brand/build.py                       # 默认：5 套标准配色 SVG + 默认配色（graphite）全套栅格/图标
-  uv run assets/brand/build.py --readme-banner       # 只生成深浅两版 README 横幅
-  uv run assets/brand/build.py --all-rasters         # 为所有选中配色生成 PNG / ICO
-  uv run assets/brand/build.py --extra signature     # 追加混色扩展配色（如 signature）
-  uv run assets/brand/build.py --all                 # 含扩展配色 + 全量栅格
-
-PNG 栅格化需要本机 Chrome / Chromium（可用 CHROME=... 指定）；.icns 需要 macOS 的 iconutil。
-"""
 
 import argparse
 import base64
@@ -36,36 +20,28 @@ from fontTools.varLib.instancer import instantiateVariableFont
 ROOT = Path(__file__).resolve().parent
 PHI = (1 + 5**0.5) / 2
 
-# ================================================================ 几何
-# 256 画布。几何从 ChatGPT 草图的密集轮廓测量拟合而来（IoU ≈ 0.965），保留草图的轻微不对称。
-# 折纸感的三个关键：
-#   1. 上折痕与 Z 通道边共线，上折面是三角形 V1·R1·p；
-#   2. 六边形边 ≈26.6°（2:1）、色带边 ≈19–20°、通道上 44° / 下 56°；
-#   3. 分角圆角：顶 / 底点大圆角，色带尖头锐利，下块"鼻头"是剪断的纸带端头（斜切边 + 两个小圆角）。
 GEOM = dict(
     left_x=31, right_x=225,
-    t1=(31, 65.5),  # 上色带尖头（外框左上）
-    hull_top=26.57,  # 左上边角度
-    v0_x=125,  # 顶点 x（草图略偏左）
-    band_up=19.2,  # 上色带下沿
-    p=(139, 143),  # 上折面内尖
-    crease_up=43.6,  # 上折痕 = 通道边
-    fold_low=19.8,  # 上折面下沿
-    l1_y=139.7,  # 下块左上角
-    low_top=23.3,  # 下块上沿
-    channel_low=56,  # 下通道边
-    n2=(120.5, 114.5),  # 鼻头通道侧角
-    nose_end=14,  # 鼻头斜切边
+    t1=(31, 65.5),
+    hull_top=26.57,
+    v0_x=125,
+    band_up=19.2,
+    p=(139, 143),
+    crease_up=43.6,
+    fold_low=19.8,
+    l1_y=139.7,
+    low_top=23.3,
+    channel_low=56,
+    n2=(120.5, 114.5),
+    nose_end=14,
     band_low=20.4, band_low_pt=(189, 197),
     v4_y=198, hull_bl=23.9, hull_br=28.9, v3_x=122.7,
 )
-# 每个角：(半径, 入边拉伸, 出边拉伸)；拉伸 > 0 让曲线在该侧更长更缓（平滑圆角）
 R_UP = dict(t1=(1.5, 0, 0), v0=(25, 0, 0), v1=(15, 0.2, 0.2), r1=(9, 0.35, 0.1), p=(2, 0, 0), q=(0, 0, 0))
 R_LOW = dict(l1=(10, 0.15, 0.15), n1=(8, 0.3, 0), n2=(5, 0, 0), z=(0, 0, 0), t2=(2, 0, 0), v3=(28, 0, 0),
              v4=(14, 0.15, 0.15))
-UPPER_SOFT, LOWER_SOFT = 0.8, 3.5  # 折痕过渡宽度：上折痕锐利，下折痕柔和
+UPPER_SOFT, LOWER_SOFT = 0.8, 3.5
 
-# 小尺寸专用版（≤ 32px）：通道加宽、尖角更圆，只用平涂两色。借鉴 Cursor：每个尺寸档单独做光学修正。
 SMALL_GEOM = dict(p=(146, 143), n2=(113.5, 116.5))
 SMALL_R_UP = dict(t1=(3.5, 0, 0), p=(4, 0, 0), v1=(18, 0.2, 0.2), r1=(12, 0.3, 0.1))
 SMALL_R_LOW = dict(t2=(4, 0, 0), n1=(9, 0.3, 0), n2=(6, 0, 0))
@@ -88,7 +64,7 @@ def meet(p, d, q, e):
     return add(p, mul(d, cross(sub(q, p), e) / cross(d, e)))
 
 
-def ang_dir(deg):  # 屏幕坐标（y 向下），deg 为相对 +x 轴向下的角度
+def ang_dir(deg):
     return (math.cos(math.radians(deg)), math.sin(math.radians(deg)))
 
 
@@ -124,19 +100,17 @@ def polygons(small=False):
     t2 = meet(z, ang_dir(G["band_low"]), v3, ang_dir(-G["hull_br"]))
     low = [l1, n1, n2, z, t2, v3, v4]
     low_r = [r_low[k] for k in ("l1", "n1", "n2", "z", "t2", "v3", "v4")]
-    # (顶点, 圆角, 折痕(点, 方向), 折痕起点下标, 折痕终点下标)
     return (up, up_r, (q, crease), 2, 5), (low, low_r, (z, unit(sub(v4, z))), 6, 3)
 
 
 def corner(prev, cur, nxt, spec):
-    """半径 r 的圆角，用一段三次贝塞尔表示；拉伸参数让入 / 出两侧可以不对称。"""
     r, s_in, s_out = spec
     if r <= 0:
         return None
     u, v = unit(sub(prev, cur)), unit(sub(nxt, cur))
     ang = math.acos(max(-1.0, min(1.0, u[0] * v[0] + u[1] * v[1])))
     d = r / math.tan(ang / 2)
-    k = 4 / 3 * math.tan((math.pi - ang) / 4) * math.tan(ang / 2)  # 正圆弧的控制柄比例
+    k = 4 / 3 * math.tan((math.pi - ang) / 4) * math.tan(ang / 2)
     a = min(d * (1 + s_in), 0.48 * math.dist(prev, cur))
     b = min(d * (1 + s_out), 0.48 * math.dist(nxt, cur))
     p0, p3 = add(cur, mul(u, a)), add(cur, mul(v, b))
@@ -175,7 +149,6 @@ def outline_points(pts, specs, steps=24):
 
 
 def split(pts, specs, crease, fold_from, fold_to):
-    """沿折痕把一块切成色带与折面（平涂双色版用）。"""
     n, cs = len(pts), _corners(pts, specs)
     c = cs[fold_from]
     side = lambda t: cross(crease[1], sub(bez(c, t)[0], crease[0]))
@@ -205,7 +178,6 @@ _pts = outline_points(*UP[:2]) + outline_points(*LOW[:2])
 BBOX = (min(p[0] for p in _pts), min(p[1] for p in _pts), max(p[0] for p in _pts), max(p[1] for p in _pts))
 SYM_W, SYM_H = BBOX[2] - BBOX[0], BBOX[3] - BBOX[1]
 
-# ================================================================ 色阶（OKLCH）
 def _lin(c): return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 def _gam(c): return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
 
@@ -221,7 +193,6 @@ def _oklch_rgb(L, C, H):
 
 
 def oklch(L, C, H):
-    """OKLCH → HEX；超出 sRGB 色域时只降彩度，保住明度台阶。"""
     ok = lambda c: all(-1e-4 <= x <= 1 + 1e-4 for x in _oklch_rgb(L, c, H))
     if not ok(C):
         lo, hi = 0.0, C
@@ -232,9 +203,8 @@ def oklch(L, C, H):
     return "#" + "".join(f"{round(max(0, min(1, _gam(max(0, x)))) * 255):02X}" for x in _oklch_rgb(L, C, H))
 
 
-# 5 阶：亮面高光 b1 → 亮面 b2 → 亮面暗部 b3 → 折面 f1 → 折面深处 f2。明度台阶取自草图实测。
 LIGHT_L = (0.68, 0.61, 0.55, 0.43, 0.34)
-DARK_L = (0.74, 0.66, 0.60, 0.47, 0.38)  # 深色背景上整体提亮
+DARK_L = (0.74, 0.66, 0.60, 0.47, 0.38)
 CHROMA_K = (0.80, 0.95, 1.0, 1.0, 0.90)
 HUE_DRIFT = (0, 0, 0, 1, 2)
 
@@ -243,7 +213,7 @@ def ramp(h, c, Ls, ck=CHROMA_K):
     return [oklch(L, c * k, h + dh) for L, k, dh in zip(Ls, ck, HUE_DRIFT)]
 
 
-def tint_ramp(h, c):  # 彩色图标底上的"白纸"
+def tint_ramp(h, c):
     return [oklch(L, k, h) for L, k in ((1.0, 0), (0.975, 0.012 * c / 0.2), (0.95, 0.02 * c / 0.2),
                                         (0.86, 0.045 * c / 0.2), (0.78, 0.06 * c / 0.2))]
 
@@ -253,7 +223,6 @@ GRAPHITE_LIGHT = ramp(265, 0.02, (0.62, 0.52, 0.45, 0.33, 0.23), NEUTRAL)
 GRAPHITE_DARK = ramp(265, 0.015, (0.98, 0.90, 0.83, 0.64, 0.52), NEUTRAL)
 GRAPHITE_BG = (oklch(0.33, 0.012, 265), oklch(0.17, 0.008, 265))
 COBALT_LIGHT, COBALT_DARK = ramp(263, 0.215, LIGHT_L), ramp(263, 0.215, DARK_L)
-# 名称: (中文名, 浅底色阶, 深底色阶, 图标底渐变 (起, 止), 图标符号色阶)
 PALETTES = {
     "graphite": ("石墨（默认，light 图标）", GRAPHITE_LIGHT, GRAPHITE_DARK, GRAPHITE_BG, GRAPHITE_DARK),
     "cobalt": ("钴蓝", COBALT_LIGHT, COBALT_DARK,
@@ -265,20 +234,17 @@ PALETTES = {
     "midnight": ("午夜蓝", ramp(262, 0.16, (0.55, 0.47, 0.41, 0.31, 0.23)),
                  ramp(262, 0.17, (0.72, 0.64, 0.58, 0.45, 0.36)),
                  (oklch(0.42, 0.15, 262), oklch(0.22, 0.10, 266)), tint_ramp(262, 0.15)),
-    # 扩展配色：不进默认产物，用 --extra signature 或 --all 按需生成
     "signature": ("石墨 + 一抹钴蓝（扩展）", GRAPHITE_LIGHT, GRAPHITE_DARK, GRAPHITE_BG, GRAPHITE_DARK),
 }
 STANDARD_PALETTES = ("graphite", "cobalt", "indigo", "ocean", "midnight")
 EXTRA_PALETTES = ("signature",)
-# 强调折面：只给上折面换色。名称: (浅底用, 深底用, 深色图标用)
 ACCENTS = {"signature": (COBALT_LIGHT, COBALT_DARK, COBALT_DARK)}
-DEFAULT = "graphite"  # 默认配色：纯石墨黑白灰
-DEFAULT_MODE = "light"  # 默认图标用 light（纸白底 + 石墨符号）：和 Cursor 默认的深色图标反过来，减少混淆
+DEFAULT = "graphite"
+DEFAULT_MODE = "light"
 INK, PAPER = "#14161A", "#F3F5F8"
 
 
 def lower_fold_near(r5):
-    """下折痕附近的折面色：介于亮面暗部与折面之间，两侧色调接近，折痕才柔和。"""
     a, b = _to_oklch(r5[2]), _to_oklch(r5[3])
     return oklch((a[0] + b[0]) / 2 - 0.02, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2)
 
@@ -294,7 +260,6 @@ def _to_oklch(h):
     return L, math.hypot(A, B), math.degrees(math.atan2(B, A)) % 360
 
 
-# ================================================================ 符号渲染
 def _grad(gid, p0, p1, stops):
     s = "".join(f'<stop offset="{fmt(o)}" stop-color="{c}"' + ("" if a == 1 else f' stop-opacity="{a}"') + "/>"
                 for o, c, a in stops)
@@ -303,7 +268,6 @@ def _grad(gid, p0, p1, stops):
 
 
 def _crease_grad(gid, crease, toward, soft, near, far, depth):
-    """垂直于折痕的渐变：色带一侧透明，折痕处为 near，深入折面为 far。"""
     c, d = crease
     n = (-d[1], d[0])
     if (toward[0] - c[0]) * n[0] + (toward[1] - c[1]) * n[1] < 0:
@@ -314,8 +278,6 @@ def _crease_grad(gid, crease, toward, soft, near, far, depth):
 
 
 def symbol(r5, pid, accent=None):
-    """渐变版符号 → (defs, body)。光影沿用草图：上折痕最亮色带碰最暗折面，下折痕两侧色调接近。
-    accent：给上折面单独用的色阶（默认配色的“一抹蓝”）。"""
     b1, b2, b3, f1, f2 = r5
     uf1, uf2 = (accent[3], accent[4]) if accent else (f1, f2)
     up, low = UP[0], LOW[0]
@@ -329,7 +291,6 @@ def symbol(r5, pid, accent=None):
 
 
 def symbol_flat(band, fold, small=False, accent=None):
-    """2D 平涂双色版：主 logo 默认用它；small=True 为 ≤ 32px 专用几何；accent 为上折面的强调色。"""
     up, low = (SM_UP, SM_LOW) if small else (UP, LOW)
     ub, uf = split(*up)
     lb, lf = split(*low)
@@ -345,12 +306,10 @@ def symbol_mono(color):
 
 
 def place(body, x, y, h):
-    """把符号按真实外框放到 (x, y)，高度 h。"""
     k = h / SYM_H
     return f'<g transform="translate({fmt(x - BBOX[0] * k)} {fmt(y - BBOX[1] * k)}) scale({k:.5f})">{body}</g>'
 
 
-# ================================================================ 字标（Geist SemiBold 600，字距 −0.025em，转轮廓）
 GEIST_URL = "https://raw.githubusercontent.com/google/fonts/main/ofl/geist/Geist%5Bwght%5D.ttf"
 GEIST_LOC = {"wght": 600}
 TRACKING = -0.025
@@ -380,7 +339,6 @@ def wordmark(text="ZenPie"):
 
 WORD = wordmark()
 
-# 组合比例：大写高 = 符号高 / 3，字标与符号间距 = 大写高 × 0.7（定稿时目测确认的比例）
 CAP_RATIO, GAP_RATIO, PAD = 1 / 3, 0.7, 16
 
 
@@ -408,9 +366,6 @@ def stacked(sym_body, ink, h=200):
     return (width, math.ceil(base + PAD)), body
 
 
-# ================================================================ App 图标
-# 1024 画布，沿用 macOS 图标模板：圆角矩形主体 824（四周各留 100），圆角半径 ≈ 主体 × 22.5%。
-# 符号高度 = 主体 / φ（黄金分割，≈ 0.618），符号外框居中后再上移 1%（视觉中心略高于几何中心）。
 ICON = 1024
 BODY_INSET = 100
 BODY = ICON - 2 * BODY_INSET
@@ -419,15 +374,12 @@ SYMBOL_H = BODY / PHI
 OPTICAL_LIFT = 0.01
 
 
-LIGHT_BG = ("#FFFFFF", "#E7E9EE")  # light 图标 / 头像的纸白底
+LIGHT_BG = ("#FFFFFF", "#E7E9EE")
 LIGHT_STROKE = "#DADDE3"
-AVATAR_SYMBOL = 0.56  # 圆形头像里符号高度 / 直径（圆的内切空间比方块小）
+AVATAR_SYMBOL = 0.56
 
 
 def app_icon(name, mode="dark", shape="tile", small=False):
-    """mode: dark = 配色深底 + 浅色符号；light = 纸白底 + 配色符号。
-    shape: tile（macOS 模板）/ full（全出血）/ circle / square（头像）。
-    small: ≤ 32px 专用版，符号换成小尺寸几何的平涂两色。"""
     _, light, _, (bg0, bg1), sym_r5 = PALETTES[name]
     acc_light, _, acc_icon = ACCENTS.get(name, (None, None, None))
     r5, acc = (sym_r5, acc_icon) if mode == "dark" else (light, acc_light)
@@ -458,7 +410,6 @@ def app_icon(name, mode="dark", shape="tile", small=False):
     return doc((ICON, ICON), body, defs)
 
 
-# ================================================================ README 横幅
 README_BANNER_SIZE = (1440, 360)
 README_BANNER_THEMES = {
     "light": {
@@ -489,7 +440,6 @@ def readme_banner(theme):
     frame = f'width="{width}" height="{height}" rx="24"'
     clip = f'<clipPath id="frame"><rect {frame}/></clipPath>'
 
-    # 两端借用标志的折面，中央留给完整的官方横版组合。
     body = (f'<g clip-path="url(#frame)"><rect {frame} fill="url(#base)"/>'
             + place(contour, -116, -221, 592) + place(folds, -155, -182, 592)
             + place(contour, 1056, -25, 568) + place(folds, 1136, -68, 568)
@@ -509,7 +459,6 @@ def render_readme_banners():
         render(readme_banner(theme), out, *README_BANNER_SIZE)
 
 
-# ================================================================ 输出
 def doc(size, body, defs="", title="ZenPie"):
     w, h = size
     d = f"<defs>{defs}</defs>" if defs else ""
@@ -595,8 +544,6 @@ def main():
     for d in ("svg/symbol", "svg/logo", "svg/icon", "svg/avatar", "png/logo", "png/avatar"):
         (ROOT / d).mkdir(parents=True)
 
-    # 符号与组合：每套选中配色 × 浅底 / 深底。借鉴 Cursor 的维度分档：主版是 2D 平涂，
-    # `-gradient` 是 2.5D 渐变版，只用于大图和 App 图标。
     for name in selected:
         _, light, dark, _, _ = PALETTES[name]
         acc_light, acc_dark, _ = ACCENTS.get(name, (None, None, None))
@@ -616,7 +563,6 @@ def main():
     d, w, cap = WORD
     write("svg/logo/zenpie-wordmark.svg", doc((w, cap), f'<path fill="{INK}" transform="translate(0 {fmt(cap)})" d="{d}"/>'))
 
-    # App 图标与头像：每套选中配色 × dark / light，结构完全一致
     icons = {}
     for name in selected:
         for mode in ("dark", "light"):
@@ -626,7 +572,6 @@ def main():
             for shape in ("circle", "square"):
                 write(f"svg/avatar/zenpie-avatar-{name}-{mode}-{shape}.svg", app_icon(name, mode, shape))
 
-    # 栅格资产（≤ 32px 用小尺寸专用版；默认只生成 DEFAULT 配色，避免仓库膨胀）
     def icon_png(name, mode, s):
         return ROOT / f"png/icon/{name}/zenpie-icon-{name}-{mode}-{s}.png"
 
@@ -638,7 +583,7 @@ def main():
             ico([(s, icon_png(name, mode, s)) for s in (16, 32, 64, 256)], ROOT / f"icons/zenpie-{name}-{mode}.ico")
             for shape in ("circle", "square"):
                 render(app_icon(name, mode, shape), ROOT / f"png/avatar/zenpie-avatar-{name}-{mode}-{shape}-512.png", 512, 512)
-        if name == DEFAULT and shutil.which("iconutil"):  # .icns 每个约 800 KB，只给默认配色打包
+        if name == DEFAULT and shutil.which("iconutil"):
             for mode in ("dark", "light"):
                 with tempfile.TemporaryDirectory() as tmp:
                     iset = Path(tmp, "zenpie.iconset")
@@ -656,7 +601,6 @@ def main():
                 render(svg, ROOT / f"png/logo/zenpie-logo-horizontal-{name}-{bg}{suffix}-1200w.png", 1200,
                        round(1200 * vh / vw))
 
-    # Web：默认配色 + 默认图标模式做 favicon（≤ 32px 用小尺寸专用版）
     write("web/favicon.svg", icons[(DEFAULT, DEFAULT_MODE, "small")])
     with tempfile.TemporaryDirectory() as tmp:
         sizes = [(s, Path(tmp, f"{s}.png")) for s in (16, 32, 48)]

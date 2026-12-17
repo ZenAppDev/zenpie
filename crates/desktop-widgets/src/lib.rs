@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
-#![expect(missing_debug_implementations, reason = "desktop-widgets exposes internal view types across crate boundaries")]
+#![expect(
+    missing_debug_implementations,
+    reason = "desktop-widgets exposes internal view types across crate boundaries"
+)]
 
 pub use desktop_model::{
     agent_labels, agent_sync, autostart, cli_install, client, context_presets, daemonctl,

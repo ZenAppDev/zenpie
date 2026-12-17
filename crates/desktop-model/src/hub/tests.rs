@@ -184,7 +184,6 @@ fn router_settings_roundtrip() {
     assert_eq!(r1["default_route"], "MiniMax-M4");
 }
 
-
 fn plugin_instances(
     settings: &Value,
     builtins: &[CustomProviderPreset],

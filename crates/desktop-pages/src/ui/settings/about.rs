@@ -1,5 +1,3 @@
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_x::ota::{ReleaseOffer, UpdateChannel, UpdateState};
@@ -19,7 +17,6 @@ use crate::ui::components::{
     tonal_section, weight,
 };
 
-
 pub(super) const ZENPIE_REPO_URL: &str = "https://github.com/ZenAppDev/zenpie";
 
 pub(super) const ZENPIE_RELEASES_URL: &str = "https://github.com/ZenAppDev/zenpie/releases";
@@ -33,7 +30,6 @@ pub(super) const ZENPIE_DOCS_URL: &str =
 
 pub(super) const ZENPIE_CONTRIBUTORS_URL: &str =
     "https://github.com/ZenAppDev/zenpie/graphs/contributors";
-
 
 pub(super) const CONTRIBUTORS: &[(&str, &str)] = &[
     ("Jorben", "https://github.com/Jorben"),
@@ -61,9 +57,9 @@ struct AboutUiState {
     incoming_notes_expanded: bool,
     current_notes_expanded: bool,
     history_expanded: bool,
-    
+
     cached_update_notes: Option<(String, Option<String>, Option<String>)>,
-    
+
     parsed_incoming_key: Option<String>,
     parsed_incoming: ParsedReleaseNotes,
 }
@@ -123,7 +119,6 @@ fn section_badge_colors(p: &Palette, kind: NotesSectionKind) -> (u32, u32, bool)
         NotesSectionKind::Other => (p.text_secondary, p.surface_container, true),
     }
 }
-
 
 fn render_notes_sections(
     ui: &mut Ui<'_>,
@@ -221,7 +216,6 @@ fn release_tag_url(version: &str) -> String {
 }
 
 impl ShellView {
-    
     pub(super) fn live_about_settings_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let mut about_state = ui.local("settings-about-ui-state", AboutUiState::default);
@@ -247,7 +241,6 @@ impl ShellView {
         });
     }
 
-    
     fn about_identity_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let app_ver = env!("CARGO_PKG_VERSION");
@@ -340,7 +333,6 @@ impl ShellView {
         }
     }
 
-    
     fn about_ota_card(&mut self, ui: &mut Ui<'_>, about_state: &mut AboutUiState) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
@@ -375,7 +367,6 @@ impl ShellView {
             UpdateState::Checking | UpdateState::Downloading { .. }
         );
 
-        
         match &ota_state {
             UpdateState::Available(offer) => {
                 about_state.cached_update_notes = Some((
@@ -458,7 +449,6 @@ impl ShellView {
             ),
         };
 
-        
         let incoming_release: Option<IncomingReleaseView> = match &ota_state {
             UpdateState::Available(offer) => Some(IncomingReleaseView {
                 version: offer.version.clone(),
@@ -649,7 +639,7 @@ impl ShellView {
                 about_state.incoming_notes_expanded = incoming_expanded;
             }
 
-            
+
             ui.row()
                 .flex_wrap()
                 .items_center()
@@ -794,7 +784,6 @@ impl ShellView {
         }
     }
 
-    
     fn about_current_changelog_card(&mut self, ui: &mut Ui<'_>, about_state: &mut AboutUiState) {
         let p = self.palette;
         let resolved = current_version_changelog();
@@ -894,7 +883,6 @@ impl ShellView {
         }
     }
 
-    
     fn about_project_and_contributors_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let hover_bg = state_layer_hover(&p, false);

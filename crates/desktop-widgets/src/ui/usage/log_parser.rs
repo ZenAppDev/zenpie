@@ -174,16 +174,12 @@ fn split_first_ws_token(s: &str) -> Option<(&str, &str)> {
     }
 }
 
-pub fn parse_single_log_line(
-    raw: &str,
-    inherited_level: Option<ParsedLogLevel>,
-) -> ParsedLogLine {
+pub fn parse_single_log_line(raw: &str, inherited_level: Option<ParsedLogLevel>) -> ParsedLogLine {
     let trimmed = raw.trim();
     if let Some(jsonl) = parse_jsonl_log_line(trimmed) {
         return jsonl;
     }
 
-    
     if let Some(after_boot) = trimmed.strip_prefix("[boot ")
         && let Some((secs_str, rest)) = after_boot.split_once(']')
         && let Ok(secs) = secs_str.trim().parse::<u64>()
@@ -206,8 +202,6 @@ pub fn parse_single_log_line(
         };
     }
 
-    
-    
     if let Some((tok1, rest1)) = split_first_ws_token(trimmed) {
         let mut ts_hms: Option<String> = None;
         let mut after_ts = trimmed;
@@ -244,7 +238,6 @@ pub fn parse_single_log_line(
         }
     }
 
-    
     let is_indented = raw.starts_with(' ') || raw.starts_with('\t');
     let fallback_level = if raw.contains(" ERROR ") || raw.contains("ERROR:") {
         ParsedLogLevel::Error

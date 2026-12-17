@@ -1,29 +1,26 @@
-use std::fmt::Display;
+use super::state::DiffKind;
+use crate::pages::Status;
+use crate::tokens::{GradientSpec, Palette, size, type_scale};
 use cpui::{
     Color, Container, CursorIcon, Element, FontWeight, Gradient, Response, Scrollbar, Text, Ui,
 };
 use cpui_icons::IconName;
-use crate::pages::Status;
-use crate::tokens::{GradientSpec, Palette, size, type_scale};
-use super::state::DiffKind;
+use std::fmt::Display;
 
 #[inline]
 pub fn c(v: u32) -> Color {
     Color::hex(v)
 }
 
-
 #[inline]
 pub fn c_alpha(v: u32, alpha: f32) -> Color {
     Color::hex(v).alpha(alpha)
 }
 
-
 #[inline]
 pub fn weight(w: u16) -> FontWeight {
     FontWeight(w)
 }
-
 
 #[inline]
 pub fn gradient_from_spec(spec: GradientSpec) -> Gradient {
@@ -33,7 +30,6 @@ pub fn gradient_from_spec(spec: GradientSpec) -> Gradient {
         c_alpha(spec.end_rgb, spec.end_alpha),
     )
 }
-
 
 #[inline]
 pub fn status_color(p: &Palette, s: Status) -> u32 {
@@ -45,7 +41,6 @@ pub fn status_color(p: &Palette, s: Status) -> u32 {
     }
 }
 
-
 #[inline]
 pub fn status_soft_bg(p: &Palette, s: Status) -> u32 {
     match s {
@@ -55,7 +50,6 @@ pub fn status_soft_bg(p: &Palette, s: Status) -> u32 {
         Status::Idle => p.surface_container_high,
     }
 }
-
 
 #[inline]
 pub fn state_layer_hover(p: &Palette, emphasized: bool) -> Color {
@@ -67,9 +61,6 @@ pub fn state_layer_hover(p: &Palette, emphasized: bool) -> Color {
         c(p.hover)
     }
 }
-
-
-
 
 pub fn label<'u, 'a>(
     ui: &'u mut Ui<'a>,
@@ -90,7 +81,6 @@ pub fn label<'u, 'a>(
     }
 }
 
-
 pub fn metric_text<'u, 'a>(
     ui: &'u mut Ui<'a>,
     color: u32,
@@ -99,7 +89,6 @@ pub fn metric_text<'u, 'a>(
     label(ui, type_scale::METRIC, color, text).tabular_nums(true)
 }
 
-
 pub fn mono_text<'u, 'a>(
     ui: &'u mut Ui<'a>,
     color: u32,
@@ -107,7 +96,6 @@ pub fn mono_text<'u, 'a>(
 ) -> Element<'u, 'a, Text> {
     label(ui, type_scale::CODE, color, text).mono()
 }
-
 
 pub fn mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
     let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
@@ -121,7 +109,6 @@ pub fn mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
             mono_text(ui, p.text_secondary, text).truncate();
         });
 }
-
 
 pub fn mask_account(value: &str, hidden: bool) -> String {
     if !hidden {
@@ -143,8 +130,6 @@ pub fn mask_account(value: &str, hidden: bool) -> String {
     let tail: String = chars[chars.len() - 2..].iter().collect();
     format!("{head}••••{tail}")
 }
-
-
 
 pub fn dot(ui: &mut Ui<'_>, p: &Palette, s: Status) {
     let fg = status_color(p, s);
@@ -173,24 +158,19 @@ pub fn dot(ui: &mut Ui<'_>, p: &Palette, s: Status) {
     }
 }
 
-
 pub fn hairline_h(ui: &mut Ui<'_>, p: &Palette) {
     ui.row().w_fill().h(1.0).bg(c(p.hairline));
 }
 
-
 pub fn hairline_v(ui: &mut Ui<'_>, p: &Palette) {
     ui.column().w(1.0).h_fill().bg(c(p.hairline));
 }
-
 
 pub fn section_divider(ui: &mut Ui<'_>, p: &Palette) {
     ui.column().w_fill().py(4.0).children(|ui| {
         hairline_h(ui, p);
     });
 }
-
-
 
 pub fn tonal_section<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
     let alpha = if p.is_translucent() { 0.72 } else { 1.0 };
@@ -199,7 +179,6 @@ pub fn tonal_section<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, '
         .rounded(size::CARD_RADIUS)
         .bg(c_alpha(p.surface_container, alpha))
 }
-
 
 pub fn status_pill(ui: &mut Ui<'_>, p: &Palette, status: Status, text: impl Display) {
     let fg = status_color(p, status);
@@ -235,7 +214,6 @@ pub fn status_pill(ui: &mut Ui<'_>, p: &Palette, status: Status, text: impl Disp
         });
 }
 
-
 pub fn info_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
     ui.row()
         .px(8.0)
@@ -253,7 +231,6 @@ pub fn info_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
                 .truncate();
         });
 }
-
 
 pub fn subtle_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
     let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
@@ -273,8 +250,6 @@ pub fn subtle_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
         });
 }
 
-
-
 pub fn scroll_column<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
     ui.scroll()
         .w_fill()
@@ -283,15 +258,12 @@ pub fn scroll_column<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
         .scrollbar(Scrollbar::Never)
 }
 
-
-
 pub fn bounded_scroll_box<'u, 'a>(ui: &'u mut Ui<'a>, max_h_px: f32) -> Container<'u, 'a> {
     ui.scroll()
         .w_fill()
         .max_h(max_h_px)
         .scrollbar(Scrollbar::Never)
 }
-
 
 pub fn padded_page<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
     ui.column()
@@ -303,7 +275,6 @@ pub fn padded_page<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
         .px(size::CONTENT_PAD.1)
 }
 
-
 pub fn page_header_bar(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -313,7 +284,6 @@ pub fn page_header_bar(
 ) {
     page_header_bar_with_title_slot(ui, p, title, subtitle, |_| {}, right);
 }
-
 
 pub fn page_header_bar_with_title_slot(
     ui: &mut Ui<'_>,
@@ -343,23 +313,15 @@ pub fn page_header_bar_with_title_slot(
         });
 }
 
-
 #[derive(Debug)]
 #[must_use = "handle `outside_clicked` so clicking outside dismisses the in-page drawer"]
 pub struct FloatingDrawerOutput<R> {
-    
     pub inner: R,
-    
+
     pub panel: Response,
-    
+
     pub outside_clicked: bool,
 }
-
-
-
-
-
-
 
 pub fn floating_page_drawer<R>(
     ui: &mut Ui<'_>,
@@ -370,13 +332,6 @@ pub fn floating_page_drawer<R>(
 ) -> FloatingDrawerOutput<R> {
     floating_page_drawer_sized(ui, p, size::DRAWER_W, slide_offset_x, opacity, body)
 }
-
-
-
-
-
-
-
 
 pub fn floating_page_drawer_sized<R>(
     ui: &mut Ui<'_>,
@@ -403,8 +358,6 @@ pub fn floating_page_drawer_sized<R>(
         .justify_end()
         .overflow_hidden()
         .children_with_response(|ui| {
-            
-            
             ui.row()
                 .w(effective_w)
                 .h_fill()
@@ -429,10 +382,6 @@ pub fn floating_page_drawer_sized<R>(
         outside_clicked: scrim_resp.clicked(),
     }
 }
-
-
-
-
 
 pub fn drawer_header_bar(
     ui: &mut Ui<'_>,
@@ -472,7 +421,6 @@ pub fn drawer_header_bar(
     close_resp.expect("drawer_header_bar always renders close button")
 }
 
-
 pub fn section_heading(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -496,7 +444,6 @@ pub fn section_heading(
                 .children(right);
         });
 }
-
 
 pub fn empty_state_card(
     ui: &mut Ui<'_>,
@@ -526,16 +473,13 @@ pub fn empty_state_card(
         });
 }
 
-
 pub fn diff_line_row(ui: &mut Ui<'_>, p: &Palette, kind: DiffKind, line: &str) {
     let (fg, bg, prefix) = match kind {
         DiffKind::Context => (p.text_secondary, None, "  "),
         DiffKind::Removed => (p.error, Some(c(p.error_soft)), "- "),
         DiffKind::Added => (p.ok, Some(c(p.ok_soft)), "+ "),
     };
-    
-    
-    
+
     ui.column()
         .w_fill()
         .min_w(0.0)
@@ -547,9 +491,6 @@ pub fn diff_line_row(ui: &mut Ui<'_>, p: &Palette, kind: DiffKind, line: &str) {
             mono_text(ui, fg, format_args!("{prefix}{line}")).w_fill();
         });
 }
-
-
-
 
 pub fn segmented_control<S: AsRef<str>>(
     ui: &mut Ui<'_>,
@@ -605,7 +546,6 @@ pub fn segmented_control<S: AsRef<str>>(
         });
     picked
 }
-
 
 #[inline]
 pub fn pointer_on_hover(ui: &mut Ui<'_>, resp: &Response) {
@@ -725,7 +665,6 @@ mod tests {
         let open_rect = app.open_btn_rect.expect("open button rect");
         let under_rect = app.under_btn_rect.expect("underlying button rect");
 
-        
         click_at(
             &mut ctx,
             &mut target,
@@ -738,7 +677,6 @@ mod tests {
         assert!((panel_rect.w - size::DRAWER_W).abs() <= 1.0);
         assert!(panel_rect.x > 400.0, "drawer must dock on the right edge");
 
-        
         click_at(
             &mut ctx,
             &mut target,
@@ -751,7 +689,6 @@ mod tests {
             "clicking blank space inside drawer must not dismiss it"
         );
 
-        
         let inner_rect = app.inner_btn_rect.expect("inner button rect");
         click_at(
             &mut ctx,
@@ -763,7 +700,6 @@ mod tests {
         assert!(app.open, "clicking inner button must keep drawer open");
         assert_eq!(app.inner_clicks, 1);
 
-        
         ctx.input.pointer = Some((panel_rect.x + 80.0, panel_rect.y + 200.0));
         ctx.input.pressed = true;
         ctx.input.down = true;
@@ -780,7 +716,6 @@ mod tests {
             "releasing outside after pressing inside must not dismiss drawer"
         );
 
-        
         click_at(
             &mut ctx,
             &mut target,
@@ -797,7 +732,6 @@ mod tests {
             "outside-click scrim must intercept click without triggering underlying buttons"
         );
 
-        
         app.open = true;
         app.nested_open = true;
         ctx.frame(&mut target, &mut app);

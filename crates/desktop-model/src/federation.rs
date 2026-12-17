@@ -1,13 +1,3 @@
-
-
-
-
-
-
-
-
-
-
 pub mod uri;
 
 pub use uri::{
@@ -26,101 +16,88 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
 
-
 #[derive(Debug, Error)]
 pub enum FederationError {
-    
     #[error("未找到远程服务器 {0}")]
     UnknownNode(String),
-    
+
     #[error("远程服务器 {0} 未填写管理密钥（当前为只读调用模式），无法修改该服务器设置")]
     ReadOnlyNode(String),
-    
+
     #[error("服务器管理接口请求失败：{0}")]
     Client(#[from] ClientError),
-    
+
     #[error("远程服务器列表读写失败：{0}")]
     Io(#[from] std::io::Error),
-    
+
     #[error("远程服务器列表解析失败：{0}")]
     Json(#[from] serde_json::Error),
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum InstanceScope {
-    
     #[default]
     FederationAll,
-    
+
     Node(String),
 }
 
-
 #[derive(Debug, Clone)]
 pub struct ZoneGroup {
-    
     pub zone: NetworkZone,
-    
+
     pub label: &'static str,
-    
+
     pub nodes: Vec<InstanceSnapshot>,
 }
 
-
 #[derive(Debug, Clone)]
 pub struct ScopedPoolView {
-    
     pub node_id: String,
-    
+
     pub node_name: String,
-    
+
     pub zone: NetworkZone,
-    
+
     pub access: NodeAccessMode,
-    
+
     pub pool: PoolStatus,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetNodeHeader {
-    
     pub node_id: String,
-    
+
     pub node_name: String,
-    
+
     pub zone_label: &'static str,
-    
+
     pub instance_id: Option<String>,
-    
+
     pub admin_url: Option<String>,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopNodeRecord {
-    
     pub id: String,
-    
+
     pub name: String,
-    
+
     pub zone: NetworkZone,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
-    
+
     pub inference_url: String,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_url: Option<String>,
-    
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key: Option<String>,
 }
 
 const DESKTOP_NODES_FILE: &str = "desktop-nodes.json";
-
 
 #[derive(Debug, Clone)]
 pub struct DesktopNodeStore {
@@ -128,19 +105,16 @@ pub struct DesktopNodeStore {
 }
 
 impl DesktopNodeStore {
-    
     pub fn in_data_dir(data_dir: impl AsRef<Path>) -> Self {
         Self {
             path: data_dir.as_ref().join(DESKTOP_NODES_FILE),
         }
     }
 
-    
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    
     pub fn load(&self) -> Result<Vec<DesktopNodeRecord>, FederationError> {
         if !self.path.exists() {
             return Ok(Vec::new());
@@ -149,14 +123,12 @@ impl DesktopNodeStore {
         Ok(serde_json::from_slice(&raw)?)
     }
 
-    
     pub fn save(&self, records: &[DesktopNodeRecord]) -> Result<(), FederationError> {
         let bytes = serde_json::to_vec_pretty(records)?;
         zenpie_x::atomic_write_restricted(&self.path, &bytes)?;
         Ok(())
     }
 
-    
     pub fn upsert(
         &self,
         record: DesktopNodeRecord,
@@ -171,7 +143,6 @@ impl DesktopNodeStore {
         Ok(list)
     }
 
-    
     pub fn remove(&self, id: &str) -> Result<Vec<DesktopNodeRecord>, FederationError> {
         let mut list = self.load()?;
         list.retain(|r| r.id != id);
@@ -179,7 +150,6 @@ impl DesktopNodeStore {
         Ok(list)
     }
 }
-
 
 pub fn zone_label(zone: NetworkZone) -> &'static str {
     match zone {
@@ -190,74 +160,72 @@ pub fn zone_label(zone: NetworkZone) -> &'static str {
     }
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TraceRow {
-    
     pub request_id: String,
-    
+
     pub started_at_ms: u64,
-    
+
     pub kind: String,
-    
+
     pub agent: String,
-    
+
     pub key_id: Option<String>,
-    
+
     pub target: String,
-    
+
     pub protocol: Option<String>,
-    
+
     pub upstream_protocol: Option<String>,
-    
+
     pub translated: bool,
-    
+
     pub translation_warnings: Vec<String>,
-    
+
     pub actual_model: Option<String>,
-    
+
     pub served_model: Option<String>,
-    
+
     pub reasoning_effort: Option<String>,
-    
+
     pub provider: String,
-    
+
     pub status: u16,
-    
+
     pub total_ms: u64,
-    
+
     pub ttft_ms: Option<u64>,
-    
+
     pub input_tokens: Option<u64>,
-    
+
     pub output_tokens: Option<u64>,
-    
+
     pub reasoning_tokens: Option<u64>,
-    
+
     pub reasoning_observed: bool,
-    
+
     pub cache_read_tokens: Option<u64>,
-    
+
     pub cache_write_tokens: Option<u64>,
-    
+
     pub stop_reason: Option<String>,
-    
+
     pub tools_offered: Option<u32>,
-    
+
     pub tool_calls: Vec<zenpie_api::TraceToolCall>,
-    
+
     pub web_search_requests: Option<u32>,
-    
+
     pub web_search_mode: Option<String>,
-    
+
     pub error_summary: Option<String>,
-    
+
     pub chain: String,
-    
+
     pub hops: Vec<TraceHop>,
-    
+
     pub cross_zone_fallback: bool,
-    
+
     pub linked: bool,
 }
 
@@ -314,7 +282,6 @@ fn hop_label(h: &TraceHop) -> String {
         }
     }
 }
-
 
 pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
     let downstream: Vec<&NodeTrace> = linked
@@ -447,7 +414,6 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
     }
 }
 
-
 #[derive(Debug, Default)]
 pub struct FederationWorkspace {
     manager: InstanceManager,
@@ -455,12 +421,10 @@ pub struct FederationWorkspace {
 }
 
 impl FederationWorkspace {
-    
     pub fn new() -> Self {
         Self::default()
     }
 
-    
     pub fn register_local(
         &mut self,
         name: impl Into<String>,
@@ -482,17 +446,14 @@ impl FederationWorkspace {
         );
     }
 
-    
     pub fn add_managed_node(&mut self, config: InstanceConfig, client: AdminClient) {
         self.manager.register_managed(config, client);
     }
 
-    
     pub fn add_inference_only_node(&mut self, config: InstanceConfig) {
         self.manager.register_inference_only(config);
     }
 
-    
     pub fn remove_node(&mut self, id: &str) -> bool {
         let removed = self.manager.unregister(id);
         if removed && matches!(&self.scope, InstanceScope::Node(cur) if cur == id) {
@@ -501,22 +462,18 @@ impl FederationWorkspace {
         removed
     }
 
-    
     pub async fn refresh_all(&mut self) -> Vec<InstanceSnapshot> {
         self.manager.refresh_all().await
     }
 
-    
     pub async fn refresh_node(&mut self, id: &str) -> Result<InstanceSnapshot, FederationError> {
         Ok(self.manager.refresh_node(id).await?)
     }
 
-    
     pub fn scope(&self) -> &InstanceScope {
         &self.scope
     }
 
-    
     pub fn set_scope(&mut self, scope: InstanceScope) -> bool {
         match &scope {
             InstanceScope::FederationAll => {
@@ -534,24 +491,20 @@ impl FederationWorkspace {
         }
     }
 
-    
     pub fn snapshot(&self, id: &str) -> Option<&InstanceSnapshot> {
         self.manager.snapshot(id)
     }
 
-    
     pub fn snapshots(&self) -> Vec<InstanceSnapshot> {
         self.manager.snapshots()
     }
 
-    
     pub fn online_summary(&self) -> (usize, usize) {
         let snaps = self.manager.snapshots();
         let online = snaps.iter().filter(|s| s.online).count();
         (online, snaps.len().saturating_sub(online))
     }
 
-    
     pub fn grouped_nodes(&self) -> Vec<ZoneGroup> {
         let snaps = self.manager.snapshots();
         let order = [
@@ -580,7 +533,6 @@ impl FederationWorkspace {
             .collect()
     }
 
-    
     pub fn active_node_banner(&self) -> Option<String> {
         let InstanceScope::Node(id) = &self.scope else {
             return None;
@@ -601,7 +553,6 @@ impl FederationWorkspace {
         ))
     }
 
-    
     pub fn target_node_dialog_header(&self, node_id: &str) -> Option<TargetNodeHeader> {
         let snap = self.manager.snapshot(node_id)?;
         Some(TargetNodeHeader {
@@ -613,7 +564,6 @@ impl FederationWorkspace {
         })
     }
 
-    
     pub fn agent_sync_allowed_in_scope(&self) -> bool {
         match &self.scope {
             InstanceScope::FederationAll => true,
@@ -621,7 +571,6 @@ impl FederationWorkspace {
         }
     }
 
-    
     pub fn aggregated_keypools(&self, zone_filter: Option<NetworkZone>) -> Vec<ScopedPoolView> {
         let snaps: Vec<InstanceSnapshot> = match &self.scope {
             InstanceScope::FederationAll => self.manager.snapshots(),
@@ -647,7 +596,6 @@ impl FederationWorkspace {
         out
     }
 
-    
     pub async fn edit_node_pool_strategy(
         &mut self,
         node_id: &str,
@@ -661,7 +609,6 @@ impl FederationWorkspace {
         Ok(updated)
     }
 
-    
     pub async fn add_node_pool_key(
         &mut self,
         node_id: &str,
@@ -675,7 +622,6 @@ impl FederationWorkspace {
         Ok(updated)
     }
 
-    
     pub async fn trace_request(&self, request_id: &str) -> Vec<NodeTrace> {
         self.manager.trace_request(request_id).await
     }

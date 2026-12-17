@@ -1,8 +1,3 @@
-//! Layer A（`inproc`）：Stage 3–5 `wasmi` Core Wasm 运行时端到端场景。
-//!
-//! 被测插件是用 `zenpie-plugin` SDK 真实编译的 `tests/e2e/fixtures/guest`（不是手写字节码），
-//! 用例 `E2E-LOADER-007`、`E2E-LOADER-009` 以 tests/e2e/tests/ 源码为准，测试规则见 `docs/architecture/05-e2e-testing.md` 的「写测试的规则」一节。
-
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
@@ -49,13 +44,11 @@ fn observer(id: &str) -> PluginSpec {
     PluginSpec::new(id, Slot::Observer)
 }
 
-/// E2E-LOADER-007: 真实 `plugin.wasm` 通过 Stage 4 静态校验并完成导出往返；清单伪报的槽位被拒绝。
 #[tokio::test]
 async fn e2e_loader_007_static_validation_and_export_roundtrip() {
     let rt = runtime();
     let wasm = guest_wasm(GuestVariant::Gateway);
 
-    // Given：清单声明 observer，模块实现了 observer-plugin world
     let spec = observer("fixture-observer");
     let module = rt.compile(wasm, &spec.to_manifest()).expect("compile");
     assert_eq!(
@@ -78,24 +71,20 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
     );
     let plugin = rt.plugin(module, &spec.to_manifest(), HostServices::default());
 
-    // When / Then：导出往返
     let echoed = event(&plugin, "echo", json!({"hello": "zenpie"}))
         .await
         .expect("echo");
     assert_eq!(echoed, json!({"hello": "zenpie"}));
     assert_eq!(plugin.instantiations(), 1);
 
-    // 清单伪报：声明了模块没有实现的 agent 槽位 → 拒绝上线
     let lie = PluginSpec::new("fixture-liar", Slot::Agent).to_manifest();
     let err = rt.compile(wasm, &lie).expect_err("清单伪报必须被拒");
     assert_eq!(err.code(), "abi_world_missing", "{err}");
 
-    // 声明了 UI 的插件必须导出 ui-decl：夹具实现了，因此通过
     let with_ui = PluginSpec::new("fixture-ui", Slot::Mcp).capability_ui("master_detail", "MCP");
     rt.compile(wasm, &with_ui.to_manifest())
         .expect("ui-decl 齐全");
 
-    // ABI 版本与清单不一致或为已退役的 0.1 → 拒绝
     for bad_abi in ["0.1", "0.2"] {
         let mut wrong_abi = spec.to_manifest();
         wrong_abi.abi_version = bad_abi.into();
@@ -107,8 +96,6 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
     assert_eq!(rt.compiles(), 6, "每次 compile 都只调用一次 Module::new");
 }
 
-/// E2E-LOADER-007: 死循环被 fuel 分片 + 墙钟超时安全中止；内存暴涨被 ResourceLimiter 拦截；
-/// panic 转为 `internal` 且诊断信息经 `log` 回传；陷阱实例作废，下一次调用重新实例化。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_loader_007_sandbox_limits_and_trap_isolation() {
     let rt = runtime();
@@ -122,7 +109,6 @@ async fn e2e_loader_007_sandbox_limits_and_trap_isolation() {
     };
     let plugin = load(&rt, &spec, GuestVariant::Gateway, services);
 
-    // 死循环：fuel 分片让出 + 墙钟判定，超时量不超过一个分片
     let started = std::time::Instant::now();
     let err = event(&plugin, "spin", Value::Null)
         .await
@@ -135,13 +121,11 @@ async fn e2e_loader_007_sandbox_limits_and_trap_isolation() {
         "超时判定过慢：{elapsed:?}"
     );
 
-    // 内存暴涨：8 MiB 上限
     let err = event(&plugin, "grow", Value::Null)
         .await
         .expect_err("grow 必须陷阱");
     assert_eq!(err.code, ErrorCode::Internal, "{err}");
 
-    // panic → 陷阱，诊断信息不丢
     let err = event(&plugin, "panic", json!("boom"))
         .await
         .expect_err("panic 必须陷阱");
@@ -154,7 +138,6 @@ async fn e2e_loader_007_sandbox_limits_and_trap_isolation() {
         sink.logs()
     );
 
-    // ABI 违规：同一次调用两次 return——第一次的结果已经交付，第二次让实例陷阱作废
     let first = event(&plugin, "return-twice", Value::Null)
         .await
         .expect("第一次 return 已交付");
@@ -166,7 +149,6 @@ async fn e2e_loader_007_sandbox_limits_and_trap_isolation() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
-    // 4 次陷阱实例全部作废；宿主不受影响，下一次调用正常（重新实例化）
     assert_eq!(plugin.traps(), 4);
     let ok = event(&plugin, "echo", json!(1))
         .await
@@ -175,8 +157,6 @@ async fn e2e_loader_007_sandbox_limits_and_trap_isolation() {
     assert_eq!(plugin.instantiations(), 5);
 }
 
-/// E2E-LOADER-007: `ResumableCall` 挂起期间不占用线程：两个各 sleep 200ms 的调用并发执行，
-/// 总耗时接近 200ms 而非 400ms，并且各用一个实例。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_loader_007_resumable_async_bridge() {
     let rt = runtime();
@@ -204,8 +184,6 @@ async fn e2e_loader_007_resumable_async_bridge() {
     assert_eq!(plugin.idle_instances(), 2);
 }
 
-/// E2E-LOADER-007 / E2E-PERF-001（结构不变量）：直通路径上游字节不进 Wasm 内存；
-/// 改写路径先提前返回响应头，再流式交付改写结果。
 #[tokio::test(start_paused = true)]
 async fn e2e_loader_007_body_handle_passthrough_and_streaming_rewrite() {
     let rt = runtime();
@@ -216,7 +194,6 @@ async fn e2e_loader_007_body_handle_passthrough_and_streaming_rewrite() {
             .map(|i| Bytes::from(format!("data: t{i}\n\n")))
             .collect()
     };
-    // 1000 块 × 1 KiB ≈ 1 MiB：若字节进了 Wasm 内存，线性内存至少要涨 16 页
     let big: Vec<Bytes> = (0..1000).map(|_| Bytes::from(vec![b'x'; 1024])).collect();
     http.respond_always(url, FakeResponse::stream(big, Duration::ZERO));
     let spec =
@@ -232,7 +209,6 @@ async fn e2e_loader_007_body_handle_passthrough_and_streaming_rewrite() {
         serde_json::to_vec(&json!({"provider-id": provider, "cred": {}, "req": req})).expect("json")
     };
 
-    // 直通：1 MiB 上游字节经句柄原样转发；预热一次后实例线性内存零增长
     let passthrough = || async {
         let out = plugin
             .call(
@@ -271,7 +247,6 @@ async fn e2e_loader_007_body_handle_passthrough_and_streaming_rewrite() {
         "直通路径不得让线性内存随上游字节增长"
     );
 
-    // 改写：上游每块间隔 100ms，响应头在第一块到达前就已交还宿主
     http.respond_once(
         url,
         FakeResponse::stream(sse(3), Duration::from_millis(100)),
@@ -302,7 +277,6 @@ async fn e2e_loader_007_body_handle_passthrough_and_streaming_rewrite() {
     );
 }
 
-/// provider 可使用运行期授权主机的公网明文 HTTP；请求仍经过真实 Wasm ABI 与宿主守门。
 #[tokio::test]
 async fn e2e_loader_007_provider_plain_http_with_host_grant() {
     struct Grants;
@@ -350,8 +324,6 @@ async fn e2e_loader_007_provider_plain_http_with_host_grant() {
     assert_eq!(http.recorded()[0].url, url);
 }
 
-/// 非流式推理要等上游生成完整个回复才拿到响应头：上游 20 s 才回头时，未声明 `call_timeout_ms`
-/// 的 provider 插件不能被通用的 15 s 插件调用超时打断，而是按请求预算等下去。
 #[tokio::test(start_paused = true)]
 async fn e2e_loader_007_provider_waits_for_slow_non_streaming_upstream() {
     let rt = runtime();
@@ -402,7 +374,6 @@ async fn e2e_loader_007_provider_waits_for_slow_non_streaming_upstream() {
     assert_eq!(body, b"slow-ok");
 }
 
-/// 声明内网能力但嵌入方未注入内网客户端时，不得静默退回公网客户端。
 #[tokio::test]
 async fn e2e_loader_007_provider_private_network_requires_transport() {
     let rt = runtime();
@@ -435,8 +406,6 @@ async fn e2e_loader_007_provider_private_network_requires_transport() {
     assert!(http.recorded().is_empty(), "不得退回默认客户端");
 }
 
-/// E2E-LOADER-009: 运行期越权拦截——未授权域名、非法协议、云元数据/链路本地/0.0.0.0、未开启 storage、
-/// 非法存储键、未声明的总线槽位均被宿主拒绝，且不产生任何外部副作用；白名单内的 HTTP 与内网地址正常放行。
 #[tokio::test]
 async fn e2e_loader_009_runtime_capability_enforcement() {
     let rt = runtime();
@@ -496,7 +465,6 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
         let err = event(&locked, "http", get(url)).await.expect_err(url);
         assert_eq!(err.code, code, "{url}: {err}");
     }
-    // 插件不得自设 Host / Content-Length 等由宿主管理的请求头
     let smuggle = json!({"req": {"method": "GET", "url": "https://api.allowed.dev/ok",
         "headers": [{"name": "Host", "value": "aW50ZXJuYWw="}], "body": null}});
     let err = event(&locked, "http", smuggle)
@@ -505,7 +473,6 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
     assert_eq!(err.code, ErrorCode::InvalidInput, "{err}");
     assert_eq!(http.recorded().len(), 3, "被拒绝的请求不得到达上游");
 
-    // storage 未开启
     let err = event(
         &locked,
         "storage",
@@ -515,7 +482,6 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
     .expect_err("storage 未开启");
     assert_eq!(err.code, ErrorCode::CapabilityDenied);
 
-    // 总线：未声明 use_slots
     let err = event(
         &locked,
         "bus",
@@ -529,7 +495,6 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
         "授权检查先于一切，不泄露 mcp 是否激活：{err}"
     );
 
-    // storage 开启：读写删往返落盘到 <plugins>/<id>/data/，非法键被拒
     let store = load(
         &rt,
         &observer("fixture-store").with_storage(true),
@@ -566,8 +531,6 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
     assert_eq!(err.code, ErrorCode::InvalidInput);
 }
 
-/// E2E-LOADER-009 / E2E-BUS：真实 Wasm 插件之间经能力槽位总线链式调用，`use_slots` 授权、
-/// 防环检测对插件身份同样生效。
 #[tokio::test]
 async fn e2e_loader_009_wasm_plugins_on_the_slot_bus() {
     let rt = runtime();
@@ -603,7 +566,6 @@ async fn e2e_loader_009_wasm_plugins_on_the_slot_bus() {
     )
     .expect("activate");
 
-    // router → mcp：授权放行
     let payload = json!({"route-ctx": {"next": {"slot": "mcp", "method": "discover-catalog", "payload": {"ctx": {}}}}});
     let out = bus
         .invoke(
@@ -619,7 +581,6 @@ async fn e2e_loader_009_wasm_plugins_on_the_slot_bus() {
         json!(["default"])
     );
 
-    // router → mcp → router：环路
     let cyc = json!({"route-ctx": {"next": {"slot": "mcp", "method": "discover-catalog",
         "payload": {"ctx": {"next": {"slot": "router", "method": "select-candidates", "payload": {"route-ctx": {}}}}}}}});
     let err = bus
@@ -633,7 +594,6 @@ async fn e2e_loader_009_wasm_plugins_on_the_slot_bus() {
         .expect_err("环路必须被拦截");
     assert_eq!(err.into_plugin_error().code, ErrorCode::InvalidInput);
 
-    // router 撤权后 → capability-denied（以插件身份进入总线）
     bus.grant("wasm-router", &[]);
     let err = bus
         .invoke(
@@ -647,8 +607,6 @@ async fn e2e_loader_009_wasm_plugins_on_the_slot_bus() {
     assert_eq!(err.into_plugin_error().code, ErrorCode::CapabilityDenied);
 }
 
-/// E2E-LOADER-009: 本地 agent 插件只读探测守门——白名单内可读，符号链接逃逸与白名单外路径被拒，
-/// `probe_binaries` 之外的二进制不可探测。
 #[cfg(unix)]
 #[tokio::test]
 async fn e2e_loader_009_local_probe_whitelist_and_symlink_escape() {
@@ -711,15 +669,12 @@ async fn e2e_loader_009_local_probe_whitelist_and_symlink_escape() {
         "{out}"
     );
 
-    // 网关变体不能冒充本地插件
     let err = rt
         .compile(guest_wasm(GuestVariant::Gateway), &spec.to_manifest())
         .expect_err("网关模块没有 agent world");
     assert_eq!(err.code(), "abi_world_missing");
 }
 
-/// E2E-LOADER-009: `lazy` 插件闲置回收——释放实例池但保留 `Arc<Module>`，再次命中瞬时重新实例化，
-/// 且不重新编译。
 #[tokio::test]
 async fn e2e_loader_009_idle_reclaim_keeps_module() {
     let rt = runtime();
@@ -746,7 +701,6 @@ async fn e2e_loader_009_idle_reclaim_keeps_module() {
     assert_eq!(rt.compiles(), 1, "闲置回收后再次命中不得重新编译");
 }
 
-/// E2E-LOADER-009: KeyPool 宿主原语——429 冷却后自动切 Key，401 立即摘除；日志中的 Key 明文被打码。
 #[tokio::test]
 async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
     let rt = runtime();
@@ -792,7 +746,6 @@ async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
         .expect("json")
     };
 
-    // 1. 主 Key 被 429 → 冷却，插件报 quota-exhausted
     let err = plugin
         .call(&CallContext::host(), "mcp-hub", "call-tool", search())
         .await
@@ -801,7 +754,6 @@ async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
         .expect_err("429");
     assert_eq!(err.code, ErrorCode::QuotaExhausted);
     assert_eq!(err.retry_after_ms, Some(30_000));
-    // 2. 自动切到备用 Key 成功
     let ok = plugin
         .call(&CallContext::host(), "mcp-hub", "call-tool", search())
         .await
@@ -810,7 +762,6 @@ async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
         .expect("ok");
     assert_eq!(ok["key-id"], "2");
     assert_eq!(ok["upstream"], json!({"items": [1]}));
-    // 3. 备用 Key 401 → 立即摘除；主 Key 仍在冷却 → 池耗尽
     let err = plugin
         .call(&CallContext::host(), "mcp-hub", "call-tool", search())
         .await
@@ -840,7 +791,6 @@ async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
         ]
     );
 
-    // 日志打码：插件把 Key 明文写进日志，宿主落地前替换掉
     pools.insert(
         "fixture-redact",
         "redact",
@@ -870,7 +820,6 @@ async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
     assert!(logs.iter().all(|l| !l.message.contains("sk-")), "{logs:?}");
 }
 
-/// E2E-LOADER-009: 句柄防泄漏——单次调用超过 64 个活跃句柄即中止；调用结束时写端全部关闭。
 #[tokio::test]
 async fn e2e_loader_009_body_handle_limits() {
     let rt = runtime();
@@ -890,7 +839,6 @@ async fn e2e_loader_009_body_handle_limits() {
     assert_eq!(err.code, ErrorCode::Internal, "{err}");
 }
 
-/// 运行时陷阱类错误不会让宿主 panic；`CallError` 能折叠成 WIT 错误码。
 #[test]
 fn call_error_maps_to_wit_codes() {
     assert_eq!(
@@ -905,7 +853,6 @@ fn call_error_maps_to_wit_codes() {
     let _ = HttpPolicy::default();
 }
 
-/// 宿主 `Op::Http` 成功响应信封附带向后兼容可选字段 `elapsed-ms`，不改动 `.wit`。
 #[tokio::test]
 async fn wasm_http_send_populates_elapsed_ms_field() {
     struct DelayedHttp(Duration);
@@ -952,7 +899,6 @@ async fn wasm_http_send_populates_elapsed_ms_field() {
     assert!(elapsed >= 50, "elapsed-ms 应反映宿主实测耗时：{elapsed}");
 }
 
-/// 未声明 `capabilities.storage = true` 的 Wasm 插件读写 `mem.*` 易失键同样被拒绝。
 #[tokio::test]
 async fn wasm_mem_storage_enforces_storage_capability() {
     let rt = runtime();

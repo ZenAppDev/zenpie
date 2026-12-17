@@ -1,9 +1,3 @@
-//! 外部全局技能发现、共管纳管（移动/复制）与失效链接清理原语（ADR-0023 宿主本地能力）。
-//!
-//! 本模块仅内置两个全局非 Agent 根目录（`~/.agents/skills` 与 `<data>/skills/local`）；
-//! 各 Agent 专属技能目录由 `LocalHost` 根据已安装 `Slot::Agent` 插件清单动态注入，
-//! 并提供去重合并、悬空链接识别、静态安全扫描、受管入库、快照备份迁移与悬空链接安全清理。
-
 mod adopt;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,90 +18,54 @@ use crate::sync::{
     DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST, is_dir_tree_empty, prune_empty_dir_tree,
 };
 
-/// 外部技能 `SKILL.md` 预览最大字节数（8 KiB）。
 const PREVIEW_MAX_BYTES: usize = 8 * 1024;
-/// 纳管返回的静态安全告警最大条数。
 const MAX_RETURNED_WARNINGS: usize = 64;
 
-/// 外部技能的单个磁盘来源位置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalSkillOrigin {
-    /// 来源标签（如 `"全局 ~/.agents"`、`"本机目录"` 或已安装 Agent 插件的展示名称）。
     pub source_label: String,
-    /// 对应的 Agent 插件 ID；全局共享目录或本机目录为 `None`。
     pub agent_id: Option<String>,
-    /// 该来源在磁盘上的实际路径（若为符号链接/联接点则为链接自身路径）。
     pub path: PathBuf,
-    /// 是否为符号链接或 Windows 目录联接点（junction）。
     pub is_symlink: bool,
-    /// 符号链接或联接点指向的目标路径文本（若可读取）。
     pub link_target: Option<String>,
 }
 
-/// 外部技能扫描条目的状态分类。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExternalSkillStatus {
-    /// 有效且尚未纳入 ZenPie 共管的外部技能。
     Unmanaged,
-    /// 悬空符号链接或失效的目录联接点。
-    BrokenLink {
-        /// 失效原因。
-        reason: String,
-    },
-    /// 目录存在但缺少 `SKILL.md` 或 frontmatter 损坏。
-    InvalidSkill {
-        /// 无效原因。
-        reason: String,
-    },
+    BrokenLink { reason: String },
+    InvalidSkill { reason: String },
 }
 
-/// 扫描发现的一条外部全局技能记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalSkill {
-    /// 规范化后的技能目录标识（slug / id）。
     pub id: String,
-    /// 展示名称（优先取 frontmatter `name`，否则回退到 `id`）。
     pub name: String,
-    /// 简介（取 frontmatter `description`，缺省为空字符串）。
     pub description: String,
-    /// 主源路径（规范化后的真实目录或首个有效来源路径）。
     pub primary_path: PathBuf,
-    /// 去重合并后的来源列表（同一规范目标在多个 Agent 目录出现时合并）。
     pub origins: Vec<ExternalSkillOrigin>,
-    /// 当前状态。
     pub status: ExternalSkillStatus,
-    /// 目录内普通文件数量。
     pub file_count: usize,
-    /// 目录内普通文件总字节数。
     pub total_bytes: u64,
-    /// 受管技能库中是否已存在同名 `id`（用于 UI 冲突提示）。
     pub already_in_library: bool,
-    /// `SKILL.md` 的有界预览文本（最多 8 KiB）。
     pub skill_md_preview: Option<String>,
 }
 
-/// 外部技能纳管模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdoptMode {
-    /// 推荐：复制到受管目录、登记分配、快照备份原件并清理未受管原目录，使 ZenPie 成为唯一真源。
     #[default]
     MoveIntoManaged,
-    /// 仅复制到受管目录并登记分配，原目录保持不动。
     CopyOnly,
 }
 
-/// 纳管目标 ID 与现有技能库冲突时的处理策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdoptConflictPolicy {
-    /// 同名时拒绝纳管（默认）。
     #[default]
     Reject,
-    /// 同名时自动追加 `-2`、`-3` 等后缀。
     Rename,
-    /// 仅允许覆盖已有的本地技能（`origin == "local"`），严禁覆盖远程锁定技能。
     OverwriteLocal,
 }
 
@@ -115,59 +73,39 @@ fn default_adopt_load_mode() -> LoadMode {
     LoadMode::Dynamic
 }
 
-/// 外部技能纳管请求参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdoptExternalSkillRequest {
-    /// 待纳管外部技能的源目录路径。
     pub source_path: PathBuf,
-    /// 外部技能标识（可选，缺省时从 `source_path` 目录名推导）。
     #[serde(default)]
     pub skill_id: Option<String>,
-    /// 指定纳管后的目标受管 ID（可选，优先于 `skill_id`）。
     #[serde(default)]
     pub desired_id: Option<String>,
-    /// `MoveIntoManaged` 模式下需要一并快照备份并清理的未受管来源路径；为空时默认迁移 `source_path`。
     #[serde(default)]
     pub origins_to_migrate: Vec<PathBuf>,
-    /// 纳管模式（默认 `MoveIntoManaged`）。
     #[serde(default)]
     pub mode: AdoptMode,
-    /// 冲突处理策略（默认 `Reject`）。
     #[serde(default)]
     pub conflict_policy: AdoptConflictPolicy,
-    /// 目标 Agent 分配范围（复用 `zenpie_decl::Targets`）。
     #[serde(default)]
     pub targets: Targets,
-    /// 加载模式（默认 `LoadMode::Dynamic`）。
     #[serde(default = "default_adopt_load_mode")]
     pub load_mode: LoadMode,
 }
 
-/// 外部技能纳管结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdoptExternalSkillResult {
-    /// 最终登记的受管技能 ID。
     pub id: String,
-    /// 受管目录相对 `<data>/skills/` 的 POSIX 路径（如 `"local/<id>"`）。
     pub managed_rel_path: String,
-    /// 写入受管目录的文件总数。
     pub files_copied: usize,
-    /// `MoveIntoManaged` 备份原件生成的快照 ID（未迁移或 `CopyOnly` 时为 `None`）。
     pub snapshot_id: Option<String>,
-    /// 已备份并清理的原始路径列表。
     pub migrated_origins: Vec<PathBuf>,
-    /// 静态安全审计告警或非致命提示。
     pub warnings: Vec<String>,
 }
 
-/// 动态注入的 Agent 外部技能根目录（由已安装 `Slot::Agent` 插件清单动态推导）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSkillRoot {
-    /// 来源展示标签（优先取清单 `[ui].label`，否则回退到 `manifest.name` / `manifest.id`）。
     pub source_label: String,
-    /// 对应的 Agent 插件 ID。
     pub agent_id: String,
-    /// 展开后的磁盘技能根目录路径。
     pub dir: PathBuf,
 }
 
@@ -200,7 +138,6 @@ fn expand_agent_skills_virtual_path(
     } else if let Some(r) = without_glob.strip_prefix("$HOME/") {
         (home_dir, r)
     } else {
-        // 仅展开全局目录：显式跳过 `$WORKSPACE/...`、`$ZENPIE_SKILLS/...` 与非虚拟路径。
         let r = without_glob.strip_prefix("$CONFIG_DIR/")?;
         (config_dir?, r)
     };
@@ -226,7 +163,6 @@ fn expand_agent_skills_virtual_path(
     Some(path)
 }
 
-/// 从单个 `Slot::Agent` 插件清单的 `capabilities.agent_paths` 中动态提取全局技能根目录。
 pub fn extract_agent_skill_roots(
     manifest: &Manifest,
     home_dir: &Path,
@@ -265,9 +201,6 @@ pub fn extract_agent_skill_roots(
     roots
 }
 
-/// 构造外部技能扫描根目录：
-/// - 仅内置两个全局非 Agent 根目录（`~/.agents/skills` 与 `<data>/skills/local`）；
-/// - 合并调用方动态注入的 Agent 技能目录，按规范路径去重并保证确定性排序。
 pub(crate) fn external_skill_roots(
     home_dir: &Path,
     data_dir: &Path,
@@ -342,7 +275,6 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     text[..end].to_string()
 }
 
-/// 将任意目录名规范化为合法的技能 ID（slug）。
 fn normalize_skill_slug(raw: &str) -> Result<String, HostError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -478,7 +410,6 @@ fn status_rank(status: &ExternalSkillStatus) -> u8 {
     }
 }
 
-/// 扫描全局外部技能目录（`~/.agents/skills` 与 `<data>/skills/local`），返回去重且确定性排序后的外部技能清单。
 pub fn scan_external_skills(
     home_dir: &Path,
     _config_dir: Option<&Path>,
@@ -488,7 +419,6 @@ pub fn scan_external_skills(
     scan_external_skills_with_roots(home_dir, data_dir, &[], registered_ids)
 }
 
-/// 扫描全局目录与动态注入的 Agent 技能目录，返回去重且确定性排序后的外部技能清单。
 pub fn scan_external_skills_with_roots(
     home_dir: &Path,
     data_dir: &Path,
@@ -533,7 +463,6 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            // 1. 悬空符号链接 / 失效 Windows 目录联接点检测
             if is_symlink {
                 let target_meta = fs::metadata(&entry_path);
                 match target_meta {
@@ -586,13 +515,10 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            // 2. 跳过已受 ZenPie 管理的目录
             if entry_path.join(SKILL_MANIFEST).exists() {
                 continue;
             }
 
-            // 3. 跳过空目录（含仅剩空子目录的旧残留目录树）；若为 ZenPie 保留路由目录
-            //    `zenpie-skills` 且无任何文件/链接残留，同时安全回收其空目录骨架。
             let empty_check_path = if is_symlink {
                 canonical_or_self(&entry_path)
             } else {
@@ -604,9 +530,6 @@ pub fn scan_external_skills_with_roots(
                 }
                 continue;
             }
-            // 3b. Agent 技能根目录下的 `zenpie-skills` 为 ZenPie 保留的按需技能路由目录，
-            //     若缺少 `SKILL.md`（例如停用渐进加载后仅残留系统元数据文件如 `.DS_Store`），
-            //     不作为不可纳管的「无效外部技能」误报给用户。
             if !root.is_local_pool
                 && !is_symlink
                 && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
@@ -631,7 +554,6 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            // 4. 检查 SKILL.md 与 frontmatter
             let (file_count, total_bytes) = count_regular_files_bounded(&entry_path);
             let skill_md_path = entry_path.join("SKILL.md");
             let skill_md_meta = fs::metadata(&skill_md_path);
@@ -741,9 +663,6 @@ pub fn scan_external_skills_with_roots(
 use self::adopt::is_direct_child_of_any_root;
 pub(crate) use self::adopt::{ExternalSkillDirs, adopt_external_skill_with, sanitize_adopted_from};
 
-/// 安全清理位于全局目录或动态注入 Agent 技能根目录下的悬空符号链接或失效目录联接点。
-///
-/// 严禁删除任何真实目录、有效链接或外部技能根目录以外的路径。
 pub fn remove_broken_external_link_under_roots(
     home_dir: &Path,
     data_dir: &Path,
@@ -799,9 +718,6 @@ fn is_valid_skill_dir(dir: &Path) -> bool {
     parse_frontmatter_lenient(&text).is_ok()
 }
 
-/// 安全清理 `<data>/skills/local` 下未登记且缺少有效 `SKILL.md` 的孤立无效目录。
-///
-/// 严禁删除受管技能、包含有效 `SKILL.md` 的目录，或 `<data>/skills/local` 以外的任何路径。
 pub fn remove_invalid_local_skill_under(
     data_dir: &Path,
     registered_ids: &BTreeSet<String>,
@@ -861,13 +777,6 @@ pub fn remove_invalid_local_skill_under(
     }
 }
 
-/// 安全删除已知外部技能根目录下的未纳管技能目录或链接（支持一次清理合并来源中的软链与原目录）。
-///
-/// 安全约束：
-/// - 仅允许删除已知外部技能根目录（`~/.agents/skills`、`<data>/skills/local` 及已安装 `Slot::Agent` 清单目录）的直接子项；
-/// - 严禁删除隐藏/暂存目录、动态技能路由目录（`zenpie-skills`）、含 `.zenpie-managed.json` 的受管同步目录，
-///   以及 `<data>/skills/local` 下已在技能库中登记的受管技能；
-/// - 符号链接/联接点仅移除链接本身，不跟随删除外部目标（除非目标本身也在合法来源列表中）。
 pub fn remove_external_skill_under_roots(
     home_dir: &Path,
     data_dir: &Path,
@@ -941,7 +850,6 @@ pub fn remove_external_skill_under_roots(
         return Err(err("未找到可删除的外部技能目录"));
     }
 
-    // 先清理软链/联接点，再删除真实目录，避免中途失败留下悬空链接。
     validated.sort_by_key(|(_, is_symlink)| !*is_symlink);
     let mut removed = 0usize;
     for (path, is_symlink) in validated {
@@ -958,7 +866,6 @@ pub fn remove_external_skill_under_roots(
     Ok(removed)
 }
 
-/// 更新 `agent-settings.json` 中 `skills` 与 `assignments` 数组，登记刚纳管的本地技能。
 pub(crate) fn upsert_adopted_skill_settings(
     mut settings: Value,
     id: &str,

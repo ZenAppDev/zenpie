@@ -12,8 +12,6 @@ use super::{
     DiscoveryError, RegistryEntry, STAGED_TTL_SECS, Source, check_plugin_id, io, repositories_match,
 };
 
-// ------------------------------------------------------------------ 暂存包元数据持久化（state/staged/<id>/）
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StagedMeta {
     schema_version: u32,
@@ -27,7 +25,6 @@ fn staged_meta_dir(state_dir: &Path, id: &str) -> PathBuf {
     state_dir.join("staged").join(id)
 }
 
-/// 将待确认的暂存预览元数据落盘到 `state/staged/<id>/meta.json`（支持跨重启继续确认，24h TTL）。
 pub fn save_staged_meta(state_dir: &Path, staged: &Staged) -> Result<(), DiscoveryError> {
     check_plugin_id(&staged.manifest.id)?;
     let meta = StagedMeta {
@@ -45,7 +42,6 @@ pub fn save_staged_meta(state_dir: &Path, staged: &Staged) -> Result<(), Discove
     .map_err(io)
 }
 
-/// 删除 `state/staged/<id>/` 暂存元数据。
 pub fn remove_staged_meta(state_dir: &Path, id: &str) {
     if check_plugin_id(id).is_err() {
         return;
@@ -53,7 +49,6 @@ pub fn remove_staged_meta(state_dir: &Path, id: &str) {
     let _ = zenpie_x::remove_dir_all_resilient(&staged_meta_dir(state_dir, id));
 }
 
-/// 校验清单声明的 `min_host_version` 是否兼容当前宿主版本。
 pub fn check_min_host_version(
     manifest: &Manifest,
     current: crate::Version,
@@ -72,7 +67,6 @@ pub fn check_min_host_version(
     Ok(())
 }
 
-/// 启动自检并恢复未过期（`< 24h`）且暂存目录仍完整的待确认包，过期或损坏的自动清理（09-persistence-and-caching.md 的「目录分工」一节）。
 pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<String, Staged> {
     let root = state_dir.join("staged");
     let Ok(entries) = std::fs::read_dir(&root) else {
@@ -123,8 +117,6 @@ pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<Stri
     out
 }
 
-// ------------------------------------------------------------------ 暂存、Diff、应用与回滚
-
 fn validate_release_asset_url(
     repository: &str,
     tag: &str,
@@ -160,8 +152,6 @@ fn validate_release_asset_url(
     Ok(())
 }
 
-/// 下载地址白名单（ADR-0013 来源绑定）：必须是 `<repository>/releases/download/<tag>/<file>.zenpie-plugin`，
-/// 且不含 `? # \ %`、空段、`.` 或 `..`。
 pub fn validate_download_url(repository: &str, tag: &str, url: &str) -> Result<(), DiscoveryError> {
     validate_release_asset_url(repository, tag, url, ".zenpie-plugin")
 }
@@ -175,7 +165,6 @@ fn validate_sidecar_url(
     if validate_release_asset_url(repository, tag, url, ".zenpie-plugin.sha256").is_ok() {
         return Ok(());
     }
-    // 仅当调用方显式覆写 `release_api_url`（如本地环回测试桩）时，允许同源 `.sha256` 侧车地址。
     if let Some(api_url) = release_api_url
         && !url.contains(['?', '#', '\\', '%'])
         && url.ends_with(".sha256")
@@ -188,51 +177,32 @@ fn validate_sidecar_url(
     validate_release_asset_url(repository, tag, url, ".zenpie-plugin.sha256")
 }
 
-/// 版本与权限 Diff（原生确认对话框展示的内容）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateDiff {
-    /// id。
     pub id: String,
-    /// 来源仓库。
     pub repository: String,
-    /// 旧版本（首次安装为空）。
     pub from_version: Option<String>,
-    /// 新版本。
     pub to_version: String,
-    /// 旧联合摘要。
     pub old_combined_sha256: Option<String>,
-    /// 新联合摘要（确认时必须回传）。
     pub new_combined_sha256: String,
-    /// 归档摘要。
     pub package_sha256: String,
-    /// 新增权限（首次安装即全部权限）。
     pub added: CapabilityDelta,
-    /// 新版完整权限。
     pub capabilities: Capabilities,
-    /// 形态。
     pub kind: PluginKind,
-    /// 升格为原生动态库。
     pub kind_escalated: bool,
-    /// 需要逐个独立确认（权限扩张或升格），不得纳入批量放行。
     pub requires_individual_confirmation: bool,
 }
 
-/// 暂存好的一个包。
 #[derive(Debug, Clone)]
 pub struct Staged {
-    /// 暂存目录。
     pub dir: PathBuf,
-    /// 新清单。
     pub manifest: Manifest,
-    /// Diff。
     pub diff: UpdateDiff,
-    /// 安装记录（应用时写入）。
     pub state: InstallState,
 }
 
 const MAX_SHA256_SIDECAR_BYTES: u64 = 64 * 1024;
 
-/// 下载归档（流式计数，超过上限即中止）。
 pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, DiscoveryError> {
     download_with_limit(client, url, MAX_ARCHIVE_BYTES).await
 }
@@ -307,7 +277,6 @@ fn build_update_diff(
     }
 }
 
-/// 校验归档、解包到 `<plugins>/.staging/<id>-<sha8>/` 并生成 Diff。Stage 0：全程不执行插件代码。
 pub fn stage_archive(
     archive: &[u8],
     entry: &RegistryEntry,
@@ -379,9 +348,6 @@ pub fn stage_archive(
     })
 }
 
-/// 从本地开发目录暂存插件（`zenpie plugins install --dev <dir>`）：
-/// 先走 `package::pack` + `package::unpack` 复用全部 Stage 0 安全校验（拒软链、路径穿越与大小上限），
-/// 再计算联合摘要与权限 Diff；应用后记为 `origin_kind = "dev_dir"`（不参与远端索引更新）。
 pub fn stage_dir(
     src_dir: &Path,
     plugins_dir: &Path,
@@ -445,10 +411,6 @@ struct StandaloneAsset {
     browser_download_url: String,
 }
 
-/// 解析无 `registry.json` 的社区单插件仓库最新 GitHub Release（`E2E-DISCOVERY-003`）。
-///
-/// 返回 `(tag, package_download_url, expected_package_sha256)`；严格校验 `.zenpie-plugin` 资产与
-/// 同名 `.sha256` sidecar 均位于 `<repository>/releases/download/<tag>/` 下。
 pub async fn resolve_standalone_release(
     client: &reqwest::Client,
     repository: &str,
@@ -524,7 +486,6 @@ pub async fn resolve_standalone_release(
     Ok((rel.tag_name, pkg.browser_download_url.clone(), expected))
 }
 
-/// 校验并暂存来自社区单插件仓库 Release 的归档包（Stage 0 全程不执行插件代码）。
 pub fn stage_standalone_archive(
     archive: &[u8],
     repository: &str,
@@ -613,7 +574,6 @@ fn rollback_root(plugins_dir: &Path, id: &str) -> PathBuf {
     plugins_dir.join(".rollback").join(id)
 }
 
-/// 检查指定插件是否存在至少一个可回退的旧版本快照目录。
 pub fn has_rollback_snapshot(plugins_dir: &Path, id: &str) -> bool {
     if check_plugin_id(id).is_err() {
         return false;
@@ -624,7 +584,6 @@ pub fn has_rollback_snapshot(plugins_dir: &Path, id: &str) -> bool {
         .is_some_and(|rd| rd.flatten().any(|e| e.path().is_dir()))
 }
 
-/// 把 `src` 下除 `data/` 外的全部条目移动到 `dst`。
 fn move_runtime_files(src: &Path, dst: &Path) -> Result<(), DiscoveryError> {
     std::fs::create_dir_all(dst).map_err(io)?;
     for e in std::fs::read_dir(src).map_err(io)? {
@@ -637,8 +596,6 @@ fn move_runtime_files(src: &Path, dst: &Path) -> Result<(), DiscoveryError> {
     Ok(())
 }
 
-/// 应用暂存包（用户已确认 `confirmed_sha256`）：旧版移入回退快照、新版就位、保留 `data/`、写安装记录。
-/// 任一步失败自动还原旧版。返回上一份安装记录（供调用方回滚信任账本）。
 pub fn apply(
     plugins_dir: &Path,
     data_dir: &Path,
@@ -651,7 +608,6 @@ pub fn apply(
             staged: staged.diff.new_combined_sha256.clone(),
         });
     }
-    // 暂存目录在确认后仍要复核，防止暂存期间被篡改
     let recheck =
         digest_dir(&staged.dir, &staged.manifest).map_err(|e| DiscoveryError::Io(e.to_string()))?;
     if recheck != confirmed_sha256 {
@@ -687,7 +643,6 @@ pub fn apply(
             )));
         }
         let root = rollback_root(plugins_dir, id);
-        // 只保留最近 1 个回退点
         if root.exists() {
             std::fs::remove_dir_all(&root).map_err(io)?;
         }
@@ -731,7 +686,6 @@ pub fn apply(
         }
     }
     if let Err(e) = move_runtime_files(&staged.dir, &target) {
-        // 失败：清掉半成品，还原旧版
         for entry in std::fs::read_dir(&target).into_iter().flatten().flatten() {
             if entry.file_name() != "data" {
                 let p = entry.path();
@@ -753,7 +707,6 @@ pub fn apply(
     Ok(previous)
 }
 
-/// 回退到最近一份快照。返回回退到的版本与当时的安装记录。
 pub fn rollback(
     plugins_dir: &Path,
     data_dir: &Path,
@@ -768,7 +721,6 @@ pub fn rollback(
         .ok_or_else(|| DiscoveryError::State(format!("插件 {id} 没有可回退的快照")))?;
     let version = snap.file_name().to_string_lossy().into_owned();
     let target = plugins_dir.join(id);
-    // 当前版本整体丢弃（data/ 保留）
     for e in std::fs::read_dir(&target).map_err(io)?.flatten() {
         if e.file_name() != "data" {
             let p = e.path();

@@ -1,6 +1,3 @@
-
-
-
 use std::path::PathBuf;
 
 use cpui::{Bitmap, ClipboardImage, Context, Key, Locale, Offscreen, Snapshot};
@@ -271,7 +268,6 @@ fn mcp_tools_collapsed_by_default_and_toggle_via_click_keyboard_and_refresh() {
     ctx.frame(&mut off, &mut shell);
     ctx.frame(&mut off, &mut shell);
 
-    
     let probes = &shell.matrix_search.workbench.test_probes;
     assert_eq!(probes.mcp_tools_disclosure_expanded, Some(false));
     assert_eq!(probes.mcp_tools_items_rendered, 0);
@@ -284,7 +280,6 @@ fn mcp_tools_collapsed_by_default_and_toggle_via_click_keyboard_and_refresh() {
     assert!(header_rect.w > 200.0 && header_rect.h >= 24.0);
     assert!(chevron_rect.w >= 14.0 && chevron_rect.h >= 14.0);
 
-    
     click_at(
         &mut ctx,
         &mut off,
@@ -309,7 +304,6 @@ fn mcp_tools_collapsed_by_default_and_toggle_via_click_keyboard_and_refresh() {
         5
     );
 
-    
     press_key(&mut ctx, &mut off, &mut shell, Key::Left);
     assert_eq!(
         shell
@@ -358,7 +352,6 @@ fn mcp_tools_collapsed_by_default_and_toggle_via_click_keyboard_and_refresh() {
         Some(true)
     );
 
-    
     if let Some(live) = shell.live.as_mut()
         && let Some(res) = live.mcp_test_results.get_mut("context7")
     {
@@ -389,7 +382,6 @@ fn mcp_tools_collapsed_by_default_and_toggle_via_click_keyboard_and_refresh() {
         6
     );
 
-    
     shell.matrix_search.workbench.inspected_entry_id = Some("github".into());
     ctx.frame(&mut off, &mut shell);
     ctx.frame(&mut off, &mut shell);
@@ -422,7 +414,6 @@ fn mcp_tools_collapsed_by_default_and_toggle_via_click_keyboard_and_refresh() {
         Some(true)
     );
 
-    
     shell.matrix_search.workbench.inspected_entry_id = Some("tool:tools-web-search".into());
     ctx.frame(&mut off, &mut shell);
     ctx.frame(&mut off, &mut shell);
@@ -472,7 +463,6 @@ fn mcp_tools_collapsed_by_default_and_toggle_via_click_keyboard_and_refresh() {
         2
     );
 
-    
     let _ = shell.prepare_hide_to_tray();
     assert!(!shell.matrix_search.workbench.mcp_tools_expanded("context7"));
     assert!(
@@ -518,7 +508,7 @@ fn mcp_tools_disclosure_renders_light_and_dark_collapsed_and_expanded_offscreen(
             hdr.x + hdr.w * 0.5,
             hdr.y + hdr.h * 0.5,
         );
-        
+
         ctx.input.pointer = Some((40.0, 40.0));
         ctx.frame(&mut off, &mut shell);
         ctx.frame(&mut off, &mut shell);

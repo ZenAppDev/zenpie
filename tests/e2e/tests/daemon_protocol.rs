@@ -1,10 +1,3 @@
-//! Layer B（`daemon`）：M×N 独占插件协议转换端到端验收（`docs/architecture/12-protocol-translation.md` 的「一个请求怎么被转换」一节，
-//! `E2E-PROTO-001`..`007`）。
-//!
-//! 全部使用真实 `zenpie serve` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 四协议上游 +
-//! 仓内编译的真实 Core Wasm 插件（`GuestVariant::Gateway` ABI 1.0 + `GuestVariant::Protocol` ABI 1.1）：
-//! 零外网、零共享全局状态。若旁路插件仓已包含官方 `core/protocol-bridge`，额外执行官方插件实测冒烟。
-
 #![forbid(unsafe_code)]
 
 mod daemon_protocol {
@@ -135,12 +128,10 @@ pub(crate) async fn issue_api_key(admin: &AdminClient, label: &str) -> String {
         .secret
 }
 
-/// 启动支持 4 种协议非流式与流式 SSE 的本地 Fake 上游（`/openai`, `/responses`, `/anthropic`, `/gemini`）。
 pub(crate) async fn start_four_protocol_upstream() -> (Upstream, Arc<AtomicUsize>) {
     let up = Upstream::start().await;
     let hits = Arc::new(AtomicUsize::new(0));
 
-    // 1. OpenAI Chat (/openai/v1/chat/completions)
     {
         let hits = Arc::clone(&hits);
         up.handler("POST", "/openai/v1/chat/completions", move |seen| {
@@ -199,7 +190,6 @@ pub(crate) async fn start_four_protocol_upstream() -> (Upstream, Arc<AtomicUsize
         });
     }
 
-    // 2. OpenAI Responses (/responses/v1/responses)
     {
         let hits = Arc::clone(&hits);
         up.handler("POST", "/responses/v1/responses", move |seen| {
@@ -252,7 +242,6 @@ pub(crate) async fn start_four_protocol_upstream() -> (Upstream, Arc<AtomicUsize
         });
     }
 
-    // 3. Anthropic Messages (/anthropic/v1/messages)
     {
         let hits = Arc::clone(&hits);
         up.handler("POST", "/anthropic/v1/messages", move |seen| {
@@ -303,7 +292,6 @@ pub(crate) async fn start_four_protocol_upstream() -> (Upstream, Arc<AtomicUsize
         });
     }
 
-    // 4a. Gemini non-stream (/gemini/v1beta/models/gemini-up:generateContent)
     {
         let hits = Arc::clone(&hits);
         up.handler(
@@ -334,7 +322,6 @@ pub(crate) async fn start_four_protocol_upstream() -> (Upstream, Arc<AtomicUsize
         );
     }
 
-    // 4b. Gemini stream (/gemini/v1beta/models/gemini-up:streamGenerateContent)
     {
         let hits = Arc::clone(&hits);
         up.handler(
@@ -466,7 +453,6 @@ pub(crate) async fn send_protocol_request(
         .expect("send")
 }
 
-/// E2E-PROTO-001：零插件向后兼容（404 + `/v1/models` 过滤）与激活后同协议零拷贝直通（不调用转换插件）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
     let (up, _) = start_four_protocol_upstream().await;
@@ -518,7 +504,6 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
         .expect("router settings");
     let key = issue_api_key(&admin, "proto-001").await;
 
-    // 1. 未激活 protocol 插件：异协议请求维持 404 model_not_found
     let r404 = send_protocol_request(
         &d.inference_url(),
         &key,
@@ -532,7 +517,6 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
     let body404 = resp_json(r404).await;
     assert_eq!(body404["error"]["code"], "model_not_found");
 
-    // `/v1beta/models` 在未激活 protocol 插件时不包含非 Gemini 模型；`/v1/models` 不标记 translated
     let gem_before = resp_json(
         http_client()
             .get(format!("{}/v1beta/models", d.inference_url()))
@@ -566,14 +550,12 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
         "未激活 protocol 插件时不应标记 translated"
     );
 
-    // 2. 激活 protocol 插件
     activate(&admin, "e2e-protocol").await;
     let st = admin.protocol().await.expect("protocol status");
     assert_eq!(st.active_plugin.as_deref(), Some("e2e-protocol"));
     assert_eq!(st.capabilities.as_ref().expect("caps").pairs.len(), 12);
     assert_eq!(st.translations_ok, 0);
 
-    // `/v1/models` 为跨协议模型标记 translated: true，`/v1beta/models` 纳入可转换模型
     let models_after = resp_json(
         http_client()
             .get(format!("{}/v1/models", d.inference_url()))
@@ -608,7 +590,6 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
         "激活 protocol 插件后 /v1beta/models 应暴露可转换模型"
     );
 
-    // 3. 同协议请求（OpenAI -> OpenAI 与 Anthropic -> Anthropic）完全不触发转换插件
     let r_oa = send_protocol_request(
         &d.inference_url(),
         &key,
@@ -642,11 +623,9 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
     );
 }
 
-/// E2E-PROTO-002：4×4 = 12 条跨协议路径的非流式与流式 SSE 互转矩阵 + 流式首包零全量缓冲验证。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_proto_002_4x4_non_streaming_and_streaming_sse_matrix() {
     let (up, _) = start_four_protocol_upstream().await;
-    // 慢速 4 块 Anthropic SSE 上游（每块间隔 150ms，全流 ~600ms），验证首包提前返回而非缓冲整条流
     up.handler("POST", "/anthropic-slow/v1/messages", |_| {
         let e1 = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_slow\",\"model\":\"claude-slow\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"FIRST_CHUNK\"}}\n\n".to_string();
         let e2 = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"_MID_\"}}\n\n".to_string();
@@ -729,7 +708,6 @@ async fn e2e_proto_002_4x4_non_streaming_and_streaming_sse_matrix() {
             if from_proto == to_proto {
                 continue;
             }
-            // 非流式
             let resp = send_protocol_request(
                 &d.inference_url(),
                 &key,
@@ -750,7 +728,6 @@ async fn e2e_proto_002_4x4_non_streaming_and_streaming_sse_matrix() {
                 "non-stream {from_proto} -> {to_proto} missing tool call: {text}"
             );
 
-            // 流式 SSE
             let sresp = send_protocol_request(
                 &d.inference_url(),
                 &key,
@@ -778,7 +755,6 @@ async fn e2e_proto_002_4x4_non_streaming_and_streaming_sse_matrix() {
         }
     }
 
-    // 流式首包提前到达验证：首块应显著早于整条流完成（至少提前 200ms）
     let t0 = Instant::now();
     let mut slow_resp = send_protocol_request(
         &d.inference_url(),

@@ -1,8 +1,3 @@
-
-
-
-
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -195,8 +190,6 @@ pub async fn wait_startup_retry_backoff_with_opener(
         }
     }
 }
-
-
 
 pub fn drain_pending_shutdown_commands(
     config_dir: &Path,

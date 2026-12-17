@@ -1,10 +1,3 @@
-
-
-
-
-
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 use serde_json::Value;
@@ -390,7 +383,6 @@ mod tests {
             2
         );
 
-        
         let sync_bounds = ctx
             .accessibility()
             .nodes
@@ -417,7 +409,6 @@ mod tests {
         }
         assert_eq!(flushed_id.as_deref(), Some("obs-local"));
 
-        
         let detail_bounds = ctx
             .accessibility()
             .nodes

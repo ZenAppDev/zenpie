@@ -2,21 +2,19 @@ pub const TOAST_AUTO_DISMISS: Duration = Duration::from_secs(3);
 pub const APPLIED_NOTICE_AUTO_DISMISS: Duration = Duration::from_secs(8);
 pub const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
 pub const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
+use super::LiveMatrix;
+use crate::cli_install::CliInstallInfo;
+pub use crate::federation::compact_host_port;
+use crate::matrix::MatrixRow;
+use crate::plugins::{ApprovalDialogModel, PluginHost};
+use crate::session::{Command, InstanceConnectionState, WorkspaceServerSummary, WorkspaceTarget};
+use crate::shell::{PageId, PluginCategory, PluginSection};
+use crate::tokens::ThemePreset;
+use crate::win_install::InstallInfo;
 use std::time::Duration;
 use zenpie_api::{
     MiddlewareBinding, ObserverBinding, PipelineConfig, PipelineStatus, PluginUiDescribe,
 };
-use super::LiveMatrix;
-use crate::cli_install::CliInstallInfo;
-use crate::matrix::MatrixRow;
-use crate::plugins::{ApprovalDialogModel, PluginHost};
-use crate::session::{
-    Command, InstanceConnectionState, WorkspaceServerSummary, WorkspaceTarget,
-};
-use crate::shell::{PageId, PluginCategory, PluginSection};
-use crate::tokens::ThemePreset;
-use crate::win_install::InstallInfo;
-pub use crate::federation::compact_host_port;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalLoadingContext {
@@ -41,19 +39,17 @@ pub enum ApprovalModalState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffKind {
-    
     Context,
-    
+
     Removed,
-    
+
     Added,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffLine {
-    
     pub kind: DiffKind,
-    
+
     pub text: String,
 }
 
@@ -247,7 +243,6 @@ pub fn format_synced_ago(ts: Option<u64>) -> String {
     }
 }
 
-
 pub fn initial_cli_install_info() -> CliInstallInfo {
     if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
         return crate::cli_install::inspect(&dirs);
@@ -286,7 +281,6 @@ impl LiveMatrix {
         self.local_plugins.as_ref().map_or(0, |s| s.update_count)
     }
 
-    
     pub fn plugin_icon_svg(&self, plugin_id: &str) -> Option<&str> {
         crate::plugins::resolve_plugin_icon_svg(
             plugin_id,
@@ -300,18 +294,14 @@ impl LiveMatrix {
         self.workspace_servers.iter().find(|s| s.id == id)
     }
 
-    
     pub fn is_plugin_updating(&self, plugin_id: &str) -> bool {
         self.batch_updating_plugins || self.updating_plugins.contains(plugin_id)
     }
 
-    
-    
     pub fn plugin_describe(&self, plugin_id: &str) -> Option<&PluginUiDescribe> {
         self.plugin_ui_cache.get(plugin_id)
     }
 
-    
     pub fn ensure_plugin_ui_loaded(&self, plugin_id: &str) {
         if !plugin_id.is_empty()
             && !self.plugin_ui_cache.contains_key(plugin_id)
@@ -322,8 +312,6 @@ impl LiveMatrix {
         }
     }
 
-    
-    
     pub fn ensure_plugin_ui_probe_once(&self, plugin_id: &str) {
         let pid = plugin_id.trim();
         if pid.is_empty()

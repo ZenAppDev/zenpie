@@ -1,18 +1,14 @@
-
-
 use crate::session::Command;
 use crate::shell::{NavModel, PageId, PluginCategory, PluginSection, SettingsSection};
 use crate::ui::ShellView;
 
 impl ShellView {
-    
     pub fn navigate_to(&mut self, page: PageId) {
         self.palette_open = false;
         self.remote_sheet_open = false;
         self.goto(page);
     }
 
-    
     pub fn navigate_to_agent(&mut self, plugin_id: String) {
         if let Some(live) = self.live.as_mut() {
             live.pending_focus_agent = Some(plugin_id);
@@ -20,34 +16,29 @@ impl ShellView {
         self.navigate_to(PageId::Agents);
     }
 
-    
     pub fn navigate_to_trace(&mut self, request_id: String) {
         self.navigate_to(PageId::Requests);
         self.select_trace(Some(request_id));
     }
 
-    
     pub fn plugin_section(&self) -> PluginSection {
         self.live
             .as_ref()
             .map_or(PluginSection::Installed, |l| l.plugin_section)
     }
 
-    
     pub fn installed_plugin_category(&self) -> PluginCategory {
         self.live
             .as_ref()
             .map_or(PluginCategory::All, |l| l.installed_plugin_category)
     }
 
-    
     pub fn marketplace_plugin_category(&self) -> PluginCategory {
         self.live
             .as_ref()
             .map_or(PluginCategory::All, |l| l.marketplace_plugin_category)
     }
 
-    
     pub fn open_plugins(&mut self, section: PluginSection, category: PluginCategory) {
         if let Some(live) = &mut self.live {
             live.plugin_section = section;
@@ -65,7 +56,6 @@ impl ShellView {
         self.goto(PageId::Plugins);
     }
 
-    
     pub fn set_plugin_section(&mut self, section: PluginSection) {
         if let Some(live) = &mut self.live {
             live.plugin_section = section;
@@ -73,7 +63,6 @@ impl ShellView {
         self.persist_prefs();
     }
 
-    
     pub fn set_plugin_category(&mut self, category: PluginCategory) {
         if let Some(live) = &mut self.live {
             match live.plugin_section {

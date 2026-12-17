@@ -1,8 +1,5 @@
 use super::mismatch::trace_model_mismatch;
-use super::{
-    effective_gen_ms,
-    normalized_trace_input_tokens,
-};
+use super::{effective_gen_ms, normalized_trace_input_tokens};
 use crate::federation::TraceRow;
 use crate::pages::Status;
 use crate::ui::state::usage_state::strip_mcp_tool_prefix;
@@ -48,9 +45,7 @@ pub fn is_mcp_noise_inflight_req(fl: &zenpie_api::InFlightRequest) -> bool {
     crate::ui::state::usage_state::is_mcp_noise_inflight(fl)
 }
 
-pub fn format_inflight_target_and_tool(
-    fl: &zenpie_api::InFlightRequest,
-) -> (&str, Option<&str>) {
+pub fn format_inflight_target_and_tool(fl: &zenpie_api::InFlightRequest) -> (&str, Option<&str>) {
     fn clean(v: &Option<String>) -> Option<&str> {
         v.as_deref()
             .map(strip_mcp_tool_prefix)

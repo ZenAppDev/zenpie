@@ -1,5 +1,3 @@
-//! YAML 键值序列化与安全引号转义辅助函数。
-
 use serde_json::{Map, Value};
 
 pub(super) fn build_nested_value(keys: &[String], leaf: Option<&Value>) -> Value {
@@ -99,7 +97,6 @@ fn render_array_items(items: &[Value], indent: usize, indent_step: usize) -> Vec
         }
         match item {
             Value::Object(map) => {
-                // 紧凑 YAML 对象列表项（若含 `id` 则置顶为 `- id: ...`，提升可读性）
                 let entry_indent = indent + 2;
                 let mut ordered: Vec<(&String, &Value)> = Vec::with_capacity(map.len());
                 if let Some((k, v)) = map.get_key_value("id") {

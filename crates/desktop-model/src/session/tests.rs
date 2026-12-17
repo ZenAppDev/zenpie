@@ -751,7 +751,6 @@ fn derive_remote_agent_ids_collects_from_matrix_policies_and_plugins_without_har
     use zenpie_api::{AgentPoliciesDto, AgentSyncPolicyDto, PluginInfo, PluginState, SlotInfo};
     use zenpie_decl::{Assignment, LoadMode, Targets};
 
-    
     assert!(derive_remote_agent_ids(&[], None, None, &[]).is_empty());
 
     let rows = vec![
@@ -866,7 +865,6 @@ fn batch_update_model_refresh_target_ignores_rolled_back_and_scopes_by_slot() {
         None
     );
 
-    
     let provider_plus_rolled_back_tools = BatchUpdateOutcome {
         applied: vec![
             ApplyUpdateResult {
@@ -892,7 +890,6 @@ fn batch_update_model_refresh_target_ignores_rolled_back_and_scopes_by_slot() {
         Some((Some("provider-zenmux".into()), None))
     );
 
-    
     let provider_plus_tools = BatchUpdateOutcome {
         applied: vec![
             ApplyUpdateResult {
@@ -918,7 +915,6 @@ fn batch_update_model_refresh_target_ignores_rolled_back_and_scopes_by_slot() {
         Some((None, None))
     );
 
-    
     let disabled_tools = BatchUpdateOutcome {
         applied: vec![ApplyUpdateResult {
             applied: true,

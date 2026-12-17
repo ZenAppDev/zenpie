@@ -1,8 +1,3 @@
-use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{InferenceModelItem, PeerHealth, PeerInfo};
 use super::route_catalog::format_efforts_summary;
 use crate::federation::zone_label;
 use crate::pages::Status;
@@ -12,6 +7,11 @@ use crate::ui::components::{
     status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::{format_protocol_name, sheet_error_box};
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+use zenpie_api::{InferenceModelItem, PeerHealth, PeerInfo};
 
 #[derive(Debug, Default)]
 pub struct RemotePeerDetailState {
@@ -21,7 +21,6 @@ pub struct RemotePeerDetailState {
 }
 
 impl RemotePeerDetailState {
-    
     pub fn sync_and_poll(&mut self, ui: &mut Ui<'_>, selected_peer_id: Option<&str>) {
         if let Some(pid) = selected_peer_id
             && self.last_peer_id != pid
@@ -271,7 +270,7 @@ pub fn render_remote_peer_detail(
             sheet_error_box(ui, p, err);
         }
 
-        
+
         ui.column().w_fill().gap(10.0).children(|ui| {
             ui.row()
                 .w_fill()

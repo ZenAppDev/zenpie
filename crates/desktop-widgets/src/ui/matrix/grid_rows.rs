@@ -1,6 +1,3 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_decl::{LoadMode, Targets};
 use super::app_grid::{
     AGENT_COL_W, DisplayGridRow, TABLE_LOAD_MODE_COL_W, TABLE_ROW_PX, TABLE_SWITCH_COL_W,
 };
@@ -16,6 +13,9 @@ use crate::ui::components::{
     status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::motion::overlay_shadow;
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_decl::{LoadMode, Targets};
 
 impl MatrixWorkbenchState {
     #[expect(
@@ -56,10 +56,10 @@ impl MatrixWorkbenchState {
                     );
                 }
 
-                
-                
-                
-                
+
+
+
+
                 let inner_r = (size::CARD_RADIUS - 1.0).max(0.0);
                 let (_, card_resp) = ui
                     .column()
@@ -93,7 +93,7 @@ impl MatrixWorkbenchState {
                                         &mut toggled_bulk_col,
                                     );
 
-                                    #[cfg(test)]
+                                    #[cfg(any(test, feature = "test-probes"))]
                                     {
                                         self.test_probes.load_mode_col_rendered = true;
                                     }
@@ -112,7 +112,7 @@ impl MatrixWorkbenchState {
                                         });
                                 }
 
-                                #[cfg(test)]
+                                #[cfg(any(test, feature = "test-probes"))]
                                 {
                                     self.test_probes.switch_col_rendered = true;
                                 }
@@ -145,7 +145,7 @@ impl MatrixWorkbenchState {
                         } else {
                             let last_idx = filtered_rows.len().saturating_sub(1);
                             for (idx, dr) in filtered_rows.iter().enumerate() {
-                                #[cfg(test)]
+                                #[cfg(any(test, feature = "test-probes"))]
                                 self.test_probes.row_ids_rendered.push(dr.row_id.clone());
 
                                 if idx > 0 {
@@ -168,11 +168,11 @@ impl MatrixWorkbenchState {
                             }
                         }
                     });
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-probes"))]
                 {
                     self.test_probes.mcp_table_card_height = card_resp.rect().h;
                 }
-                #[cfg(not(test))]
+                #[cfg(not(any(test, feature = "test-probes")))]
                 let _ = card_resp;
 
                 if props.capability == Capability::Mcp
@@ -301,7 +301,7 @@ impl MatrixWorkbenchState {
                             format!("({enabled_in_col})"),
                         );
                     });
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-probes"))]
                 {
                     let r = hdr_resp.rect();
                     self.test_probes
@@ -388,7 +388,6 @@ impl MatrixWorkbenchState {
         }
     }
 
-    
     #[expect(
         clippy::too_many_arguments,
         reason = "Table row renderer forwards layout flags, columns, and deferred side effects"
@@ -422,7 +421,6 @@ impl MatrixWorkbenchState {
             .items_center()
             .gap(12.0)
             .children(|ui| {
-                
                 let (_, left_resp) = ui
                     .row()
                     .w_fill()
@@ -465,10 +463,8 @@ impl MatrixWorkbenchState {
                 }
 
                 if !remote_mcp_table {
-                    
                     self.render_agent_cells(ui, p, dr, columns, row_detached_peer, effects);
 
-                    
                     ui.row()
                         .w(TABLE_LOAD_MODE_COL_W)
                         .items_center()
@@ -478,7 +474,6 @@ impl MatrixWorkbenchState {
                         });
                 }
 
-                
                 ui.row()
                     .w(TABLE_SWITCH_COL_W)
                     .items_center()
@@ -580,7 +575,7 @@ impl MatrixWorkbenchState {
                                         .when(busy_dimmed, |d| d.opacity(0.52));
                                 }
                             });
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "test-probes"))]
                         {
                             let r = cell_resp.rect();
                             self.test_probes

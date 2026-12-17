@@ -1,6 +1,3 @@
-//! Layer B（`daemon`）：社区多源零特权、独立单插件仓库（无 `registry.json`）直装、
-//! 同独占槽位原子切换与 `pin` 版本锁（用例 `E2E-DISCOVERY-003`，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）。
-
 #![forbid(unsafe_code)]
 
 use serde_json::{Value, json};
@@ -27,17 +24,11 @@ fn cli_json(d: &Daemon, args: &[&str]) -> Value {
     tokio::task::block_in_place(|| d.cli_json(args))
 }
 
-/// E2E-DISCOVERY-003：
-/// 1. 社区多插件源与官方源零特权差异安装第一个 `router` 插件；
-/// 2. 独立社区单插件仓库（无 `registry.json`）经 GitHub Release API + `.zenpie-plugin` + `.sha256` 直装第二个 `router` 插件；
-/// 3. `activate-exclusive` 与 `zenpie plugins switch` 原子切换独占槽位，旧占据者自动停用、新占据者激活；
-/// 4. `pin` 版本锁阻止该插件被更新。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
     let up = Upstream::start_tls().await;
     let base = up.base_url();
 
-    // 1. 社区多插件源（提供 community-router v1.0.0 与后续 v2.0.0）
     let comm_repo_path = "/community-org/zenpie-community";
     let comm_repo_url = format!("{base}{comm_repo_path}");
     let spec_a_v1 = router_spec("community-router", "1.0.0", &comm_repo_url);
@@ -89,7 +80,6 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
         },
     );
 
-    // 2. 独立单插件仓库（无 registry.json，直接挂 GitHub Release JSON + .zenpie-plugin + .sha256）
     let solo_repo_path = "/indie-dev/zenpie-alt-router";
     let solo_repo_url = format!("{base}{solo_repo_path}");
     let spec_b = router_spec("alt-router", "1.0.0", &solo_repo_url);
@@ -140,7 +130,6 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
 
-    // 替换默认官方源为本地社区多插件源
     cli_raw(&d, &["plugins", "sources", "remove", "official"]);
     let comm_index = format!("{comm_repo_url}/registry.json");
     let (ok_add, out_add) = cli_raw(
@@ -159,7 +148,6 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
     let (ok_ref, out_ref) = cli_raw(&d, &["plugins", "discover", "--source", "community"]);
     assert!(ok_ref, "discover failed: {out_ref}");
 
-    // 安装并激活社区多插件源中的 community-router
     let preview_a = admin
         .install_preview("community-router", Some("community"))
         .await
@@ -174,7 +162,6 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
         .await
         .expect("enable community-router");
 
-    // 从独立单插件仓库（无 registry.json）预览并安装 alt-router
     let release_api_url = format!("{base}{release_api_path}");
     let preview_b = admin
         .install_repo_preview(&solo_repo_url, Some(&release_api_url))
@@ -187,7 +174,6 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
         .expect("apply standalone repo");
     assert!(apply_b.applied);
 
-    // 验证初始时 community-router 处于 Active，而 alt-router 不能越过独占槽位互斥
     let list_before = admin.plugins().await.expect("plugins before switch");
     let a_before = list_before
         .iter()
@@ -195,7 +181,6 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
         .expect("a");
     assert!(matches!(a_before.state, PluginState::Active { .. }));
 
-    // 使用 activate-exclusive 原子将独占槽位 router 切换至 alt-router
     admin
         .activate_exclusive("alt-router")
         .await
@@ -220,7 +205,6 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
         a_mid.state
     );
 
-    // 通过 CLI `zenpie plugins switch` 原子切回 community-router
     let (ok_sw, out_sw) = cli_raw(&d, &["plugins", "switch", "community-router"]);
     assert!(ok_sw, "cli switch failed: {out_sw}");
     let list_after = admin.plugins().await.expect("plugins after");
@@ -241,7 +225,6 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
         PluginState::Active { .. }
     ));
 
-    // 版本锁 pin：先锁定 community-router，再往社区源发布 v2.0.0，断言 check-updates 报告 pinned
     let (ok_pin, out_pin) = cli_raw(&d, &["plugins", "pin", "community-router"]);
     assert!(ok_pin, "pin failed: {out_pin}");
 

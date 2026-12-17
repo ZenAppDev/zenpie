@@ -1,5 +1,3 @@
-//! 跨平台系统代理探测（环境变量、Windows WinINET 注册表、macOS `scutil --proxy`）与 `no_proxy` 规则求值。
-
 #[cfg(any(windows, target_os = "macos"))]
 use std::process::Command;
 #[cfg(any(windows, target_os = "macos"))]
@@ -53,7 +51,6 @@ pub(super) fn push_no_proxy_token(raw: &str, push_unique: &mut impl FnMut(String
         }
         return;
     }
-    // 将 Windows 常见的 IPv4 通配前缀（127.* / 192.168.* / 172.16.1.*）转成标准 CIDR
     if let Some(prefix) = token.strip_suffix(".*") {
         let octets: Vec<&str> = prefix.split('.').collect();
         let all_u8 = !octets.is_empty()
@@ -70,7 +67,6 @@ pub(super) fn push_no_proxy_token(raw: &str, push_unique: &mut impl FnMut(String
             return;
         }
     }
-    // 将 macOS `scutil --proxy` 常见的短 IPv4 CIDR（如 169.254/16、127/8）补全为 4 段标准 CIDR
     if let Some((ip_part, mask_part)) = token.split_once('/')
         && let Ok(mask) = mask_part.parse::<u8>()
         && mask <= 32
@@ -109,7 +105,6 @@ pub(super) fn read_env_proxy_settings() -> ProxyEndpoints {
     }
 }
 
-/// 解析 Windows `reg.exe query "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"` 输出。
 #[cfg(any(windows, test))]
 pub(super) fn parse_windows_internet_settings(
     reg_stdout: &str,
@@ -202,7 +197,6 @@ fn format_host_port_proxy(host: &str, port: Option<u16>, default_scheme: &str) -
     normalize_os_proxy_url(&addr, default_scheme)
 }
 
-/// 解析 macOS `scutil --proxy` 输出（纯 Rust，零 C 依赖）。
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn parse_macos_scutil_proxy(
     scutil_stdout: &str,

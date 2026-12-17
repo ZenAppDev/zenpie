@@ -11,6 +11,9 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+test-probes = []
+
 [dependencies]
 cpui = { workspace = true }
 cpui-icons = { workspace = true }

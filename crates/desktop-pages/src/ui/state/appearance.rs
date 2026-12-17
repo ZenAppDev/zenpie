@@ -1,5 +1,3 @@
-
-
 use std::collections::BTreeSet;
 use std::sync::mpsc;
 
@@ -61,8 +59,6 @@ fn normalize_opt_font(font: Option<String>) -> Option<String> {
 }
 
 impl ShellView {
-    
-    
     pub fn with_preview_appearance(
         mut self,
         preset: ThemePreset,
@@ -80,8 +76,6 @@ impl ShellView {
         self
     }
 
-    
-    
     pub fn with_preview_fonts(
         mut self,
         ui_font: Option<String>,
@@ -99,7 +93,6 @@ impl ShellView {
         self
     }
 
-    
     pub(in crate::ui) fn active_ui_font_kind(&self) -> FontKind {
         live_ui_font_kind(
             self.ui_font.as_deref(),
@@ -109,7 +102,6 @@ impl ShellView {
         .0
     }
 
-    
     pub(in crate::ui) fn active_mono_font_kind(&self) -> FontKind {
         live_mono_font_kind(
             self.mono_font.as_deref(),
@@ -119,7 +111,6 @@ impl ShellView {
         .0
     }
 
-    
     pub(in crate::ui) fn fonts_applied_live(&self) -> bool {
         let (_, ui_live) = live_ui_font_kind(
             self.ui_font.as_deref(),
@@ -134,7 +125,6 @@ impl ShellView {
         ui_live && mono_live
     }
 
-    
     pub(in crate::ui) fn is_appearance_customized(&self) -> bool {
         self.theme_preset != ThemePreset::default()
             || self.appearance_mode != AppearanceMode::default()
@@ -146,7 +136,6 @@ impl ShellView {
             || self.hide_accounts
     }
 
-    
     pub(in crate::ui) fn reset_appearance_defaults(&mut self, ui: &mut Ui<'_>) {
         self.theme_preset = ThemePreset::default();
         self.appearance_mode = AppearanceMode::default();
@@ -198,7 +187,6 @@ impl ShellView {
     }
 
     pub(in crate::ui) fn sync_window_theme(&mut self, ui: &mut Ui<'_>) {
-        
         if self.appearance_mode == AppearanceMode::System {
             let cpui_dark = ui.theme().is_dark();
             if self.system_is_dark != cpui_dark {
@@ -308,9 +296,6 @@ impl ShellView {
         self.installed_fonts = seed.clone();
         self.startup_registered_fonts = seed;
 
-        
-        
-        
         let (tx, rx) = mpsc::channel();
         self.font_probe_rx = Some(rx);
         let _ = std::thread::Builder::new()
@@ -541,7 +526,6 @@ impl ShellView {
         self.persist_prefs();
     }
 
-    
     pub fn set_close_to_tray(&mut self, enabled: bool) {
         self.close_to_tray = enabled;
         self.persist_prefs();

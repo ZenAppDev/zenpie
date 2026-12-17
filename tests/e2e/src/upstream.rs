@@ -1,9 +1,3 @@
-//! 真实 HTTP 的 Fake 上游（docs/architecture/05-e2e-testing.md 的「写测试的规则」一节）：`axum` 监听 `127.0.0.1:0`。
-//!
-//! - `base_url()` 注入被测配置；
-//! - `recorded()` 记录路径、请求头与请求体（核验鉴权、Key 轮换与脱敏）；
-//! - 按「方法 + 路径」排队的脚本化响应（先进先出，耗尽后用固定响应），支持分块延迟的流式正文。
-
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,23 +8,16 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 
-/// 一条脚本化响应。
 #[derive(Debug, Clone)]
 pub struct Reply {
-    /// 状态码。
     pub status: u16,
-    /// 响应头。
     pub headers: Vec<(String, String)>,
-    /// 正文分块。
     pub chunks: Vec<Bytes>,
-    /// 分块间隔。
     pub delay: Duration,
-    /// 发送状态码与响应头前的等待时长（模拟上游 TTFB 与超时）。
     pub head_delay: Duration,
 }
 
 impl Reply {
-    /// JSON 响应。
     pub fn json(status: u16, v: &serde_json::Value) -> Self {
         Self {
             status,
@@ -41,7 +28,6 @@ impl Reply {
         }
     }
 
-    /// SSE 流。
     pub fn sse(events: &[&str], delay: Duration) -> Self {
         Self {
             status: 200,
@@ -55,7 +41,6 @@ impl Reply {
         }
     }
 
-    /// 二进制正文。
     pub fn bytes(status: u16, body: impl Into<Bytes>) -> Self {
         Self {
             status,
@@ -66,14 +51,12 @@ impl Reply {
         }
     }
 
-    /// 附加响应头。
     #[must_use]
     pub fn header(mut self, k: &str, v: &str) -> Self {
         self.headers.push((k.into(), v.into()));
         self
     }
 
-    /// 在发送响应状态码与响应头之前等待指定时长（模拟上游计算 TTFB 与超时）。
     #[must_use]
     pub fn with_head_delay(mut self, delay: Duration) -> Self {
         self.head_delay = delay;
@@ -81,21 +64,15 @@ impl Reply {
     }
 }
 
-/// 被记录的请求。
 #[derive(Debug, Clone)]
 pub struct Seen {
-    /// 方法。
     pub method: String,
-    /// 路径（含查询串）。
     pub path: String,
-    /// 请求头。
     pub headers: HeaderMap,
-    /// 正文。
     pub body: Bytes,
 }
 
 impl Seen {
-    /// 取请求头。
     pub fn header(&self, name: &str) -> Option<String> {
         self.headers
             .get(name)
@@ -103,13 +80,11 @@ impl Seen {
             .map(str::to_string)
     }
 
-    /// 正文 JSON。
     pub fn json(&self) -> serde_json::Value {
         serde_json::from_slice(&self.body).unwrap_or(serde_json::Value::Null)
     }
 }
 
-/// 动态处理器：根据请求生成响应（如 MCP JSON-RPC 按 method 回包）。
 pub type Handler = Arc<dyn Fn(&Seen) -> Option<Reply> + Send + Sync>;
 
 #[derive(Default)]
@@ -120,7 +95,6 @@ struct Inner {
     seen: Vec<Seen>,
 }
 
-/// Fake 上游服务。
 #[derive(Clone)]
 pub struct Upstream {
     addr: SocketAddr,
@@ -193,7 +167,6 @@ async fn handle(State(inner): State<Arc<Mutex<Inner>>>, req: Request) -> Respons
     builder.body(Body::from_stream(stream)).unwrap_or_default()
 }
 
-/// TLS 监听：握手失败的连接直接丢弃，继续等下一个。
 struct TlsListener {
     tcp: tokio::net::TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
@@ -226,7 +199,6 @@ impl Upstream {
             .with_state(Arc::clone(inner))
     }
 
-    /// 启动（明文 HTTP）。
     pub async fn start() -> Self {
         let inner = Arc::new(Mutex::new(Inner::default()));
         let app = Self::router(&inner);
@@ -245,7 +217,6 @@ impl Upstream {
         }
     }
 
-    /// 启动 HTTPS（测试 CA 签发、SAN `localhost`；被测方需信任 [`crate::netfakes::test_ca_pem`]）。
     pub async fn start_tls() -> Self {
         let inner = Arc::new(Mutex::new(Inner::default()));
         let app = Self::router(&inner);
@@ -272,7 +243,6 @@ impl Upstream {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `http://127.0.0.1:<port>`；HTTPS 模式为 `https://localhost:<port>`（证书 SAN）。
     pub fn base_url(&self) -> String {
         if self.tls {
             format!("https://localhost:{}", self.addr.port())
@@ -281,7 +251,6 @@ impl Upstream {
         }
     }
 
-    /// 排队一次性响应。
     pub fn once(&self, method: &str, path: &str, reply: Reply) {
         self.lock()
             .queued
@@ -290,12 +259,10 @@ impl Upstream {
             .push_back(reply);
     }
 
-    /// 固定响应（队列耗尽后使用）。
     pub fn always(&self, method: &str, path: &str, reply: Reply) {
         self.lock().fixed.insert(key(method, path), reply);
     }
 
-    /// 动态处理器。
     pub fn handler(
         &self,
         method: &str,
@@ -305,12 +272,10 @@ impl Upstream {
         self.lock().handlers.insert(key(method, path), Arc::new(h));
     }
 
-    /// 已记录的请求。
     pub fn recorded(&self) -> Vec<Seen> {
         self.lock().seen.clone()
     }
 
-    /// 命中某路径的请求。
     pub fn hits(&self, path_prefix: &str) -> Vec<Seen> {
         self.recorded()
             .into_iter()

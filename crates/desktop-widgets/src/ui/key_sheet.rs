@@ -1,19 +1,19 @@
+use crate::hub::{Request, Response};
+use crate::session::Command;
+use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::{c, c_alpha, label, weight};
+use cpui::Ui;
+pub use mcp_sheets::KeySheetHost;
+pub use pool_modal::PoolKeyModalState;
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt::Display;
-use cpui::Ui;
-use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_api::{
     KeyPoolSpec, PluginUiDescribe, PoolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
     ProviderQuotaResponse, UpdateProviderModelsSelectionRequest,
 };
 use zenpie_decl::FieldKind;
-use crate::hub::{Request, Response};
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{c, c_alpha, label, weight};
-pub use mcp_sheets::KeySheetHost;
-pub use pool_modal::PoolKeyModalState;
 
 pub struct PendingHubCall {
     pub rx: UnboundedReceiver<(bool, Result<Response, String>)>,
@@ -26,7 +26,6 @@ impl std::fmt::Debug for PendingHubCall {
 }
 
 impl PendingHubCall {
-    
     pub fn start(tx: &UnboundedSender<Command>, request: Request) -> Self {
         let (reply, rx) = unbounded_channel();
         if tx
@@ -43,7 +42,6 @@ impl PendingHubCall {
         Self { rx }
     }
 
-    
     pub fn poll(&mut self, _ui: &mut Ui<'_>) -> Option<Result<Response, String>> {
         loop {
             match self.rx.try_recv() {
@@ -60,13 +58,7 @@ impl PendingHubCall {
 
 pub use super::hub_drawer::open_external_url;
 
-
-pub fn field_label(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    title: impl Display,
-    hint: Option<&str>,
-) {
+pub fn field_label(ui: &mut Ui<'_>, p: &Palette, title: impl Display, hint: Option<&str>) {
     ui.row()
         .w_fill()
         .flex_wrap()
@@ -94,16 +86,13 @@ pub fn sheet_tinted_box(ui: &mut Ui<'_>, bg: u32, fg: u32, msg: &str) {
         });
 }
 
-
 pub fn sheet_error_box(ui: &mut Ui<'_>, p: &Palette, err: &str) {
     sheet_tinted_box(ui, p.error_soft, p.error, err);
 }
 
-
 pub fn sheet_ok_box(ui: &mut Ui<'_>, p: &Palette, msg: &str) {
     sheet_tinted_box(ui, p.ok_soft, p.ok, msg);
 }
-
 
 pub fn sheet_info_bar(ui: &mut Ui<'_>, p: &Palette, msg: impl Display) {
     ui.row()
@@ -138,10 +127,6 @@ pub fn sheet_cancel_save(ui: &mut Ui<'_>, busy: bool, save_label: &str) -> (bool
     (cancel, save)
 }
 
-
-
-
-
 pub fn make_pool_spec(
     pool: &str,
     label: String,
@@ -160,7 +145,11 @@ pub fn make_pool_spec(
     }
 }
 
-pub fn push_or_enrich_pool(seen: &mut BTreeSet<String>, out: &mut Vec<KeyPoolSpec>, spec: KeyPoolSpec) {
+pub fn push_or_enrich_pool(
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<KeyPoolSpec>,
+    spec: KeyPoolSpec,
+) {
     if seen.insert(spec.pool.clone()) {
         out.push(spec);
     } else if let Some(existing) = out.iter_mut().find(|s| s.pool == spec.pool) {
@@ -191,7 +180,6 @@ pub fn append_declared_extra_pools(
         out.push(normalized);
     }
 }
-
 
 pub fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<KeyPoolSpec> {
     let mut out: Vec<KeyPoolSpec> = Vec::new();
@@ -239,8 +227,6 @@ pub fn infer_secret_pool_purpose(
     }
 }
 
-
-
 pub fn primary_pools_for_plugin(
     caps: &[ProviderCapabilityInfo],
     providers: &[ProviderDescriptorInfo],
@@ -278,7 +264,6 @@ pub fn default_label_for_pool_purpose(purpose: Option<&str>, pool_name: &str) ->
         _ => format!("附加密钥 ({pool_name})"),
     }
 }
-
 
 pub fn resolve_extra_pools(
     cap: &ProviderCapabilityInfo,
@@ -448,8 +433,6 @@ pub fn format_protocols_line(protocols: &[String]) -> String {
     }
 }
 
-
-
 pub fn compute_model_selection_request(
     plugin_id: &str,
     provider_id: &str,
@@ -559,5 +542,5 @@ mod tests {
 }
 
 pub mod mcp_oauth_fields;
-pub mod pool_modal;
 pub mod mcp_sheets;
+pub mod pool_modal;

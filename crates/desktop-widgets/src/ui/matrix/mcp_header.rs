@@ -1,6 +1,3 @@
-use std::time::{Duration, Instant};
-use cpui::Ui;
-use cpui_icons::IconName;
 use super::app_grid::DisplayGridRow;
 use super::{MatrixPageTab, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::paste::looks_like_paste_shortcut;
@@ -10,6 +7,9 @@ use crate::ui::components::{
     c, label, pointer_on_hover, segmented_control, state_layer_hover, weight,
 };
 use crate::ui::hub_drawer::format_synced_ago;
+use cpui::Ui;
+use cpui_icons::IconName;
+use std::time::{Duration, Instant};
 
 pub struct MatrixHeaderActions {
     pub open_paste: Option<Option<String>>,
@@ -74,7 +74,6 @@ pub fn render_full_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) 
 }
 
 impl MatrixWorkbenchState {
-    
     pub fn render_matrix_page_header(
         &mut self,
         ui: &mut Ui<'_>,
@@ -162,7 +161,6 @@ impl MatrixWorkbenchState {
         };
 
         ui.column().w_fill().gap(12.0).children(|ui| {
-            
             ui.row()
                 .w_fill()
                 .pb(6.0)
@@ -195,7 +193,6 @@ impl MatrixWorkbenchState {
                     });
                 });
 
-            
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -388,7 +385,6 @@ impl MatrixWorkbenchState {
                         });
                 });
 
-            
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -427,7 +423,7 @@ impl MatrixWorkbenchState {
                             let meta = &props.mcp_curated_meta;
                             ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
                                 for cat in meta.categories_or_default() {
-                                    #[cfg(test)]
+                                    #[cfg(any(test, feature = "test-probes"))]
                                     self.test_probes
                                         .mcp_dir_categories_rendered
                                         .push(cat.code.clone());

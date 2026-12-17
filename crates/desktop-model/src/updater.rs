@@ -1,9 +1,3 @@
-
-
-
-
-
-
 #[cfg(test)]
 mod tests;
 
@@ -30,13 +24,11 @@ use crate::daemonctl::{
     DEFAULT_STOP_TIMEOUT, DaemonCtl, stop_local_daemon_blocking, stop_running_daemon,
 };
 
-
 const SHARED_UP_TO_DATE_TTL_SECS: u64 = 10 * 60;
 
 static OTA_APPLY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 pub static OTA_APPLY_TEST_GUARD: Mutex<()> = Mutex::new(());
-
 
 #[derive(Debug)]
 pub struct OtaApplyLock {
@@ -44,14 +36,12 @@ pub struct OtaApplyLock {
 }
 
 impl OtaApplyLock {
-    
     pub fn try_acquire() -> Option<Self> {
         (!OTA_APPLY_IN_PROGRESS.swap(true, Ordering::AcqRel)).then_some(Self {
             release_on_drop: true,
         })
     }
 
-    
     pub fn keep_until_exit(mut self) {
         self.release_on_drop = false;
     }
@@ -64,7 +54,6 @@ impl Drop for OtaApplyLock {
         }
     }
 }
-
 
 pub fn is_ota_apply_in_progress() -> bool {
     OTA_APPLY_IN_PROGRESS.load(Ordering::Acquire)
@@ -147,7 +136,6 @@ fn read_shared_ota(
     }
 }
 
-
 #[derive(Debug)]
 pub struct DesktopUpdater {
     config: OtaConfig,
@@ -156,14 +144,13 @@ pub struct DesktopUpdater {
     client: HttpClient,
     prefs: UpdatePreferences,
     state: UpdateState,
-    
+
     last_offer_notes: Option<(String, Option<String>, Option<String>)>,
     applied_notice: Option<String>,
     armed_background: Option<ArmedReplacer>,
 }
 
 impl DesktopUpdater {
-    
     pub fn new(
         config: OtaConfig,
         data_dir: PathBuf,
@@ -179,7 +166,6 @@ impl DesktopUpdater {
         http_client_with_network_config(&[], &net_cfg)
     }
 
-    
     pub fn new_with_dirs(
         mut config: OtaConfig,
         dirs: Dirs,
@@ -204,7 +190,6 @@ impl DesktopUpdater {
         })
     }
 
-    
     pub fn for_current_process(data_dir: PathBuf) -> Result<Self, OtaError> {
         let exe = std::env::current_exe().map_err(|e| OtaError::Io(e.to_string()))?;
         Self::new(
@@ -214,7 +199,6 @@ impl DesktopUpdater {
         )
     }
 
-    
     pub fn for_current_process_dirs(dirs: Dirs) -> Result<Self, OtaError> {
         let exe = std::env::current_exe().map_err(|e| OtaError::Io(e.to_string()))?;
         Self::new_with_dirs(
@@ -224,12 +208,10 @@ impl DesktopUpdater {
         )
     }
 
-    
     pub fn state(&self) -> &UpdateState {
         &self.state
     }
 
-    
     pub fn active_release_notes(&self) -> Option<&str> {
         match &self.state {
             UpdateState::Available(offer) => offer.release_notes.as_deref(),
@@ -248,7 +230,6 @@ impl DesktopUpdater {
         }
     }
 
-    
     pub fn active_notes_url(&self) -> Option<&str> {
         match &self.state {
             UpdateState::Available(offer) => offer.notes_url.as_deref(),
@@ -267,20 +248,16 @@ impl DesktopUpdater {
         }
     }
 
-    
     pub fn is_ready(&self) -> bool {
         matches!(self.state, UpdateState::Ready(_))
     }
 
-    
-    
     pub fn refresh_http_client(&mut self) -> Result<&HttpClient, OtaError> {
         let client = Self::build_http_client(&self.dirs)?;
         self.client = client;
         Ok(&self.client)
     }
 
-    
     pub fn background_check_params(&self) -> (HttpClient, OtaConfig, PathBuf) {
         (
             self.client.clone(),
@@ -289,9 +266,6 @@ impl DesktopUpdater {
         )
     }
 
-    
-    
-    
     pub fn begin_background_check(
         &mut self,
     ) -> Result<Option<(HttpClient, OtaConfig, PathBuf)>, OtaError> {
@@ -306,7 +280,6 @@ impl DesktopUpdater {
         Ok(Some(self.background_check_params()))
     }
 
-    
     pub fn apply_check_result(
         &mut self,
         result: Result<Option<ReleaseOffer>, OtaError>,
@@ -348,8 +321,6 @@ impl DesktopUpdater {
         &self.state
     }
 
-    
-    
     pub fn seed_offer(&mut self, offer: ReleaseOffer) -> bool {
         if !matches!(self.state, UpdateState::Idle) {
             return false;
@@ -381,7 +352,6 @@ impl DesktopUpdater {
         true
     }
 
-    
     pub fn load_staged_prepared(&self) -> Option<PreparedUpdate> {
         let update_dir = self.dirs.data.join("update");
         let manifest_path = update_dir.join("manifest.json");
@@ -406,8 +376,6 @@ impl DesktopUpdater {
         })
     }
 
-    
-    
     pub fn hydrate_staged_from_disk(&mut self) -> bool {
         if self.is_ready() {
             return true;
@@ -419,8 +387,6 @@ impl DesktopUpdater {
         false
     }
 
-    
-    
     pub fn hydrate_from_shared_or_staged(&mut self) -> bool {
         if !matches!(self.state, UpdateState::Idle) {
             return true;
@@ -451,7 +417,6 @@ impl DesktopUpdater {
         }
     }
 
-    
     pub fn begin_background_download(
         &mut self,
         version: String,
@@ -478,9 +443,6 @@ impl DesktopUpdater {
         ))
     }
 
-    
-    
-    
     pub fn arm_staged(
         &mut self,
         mut prepared: PreparedUpdate,
@@ -509,32 +471,26 @@ impl DesktopUpdater {
         }
     }
 
-    
     pub fn apply_stage_error(&mut self, err: &OtaError) {
         self.state = UpdateState::Failed(err.to_string());
     }
 
-    
     pub fn cancel_armed_background(&mut self) {
         if let Some(old) = self.armed_background.take() {
             old.cancel();
         }
     }
 
-    
-    
     pub fn keep_armed_until_exit(&mut self) {
         if let Some(armed) = self.armed_background.take() {
             armed.keep_until_exit();
         }
     }
 
-    
     pub fn prefs(&self) -> &UpdatePreferences {
         &self.prefs
     }
 
-    
     pub fn set_prefs(&mut self, prefs: UpdatePreferences) -> Result<(), OtaError> {
         let channel_changed = self.prefs.channel != prefs.channel;
         prefs.save(&self.dirs.config)?;
@@ -552,17 +508,14 @@ impl DesktopUpdater {
         Ok(())
     }
 
-    
     pub fn applied_notice(&self) -> Option<&str> {
         self.applied_notice.as_deref()
     }
 
-    
     pub fn clear_applied_notice(&mut self) {
         self.applied_notice = None;
     }
 
-    
     pub fn topbar_hint(&self) -> Option<String> {
         if let Some(ver) = &self.applied_notice {
             return Some(format!("已更新到 v{ver}"));
@@ -582,9 +535,6 @@ impl DesktopUpdater {
         }
     }
 
-    
-    
-    
     pub fn startup_reconcile(
         data_dir: &Path,
         current_version: &str,
@@ -595,18 +545,17 @@ impl DesktopUpdater {
         reconcile_pending_update(data_dir, current_version, |manifest_path, manifest| {
             let mut updated = manifest.clone();
             ensure_gui_relaunch_args(manifest_path, &mut updated, false)?;
-            
+
             if let Some(runtime_dir) = data_dir.parent().map(|p| p.join("run")) {
                 drain_local_daemon_blocking(&runtime_dir, Some(current_exe), DEFAULT_STOP_TIMEOUT);
             }
             let armed = arm_replacer(data_dir, manifest_path, current_exe, true)?;
-            
+
             armed.keep_until_exit();
             Ok(())
         })
     }
 
-    
     pub async fn check_cached(&mut self, force: bool) -> &UpdateState {
         let Ok(Some((client, config, cache_path))) = self.begin_background_check() else {
             return &self.state;
@@ -615,7 +564,6 @@ impl DesktopUpdater {
         self.apply_check_result(res)
     }
 
-    
     pub async fn check(&mut self) -> &UpdateState {
         let Ok(Some((client, config, _))) = self.begin_background_check() else {
             return &self.state;
@@ -624,7 +572,6 @@ impl DesktopUpdater {
         self.apply_check_result(res)
     }
 
-    
     pub async fn download_and_arm(
         &mut self,
         offer: ReleaseOffer,
@@ -647,8 +594,6 @@ impl DesktopUpdater {
         self.arm_staged(prepared)
     }
 
-    
-    
     pub async fn restart_to_apply(
         &mut self,
         daemon: Option<DaemonCtl>,
@@ -656,8 +601,6 @@ impl DesktopUpdater {
         self.restart_to_apply_with_mode(daemon, false).await
     }
 
-    
-    
     pub async fn restart_to_apply_with_mode(
         &mut self,
         daemon: Option<DaemonCtl>,
@@ -692,15 +635,13 @@ impl DesktopUpdater {
             .await
             .map_err(|e| OtaError::Replace(format!("停止本地服务失败：{e}")))?;
         }
-        
-        
+
         if let Some(old) = self.armed_background.take() {
             old.cancel();
         }
         arm_replacer(&self.dirs.data, &manifest_path, &self.current_exe, true)
     }
 
-    
     pub fn auto_disabled() -> bool {
         is_update_disabled()
     }
@@ -708,13 +649,9 @@ impl DesktopUpdater {
 
 impl Drop for DesktopUpdater {
     fn drop(&mut self) {
-        
-        
         self.cancel_armed_background();
     }
 }
-
-
 
 pub fn ensure_gui_relaunch_args(
     manifest_path: &Path,
@@ -739,8 +676,6 @@ pub fn ensure_gui_relaunch_args(
         .map_err(|e| OtaError::Io(format!("写回 manifest.json 重启参数失败：{e}")))
 }
 
-
-
 pub fn has_pending_update(data_dir: &Path, current_version: &str) -> bool {
     let manifest_path = data_dir.join("update").join("manifest.json");
     let Ok(raw) = std::fs::read(&manifest_path) else {
@@ -757,8 +692,6 @@ pub fn has_pending_update(data_dir: &Path, current_version: &str) -> bool {
     };
     target > cur && !manifest.entries.is_empty()
 }
-
-
 
 pub fn drain_local_daemon_blocking(
     runtime_dir: &Path,

@@ -33,9 +33,6 @@ pub fn is_region_qualifier(seg: &str) -> bool {
     )
 }
 
-
-
-
 pub fn strip_dot_namespace_prefix(model: &str) -> &str {
     let Some((seg1, after1)) = model.split_once('.') else {
         return model;
@@ -57,8 +54,6 @@ pub fn strip_dot_namespace_prefix(model: &str) -> &str {
     model
 }
 
-
-
 pub fn strip_cloud_version_suffix(model: &str) -> &str {
     if let Some((base, tail)) = model.rsplit_once("-v")
         && !base.is_empty()
@@ -75,8 +70,6 @@ pub fn strip_cloud_version_suffix(model: &str) -> &str {
         model
     }
 }
-
-
 
 pub fn canonicalize_model_id(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -105,9 +98,6 @@ pub fn canonicalize_model_id(raw: &str) -> String {
     out
 }
 
-
-
-
 pub fn strip_routing_modifier(model: &str) -> &str {
     if let Some((base, tag)) = model.rsplit_once(':')
         && !base.is_empty()
@@ -121,9 +111,6 @@ pub fn strip_routing_modifier(model: &str) -> &str {
         model
     }
 }
-
-
-
 
 pub fn is_benign_snapshot_suffix(tag: &str) -> bool {
     if tag.is_empty() {
@@ -175,10 +162,6 @@ pub fn is_benign_snapshot_suffix(tag: &str) -> bool {
     false
 }
 
-
-
-
-
 pub fn models_equivalent_for_served(expected: &str, served: &str) -> bool {
     let exp_norm = canonicalize_model_id(expected);
     let srv_norm = canonicalize_model_id(served);
@@ -209,8 +192,6 @@ pub fn models_equivalent_for_served(expected: &str, served: &str) -> bool {
     false
 }
 
-
-
 pub fn trace_model_mismatch(t: &TraceRow) -> Option<ModelMismatch> {
     let served = t
         .served_model
@@ -239,9 +220,6 @@ pub fn trace_model_mismatch(t: &TraceRow) -> Option<ModelMismatch> {
         })
     }
 }
-
-
-
 
 pub fn trace_route_alias(t: &TraceRow) -> Option<String> {
     let actual = t

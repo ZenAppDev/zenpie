@@ -1,5 +1,3 @@
-
-
 use std::time::Duration;
 
 use cpui::Ui;
@@ -25,7 +23,6 @@ use crate::ui::components::{
     tonal_section,
 };
 use crate::ui::settings::GatewayTab;
-
 
 pub(super) enum InspectorHostAction {
     Close,
@@ -548,7 +545,7 @@ impl PluginInspectorState {
             .map(str::to_string);
 
         ui.column().fill().overflow_hidden().children(|ui| {
-            
+
             ui.row()
                 .w_fill()
                 .px(20.0)
@@ -626,7 +623,7 @@ impl PluginInspectorState {
                 });
             hairline_h(ui, &p);
 
-            
+
             let (_, body_resp) =
                 ui.column()
                     .fill()
@@ -770,7 +767,7 @@ impl PluginInspectorState {
                     });
             record_debug_bounds(shell, "inspector-body", body_resp.rect());
 
-            
+
             if has_schema_fields {
                 hairline_h(ui, &p);
                 let (_, bar_resp) = ui
@@ -891,7 +888,7 @@ impl PluginInspectorState {
                 record_debug_bounds(shell, "inspector-sticky-save-bar", bar_resp.rect());
             }
 
-            
+
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
@@ -969,7 +966,6 @@ impl PluginInspectorState {
             self.load_module(m, clock_offset);
         }
 
-        
         let secret_outcome = self
             .secret_modal
             .as_mut()

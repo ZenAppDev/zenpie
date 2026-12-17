@@ -1,7 +1,3 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 use super::route_candidates::{CandidatePickerState, render_unified_candidate_list_with_pickers};
 use super::route_catalog::{DirectModelEntry, parse_context_tokens_input};
 use super::route_editor::{PendingRouterValidationKind, RouteEditorSnapshot, RouteEditorState};
@@ -14,6 +10,10 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{c, hairline_h, label, mono_text, subtle_pill, weight};
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
+use cpui::Ui;
+use cpui_icons::IconName;
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 
 pub fn unique_copied_route_name(existing_routes: &[RouterRouteDto], preferred: &str) -> String {
     let base = preferred.trim();
@@ -193,8 +193,6 @@ impl RouteEditorState {
             let is_peer = dto.target.as_deref() == Some("peer")
                 || dto.peer_id.as_deref().is_some_and(|s| !s.trim().is_empty());
             if is_peer {
-                
-                
                 dto.protocol = None;
                 dto.protocols.clear();
             }
@@ -289,7 +287,6 @@ impl RouteEditorState {
         let mut add_alias_submit = false;
         let mut delete_alias_key: Option<String> = None;
 
-        
         let name_placeholder = snap.router_schema.route_name_placeholder();
         ui.row()
             .w_fill()
@@ -346,9 +343,7 @@ impl RouteEditorState {
             sheet_error_box(ui, p, err);
         }
 
-        
         ui.column().w_fill().gap(0.0).children(|ui| {
-            
             let dn_placeholder = {
                 let n = self.composer_name_input.trim();
                 if n.is_empty() {
@@ -374,7 +369,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             ui.row()
                 .w_fill()
                 .py(10.0)
@@ -426,7 +420,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             let auto_efforts = snap
                 .catalog
                 .derive_route_reasoning_efforts(&self.composer_candidates);
@@ -457,7 +450,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             let auto_ctx = snap
                 .catalog
                 .derive_route_context_window(&self.composer_candidates);
@@ -491,7 +483,6 @@ impl RouteEditorState {
 
             hairline_h(ui, p);
 
-            
             if let Some(next_strategy) = render_strategy_property_row(
                 ui,
                 p,
@@ -503,7 +494,6 @@ impl RouteEditorState {
             }
         });
 
-        
         if let Some(next_cands) = render_unified_candidate_list_with_pickers(
             ui,
             p,

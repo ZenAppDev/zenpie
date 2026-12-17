@@ -1,7 +1,7 @@
-use cpui::{Color, Motion, Ui};
-use crate::tokens::{Palette, grid_columns, size, type_scale};
 pub use super::components::state_layer_hover;
 use super::components::{c, label, tonal_section};
+use crate::tokens::{Palette, grid_columns, size, type_scale};
+use cpui::{Color, Motion, Ui};
 
 #[inline]
 pub fn motion_for(reduce_motion: bool, seconds: f32) -> Motion {
@@ -12,21 +12,17 @@ pub fn motion_for(reduce_motion: bool, seconds: f32) -> Motion {
     }
 }
 
-
 #[inline]
 pub fn overlay_shadow(p: &Palette) -> (f32, f32, Color) {
     let s = p.shadow_overlay_spec();
     (s.blur, s.offset_y, Color::hex(0x000000).alpha(s.alpha))
 }
 
-
 #[inline]
 pub fn card_hover_shadow(p: &Palette) -> (f32, f32, Color) {
     let s = p.shadow_card_hover_spec();
     (s.blur, s.offset_y, Color::hex(0x000000).alpha(s.alpha))
 }
-
-
 
 pub fn mount_gated_shimmer(
     ui: &mut Ui<'_>,
@@ -43,8 +39,6 @@ pub fn mount_gated_shimmer(
         label(ui, type_scale::SUB, p.text_secondary, text);
     });
 }
-
-
 
 pub fn mount_gated_skeleton_cards(
     ui: &mut Ui<'_>,

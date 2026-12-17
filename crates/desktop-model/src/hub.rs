@@ -1,8 +1,3 @@
-
-
-
-
-
 mod mcp_oauth;
 mod provider_router;
 #[cfg(test)]
@@ -30,12 +25,8 @@ pub use provider_router::{
     router_aliases_from_settings, router_routes_from_settings, upsert_provider_std_instance,
 };
 
-
-
-
 #[derive(Clone)]
 pub struct PreparedMcpSecret {
-    
     pub kind: String,
     pub name: String,
     pub bearer: bool,
@@ -58,7 +49,6 @@ impl fmt::Debug for PreparedMcpSecret {
 }
 
 impl PreparedMcpSecret {
-    
     pub fn metadata_json(&self) -> Value {
         let has_value = self.secret.as_deref().is_some_and(|s| !s.is_empty());
         json!({
@@ -76,84 +66,82 @@ pub enum Request {
     McpSearch(mcp::Search),
     McpPreview(mcp::PreviewRequest),
     McpConfirm(mcp::Confirm),
-    
+
     McpAddManual(AddMcpServerRequest),
-    
+
     McpImportBatch(Vec<AddMcpServerRequest>),
-    
-    
+
     McpPrepareAndAdd {
         plugin_id: String,
         values: Map<String, Value>,
         secrets: Vec<PreparedMcpSecret>,
         agents: Vec<String>,
     },
-    
-    
+
     McpPrepareAndUpdate {
         plugin_id: String,
         server_id: String,
         values: Map<String, Value>,
         secrets: Vec<PreparedMcpSecret>,
     },
-    
+
     McpDeleteServer {
         id: String,
     },
-    
+
     McpOAuthAuthorize {
         server_id: String,
         req: McpOAuthAuthorizeRequest,
     },
-    
+
     GrantMcpOAuthHostsAndAuthorize {
         plugin_id: String,
         server_id: String,
         hosts: Vec<String>,
         req: McpOAuthAuthorizeRequest,
     },
-    
+
     McpOAuthFinish {
         server_id: String,
         req: McpOAuthFinishRequest,
     },
-    
+
     GrantMcpOAuthHostsAndFinish {
         plugin_id: String,
         server_id: String,
         hosts: Vec<String>,
         req: McpOAuthFinishRequest,
     },
-    
+
     McpOAuthLogout {
         server_id: String,
     },
-    
+
     PluginUiAction {
         plugin_id: String,
         module: String,
         call: Value,
     },
-    
+
     AddPoolKey {
         plugin: String,
         pool: String,
         req: AddPoolKeyRequest,
     },
-    
+
     UpdatePoolKey {
         plugin: String,
         pool: String,
         key_id: u64,
         req: UpdatePoolKeyRequest,
     },
-    
+
     ProviderAuthorize {
         plugin: String,
         provider: String,
         method: String,
     },
-    
+
     ProviderFinish {
         plugin: String,
         provider: String,
@@ -171,7 +159,7 @@ pub enum Request {
         req: ProviderFinishRequest,
         host: String,
     },
-    
+
     SaveProviderStdInstance {
         plugin_id: String,
         id: String,
@@ -179,12 +167,12 @@ pub enum Request {
         protocol: String,
         base_url: String,
     },
-    
+
     DeleteProviderStdInstance {
         plugin_id: String,
         id: String,
     },
-    
+
     ValidateAndSaveRouterSettings {
         plugin_id: String,
         validate_call: Value,
@@ -233,7 +221,6 @@ pub enum Response {
 
 pub type Reply = UnboundedSender<(bool, Result<Response, String>)>;
 
-
 pub fn is_mutating(request: &Request) -> bool {
     matches!(
         request,
@@ -258,7 +245,6 @@ pub fn is_mutating(request: &Request) -> bool {
     )
 }
 
-
 pub fn mutates_credentials(request: &Request) -> bool {
     matches!(
         request,
@@ -269,7 +255,6 @@ pub fn mutates_credentials(request: &Request) -> bool {
             | Request::GrantProviderHostAndFinish { .. }
     )
 }
-
 
 pub fn model_refresh_target(request: &Request) -> Option<(Option<String>, Option<String>)> {
     match request {
@@ -289,7 +274,6 @@ pub fn model_refresh_target(request: &Request) -> Option<(Option<String>, Option
         _ => None,
     }
 }
-
 
 pub fn normalize_mcp_url(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -317,8 +301,6 @@ pub fn normalize_mcp_url(raw: &str) -> String {
     };
     format!("{scheme}://{clean_auth}{path}{query}")
 }
-
-
 
 pub fn find_installed_mcp_server<'a>(
     installed: &'a [McpServerInfo],
@@ -377,8 +359,6 @@ pub fn find_installed_mcp_server<'a>(
     })
 }
 
-
-
 pub async fn invoke_plugin_ui_action(
     admin: &AdminClient,
     host: &LocalHost,
@@ -428,7 +408,6 @@ pub async fn invoke_plugin_ui_action(
         }
     }
 }
-
 
 pub fn build_prepare_mcp_call(
     mode: &str,

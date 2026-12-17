@@ -1,6 +1,3 @@
-use cpui::Ui;
-use cpui_icons::IconName;
-use zenpie_api::{PeerHealth, PeerInfo};
 use super::catalog::ProviderBrandGroup;
 use crate::federation::zone_label;
 use crate::pages::Status;
@@ -12,6 +9,9 @@ use crate::ui::components::{
 };
 use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::{plugin_icon_badge, render_plugin_icon};
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_api::{PeerHealth, PeerInfo};
 
 pub const PROVIDER_RAIL_W: f32 = 260.0;
 
@@ -35,7 +35,6 @@ pub enum RailAction {
     OpenMarketplace,
 }
 
-
 pub fn render_provider_left_rail(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -56,7 +55,6 @@ pub fn render_provider_left_rail(
             .h_fill()
             .bg(c(p.surface_container))
             .children(|ui| {
-                
                 ui.column().w_fill().p(10.0).gap(8.0).children(|ui| {
                     ui.text_input(search_query)
                         .placeholder("搜索供应商或模型…")
@@ -71,7 +69,6 @@ pub fn render_provider_left_rail(
                 });
                 hairline_h(ui, p);
 
-                
                 scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
                     if show_local {
                         for group in params.groups {
@@ -118,7 +115,6 @@ pub fn render_provider_left_rail(
                                     .when(selected, |d| d.bg(c(p.primary_container)))
                                     .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
                                     .children_with_response(|ui| {
-                                        
                                         plugin_icon_badge(
                                             ui,
                                             p,
@@ -128,9 +124,7 @@ pub fn render_provider_left_rail(
                                             21.0,
                                         );
 
-                                        
                                         ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                                            
                                             ui.row()
                                                 .w_fill()
                                                 .items_center()
@@ -172,7 +166,6 @@ pub fn render_provider_left_rail(
                                                     );
                                                 });
 
-                                            
                                             ui.row().w_fill().items_center().gap(12.0).children(
                                                 |ui| {
                                                     ui.row().items_center().gap(4.0).children(
@@ -229,7 +222,6 @@ pub fn render_provider_left_rail(
                         }
                     }
 
-                    
                     if show_remote && !params.peers.is_empty() {
                         if show_local && !params.groups.is_empty() {
                             ui.column()
@@ -323,7 +315,6 @@ pub fn render_provider_left_rail(
                         }
                     }
 
-                    
                     if show_local && !params.inactive_plugins.is_empty() {
                         let count = params.inactive_plugins.len();
                         ui.column()
@@ -461,7 +452,6 @@ pub fn render_provider_left_rail(
                     }
                 });
 
-                
                 hairline_h(ui, p);
                 ui.row()
                     .w_fill()

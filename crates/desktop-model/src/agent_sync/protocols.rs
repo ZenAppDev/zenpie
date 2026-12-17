@@ -1,7 +1,3 @@
-
-
-
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -15,12 +11,6 @@ pub use zenpie_x::protocol::{
     CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, is_chat_protocol, is_passthrough_only_protocol,
     normalize_protocol,
 };
-
-
-
-
-
-
 
 pub fn is_pure_passthrough_protocols<S: AsRef<str>>(protocols: &[S]) -> bool {
     let mut has_non_empty = false;
@@ -101,7 +91,6 @@ pub fn extract_json_protocols(obj: &Value) -> Vec<String> {
     }
     out
 }
-
 
 pub fn collect_known_pure_passthrough_ids(
     router_settings: Option<&Value>,
@@ -220,7 +209,6 @@ pub fn collect_known_pure_passthrough_ids(
     passthrough_ids
 }
 
-
 pub fn is_inference_model_pure_passthrough(
     item: &InferenceModelItem,
     known_passthrough_ids: &BTreeSet<String>,
@@ -230,7 +218,6 @@ pub fn is_inference_model_pure_passthrough(
     }
     known_passthrough_ids.contains(item.id.trim())
 }
-
 
 pub fn filter_chat_live_models(
     live_items: &[InferenceModelItem],
@@ -244,10 +231,6 @@ pub fn filter_chat_live_models(
         .cloned()
         .collect()
 }
-
-
-
-
 
 pub fn is_provider_entry_configured(
     entry: &ProviderModelsEntry,

@@ -1,7 +1,3 @@
-//! Live-TCP client disconnect (Esc / abort) regression tests verifying that `InFlightRegistry`,
-//! SSE `request.phase` broadcasts, observer `request.failed` events, and upstream connections
-//! clean up promptly under real `axum::serve` HTTP/1.1 connections.
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,7 +87,6 @@ async fn setup_gateway_with_peer(
         .await
         .expect("add peer");
 
-    // Ensure peer catalog reports our test model immediately.
     let _ = model_id;
     (tmp, gw, peer_handle, api_secret)
 }
@@ -245,7 +240,6 @@ async fn live_tcp_esc_during_connecting_clears_inflight_and_emits_cancelled_499(
         assert_eq!(snap.len(), 1, "expected 1 active flight ({conn_header})");
         assert_eq!(snap[0].phase, RequestPhase::Routing);
 
-        // Simulate pressing Esc in an AI agent: client aborts and closes the TCP socket.
         drop(stream);
 
         let label = format!("pre-headers ({conn_header})");
@@ -355,7 +349,6 @@ async fn live_tcp_esc_mid_stream_and_keepalive_headers_clear_inflight_499() {
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {needle} ({conn_header})"));
 
-        // Confirm phase matches expectation while stream is paused on upstream.
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let snap = gw.shared.inflight.snapshot();
@@ -374,7 +367,6 @@ async fn live_tcp_esc_mid_stream_and_keepalive_headers_clear_inflight_499() {
             )
         });
 
-        // Simulate pressing Esc mid-stream (or while waiting after keepalive headers).
         drop(stream);
 
         let label = format!("stream(reasoning={emit_reasoning}, {conn_header})");
@@ -457,10 +449,6 @@ async fn live_tcp_client_close_after_model_finish_completes_200_instead_of_499()
     let mode_srv = Arc::clone(&send_done_mode);
     let dropped_srv = Arc::clone(&upstream_dropped);
 
-    // Upstream sends the complete SSE answer (with finish_reason + usage + optional [DONE])
-    // and then stalls before sending HTTP chunked EOF, simulating remote server / proxy tail lag
-    // while SDK clients (openai-node / pi / Claude Code) immediately close the TCP socket on [DONE]
-    // or finish_reason.
     let peer_app = catalog_router("finish-then-lag-eof").route(
         "/v1/chat/completions",
         post(move || {
@@ -538,7 +526,6 @@ async fn live_tcp_client_close_after_model_finish_completes_200_instead_of_499()
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {needle} ({conn_header})"));
 
-        // Client SDK immediately closes TCP socket right after reading terminal SSE frame.
         drop(stream);
 
         let label = format!("completed-then-close(done={include_done}, {conn_header})");

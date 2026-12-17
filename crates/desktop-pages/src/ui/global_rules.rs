@@ -1,8 +1,3 @@
-
-
-
-
-
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -23,7 +18,6 @@ thread_local! {
     static LAST_GLOBAL_RULES_CARD_RECT: std::cell::RefCell<Option<cpui::Rect>> =
         const { std::cell::RefCell::new(None) };
 }
-
 
 pub(super) const AGENTS_MD_TEMPLATE: &str = "\
 # Global Agent Instructions
@@ -99,7 +93,6 @@ fn apply_template_to_draft(draft: &mut String) -> bool {
 }
 
 impl ShellView {
-    
     pub(super) fn live_global_rules(&mut self, ui: &mut Ui<'_>) {
         let p = *self.palette();
 
@@ -188,9 +181,9 @@ impl ShellView {
             .children(|ui| {
                 page_header_bar(ui, &p, "全局规则", Some(subtitle), |_| {});
 
-                
-                
-                
+
+
+
                 let (_, card_resp) = ui
                     .column()
                     .w_fill()
@@ -205,7 +198,7 @@ impl ShellView {
                     )
                     .overflow_hidden()
                     .children_with_response(|ui| {
-                        
+
                         ui.row()
                             .w_fill()
                             .px(16.0)
@@ -252,7 +245,7 @@ impl ShellView {
 
                         hairline_h(ui, &p);
 
-                        
+
                         ui.column()
                             .w_fill()
                             .h_fill()
@@ -276,7 +269,7 @@ impl ShellView {
 
                         hairline_h(ui, &p);
 
-                        
+
                         ui.row()
                             .w_fill()
                             .px(16.0)
@@ -422,7 +415,6 @@ mod tests {
             );
         }
 
-        
         let pal = Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite);
         let (mut live, _rx) = crate::ui::state::LiveMatrix::new_for_test();
         live.global_rules = crate::agent_sync::GlobalRulesSnapshot::default();

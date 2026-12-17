@@ -1,5 +1,3 @@
-//! `E2E-PASS-004`：单跳联邦透传（`peer_id/model` 与路由别名、`X-Zenpie-Hops-Remaining: 0`、对端协议目录核对）与远程服务器备用回退。
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -113,7 +111,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
             }),
         ),
     );
-    // 用于在报文层直接断言 Node A 发出的单跳联邦头（X-Zenpie-Hops-Remaining: 0 与 X-Zenpie-Via）
     up.always(
         "GET",
         "/wire_peer/v1/federation/catalog",
@@ -314,7 +311,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
     let key_b = issue_api_key(&admin_b, "peer-b", None).await;
     let key_c = issue_api_key(&admin_c, "peer-c", None).await;
 
-    // 核对节点 B 的 /v1/federation/catalog 准确导出透传协议标签
     let cat_b = resp_json(
         http_client()
             .get(format!("{}/v1/federation/catalog", node_b.inference_url()))
@@ -409,7 +405,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
     let inf_a = node_a.inference_url();
     let inst_a = admin_a.status().await.expect("status a").instance_id;
 
-    // ------------------------------------------------------------------ 1. peer_id/model 与路由别名单跳转发三类透传端点
     for model_ref in ["corp-b/corp-embed", "alias-embed"] {
         let resp = post_bearer_json(
             &format!("{inf_a}/v1/embeddings"),
@@ -456,7 +451,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
         );
     }
 
-    // 校验节点 B RequestTrace 记录了入口节点 A 的 instance_id（via 链）
     let traces_b = wait_requests(&admin_b, None, 10, 6).await;
     assert!(
         traces_b.iter().any(|t| {
@@ -465,7 +459,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
         "Node B 应记录来自 Node A 的单跳 via 追踪: {traces_b:?}"
     );
 
-    // 在报文层直接核验 Node A 发往对端推理面的 X-Zenpie-Hops-Remaining: 0 与 X-Zenpie-Via 头
     let wire_resp = post_bearer_json(
         &format!("{inf_a}/v1/embeddings"),
         &key_a,
@@ -488,7 +481,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
         "单跳联邦转发必须携带入口节点 X-Zenpie-Via"
     );
 
-    // 携带 X-Zenpie-Hops-Remaining: 0 入站时禁止再次二跳转发至对端
     let bearer_a = format!("Bearer {key_a}");
     let multi_hop = post_raw(
         &format!("{inf_a}/v1/embeddings"),
@@ -503,7 +495,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
         "剩余跳数为 0 时绝不允许再次向联邦节点转发"
     );
 
-    // 对端目录仅支持 openai_chat 的模型（corp-b/corp-chat-only）绝不接受 /v1/embeddings
     let wrong_peer_proto = post_bearer_json(
         &format!("{inf_a}/v1/embeddings"),
         &key_a,
@@ -513,7 +504,6 @@ async fn e2e_pass_004_single_hop_federation_passthrough_and_security_zone_gate()
     assert_eq!(wrong_peer_proto.status(), 404);
     assert!(up.hits("/b_chat/").is_empty());
 
-    // ------------------------------------------------------------------ 2. 本机透传候选失败后直接按路线顺序回退至远程服务器节点并标注 cross_zone_fallback
     up.once(
         "POST",
         "/local_emb/v1/embeddings",

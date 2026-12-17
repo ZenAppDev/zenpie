@@ -1,6 +1,3 @@
-//! Header, pill tab strip, inline pagination pill, tonal surface primitive, quit popover menu,
-//! and edge-aware footer for [`TrayPopoverView`].
-
 use cpui::{Align, Container, Response, Side, Ui};
 use cpui_icons::IconName;
 
@@ -30,7 +27,6 @@ fn render_refresh_icon_button(ui: &mut Ui<'_>, p: &Palette, hover_bg: cpui::Colo
     ref_resp.clicked()
 }
 
-/// Result of clicking a compact inline pager (`‹ 1/N ›`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PagerAction {
     None,
@@ -39,7 +35,6 @@ pub(super) enum PagerAction {
 }
 
 impl TrayPopoverView {
-    /// Compact inline pagination pill (`‹ 1/N ›`) shown only when a tab has more than one page.
     pub(super) fn render_pager(
         ui: &mut Ui<'_>,
         p: &Palette,
@@ -199,7 +194,6 @@ impl TrayPopoverView {
             .justify_between()
             .gap(10.0)
             .children(|ui| {
-                // Left: Brand icon + ZenPie + live status pill + optional demo tag
                 ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                     if let Some(bmp) = &brand_bmp {
                         ui.image(bmp).size(20.0, 20.0);
@@ -244,7 +238,6 @@ impl TrayPopoverView {
                     }
                 });
 
-                // Right controls
                 ui.row().items_center().gap(6.0).children(|ui| {
                     if place_open_in_header {
                         let (_, copy_resp) =

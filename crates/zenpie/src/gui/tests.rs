@@ -39,7 +39,6 @@ fn parses_gui_options_and_rejects_invalid_values() {
 #[test]
 fn process_memory_hooks_collect_and_trim_safely() {
     process_memory::register_hooks();
-    // Allocate and drop a sizable temporary buffer so mimalloc actually has pages to collect.
     let mut buf = vec![0xA5u8; 4 * 1024 * 1024];
     std::hint::black_box(buf.as_mut_ptr());
     drop(buf);
@@ -91,7 +90,6 @@ fn single_instance_release_frees_ipc_endpoint_before_drop() {
     let release = first.release_handle();
     release.release();
 
-    // Wait briefly for the background IPC thread to drop the bound server/pipe.
     let mut second = None;
     for _ in 0..40 {
         if let Ok(Some(guard)) = acquire_desktop_instance(tmp.path()) {

@@ -1,7 +1,7 @@
 use cpui::Ui;
 use cpui_icons::IconName;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-probes"))]
 use super::LAST_AGENTS_PROBE;
 pub use super::detail_tabs::{
     all_matrix_items_for_agent, assigned_matrix_items_for_agent, is_following_default_matrix,
@@ -29,7 +29,6 @@ pub const MCP_TAB_ICON_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" wi
 
 pub const SKILLS_TAB_ICON_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/></svg>"#;
 
-
 pub struct DetailTabCtx<'a> {
     pub p: &'a Palette,
     pub live: &'a LiveMatrix,
@@ -41,7 +40,6 @@ pub struct DetailTabCtx<'a> {
     pub sub_card_bg: cpui::Color,
     pub sub_card_border: cpui::Color,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AgentDetailTab {
@@ -72,10 +70,7 @@ impl AgentDetailTab {
         }
     }
 
-    pub fn visible_tabs(
-        mcp_enabled: bool,
-        skills_enabled: bool,
-    ) -> Vec<(Self, &'static str)> {
+    pub fn visible_tabs(mcp_enabled: bool, skills_enabled: bool) -> Vec<(Self, &'static str)> {
         let mut tabs = vec![(Self::Config, "模型配置")];
         if mcp_enabled {
             tabs.push((Self::Mcp, "MCPs"));
@@ -136,7 +131,6 @@ pub fn format_agent_sync_summary(
     }
 }
 
-
 pub fn render_agent_detail_card(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -192,14 +186,14 @@ pub fn render_agent_detail_card(
         .bg(c(p.canvas))
         .when(flags.fill_height, |c| c.h_fill().overflow_hidden());
     let (_, card_resp) = card.children_with_response(|ui| {
-        
+
         ui.column()
             .w_fill()
             .px(24.0)
             .pt(18.0)
             .gap(12.0)
             .children(|ui| {
-            
+
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -365,7 +359,7 @@ pub fn render_agent_detail_card(
                     }
                 });
 
-        
+
         ui.column().w_fill().children(|ui| {
             ui.row()
                 .w_fill()
@@ -413,7 +407,7 @@ pub fn render_agent_detail_card(
         });
         hairline_h(ui, p);
 
-        
+
         let ctx = DetailTabCtx {
             p,
             live,
@@ -489,11 +483,11 @@ pub fn render_agent_detail_card(
                 });
         }
     });
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     LAST_AGENTS_PROBE.with(|slot| {
         slot.borrow_mut().detail_card_rect = Some(card_resp.rect());
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 }
 
@@ -602,7 +596,7 @@ pub fn render_config_tab(
         .copied();
     let global_context_cap = live.model_policy.global_max_context_tokens;
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     let mut last_row_rect: Option<cpui::Rect> = None;
 
     let (_, subcard_resp) = ui
@@ -615,7 +609,6 @@ pub fn render_config_tab(
         .bg(sub_card_bg)
         .border(1.0, sub_card_border)
         .children_with_response(|ui| {
-            
             ui.row()
                 .w_fill()
                 .py(18.0)
@@ -676,7 +669,6 @@ pub fn render_config_tab(
 
             hairline_h(ui, p);
 
-            
             ui.row()
                 .w_fill()
                 .py(18.0)
@@ -819,7 +811,6 @@ pub fn render_config_tab(
 
             hairline_h(ui, p);
 
-            
             let (_, row3_resp) = ui
                 .row()
                 .w_fill()
@@ -902,23 +893,23 @@ pub fn render_config_tab(
                             }
                         });
                 });
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-probes"))]
             {
                 LAST_AGENTS_PROBE.with(|slot| {
                     slot.borrow_mut().context_row_rect = Some(row3_resp.rect());
                 });
                 last_row_rect = Some(row3_resp.rect());
             }
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-probes")))]
             let _ = row3_resp;
         });
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-probes"))]
     LAST_AGENTS_PROBE.with(|slot| {
         let mut probe = slot.borrow_mut();
         probe.config_subcard_rect = Some(subcard_resp.rect());
         probe.last_config_row_rect = last_row_rect;
     });
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = subcard_resp;
 }

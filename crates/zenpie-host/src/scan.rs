@@ -1,9 +1,3 @@
-//! Stage 0/1：静态扫描与确定性摘要（03-plugin-abi.md 的「加载器的七个阶段」一节）。
-//!
-//! 关键约束：**只读 `plugin.toml`，绝不执行任何插件代码**。
-//! 联合 SHA-256 必须与遍历顺序无关，否则同一份插件在不同机器上会得到不同哈希，
-//! 信任账本就失效了。
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -13,25 +7,17 @@ use zenpie_x::crypto::Sha256Hasher;
 
 use crate::{HostPolicy, Manifest, ManifestError, ScanError};
 
-/// 扫描到的一个插件目录。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginDir {
-    /// 目录绝对路径。
     pub path: PathBuf,
-    /// 解析后的清单。
     pub manifest: Manifest,
-    /// 目录名与清单 id 是否一致（不一致只告警，不拒绝：安装目录由宿主管理）。
     pub dir_name_matches_id: bool,
 }
 
-/// 一次扫描的结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanReport {
-    /// 成功解析的插件。
     pub plugins: Vec<PluginDir>,
-    /// 清单语法合法但 ABI / 声明式 UI 版本不兼容的已装插件（绝不进入 `gate`/`Loader`，仅用于以 `Rejected` 展示并触发升级）。
     pub incompatible: Vec<(PluginDir, ScanError)>,
-    /// 失败项与原因，不阻断其它插件的加载。
     pub failures: Vec<(PathBuf, ScanError)>,
 }
 
@@ -60,10 +46,6 @@ fn parse_incompatible_plugin_dir(dir: &Path) -> Option<PluginDir> {
     })
 }
 
-/// 计算文件集合的联合 SHA-256。
-///
-/// 规则（03-plugin-abi.md 的「加载器的七个阶段」一节，扫描阶段）：按**相对路径的字节序**排序后依次喂入
-/// `相对路径长度 + 路径 + 文件长度 + 内容`，保证与文件系统遍历顺序无关。
 pub fn combine_sha256(files: &BTreeMap<String, Vec<u8>>) -> String {
     let mut hasher = Sha256Hasher::new();
     for (path, bytes) in files {
@@ -75,14 +57,6 @@ pub fn combine_sha256(files: &BTreeMap<String, Vec<u8>>) -> String {
     hasher.finalize_hex()
 }
 
-/// Stage 1：计算插件目录的确定性联合 SHA-256。
-///
-/// 纳入摘要的文件（03-plugin-abi.md 的「加载器的七个阶段」一节，扫描阶段）：`plugin.toml`、清单登记的产物（[`Manifest::entry_files`]）
-/// 与 `assets/` 下的全部文件。
-///
-/// - `data/` 是插件运行期的隔离 KV，内容随使用变化，**必须排除**，否则每次运行后都会触发重新确认。
-/// - 相对路径一律用 `/` 拼接，保证 Windows 与 Unix 上同一份插件得到同一个哈希。
-/// - 遇到符号链接直接拒绝：它可能指向插件目录之外，让摘要覆盖不到实际加载的内容。
 pub fn digest_dir(path: &Path, manifest: &Manifest) -> Result<String, ScanError> {
     let mut files = BTreeMap::new();
     read_regular_file(&path.join("plugin.toml"), "plugin.toml", &mut files)?;
@@ -156,7 +130,6 @@ fn walk_regular_files(
             });
         };
         let child = format!("{rel}/{name}");
-        // file_type() 不跟随符号链接，正好用来识别它。
         let file_type = entry.file_type().map_err(|e| io_error(&abs, &e))?;
         if file_type.is_symlink() {
             return Err(ScanError::Symlink {
@@ -181,10 +154,6 @@ fn collect_dir(
     })
 }
 
-/// 扫描一个插件目录：解析清单、校验合法性、检查产物存在性。
-///
-/// 返回 `(清单, 联合哈希输入)`，哈希输入由调用方决定要不要真的算
-/// （Stage 0 只扫元数据，Stage 1 才读产物）。
 pub fn scan_dir(path: &Path, policy: &HostPolicy) -> Result<(PluginDir, Manifest), ScanError> {
     if !path.is_dir() {
         return Err(ScanError::MissingDir {
@@ -237,7 +206,6 @@ pub fn scan_dir(path: &Path, policy: &HostPolicy) -> Result<(PluginDir, Manifest
     ))
 }
 
-/// 扫描整个插件根目录，单个插件失败不影响其它插件。
 pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
     let mut report = ScanReport::default();
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -249,11 +217,9 @@ pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
         ));
         return report;
     };
-    // 排序保证报告稳定，便于快照测试与人工核对。
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        // 以 `.` 开头的目录是宿主自己的（`.rollback/` 回退快照、`.staging/` 暂存），不是插件
         .filter(|p| {
             p.is_dir()
                 && !p
@@ -281,51 +247,31 @@ pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
     report
 }
 
-// ------------------------------------------------------------------ L1 扫描快检索引（09-persistence-and-caching.md 的「缓存怎么刷新」一节）
-
-/// 受摘要覆盖的单个文件的元信息指纹。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileStat {
-    /// 相对插件目录的路径（统一 `/` 分隔）。
     pub rel_path: String,
-    /// 文件字节大小。
     pub size: u64,
-    /// 修改时间（Unix 秒）。
     pub mtime_secs: u64,
-    /// 修改时间纳秒分量。
     pub mtime_nanos: u32,
-    /// 状态变更时间（Unix 秒，Unix 下用于捕捉同大小/回拨 mtime 篡改）。
     #[serde(default)]
     pub ctime_secs: i64,
-    /// 状态变更时间纳秒分量。
     #[serde(default)]
     pub ctime_nanos: i64,
-    /// inode 编号（Unix 下用于捕捉替换文件）。
     #[serde(default)]
     pub ino: u64,
 }
 
-/// 单个插件目录的扫描快检缓存项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanIndexEntry {
-    /// 插件目录名。
     pub dir_name: String,
-    /// 按相对路径排序的受哈希文件元信息列表。
     pub files: Vec<FileStat>,
-    /// 上次全量计算得到的联合 SHA-256。
     pub combined_sha256: String,
 }
 
-/// 本地已装插件扫描快检缓存（`cache/scan-index.json`，09-persistence-and-caching.md 的「缓存怎么刷新」一节）。
-///
-/// 仅用于加速常规扫描：任一文件增删或 `(size, mtime, ctime, ino)` 变化立即全量重算；
-/// Stage 2 首次确认、权限审批与激活校验时通过 `force_full_verify = true` 强制做真字节复核。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanIndex {
-    /// 格式版本。
     #[serde(default = "scan_index_schema")]
     pub schema_version: u32,
-    /// `plugin_id -> 快检项`。
     #[serde(default)]
     pub entries: BTreeMap<String, ScanIndexEntry>,
 }
@@ -344,14 +290,12 @@ impl Default for ScanIndex {
 }
 
 impl ScanIndex {
-    /// 从 `cache/scan-index.json` 读取；不存在或损坏时静默删除并返回空索引（09-persistence-and-caching.md 的「目录分工」一节）。
     pub fn load(path: &Path) -> Self {
         zenpie_x::load_cache_json::<Self>(path)
             .filter(|idx| idx.schema_version == 1)
             .unwrap_or_default()
     }
 
-    /// 原子落盘至 `cache/scan-index.json`。
     pub fn save(&self, path: &Path) -> Result<(), ScanError> {
         let bytes = serde_json::to_vec(self).map_err(|e| ScanError::Io {
             path: path.display().to_string(),
@@ -360,7 +304,6 @@ impl ScanIndex {
         zenpie_x::atomic_write(path, &bytes).map_err(|e| io_error(path, &e))
     }
 
-    /// 移除已卸载插件的残留快检项。
     pub fn retain_plugins(&mut self, installed_ids: &BTreeSet<String>) {
         self.entries.retain(|id, _| installed_ids.contains(id));
     }
@@ -437,10 +380,6 @@ fn collect_plugin_stats(path: &Path, manifest: &Manifest) -> Result<Vec<FileStat
     Ok(stats)
 }
 
-/// 带 L1 快检缓存的联合 SHA-256 计算：
-/// - 返回 `(combined_sha256, cache_hit)`；
-/// - `force_full_verify = true` 时强制执行真字节 `digest_dir` 并更新缓存条目；
-/// - 任一受覆盖文件增删或元信息变动均立即回退全量 `digest_dir`。
 pub fn digest_dir_cached(
     path: &Path,
     manifest: &Manifest,
@@ -485,7 +424,6 @@ mod tests {
 
     #[test]
     fn hash_is_independent_of_insertion_order() {
-        // 同一份插件在不同机器上遍历顺序不同，哈希必须一致。
         let a = combine_sha256(&files(&[("plugin.toml", "a"), ("plugin.wasm", "b")]));
         let b = combine_sha256(&files(&[("plugin.wasm", "b"), ("plugin.toml", "a")]));
         assert_eq!(a, b);
@@ -507,7 +445,6 @@ mod tests {
 
     #[test]
     fn hash_does_not_confuse_boundaries() {
-        // 长度前缀的用途：`("ab","c")` 与 `("a","bc")` 不能撞哈希。
         let a = combine_sha256(&files(&[("ab", "c")]));
         let b = combine_sha256(&files(&[("a", "bc")]));
         assert_ne!(a, b);
@@ -549,7 +486,6 @@ cardinality = "multi"
         .expect("write plugin.toml");
         std::fs::write(legacy_dir.join("plugin.wasm"), b"\0asm\x01\0\0\0").expect("write wasm");
 
-        // Broken TOML must stay only in failures, never in incompatible.
         let broken_dir = root.path().join("broken");
         std::fs::create_dir_all(&broken_dir).expect("mkdir broken");
         std::fs::write(broken_dir.join("plugin.toml"), "not = [valid").expect("write broken");

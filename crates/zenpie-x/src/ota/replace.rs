@@ -1,13 +1,3 @@
-//! 三平台单二进制 OTA 原子替换器（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-//!
-//! - 跨进程排他锁（`<first-target>.zenpie-update-lock`，永不 unlink）串行化兄弟替换器；
-//! - 幂等校验：若目标文件已全部匹配预期 SHA-256，后到替换器跳过覆盖仅按自身 `relaunch` 决定重启；
-//! - 整组事务：全部校验 → 全部拷贝至 `.zenpie-incoming` 并校验（第 3 重）→ 逐个备份至 `.zenpie-previous`
-//!   → 逐个原子替换到位 → 全部复验目标 SHA-256（第 4 重）；任一失败按 `.zenpie-previous` 整组回滚；
-//! - Unix：严格单引号转义的脱离 `/bin/sh` 脚本 + 同目录原子 `mkdir` 锁 + 新 inode `mv -f`；
-//! - Windows：可执行文件自拷贝脱离 helper（`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP |
-//!   CREATE_BREAKAWAY_FROM_JOB` 回退）+ 继承管道等待原进程退出（零 PID 复用竞态、零 unsafe）。
-
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
@@ -20,26 +10,18 @@ use crate::{suffixed, unique_stamp};
 use super::archive::sha256_file;
 use super::{APPLY_ARG, OtaError, PendingManifest};
 
-/// Windows 杀软或句柄释放时的重试次数与间隔。
 const REPLACE_MAX_RETRIES: u32 = 30;
 const CLEANUP_MAX_RETRIES: u32 = 10;
 const COPY_MAX_RETRIES: u32 = 10;
 const BRIEF_CLEANUP_RETRIES: u32 = 5;
 
-/// `--zenpie-apply-update` 辅助模式解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyArgs {
-    /// 待应用清单路径（`<data-dir>/update/manifest.json`）。
     pub manifest: PathBuf,
-    /// 需要等待退出的宿主 PID（`0` 表示不等待）。
     pub wait_pid: u32,
-    /// 替换完成后是否重新拉起主程序。
     pub relaunch: bool,
 }
 
-/// 在 `main()` 最早期拦截 `--zenpie-apply-update`（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-///
-/// 未命中时返回 `Ok(None)`，命中但参数不完整时返回 `Err`。
 pub fn parse_apply_args<I, S>(args: I) -> Result<Option<ApplyArgs>, String>
 where
     I: IntoIterator<Item = S>,
@@ -49,7 +31,6 @@ where
     parse_apply_args_os(owned.iter().map(OsStr::new))
 }
 
-/// [`parse_apply_args`] 的 `OsStr` 版本：直接解析 `std::env::args_os()`，避免在 Windows 上因非 UTF-8 参数 panic 或丢失路径字符。
 pub fn parse_apply_args_os<I, S>(args: I) -> Result<Option<ApplyArgs>, String>
 where
     I: IntoIterator<Item = S>,
@@ -97,11 +78,6 @@ where
     }))
 }
 
-/// 进程内执行 `--zenpie-apply-update`（Windows 自拷贝脱离 helper 及跨平台单元测试共用）。
-///
-/// 若 `wait_stdin_eof` 为 `true`，先阻塞读取 stdin 至 EOF：父进程退出（含崩溃或强杀）时
-/// 内核立即关闭管道写端，实现抗 PID 复用且零 unsafe 的精准等待；随后若指定了 `wait_pid`，
-/// 再做一次进程退出确认，确保 Windows 进程收尾阶段已彻底释放 `.exe` 映像锁与单实例命名管道。
 pub fn run_apply_helper(args: &ApplyArgs, wait_stdin_eof: bool) -> Result<(), OtaError> {
     if wait_stdin_eof {
         let mut sink = Vec::new();
@@ -115,8 +91,6 @@ pub fn run_apply_helper(args: &ApplyArgs, wait_stdin_eof: bool) -> Result<(), Ot
     res
 }
 
-/// 在 `<data-dir>/update/last-apply-error.txt` 记录最近一次脱离 helper 的失败原因（成功时自动清理），
-/// 避免 Windows `WINDOWS_GUI` 子系统下 stderr 丢弃后无法排障。
 fn record_apply_diagnostic(manifest_path: &Path, res: &Result<(), OtaError>) {
     let Some(dir) = manifest_path.parent() else {
         return;
@@ -132,12 +106,10 @@ fn record_apply_diagnostic(manifest_path: &Path, res: &Result<(), OtaError>) {
     }
 }
 
-/// 持久化更新锁路径（永不 unlink，确保并发兄弟替换器锁住同一内核对象）。
 pub fn lock_path_for(target: &Path) -> PathBuf {
     suffixed(target, ".zenpie-update-lock")
 }
 
-/// 检查目标目录是否可写（只读挂载 `.dmg` 或系统目录 `/usr/bin` 提前返回清晰错误）。
 pub fn ensure_target_writable(target_dir: &Path) -> Result<(), OtaError> {
     let probe = tempfile::Builder::new()
         .prefix(".zenpie-write-probe-")
@@ -152,7 +124,6 @@ pub fn ensure_target_writable(target_dir: &Path) -> Result<(), OtaError> {
     Ok(())
 }
 
-/// 跨进程排他锁保护下的原子替换（含第 3、第 4 重 SHA-256 与全量回滚）。
 pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(), OtaError> {
     let raw = fs::read(manifest_path)
         .map_err(|e| OtaError::Io(format!("{}: {e}", manifest_path.display())))?;
@@ -165,7 +136,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
         .parent()
         .ok_or_else(|| OtaError::InvalidManifest("清单缺少父目录".into()))?;
 
-    // 1. 抢占持久化跨进程排他锁（永不 unlink）
     let lock_path = lock_path_for(&manifest.entries[0].target_path);
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent)
@@ -182,7 +152,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
         .lock()
         .map_err(|e| OtaError::Replace(format!("无法获取更新排他锁：{e}")))?;
 
-    // 2. 幂等校验：若兄弟替换器已完成全部目标替换，直接跳过写盘，仅按自身 relaunch 决定是否拉起
     let already_applied = manifest.entries.iter().all(|e| {
         e.target_path.is_file()
             && sha256_file(&e.target_path)
@@ -191,7 +160,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
     });
 
     if !already_applied {
-        // 3. 校验全部 `.pending` 源文件 SHA-256
         let mut pairs: Vec<(PathBuf, PathBuf, String)> = Vec::with_capacity(manifest.entries.len());
         for entry in &manifest.entries {
             let pending = update_dir.join(&entry.pending_file);
@@ -206,7 +174,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
             pairs.push((pending, entry.target_path.clone(), entry.sha256.clone()));
         }
 
-        // 4. 全部拷贝至目标同目录 `.zenpie-incoming` 并做第 3 重 SHA-256 校验（解决跨盘符 rename）
         let mut incoming_paths = Vec::with_capacity(pairs.len());
         for (pending, target, expected_sha) in &pairs {
             let incoming = suffixed(target, ".zenpie-incoming");
@@ -231,7 +198,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
             incoming_paths.push(incoming);
         }
 
-        // 5. 逐个备份原目标 → 原子替换到位 → 第 4 重复验；任一步失败全组回滚
         let mut backed_up: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
         let mut replace_err: Option<OtaError> = None;
 
@@ -245,8 +211,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
             }
             let default_previous = suffixed(target, ".zenpie-previous");
             let _ = remove_file_with_retry(&default_previous, 3);
-            // Windows 上若旧进程仍持有上次残留的 `.zenpie-previous` 映像映射，直接覆盖会报
-            // ERROR_ACCESS_DENIED (5)；退化为带唯一后缀的备份名，避免阻塞后续更新。
             let previous = if cfg!(windows) && default_previous.exists() {
                 suffixed(target, &format!(".zenpie-previous.{}", unique_stamp()))
             } else {
@@ -286,7 +250,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
         }
 
         if let Some(err) = replace_err {
-            // 整组回滚到升级前一致版本
             for (target, previous, had_existing) in backed_up.into_iter().rev() {
                 let _ = remove_file_with_retry(&target, 5);
                 if had_existing && previous.exists() {
@@ -299,7 +262,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
             return Err(err);
         }
 
-        // 6. macOS `.app` 包同步刷新 Info.plist 版本（非签名/ad-hoc 场景）
         #[cfg(target_os = "macos")]
         {
             if let Some(first) = manifest.entries.first() {
@@ -307,7 +269,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
             }
         }
 
-        // 7. 清理 `.zenpie-previous`（Windows 杀软瞬时占用重试最多 10 次）
         for (_, previous, had_existing) in backed_up {
             if had_existing {
                 let _ = remove_file_with_retry(&previous, CLEANUP_MAX_RETRIES);
@@ -317,7 +278,6 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
 
     drop(lock_file);
 
-    // 8. 按 relaunch 决定是否拉起新版本
     if relaunch {
         let relaunch_target = manifest
             .relaunch_target
@@ -331,21 +291,14 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
     Ok(())
 }
 
-/// 装弹后的替换器句柄：在 Windows 上持有子进程 stdin 管道写端，
-/// 宿主进程退出（含崩溃）时内核自动关闭管道以立即唤醒脱离 helper。
 #[derive(Debug)]
 pub struct ArmedReplacer {
-    /// 替换器脚本或脱离辅助进程路径。
     pub artifact: PathBuf,
     _keep_stdin: Option<ChildStdin>,
     _child: Option<Child>,
 }
 
 impl ArmedReplacer {
-    /// 主动取消尚未触发的替换器（例如被新版下载或「立即重启更新」取代）。
-    ///
-    /// 必须先终止子进程并等待其退出，再关闭 `_keep_stdin` 与删除临时 helper 文件，
-    /// 避免在 Windows 上先关管道意外唤醒旧 helper 抢先替换运行中的二进制。
     pub fn cancel(mut self) {
         if let Some(mut child) = self._child.take() {
             let _ = child.kill();
@@ -355,17 +308,11 @@ impl ArmedReplacer {
         let _ = remove_file_with_retry(&self.artifact, BRIEF_CLEANUP_RETRIES);
     }
 
-    /// 交由操作系统在当前进程真正退出时再关闭 stdin 管道唤醒替换器，
-    /// 避免后台线程或控制结构体提前 `Drop` 在窗口尚未关闭时误触发替换。
     pub fn keep_until_exit(self) {
         std::mem::forget(self);
     }
 }
 
-/// 装弹平台原生替换器（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-///
-/// - Unix：生成严格单引号转义的 `/bin/sh` 脚本并在后台启动；
-/// - Windows：自拷贝当前可执行文件为唯一 helper 并以脱离进程组启动。
 pub fn arm_replacer(
     data_dir: &Path,
     manifest_path: &Path,
@@ -393,7 +340,6 @@ pub fn arm_replacer(
     }
 }
 
-/// 严格 POSIX 单引号转义：把 `'` 替换为 `'\''`，确保 `$`、`` ` ``、`"` 保持字面量。
 pub fn shell_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
@@ -408,9 +354,6 @@ pub fn shell_quote(s: &str) -> String {
     out
 }
 
-/// 生成 Unix 原子替换 `/bin/sh` 脚本（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）。
-///
-/// 单独公开以便在跨平台单元测试中校验严格单引号转义、新 inode `mv -f` 与回滚分支。
 pub fn render_unix_script(
     manifest_path: &Path,
     manifest: &PendingManifest,
@@ -489,7 +432,6 @@ LOCK_ACQUIRED=1
 "#,
     );
 
-    // 幂等检查：全部目标是否已是预期 SHA-256
     s.push_str("ALREADY=1\n");
     for entry in &manifest.entries {
         let target = shell_quote(&entry.target_path.to_string_lossy());
@@ -500,7 +442,6 @@ LOCK_ACQUIRED=1
     }
 
     s.push_str("if [ \"$ALREADY\" -eq 0 ]; then\n");
-    // 准备回滚函数
     s.push_str("  rollback() {\n");
     for entry in manifest.entries.iter().rev() {
         let target = shell_quote(&entry.target_path.to_string_lossy());
@@ -513,7 +454,6 @@ LOCK_ACQUIRED=1
     }
     s.push_str("  }\n");
 
-    // 第 3 重：全部拷贝至同目录 `.zenpie-incoming` 并校验 SHA-256
     for entry in &manifest.entries {
         let pending = shell_quote(&update_dir.join(&entry.pending_file).to_string_lossy());
         let inc = shell_quote(&suffixed(&entry.target_path, ".zenpie-incoming").to_string_lossy());
@@ -525,7 +465,6 @@ LOCK_ACQUIRED=1
         ));
     }
 
-    // 备份原文件（cp -p 保留权限）并原子 mv -f 到位（新 inode，保护 Apple Silicon 签名页）
     for entry in &manifest.entries {
         let target = shell_quote(&entry.target_path.to_string_lossy());
         let prev = shell_quote(&suffixed(&entry.target_path, ".zenpie-previous").to_string_lossy());
@@ -538,13 +477,11 @@ LOCK_ACQUIRED=1
             "  if ! mv -f {inc} {target}; then rollback; exit 1; fi\n"
         ));
         s.push_str(&format!("  chmod +x {target}\n"));
-        // 第 4 重：复验替换后目标 SHA-256
         s.push_str(&format!(
             "  if [ \"$(sha256_of {target})\" != {sha} ]; then rollback; exit 1; fi\n"
         ));
     }
 
-    // macOS `.app` 包同步更新 `Contents/Info.plist` 版本号
     if let Some(macos_dir) = first_target.parent()
         && macos_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
         && let Some(contents_dir) = macos_dir.parent()
@@ -569,7 +506,6 @@ LOCK_ACQUIRED=1
         s.push_str("  fi\n");
     }
 
-    // 全部校验通过后清理 `.zenpie-previous`
     for entry in &manifest.entries {
         let prev = shell_quote(&suffixed(&entry.target_path, ".zenpie-previous").to_string_lossy());
         s.push_str(&format!("  rm -f {prev} 2>/dev/null || true\n"));
@@ -651,7 +587,6 @@ fn arm_windows_helper(
     let pid_str = pid.to_string();
     let spawn_with = |flags: u32| -> io::Result<Child> {
         let mut cmd = Command::new(&helper_path);
-        // 直接传递 OsStr 路径，保留任意空格/Unicode 路径字符，不做 lossy UTF-8 转换
         cmd.arg(APPLY_ARG)
             .arg("--manifest")
             .arg(manifest_path)
@@ -670,7 +605,6 @@ fn arm_windows_helper(
     let mut child =
         match spawn_with(no_window | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
             Ok(c) => c,
-            // Job 不允许脱离时自动回退去掉 CREATE_BREAKAWAY_FROM_JOB（docs/architecture/04-cicd-ota.md 的「自更新怎么保证安全」一节）
             Err(e) if e.raw_os_error() == Some(5) => {
                 spawn_with(no_window | CREATE_NEW_PROCESS_GROUP)
                     .map_err(|e| OtaError::Replace(format!("无法启动 Windows 更新助手：{e}")))?
@@ -748,7 +682,6 @@ pub(crate) fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
     Err(last_err.unwrap_or_else(|| io::Error::other("重命名重试耗尽")))
 }
 
-/// Windows 上清除只读文件属性（Unix 上为空操作，绝不放宽 `o+w` 权限位）。
 #[cfg(windows)]
 #[expect(
     clippy::permissions_set_readonly_false,
@@ -790,7 +723,6 @@ pub(crate) fn remove_file_with_retry(path: &Path, max_retries: u32) -> io::Resul
     remove_file_backoff(path, max_retries, 200)
 }
 
-/// 启动期短促重试删除（最多 250ms），覆盖刚完成重启拉起、正处于最后退出收尾的 Windows helper。
 pub(crate) fn remove_file_brief_retry(path: &Path) {
     let _ = remove_file_backoff(path, BRIEF_CLEANUP_RETRIES, 50);
 }
@@ -837,8 +769,6 @@ fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), OtaError> {
     }
 }
 
-/// 解析 Windows `tasklist /FI "PID eq <pid>" /NH /FO CSV` 输出，精确校验第 2 列（PID 列），
-/// 避免仅做子串匹配误命中镜像名、会话号或本地化提示文案。
 #[cfg(any(windows, test))]
 pub(crate) fn parse_tasklist_csv_has_pid(stdout: &str, pid: u32) -> bool {
     let want = pid.to_string();
@@ -847,7 +777,6 @@ pub(crate) fn parse_tasklist_csv_has_pid(stdout: &str, pid: u32) -> bool {
         let Some(rest) = trimmed.strip_prefix('"') else {
             continue;
         };
-        // 第 1 列（Image Name）结束于 `","`
         let Some((_, after_img)) = rest.split_once("\",\"") else {
             continue;
         };
@@ -861,7 +790,6 @@ pub(crate) fn parse_tasklist_csv_has_pid(stdout: &str, pid: u32) -> bool {
     false
 }
 
-/// 等待指定 PID 退出（用于管道 EOF 后的退出收尾确认及无管道兜底）。
 fn wait_for_pid_exit(pid: u32) {
     if pid == 0 || pid == std::process::id() {
         return;
@@ -888,10 +816,6 @@ fn parse_linux_proc_stat_state(stat: &str) -> Option<&str> {
     stat.get(rparen + 1..)?.split_whitespace().next()
 }
 
-/// 探活指定 PID（纯安全实现，零 unsafe）。
-///
-/// 在 Unix 上显式排除尚未被父进程 `wait` 回收的僵尸进程（`Z` 状态），
-/// 避免同进程拉起的子进程已优雅退出却被 `kill -0` 误判为存活。
 pub fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -951,7 +875,6 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-/// 若运行于 `ZenPie.app/Contents/MacOS/` 内，同步更新 `Contents/Info.plist` 版本号。
 #[cfg(target_os = "macos")]
 fn update_macos_info_plist(exe: &Path, version: &str) -> io::Result<()> {
     let Some(macos_dir) = exe.parent() else {

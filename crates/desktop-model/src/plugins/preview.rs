@@ -1,53 +1,45 @@
-
-
-
 use serde_json::Value;
 use zenpie_api::{ApplyUpdateResult, PluginUpdateDiff, PluginUpdateStatus};
 
 use super::{InstalledPluginRow, PluginCenter, PluginCenterError, PluginHost};
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDiffLine {
-    
     pub category: &'static str,
-    
+
     pub value: String,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalDialogModel {
-    
     pub plugin_id: String,
-    
+
     pub host: PluginHost,
-    
+
     pub repository: String,
-    
+
     pub from_version: Option<String>,
-    
+
     pub to_version: String,
-    
+
     pub old_combined_sha256: Option<String>,
-    
+
     pub new_combined_sha256: String,
-    
+
     pub package_sha256: String,
-    
+
     pub kind: String,
-    
+
     pub kind_escalated: bool,
-    
+
     pub high_risk_amber: bool,
-    
+
     pub no_new_permissions: bool,
-    
+
     pub permission_diffs: Vec<PermissionDiffLine>,
-    
+
     pub primary_action: &'static str,
 }
-
 
 fn join_unique_items(items: &[String]) -> Option<String> {
     let mut seen = Vec::with_capacity(items.len());
@@ -66,7 +58,6 @@ fn join_unique_items(items: &[String]) -> Option<String> {
 }
 
 impl ApprovalDialogModel {
-    
     pub fn from_diff(diff: PluginUpdateDiff, host: PluginHost) -> Self {
         let mut permission_diffs = Vec::new();
         if let Some(hosts) = join_unique_items(&diff.added.http_allow_hosts) {
@@ -150,7 +141,6 @@ impl ApprovalDialogModel {
         }
     }
 
-    
     pub fn permission_summary(&self) -> &'static str {
         if self.kind_escalated {
             "高风险提示：此更新将切换为无沙箱隔离的本地原生插件（rust-dylib），请仔细核对来源与权限"
@@ -167,7 +157,6 @@ impl ApprovalDialogModel {
         }
     }
 }
-
 
 pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
@@ -223,23 +212,18 @@ pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     rows
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchUpdateOutcome {
-    
     pub applied: Vec<ApplyUpdateResult>,
-    
+
     pub needs_individual_review: Vec<ApprovalDialogModel>,
-    
+
     pub failed: Vec<(String, String)>,
 }
-
 
 pub fn is_safe_batch_update_candidate(row: &InstalledPluginRow) -> bool {
     !row.pinned && matches!(row.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
 }
-
-
 
 pub fn dialog_allows_safe_auto_update(dialog: &ApprovalDialogModel) -> bool {
     dialog.from_version.is_some()
@@ -248,13 +232,11 @@ pub fn dialog_allows_safe_auto_update(dialog: &ApprovalDialogModel) -> bool {
         && !dialog.kind_escalated
 }
 
-
 pub fn is_local_only_slot_rejection(err_msg: &str) -> bool {
     err_msg.contains("本地插件") || err_msg.contains("本机槽位") || err_msg.contains("zenpie-agent")
 }
 
 impl PluginCenter {
-    
     pub async fn preview_install(
         &self,
         id: &str,
@@ -282,7 +264,6 @@ impl PluginCenter {
         Ok(ApprovalDialogModel::from_diff(diff, host))
     }
 
-    
     pub async fn preview_update(
         &self,
         id: &str,
@@ -309,10 +290,6 @@ impl PluginCenter {
         Ok(ApprovalDialogModel::from_diff(diff, host))
     }
 
-    
-    
-    
-    
     pub async fn preview_install_repo(
         &self,
         repository: &str,
@@ -320,7 +297,6 @@ impl PluginCenter {
         self.preview_install_repo_with_api(repository, None).await
     }
 
-    
     pub async fn preview_install_repo_with_api(
         &self,
         repository: &str,
@@ -352,7 +328,6 @@ impl PluginCenter {
         }
     }
 
-    
     pub async fn confirm_and_apply(
         &self,
         dialog: &ApprovalDialogModel,
@@ -362,7 +337,6 @@ impl PluginCenter {
             .await
     }
 
-    
     pub async fn confirm_and_apply_with_enable(
         &self,
         dialog: &ApprovalDialogModel,
@@ -398,14 +372,11 @@ impl PluginCenter {
         }
     }
 
-    
-    
     pub async fn batch_update_unchanged(&self) -> Result<BatchUpdateOutcome, PluginCenterError> {
         let snap = self.snapshot(false).await?;
         Ok(self.apply_safe_updates_for_rows(snap.installed).await)
     }
 
-    
     pub async fn batch_update_unchanged_local(
         &self,
     ) -> Result<BatchUpdateOutcome, PluginCenterError> {

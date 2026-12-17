@@ -1,7 +1,3 @@
-//! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方插件（插件仓现场编译）+ 本地 Fake 上游。
-//!
-//! 用例 E2E-GATEWAY-002 ~ 005 以 tests/e2e/tests/ 源码为准，测试规则见 docs/architecture/05-e2e-testing.md 的「写测试的规则」一节。
-
 #![forbid(unsafe_code)]
 
 mod daemon_plugins {
@@ -17,7 +13,6 @@ use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::official::install_official;
 use zenpie_e2e::upstream::{Reply, Upstream};
 
-/// 启用并确认插件（首次安装需要确认当前摘要）。
 pub(crate) async fn activate(admin: &AdminClient, id: &str) {
     admin.enable(id).await.expect("enable");
     let sha = admin
@@ -105,7 +100,6 @@ pub(crate) fn start(home: &std::path::Path, plugins: &[&str]) -> Daemon {
     Daemon::start(home, &DaemonOptions::default())
 }
 
-/// reqwest 没有开 `json` 特性：读完正文再解析。
 pub(crate) trait JsonBytes {
     async fn json_bytes(self) -> Value;
 }
@@ -118,8 +112,6 @@ impl JsonBytes for reqwest::Response {
     }
 }
 
-/// E2E-GATEWAY-002：router-core + provider-custom + provider-copilot 的流式推理全通；
-/// SSE 逐块直通、两种协议各自路由、订阅插件设备码登录后可用、客户端中途断开不影响后续请求。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
     let up = Upstream::start().await;
@@ -173,7 +165,6 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
     let key = api_key(&admin, Some("claude")).await;
     let inf = d.inference_url();
 
-    // /v1/models 来自路由别名
     let models: Value = http_client()
         .get(format!("{inf}/v1/models"))
         .header("authorization", format!("Bearer {key}"))
@@ -190,7 +181,6 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
         .collect();
     assert_eq!(ids, ["gpt", "claude", "copilot"]);
 
-    // OpenAI 协议流式：上游 3 个 SSE 事件间隔 50ms，客户端原样逐块收到
     up.once(
         "POST",
         "/oa/v1/chat/completions",
@@ -234,7 +224,6 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
         "模型别名映射到上游模型"
     );
 
-    // Anthropic 协议：/v1/messages 只路由到声明了 anthropic 协议的候选
     up.once(
         "POST",
         "/an/v1/messages",
@@ -257,7 +246,6 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
         Some("2023-06-01")
     );
 
-    // 客户端中途断开：上游慢流，读一块就丢弃响应；之后请求照常
     up.once(
         "POST",
         "/oa/v1/chat/completions",
@@ -284,7 +272,6 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
     .await;
     assert_eq!(resp.status(), 200, "断开后的请求不受影响");
 
-    // 订阅插件：设备码登录 → 凭据加密入 KeyPool → 换短期 token → 401 自动刷新重试
     up.once(
         "POST",
         "/gh/login/device/code",
@@ -375,7 +362,6 @@ async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
     );
 }
 
-/// E2E-GATEWAY-003：`429 Retry-After` 冷却切 Key、跨源回退、`401` 失效摘除、全部不可用时 429。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
     let up = Upstream::start().await;
@@ -408,7 +394,6 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
         )
         .await
         .expect("routes");
-    // a 池两把 Key（failover：k1 优先），b 池一把
     let _: Value = admin
         .put(
             "/api/v1/keypools/provider-custom/a/strategy",
@@ -423,7 +408,6 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
     let url = format!("{}/v1/chat/completions", d.inference_url());
     let body = json!({"model": "m"});
 
-    // 1. a 的主 Key 确认额度耗尽 429（Retry-After 60）→ 冷却并当场同池轮换到备用 Key 成功
     up.once(
         "POST",
         "/a/v1/chat/completions",
@@ -457,7 +441,6 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
         "冷却期间切到同源下一把 Key"
     );
 
-    // 2. 备用 Key 401 → 立即摘除，池 a 耗尽后跨源回退到 b 成功
     up.once(
         "POST",
         "/a/v1/chat/completions",
@@ -486,7 +469,6 @@ async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
         a.keys[0]
     );
 
-    // 4. a 池无可用 Key、b 持续瞬态 429（覆盖单次重试）→ 客户端如实收到 429，且 b 的健康 Key 不被误拉黑
     for _ in 0..2 {
         up.once(
             "POST",
@@ -516,7 +498,6 @@ fn mcp_fake(up: &Upstream, prefix: &str, tools: Value) {
             "tools/call" => json!({"content": [{"type": "text", "text": format!("{}:{}", req["params"]["name"].as_str()?, req["params"]["arguments"])}]}),
             _ => return None,
         };
-        // 以 SSE 形式回包，覆盖 Streamable HTTP 的事件流响应
         let mut r = Reply::sse(
             &[&json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()],
             Duration::ZERO,
@@ -548,9 +529,6 @@ fn tool_names(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// E2E-GATEWAY-004 / E2E-WEBSEARCH-001·002·005：独立 `Slot::Tools` 插件 `tools-web-search` 经 `mcp-hub` 动态反射为 MCP 工具（docs/architecture/07-mcp-hub.md 的「宿主与 mcp-hub 插件的分工」一节）。
-/// 多源搜索与 Key 池轮换、`fetch` 经 Tavily extract 代抓、按 Agent 可见性过滤、
-/// 私网目标拒绝、非可重试 4xx 不回退、全源失败聚合报错。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_gateway_004_websearch_as_mcp_tools() {
     let up = Upstream::start().await;
@@ -594,7 +572,6 @@ async fn e2e_gateway_004_websearch_as_mcp_tools() {
     let global = api_key(&admin, None).await;
     let inf = d.inference_url();
 
-    // 可见性：claude 有搜索工具；codex 与未绑定 Agent 的 Key 完全看不到，也调不动（与不存在的工具同一错误）
     let listed = rpc(&inf, &claude, "tools/list", json!({})).await;
     assert_eq!(tool_names(&listed), ["web_search", "fetch"]);
     assert_eq!(
@@ -646,7 +623,6 @@ async fn e2e_gateway_004_websearch_as_mcp_tools() {
         }
     };
 
-    // 搜索：Tavily 第一把 Key 确认额度耗尽 429 → 换源到 SearXNG；下一次 Tavily 轮询到第二把 Key
     up.once(
         "POST",
         "/tv/search",
@@ -692,7 +668,6 @@ async fn e2e_gateway_004_websearch_as_mcp_tools() {
     );
     assert!(up.hits("/sx/search")[0].path.contains("q=zen%20pie"));
 
-    // fetch：经 Tavily extract 代抓，插件不直连目标网页
     up.once(
         "POST",
         "/tv/extract",
@@ -720,7 +695,6 @@ async fn e2e_gateway_004_websearch_as_mcp_tools() {
         "extract 请求带上 KeyPool 领取的 Key"
     );
 
-    // fetch 私网 / 回环目标：直接拒绝，不触达任何搜索源
     for bad in [
         "http://127.0.0.1:8080/admin",
         "http://169.254.169.254/latest",
@@ -731,7 +705,6 @@ async fn e2e_gateway_004_websearch_as_mcp_tools() {
     }
     assert_eq!(up.hits("/tv/extract").len(), 1, "被拒的目标不得转交服务商");
 
-    // 非可重试 4xx（参数 / 配置错误）不盲目回退到下一个源
     let sx_before = up.hits("/sx/search").len();
     up.once(
         "POST",
@@ -742,7 +715,6 @@ async fn e2e_gateway_004_websearch_as_mcp_tools() {
     assert!(err && text.contains("400"), "{text}");
     assert_eq!(up.hits("/sx/search").len(), sx_before, "400 不换源");
 
-    // 全源失败：聚合报错，不返回空成功
     up.once("POST", "/tv/search", Reply::json(503, &json!({})));
     up.once("GET", "/sx/search", Reply::json(503, &json!({})));
     let (err, text) = call("web_search", json!({"query": "down"})).await;
@@ -751,7 +723,6 @@ async fn e2e_gateway_004_websearch_as_mcp_tools() {
     assert!(!text.contains("tvly-"), "错误信息不得泄露 Key：{text}");
 }
 
-/// E2E-GATEWAY-005：static 直出完整 Schema；dynamic 只露检索入口、命中后才连接上游并展开；按 Agent 分配。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_gateway_005_mcp_static_and_dynamic_progressive_loading() {
     let up = Upstream::start().await;
@@ -795,7 +766,6 @@ async fn e2e_gateway_005_mcp_static_and_dynamic_progressive_loading() {
     .await;
     assert_eq!(init["result"]["serverInfo"]["name"], "zenpie");
 
-    // claude：docs 静态直出 Schema；lab 动态只露检索入口，且此时 lab 上游一次都没被连接
     let list = rpc(&inf, &claude, "tools/list", json!({})).await;
     assert_eq!(
         tool_names(&list),
@@ -810,7 +780,6 @@ async fn e2e_gateway_005_mcp_static_and_dynamic_progressive_loading() {
         "动态服务在检索命中前不得连接上游"
     );
 
-    // 检索命中 → 展开 Schema
     let found = rpc(
         &inf,
         &claude,
@@ -860,7 +829,6 @@ async fn e2e_gateway_005_mcp_static_and_dynamic_progressive_loading() {
         "后续请求带会话"
     );
 
-    // codex：看不到 lab，也没有检索入口；直接调用 lab 工具被拒
     assert_eq!(
         tool_names(&rpc(&inf, &codex, "tools/list", json!({})).await),
         ["docs__search"]
@@ -874,7 +842,6 @@ async fn e2e_gateway_005_mcp_static_and_dynamic_progressive_loading() {
     .await;
     assert!(denied["error"].is_object(), "{denied}");
 
-    // 切换为静态：下一次 tools/list 直接出现 lab__run（即时生效，无需重启）
     admin
         .put_settings(
             "mcp-hub",

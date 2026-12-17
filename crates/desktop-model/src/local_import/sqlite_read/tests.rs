@@ -83,7 +83,7 @@ fn build_leaf_table_page(page_size: usize, is_page_one: bool, cells: &[(u64, Vec
         page[21] = 64;
         page[22] = 32;
         page[23] = 32;
-        page[56..60].copy_from_slice(&1u32.to_be_bytes()); 
+        page[56..60].copy_from_slice(&1u32.to_be_bytes());
         100
     } else {
         0
@@ -176,7 +176,6 @@ fn reads_synthetic_sqlite_with_wal_overlay_and_ignores_uncommitted_tail() {
     db_bytes.extend_from_slice(&page2_old);
     fs::write(&db_path, &db_bytes).expect("write db");
 
-    
     let page2_committed = build_leaf_table_page(
         page_size,
         false,
@@ -248,14 +247,14 @@ fn interop_with_system_sqlite3_wal_overflow_and_multipage_btree() {
     }
     let tmp = tempfile::tempdir().expect("tempdir");
     let db_path = tmp.path().join("interop.sqlite3");
-    let large_token = "T".repeat(12_000); 
+    let large_token = "T".repeat(12_000);
     let mut script = String::from(
         "PRAGMA page_size = 4096;\n\
          PRAGMA journal_mode = WAL;\n\
          PRAGMA wal_autocheckpoint = 0;\n\
          CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT);\n",
     );
-    
+
     for i in 0..220 {
         script.push_str(&format!(
             "INSERT INTO auth_kv (key, value) VALUES ('filler:{i:03}', '{}');\n",
@@ -277,7 +276,6 @@ fn interop_with_system_sqlite3_wal_overflow_and_multipage_btree() {
         .expect("run sqlite3");
     assert!(status.success(), "sqlite3 setup must succeed");
 
-    
     let update_status = Command::new("sqlite3")
         .arg(&db_path)
         .arg("PRAGMA wal_autocheckpoint = 0; UPDATE auth_kv SET value = '{\"id\":\"id-wal\",\"val\":\"v-wal\"}' WHERE key = 'target:reg';")

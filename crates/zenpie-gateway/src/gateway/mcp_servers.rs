@@ -1,12 +1,3 @@
-//! 远程 MCP 服务管理面：列出、手动新增、修改连接/鉴权头、删除与连通性测试。
-//!
-//! 本模块仅保留宿主安全边界与薄 HTTP/配置提交逻辑：
-//! - 传输 Schema 归一化、URL/Slug 去重及配置列表增删构型全部委托给活跃 `Slot::Mcp` 插件的
-//!   `ui-decl#invoke-action`（`mcp-server-list-normalized` / `mcp-server-prepare-upsert` /
-//!   `mcp-server-prepare-delete` / `mcp-server-check-duplicate`）；
-//! - 凭据明文**严禁**传入插件或落入 `plugin_settings`，一律经 `GatewayConfig` + `MasterKey`
-//!   在核内验证后以 `enc:v1:` 加密存入 KeyPool，`HttpPolicy` 与 `granted_hosts` 由宿主强控。
-
 mod config;
 pub(super) mod oauth;
 
@@ -88,8 +79,6 @@ pub(super) fn safe_header_name(name: &str) -> bool {
         )
 }
 
-/// 宿主侧 `HttpPolicy` + `dev_network` 端点 URL 安全校验：允许公网、内网与本机回环的 `http://` / `https://`，
-/// 继续拒绝未替换占位符、`#fragment`、内联凭据与云元数据/链路本地/多播/`0.0.0.0`。
 pub(super) fn validate_mcp_url(
     raw: &str,
     dev_network: bool,
@@ -126,7 +115,6 @@ pub(super) fn validate_mcp_url(
     Ok((url.to_string(), host))
 }
 
-/// 返回当前激活的 `Slot::Mcp` 插件 ID（若未启用返回 `None`）。
 pub(super) fn active_mcp_plugin_id(s: &Shared) -> Option<String> {
     s.plugin_infos()
         .into_iter()
@@ -138,7 +126,6 @@ pub(super) fn active_mcp_plugin_id(s: &Shared) -> Option<String> {
         .or_else(|| s.bus.active(Slot::Mcp).map(|r| r.plugin_id))
 }
 
-/// 动态解析当前激活的 `Slot::Mcp` 插件 ID（绝不硬编码特定插件 ID）。
 pub(super) fn resolve_mcp_plugin_id(
     s: &Shared,
     requested: Option<&str>,
@@ -189,7 +176,6 @@ pub(super) fn find_mcp_plugin_id_readonly(s: &Shared, cfg: &GatewayConfig) -> Op
         })
 }
 
-/// 调用指定 `Slot::Mcp` 插件的 `ui-decl#invoke-action`（优先真实 Wasm loader，测试时兼容总线 mock）。
 pub(super) async fn invoke_mcp_ui_action(
     s: &Shared,
     plugin_id: &str,
