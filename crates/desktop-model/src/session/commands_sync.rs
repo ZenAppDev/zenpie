@@ -11,6 +11,7 @@ use super::agent_autosync::{
 };
 use super::commands::CommandFlow;
 use super::remote::probe_all_managed_servers;
+use super::sync_auto_install::auto_install_pending_sync_plugins;
 use super::views::{
     live_agent_rows, load_managed_nodes, load_workspace_log_files, open_directory_in_explorer,
     push_global_rules, push_remote_global_rules, push_runtime_views, remote_agent_rows, snapshot,
@@ -75,6 +76,15 @@ pub async fn dispatch_sync_and_io_command(
                     }
                     if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
                         spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
+                    }
+                    let remaining =
+                        auto_install_pending_sync_plugins(rt, &res.pending_install_plugins, tx)
+                            .await;
+                    if !remaining.is_empty() {
+                        let _ = tx.send(Update::Notice(format!(
+                            "以下同步插件未能自动安装：{}",
+                            remaining.join("、")
+                        )));
                     }
                 }
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
@@ -153,11 +163,21 @@ pub async fn dispatch_sync_and_io_command(
             let out = match parsed {
                 Ok(snap) => match rt.admin.sync_import(&snap).await {
                     Ok(res) => {
-                        let msg = format!(
+                        let mut msg = format!(
                             "已导入 {} 个配置项（同步加密密钥 {} 条）",
                             res.applied_files.len(),
                             res.imported_secrets
                         );
+                        let remaining =
+                            auto_install_pending_sync_plugins(rt, &res.pending_install_plugins, tx)
+                                .await;
+                        if !remaining.is_empty() {
+                            msg.push_str(&format!(
+                                "；{} 个插件未能自动安装：{}",
+                                remaining.len(),
+                                remaining.join("、")
+                            ));
+                        }
                         rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
                         rt.refresh_local_peers().await;
                         rt.remote_health =

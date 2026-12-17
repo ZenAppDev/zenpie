@@ -102,7 +102,7 @@ impl ShellView {
                             type_scale::SUB,
                             p.warn,
                             format!(
-                                "同步发现 {} 个待安装插件（{}），请在「插件管理」中确认权限后启用。",
+                                "同步发现 {} 个插件未能自动安装（{}），请在「插件管理」中手动安装或检查权限。",
                                 sync.pending_install_plugins.len(),
                                 sync.pending_install_plugins.join("、")
                             ),

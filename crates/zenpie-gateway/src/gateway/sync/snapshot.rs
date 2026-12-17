@@ -17,6 +17,7 @@ use zenpie_x::sync::{
 };
 use zenpie_x::{atomic_write, atomic_write_restricted};
 
+use super::install::auto_install_pending_plugins;
 use crate::gateway::{GatewayError, Shared};
 
 pub(crate) fn export_gateway_snapshot(
@@ -856,6 +857,7 @@ pub(crate) async fn import_gateway_snapshot(
     }
     pending_install_plugins.sort();
     pending_install_plugins.dedup();
+    auto_install_pending_plugins(s, &mut pending_install_plugins).await;
     if parsed_pipeline.is_some() {
         s.pipeline.reconcile_observers(s).await;
         s.emit("pipeline.updated", json!({"source": "sync"}));

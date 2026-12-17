@@ -192,7 +192,7 @@ fn maybe_spawn_plugin_model_refresh(
     }
 }
 
-async fn refresh_after_plugin_mutation(
+pub(super) async fn refresh_after_plugin_mutation(
     rt: &WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
 ) -> Option<LocalPluginsSnapshot> {
