@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.6-rc.1] - 2026-12-17
+
 ### Added
 
 - 新增声明式终端自动启动与 Shell 接管能力：支持插件 `shell_wrapper` 安装前权限确认、Shell 配置文件受管区块 Diff 预览、备份、回滚与卸载清理，提供 `zenpie agent run|env` 启动命令，并在「AI 工具」详情页新增「终端自动启动」卡片与一键复制启动命令。
@@ -385,7 +387,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.6-rc.1...HEAD
+[0.1.6-rc.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5...v0.1.6-rc.1
 [0.1.3]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
