@@ -6,14 +6,13 @@
 //!   matching `zenpie-plugins/kit`'s `agent_skills` schema.
 
 use std::collections::BTreeSet;
+#[cfg(test)]
 use std::path::Path;
 
-use serde_json::{Map, Value, json};
-use zenpie_agent::LocalHost;
-use zenpie_api::{McpServerInfo, PeerInfo, PluginInfo, PluginState, ReflectedToolInfo};
+use serde_json::{Map, Value};
+use zenpie_api::{McpServerInfo, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::assignments_of;
 
-use crate::client::AdminClient;
 use crate::matrix::{
     PEER_PREFIX, find_peer_service, is_agent_enabled_on_assignment,
     parse_peer_service_assignment_id, reflected_tool_plugin_id, tool_plugin_id,
@@ -25,12 +24,16 @@ pub(crate) const MCP_DESCRIPTION_MAX_CHARS: usize = 250;
 pub(crate) use zenpie_agent::DYNAMIC_SKILLS_ROUTER_NAME;
 
 const MCP_DESCRIPTION_PREFIX: &str = "ZenPie MCP: ";
+#[cfg(test)]
 const MAX_DYNAMIC_SKILL_FILE_BYTES: usize = 1024 * 1024;
+#[cfg(test)]
 const MAX_DYNAMIC_SKILL_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(test)]
 const MAX_DYNAMIC_SKILL_FILES: usize = 256;
+#[cfg(test)]
 const MAX_DYNAMIC_SKILL_DIR_DEPTH: usize = 8;
 
-fn collapse_whitespace(raw: &str) -> String {
+pub(super) fn collapse_whitespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -207,47 +210,6 @@ pub(crate) fn build_agent_mcp_description(
     format_mcp_description(&deduped, MCP_DESCRIPTION_MAX_CHARS)
 }
 
-pub(super) async fn load_agent_mcp_description(
-    admin: &AdminClient,
-    cached_plugins: Option<&[PluginInfo]>,
-    agent_id: &str,
-) -> Option<String> {
-    let fetched;
-    let plugins = match cached_plugins {
-        Some(list) => list,
-        None => {
-            fetched = admin.plugins().await.ok()?;
-            &fetched
-        }
-    };
-    let mcp_hub_id = plugins
-        .iter()
-        .find(|p| {
-            matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "mcp")
-        })
-        .map(|p| p.id.as_str())?;
-
-    let (settings_res, servers_res, peers_res, tools_res) = tokio::join!(
-        admin.settings(mcp_hub_id, "default"),
-        admin.mcp_servers(),
-        admin.peers(),
-        admin.mcp_tools(),
-    );
-    let mcp_settings = settings_res.unwrap_or(Value::Null);
-    let mcp_servers = servers_res.unwrap_or_default();
-    let peers = peers_res.unwrap_or_default();
-    let reflected_tools = tools_res.map(|r| r.tools).unwrap_or_default();
-
-    build_agent_mcp_description(
-        agent_id,
-        mcp_hub_id,
-        &mcp_settings,
-        &mcp_servers,
-        &peers,
-        &reflected_tools,
-    )
-}
-
 fn is_safe_dynamic_skill_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
@@ -258,7 +220,7 @@ fn is_safe_dynamic_skill_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn sanitize_dynamic_skill_name(raw: &str) -> Option<String> {
+pub(super) fn sanitize_dynamic_skill_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if is_safe_dynamic_skill_name(trimmed) {
         return Some(trimmed.to_string());
@@ -281,7 +243,7 @@ fn sanitize_dynamic_skill_name(raw: &str) -> Option<String> {
     is_safe_dynamic_skill_name(&cleaned).then_some(cleaned)
 }
 
-fn is_safe_skill_rel_path(rel: &str) -> bool {
+pub(super) fn is_safe_skill_rel_path(rel: &str) -> bool {
     !rel.is_empty()
         && rel != ".zenpie-managed.json"
         && !rel.contains('\\')
@@ -292,7 +254,7 @@ fn is_safe_skill_rel_path(rel: &str) -> bool {
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
 }
 
-fn sanitize_skill_files(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
+pub(super) fn sanitize_skill_files(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
     let mut out = Map::new();
     for (rel, val) in obj {
         if is_safe_skill_rel_path(rel)
@@ -304,6 +266,7 @@ fn sanitize_skill_files(obj: &Map<String, Value>) -> Option<Map<String, Value>> 
     (!out.is_empty()).then_some(out)
 }
 
+#[cfg(test)]
 fn walk_local_skill_dir(
     dir: &Path,
     prefix: &str,
@@ -365,6 +328,7 @@ fn walk_local_skill_dir(
     }
 }
 
+#[cfg(test)]
 fn collect_local_skill_files(skills_root: &Path, rel_dir: &str) -> Option<Map<String, Value>> {
     let trimmed = rel_dir.trim().trim_end_matches('/');
     if !is_safe_skill_rel_path(trimmed) {
@@ -383,6 +347,7 @@ fn collect_local_skill_files(skills_root: &Path, rel_dir: &str) -> Option<Map<St
     (!out.is_empty()).then_some(out)
 }
 
+#[cfg(test)]
 fn extract_dynamic_skill_pairs(index: &Value, skills_root: Option<&Path>) -> Vec<(String, Value)> {
     let mut seen_names = BTreeSet::new();
     let mut out = Vec::new();
@@ -497,31 +462,4 @@ pub(crate) fn collect_managed_skill_keep_names(
         keep_names.insert(DYNAMIC_SKILLS_ROUTER_NAME.to_string());
     }
     keep_names
-}
-
-pub(super) async fn load_dynamic_skills_from_index(host: &LocalHost, index: &Value) -> Vec<Value> {
-    let skills_root = host.dirs().data.join("skills");
-    let mut pairs = extract_dynamic_skill_pairs(index, Some(&skills_root));
-    for (orig_id, val) in &mut pairs {
-        let Some(obj) = val.as_object_mut() else {
-            continue;
-        };
-        if obj.contains_key("files") {
-            continue;
-        }
-        if let Ok(loaded) = host
-            .call_skills("load-skill", json!({"skill-id": orig_id}))
-            .await
-            && let Some(body) = loaded
-                .get("body")
-                .and_then(Value::as_str)
-                .filter(|b| !b.trim().is_empty())
-        {
-            let mut files = Map::new();
-            files.insert("SKILL.md".into(), Value::String(body.to_string()));
-            obj.insert("files".into(), Value::Object(files));
-            obj.remove("path");
-        }
-    }
-    pairs.into_iter().map(|(_, val)| val).collect()
 }

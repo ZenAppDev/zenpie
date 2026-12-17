@@ -1,6 +1,8 @@
 //! `agent.plan-sync` / `agent.plan-unsync` payload builders and end-to-end preview orchestration.
 
+mod batch;
 mod progressive;
+mod skills;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -10,6 +12,7 @@ use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, Preview};
 use zenpie_api::{InferenceModelItem, PluginInfo, PluginState};
 
+pub use self::batch::SharedAgentSyncContext;
 #[cfg(test)]
 pub(super) use self::progressive::{
     DYNAMIC_SKILLS_ROUTER_NAME, build_agent_mcp_description, extract_dynamic_skills,
@@ -19,7 +22,8 @@ pub(super) use self::progressive::{
     MCP_DESCRIPTION_MAX_CHARS, collect_managed_skill_keep_names,
     normalize_and_clamp_mcp_description,
 };
-use self::progressive::{load_agent_mcp_description, load_dynamic_skills_from_index};
+#[cfg(test)]
+pub(super) use self::skills::{SharedSkillsCatalog, resolve_skills_from_index_pure};
 
 use super::inspect::{
     collect_private_skill_prune_files, default_os_config_dir, inspect_agent_private_state,
@@ -35,10 +39,7 @@ use super::protocols::{
     collect_known_pure_passthrough_ids, filter_chat_live_models,
     is_inference_model_pure_passthrough,
 };
-use super::{
-    AgentModelDetail, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy, extract_static_skills,
-    read_global_rules,
-};
+use super::{AgentModelDetail, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy};
 
 /// Structured input specification for building an official `agent-*` `plan-sync` JSON payload.
 #[derive(Debug, Clone, Copy)]
@@ -390,7 +391,7 @@ enum AgentKeyPlanMode<'a> {
 
 /// Execute `agent.plan-sync` orchestration from a structured [`AgentSyncPlanSpec`].
 pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview, String> {
-    plan_agent_sync_inner(spec, AgentKeyPlanMode::EnsureKey).await
+    plan_agent_sync_inner(spec, AgentKeyPlanMode::EnsureKey, None).await
 }
 
 /// Build an interactive Diff preview for `PlanAgentSync` without minting a new gateway API key
@@ -416,6 +417,8 @@ pub async fn plan_agent_sync_preview(
     } else {
         AgentKeyPlanMode::ExistingOnly
     };
+    let home = zenpie_x::dirs::home_dir();
+    let os_config = home.as_deref().map(default_os_config_dir);
     let preview = plan_agent_sync_inner(
         AgentSyncPlanSpec {
             admin,
@@ -425,10 +428,11 @@ pub async fn plan_agent_sync_preview(
             inference_url,
             plugin_id,
             policy,
-            user_home: None,
-            os_config_dir: None,
+            user_home: home.as_deref(),
+            os_config_dir: os_config.as_deref(),
         },
         mode,
+        None,
     )
     .await?;
     Ok((preview, needs_new_key))
@@ -448,6 +452,65 @@ pub async fn plan_agent_sync_unattended(
     plugin_id: &str,
     policy: &AgentSyncPolicy,
 ) -> Result<Preview, String> {
+    let home = zenpie_x::dirs::home_dir();
+    let os_config = home.as_deref().map(default_os_config_dir);
+    plan_agent_sync_unattended_inner(
+        admin,
+        host,
+        config_dir,
+        data_dir,
+        inference_url,
+        plugin_id,
+        policy,
+        home.as_deref(),
+        os_config.as_deref(),
+        None,
+    )
+    .await
+}
+
+/// Multi-agent batch variant of [`plan_agent_sync_unattended`] reusing a pre-fetched
+/// [`SharedAgentSyncContext`] across all agents in the batch.
+pub async fn plan_agent_sync_unattended_with_context(
+    shared: &SharedAgentSyncContext,
+    admin: &AdminClient,
+    host: &LocalHost,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+) -> Result<Preview, String> {
+    plan_agent_sync_unattended_inner(
+        admin,
+        host,
+        &shared.config_dir,
+        data_dir,
+        inference_url,
+        plugin_id,
+        policy,
+        shared.user_home.as_deref(),
+        shared.os_config_dir.as_deref(),
+        Some(shared),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal helper factoring single-agent and shared-batch unattended sync entry points"
+)]
+async fn plan_agent_sync_unattended_inner(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+    user_home: Option<&Path>,
+    os_config_dir: Option<&Path>,
+    shared: Option<&SharedAgentSyncContext>,
+) -> Result<Preview, String> {
     let store = AgentKeyStore::in_data_dir(data_dir);
     let uses_key_store = crate::agent_labels::auth_delivery_for(plugin_id)
         .is_some_and(|d| d.kind == "desktop_key_store");
@@ -465,10 +528,11 @@ pub async fn plan_agent_sync_unattended(
             inference_url,
             plugin_id,
             policy,
-            user_home: None,
-            os_config_dir: None,
+            user_home,
+            os_config_dir,
         },
         mode,
+        shared,
     )
     .await
 }
@@ -501,6 +565,8 @@ pub async fn probe_agent_sync_has_changes(
     {
         return Ok(true);
     }
+    let home = zenpie_x::dirs::home_dir();
+    let os_config = home.as_deref().map(default_os_config_dir);
     plan_agent_sync_inner(
         AgentSyncPlanSpec {
             admin,
@@ -510,10 +576,11 @@ pub async fn probe_agent_sync_has_changes(
             inference_url,
             plugin_id,
             policy,
-            user_home: None,
-            os_config_dir: None,
+            user_home: home.as_deref(),
+            os_config_dir: os_config.as_deref(),
         },
         AgentKeyPlanMode::ExistingOnly,
+        None,
     )
     .await
     .map(|preview| !preview.is_empty())
@@ -522,6 +589,7 @@ pub async fn probe_agent_sync_has_changes(
 async fn plan_agent_sync_inner(
     spec: AgentSyncPlanSpec<'_>,
     key_mode: AgentKeyPlanMode<'_>,
+    shared: Option<&SharedAgentSyncContext>,
 ) -> Result<Preview, String> {
     let AgentSyncPlanSpec {
         admin,
@@ -540,6 +608,23 @@ async fn plan_agent_sync_inner(
             "{plugin_id} 当前设为「私有保留」模式：ZenPie 不会写入其配置（可切为「合并共管 / 全权接管」，或点击「预览解绑」撤回旧条目）"
         ));
     }
+
+    let owned_shared;
+    let ctx = match shared {
+        Some(existing) => existing,
+        None => {
+            owned_shared = SharedAgentSyncContext::load_for_policies(
+                admin,
+                host,
+                config_dir,
+                std::slice::from_ref(policy),
+                user_home.map(Path::to_path_buf),
+                os_config_dir.map(Path::to_path_buf),
+            )
+            .await?;
+            &owned_shared
+        }
+    };
 
     let agent_id = resolve_agent_id(host, plugin_id).await;
     let api_key = if policy.sync_models || policy.sync_mcp {
@@ -560,27 +645,13 @@ async fn plan_agent_sync_inner(
     } else {
         None
     };
-    let cached_plugins = if policy.sync_models || policy.sync_mcp {
-        admin.plugins().await.ok()
-    } else {
-        None
-    };
 
     let (models, model_details, effective_effort) = if policy.sync_models {
-        let router_settings = load_router_settings(admin, cached_plugins.as_deref()).await;
-        let provider_models = admin.provider_models().await.ok();
-        let keypools = admin.keypools().await.ok();
-        let model_policy = admin.model_policy().await.ok();
-        let active_provider_plugins: Option<BTreeSet<String>> =
-            cached_plugins.as_deref().map(|list| {
-                list.iter()
-                    .filter(|p| {
-                        matches!(p.state, PluginState::Active { .. })
-                            && p.slots.iter().any(|s| s.slot == "provider")
-                    })
-                    .map(|p| p.id.clone())
-                    .collect()
-            });
+        let router_settings = ctx.router_settings.as_ref();
+        let provider_models = ctx.provider_models.as_ref();
+        let keypools = ctx.keypools.as_deref();
+        let model_policy = ctx.model_policy.as_ref();
+        let active_provider_plugins = ctx.active_provider_plugins.as_ref();
         let live_detailed_res = match api_key.as_deref() {
             Some(key) => admin
                 .inference_models_detailed(inference_url, key)
@@ -588,8 +659,7 @@ async fn plan_agent_sync_inner(
                 .ok(),
             None => None,
         };
-        let passthrough_ids =
-            collect_known_pure_passthrough_ids(router_settings.as_ref(), provider_models.as_ref());
+        let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
         let mut live_passthrough_ids = BTreeSet::new();
         if let Some(items) = live_detailed_res.as_ref() {
             for item in items {
@@ -598,24 +668,21 @@ async fn plan_agent_sync_inner(
                 }
             }
         }
-        let filtered_live_detailed: Option<Vec<InferenceModelItem>> =
-            live_detailed_res.as_deref().map(|items| {
-                filter_chat_live_models(items, router_settings.as_ref(), provider_models.as_ref())
-            });
+        let filtered_live_detailed: Option<Vec<InferenceModelItem>> = live_detailed_res
+            .as_deref()
+            .map(|items| filter_chat_live_models(items, router_settings, provider_models));
         let live_ids: Option<Vec<String>> = filtered_live_detailed
             .as_ref()
             .map(|items| items.iter().map(|m| m.id.clone()).collect());
         let merged = merge_live_or_fallback_models_with_plugins(
             live_ids.as_deref(),
-            router_settings.as_ref(),
-            provider_models.as_ref(),
-            keypools.as_deref(),
-            active_provider_plugins.as_ref(),
+            router_settings,
+            provider_models,
+            keypools,
+            active_provider_plugins,
         );
         let has_authoritative_catalog = live_ids.is_some()
-            || provider_models
-                .as_ref()
-                .is_some_and(|pm| !pm.providers.is_empty())
+            || provider_models.is_some_and(|pm| !pm.providers.is_empty())
             || active_provider_plugins.is_some();
         let preferred_default: Option<String> = policy
             .default_model
@@ -643,13 +710,11 @@ async fn plan_agent_sync_inner(
                 // Drop stale pinned `default_model` values from uninstalled/disabled providers
                 // instead of resurrecting an unlabeled broken model in agent configs.
                 if let Some((prefix, _)) = trimmed.split_once('/') {
-                    let active_direct_provider = provider_models.as_ref().is_some_and(|pm| {
+                    let active_direct_provider = provider_models.is_some_and(|pm| {
                         pm.providers.iter().any(|e| {
                             e.provider_id == prefix
-                                && active_provider_plugins
-                                    .as_ref()
-                                    .is_none_or(|a| a.contains(&e.plugin_id))
-                                && super::is_provider_entry_configured(e, keypools.as_deref())
+                                && active_provider_plugins.is_none_or(|a| a.contains(&e.plugin_id))
+                                && super::is_provider_entry_configured(e, keypools)
                         })
                     });
                     let active_peer = filtered_live_detailed.as_ref().is_some_and(|items| {
@@ -667,43 +732,36 @@ async fn plan_agent_sync_inner(
         let details = build_agent_model_details(
             &ordered,
             &live_detailed,
-            provider_models.as_ref(),
-            router_settings.as_ref(),
-            model_policy.as_ref(),
+            provider_models,
+            router_settings,
+            model_policy,
             Some(&agent_id),
         );
-        let effort =
-            resolve_sync_reasoning_effort(&details, policy, model_policy.as_ref(), &agent_id);
+        let effort = resolve_sync_reasoning_effort(&details, policy, model_policy, &agent_id);
         (ordered, details, effort)
     } else {
         (Vec::new(), Vec::new(), None)
     };
 
     let mcp_description = if policy.sync_mcp {
-        load_agent_mcp_description(admin, cached_plugins.as_deref(), &agent_id).await
+        ctx.mcp_description_for(&agent_id)
     } else {
         None
     };
 
     let rules = if policy.sync_rules {
-        read_global_rules(config_dir)?
+        ctx.global_rules.as_deref()
     } else {
         None
     };
 
-    let (skills, dynamic_skills, remove_skills, prune_files) = if policy.sync_skills {
-        let (skills, dynamic_skills) = if host.skills_hub().is_some() {
-            let index = host
-                .call_skills("list-index", json!({"scope": {"agent": agent_id}}))
-                .await
-                .map_err(|e| e.to_string())?;
-            let static_skills = extract_static_skills(&index);
-            let dyn_skills = load_dynamic_skills_from_index(host, &index).await;
-            (static_skills, dyn_skills)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let keep_names = collect_managed_skill_keep_names(&skills, &dynamic_skills);
+    let (resolved_skills, remove_skills, prune_files) = if policy.sync_skills {
+        let resolved = ctx
+            .skills_catalog
+            .resolve_for_agent(host, &agent_id)
+            .await?;
+        let keep_names =
+            collect_managed_skill_keep_names(&resolved.skills, &resolved.dynamic_skills);
         let plugins_dir = host.dirs().plugins();
         let (remove_skills, prune_files) =
             if let (Some(home), Some(os_cfg)) = (user_home, os_config_dir) {
@@ -729,9 +787,13 @@ async fn plan_agent_sync_inner(
             } else {
                 (Vec::new(), Vec::new())
             };
-        (skills, dynamic_skills, remove_skills, prune_files)
+        (resolved, remove_skills, prune_files)
     } else {
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        (
+            self::skills::ResolvedAgentSkills::default(),
+            Vec::new(),
+            Vec::new(),
+        )
     };
 
     let input = build_agent_sync_input_for(AgentSyncInputSpec {
@@ -741,16 +803,20 @@ async fn plan_agent_sync_inner(
         model_details: &model_details,
         reasoning_effort: effective_effort.as_deref(),
         mcp_description: mcp_description.as_deref(),
-        rules: rules.as_deref(),
-        skills: &skills,
-        dynamic_skills: &dynamic_skills,
+        rules,
+        skills: &resolved_skills.skills,
+        dynamic_skills: &resolved_skills.dynamic_skills,
         remove_skills: &remove_skills,
         prune_files: &prune_files,
         policy,
     });
-    host.plan_sync(plugin_id, &agent_id, input)
-        .await
-        .map_err(format_host_plan_error)
+    let res = if resolved_skills.refs.is_empty() {
+        host.plan_sync(plugin_id, &agent_id, input).await
+    } else {
+        host.plan_sync_with_refs(plugin_id, &agent_id, input, &resolved_skills.refs)
+            .await
+    };
+    res.map_err(format_host_plan_error)
 }
 
 /// 端到端构造参数并调用本机 Agent 插件生成 `Preview`（使用 `<data-dir>/desktop-agent-keys.json` `0600` 文件）。

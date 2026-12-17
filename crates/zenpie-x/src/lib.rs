@@ -238,15 +238,112 @@ pub fn remove_dir_all_resilient(path: &Path) -> io::Result<()> {
 /// - Windows：`tempfile` 的 `persist` 用 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`，
 ///   目标被其他进程短暂占用时会失败，这里按退避重试几次。
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    atomic_write_inner(path, bytes, false)
+    atomic_write_inner(path, bytes, false, true)
 }
 
 /// 原子写入敏感文件：Unix 上在 `rename` 之前收紧临时文件权限为 `0600`（docs/architecture/09-persistence-and-caching.md 的「五条规则」一节）。
 pub fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    atomic_write_inner(path, bytes, true)
+    atomic_write_inner(path, bytes, true, true)
 }
 
-fn atomic_write_inner(path: &Path, bytes: &[u8], restrict_0600: bool) -> io::Result<()> {
+/// 批量负载原子写入：同目录临时文件 → 写入 → `rename` 覆盖，跳过逐文件 `fsync`（调用方在整批落盘后统一 [`sync_dir`] 与写提交清单）。
+pub fn atomic_write_nosync(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_inner(path, bytes, false, false)
+}
+
+/// 流式校验原子复制：从真实常规文件 `src` 分块读取、边写临时文件边计算 SHA-256，
+/// 在 `rename` 覆盖 `dst` 之前强校验摘要等于 `expected_sha256`（不一致则丢弃临时文件，绝不触碰目标）。
+/// 返回复制字节数。
+pub fn atomic_copy_verified(
+    src: &Path,
+    dst: &Path,
+    expected_sha256: &str,
+    fsync: bool,
+    restrict_0600: bool,
+) -> io::Result<u64> {
+    use std::io::Read as _;
+
+    let meta = fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "源文件必须是普通文件且不能为符号链接",
+        ));
+    }
+
+    let dir = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+
+    let mut reader = File::open(src)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".zenpie-tmp-")
+        .tempfile_in(dir)?;
+    #[cfg(unix)]
+    if restrict_0600 {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = restrict_0600;
+
+    let mut hasher = crypto::Sha256Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        tmp.write_all(&buf[..n])?;
+        total = total.saturating_add(n as u64);
+    }
+    let actual = hasher.finalize_hex();
+    if actual != expected_sha256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "源文件在预览后已变动（SHA-256 校验不一致）",
+        ));
+    }
+    if fsync {
+        tmp.as_file().sync_all()?;
+    }
+    persist_tempfile(tmp, dst)?;
+    if fsync {
+        sync_dir(dir)?;
+    }
+    Ok(total)
+}
+
+fn persist_tempfile(tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    let mut tmp = Some(tmp);
+    let mut attempt = 0u32;
+    loop {
+        let file = tmp
+            .take()
+            .ok_or_else(|| io::Error::other("临时文件已被消费"))?;
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if cfg!(windows) && attempt < 5 => {
+                attempt += 1;
+                tmp = Some(e.file);
+                std::thread::sleep(std::time::Duration::from_millis(10 << attempt));
+            }
+            Err(e) => return Err(e.error),
+        }
+    }
+}
+
+fn atomic_write_inner(
+    path: &Path,
+    bytes: &[u8],
+    restrict_0600: bool,
+    fsync: bool,
+) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -266,29 +363,19 @@ fn atomic_write_inner(path: &Path, bytes: &[u8], restrict_0600: bool) -> io::Res
     let _ = restrict_0600;
 
     tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-
-    let mut tmp = Some(tmp);
-    let mut attempt = 0u32;
-    loop {
-        let file = tmp
-            .take()
-            .ok_or_else(|| io::Error::other("临时文件已被消费"))?;
-        match file.persist(path) {
-            Ok(_) => break,
-            Err(e) if cfg!(windows) && attempt < 5 => {
-                attempt += 1;
-                tmp = Some(e.file);
-                std::thread::sleep(std::time::Duration::from_millis(10 << attempt));
-            }
-            Err(e) => return Err(e.error),
-        }
+    if fsync {
+        tmp.as_file().sync_all()?;
     }
-    sync_dir(dir)
+
+    persist_tempfile(tmp, path)?;
+    if fsync {
+        sync_dir(dir)?;
+    }
+    Ok(())
 }
 
 /// 目录 `fsync`：让 `rename` 本身持久化。Windows 不支持打开目录做 `fsync`，直接跳过。
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(unix) {
         File::open(dir)?.sync_all()?;
     }
@@ -504,6 +591,25 @@ mod tests {
         assert!(d.config.join("desktop.json").is_file());
         assert!(d.data.join("gateway.json").is_file());
         assert!(d.state.join("discovery-seen.json").is_file());
+    }
+
+    #[test]
+    fn atomic_copy_verified_checks_digest_and_supports_binary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src.bin");
+        let dst = dir.path().join("nested/dst.bin");
+        let payload = [0u8, 1, 2, 0xff, 0xfe, 42, 0x80];
+        fs::write(&src, payload).expect("write src");
+        let sha = crypto::sha256_hex(&payload);
+
+        let err = atomic_copy_verified(&src, &dst, &"0".repeat(64), false, false)
+            .expect_err("digest mismatch must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(!dst.exists(), "destination must not exist on mismatch");
+
+        let copied = atomic_copy_verified(&src, &dst, &sha, true, false).expect("copy ok");
+        assert_eq!(copied, payload.len() as u64);
+        assert_eq!(fs::read(&dst).expect("read dst"), payload);
     }
 
     #[test]

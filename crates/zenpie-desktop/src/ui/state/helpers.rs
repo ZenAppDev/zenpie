@@ -12,6 +12,7 @@ use super::LiveMatrix;
 use crate::cli_install::CliInstallInfo;
 use crate::matrix::MatrixRow;
 use crate::pages::Status;
+use crate::plugins::{ApprovalDialogModel, PluginHost};
 use crate::session::{
     Command, InstanceConnectionState, OtaSnapshot, WorkspaceServerSummary, WorkspaceTarget,
 };
@@ -19,6 +20,29 @@ use crate::shell::{NavGroupId, PageId, PluginCategory, PluginSection};
 use crate::tokens::ThemePreset;
 use crate::ui::ShellView;
 use crate::win_install::InstallInfo;
+
+/// 预览弹窗处于加载中或失败态时的本地已知上下文（点击即开骨架屏与失败重试共用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::ui) struct ApprovalLoadingContext {
+    pub(in crate::ui) request_id: u64,
+    pub(in crate::ui) plugin_id: String,
+    pub(in crate::ui) display_name: String,
+    pub(in crate::ui) description: Option<String>,
+    pub(in crate::ui) target_version: Option<String>,
+    pub(in crate::ui) source: Option<String>,
+    pub(in crate::ui) host: PluginHost,
+}
+
+/// 插件安装/更新权限确认弹窗状态机：加载骨架屏 -> 权限核验就绪 / 失败可重试。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::ui) enum ApprovalModalState {
+    Loading(ApprovalLoadingContext),
+    Ready(ApprovalDialogModel),
+    Failed {
+        context: ApprovalLoadingContext,
+        error: String,
+    },
+}
 
 /// 逐行 Diff 的行类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -508,49 +508,43 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
     let preview_full = Preview {
         agent: "agent-pi".into(),
         changes: vec![
-            FileChange {
-                path: "~/.pi/agent/models.json".into(),
-                real: file_a.clone(),
-                before: None,
-                after: Some(r#"{"v":1}"#.into()),
-            },
-            FileChange {
-                path: "~/.pi/agent/settings.json".into(),
-                real: file_b.clone(),
-                before: None,
-                after: Some(r#"{"defaultModel":"m1"}"#.into()),
-            },
+            FileChange::inline(
+                "~/.pi/agent/models.json",
+                file_a.clone(),
+                None,
+                Some(r#"{"v":1}"#.into()),
+            ),
+            FileChange::inline(
+                "~/.pi/agent/settings.json",
+                file_b.clone(),
+                None,
+                Some(r#"{"defaultModel":"m1"}"#.into()),
+            ),
         ],
         keychain: Vec::new(),
-        digest: "d1".into(),
-    };
-    let real_digest_full = zenpie_x::crypto::sha256_hex(
-        &serde_json::to_vec(&preview_full.changes).expect("serialize full"),
-    );
-    let preview_full = Preview {
-        digest: real_digest_full.clone(),
-        ..preview_full
-    };
+        digest: String::new(),
+    }
+    .with_computed_digest();
+    let real_digest_full = preview_full.digest.clone();
     host.apply(&preview_full, &real_digest_full)
         .expect("apply full");
     let st1 = host.agent_sync_state("agent-pi").expect("state 1");
     assert_eq!(st1.managed_files_sha256.len(), 2);
 
     // Partial update touching only models.json MUST keep settings.json tracked.
-    let partial_changes = vec![FileChange {
-        path: "~/.pi/agent/models.json".into(),
-        real: file_a,
-        before: Some(r#"{"v":1}"#.into()),
-        after: Some(r#"{"v":2}"#.into()),
-    }];
-    let partial_digest =
-        zenpie_x::crypto::sha256_hex(&serde_json::to_vec(&partial_changes).expect("ser partial"));
     let preview_partial = Preview {
         agent: "agent-pi".into(),
-        changes: partial_changes,
+        changes: vec![FileChange::inline(
+            "~/.pi/agent/models.json",
+            file_a,
+            Some(r#"{"v":1}"#.into()),
+            Some(r#"{"v":2}"#.into()),
+        )],
         keychain: Vec::new(),
-        digest: partial_digest.clone(),
-    };
+        digest: String::new(),
+    }
+    .with_computed_digest();
+    let partial_digest = preview_partial.digest.clone();
     host.apply(&preview_partial, &partial_digest)
         .expect("apply partial");
     let st2 = host.agent_sync_state("agent-pi").expect("state 2");
@@ -565,14 +559,14 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
     );
 
     // Empty preview MUST NOT wipe tracked hashes to `{}`.
-    let empty_digest =
-        zenpie_x::crypto::sha256_hex(&serde_json::to_vec(&Vec::<FileChange>::new()).expect("ser"));
     let preview_empty = Preview {
         agent: "agent-pi".into(),
         changes: Vec::new(),
         keychain: Vec::new(),
-        digest: empty_digest.clone(),
-    };
+        digest: String::new(),
+    }
+    .with_computed_digest();
+    let empty_digest = preview_empty.digest.clone();
     host.apply(&preview_empty, &empty_digest)
         .expect("apply empty");
     let st3 = host.agent_sync_state("agent-pi").expect("state 3");

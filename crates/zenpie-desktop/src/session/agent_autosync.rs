@@ -14,7 +14,8 @@ use zenpie_agent::{LocalHost, LocalPlugin, LocalState};
 
 use super::Update;
 use super::views::live_agent_rows;
-use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
+use super::worker::WorkspaceRuntime;
+use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy, SharedAgentSyncContext};
 use crate::client::AdminClient;
 
 /// 触发本机 AI 工具自动重同步的变更维度掩码。
@@ -236,20 +237,53 @@ pub(super) async fn auto_resync_local_agents(
         return AutoResyncReport::default();
     }
 
+    let batch_policies: Vec<AgentSyncPolicy> =
+        candidates.iter().map(|c| c.policy.clone()).collect();
+    let shared_ctx = match SharedAgentSyncContext::load_for_current_user(
+        &ctx.admin,
+        &ctx.host,
+        &ctx.config_dir,
+        &batch_policies,
+    )
+    .await
+    {
+        Ok(shared) => Some(shared),
+        Err(e) => {
+            tracing::warn!(error = %e, "auto-resync failed to load shared batch context; falling back per agent");
+            None
+        }
+    };
+
     let mut report = AutoResyncReport::default();
     let mut keys_changed = false;
     for candidate in candidates {
-        match Box::pin(crate::agent_sync::plan_agent_sync_unattended(
-            &ctx.admin,
-            &ctx.host,
-            &ctx.config_dir,
-            &ctx.data_dir,
-            &ctx.inference_url,
-            &candidate.plugin_id,
-            &candidate.policy,
-        ))
-        .await
-        {
+        let plan_res = match shared_ctx.as_ref() {
+            Some(shared) => {
+                Box::pin(crate::agent_sync::plan_agent_sync_unattended_with_context(
+                    shared,
+                    &ctx.admin,
+                    &ctx.host,
+                    &ctx.data_dir,
+                    &ctx.inference_url,
+                    &candidate.plugin_id,
+                    &candidate.policy,
+                ))
+                .await
+            }
+            None => {
+                Box::pin(crate::agent_sync::plan_agent_sync_unattended(
+                    &ctx.admin,
+                    &ctx.host,
+                    &ctx.config_dir,
+                    &ctx.data_dir,
+                    &ctx.inference_url,
+                    &candidate.plugin_id,
+                    &candidate.policy,
+                ))
+                .await
+            }
+        };
+        match plan_res {
             Ok(preview) => {
                 // 钥匙串写入可能弹授权框，无人值守时不做，留给用户手动同步
                 let preview = preview.without_keychain();
@@ -313,5 +347,43 @@ pub(super) fn spawn_auto_resync_local_agents(
     }
     tokio::spawn(async move {
         let _ = auto_resync_local_agents(&ctx, scope, only_plugin_id.as_deref(), None).await;
+    });
+}
+
+/// 按需异步加载预览抽屉中单条磁盘技能文件的前后文本 Diff（任何分支都回传结果以清理界面加载态）。
+pub(super) fn handle_load_agent_preview_file_diff(
+    rt: &WorkspaceRuntime,
+    digest: String,
+    change: zenpie_agent::FileChange,
+    tx: &UnboundedSender<Update>,
+) {
+    let path = change.path.clone();
+    if !rt.active_workspace.is_local() {
+        let _ = tx.send(Update::AgentPreviewFileDiff {
+            digest,
+            path,
+            result: Err(
+                "当前正在操作远程服务器；为保护本机 AI 编程工具配置，请先切回「本机」查看差异"
+                    .into(),
+            ),
+        });
+        return;
+    }
+    let host = Arc::clone(&rt.host);
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = match tokio::task::spawn_blocking(move || {
+            host.load_change_diff(&change).map_err(|e| e.to_string())
+        })
+        .await
+        {
+            Ok(inner) => inner,
+            Err(err) => Err(format!("读取文件差异任务异常：{err}")),
+        };
+        let _ = tx.send(Update::AgentPreviewFileDiff {
+            digest,
+            path,
+            result,
+        });
     });
 }

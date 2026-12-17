@@ -12,9 +12,10 @@ use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, digest_dir,
     digest_dir_cached, gate, read_plugin_icon_svg, scan_root,
 };
-use zenpie_x::crypto::sha256_hex;
 
-use crate::sync::{KeychainRecord, Preview};
+use crate::sync::{
+    DEFAULT_DIFF_MAX_BYTES, FileChange, KeychainRecord, LoadedFileDiff, Preview, SkillRefTable,
+};
 
 use super::{
     ACTIVE_FILE, AgentSyncRecord, HostError, LEDGER_FILE, LocalHost, LocalPlugin, LocalState,
@@ -541,6 +542,7 @@ impl LocalHost {
         function: &str,
         agent_id: &str,
         input: Value,
+        refs: Option<&SkillRefTable>,
     ) -> Result<Preview, HostError> {
         let candidate = self.active_agent(id)?;
         // 钥匙串写入只认宿主自己传给插件的网关地址，插件改不了
@@ -551,7 +553,7 @@ impl LocalHost {
         let out = self
             .call_agent(id, function, json!({"agent-id": agent_id, "input": input}))
             .await?;
-        let plan: SyncPlan =
+        let mut plan: SyncPlan =
             serde_json::from_value(out).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
         // 受管区块按所有者隔离：插件不能冒用别的插件的身份改写它们的区块
         if plan.agent != id {
@@ -559,6 +561,9 @@ impl LocalHost {
                 "计划声明的所有者 {} 与插件 {id} 不一致",
                 plan.agent
             )));
+        }
+        if let Some(table) = refs {
+            table.hydrate_plan(&mut plan);
         }
         let mut preview = self
             .executor
@@ -584,7 +589,19 @@ impl LocalHost {
         agent_id: &str,
         input: Value,
     ) -> Result<Preview, HostError> {
-        self.plan(id, "plan-sync", agent_id, input).await
+        self.plan(id, "plan-sync", agent_id, input, None).await
+    }
+
+    /// `plan-sync` → 预览（不落盘），并在宿主侧将 `refs` 签发的占位令牌安全还原为 `SyncOp::SyncSkillRef`。
+    pub async fn plan_sync_with_refs(
+        &self,
+        id: &str,
+        agent_id: &str,
+        input: Value,
+        refs: &SkillRefTable,
+    ) -> Result<Preview, HostError> {
+        self.plan(id, "plan-sync", agent_id, input, Some(refs))
+            .await
     }
 
     /// `plan-unsync` → 预览（不落盘）。
@@ -594,7 +611,14 @@ impl LocalHost {
         agent_id: &str,
         input: Value,
     ) -> Result<Preview, HostError> {
-        self.plan(id, "plan-unsync", agent_id, input).await
+        self.plan(id, "plan-unsync", agent_id, input, None).await
+    }
+
+    /// 按需读取预览中某条文件变更的前后文本（供桌面端展开技能文件 Diff 时异步调用）。
+    pub fn load_change_diff(&self, change: &FileChange) -> Result<LoadedFileDiff, HostError> {
+        self.executor
+            .load_file_diff(change, DEFAULT_DIFF_MAX_BYTES)
+            .map_err(HostError::from)
     }
 
     /// 用户确认后落盘，返回快照 id，并原子更新 `state/agent-sync-state.json`（11 规范 §3.2）。
@@ -612,9 +636,8 @@ impl LocalHost {
                 keychain.extend(KeychainRecord::written(change));
             }
             for ch in &preview.changes {
-                match &ch.after {
-                    Some(after) => {
-                        let hash = sha256_hex(after.as_bytes());
+                match ch.effective_after_sha256() {
+                    Some(hash) => {
                         managed_files_sha256.insert(ch.path.clone(), hash);
                     }
                     None => {

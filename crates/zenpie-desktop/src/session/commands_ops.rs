@@ -5,7 +5,8 @@ use zenpie_api::{ProviderModelFetchStatus, ProviderModelsResponse, RefreshProvid
 use zenpie_x::ota::UpdateState;
 
 use super::agent_autosync::{
-    AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents,
+    AutoResyncScope, auto_resync_local_agents, handle_load_agent_preview_file_diff,
+    spawn_auto_resync_local_agents,
 };
 use super::commands::CommandFlow;
 use super::commands_sync::dispatch_sync_and_io_command;
@@ -701,6 +702,9 @@ pub(super) async fn dispatch_ops_command(
                     let _ = tx.send(Update::Error(e));
                 }
             }
+        }
+        Command::LoadAgentPreviewFileDiff { digest, change } => {
+            handle_load_agent_preview_file_diff(rt, digest, change, tx);
         }
         Command::ApplyAgentSync { plugin_id, preview } => {
             if reject_if_remote_for_local_files(rt, tx) {

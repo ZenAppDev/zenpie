@@ -347,7 +347,8 @@ impl LocalHost {
             plugin_transport,
             http_policy,
             probe: probe.clone(),
-            executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR)),
+            executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR))
+                .with_skills_root(data_dir.join("skills")),
             dirs,
             data_dir,
             loader,
