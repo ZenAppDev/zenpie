@@ -19,12 +19,28 @@ use crate::ui::components::{
 
 const KEY_TOOL_COL_W: f32 = 128.0;
 const KEY_ACTIONS_COL_W: f32 = 76.0;
+const KEY_ACTIONS_CONFIRM_COL_W: f32 = 156.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PendingDeleteKey {
+    Api(String),
+    Admin(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyDeleteRowAction {
+    None,
+    RequestDelete,
+    ConfirmDelete,
+    CancelDelete,
+}
 
 impl ShellView {
     pub(super) fn settings_keys_and_rules_workspace(
         &mut self,
         ui: &mut Ui<'_>,
         sheets: &mut KeysZonesSheetsState,
+        pending_delete_key: &mut Option<PendingDeleteKey>,
     ) {
         let p = self.palette;
         let hide = self.hide_accounts();
@@ -36,6 +52,18 @@ impl ShellView {
         let admin_keys = live.admin_keys.clone();
         let zone_profiles = live.zone_profiles.clone();
 
+        match pending_delete_key.as_ref() {
+            Some(PendingDeleteKey::Api(id)) if !api_keys.iter().any(|k| k.id == *id) => {
+                *pending_delete_key = None;
+            }
+            Some(PendingDeleteKey::Admin(id))
+                if admin_keys.len() <= 1 || !admin_keys.iter().any(|k| k.id == *id) =>
+            {
+                *pending_delete_key = None;
+            }
+            _ => {}
+        }
+
         let mut open_api_key = false;
         let mut open_admin = false;
         let mut add_zone_profile = false;
@@ -45,12 +73,16 @@ impl ShellView {
         let mut dismiss_issued = false;
         let mut remove_api_id: Option<String> = None;
         let mut remove_admin_id: Option<String> = None;
+        let mut next_pending_delete: Option<Option<PendingDeleteKey>> = None;
 
         let (content_w, scale) = self.gateway_content_metrics(ui);
         let two_col_cards = content_w >= 880.0 * scale;
         let compact_table = content_w < 820.0 * scale;
         let tool_col_w = if compact_table { 104.0 } else { KEY_TOOL_COL_W };
-        let act_col_w = if compact_table {
+        let has_pending_api_delete = matches!(pending_delete_key, Some(PendingDeleteKey::Api(_)));
+        let act_col_w = if has_pending_api_delete {
+            KEY_ACTIONS_CONFIRM_COL_W * scale
+        } else if compact_table {
             64.0
         } else {
             KEY_ACTIONS_COL_W
@@ -159,14 +191,34 @@ impl ShellView {
 
                 for key in &api_keys {
                     hairline_h(ui, &p);
-                    let (copy_id, remove_clicked) =
-                        self.settings_api_key_table_row(ui, key, hide, tool_col_w, act_col_w);
+                    let confirming = matches!(
+                        pending_delete_key.as_ref(),
+                        Some(PendingDeleteKey::Api(id)) if id == &key.id
+                    );
+                    let (copy_id, delete_action) = self.settings_api_key_table_row(
+                        ui,
+                        key,
+                        hide,
+                        tool_col_w,
+                        act_col_w,
+                        confirming,
+                    );
                     if copy_id {
                         copy_secret =
                             Some((key.id.clone(), "已复制密钥编号（仅编号，不含密钥内容）"));
                     }
-                    if remove_clicked {
-                        remove_api_id = Some(key.id.clone());
+                    match delete_action {
+                        KeyDeleteRowAction::None => {}
+                        KeyDeleteRowAction::RequestDelete => {
+                            next_pending_delete = Some(Some(PendingDeleteKey::Api(key.id.clone())));
+                        }
+                        KeyDeleteRowAction::ConfirmDelete => {
+                            remove_api_id = Some(key.id.clone());
+                            next_pending_delete = Some(None);
+                        }
+                        KeyDeleteRowAction::CancelDelete => {
+                            next_pending_delete = Some(None);
+                        }
                     }
                 }
             }
@@ -233,8 +285,29 @@ impl ShellView {
                     });
 
                     for key in &admin_keys {
-                        if self.settings_admin_key_row(ui, key, admin_count <= 1, hide) {
-                            remove_admin_id = Some(key.id.clone());
+                        let confirming = matches!(
+                            pending_delete_key.as_ref(),
+                            Some(PendingDeleteKey::Admin(id)) if id == &key.id
+                        );
+                        match self.settings_admin_key_row(
+                            ui,
+                            key,
+                            admin_count <= 1,
+                            hide,
+                            confirming,
+                        ) {
+                            KeyDeleteRowAction::None => {}
+                            KeyDeleteRowAction::RequestDelete => {
+                                next_pending_delete =
+                                    Some(Some(PendingDeleteKey::Admin(key.id.clone())));
+                            }
+                            KeyDeleteRowAction::ConfirmDelete => {
+                                remove_admin_id = Some(key.id.clone());
+                                next_pending_delete = Some(None);
+                            }
+                            KeyDeleteRowAction::CancelDelete => {
+                                next_pending_delete = Some(None);
+                            }
                         }
                     }
 
@@ -276,13 +349,21 @@ impl ShellView {
         #[cfg(not(test))]
         let _ = (rules_rect, admin_rect);
 
+        if let Some(next) = next_pending_delete {
+            *pending_delete_key = next;
+        }
+
         if open_api_key {
+            *pending_delete_key = None;
             sheets.open_api_key(ui);
         } else if open_admin {
+            *pending_delete_key = None;
             sheets.open_admin_key(ui);
         } else if add_zone_profile {
+            *pending_delete_key = None;
             sheets.open_zone_profile(ui, None);
         } else if let Some(zp) = edit_zone_profile {
+            *pending_delete_key = None;
             sheets.open_zone_profile(ui, Some(&zp));
         }
 
@@ -404,7 +485,8 @@ impl ShellView {
         hide: bool,
         tool_col_w: f32,
         act_col_w: f32,
-    ) -> (bool, bool) {
+        confirming: bool,
+    ) -> (bool, KeyDeleteRowAction) {
         let p = self.palette;
         let hover_bg = state_layer_hover(&p, false);
         let (display_label, origin_badge) = format_api_key_display(key);
@@ -416,7 +498,7 @@ impl ShellView {
         let masked_id = mask_account(&key.id, hide);
 
         let mut copy_clicked = false;
-        let mut remove_clicked = false;
+        let mut delete_action = KeyDeleteRowAction::None;
 
         ui.row()
             .w_fill()
@@ -516,18 +598,25 @@ impl ShellView {
                     });
 
                 ui.row()
-                    .w(act_col_w)
+                    .min_w(act_col_w)
                     .justify_end()
                     .items_center()
                     .gap(6.0)
                     .children(|ui| {
-                        if ui.button("删除").danger().ghost().clicked() {
-                            remove_clicked = true;
+                        if confirming {
+                            if ui.button("确认删除").danger().clicked() {
+                                delete_action = KeyDeleteRowAction::ConfirmDelete;
+                            }
+                            if ui.button("取消").ghost().clicked() {
+                                delete_action = KeyDeleteRowAction::CancelDelete;
+                            }
+                        } else if ui.button("删除").danger().ghost().clicked() {
+                            delete_action = KeyDeleteRowAction::RequestDelete;
                         }
                     });
             });
 
-        (copy_clicked, remove_clicked)
+        (copy_clicked, delete_action)
     }
 
     fn settings_admin_key_row(
@@ -536,14 +625,15 @@ impl ShellView {
         key: &KeySummary,
         is_last: bool,
         hide: bool,
-    ) -> bool {
+        confirming: bool,
+    ) -> KeyDeleteRowAction {
         let p = self.palette;
         let raw_label = if key.label.trim().is_empty() {
             key.id.as_str()
         } else {
             key.label.as_str()
         };
-        let mut remove_clicked = false;
+        let mut delete_action = KeyDeleteRowAction::None;
 
         ui.column().w_fill().gap(10.0).children(|ui| {
             hairline_h(ui, &p);
@@ -572,13 +662,24 @@ impl ShellView {
                             });
                         });
 
-                    let (_, right_resp) = ui.row().items_center().children_with_response(|ui| {
-                        if is_last {
-                            subtle_pill(ui, &p, "保留最后一把");
-                        } else if ui.button("删除").danger().ghost().clicked() {
-                            remove_clicked = true;
-                        }
-                    });
+                    let (_, right_resp) =
+                        ui.row()
+                            .items_center()
+                            .gap(6.0)
+                            .children_with_response(|ui| {
+                                if is_last {
+                                    subtle_pill(ui, &p, "保留最后一把");
+                                } else if confirming {
+                                    if ui.button("确认删除").danger().clicked() {
+                                        delete_action = KeyDeleteRowAction::ConfirmDelete;
+                                    }
+                                    if ui.button("取消").ghost().clicked() {
+                                        delete_action = KeyDeleteRowAction::CancelDelete;
+                                    }
+                                } else if ui.button("删除").danger().ghost().clicked() {
+                                    delete_action = KeyDeleteRowAction::RequestDelete;
+                                }
+                            });
 
                     #[cfg(test)]
                     LAST_GATEWAY_PROBE.with(|slot| {
@@ -591,7 +692,7 @@ impl ShellView {
                 });
         });
 
-        remove_clicked
+        delete_action
     }
 
     fn settings_zone_profile_row(&self, ui: &mut Ui<'_>, zp: &ZoneProfile) -> (bool, bool) {

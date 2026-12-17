@@ -859,3 +859,210 @@ fn gateway_zone_label_reports_remote_when_managing_remote_instance() {
     ctx.frame(&mut off, &mut app);
     assert!(!off.snapshot().pixels.is_empty());
 }
+
+fn find_all_bounds_exact(ctx: &Context, exact: &str) -> Vec<cpui::Rect> {
+    let mut rects: Vec<cpui::Rect> = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let text = node.label().or_else(|| node.value())?;
+            if text == exact {
+                node.bounds().map(|b| {
+                    cpui::Rect::new(
+                        b.x0 as f32,
+                        b.y0 as f32,
+                        (b.x1 - b.x0) as f32,
+                        (b.y1 - b.y0) as f32,
+                    )
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    rects.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+    rects
+}
+
+#[core::prelude::v1::test]
+fn gateway_key_deletion_requires_confirm_and_cancel() {
+    use zenpie_api::KeySummary;
+
+    let (mut app, mut rx) = rich_gateway_shell();
+    let (expected_api_id, expected_admin_id) = {
+        let live = app.live.as_mut().expect("live");
+        live.issued_key = None;
+        live.zone_profiles.clear();
+        live.admin_keys = vec![
+            KeySummary {
+                id: "adm_desktop_primary".into(),
+                label: "Desktop 主控".into(),
+                agent: None,
+                allowed_zones: Vec::new(),
+                allowed_envs: Vec::new(),
+                profile: None,
+                created_at: 1_700_000_000,
+            },
+            KeySummary {
+                id: "adm_script_secondary".into(),
+                label: "自动化脚本".into(),
+                agent: None,
+                allowed_zones: Vec::new(),
+                allowed_envs: Vec::new(),
+                profile: None,
+                created_at: 1_700_000_200,
+            },
+        ];
+        (
+            live.api_keys
+                .first()
+                .expect("at least one api key")
+                .id
+                .clone(),
+            "adm_desktop_primary".to_string(),
+        )
+    };
+
+    let fonts = build_font_set(None, None);
+    let theme = palette_to_cpui_theme(app.palette(), true);
+    let mut ctx = Context::new(theme);
+    ctx.set_locale(Locale::zh_cn());
+    let mut off = Offscreen::with_fonts(1440.0, 900.0, 1.0, &fonts).expect("offscreen");
+
+    ctx.frame(&mut off, &mut app);
+    ctx.frame(&mut off, &mut app);
+
+    assert!(
+        find_all_bounds_exact(&ctx, "确认删除").is_empty()
+            && find_all_bounds_exact(&ctx, "取消").is_empty(),
+        "confirmation buttons must be hidden initially"
+    );
+
+    // 1. AI 调用密钥：点击「删除」仅进入二次确认，不立即删除
+    let api_delete_btn = *find_all_bounds_exact(&ctx, "删除")
+        .first()
+        .expect("first api key delete button");
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        api_delete_btn.x + api_delete_btn.w * 0.5,
+        api_delete_btn.y + api_delete_btn.h * 0.5,
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "clicking 删除 on an API key must NOT immediately send RemoveApiKey"
+    );
+    let confirm_btn = *find_all_bounds_exact(&ctx, "确认删除")
+        .first()
+        .expect("确认删除 button must appear for API key");
+    let cancel_btn = *find_all_bounds_exact(&ctx, "取消")
+        .first()
+        .expect("取消 button must appear for API key");
+    assert!(
+        confirm_btn.x + confirm_btn.w <= cancel_btn.x + 1.0
+            && (confirm_btn.y - cancel_btn.y).abs() <= 4.0,
+        "确认删除 and 取消 must sit side-by-side without overlapping (confirm={confirm_btn:?}, cancel={cancel_btn:?})"
+    );
+
+    // 2. 点击「取消」退出确认态，不发送删除命令
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        cancel_btn.x + cancel_btn.w * 0.5,
+        cancel_btn.y + cancel_btn.h * 0.5,
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "clicking 取消 must NOT send RemoveApiKey"
+    );
+    assert!(
+        find_all_bounds_exact(&ctx, "确认删除").is_empty()
+            && find_all_bounds_exact(&ctx, "取消").is_empty(),
+        "clicking 取消 must hide confirmation buttons"
+    );
+
+    // 3. 再次点击「删除」并点击「确认删除」才发送 RemoveApiKey
+    let api_delete_btn = *find_all_bounds_exact(&ctx, "删除")
+        .first()
+        .expect("first api key delete button again");
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        api_delete_btn.x + api_delete_btn.w * 0.5,
+        api_delete_btn.y + api_delete_btn.h * 0.5,
+    );
+    let confirm_btn = *find_all_bounds_exact(&ctx, "确认删除")
+        .first()
+        .expect("确认删除 button for API key");
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        confirm_btn.x + confirm_btn.w * 0.5,
+        confirm_btn.y + confirm_btn.h * 0.5,
+    );
+    let mut removed_api = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let Command::RemoveApiKey { id } = cmd {
+            removed_api.push(id);
+        }
+    }
+    assert_eq!(removed_api, vec![expected_api_id]);
+    assert!(
+        find_all_bounds_exact(&ctx, "确认删除").is_empty(),
+        "confirmation state must clear after confirming API key delete"
+    );
+
+    // 4. 管理密钥：点击「删除」出现「确认删除」和「取消」，取消不删，确认后发送 RemoveAdminKey
+    let admin_card_rect = LAST_GATEWAY_PROBE
+        .with(|slot| slot.borrow().admin_keys_card_rect)
+        .expect("admin keys card bounds");
+    let admin_delete_btn = find_all_bounds_exact(&ctx, "删除")
+        .into_iter()
+        .find(|r| {
+            r.x >= admin_card_rect.x - 1.0
+                && r.y >= admin_card_rect.y - 1.0
+                && r.y <= admin_card_rect.y + admin_card_rect.h + 1.0
+        })
+        .expect("admin key delete button");
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        admin_delete_btn.x + admin_delete_btn.w * 0.5,
+        admin_delete_btn.y + admin_delete_btn.h * 0.5,
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "clicking 删除 on an admin key must NOT immediately send RemoveAdminKey"
+    );
+    let admin_confirm_btn = *find_all_bounds_exact(&ctx, "确认删除")
+        .first()
+        .expect("确认删除 button must appear for admin key");
+    let admin_cancel_btn = *find_all_bounds_exact(&ctx, "取消")
+        .first()
+        .expect("取消 button must appear for admin key");
+    assert!(
+        admin_confirm_btn.x + admin_confirm_btn.w <= admin_cancel_btn.x + 1.0
+            && (admin_confirm_btn.y - admin_cancel_btn.y).abs() <= 4.0,
+        "admin key 确认删除 and 取消 must sit side-by-side without overlapping (confirm={admin_confirm_btn:?}, cancel={admin_cancel_btn:?})"
+    );
+    click_point(
+        &mut ctx,
+        &mut off,
+        &mut app,
+        admin_confirm_btn.x + admin_confirm_btn.w * 0.5,
+        admin_confirm_btn.y + admin_confirm_btn.h * 0.5,
+    );
+    let mut removed_admin = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let Command::RemoveAdminKey { id } = cmd {
+            removed_admin.push(id);
+        }
+    }
+    assert_eq!(removed_admin, vec![expected_admin_id]);
+}
