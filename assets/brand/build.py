@@ -577,10 +577,10 @@ def main():
 
     for name in raster_palettes:
         for mode in ("dark", "light"):
-            for s in (16, 32, 64, 128, 256, 512, 1024):
+            for s in (16, 32, 48, 64, 128, 256, 512, 1024):
                 svg = icons[(name, mode, "small")] if s <= SMALL_MAX_PX else icons[(name, mode)]
                 render(svg, icon_png(name, mode, s), s, s)
-            ico([(s, icon_png(name, mode, s)) for s in (16, 32, 64, 256)], ROOT / f"icons/zenpie-{name}-{mode}.ico")
+            ico([(s, icon_png(name, mode, s)) for s in (16, 32, 48, 64, 256)], ROOT / f"icons/zenpie-{name}-{mode}.ico")
             for shape in ("circle", "square"):
                 render(app_icon(name, mode, shape), ROOT / f"png/avatar/zenpie-avatar-{name}-{mode}-{shape}-512.png", 512, 512)
         if name == DEFAULT and shutil.which("iconutil"):
