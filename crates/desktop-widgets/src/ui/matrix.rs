@@ -125,6 +125,10 @@ pub struct MatrixWorkbenchState {
     pub pending_delete_mcp: Option<String>,
     pub pending_delete_skill: Option<String>,
     pub pending_delete_external_skill: Option<String>,
+    pub external_skills_drawer_open: bool,
+    pub deselected_external_skills: BTreeSet<String>,
+    pub external_skills_copy_only: bool,
+    pub expanded_conflict_skill: Option<String>,
     pub auto_tested_mcp_servers: BTreeMap<String, bool>,
 
     pub expanded_mcp_tools: BTreeSet<String>,
@@ -134,7 +138,6 @@ pub struct MatrixWorkbenchState {
     pub skill_md_pending: Option<tokio::sync::oneshot::Receiver<Option<String>>>,
     pub skill_md_review_key: Option<(String, usize)>,
     pub skill_md_review_cached: String,
-    pub external_skills_collapsed: bool,
     pub paste_sheet: Option<paste_import::PasteImportState>,
     pub oauth_sheet: Option<mcp_oauth_sheet::McpOAuthSheetState>,
     pub oauth_logout_call: Option<crate::ui::key_sheet::PendingHubCall>,
@@ -157,6 +160,10 @@ pub struct MatrixAlignmentProbes {
     pub mcp_dir_categories_rendered: Vec<String>,
     pub mcp_sources_drawer_rendered: bool,
     pub mcp_sources_count_rendered: usize,
+    pub external_skills_banner_rendered: bool,
+    pub external_skills_drawer_rendered: bool,
+    pub external_skills_adoptable_count: usize,
+    pub external_skills_attention_count: usize,
     pub skills_dir_card_count: usize,
     pub mcp_tools_disclosure_header_rect: Option<cpui::Rect>,
     pub mcp_tools_disclosure_chevron_rect: Option<cpui::Rect>,
@@ -177,12 +184,17 @@ impl MatrixWorkbenchState {
             self.pending_delete_mcp = None;
             self.pending_delete_skill = None;
             self.pending_delete_external_skill = None;
+            self.external_skills_drawer_open = false;
+            self.expanded_conflict_skill = None;
             self.paste_sheet = None;
             self.oauth_sheet = None;
             self.oauth_logout_call = None;
             self.mcp_sources_open = false;
             self.mcp_directory.guided = None;
             self.skills_directory.modal = None;
+        }
+        if !props.workspace_is_local {
+            self.close_external_skills_drawer();
         }
         self.last_capability = Some(props.capability);
 
@@ -314,6 +326,7 @@ impl MatrixWorkbenchState {
         self.last_inspected_entry_id = Some(entry_id.clone());
         self.inspected_entry_id = Some(entry_id);
         self.mcp_sources_open = false;
+        self.close_external_skills_drawer();
         self.pending_delete_mcp = None;
         self.pending_delete_skill = None;
         self.skill_md_page = 0;
@@ -328,6 +341,7 @@ impl MatrixWorkbenchState {
 
     pub fn open_mcp_sources_drawer(&mut self) {
         self.mcp_sources_open = true;
+        self.close_external_skills_drawer();
         self.close_inspector();
         self.paste_sheet = None;
         self.mcp_directory.guided = None;
@@ -336,6 +350,23 @@ impl MatrixWorkbenchState {
 
     pub fn close_mcp_sources_drawer(&mut self) {
         self.mcp_sources_open = false;
+    }
+
+    pub fn open_external_skills_drawer(&mut self) {
+        self.external_skills_drawer_open = true;
+        self.pending_delete_external_skill = None;
+        self.expanded_conflict_skill = None;
+        self.close_inspector();
+        self.mcp_sources_open = false;
+        self.paste_sheet = None;
+        self.skills_directory.modal = None;
+        self.bulk_popover_col = None;
+    }
+
+    pub fn close_external_skills_drawer(&mut self) {
+        self.external_skills_drawer_open = false;
+        self.pending_delete_external_skill = None;
+        self.expanded_conflict_skill = None;
     }
 
     pub fn close_paste_sheet(&mut self, _ui: &mut Ui<'_>) {
@@ -379,6 +410,7 @@ impl MatrixWorkbenchState {
         ));
         self.bulk_popover_col = None;
         self.close_inspector();
+        self.close_external_skills_drawer();
         self.mcp_sources_open = false;
         self.mcp_directory.guided = None;
         self.skills_directory.modal = None;
@@ -387,6 +419,7 @@ impl MatrixWorkbenchState {
     pub fn jump_to_assigned_entry(&mut self, ui: &mut Ui<'_>, cap: Capability, entry_id: String) {
         self.set_active_tab(cap, MatrixPageTab::Assigned);
         self.paste_sheet = None;
+        self.close_external_skills_drawer();
         self.mcp_directory.guided = None;
         self.skills_directory.modal = None;
         self.open_inspector(ui, entry_id);
@@ -530,6 +563,7 @@ impl MatrixWorkbenchState {
 
             self.render_inspector_sheet(ui, props, &mut effects);
             self.render_mcp_sources_sheet(ui, props, &mut effects);
+            self.render_external_skills_sheet(ui, props);
             self.render_paste_import_sheet(ui, props, &mut effects);
             match cap {
                 Capability::Mcp => self.mcp_directory.render_guided_sheet(ui, props),

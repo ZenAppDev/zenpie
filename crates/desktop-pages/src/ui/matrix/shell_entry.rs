@@ -173,7 +173,9 @@ impl ShellView {
             let is_skills = cap == Capability::Skills;
             let mut open_marketplace = false;
             self.matrix_search.workbench.close_paste_sheet(ui);
-            if !is_skills {
+            if is_skills {
+                self.matrix_search.workbench.close_external_skills_drawer();
+            } else {
                 self.matrix_search.workbench.close_mcp_sources_drawer();
                 self.models_ui.key_sheets.close_mcp_edit(ui);
             }

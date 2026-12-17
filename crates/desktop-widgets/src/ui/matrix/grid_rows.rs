@@ -46,6 +46,10 @@ impl MatrixWorkbenchState {
             .pt(4.0)
             .gap(12.0)
             .children(|ui| {
+                if show_external_skills {
+                    self.render_external_skills_banner(ui, p, props);
+                }
+
                 if !remote_mcp_table {
                     self.render_bulk_action_bar(
                         ui,
@@ -156,6 +160,7 @@ impl MatrixWorkbenchState {
                                     if let Some(id) = self.render_unified_table_row(
                                         ui,
                                         p,
+                                        props.capability,
                                         dr,
                                         &props.agent_columns,
                                         remote_mcp_table,
@@ -210,10 +215,6 @@ impl MatrixWorkbenchState {
                                     }
                                 });
                         });
-                }
-
-                if show_external_skills {
-                    self.render_external_skills_section(ui, p, props);
                 }
             });
 
@@ -396,6 +397,7 @@ impl MatrixWorkbenchState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
+        capability: Capability,
         dr: &DisplayGridRow,
         columns: &[AgentColumnSpec],
         remote_mcp_table: bool,
@@ -450,7 +452,11 @@ impl MatrixWorkbenchState {
                                     } else {
                                         subtle_pill(ui, p, &dr.source_chip);
                                     }
-                                    status_pill(ui, p, dr.health_status, &dr.health_label);
+                                    if !(capability == Capability::Skills
+                                        && dr.health_status == crate::pages::Status::Ok)
+                                    {
+                                        status_pill(ui, p, dr.health_status, &dr.health_label);
+                                    }
                                 });
                             label(ui, type_scale::SUB, p.text_secondary, &dr.summary_line)
                                 .w_fill()

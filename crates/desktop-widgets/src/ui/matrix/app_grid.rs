@@ -7,8 +7,7 @@ use crate::matrix::{
     reflected_tool_summary, strip_removed_peer_suffix, tool_plugin_id, unified_tool_assignment_id,
 };
 use crate::pages::Status;
-use crate::tokens::type_scale;
-use crate::ui::components::{c, empty_state_card, label, scroll_column, tonal_section, weight};
+use crate::ui::components::{empty_state_card, scroll_column};
 use cpui::Ui;
 use cpui_icons::IconName;
 use std::collections::BTreeSet;
@@ -477,45 +476,39 @@ impl MatrixWorkbenchState {
 
         if !has_any_rows {
             if show_external_skills {
-                scroll_column(ui).pt(4.0).gap(14.0).children(|ui| {
-                    tonal_section(ui, p)
-                        .p(16.0)
-                        .border(1.0, c(p.hairline))
-                        .children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(12.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::BODY,
-                                            p.text_primary,
-                                            "还没有纳入 ZenPie 共管的技能",
-                                        )
-                                        .font_weight(weight(600));
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            "可直接点击下方「挪入共管（推荐）」接管本机已有技能，或前往「技能市场」/ 点击「手动添加」导入 GitHub 仓库。",
-                                        );
-                                    });
-                                    ui.row().items_center().gap(8.0).children(|ui| {
-                                        if ui.button("浏览市场").outline().clicked() {
-                                            switch_to_directory = true;
-                                        }
-                                        if ui.button("手动添加").ghost().clicked() {
-                                            open_paste_prefill = Some(None);
-                                        }
-                                    });
-                                });
-                        });
-                    self.render_external_skills_section(ui, p, props);
+                let ext_count = props.external_skills.len();
+                let mut open_external_drawer = false;
+                scroll_column(ui).pt(4.0).gap(12.0).children(|ui| {
+                    self.render_external_skills_banner(ui, p, props);
+                    empty_state_card(
+                        ui,
+                        p,
+                        IconName::FileText,
+                        "还没有纳入 ZenPie 共管的技能",
+                        "点击上方「审阅并纳管」在右侧抽屉中批量接管本机已有技能，或前往「技能市场」/ 点击「手动添加」导入 GitHub 仓库。",
+                        |ui| {
+                            ui.row().flex_wrap().items_center().gap(10.0).children(|ui| {
+                                let review_label = if ext_count > 0 {
+                                    format!("审阅并纳管 ({ext_count})")
+                                } else {
+                                    "查看本机技能".into()
+                                };
+                                if ui.button(review_label).primary().clicked() {
+                                    open_external_drawer = true;
+                                }
+                                if ui.button("浏览市场").outline().clicked() {
+                                    switch_to_directory = true;
+                                }
+                                if ui.button("手动添加").ghost().clicked() {
+                                    open_paste_prefill = Some(None);
+                                }
+                            });
+                        },
+                    );
                 });
+                if open_external_drawer {
+                    self.open_external_skills_drawer();
+                }
             } else {
                 ui.column().w_fill().pt(4.0).children(|ui| {
                     empty_state_card(

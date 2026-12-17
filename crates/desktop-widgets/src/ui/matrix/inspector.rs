@@ -39,6 +39,7 @@ impl MatrixWorkbenchState {
         if !props.key_sheet_open
             && self.paste_sheet.is_none()
             && !self.mcp_sources_open
+            && !self.external_skills_drawer_open
             && self.mcp_directory.guided.is_none()
             && self.skills_directory.modal.is_none()
             && ui.take_key(Key::Escape)
