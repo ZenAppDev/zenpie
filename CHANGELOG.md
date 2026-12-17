@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.5-rc.1] - 2026-12-17
+
 ### Added
 
 - AI 工具接管流程升级为「开始接管 ↔ 停止接管」两态预览确认，并新增「覆盖本地」接管前基线备份与停止接管合并还原能力，预览抽屉支持在底部切换「合并本地 / 覆盖本地」并实时重算 Diff。
@@ -369,7 +371,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5-rc.1...HEAD
+[0.1.5-rc.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.4...v0.1.5-rc.1
 [0.1.3]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
