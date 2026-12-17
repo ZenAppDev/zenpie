@@ -12,6 +12,7 @@ mod remote;
 #[cfg(test)]
 mod remote_tests;
 mod runtime_views;
+mod sync_auto_install;
 #[cfg(test)]
 mod tests;
 mod views;

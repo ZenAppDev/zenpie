@@ -1,4 +1,5 @@
 mod http;
+mod install;
 mod local;
 mod plugin_transport;
 mod snapshot;
